@@ -1,0 +1,62 @@
+// What strangers can write in addresses, forms and cookies: codes cut short,
+// bytes that aren't UTF-8, the same name twice, nothing at all.
+import http
+import json
+import url
+
+type Filters {
+  tag: List[String] = []
+  lines: List[Line] = []
+  rates: Map[String, Decimal] = {}
+  last: String?
+}
+
+type Line {
+  sku: String
+  boxes: Int
+}
+
+fn show(req: http.Request) -> http.Response {
+  http.text("[{req.param("id").text() ?? "none"}] [{req.param("path").text() ?? "none"}]")
+}
+
+fn fill(req: http.Request) -> http.Response! {
+  let f: Filters = req.validated()
+  http.json(f)
+}
+
+fn main() {
+  for t in ["", "%", "%4", "%41", "a%zz", "%C3%A9t%C3%A9", "%C3", "%FF%41%E2%82", "+", "100%25", "%F0%9F%98%80", "%ED%A0%80"] {
+    print("{t}: [{url.decode(t)}] [{url.value_in("x={t}", "x").text() ?? "none"}]")
+  }
+  for t in ["", "a", "a=", "=1", "a=1&a=2", "a=1&&b=2&", "&a=1", "b=2", "%61=3", "a=x=y", "a+b=4", "aa=5"] {
+    let v = url.value_in(t, "a")
+    print("{t}: [{v.text() ?? "none"}] {json.encode(v.list())} {json.encode(url.names_in(t))}")
+  }
+  print(url.value_in("a+b=4&a%20b=5&aXb=6", "a b").list().join("|"))
+  for t in ["", "id", "id=", "id=7", "x=1; id=7; id=8", "id=\"q\"", "id=\"", "  id=%C3%A9", "xid=1", "%69d=2", "id=a+b;"] {
+    print("{t}: [{url.cookie_in(t, "id").text() ?? "none"}]")
+  }
+
+  let long = "%C3%A9".repeat(400)
+  print(url.decode(long) == "é".repeat(400))
+  print((url.value_in("a={long}%", "a").text() ?? "none") == "é".repeat(400) + "%")
+
+  let app = http.routes().get('/o/{id}', show).get('/files/{path...}', show).get('/z/{idx}/{id}', show).post("/", fill)
+  for p in ["/o/7", "/o/%C3%A9/", "//o//a%2Fb", "/files", "/files/a/b", "/files//a///b%20c/", "/z/1/2", "/o/%FF"] {
+    print("{p}: {app.answer(http.incoming("GET", p)).body}")
+  }
+
+  // More than 16 values: found through a Map instead.
+  for n in [3, 15, 16, 17, 40] {
+    var body = "tag=first&lines[0][sku]=a&lines[0][boxes]=1&lines[1][boxes]=2&lines[1][sku]=b&rates[gst]=5&rates[qst]=9.975&empty="
+    for i in 0..n {
+      body = body + "&tag[]=t{i}&last={i}"
+    }
+    print(app.answer(http.incoming("POST", "/").with_body(body, "application/x-www-form-urlencoded")).body)
+  }
+
+  // Texts with nothing to change stay what they are.
+  let city = "Montréal-01"
+  print("{city.lower()} {city.upper()} {city.lower().lower()} {"@[`\{".upper()}{"@[`\{".lower()} {city.replace("x", "y")} {city.replace("", "y")} {city.slice(0, city.len())}")
+}

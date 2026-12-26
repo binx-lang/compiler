@@ -17,6 +17,12 @@
 
 import time
 
+extern fn bx_url_text(data: Bytes) -> String
+extern fn bx_url_decode(text: String) -> String
+extern fn bx_url_pair(pairs: String, name: String) -> String?
+extern fn bx_url_pairs(pairs: String) -> List[String]
+extern fn bx_url_cookie(header: String, name: String) -> String?
+
 // ================================================================ values
 
 // What a Value's `source` holds.
@@ -47,8 +53,8 @@ type Value {
   fn text(self) -> String? {
     match self.how {
       Exact -> self.source
-      Pairs -> last_pair(self.source, self.name)
-      Cookies -> cookie(self.source, self.name)
+      Pairs -> bx_url_pair(self.source, self.name)
+      Cookies -> bx_url_cookie(self.source, self.name)
       NotSent -> none
     }
   }
@@ -155,35 +161,22 @@ type Pair {
 
 // Every value in "page=2&city=Laval", in order, read.
 fn pairs_in(pairs: String) -> List[Pair] {
-  let b = pairs.to_bytes()
+  let all = bx_url_pairs(pairs)
   var out: List[Pair] = []
-  var at = 0
-  while at < b.len() {
-    let end = until(b, at, b.len(), 38)
-    if end > at {
-      let mark = until(b, at, end, 61)
-      let from = if mark < end { mark + 1 } else { end }
-      out.push(Pair(decoded(b, at, mark, true), decoded(b, from, end, true)))
-    }
-    at = end + 1
+  for i in 0..all.len() / 2 {
+    out.push(Pair(all[2 * i], all[2 * i + 1]))
   }
   out
 }
 
 // The names in "page=2&city=Laval", each once, in order.
 fn names_in(pairs: String) -> List[String] {
-  let b = pairs.to_bytes()
+  let all = bx_url_pairs(pairs)
   var out: List[String] = []
-  var at = 0
-  while at < b.len() {
-    let end = until(b, at, b.len(), 38)
-    if end > at {
-      let name = decoded(b, at, until(b, at, end, 61), true)
-      if not out.contains(name) {
-        out.push(name)
-      }
+  for i in 0..all.len() / 2 {
+    if not out.contains(all[2 * i]) {
+      out.push(all[2 * i])
     }
-    at = end + 1
   }
   out
 }
@@ -261,7 +254,7 @@ type Url {
     var at = 0
     while at < b.len() {
       let end = until(b, at, b.len(), 38)
-      if end > at and decoded(b, at, until(b, at, end, 61), true) != name {
+      if end > at and not is_named(readable(b.slice(at, end)), name) {
         if kept.len() > 0 {
           kept.push(38)
         }
@@ -350,9 +343,9 @@ private fn with_authority(u: Url, b: Bytes, from: Int, end: Int) -> Url! {
   }
   if at > from {
     let colon = until(b, from, at - 1, 58)
-    out.user = decoded(b, from, colon, false)
+    out.user = decode(readable(b.slice(from, colon)))
     if colon < at - 1 {
-      out.password = decoded(b, colon + 1, at - 1, false)
+      out.password = decode(readable(b.slice(colon + 1, at - 1)))
     }
   }
 
@@ -440,8 +433,7 @@ fn encode(text: String) -> String {
 
 // `text` with its `%` codes read: "Montr%C3%A9al" is "Montréal".
 fn decode(text: String) -> String {
-  let b = text.to_bytes()
-  decoded(b, 0, b.len(), false)
+  bx_url_decode(text)
 }
 
 private fn stays(c: Int) -> Bool {
@@ -450,52 +442,6 @@ private fn stays(c: Int) -> Bool {
 
 private fn hex(n: Int) -> Int {
   if n < 10 { 48 + n } else { 55 + n }
-}
-
-private fn unhex(c: Int) -> Int {
-  if c >= 48 and c <= 57 {
-    return c - 48
-  }
-  if c >= 65 and c <= 70 {
-    return c - 55
-  }
-  if c >= 97 and c <= 102 {
-    return c - 87
-  }
-  -1
-}
-
-// b[from..end] with its `%` codes read, and `+` as a space in forms and
-// query strings (`plus`).
-private fn decoded(b: Bytes, from: Int, end: Int, plus: Bool) -> String {
-  var plain = true
-  for i in from..end {
-    let c = b.byte(i)
-    if c == 37 or (c == 43 and plus) {
-      plain = false
-      break
-    }
-  }
-  if plain {
-    return readable(b.slice(from, end))
-  }
-  var out: List[Byte] = []
-  var i = from
-  while i < end {
-    let c = b.byte(i)
-    if c == 37 and i + 2 < end {
-      let high = unhex(b.byte(i + 1))
-      let low = unhex(b.byte(i + 2))
-      if high >= 0 and low >= 0 {
-        out.push(high * 16 + low)
-        i += 3
-        continue
-      }
-    }
-    out.push(if c == 43 and plus { 32 } else { c })
-    i += 1
-  }
-  readable(out.to_bytes())
 }
 
 // ================================================================ pairs
@@ -512,131 +458,30 @@ private fn until(b: Bytes, from: Int, end: Int, c: Int) -> Int {
   end
 }
 
-// Whether b[from..end] is `name`, written plainly or with codes.
-private fn is_named(b: Bytes, from: Int, end: Int, name: String) -> Bool {
-  let n = end - from
-  if n < name.len() {
-    return false
+// Whether `pair`, "page=2", is called `name`.
+private fn is_named(pair: String, name: String) -> Bool {
+  match bx_url_pair(pair, name) {
+    some(_) -> true
+    none -> false
   }
-  if n == name.len() {
-    for i in 0..n {
-      if b.byte(from + i) != name.byte(i) {
-        // The same length and not the same: with a `+` it may still be.
-        return b.byte(from + i) == 43 and decoded(b, from, end, true) == name
-      }
-    }
-    return true
-  }
-  // Longer: only codes can make it the same.
-  until(b, from, end, 37) < end and decoded(b, from, end, true) == name
 }
 
-private fn last_pair(pairs: String, name: String) -> String? {
-  let b = pairs.to_bytes()
-  var from = -1
-  var to = 0
-  var at = 0
-  while at < b.len() {
-    let end = until(b, at, b.len(), 38)
-    let eq = until(b, at, end, 61)
-    if end > at and is_named(b, at, eq, name) {
-      from = if eq < end { eq + 1 } else { end }
-      to = end
-    }
-    at = end + 1
-  }
-  if from < 0 { none } else { decoded(b, from, to, true) }
-}
-
+// Every value called `name`, or `name[]` as PHP has it.
 private fn all_pairs(pairs: String, name: String) -> List[String] {
-  let b = pairs.to_bytes()
+  let all = bx_url_pairs(pairs)
   let many = "{name}[]"
   var out: List[String] = []
-  var at = 0
-  while at < b.len() {
-    let end = until(b, at, b.len(), 38)
-    let eq = until(b, at, end, 61)
-    if end > at and (is_named(b, at, eq, name) or is_named(b, at, eq, many)) {
-      out.push(decoded(b, if eq < end { eq + 1 } else { end }, end, true))
+  for i in 0..all.len() / 2 {
+    if all[2 * i] == name or all[2 * i] == many {
+      out.push(all[2 * i + 1])
     }
-    at = end + 1
   }
   out
-}
-
-// The first one with this name: a browser sends the closest path's first.
-private fn cookie(header: String, name: String) -> String? {
-  let b = header.to_bytes()
-  var at = 0
-  while at < b.len() {
-    if b.byte(at) == 32 {
-      at += 1
-      continue
-    }
-    let end = until(b, at, b.len(), 59)
-    let eq = until(b, at, end, 61)
-    if eq < end and decoded(b, at, eq, false) == name {
-      var from = eq + 1
-      var to = end
-      // Some servers write them in quotes.
-      if to - from >= 2 and b.byte(from) == 34 and b.byte(to - 1) == 34 {
-        from += 1
-        to -= 1
-      }
-      return decoded(b, from, to, false)
-    }
-    at = end + 1
-  }
-  none
 }
 
 // ================================================================ text
 
 // The bytes as text. What isn't UTF-8 becomes the replacement character.
 private fn readable(b: Bytes) -> String {
-  match b.to_string() {
-    some(s) -> s
-    none -> repaired(b)
-  }
-}
-
-private fn repaired(b: Bytes) -> String {
-  var out: List[Byte] = []
-  var i = 0
-  while i < b.len() {
-    let n = letter_at(b, i)
-    if n > 0 {
-      out.append(b.slice(i, i + n))
-      i += n
-    } else {
-      out.push(239)
-      out.push(191)
-      out.push(189)
-      i += 1
-    }
-  }
-  out.to_bytes().to_string() ?? ""
-}
-
-// How many bytes the UTF-8 letter at `i` takes; 0 when there isn't one.
-private fn letter_at(b: Bytes, i: Int) -> Int {
-  let c = b.byte(i)
-  let n = if c < 128 {
-    1
-  } else if c >= 194 and c < 224 {
-    2
-  } else if c >= 224 and c < 240 {
-    3
-  } else if c >= 240 and c < 245 {
-    4
-  } else {
-    0
-  }
-  if n == 0 or i + n > b.len() {
-    return 0
-  }
-  match b.slice(i, i + n).to_string() {
-    some(_) -> n
-    none -> 0
-  }
+  bx_url_text(b)
 }

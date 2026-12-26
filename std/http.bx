@@ -68,6 +68,8 @@ extern fn bx_io_broken() -> Bool
 extern fn bx_ws_socket(session: Int) -> Int
 extern fn bx_net_peer(sock: Int) -> String
 extern fn bx_http_most(what: Int, set: Int) -> Int
+extern fn bx_url_part(route: String, path: String, name: String) -> String?
+extern fn bx_url_pairs(pairs: String) -> List[String]
 extern fn bx_http_find(data: Bytes, what: Bytes, from: Int) -> Int
 extern fn bx_http_keep(handler: fn(Request) -> Response) -> fn(Request) -> Response
 
@@ -165,7 +167,7 @@ type Request {
   // The part of the path a route calls `{name}`: for '/orders/{id}',
   // `req.param("id").int()`.
   fn param(self, name: String) -> url.Value {
-    url.value(name, part_of(self.route, self.path, name))
+    url.value(name, bx_url_part(self.route, self.path, name))
   }
 
   // A field of the form that was sent (POST), with files or without.
@@ -784,16 +786,16 @@ private fn setting(text: String) -> String {
 // What a form or a query string sent, as JSON text for the type `shape`
 // describes; Invalid names every field that's missing or wrong.
 private fn fill_from(pairs: String, shape: String) -> String! {
-  let sent = url.pairs_in(pairs)
+  let all = bx_url_pairs(pairs)
   let most = most_fields()
-  if sent.len() > most {
+  if all.len() / 2 > most {
     return Invalid("a form can have at most {most} fields")
   }
   var f = Filler(shape: shape.to_bytes())
-  for p in sent {
+  for i in 0..all.len() / 2 {
     // A field left empty is sent as "": it counts as missing.
-    if p.value.trim() != "" {
-      f.note(p.name, p.value)
+    if all[2 * i + 1].trim() != "" {
+      f.note(all[2 * i], all[2 * i + 1])
     }
   }
   f.fill("")
@@ -801,6 +803,11 @@ private fn fill_from(pairs: String, shape: String) -> String! {
     return Invalid("some values are missing or wrong", f.wrong)
   }
   f.out.join("")
+}
+
+// How many values make a form big enough for a Map of its names.
+private fn few() -> Int {
+  16
 }
 
 /*
@@ -811,31 +818,59 @@ private fn fill_from(pairs: String, shape: String) -> String! {
 private type Filler {
   shape: Bytes
   at: Int = 0
-  values: Map[String, List[String]] = {}
+  // Name, value, name, value: what was sent, but the empty ones.
+  sent: List[String] = []
+  // Where each name's last value is, once there are many: a form has a few,
+  // and looking through them is quicker.
+  places: Map[String, Int] = {}
   // The names with something inside: "lines" and "lines[0]" for lines[0][sku].
   groups: Map[String, Bool] = {}
   out: List[String] = []
   wrong: Map[String, String] = {}
 
-  var fn note(self, sent: String, value: String) {
-    let name = if sent.ends_with("[]") { sent.slice(0, sent.len() - 2) } else { sent }
-    var all = self.values[name] ?? []
-    all.push(value)
-    self.values[name] = all
+  var fn note(self, name: String, value: String) {
+    let plain = if name.ends_with("[]") { name.slice(0, name.len() - 2) } else { name }
+    self.sent.push(plain)
+    self.sent.push(value)
+    if self.sent.len() == 2 * few() {
+      for i in 0..few() {
+        self.places[self.sent[2 * i]] = 2 * i + 1
+      }
+    } else if self.sent.len() > 2 * few() {
+      self.places[plain] = self.sent.len() - 1
+    }
+    if not plain.contains("[") {
+      return
+    }
     // Eight deep is more than any form needs.
     var depth = 0
     var i = 1
-    while i < name.len() and depth < 8 {
-      if name.byte(i) == 91 {
-        self.groups[name.slice(0, i)] = true
+    while i < plain.len() and depth < 8 {
+      if plain.byte(i) == 91 {
+        self.groups[plain.slice(0, i)] = true
         depth += 1
       }
       i += 1
     }
   }
 
-  fn has(self, name: String) -> Bool {
-    self.values.has(name) or self.groups.has(name)
+  // Where the last value called `name` is in `sent`, or -1.
+  private fn place(self, name: String) -> Int {
+    if self.sent.len() >= 2 * few() {
+      return self.places[name] ?? -1
+    }
+    var i = self.sent.len() - 2
+    while i >= 0 {
+      if self.sent[i] == name {
+        return i + 1
+      }
+      i -= 2
+    }
+    -1
+  }
+
+  private fn has(self, name: String) -> Bool {
+    self.place(name) >= 0 or self.groups.has(name)
   }
 
   // Writes the value called `name`, of the type at `at`, and goes past it.
@@ -856,9 +891,9 @@ private type Filler {
       }
       _ -> {
         self.at += 1
-        let all = self.values[name] ?? []
-        if all.len() > 0 {
-          self.one(kind, name, all[all.len() - 1])
+        let place = self.place(name)
+        if place >= 0 {
+          self.one(kind, name, self.sent[place])
         } else if kind == 98 {
           // A box left unchecked isn't sent at all.
           self.out.push("false")
@@ -891,7 +926,9 @@ private type Filler {
         self.at = past_type(self.shape, self.at)
         continue
       }
-      self.out.push((first ? "\"" : ",\"") + field + "\":")
+      self.out.push(first ? "\"" : ",\"")
+      self.out.push(field)
+      self.out.push("\":")
       first = false
       self.fill(key)
     }
@@ -917,11 +954,14 @@ private type Filler {
       }
     } else {
       var i = 0
-      for v in self.values[name] ?? [] {
+      for j in 0..self.sent.len() / 2 {
+        if self.sent[2 * j] != name {
+          continue
+        }
         if i > 0 {
           self.out.push(",")
         }
-        self.one(kind, "{name}[{i}]", v)
+        self.one(kind, "{name}[{i}]", self.sent[2 * j + 1])
         i += 1
       }
     }
@@ -936,7 +976,8 @@ private type Filler {
     let inside = "{name}["
     var done: Map[String, Bool] = {}
     self.out.push("\{")
-    for full in self.values.keys() {
+    for j in 0..self.sent.len() / 2 {
+      let full = self.sent[2 * j]
       if self.groups.has(name) and full.starts_with(inside) {
         let rest = full.slice(inside.len(), full.len())
         let key = rest.slice(0, rest.find("]") ?? rest.len())
@@ -994,26 +1035,25 @@ private fn dotted(name: String) -> String {
 
 // `text` as JSON, for a kind of value; none when it isn't one.
 private fn scalar(kind: Int, text: String) -> String? {
-  let v = url.value("", text)
   match kind {
     115 -> json.encode(text)
-    105 -> match v.int() {
+    105 -> match text.trim().to_int() {
       some(n) -> "{n}"
       none -> none
     }
-    102 -> match v.float() {
+    102 -> match text.trim().to_float() {
       some(n) -> if n.is_nan() or n.abs() > 1.7976931348623157e308 { none } else { json.encode(n) }
       none -> none
     }
-    100 -> match v.decimal() {
+    100 -> match text.trim().to_decimal() {
       some(n) -> "{n}"
       none -> none
     }
-    98 -> match v.bool() {
+    98 -> match url.value("", text).bool() {
       some(b) -> "{b}"
       none -> none
     }
-    116 -> match v.date() {
+    116 -> match url.value("", text).date() {
       some(t) -> json.encode(t)
       none -> none
     }
@@ -1849,21 +1889,6 @@ private fn filled(path: String) -> List[String] {
     }
   }
   out
-}
-
-// The part of `path` that the route calls `{name}`, or `{name...}`.
-private fn part_of(route: String, path: String, name: String) -> String? {
-  let want = filled(route)
-  let got = filled(path)
-  for i in 0..want.len() {
-    if want[i] == "\{{name}}" and i < got.len() {
-      return url.decode(got[i])
-    }
-    if want[i] == "\{{name}...}" {
-      return url.decode(got.slice(i < got.len() ? i : got.len(), got.len()).join("/"))
-    }
-  }
-  none
 }
 
 // ---------------------------------------------------------------- testing

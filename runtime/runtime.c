@@ -907,6 +907,7 @@ BxStr *bx_str_slice(const BxStr *s, int64_t start, int64_t end) {
     if (start < 0 || end < start || end > s->len) bx_panic_msg("string slice out of range");
     if ((start < s->len && (s->data[start] & 0xC0) == 0x80) || (end < s->len && (s->data[end] & 0xC0) == 0x80))
         bx_panic_msg("string slice would cut a character in half");
+    if (end - start == s->len) return bx_retain((void *)s);
     return bx_str_from(s->data + start, end - start);
 }
 
@@ -938,22 +939,30 @@ BxStr *bx_str_trim(const BxStr *s) {
     return bx_str_from(s->data + a, b - a);
 }
 
-BxStr *bx_str_lower(const BxStr *s) {
+// The text with the letters from `first` on (26 of them) in the other case;
+// itself when it has none.
+static BxStr *other_case(const BxStr *s, char first) {
+    int64_t i = 0;
+    while (i < s->len && (unsigned char)(s->data[i] - first) >= 26) i++;
+    if (i == s->len) return bx_retain((void *)s);
     BxStr *r = bx_str_from(s->data, s->len);
-    for (int64_t i = 0; i < r->len; i++) r->data[i] = (char)tolower((unsigned char)r->data[i]);
+    for (; i < r->len; i++) r->data[i] ^= (unsigned char)(r->data[i] - first) < 26 ? 32 : 0;
     return r;
+}
+
+BxStr *bx_str_lower(const BxStr *s) {
+    return other_case(s, 'A');
 }
 
 BxStr *bx_str_upper(const BxStr *s) {
-    BxStr *r = bx_str_from(s->data, s->len);
-    for (int64_t i = 0; i < r->len; i++) r->data[i] = (char)toupper((unsigned char)r->data[i]);
-    return r;
+    return other_case(s, 'a');
 }
 
 BxStr *bx_str_replace(const BxStr *s, const BxStr *from, const BxStr *to) {
-    if (from->len == 0) return bx_str_from(s->data, s->len);
+    if (from->len == 0) return bx_retain((void *)s);
     int64_t count = 0;
     for (int64_t i = str_index(s, from, 0); i >= 0; i = str_index(s, from, i + from->len)) count++;
+    if (count == 0) return bx_retain((void *)s);
     BxStr *r = bx_str_alloc(s->len + count * (to->len - from->len));
     char *p = r->data;
     int64_t pos = 0;

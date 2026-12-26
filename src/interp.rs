@@ -1247,7 +1247,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             Some(Native::TimeIso)
         } else if f.is_extern && f.module == "time" && f.name == "bx_time_format" {
             Some(Native::TimeFormat)
-        } else if f.is_extern && f.module == "http" {
+        } else if f.is_extern && (f.module == "http" || f.module == "url") {
             Some(Native::Http(f.name.clone()))
         } else if f.is_extern && f.module == "math" {
             Some(Native::Math(f.name.clone()))

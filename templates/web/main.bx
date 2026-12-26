@@ -1,7 +1,6 @@
 // Starts the server. Run it with `binx run --watch main.bx` while you work:
 // every save rebuilds and restarts it.
 import env
-import http
 import routes
 
 fn main() -> ! {

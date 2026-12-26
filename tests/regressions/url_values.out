@@ -1,0 +1,52 @@
+: [] []
+%: [%] [%]
+%4: [%4] [%4]
+%41: [A] [A]
+a%zz: [a%zz] [a%zz]
+%C3%A9t%C3%A9: [été] [été]
+%C3: [�] [�]
+%FF%41%E2%82: [�A��] [�A��]
++: [+] [ ]
+100%25: [100%] [100%]
+%F0%9F%98%80: [😀] [😀]
+%ED%A0%80: [���] [���]
+: [none] [] []
+a: [] [""] ["a"]
+a=: [] [""] ["a"]
+=1: [none] [] [""]
+a=1&a=2: [2] ["1","2"] ["a"]
+a=1&&b=2&: [1] ["1"] ["a","b"]
+&a=1: [1] ["1"] ["a"]
+b=2: [none] [] ["b"]
+%61=3: [3] ["3"] ["a"]
+a=x=y: [x=y] ["x=y"] ["a"]
+a+b=4: [none] [] ["a b"]
+aa=5: [none] [] ["aa"]
+4|5
+: [none]
+id: [none]
+id=: []
+id=7: [7]
+x=1; id=7; id=8: [7]
+id="q": [q]
+id=": ["]
+  id=%C3%A9: [é]
+xid=1: [none]
+%69d=2: [2]
+id=a+b;: [a+b]
+true
+true
+/o/7: [7] [none]
+/o/%C3%A9/: [é] [none]
+//o//a%2Fb: [a/b] [none]
+/files: [none] []
+/files/a/b: [none] [a/b]
+/files//a///b%20c/: [none] [a/b c]
+/z/1/2: [2] [none]
+/o/%FF: [�] [none]
+{"tag":["first","t0","t1","t2"],"lines":[{"sku":"a","boxes":1},{"sku":"b","boxes":2}],"rates":{"gst":5,"qst":9.975},"last":"2"}
+{"tag":["first","t0","t1","t2","t3","t4","t5","t6","t7","t8","t9","t10","t11","t12","t13","t14"],"lines":[{"sku":"a","boxes":1},{"sku":"b","boxes":2}],"rates":{"gst":5,"qst":9.975},"last":"14"}
+{"tag":["first","t0","t1","t2","t3","t4","t5","t6","t7","t8","t9","t10","t11","t12","t13","t14","t15"],"lines":[{"sku":"a","boxes":1},{"sku":"b","boxes":2}],"rates":{"gst":5,"qst":9.975},"last":"15"}
+{"tag":["first","t0","t1","t2","t3","t4","t5","t6","t7","t8","t9","t10","t11","t12","t13","t14","t15","t16"],"lines":[{"sku":"a","boxes":1},{"sku":"b","boxes":2}],"rates":{"gst":5,"qst":9.975},"last":"16"}
+{"tag":["first","t0","t1","t2","t3","t4","t5","t6","t7","t8","t9","t10","t11","t12","t13","t14","t15","t16","t17","t18","t19","t20","t21","t22","t23","t24","t25","t26","t27","t28","t29","t30","t31","t32","t33","t34","t35","t36","t37","t38","t39"],"lines":[{"sku":"a","boxes":1},{"sku":"b","boxes":2}],"rates":{"gst":5,"qst":9.975},"last":"39"}
+montréal-01 MONTRéAL-01 montréal-01 @[`{@[`{ Montréal-01 Montréal-01 Montréal-01
