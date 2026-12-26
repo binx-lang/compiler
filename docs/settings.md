@@ -45,6 +45,10 @@ Three rules hold for all of them:
     "write": ["data"]
   },
   "strict_network": ["https://api.stripe.com", "*.example.com"],
+  "database": {
+    "schema": "migrations/",
+    "check": "error"
+  },
   "tasks": {
     "dev": "binx run --watch server.bx",
     "check": ["binx fmt --check", "binx test"]
@@ -73,6 +77,7 @@ Three rules hold for all of them:
 | `signers` | The keys allowed to sign each package, by fingerprint | `{"github.com/acme/money": ["SHA256:..."]}` | none: the first signer seen is recorded in binx.lock | [Signed packages](packages.md#signed-packages) |
 | `sandbox` | What the operating system lets the program do, from its first line: the network or not, which folders it reads and writes, never starting other programs. Code that needs more is a build error at its `import` | `true` (nothing), `{"network": true, "read": [...], "write": [...], "temp": true, "unsupported": "warn"}` | none | [The sandbox](sandbox.md) |
 | `strict_network` | Strict network mode: the only servers the program may connect to. Anything else fails with `Forbidden`, whichever package asks | a list like `["https://api.stripe.com", "*.example.com", "https://api.example.com/v1/*", "db.example.com:5432"]`; `[]` or `true`: none | off: any server | [Strict network mode](sandbox.md#strict-network-mode) |
+| `database` | What the SQL is compared with when it compiles, and what a mistake does. `false` turns it off | `{"schema": "db/schema.sql", "check": "error", "ignore": ["legacy_*"]}`; `check` is `"error"`, `"warn"` or `"off"` | `migrations/` when it's there, and `"error"` | [SQL checked when it compiles](databases.md#sql-checked-when-it-compiles) |
 | `traps` | Fake variables and files that no honest code touches: one that is touched warns. `then`: `"warn"` or `"stop"` (the program); `every`: the seconds between two warnings about the same trap | `{"env": ["OLD_ADMIN_KEY"], "files": ["config/passwords.txt"], "then": "warn", "every": 60}`; up to 64 | none (`then`: `"warn"`, `every`: `60`) | [Traps](security-guide.md#8-set-traps) |
 | `behaviour` | What happens when the program does something `binx.behaviour` doesn't list (a file next to `binx.json`, written by `binx test --record`) | `"warn"`, `"refuse"` (it fails), `"off"` | `"warn"`; without the file, nothing | [The behaviour list](security-guide.md#9-hold-it-to-what-it-does) |
 | `permissions` | What each package may reach: the network, files, environment variables, other programs, C code. A package reaching more, or one the list doesn't name, is a build error at its `import` line | `{"postgres": ["network"], "money": []}`; kinds `"network"`, `"files"`, `"environment"`, `"programs"`, `"c"` | none: packages may reach nothing (`binx add` and `binx allow` write the list, `binx check --permissions` shows what each uses) | [Permissions](packages.md#permissions-what-a-package-can-reach) |
@@ -186,6 +191,7 @@ fn checksum(data: Bytes) -> Int {
 | `@noinline` | Never do that |
 | `@ignorable` | A call may leave its answer unused |
 | `@sql(name)`, `@html(name)`, `@code(name)` | The parameter `name` takes only text the program wrote itself ([Text that is code](attributes.md#text-that-is-code)) |
+| `@values(params, postgres)`, `@fills(blocks)` | For a [database driver](databases.md#writing-a-driver): values inside the SQL, and rows that fill a type |
 | `@trusted`, `@trusted(sql)`, `@trusted(html)`, `@trusted(code)` | The function's answer counts as such text |
 | `@cold` | The function rarely runs (an error path) |
 

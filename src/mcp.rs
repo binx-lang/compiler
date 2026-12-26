@@ -129,6 +129,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/http-client.md"),
     ),
     (
+        "databases",
+        "Rows that fill your types, values inside the SQL, SQL checked against migrations when it compiles, binx.json's \"database\", writing a driver",
+        include_str!("../docs/databases.md"),
+    ),
+    (
         "sqlite",
         "The built-in database: queries, transactions, prepared statements, backups, time limits and pools",
         include_str!("../docs/sqlite.md"),

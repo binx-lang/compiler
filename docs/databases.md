@@ -1,0 +1,317 @@
+# Databases
+
+A query fills your own types, the values go inside the SQL without ever becoming part of it, and a misspelled column stops the build. It works the same in PostgreSQL, MySQL, MariaDB and SQLite:
+
+```binx
+import sqlite
+
+type User {
+  id: Int
+  name: String
+  city: String?
+}
+
+fn in_city(db: sqlite.Conn, city: String) -> List[User]! {
+  db.query("select id, name, city from users where city = {city} order by name")
+}
+
+fn find(db: sqlite.Conn, id: Int) -> User! {
+  db.one("select id, name, city from users where id = {id}")
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table users (id integer primary key, name text not null, city text)")
+  let name = "Ana"
+  let city = "Montréal"
+  db.exec("insert into users (name, city) values ({name}, {city})")
+
+  for u in in_city(db, "Montréal") {
+    print("{u.id}: {u.name}")
+  }
+}
+```
+
+| Database | How to get it |
+|---|---|
+| SQLite | Built in: `import sqlite` ([its page](sqlite.md)) |
+| PostgreSQL | `binx add github.com/binx-packages/postgres` ([its page](https://github.com/binx-packages/postgres)) |
+| MySQL, MariaDB | `binx add github.com/binx-packages/mysql` ([its page](https://github.com/binx-packages/mysql)) |
+
+
+## Rows that fill a type
+
+Say which type you want, and the rows fill it, as [a form does](web.md#filling-a-type). Each field takes the column with its name.
+
+| You write | You get |
+|---|---|
+| `let users: List[User] = db.query(...)` | Every row. |
+| `let user: User = db.one(...)` | The only row. `NotFound` when there's none, which is a 404 in a [route](web.md); `Conflict` when there are more. |
+| `let user: User? = db.one(...)` | The same, with `none` when there's no row. |
+| `let n: Int = db.one("select count(*) from users")` | One value, from a query with one column. |
+| `let names: List[String] = db.query("select name from users")` | One value for each row. |
+| `let rows = db.query(...)` | The rows themselves, to read column by column. |
+
+The type can also come from the function's result, as in `in_city` above.
+
+**What if a column is empty, or missing?**
+
+| In the database | In a field `city: String?` | In a field `city: String` |
+|---|---|---|
+| The column is empty (NULL) | `none` | A failure that names the column. Never a silent `""`. |
+| The query doesn't give the column | It's an error, unless the field has a default value: then it takes that. | The same. |
+| The query gives more columns than the type has | They're left out, so `select *` works. | The same. |
+
+**What a field can be:** `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `time.Time`, any of them with `?`, and a list, a Map or a type of yours, read from JSON.
+
+Money goes in a `Decimal`, from a `numeric` or `decimal` column: it's exact.
+
+
+## Values inside the SQL
+
+A `{...}` in the SQL is a value, not text. It's sent apart from the SQL, so the database never reads it as SQL, whatever a visitor wrote in it:
+
+```binx
+import sqlite
+
+fn rename(db: sqlite.Conn, id: Int, name: String) -> Int! {
+  db.exec("update users set name = {name} where id = {id}")
+}
+```
+
+With `name` set to `Robert'); drop table users; --`, that is the user's name, and nothing else.
+
+- **A list goes where SQL wants several values:** `where id in ({ids})`. An empty list matches nothing.
+- **`none` is NULL.** A `String?` or an `Int?` is written as it is.
+- **A list, a Map or a type of yours** is written as JSON.
+- **A table's or a column's name can't be a value**, in any database. Choose it with an `if` or a `match` between names your program wrote.
+
+The placeholders of each database work too, with the values in a list: `db.query("... where city = ?", [city])` (`$1` in PostgreSQL). Then the text can't have a `{...}`.
+
+
+## SQL checked when it compiles
+
+When your project has a `migrations/` folder, every query is compared with the tables it makes. This finds a mistake before the program runs, without connecting to any database:
+
+```text
+error: the table `users` has no column `nmae`
+  --> users.bx:12:23
+   |
+12 |   db.query("select id, nmae from users")
+   |                        ^^^^
+   = help: did you mean `name`? (migrations/0001_users.sql)
+```
+
+It checks that:
+
+- the tables and the columns exist;
+- each field of your type has its column, and can hold it: a text column can't fill an `Int`;
+- a column that may be empty goes in a field with a `?`;
+- a value has its column's type: no text where a number goes.
+
+SQL it can't follow is left alone: it says nothing rather than something wrong.
+
+### When the database isn't yours
+
+Often the tables belong to somebody else, or to an older program, and there are no migrations. You choose what to do, in `binx.json`:
+
+```json
+{
+  "database": {
+    "schema": "db/schema.sql",
+    "check": "error",
+    "ignore": ["legacy_*"]
+  }
+}
+```
+
+| Setting | Values | Without it |
+|---|---|---|
+| `schema` | What describes the tables: a folder of migrations, or a file with the whole schema. A list for several databases: a query is right when it's right for one of them. `[]` for none. | `migrations/`, when it's there |
+| `check` | `"error"`: a mistake stops the build. `"warn"`: it's only said. `"off"`: no check. | `"error"` |
+| `ignore` | Tables that the schema doesn't describe, by name, or by how the name starts. | none |
+
+`"database": false` turns it all off.
+
+**With no migrations and no schema,** there's nothing to compare the tables with, so BinX doesn't guess: it only compares the columns your query names with your type's fields.
+
+**To check against a database you don't control,** save its schema in a file and name the file in `schema`: `pg_dump --schema-only shop > db/schema.sql`, `mysqldump --no-data shop > db/schema.sql`, `sqlite3 shop.db .schema > db/schema.sql`, or the [`migrate` package's `dump`](https://github.com/binx-packages/migrate#the-schema-dump-squashing). Do it again when the tables change.
+
+
+## Speed
+
+Rows go from the database's answer into your type, with nothing built in between. And each connection remembers the queries it repeats, so the database reads and plans them once. You don't write anything for that.
+
+The setting `statement_cache` in the address says how many queries a connection remembers. `0` turns it off. You need that with PgBouncer in its transaction mode, unless its `max_prepared_statements` is set (version 1.21 and later):
+
+```text
+postgres://ana@localhost/shop?statement_cache=0
+```
+
+| Database | Remembers |
+|---|---|
+| PostgreSQL | 256 |
+| MySQL, MariaDB | 100 |
+| SQLite | 100 |
+
+
+## Writing a driver
+
+Any package can offer the same, for its own database. Three settings above a function say it:
+
+```binx
+import time
+
+type Row {
+  names: List[String]
+  values: List[String?]
+}
+
+type Conn {
+  address: String
+
+  @sql(sql)
+  @values(params, postgres)
+  @fills(blocks)
+  fn query(self, sql: String, params: List[String?]) -> List[Row]! {
+    var rows: List[Row] = []
+    for b in self.blocks(sql, params) {
+      let n = b.names.len()
+      for r in 0..b.size() {
+        rows.push(Row(b.names, b.values.slice(r * n, (r + 1) * n)))
+      }
+    }
+    rows
+  }
+
+  // Here a driver sends the SQL and the values, and reads the answer.
+  @sql(sql)
+  fn blocks(self, sql: String, params: List[String?]) -> List[Block]! {
+    print("{self.address}: {sql} with {params.len()} values")
+    [Block(["id", "city"], ["1", "Laval", "2", none])]
+  }
+}
+
+// Many rows, their values one after the other.
+type Block {
+  names: List[String]
+  values: List[String?]
+
+  // How many rows.
+  fn size(self) -> Int {
+    self.values.len() / self.names.len()
+  }
+
+  // Which column has this name: below 0 when none has.
+  fn place(self, name: String) -> Int {
+    self.names.find(name) ?? -1
+  }
+
+  // Where a value is, in whatever way suits the driver: below 0 for NULL.
+  fn spot(self, row: Int, column: Int) -> Int {
+    let at = row * self.names.len() + column
+    match self.values[at] {
+      some(_) -> at
+      none -> -1
+    }
+  }
+
+  // The quick readers that work for a whole column of this block: 1 for
+  // int_now, 2 for bool_now, 4 for float_now, added up. 0 for none of them.
+  fn direct(self, _column: Int) -> Int {
+    0
+  }
+
+  fn int_now(self, _spot: Int, _column: Int) -> Int {
+    0
+  }
+
+  fn bool_now(self, _spot: Int, _column: Int) -> Bool {
+    false
+  }
+
+  fn float_now(self, _spot: Int, _column: Int) -> Float {
+    0.0
+  }
+
+  // A value as each type: none when it can't be read as one.
+  fn string_at(self, spot: Int, _column: Int) -> String? {
+    self.values[spot]
+  }
+
+  fn int_at(self, spot: Int, _column: Int) -> Int? {
+    (self.values[spot] ?? "").to_int()
+  }
+
+  fn float_at(self, spot: Int, _column: Int) -> Float? {
+    (self.values[spot] ?? "").to_float()
+  }
+
+  fn decimal_at(self, spot: Int, _column: Int) -> Decimal? {
+    (self.values[spot] ?? "").to_decimal()
+  }
+
+  fn bool_at(self, spot: Int, _column: Int) -> Bool? {
+    match self.values[spot] ?? "" {
+      "true" -> true
+      "false" -> false
+      _ -> none
+    }
+  }
+
+  fn bytes_at(self, spot: Int, _column: Int) -> Bytes? {
+    (self.values[spot] ?? "").to_bytes()
+  }
+
+  fn time_at(self, spot: Int, _column: Int) -> time.Time? {
+    match time.parse(self.values[spot] ?? "") {
+      ok(t) -> t
+      err(_) -> none
+    }
+  }
+
+  // The text to read as JSON.
+  fn json_at(self, spot: Int, _column: Int) -> String? {
+    self.values[spot]
+  }
+
+  // The names, in order: for a single value, and for messages.
+  fn columns_of(self) -> List[String] {
+    self.names
+  }
+
+  // Always fails: why a value can't fill `field`.
+  fn refused(self, spot: Int, column: Int, field: String, want: String) -> ! {
+    let what = spot < 0 ? "is empty" : "can't be read as {want}"
+    return Failed("column {self.names[column]} {what}, for {field}")
+  }
+
+  // Always fails: the query has no column for `field`.
+  fn missing(self, name: String, field: String) -> ! {
+    return Failed("no column {name}, which {field} needs")
+  }
+}
+
+type Client {
+  id: Int
+  city: String?
+}
+
+fn main() -> ! {
+  let id = 0
+  let clients: List[Client] = Conn("example").query("select id, city from clients where id > {id}")
+  for c in clients {
+    print("{c.id} {c.city ?? "somewhere"}")
+  }
+}
+```
+
+| Setting | What it says |
+|---|---|
+| `@sql(sql)` | This parameter is [SQL](attributes.md#text-that-is-code): only text the program wrote. |
+| `@values(params, postgres)` | A call may leave out `params`: then the `{...}` in the SQL are its values. The second word says how the database writes its placeholders: `postgres` (`$1`), `mysql` or `sqlite` (`?`). A third one names another function to call with them, for a driver whose values have types: `@values(values, sqlite, query_with)`. |
+| `@fills(blocks)` | What it gives, a `Row!` or a `List[Row]!`, can fill the type wanted. Then `blocks`, a function of the same type with the same parameters, is called in its place. |
+
+The compiler finds each column once, and then reads every row by position. If your `Block` lacks a function, the build says which one.
+
+**To make it fast,** keep the database's answer as it came, in one `Bytes`, and let `spot` say where each value starts in it. The `postgres`, `mysql` and `sqlite` drivers do this, and it's why they're quick. The three `_now` readers are for numbers that can be read straight from those bytes.

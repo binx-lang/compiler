@@ -728,6 +728,7 @@ type sqlite.Config
   sqlite.Config.journal_mode: String
   sqlite.Config.synchronous: String
   sqlite.Config.timeout: Int
+  sqlite.Config.statement_cache: Int = 100
 enum sqlite.Link
   sqlite.Link.Direct(h: Int)
   sqlite.Link.Pooled(box: Channel[Ask])
@@ -740,6 +741,10 @@ fn sqlite.Conn.query(self, sql: String, values: List[String?]) -> List[Row]!
 fn sqlite.Conn.query_with(self, sql: String, values: List[Value]) -> List[Row]!
 fn sqlite.Conn.one(self, sql: String, values: List[String?]) -> Row!
 fn sqlite.Conn.one_with(self, sql: String, values: List[Value]) -> Row!
+fn sqlite.Conn.blocks(self, sql: String, values: List[String?]) -> List[Block]!
+fn sqlite.Conn.blocks_with(self, sql: String, values: List[Value]) -> List[Block]!
+fn sqlite.Conn.one_block(self, sql: String, values: List[String?]) -> List[Block]!
+fn sqlite.Conn.one_block_with(self, sql: String, values: List[Value]) -> List[Block]!
 fn sqlite.Conn.exec(self, sql: String, values: List[String?]) -> Int!
 fn sqlite.Conn.exec_with(self, sql: String, values: List[Value]) -> Int!
 fn sqlite.Conn.insert(self, sql: String, values: List[String?]) -> Int!
@@ -773,6 +778,8 @@ type sqlite.Statement
   sqlite.Statement.timeout: Int
 fn sqlite.Statement.fetch(self, values: List[String?]) -> List[Row]!
 fn sqlite.Statement.fetch_with(self, values: List[Value]) -> List[Row]!
+fn sqlite.Statement.blocks(self, values: List[String?]) -> List[Block]!
+fn sqlite.Statement.blocks_with(self, values: List[Value]) -> List[Block]!
 fn sqlite.Statement.apply(self, values: List[String?]) -> Int!
 fn sqlite.Statement.apply_with(self, values: List[Value]) -> Int!
 fn sqlite.Statement.release(self)
@@ -788,19 +795,31 @@ fn sqlite.Row.decimal(self, name: String) -> Decimal?
 fn sqlite.Row.bool(self, name: String) -> Bool?
 fn sqlite.Row.bytes(self, name: String) -> Bytes?
 fn sqlite.Row.timestamp(self, name: String) -> time.Time?
-fn sqlite.Row.place(self, name: String) -> Int
-fn sqlite.Row.is_null(self, i: Int) -> Bool
-fn sqlite.Row.string_at(self, i: Int) -> String?
-fn sqlite.Row.int_at(self, i: Int) -> Int?
-fn sqlite.Row.float_at(self, i: Int) -> Float?
-fn sqlite.Row.decimal_at(self, i: Int) -> Decimal?
-fn sqlite.Row.bool_at(self, i: Int) -> Bool?
-fn sqlite.Row.bytes_at(self, i: Int) -> Bytes?
-fn sqlite.Row.time_at(self, i: Int) -> time.Time?
-fn sqlite.Row.json_at(self, i: Int) -> String?
-fn sqlite.Row.refused(self, i: Int, field: String, want: String) -> !
-fn sqlite.Row.missing(self, name: String, field: String) -> !
 fn sqlite.Row.columns_of(self) -> List[String]
+type sqlite.Block
+  sqlite.Block.data: Bytes
+  sqlite.Block.count: Int
+  sqlite.Block.start: Int
+fn sqlite.Block.size(self) -> Int
+fn sqlite.Block.place(self, name: String) -> Int
+fn sqlite.Block.cell(self, row: Int, column: Int) -> Int
+fn sqlite.Block.spot(self, row: Int, column: Int) -> Int
+fn sqlite.Block.direct(self, column: Int) -> Int
+fn sqlite.Block.int_now(self, spot: Int, _column: Int) -> Int
+fn sqlite.Block.bool_now(self, spot: Int, _column: Int) -> Bool
+fn sqlite.Block.float_now(self, spot: Int, _column: Int) -> Float
+fn sqlite.Block.value(self, spot: Int) -> Value
+fn sqlite.Block.string_at(self, spot: Int, _column: Int) -> String?
+fn sqlite.Block.int_at(self, spot: Int, _column: Int) -> Int?
+fn sqlite.Block.float_at(self, spot: Int, _column: Int) -> Float?
+fn sqlite.Block.decimal_at(self, spot: Int, _column: Int) -> Decimal?
+fn sqlite.Block.bool_at(self, spot: Int, _column: Int) -> Bool?
+fn sqlite.Block.bytes_at(self, spot: Int, _column: Int) -> Bytes?
+fn sqlite.Block.time_at(self, spot: Int, _column: Int) -> time.Time?
+fn sqlite.Block.json_at(self, spot: Int, column: Int) -> String?
+fn sqlite.Block.refused(self, spot: Int, column: Int, field: String, want: String) -> !
+fn sqlite.Block.missing(self, name: String, field: String) -> !
+fn sqlite.Block.columns_of(self) -> List[String]
 fn sqlite.time_text(t: time.Time) -> String
 fn sqlite.pool(path: String, size: Int) -> Conn!
 enum sqlite.Ask

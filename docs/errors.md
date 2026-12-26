@@ -920,7 +920,7 @@ error: there is no setting `@fast`
   |
 1 | @fast
   |  ^^^^
-  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills` and `@values(params, postgres)` for a database driver
+  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills(blocks)` and `@values(params, postgres)` for a database driver
 ```
 
 ### `@unchecked` doesn't know `speed`

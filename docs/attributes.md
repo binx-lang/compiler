@@ -90,6 +90,8 @@ private fn mix(h: Int, b: Int) -> Int {
 | `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. As in Rust's release builds and C | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked. As in C | a bad index reads or writes outside the list |
 | `@sql(name)`, `@html(name)`, `@code(name)` | The parameter `name` is SQL, HTML or other code: it takes only text the program wrote itself ([Text that is code](#text-that-is-code)) | none: it adds safety |
+| `@values(params, postgres)` | For a database driver: a call may leave out `params`, and the `{...}` in its SQL are the values ([Writing a driver](databases.md#writing-a-driver)) | none: it adds safety |
+| `@fills(blocks)` | For a database driver: the rows can fill a type of the caller's ([Writing a driver](databases.md#writing-a-driver)) | none |
 | `@trusted`, `@trusted(sql)`... | The function's answer counts as text the program wrote, whatever it's made of ([when to use it](#trusted-when-you-know-better)) | that check, for this answer |
 | `@unchecked` | Both `@unchecked(overflow)` and `@unchecked(bounds)` (also written `@unchecked(overflow, bounds)`) | both |
 | `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere: for code that handles money or input from outside | none: it adds safety |
@@ -210,7 +212,7 @@ fn migration(name: String) -> String! {
 #### What it doesn't do
 
 - It follows text through your program, not through other systems: SQL that a stored procedure builds is out of its sight.
-- It says where text comes from, not whether the SQL is right.
+- It says where text comes from, not whether the SQL is right. That's [another check](databases.md#sql-checked-when-it-compiles).
 - A page sent with `http.bytes(..., "text/html")`, or a `Response` built by hand, isn't checked: use `http.html`.
 - File paths aren't covered. For those, the [sandbox](sandbox.md) limits which folders the program reaches.
 - It costs nothing when the program runs: it's all done while building.

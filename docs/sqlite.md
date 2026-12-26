@@ -18,14 +18,24 @@ fn main() -> ! {
     )
     """)
 
-  let id = db.insert("insert into orders (city, cents) values (?, ?)", ["Montréal", "1295"])
+  let city = "Montréal"
+  let id = db.insert("insert into orders (city, cents) values ({city}, {1295})")
   print("order {id}")
 
-  for row in db.query("select * from orders where cents > ? order by id", ["500"]) {
-    print("{row.string("city") ?? ""}: {row.int("cents") ?? 0} cents")
+  let sales: List[Sale] = db.query("select * from orders where cents > {500} order by id")
+  for s in sales {
+    print("{s.city}: {s.cents} cents")
   }
 }
+
+type Sale {
+  id: Int
+  city: String
+  cents: Int
+}
 ```
+
+Rows fill your own types, and a `{value}` in the SQL is sent apart from it. How that works, and how the SQL is checked when it compiles, is the same for every database: see [Databases](databases.md). This page is what's special to SQLite.
 
 
 ## Opening a database
@@ -49,6 +59,7 @@ sqlite.open(":memory:")
 | `mode` | `ro`, `rw`, `rwc` | `rwc` | Read only, read and write, or read, write and create the file. |
 | `busy_timeout` | milliseconds | `5000` | How long to wait for a lock another connection holds before failing with `Conflict`. |
 | `timeout` | milliseconds, `0` for none | `0` | Stops any statement that runs longer (see [time limits](#time-limits-and-cancelling)). |
+| `statement_cache` | `0` to `10000` | `100` | How many queries a connection remembers, so that running one again doesn't prepare it again. `0`: none. |
 | `foreign_keys` | `true`, `false` | `true` | Checks `references`. SQLite's own default is off: BinX turns it on. |
 | `journal_mode` | `wal`, `delete`, `truncate`, `persist`, `memory`, `off` | `wal` | `wal` lets readers keep reading while one connection writes. |
 | `synchronous` | `off`, `normal`, `full`, `extra` | `normal` | How often SQLite waits for the disk. `normal` with `wal` is safe against a crash of the program; `full` also against a power cut. |
@@ -58,7 +69,7 @@ A setting that doesn't exist, or a value it doesn't take, fails with `Invalid` a
 
 ## Running SQL
 
-Values always go as `?` in the SQL and are passed separately: SQLite never reads them as SQL, so a name like `Robert'); drop table orders;--` is only a name. Never build SQL by joining text with values.
+Values go as a `{value}` in the SQL, or as `?` with a list, and are passed separately: SQLite never reads them as SQL, so a name like `Robert'); drop table orders;--` is only a name. Never build SQL by joining text with values.
 
 | Method | Gives |
 |---|---|
@@ -69,7 +80,9 @@ Values always go as `?` in the SQL and are passed separately: SQLite never reads
 | `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. Gives how many rows the last one changed. |
 | `db.execute(sql, values) -> Outcome!` | All three at once: `.rows`, `.affected`, `.insert_id`. |
 
-`values` is a `List[String?]`: `none` is NULL, and SQLite converts text to the column's type (`"1295"` into an `integer` column is stored as the number 1295). To pass a value with its exact type, use the `_with` version of each method (`query_with`, `one_with`, `exec_with`, `insert_with`) with a `List[sqlite.Value]`:
+You can leave out `values` when they are in the SQL: `db.exec("update orders set cents = {cents} where id = {id}")`. Each then goes with its own type.
+
+Written apart, `values` is a `List[String?]`: `none` is NULL, and SQLite converts text to the column's type (`"1295"` into an `integer` column is stored as the number 1295). To pass a value with its exact type, use the `_with` version of each method (`query_with`, `one_with`, `exec_with`, `insert_with`) with a `List[sqlite.Value]`:
 
 ```binx
 db.exec_with("insert into photos (city, size, image) values (?, ?, ?)", [
@@ -92,7 +105,7 @@ One call runs one statement. SQL with two statements (`select 1; select 2`) fail
 
 ## Reading rows
 
-Read each column by its name. Every reader gives `none` for NULL:
+The easiest way is [a type of yours](databases.md#rows-that-fill-a-type): `let sales: List[Sale] = db.query(...)`. To read a row yourself, ask for each column by its name. Every reader gives `none` for NULL:
 
 | Method | Gives |
 |---|---|
@@ -165,7 +178,7 @@ A savepoint's name has only letters, digits and `_`.
 
 ## Prepared statements
 
-A statement that runs many times can be prepared once: SQLite reads the SQL once, which is faster for big imports.
+A connection remembers the queries it ran last (`statement_cache`), so repeating one is quick without doing anything. Preparing a statement by hand saves the last bit, for big imports:
 
 ```binx
 let add = db.prepare("insert into cities (name) values (?)")?
@@ -244,6 +257,9 @@ SQLite is public domain. Its source is in the compiler's `runtime/sqlite`, with 
 | Transactions, all three modes | ✅ | ✅ | ✅ |
 | Savepoints | ✅ | ✅ (SQL) | ✅ |
 | Prepared statements | ✅ | ✅ | ✅ |
+| Repeated queries prepared once | ✅ by itself | by hand | with `prepare_cached` |
+| Rows that fill a type | ✅ | by hand (`Scan`) | by hand |
+| SQL checked against your tables when it compiles | ✅ | ❌ | ❌ |
 | Online backup | ✅ | ✅ | ✅ |
 | Time limit per statement | ✅ | ✅ (context) | ✅ (progress handler) |
 | Cancelling from elsewhere | ✅ | ✅ (context) | ✅ (interrupt handle) |

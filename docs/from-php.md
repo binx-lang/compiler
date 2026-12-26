@@ -343,7 +343,7 @@ fn main() -> ! {
 | Queues, Horizon | [`queue`](https://github.com/binx-packages/queue), over Redis, PostgreSQL, MySQL, SQS and others |
 | Mail | [`mail`](https://github.com/binx-packages/mail) |
 | Migrations | [`migrate`](https://github.com/binx-packages/migrate) |
-| `DB::`, PDO | SQLite is built in ([`sqlite`](sqlite.md)); [`postgres`](https://github.com/binx-packages/postgres) and [`mysql`](https://github.com/binx-packages/mysql) are packages |
+| `DB::`, PDO | `let users: List[User] = db.query("select * from users where city = {city}")` ([Databases](databases.md)). SQLite is built in ([`sqlite`](sqlite.md)); [`postgres`](https://github.com/binx-packages/postgres) and [`mysql`](https://github.com/binx-packages/mysql) are packages |
 | `Redis::` | [`redis`](https://github.com/binx-packages/redis) |
 | Blade | [`template`](https://github.com/binx-packages/template) |
 | `Http::` | [`http`](http-client.md), built in, with nearly the same words |

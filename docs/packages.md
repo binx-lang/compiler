@@ -456,4 +456,4 @@ Everything the package declares can be used by whoever imports it, and only the 
 
 - **A package index** to search for packages by name. Until then, packages are shared by their repository address.
 - **Private repositories** work if `git` on your computer can already reach them (SSH keys or a credential helper), using an `https://` address.
-- **Packages that need C code** (a database driver, say) will need permission by name in your `binx.json`; that comes with `unsafe` (roadmap item 28).
+- **Packages that need C code** will need permission by name in your `binx.json`; that comes with `unsafe` (roadmap item 28).

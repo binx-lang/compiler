@@ -243,13 +243,13 @@ type Conn {
   @values(values, sqlite, query_with)
   @fills(blocks)
   fn query(self, sql: String, values: List[String?]) -> List[Row]! {
-    self.execute(sql, values_of(values))?.rows()
+    self.ran(sql, values_of(values))?.rows()
   }
 
   @sql(sql)
   @fills(blocks_with)
   fn query_with(self, sql: String, values: List[Value]) -> List[Row]! {
-    self.execute(sql, values)?.rows()
+    self.ran(sql, values)?.rows()
   }
 
   // Its only row: NotFound when there's none, Conflict when there are more.
@@ -257,59 +257,59 @@ type Conn {
   @values(values, sqlite, one_with)
   @fills(one_block)
   fn one(self, sql: String, values: List[String?]) -> Row! {
-    only(self.execute(sql, values_of(values))?)?.rows()[0]
+    only(self.ran(sql, values_of(values))?)?.rows()[0]
   }
 
   @sql(sql)
   @fills(one_block_with)
   fn one_with(self, sql: String, values: List[Value]) -> Row! {
-    only(self.execute(sql, values)?)?.rows()[0]
+    only(self.ran(sql, values)?)?.rows()[0]
   }
 
   // The rows of `query` and of `one` in one Block, for the code that fills
   // a type of yours: none when there are no rows.
   @sql(sql)
   fn blocks(self, sql: String, values: List[String?]) -> List[Block]! {
-    self.execute(sql, values_of(values))?.blocks()
+    self.ran(sql, values_of(values))?.blocks()
   }
 
   @sql(sql)
   fn blocks_with(self, sql: String, values: List[Value]) -> List[Block]! {
-    self.execute(sql, values)?.blocks()
+    self.ran(sql, values)?.blocks()
   }
 
   @sql(sql)
   fn one_block(self, sql: String, values: List[String?]) -> List[Block]! {
-    only(self.execute(sql, values_of(values))?)?.blocks()
+    only(self.ran(sql, values_of(values))?)?.blocks()
   }
 
   @sql(sql)
   fn one_block_with(self, sql: String, values: List[Value]) -> List[Block]! {
-    only(self.execute(sql, values)?)?.blocks()
+    only(self.ran(sql, values)?)?.blocks()
   }
 
   // How many rows one statement inserted, updated or deleted.
   @sql(sql)
   @values(values, sqlite, exec_with)
   fn exec(self, sql: String, values: List[String?]) -> Int! {
-    self.execute(sql, values_of(values))?.affected
+    self.ran(sql, values_of(values))?.affected
   }
 
   @sql(sql)
   fn exec_with(self, sql: String, values: List[Value]) -> Int! {
-    self.execute(sql, values)?.affected
+    self.ran(sql, values)?.affected
   }
 
   // Runs an INSERT, and gives the rowid it made.
   @sql(sql)
   @values(values, sqlite, insert_with)
   fn insert(self, sql: String, values: List[String?]) -> Int! {
-    self.execute(sql, values_of(values))?.insert_id
+    self.ran(sql, values_of(values))?.insert_id
   }
 
   @sql(sql)
   fn insert_with(self, sql: String, values: List[Value]) -> Int! {
-    self.execute(sql, values)?.insert_id
+    self.ran(sql, values)?.insert_id
   }
 
   // SQL without values: one statement or several separated by `;`
@@ -344,10 +344,16 @@ type Conn {
   // it inserted.
   @sql(sql)
   fn execute(self, sql: String, values: List[Value]) -> Outcome! {
+    let ran = self.ran(sql, values)?
+    Outcome(ran.rows(), ran.affected, ran.insert_id)
+  }
+
+  @sql(sql)
+  private fn ran(self, sql: String, values: List[Value]) -> Ran! {
     match self.link {
       Pooled(box) -> {
         let c = self.lend(box)?
-        let r = c.execute(sql, values)
+        let r = c.ran(sql, values)
         c.close()
         r
       }
@@ -553,6 +559,13 @@ type Conn {
 
 // What a statement gave.
 type Outcome {
+  rows: List[Row]
+  affected: Int
+  insert_id: Int
+}
+
+// The same, its rows still in the blocks they came in.
+private type Ran {
   parts: List[Block]
   affected: Int
   insert_id: Int
@@ -586,7 +599,7 @@ type Outcome {
 }
 
 // An outcome with one row: anything else is a failure.
-private fn only(out: Outcome) -> Outcome! {
+private fn only(out: Ran) -> Ran! {
   var n = 0
   for block in out.parts {
     n += block.size()
@@ -718,7 +731,7 @@ private fn prepare_one(h: Int, sql: String) -> Int! {
   st
 }
 
-private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> Outcome! {
+private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> Ran! {
   let wanted = bx_sqlite_stmt_info(st, 1)
   if values.len() != wanted {
     return Invalid("sqlite: the SQL takes {wanted} values, got {values.len()}")
@@ -762,7 +775,7 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> O
       if blocks.len() == 0 or data.int64_le(16) > 0 {
         blocks.push(block_of(data))
       }
-      return Outcome(blocks, data.int64_le(40), data.int64_le(48))
+      return Ran(blocks, data.int64_le(40), data.int64_le(48))
     }
     blocks.push(block_of(data))
   }
@@ -809,7 +822,7 @@ type Statement {
     bx_sqlite_finalize(self.h)
   }
 
-  private fn run_with(self, values: List[Value]) -> Outcome! {
+  private fn run_with(self, values: List[Value]) -> Ran! {
     if bx_sqlite_stmt_info(self.h, 4) == 0 {
       return Unavailable("sqlite: the statement was released")
     }
