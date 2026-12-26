@@ -1,7 +1,6 @@
 // json.decode uses a field's default value when the text leaves it out.
 import json
 
-
 let CITY = "Montreal"
 
 type Line {

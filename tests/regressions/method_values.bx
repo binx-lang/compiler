@@ -1,7 +1,6 @@
 // A method of a value as a function, and plain functions where one that may fail is wanted.
 import http
 
-
 type Shop {
   name: String
   rate: Int
