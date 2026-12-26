@@ -21,6 +21,8 @@ pub struct Program {
     pub imports: HashMap<String, Vec<String>>,
     /// The same, with where each `import` is written (for warnings).
     pub import_spans: HashMap<String, Vec<(String, Span)>>,
+    /// Those that came from a folder's braces, `import controllers.{orders}`.
+    pub listed_spans: HashSet<Span>,
     /// Imports whose module has another name program-wide: inside package
     /// `money`, `import util` is module `money$util` (src/pkg.rs). Per
     /// module: name as written -> module name.
@@ -43,15 +45,30 @@ pub struct Program {
 
 /// One `import` line: `import stats`, `import math as m` (the module is
 /// called `m` in this file), or `import stats.{average, median}` (those
-/// names also work without `stats.`).
+/// names also work without `stats.`). A module in a folder has the folders
+/// before it: `import models.order`.
+#[derive(Clone)]
 pub struct Import {
+    pub folders: Vec<String>,
     pub module: String,
     pub span: Span,
     pub alias: Option<(String, Span)>,
     pub names: Vec<(String, Span)>,
+    /// It was one of the names in a folder's braces, `import models.{Order}`:
+    /// the line may bring others too.
+    pub listed: bool,
 }
 
 impl Import {
+    /// As it's written after `import`: `models.order`.
+    pub fn path(&self) -> String {
+        let mut p = self.folders.join(".");
+        if !p.is_empty() {
+            p.push('.');
+        }
+        p + &self.module
+    }
+
     /// What the file calls the module: its alias, or its name.
     pub fn written(&self) -> &str {
         self.alias

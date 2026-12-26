@@ -7,6 +7,12 @@
 //!   `stats.` in this file. `named` turns each use into `stats.average`
 //!   before checking, so the rest of the compiler sees one spelling.
 //!
+//! - `import models.order`: the file `order.bx` in the folder `models/`,
+//!   called `order`. `import controllers.{orders, clients}` brings several
+//!   files of a folder, and `import models.{Order}` a type from the file
+//!   named after it (`models/order.bx`). `find` looks for them, next to the
+//!   file that imports them first, then in the project's folder.
+//!
 //! The rules keep one name, one meaning: a name listed in braces can't
 //! also be a function, type, constant or variable of the file, two lines
 //! can't bring the same name, and nothing changes what a call means
@@ -15,9 +21,11 @@
 //! call of yours.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use crate::ast::{Expr, ExprKind, Import, Program, TypeExpr};
 use crate::diag::{Diag, Span};
+use crate::lexer::Tok;
 use crate::stdlib::STD;
 
 /// Checks one `import` line against the ones above it in the same file.
@@ -37,11 +45,30 @@ pub fn once(import: &Import, so_far: &[String]) -> Result<(), Diag> {
             ));
         }
     }
+    if !import.folders.is_empty() && import.alias.is_none() && STD.iter().any(|(n, _)| n == m) {
+        let last = import.folders.last().expect("it's in a folder");
+        return Err(
+            Diag::new(format!("`{m}` is the name of a standard module"), import.span).help(
+                format!(
+                    "give yours another name in this file, so `{m}.` always means the standard `{m}`: `import {} as {last}_{m}`",
+                    import.path()
+                ),
+            ),
+        );
+    }
     let written = import.written();
     if so_far.iter().any(|w| w == written) {
         let span = import.alias.as_ref().map_or(import.span, |(_, s)| *s);
         return Err(Diag::new(format!("`{written}` is imported twice"), span)
-            .help("each module is imported once per file: remove one of the two lines"));
+            .help(if import.folders.is_empty() {
+                "each module is imported once per file: remove one of the two lines".to_string()
+            } else {
+                format!(
+                    "remove one of the two; if they're two files, give this one another name: `import {} as {}_{written}`",
+                    import.path(),
+                    import.folders.last().expect("it's in a folder")
+                )
+            }));
     }
     let mut seen = HashSet::new();
     for (n, span) in &import.names {
@@ -51,6 +78,265 @@ pub fn once(import: &Import, so_far: &[String]) -> Result<(), Diag> {
         }
     }
     Ok(())
+}
+
+/// Where an import of your own files leads.
+pub enum Found {
+    File(PathBuf),
+    /// `import models.{Order, Client}`, `models` being a folder: one import
+    /// for each name.
+    Each(Vec<Import>),
+    Nothing,
+}
+
+/// Between a folder and what's in it, in a module's program-wide name:
+/// `models$$order` (a package's own module is `money$rates`).
+pub const IN_FOLDER: &str = "$$";
+
+/// Looks for the file an import means, in each of `places` in turn.
+/// `is_file` also knows the files an editor has open.
+pub fn find(
+    import: &Import,
+    places: &[&Path],
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Result<Found, Diag> {
+    let below = |place: &Path| {
+        let mut p = place.to_path_buf();
+        p.extend(&import.folders);
+        p
+    };
+    let a_type = |m: &str| m.starts_with(|c: char| c.is_uppercase());
+    for place in places {
+        let folder = below(place);
+        // (A Mac would open order.bx for `import models.Order`.)
+        if a_type(&import.module) && !import.folders.is_empty() {
+            break;
+        }
+        let file = folder.join(format!("{}.bx", import.module));
+        if is_file(&file) {
+            same_letters(import, &file)?;
+            return Ok(Found::File(file));
+        }
+        let inside = folder.join(&import.module);
+        if inside.is_dir() && has_code(&inside) {
+            return from_folder(import, &inside, is_file);
+        }
+    }
+    if import.folders.is_empty() {
+        return Ok(Found::Nothing);
+    }
+
+    let path = import.path();
+    let (first, m) = (&import.folders[0], &import.module);
+    let d = Diag::new(format!("module `{path}` not found"), import.span);
+    if STD.iter().any(|(n, _)| n == first) {
+        return Err(d.help(format!(
+            "`{first}` is a standard module, which has no others inside: write `import {first}`"
+        )));
+    }
+    if let Some(folder) = places
+        .iter()
+        .map(|p| below(p))
+        .find(|f| f.is_dir() && has_code(f))
+    {
+        let names = files_in(&folder);
+        if a_type(m) {
+            return Err(d.help(format!(
+                "a type goes in braces: `import {}.{{{m}}}`",
+                import.folders.join(".")
+            )));
+        }
+        return Err(
+            match crate::check::did_you_mean(m, names.iter().map(String::as_str)) {
+                Some(n) => d.help(format!("did you mean `{n}`?")),
+                None => d.help(format!(
+                    "there is no {m}.bx in {}/, which has {}",
+                    import.folders.join("/"),
+                    list(&names)
+                )),
+            },
+        );
+    }
+    Err(d.help(format!(
+        "there is no folder {}/ next to this file, nor next to the project's binx.json",
+        import.folders.join("/")
+    )))
+}
+
+/// The imports in a file that may be of another edition, or not valid yet.
+pub fn written_in(toks: &[crate::lexer::Token]) -> Vec<Import> {
+    let word = |i: usize| match toks.get(i).map(|t| &t.tok) {
+        Some(Tok::Ident(n)) => Some((n.clone(), toks[i].span)),
+        _ => None,
+    };
+    let is = |i: usize, t: &Tok| toks.get(i).is_some_and(|x| x.tok == *t);
+    let mut out = Vec::new();
+    for i in (0..toks.len()).filter(|&i| toks[i].tok == Tok::Import) {
+        let mut at = i + 1;
+        let Some((mut module, span)) = word(at) else {
+            continue;
+        };
+        let mut folders = Vec::new();
+        while let (true, Some((next, _))) = (is(at + 1, &Tok::Dot), word(at + 2)) {
+            folders.push(std::mem::replace(&mut module, next));
+            at += 2;
+        }
+        let mut names = Vec::new();
+        if is(at + 1, &Tok::Dot) && is(at + 2, &Tok::LBrace) {
+            let rest = &toks[at + 3..];
+            let inside = rest.iter().take_while(|t| t.tok != Tok::RBrace);
+            names.extend(inside.filter_map(|t| match &t.tok {
+                Tok::Ident(n) => Some((n.clone(), t.span)),
+                _ => None,
+            }));
+        }
+        out.push(Import {
+            folders,
+            module,
+            span,
+            alias: None,
+            names,
+            listed: false,
+        });
+    }
+    out
+}
+
+/// `import models...`, where `models` is a folder.
+fn from_folder(
+    import: &Import,
+    folder: &Path,
+    is_file: &dyn Fn(&Path) -> bool,
+) -> Result<Found, Diag> {
+    let path = import.path();
+    let has = files_in(folder);
+    if import.names.is_empty() {
+        let one = has.first().map_or("name", String::as_str);
+        return Err(
+            Diag::new(format!("`{path}` is a folder"), import.span).help(format!(
+                "say which of its files: `import {path}.{one}`, or several: `import {path}.{{{}}}`",
+                has.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+            )),
+        );
+    }
+    let mut folders = import.folders.clone();
+    folders.push(import.module.clone());
+    let mut out = Vec::new();
+    for (name, span) in &import.names {
+        let is_type = name.starts_with(|c: char| c.is_uppercase());
+        let module = if is_type { snake(name) } else { name.clone() };
+        if !is_file(&folder.join(format!("{module}.bx"))) {
+            let d = Diag::new(format!("there is no {path}.{module}, for `{name}`"), *span);
+            if let Some(there) = has.iter().find(|f| is_type && declares(folder, f, name)) {
+                return Err(d.help(format!(
+                    "`{name}` is in {there}.bx: write `import {path}.{there}.{{{name}}}`, or give the type its own file, {module}.bx"
+                )));
+            }
+            return Err(
+                match crate::check::did_you_mean(&module, has.iter().map(String::as_str)) {
+                    Some(n) if is_type => d.help(format!("did you mean the one in {n}.bx?")),
+                    Some(n) => d.help(format!("did you mean `{n}`?")),
+                    None => d.help(format!(
+                        "it would be in {module}.bx; the folder has {}",
+                        list(&has)
+                    )),
+                },
+            );
+        }
+        out.push(Import {
+            folders: folders.clone(),
+            module,
+            span: *span,
+            alias: None,
+            names: if is_type {
+                vec![(name.clone(), *span)]
+            } else {
+                Vec::new()
+            },
+            listed: true,
+        });
+    }
+    Ok(Found::Each(out))
+}
+
+/// macOS opens `Models/order.bx` for `models/order.bx`, and Linux doesn't:
+/// a program that builds here builds there.
+fn same_letters(import: &Import, file: &Path) -> Result<(), Diag> {
+    let Ok(real) = file.canonicalize() else {
+        return Ok(()); // open in an editor, not saved yet
+    };
+    let mut names = import.folders.clone();
+    names.push(format!("{}.bx", import.module));
+    let real: Vec<String> = real
+        .components()
+        .rev()
+        .take(names.len())
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    for (want, is) in names.iter().rev().zip(&real) {
+        if want != is && want.to_lowercase() == is.to_lowercase() {
+            return Err(
+                Diag::new(format!("it's called `{is}`, not `{want}`"), import.span)
+                    .help("write it with the same capitals: on Linux they are two different names"),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `OrderLine` is in order_line.bx, `HTTPClient` in http_client.bx.
+fn snake(name: &str) -> String {
+    let c: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for i in 0..c.len() {
+        let starts = i > 0
+            && c[i].is_uppercase()
+            && (!c[i - 1].is_uppercase() || c.get(i + 1).is_some_and(|n| n.is_lowercase()));
+        if starts && c[i - 1] != '_' {
+            out.push('_');
+        }
+        out.extend(c[i].to_lowercase());
+    }
+    out
+}
+
+/// The modules in a folder, by name.
+fn files_in(folder: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".bx")?.to_string()))
+        .filter(|n| !n.ends_with("_test") && !n.ends_with("_bench"))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Has it BinX code, itself or in a folder of its own?
+fn has_code(folder: &Path) -> bool {
+    std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|e| {
+            let p = e.path();
+            p.extension().is_some_and(|x| x == "bx") || p.is_dir() && has_code(&p)
+        })
+}
+
+fn declares(folder: &Path, module: &str, name: &str) -> bool {
+    let text = std::fs::read_to_string(folder.join(format!("{module}.bx"))).unwrap_or_default();
+    text.lines().any(|l| {
+        let mut w = l.split(|c: char| !c.is_alphanumeric() && c != '_');
+        matches!(w.next(), Some("type" | "enum")) && w.next() == Some(name)
+    })
+}
+
+fn list(names: &[String]) -> String {
+    let some: Vec<&str> = names.iter().take(12).map(String::as_str).collect();
+    let more = if names.len() > 12 { ", ..." } else { "" };
+    format!("{}{more}", some.join(", "))
 }
 
 /// `module` is already in the file, as `other`.
@@ -411,5 +697,33 @@ fn ty(
             }
         }
         TypeExpr::Known(..) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_type_has_a_file_named_after_it() {
+        for (name, file) in [
+            ("Order", "order"),
+            ("OrderLine", "order_line"),
+            ("HTTPClient", "http_client"),
+            ("ClientV2", "client_v2"),
+            ("Order_Line", "order_line"),
+            ("X", "x"),
+        ] {
+            assert_eq!(snake(name), file);
+        }
+    }
+
+    #[test]
+    fn imports_are_read_from_a_file_that_isnt_valid() {
+        let text = "import a\nimport b.c.d as e\nimport f.{G, h}\nimport\nfn (";
+        let found = written_in(&crate::lexer::lex(text, 0).unwrap_or_default());
+        let paths: Vec<String> = found.iter().map(Import::path).collect();
+        assert_eq!(paths, ["a", "b.c.d", "f"]);
+        assert_eq!(found[2].names.len(), 2);
     }
 }

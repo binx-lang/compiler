@@ -1334,7 +1334,7 @@ fn main() {
 }
 ```
 
-- `import name` first looks for a standard-library module (`http`, `json`, `fs`, `sqlite`, `time`... [all of them](stdlib.md)), then for `name.bx` in the same folder as the importing file.
+- `import name` first looks for a standard-library module (`http`, `json`, `fs`, `sqlite`, `time`... [all of them](stdlib.md)), then for `name.bx` in the same folder as the importing file, then in the project's folder (the one with `binx.json`). Files in folders are [below](#files-in-folders-import-modelsorder).
 - Use a module's types and functions through its name: `shapes.Rect` and `shapes.square`.
 - Each module is loaded once, however many files import it.
 - **An `import` that's never used is an error** (`module json is imported but never used`), as in Go, so unused imports can't pile up. `binx check --fix` removes the line.
@@ -1378,6 +1378,46 @@ fn main() {
   ```
 
 Why braces, and not every name of every import automatically? Because then a new function added to a package could silently take over a call in your file. With braces, only the names you listed are bare, and the compiler checks them all. Without braces, a function from another file is always `module.name`, so you can always tell where it comes from.
+
+### Files in folders: `import models.{Order}`
+
+When a project grows, put its files in folders. Say you have this shop:
+
+```text
+shop/
+  binx.json
+  main.bx
+  controllers/
+    orders.bx         fn show, fn store
+    clients.bx
+    admin/reports.bx
+  models/
+    order.bx          type Order
+    order_line.bx     type OrderLine
+```
+
+A dot goes into a folder:
+
+```
+import models.{Order, OrderLine}         // types, each from the file named after it
+import controllers.{orders, clients}     // files: orders.show, clients.index
+import controllers.admin.reports         // one file: reports.index
+import controllers.admin.reports as sums // the same file, called `sums` here
+import models.order.{Order, empty}       // names from one file
+```
+
+- **A capital letter means a type**, in the file named after it: `Order` is in `order.bx`, `OrderLine` in `order_line.bx`. For a type kept elsewhere, name the file: `import models.people.{Client}`.
+- **A small letter means a file**, used by its last name: `orders.show`, not `controllers.orders.show`.
+- Importing a type brings its file along: after `import models.{Order}`, `order.empty()` works too.
+- **Where BinX looks:** next to the file that has the `import`, then in the project's folder. So `controllers/orders.bx` writes `import models.{Order}`, the same as `main.bx` does.
+- Two files can have the same name in different folders. A file that needs both gives one another name: `import old.order as old_order`.
+- A standard module always wins: a folder called `http` never takes the place of `import http`.
+- Capitals must match the file's: `import Models.order` is an error on a Mac too, because it would be one on Linux.
+- A misspelled name is an error that says what the folder has.
+
+There's nothing to declare: no `namespace` line and no list of modules. The folder is the name. And a program made of folders is as fast as one in a single file.
+
+BinX doesn't ask for any folder in particular. `models` and `controllers` are the names people coming from Laravel expect; `orders/` with everything about orders inside works just as well.
 
 ### Calling a module by another name: `import math as m`
 

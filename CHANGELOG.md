@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Files in folders** ([docs](docs/language.md#files-in-folders-import-modelsorder)): `import models.{Order, OrderLine}`, `import controllers.{orders, clients}`, `import controllers.admin.reports`. Nothing to declare, and a mistake says what the folder has. A crash names the file with its folder.
 - **Rows fill your own types** ([docs](docs/databases.md#rows-that-fill-a-type)), in PostgreSQL, MySQL, MariaDB and SQLite: `let users: List[User] = db.query(...)`, `let user: User = db.one(...)`. An empty column never becomes a silent `""` or `0`.
 - **Values go inside the SQL, and stay values** ([docs](docs/databases.md#values-inside-the-sql)): `where city = {city}` is sent apart from the SQL, whatever a visitor wrote in it. Lists work too: `where id in ({ids})`.
 - **SQL is checked when it compiles** ([docs](docs/databases.md#sql-checked-when-it-compiles)), against your `migrations/` or a schema file: a misspelled column, or one that can't fill its field, stops the build. `"database"` in `binx.json` sets it, for databases you don't control.

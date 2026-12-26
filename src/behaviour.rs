@@ -172,7 +172,13 @@ pub fn owner(module: &str, std: bool, packages: &[(String, Vec<String>)]) -> i64
             .and_then(|k| permissions::KINDS.iter().position(|x| x.0 == k));
         return kind.map_or(-1, |k| -2 - k as i64);
     }
-    let first = module.split('$').next().unwrap_or(module);
+    // `money$rates` is the package money's; `money$$rates` is yours, in a
+    // folder that happens to be called money.
+    let first = match module.split_once('$') {
+        Some((_, rest)) if rest.starts_with('$') => return 0,
+        Some((first, _)) => first,
+        None => module,
+    };
     packages
         .iter()
         .position(|p| p.0 == first)

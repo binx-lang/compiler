@@ -54,6 +54,7 @@ Running a program runs `main` in a new process (section 5). The program ends whe
 1. A standard module (1.5).
 2. A package named `name` in the dependencies of the project or package that contains the importing file (`binx.json`, 1.6).
 3. The file `name.bx` in the same folder as the importing file.
+4. The file `name.bx` in the project's folder (the one with `binx.json`), or in the package's for a package's file.
 
 If none exists, the import is an error: `module `name` not found`. It is also an error when a dependency and a file `name.bx` beside the importing file both exist.
 
@@ -64,6 +65,8 @@ Rules:
 - Imports are per module. A module sees another module's declarations only if it imports that module itself. Importing a module does not make that module's own imports visible.
 - An import that the module never uses is an error in your own files: `module `json` is imported but never used`. It is not reported for the standard library or for packages.
 - There is no wildcard import. A use of another module's declaration is qualified by the module's name, unless the import lists it (below).
+
+**Folders.** `import f.g.m` imports the file `f/g/m.bx`, looked up as in steps 3 and 4 (never a standard module or a package). The module's name in the importing file is the last one, `m`, and everything said here of `import m` applies to it, aliases and listed names included. When `f.g` is a folder, `import f.g.{a, B}` is one import for each name: `a`, starting with a small letter, is `import f.g.a`; `B`, starting with a capital, is `import f.g.b.{B}`, where the file's name is `B` in small letters with `_` before each word (`OrderLine`: `order_line`, `HTTPClient`: `http_client`). A file `m.bx` is found before a folder `m`. These are errors: a folder imported whole (`` `models` is a folder ``), a path that doesn't exist (`` module `f.m` not found ``), and one written with other capitals than the file's (`` it's called `models`, not `Models` ``). Two files of the same name in different folders are different modules, with different types. A package's files are reached by that package only.
 
 **Aliases.** `import m as a` makes module `m` available under the name `a` only: `a.f()` is `m.f()`, and `m.f()` is an error (`module `m` is not imported`) unless the file also has `m` under its own name, which is itself an error (`` `m` is already imported as `a` ``): a module is imported once per file. The alias may not be the module's own name (`` `import math as math` gives `math` the name it already has ``) or the name of a standard module (`` `json` is the name of a standard module ``). Two imports may not use the same name (`` `m` is imported twice ``).
 

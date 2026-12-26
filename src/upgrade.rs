@@ -457,12 +457,13 @@ fn with_imports(f: &Path) -> Vec<PathBuf> {
     while i < out.len() {
         let text = fs::read_to_string(&out[i]).unwrap_or_default();
         if let Ok(toks) = lexer::lex(&text, 0) {
-            for w in toks.windows(2) {
-                if let (Tok::Import, Tok::Ident(m)) = (&w[0].tok, &w[1].tok) {
-                    let p = dir.join(format!("{m}.bx"));
-                    if p.is_file() && !out.contains(&p) {
-                        out.push(p);
-                    }
+            let here = out[i].parent().map(Path::to_path_buf).unwrap_or_default();
+            let mut waiting = crate::imports::written_in(&toks);
+            while let Some(import) = waiting.pop() {
+                match crate::imports::find(&import, &[&here, &dir], &|f| f.is_file()) {
+                    Ok(crate::imports::Found::File(p)) if !out.contains(&p) => out.push(p),
+                    Ok(crate::imports::Found::Each(each)) => waiting.extend(each),
+                    _ => {}
                 }
             }
         }

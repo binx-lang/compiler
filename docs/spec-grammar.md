@@ -742,7 +742,7 @@ arguments, function-type parameters) accepts one trailing comma.
 Module    = { NL } { TopItem { NL } } EOF ;
 TopItem   = Import | Function | TypeDecl | EnumDecl | Extend | Constant | Extern ;
 
-Import    = "import" IDENT [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
+Import    = "import" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
 Function  = { Setting } [ "private" ] FnSig Block Term ;
 Extern    = "extern" FnSig Term ;      (* standard library modules only *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
@@ -775,7 +775,8 @@ declared.
 
 ### 6.1 Imports
 
-`import` takes one module name, an identifier, then optionally either a
+`import` takes one module name, an identifier with the folders it is in
+before it (`models.order`), then optionally either a
 list of names in braces (the list may span lines and end with a comma) or
 `as` and a new name for the module, not both. `as` is not a keyword: it is
 an identifier this rule reads, and a reserved word everywhere else in

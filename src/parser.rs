@@ -210,10 +210,18 @@ impl Parser {
         self.ident(ctx)
     }
 
-    /// After `import`: `stats`, `math as m` or `stats.{average, median}`.
+    /// After `import`: `stats`, `math as m` or `stats.{average, median}`,
+    /// with the folders of the file before it: `models.order`.
     fn import(&mut self) -> R<Import> {
-        let (module, span) = self.ident("of the module to import")?;
+        let (mut module, mut span) = self.ident("of the module to import")?;
+        let mut folders = Vec::new();
         let mut names = Vec::new();
+        while self.at(&Tok::Dot) && matches!(self.peek_at(1), Tok::Ident(_)) {
+            self.advance();
+            let (next, at) = self.ident("of the module to import")?;
+            folders.push(std::mem::replace(&mut module, next));
+            span = span.to(at);
+        }
         if self.eat(&Tok::Dot) {
             let open = self.span();
             self.expect(
@@ -251,10 +259,12 @@ impl Parser {
             alias = Some((a, a_span));
         }
         Ok(Import {
+            folders,
             module,
             span,
             alias,
             names,
+            listed: false,
         })
     }
 

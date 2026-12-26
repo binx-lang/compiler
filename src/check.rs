@@ -2416,6 +2416,15 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     for (module, imps) in &prog.import_spans {
         for (m, span) in imps {
             if !used.contains(&(module.clone(), m.clone())) {
+                if prog.listed_spans.contains(span) {
+                    c.unused.push(Unused {
+                        module: module.clone(),
+                        diag: Diag::new(format!("module `{m}` is imported but never used"), *span)
+                            .help(format!("remove `{m}` from the braces of the `import` line")),
+                        fix: Fix::Manual,
+                    });
+                    continue;
+                }
                 c.unused.push(Unused {
                     module: module.clone(),
                     diag: Diag::new(format!("module `{m}` is imported but never used"), *span)

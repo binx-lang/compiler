@@ -36,6 +36,8 @@ pub const LOCK: &str = "binx.lock";
 
 /// A resolved project: what the compiler needs to find every module.
 pub struct Project {
+    /// The folder binx.json is in.
+    pub dir: PathBuf,
     /// The project's own edition (its binx.json's).
     pub edition: &'static str,
     /// The project's dependencies: import name -> index in `pkgs`.
@@ -1457,6 +1459,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         Some(v) => crate::dbcheck::Settings::read(v, root, &root.join(MANIFEST))?,
     };
     Ok(Some(Project {
+        dir: root.to_path_buf(),
         database,
         sandbox,
         hosts,
@@ -1885,38 +1888,49 @@ fn missing(root: &Path, m: &Manifest, only: Option<&str>) -> Result<Wants, Strin
     let Some(p) = project_for(&root.join("main.bx"))? else {
         return Ok(Vec::new());
     };
-    let mut queue: Vec<(usize, String)> = Vec::new();
+    // A package's own file, named after it.
+    let first = |i: usize| (i, p.pkgs[i].dir.join(format!("{}.bx", p.pkgs[i].name)));
+    let mut queue: Vec<(usize, PathBuf)> = Vec::new();
     for (alias, _) in &m.deps {
         if only.is_none_or(|o| o == alias) {
-            let i = p.deps[alias];
-            queue.push((i, p.pkgs[i].name.clone()));
+            queue.push(first(p.deps[alias]));
         }
     }
-    let mut seen: BTreeSet<(usize, String)> = queue.iter().cloned().collect();
+    let mut seen: BTreeSet<(usize, PathBuf)> = queue.iter().cloned().collect();
     let mut uses: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
-    while let Some((i, module)) = queue.pop() {
+    while let Some((i, file)) = queue.pop() {
         let pkg = &p.pkgs[i];
         // A file that isn't there or isn't valid is for the build to report.
-        let Ok(text) = fs::read_to_string(pkg.dir.join(format!("{module}.bx"))) else {
+        let Ok(text) = fs::read_to_string(&file) else {
             continue;
         };
         let Some((parsed, _)) = crate::lexer::lex(&text, 0)
             .ok()
-            .and_then(|t| crate::parser::parse(t, 0, &module, false).ok())
+            .and_then(|t| crate::parser::parse(t, 0, &pkg.name, false).ok())
         else {
             continue;
         };
-        for import in parsed.imports {
-            let name = import.module;
-            if crate::stdlib::STD.iter().any(|(n, _)| *n == name) {
+        let here = file.parent().unwrap_or(&pkg.dir).to_path_buf();
+        let mut waiting = parsed.imports;
+        while let Some(import) = waiting.pop() {
+            let name = import.module.clone();
+            let own = !import.folders.is_empty();
+            if !own && crate::stdlib::STD.iter().any(|(n, _)| *n == name) {
                 if let Some(kind) = crate::permissions::of_import(&name) {
                     uses.entry(pkg.name.clone()).or_default().insert(kind);
                 }
                 continue;
             }
-            let next = match pkg.deps.get(&name) {
-                Some(&j) => (j, p.pkgs[j].name.clone()),
-                None => (i, name),
+            let next = match pkg.deps.get(&name).filter(|_| !own) {
+                Some(&j) => first(j),
+                None => match crate::imports::find(&import, &[&here, &pkg.dir], &|f| f.is_file()) {
+                    Ok(crate::imports::Found::File(f)) => (i, f),
+                    Ok(crate::imports::Found::Each(each)) => {
+                        waiting.extend(each);
+                        continue;
+                    }
+                    _ => continue,
+                },
             };
             if seen.insert(next.clone()) {
                 queue.push(next);

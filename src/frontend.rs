@@ -40,6 +40,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         consts: Vec::new(),
         imports: HashMap::new(),
         import_spans: HashMap::new(),
+        listed_spans: Default::default(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
         named: HashMap::new(),
@@ -85,6 +86,11 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
             }
             let written = import.written().to_string();
             let span = import.span;
+            if !import.folders.is_empty() {
+                let d = Diag::new(format!("module `{}` not found", import.path()), span)
+                    .help("a playground program is a single file: it has no folders");
+                return Err((sm, d));
+            }
             let imp = import.module.clone();
             if let Some(other) = globals.get(&imp) {
                 return Err((sm, crate::imports::twice(&imp, other, span)));

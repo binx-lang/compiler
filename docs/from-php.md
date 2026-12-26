@@ -263,6 +263,8 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | PHP | BinX |
 |---|---|
 | `require 'shapes.php';` | `import shapes` (loads `shapes.bx` from the same folder) |
+| `use App\Models\{Order, Client};` | `import models.{Order, Client}` ([folders](language.md#files-in-folders-import-modelsorder); there's no `namespace` line) |
+| `use App\Http\Controllers\OrderController;` | `import controllers.{orders}`, then `orders.show` |
 | `use App\Services\Billing as B;` | `import billing as b`, then `b.charge(...)` |
 | `use function App\Helpers\money_format;` | `import helpers.{money_format}`, then `money_format(...)` |
 | `json_encode($user)` | `json.encode(user)` (after `import json`) |
