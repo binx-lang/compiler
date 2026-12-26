@@ -1,0 +1,762 @@
+//! Database rows that fill a type, and values written inside the SQL.
+//!
+//!   let users: List[User] = db.query("select id, name from users where city = {city}")
+//!
+//! A database driver says which of its functions do this, with two settings:
+//!
+//!   @sql(sql)
+//!   @values(params, postgres)
+//!   @fills
+//!   fn query(self, sql: String, params: List[String?]) -> List[Row]! { ... }
+//!
+//! `@fills`: what it gives, a `Row!` or a `List[Row]!`, can fill the type
+//! wanted where the call is. `@values(params, postgres)`: a call may leave
+//! out `params`, the last parameter; the `{...}` in the SQL are then values,
+//! sent apart from it, with `postgres`'s placeholders. (`mysql` and `sqlite`
+//! are the other two. A third name is the method to call instead, for a
+//! driver whose values have types: `@values(values, sqlite, query_with)`.)
+//!
+//! How it works: after the first check, which knows the types, the call
+//! becomes one with the placeholders and the list, and a hidden function
+//! written here, in BinX, turns its rows into the type: each column's place
+//! is found once, then each row is read by place. The program is checked
+//! again, so the back ends see nothing new.
+//!
+//! What a driver's `Row` must have is `NEEDS`; docs/databases.md explains it.
+
+use std::collections::HashMap;
+
+use crate::ast::*;
+use crate::check::{is_time_struct, Checked, Type};
+use crate::closures::rewritten;
+use crate::diag::Span;
+use crate::sql::{Dialect, Hole, Sent};
+
+/// A call whose rows fill a type.
+#[derive(Clone, Debug)]
+pub struct Filled {
+    pub module: String,
+    /// What the driver gives: `Row!` or `List[Row]!`.
+    pub got: Type,
+    pub many: bool,
+    /// What's wanted: `List[User]`, `User`, `User?`, `Int`.
+    pub want: Type,
+    /// Which of the type's fields have a default value.
+    pub defaults: Vec<bool>,
+}
+
+/// A call whose values are inside the SQL.
+#[derive(Clone, Debug)]
+pub struct Valued {
+    pub module: String,
+    pub dialect: Dialect,
+    /// The driver's module, for the functions that make its values.
+    pub driver: String,
+    /// The method to call, when it's another.
+    pub with: Option<String>,
+    /// Which argument the SQL is.
+    pub sql: usize,
+    /// The type of each `{value}`.
+    pub holes: Vec<Type>,
+    /// The type it's called on, and what it gives.
+    pub on: Type,
+    pub ret: Type,
+}
+
+/// The methods a driver's `Row` needs: name, parameters, result.
+pub const NEEDS: &[(&str, &[Type], &str)] = &[
+    ("place", &[Type::Str], "Int"),
+    ("is_null", &[Type::Int], "Bool"),
+    ("string_at", &[Type::Int], "String?"),
+    ("int_at", &[Type::Int], "Int?"),
+    ("float_at", &[Type::Int], "Float?"),
+    ("decimal_at", &[Type::Int], "Decimal?"),
+    ("bool_at", &[Type::Int], "Bool?"),
+    ("bytes_at", &[Type::Int], "Bytes?"),
+    ("time_at", &[Type::Int], "time.Time?"),
+    ("json_at", &[Type::Int], "String?"),
+    ("columns_of", &[], "List[String]"),
+    ("refused", &[Type::Int, Type::Str, Type::Str], "!"),
+    ("missing", &[Type::Str, Type::Str], "!"),
+];
+
+/// How a column is read into a type: the method, and what the type is called
+/// in messages.
+pub fn reader(t: &Type, chk: &dyn Fn(usize) -> bool) -> Option<(&'static str, &'static str)> {
+    Some(match t {
+        Type::Str => ("string_at", "a String"),
+        Type::Int => ("int_at", "an Int"),
+        Type::Float => ("float_at", "a Float"),
+        Type::Decimal => ("decimal_at", "a Decimal"),
+        Type::Bool => ("bool_at", "a Bool"),
+        Type::Bytes => ("bytes_at", "Bytes"),
+        Type::Struct(sid) if chk(*sid) => ("time_at", "a time.Time"),
+        _ => return None,
+    })
+}
+
+/// How a `{value}` of type `t` goes into the SQL.
+pub fn hole(t: &Type, chk: &Checked) -> Hole {
+    match t {
+        Type::Opt(x) => hole(x, chk),
+        Type::Bytes => Hole::Bytes,
+        Type::List(x) if one_value(x, &|sid| is_time_struct(&chk.structs[sid].name)) => Hole::Many,
+        _ => Hole::One,
+    }
+}
+
+/// A type whose list goes in `in ({list})`.
+pub fn one_value(t: &Type, is_time: &dyn Fn(usize) -> bool) -> bool {
+    match t {
+        Type::Str | Type::Int | Type::Float | Type::Decimal | Type::Bool => true,
+        Type::Struct(sid) => is_time(*sid),
+        _ => false,
+    }
+}
+
+/// Rewrites both; true if anything changed.
+pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
+    if chk.rows.is_empty() && chk.valued.is_empty() {
+        return false;
+    }
+    let mut made = Made {
+        chk,
+        next_id: *next_id,
+        names: HashMap::new(),
+        funcs: Vec::new(),
+        aliases: Vec::new(),
+    };
+    for f in &mut prog.funcs {
+        each_expr_in_mut(&mut f.body, &mut |e| {
+            if let Some(v) = chk.valued.get(&e.id) {
+                made.values(e, v);
+            }
+            if let Some(r) = chk.rows.get(&e.id) {
+                made.fill(e, r);
+            }
+        });
+    }
+    *next_id = made.next_id;
+    prog.funcs.append(&mut made.funcs);
+    for (module, name, target) in made.aliases {
+        let imports = prog.imports.entry(module.clone()).or_default();
+        if !imports.contains(&name) {
+            imports.push(name.clone());
+        }
+        let aliases = prog.aliases.entry(module).or_default();
+        aliases.insert(name, target);
+    }
+    true
+}
+
+struct Made<'a> {
+    chk: &'a Checked,
+    next_id: usize,
+    /// What each hidden function does, and its name.
+    names: HashMap<(String, String, Vec<Type>), String>,
+    funcs: Vec<Func>,
+    /// (module, a name it gets, the module that name means).
+    aliases: Vec<(String, String, String)>,
+}
+
+/// In the code written here, `Known3` is the type `types[3]`, and `mod2.f()`
+/// a function of the module `mods[2]`.
+#[derive(Default)]
+struct Code {
+    text: String,
+    types: Vec<Type>,
+    mods: Vec<String>,
+}
+
+impl Code {
+    fn ty(&mut self, t: &Type) -> String {
+        let n = self.types.iter().position(|x| x == t).unwrap_or_else(|| {
+            self.types.push(t.clone());
+            self.types.len() - 1
+        });
+        format!("Known{n}")
+    }
+
+    fn module(&mut self, m: &str) -> String {
+        let n = self.mods.iter().position(|x| x == m).unwrap_or_else(|| {
+            self.mods.push(m.to_string());
+            self.mods.len() - 1
+        });
+        format!("mod{n}")
+    }
+
+    fn line(&mut self, s: &str) {
+        self.text.push_str(s);
+        self.text.push('\n');
+    }
+}
+
+/// A `$` in a name, which the code written here can't have.
+const DOLLAR: &str = "_QQ_";
+
+/// A text as BinX writes it.
+fn literal(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '"' | '\\' | '{' | '}' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c => out.push(c),
+        }
+    }
+    out + "\""
+}
+
+impl Made<'_> {
+    fn is_time(&self, sid: usize) -> bool {
+        is_time_struct(&self.chk.structs[sid].name)
+    }
+
+    fn id(&mut self) -> usize {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
+        let id = self.id();
+        Expr { id, kind, span }
+    }
+
+    /// Adds the function `code` holds to `module`, and gives its name.
+    fn function(&mut self, module: &str, code: Code, span: Span) -> String {
+        let name = format!("rows${}", self.funcs.len() + 1);
+        let toks = crate::lexer::lex(&code.text, 0).expect("rows: generated code lexes");
+        let (m, n) = crate::parser::parse(toks, self.next_id, module, false)
+            .expect("rows: generated code parses");
+        self.next_id = n;
+        let mut f = m.funcs.into_iter().next().expect("rows: one function");
+        f.name = name.clone();
+        f.name_span = span;
+        let chk = self.chk;
+        let meant = |v: &str| {
+            let i = v.strip_prefix("mod")?.parse::<usize>().ok()?;
+            Some(format!("rows${}", code.mods[i]))
+        };
+        let known = |t: &mut TypeExpr| {
+            // `Known1!`: the type inside.
+            let t = match t {
+                TypeExpr::Res(Some(x), _) => &mut **x,
+                t => t,
+            };
+            let TypeExpr::Named(n, _) = t else { return };
+            // `mod2.Value`: a type of a module.
+            let of = n.split_once('.').and_then(|(m, t)| Some((meant(m)?, t)));
+            if let Some((m, t)) = of {
+                *n = format!("{m}.{t}");
+            } else if let Some(i) = n
+                .strip_prefix("Known")
+                .and_then(|i| i.parse::<usize>().ok())
+            {
+                *t = rewritten(&code.types[i], chk, span);
+            }
+        };
+        for p in &mut f.params {
+            p.span = span;
+            known(&mut p.ty);
+        }
+        if let Some(t) = &mut f.ret {
+            known(t);
+        }
+        each_expr_in_mut(&mut f.body, &mut |e| {
+            e.span = span;
+            match &mut e.kind {
+                ExprKind::Method {
+                    recv,
+                    name,
+                    name_span,
+                    ..
+                } => {
+                    *name_span = span;
+                    *name = name.replace(DOLLAR, "$");
+                    if let ExprKind::Var(v) = &mut recv.kind {
+                        if let Some(m) = meant(v) {
+                            *v = m;
+                        }
+                    }
+                }
+                ExprKind::Call {
+                    name, name_span, ..
+                } => {
+                    *name_span = span;
+                    *name = name.replace(DOLLAR, "$");
+                }
+                ExprKind::Field { name_span, .. } => *name_span = span,
+                _ => {}
+            }
+        });
+        each_block_mut(&mut f.body, true, &mut |b| {
+            for s in b.iter_mut() {
+                s.span = span;
+                if let StmtKind::Let {
+                    ty: Some(t),
+                    name_span,
+                    ..
+                } = &mut s.kind
+                {
+                    known(t);
+                    *name_span = span;
+                }
+            }
+        });
+        for m in &code.mods {
+            let alias = (module.to_string(), format!("rows${m}"), m.clone());
+            if !self.aliases.contains(&alias) {
+                self.aliases.push(alias);
+            }
+        }
+        self.funcs.push(f);
+        name
+    }
+
+    fn call(&mut self, name: String, args: Vec<Expr>, span: Span) -> ExprKind {
+        let args = args.into_iter().map(|value| Arg { name: None, value });
+        ExprKind::Call {
+            name,
+            name_span: span,
+            args: args.collect(),
+        }
+    }
+
+    // ============================================================ rows
+
+    /// `db.query(...)` becomes `rows$1(db.query(...))`.
+    fn fill(&mut self, e: &mut Expr, r: &Filled) {
+        let key = (
+            r.module.clone(),
+            "fill".to_string(),
+            vec![r.got.clone(), r.want.clone()],
+        );
+        let name = match self.names.get(&key) {
+            Some(n) => n.clone(),
+            None => {
+                let code = self.filler(r);
+                let n = self.function(&r.module, code, e.span);
+                self.names.insert(key, n.clone());
+                n
+            }
+        };
+        let kind = std::mem::replace(&mut e.kind, ExprKind::None);
+        let query = self.expr(kind, e.span);
+        e.kind = self.call(name, vec![query], e.span);
+    }
+
+    fn filler(&self, r: &Filled) -> Code {
+        let mut c = Code::default();
+        let (got, want) = (c.ty(&r.got), c.ty(&r.want));
+        c.line(&format!("fn f(got: {got}) -> {want}! {{"));
+        if r.many {
+            let Type::List(item) = &r.want else {
+                unreachable!("a list is wanted")
+            };
+            c.line("let rows = got?");
+            c.line(&format!("var out: {want} = []"));
+            c.line("if rows.len() == 0 {\nreturn out\n}");
+            c.line("let first = rows[0]");
+            let fields = self.places(&mut c, item, &r.defaults);
+            c.line("for row in rows {");
+            let value = self.values_of_row(&mut c, item, &fields);
+            c.line(&format!("out.push({value})\n}}\nout\n}}"));
+            return c;
+        }
+        let item = match &r.want {
+            Type::Opt(x) => {
+                // (No `catch` here: it's rewritten before this code is.)
+                c.line("let row = match got {\nok(r) -> r\nerr(e) -> match e.kind {\nNotFound -> return none\n_ -> return e\n}\n}");
+                (**x).clone()
+            }
+            t => {
+                c.line("let row = got?");
+                t.clone()
+            }
+        };
+        c.line("let first = row");
+        let fields = self.places(&mut c, &item, &r.defaults);
+        // `Int?`: none too when the only column is NULL.
+        let read = match (&r.want, &fields) {
+            (Type::Opt(_), None) => self.values_of_row(&mut c, &r.want, &fields),
+            _ => self.values_of_row(&mut c, &item, &fields),
+        };
+        c.line(&format!("{read}\n}}"));
+        c
+    }
+
+    /// Finds each field's column. None: one value, not a type with fields.
+    fn places(
+        &self,
+        c: &mut Code,
+        item: &Type,
+        defaults: &[bool],
+    ) -> Option<Vec<(String, Type, Option<String>)>> {
+        let sid = match item {
+            Type::Struct(sid) if !self.is_time(*sid) => *sid,
+            _ => {
+                c.line("let columns = first.columns_of().len()");
+                c.line("if columns != 1 {\nreturn Failed(\"the query gives {columns} columns, where one value was wanted\")\n}");
+                c.line("let c0 = 0");
+                return None;
+            }
+        };
+        let ty = &self.chk.structs[sid];
+        let short = ty.name.rsplit('.').next().unwrap_or(&ty.name).to_string();
+        let mut out = Vec::new();
+        for (i, (name, t)) in ty.fields.iter().enumerate() {
+            c.line(&format!("let c{i} = first.place({})", literal(name)));
+            let default = defaults[i].then(|| {
+                let m = c.module(&ty.module);
+                format!("{m}.{short}{DOLLAR}{name}{DOLLAR}default()")
+            });
+            if default.is_none() {
+                c.line(&format!(
+                    "if c{i} < 0 {{\nfirst.missing({}, {})?\n}}",
+                    literal(name),
+                    literal(&format!("{short}.{name}"))
+                ));
+            }
+            out.push((name.clone(), t.clone(), default));
+        }
+        Some(out)
+    }
+
+    /// Reads `row` into variables, and gives the expression of its value.
+    fn values_of_row(
+        &self,
+        c: &mut Code,
+        item: &Type,
+        fields: &Option<Vec<(String, Type, Option<String>)>>,
+    ) -> String {
+        let Some(fields) = fields else {
+            self.column(c, 0, item, "the value", &None);
+            return "v0".into();
+        };
+        let Type::Struct(sid) = item else {
+            unreachable!("only a type has fields")
+        };
+        let ty = &self.chk.structs[*sid];
+        let short = ty.name.rsplit('.').next().unwrap_or(&ty.name).to_string();
+        let mut given = Vec::new();
+        for (i, (name, t, default)) in fields.iter().enumerate() {
+            self.column(c, i, t, &format!("{short}.{name}"), default);
+            given.push(format!("{name}: v{i}"));
+        }
+        let m = c.module(&ty.module);
+        format!("{m}.{short}({})", given.join(", "))
+    }
+
+    /// `let v2 = ...`: column c2 of `row`, as a `t`.
+    fn column(&self, c: &mut Code, i: usize, t: &Type, field: &str, default: &Option<String>) {
+        let (inner, optional) = match t {
+            Type::Opt(x) => (&**x, true),
+            t => (t, false),
+        };
+        let whole = c.ty(t);
+        let what = literal(field);
+        let is_time = |sid: usize| self.is_time(sid);
+        let (method, want) = reader(inner, &is_time)
+            .map(|(m, w)| (m, w.to_string()))
+            .unwrap_or_else(|| ("json_at", self.shown(inner)));
+        let refuse = format!(
+            "row.refused(c{i}, {what}, {})?\npanic(\"a value was refused with no reason\")",
+            literal(&want)
+        );
+        c.line(&format!("let v{i}: {whole} = "));
+        c.text.pop();
+        if let Some(d) = default {
+            c.line(&format!("if c{i} < 0 {{\n{d}\n}} else {{"));
+        }
+        let nothing = if optional {
+            format!("if row.is_null(c{i}) {{\nnone\n}} else {{\n{refuse}\n}}")
+        } else {
+            refuse.clone()
+        };
+        if method == "json_at" {
+            let json = c.module("json");
+            let maybe = c.ty(&Type::Opt(Box::new(inner.clone())));
+            c.line(&format!(
+                "match row.json_at(c{i}) {{\nsome(text) -> {{\nlet read: {maybe} = {json}.decode(text)\nmatch read {{\nsome(v) -> v\nnone -> {{\n{refuse}\n}}\n}}\n}}\nnone -> {{\n{nothing}\n}}\n}}"
+            ));
+        } else {
+            c.line(&format!(
+                "match row.{method}(c{i}) {{\nsome(v) -> v\nnone -> {{\n{nothing}\n}}\n}}"
+            ));
+        }
+        if default.is_some() {
+            c.line("}");
+        }
+    }
+
+    /// What a type read from JSON is called in a message.
+    fn shown(&self, t: &Type) -> String {
+        match t {
+            Type::List(_) => "a List".into(),
+            Type::Map(..) => "a Map".into(),
+            Type::Struct(sid) => format!("a {}", self.chk.structs[*sid].name),
+            _ => "that".into(),
+        }
+    }
+
+    // ============================================================ values
+
+    /// `db.query("... {city}")` becomes `db.query("... $1", [city])`.
+    fn values(&mut self, e: &mut Expr, v: &Valued) {
+        let span = e.span;
+        let kind = std::mem::replace(&mut e.kind, ExprKind::None);
+        let ExprKind::Method {
+            recv,
+            name,
+            name_span,
+            mut args,
+        } = kind
+        else {
+            unreachable!("only a method has `@values`")
+        };
+        let mut text = String::new();
+        let mut given: Vec<Expr> = Vec::new();
+        let sql = args.remove(v.sql).value;
+        match sql.kind {
+            ExprKind::Str(s) => text = s,
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    match p {
+                        InterpPart::Lit(s) => text.push_str(&s),
+                        InterpPart::Expr(x) => {
+                            text.push(crate::sql::HOLE);
+                            given.push(x);
+                        }
+                    }
+                }
+            }
+            _ => unreachable!("the SQL is written there"),
+        }
+        let holes: Vec<Hole> = v.holes.iter().map(|t| hole(t, self.chk)).collect();
+        // The same variable twice is one value.
+        let same: Vec<usize> = (0..given.len())
+            .map(|i| match &given[i].kind {
+                ExprKind::Var(a) => (0..i)
+                    .find(|j| matches!(&given[*j].kind, ExprKind::Var(b) if a == b))
+                    .unwrap_or(i),
+                _ => i,
+            })
+            .collect();
+        let (sent, order) = crate::sql::placeholders(&text, v.dialect, &holes, &same);
+        let method = v.with.clone().unwrap_or(name);
+
+        if let [Sent::Text(sql_text)] = &sent[..] {
+            // Every value is there, whatever it holds: a plain list.
+            let mut items = Vec::new();
+            for n in order {
+                let value = std::mem::replace(
+                    &mut given[n],
+                    Expr {
+                        id: 0,
+                        kind: ExprKind::None,
+                        span,
+                    },
+                );
+                items.push(self.as_value(value, &v.holes[n], v));
+            }
+            let sql = self.expr(ExprKind::Str(sql_text.clone()), sql.span);
+            let list = self.expr(ExprKind::List(items), span);
+            args.insert(
+                v.sql,
+                Arg {
+                    name: None,
+                    value: sql,
+                },
+            );
+            args.push(Arg {
+                name: None,
+                value: list,
+            });
+            e.kind = ExprKind::Method {
+                recv,
+                name: method,
+                name_span,
+                args,
+            };
+            return;
+        }
+
+        // MySQL's `in (?, ?, ?)`: as many marks as the list has items, so a
+        // function of its own builds both.
+        let mut c = Code::default();
+        let on = c.ty(&v.on);
+        let ret = c.ty(&v.ret);
+        let mut params = vec![format!("on: {on}")];
+        for (i, a) in args.iter().enumerate() {
+            let t = c.ty(&self.chk.types[a.value.id]);
+            params.push(format!("a{i}: {t}"));
+        }
+        for (i, t) in v.holes.iter().enumerate() {
+            let t = c.ty(t);
+            params.push(format!("h{i}: {t}"));
+        }
+        c.line(&format!("fn f({}) -> {ret} {{", params.join(", ")));
+        c.line("var values: List[String?] = []");
+        c.line("var sql = \"\"");
+        let mut order = order.into_iter();
+        for s in &sent {
+            match s {
+                Sent::Text(t) => {
+                    c.line(&format!("sql = sql + {}", literal(t)));
+                    // Its placeholders, in order.
+                    let marks = crate::sql::read(t, v.dialect);
+                    let marks = marks.iter().filter(|t| t.kind == crate::sql::Kind::Param);
+                    for _ in marks {
+                        let n = order.next().expect("a value for each mark");
+                        let code = self.converted(&format!("h{n}"), &v.holes[n], v, &mut c);
+                        c.line(&format!("let p{n}: String? = {code}\nvalues.push(p{n})"));
+                    }
+                }
+                Sent::Marks(n) => {
+                    order.next();
+                    let item = match &v.holes[*n] {
+                        Type::List(x) => (**x).clone(),
+                        _ => unreachable!("a list"),
+                    };
+                    let code = self.converted("x", &item, v, &mut c);
+                    c.line(&format!(
+                        "for x in h{n} {{\nlet p: String? = {code}\nvalues.push(p)\n}}"
+                    ));
+                    // None at all: in nothing.
+                    c.line(&format!("if h{n}.len() == 0 {{\nsql = sql + \"select null from dual where false\"\n}} else {{\nsql = sql + \"?\" + \", ?\".repeat(h{n}.len() - 1)\n}}"));
+                }
+            }
+        }
+        let mut all: Vec<String> = (0..args.len()).map(|i| format!("a{i}")).collect();
+        all.insert(v.sql, "sql".into());
+        all.push("values".into());
+        c.line(&format!("on.{method}({})\n}}", all.join(", ")));
+        let f = self.function(&v.module, c, span);
+        let mut all = vec![*recv];
+        all.extend(args.into_iter().map(|a| a.value));
+        all.extend(given);
+        e.kind = self.call(f, all, span);
+    }
+
+    /// `x` as the driver takes it: text for PostgreSQL and MySQL, its own
+    /// `Value` for SQLite.
+    fn as_value(&mut self, x: Expr, t: &Type, v: &Valued) -> Expr {
+        let span = x.span;
+        let text = v.dialect != Dialect::Sqlite;
+        match t {
+            Type::Str if text => return x,
+            Type::Opt(i) if text && **i == Type::Str => return x,
+            Type::Int if text => {
+                return self.expr(ExprKind::Interp(vec![InterpPart::Expr(x)]), span)
+            }
+            _ => {}
+        }
+        let name = self.converter(t, v, span);
+        let kind = self.call(name, vec![x], span);
+        self.expr(kind, span)
+    }
+
+    /// The function that turns a `t` into what the driver takes.
+    fn converter(&mut self, t: &Type, v: &Valued, span: Span) -> String {
+        let key = (
+            v.module.clone(),
+            format!("{:?} {}", v.dialect, v.driver),
+            vec![t.clone()],
+        );
+        if let Some(n) = self.names.get(&key) {
+            return n.clone();
+        }
+        let mut c = Code::default();
+        let ty = c.ty(t);
+        let lite = v.dialect == Dialect::Sqlite;
+        let driver = c.module(&v.driver);
+        let value = format!("{driver}.Value");
+        let ret = if lite { &value } else { "String?" };
+        match t {
+            Type::List(i) if one_value(i, &|sid| self.is_time(sid)) => {
+                // PostgreSQL's array; a JSON list for the others.
+                let array = v.dialect == Dialect::Postgres;
+                let time = matches!(**i, Type::Struct(_));
+                let json = c.module("json");
+                c.line(&format!("fn f(x: {ty}) -> {ret} {{"));
+                let made = if array {
+                    let item = self.converted("y", i, v, &mut c);
+                    c.line(&format!("var items: List[String?] = []\nfor y in x {{\nlet item: String? = {item}\nitems.push(item)\n}}"));
+                    format!("{driver}.array(items)")
+                } else if time {
+                    c.line(&format!("var items: List[String] = []\nfor y in x {{\nitems.push({driver}.time_text(y))\n}}"));
+                    format!("{json}.encode(items)")
+                } else {
+                    format!("{json}.encode(x)")
+                };
+                c.line(&if lite {
+                    format!("{driver}.text({made})")
+                } else {
+                    made
+                });
+            }
+            _ => {
+                c.line(&format!("fn f(x: {ty}) -> {ret} {{"));
+                let code = self.converted("x", t, v, &mut c);
+                c.line(&code);
+            }
+        }
+        c.line("}");
+        let n = self.function(&v.module, c, span);
+        self.names.insert(key, n.clone());
+        n
+    }
+
+    /// The code that turns `x`, a `t`, into what the driver takes: text for
+    /// PostgreSQL and MySQL, its own `Value` for SQLite.
+    fn converted(&mut self, x: &str, t: &Type, v: &Valued, c: &mut Code) -> String {
+        let lite = v.dialect == Dialect::Sqlite;
+        let driver = c.module(&v.driver);
+        let text = |s: String| {
+            if lite {
+                format!("{driver}.text({s})")
+            } else {
+                s
+            }
+        };
+        match t {
+            Type::Str => text(x.into()),
+            Type::Int if lite => format!("{driver}.integer({x})"),
+            Type::Float if lite => format!("{driver}.real({x})"),
+            Type::Int | Type::Float | Type::Decimal => text(format!("\"{{{x}}}\"")),
+            Type::Bool if lite => format!("{driver}.integer(if {x} {{ 1 }} else {{ 0 }})"),
+            Type::Bool if v.dialect == Dialect::MySql => {
+                format!("if {x} {{ \"1\" }} else {{ \"0\" }}")
+            }
+            Type::Bool => format!("\"{{{x}}}\""),
+            Type::Bytes => match v.dialect {
+                Dialect::Sqlite => format!("{driver}.blob({x})"),
+                Dialect::MySql => format!("{x}.hex()"),
+                Dialect::Postgres => format!("{driver}.bytea({x})"),
+            },
+            Type::Struct(sid) if self.is_time(*sid) => text(format!("{driver}.time_text({x})")),
+            Type::Opt(i) => {
+                let some = self.converted("v", i, v, c);
+                let nothing = if lite {
+                    format!("{driver}.null_value()")
+                } else {
+                    "none".into()
+                };
+                format!("match {x} {{\nsome(v) -> {some}\nnone -> {nothing}\n}}")
+            }
+            Type::List(i) if one_value(i, &|sid| self.is_time(sid)) => {
+                let f = self.converter(t, v, Span::new(0, 0));
+                format!("{}({x})", f.replace('$', DOLLAR))
+            }
+            _ => {
+                let json = c.module("json");
+                text(format!("{json}.encode({x})"))
+            }
+        }
+    }
+}

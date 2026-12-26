@@ -48,11 +48,13 @@ mod records;
 mod regprio;
 mod repl;
 mod report;
+mod rows;
 mod sbom;
 mod settings;
 mod sha256;
 mod signing;
 mod skills;
+mod sql;
 mod stdlib;
 mod tags;
 mod target;
@@ -738,7 +740,10 @@ fn permissions_report(l: &Loaded) {
 /// A setting that changes what's accepted, not what the program does.
 fn for_the_check(a: &ast::Attr) -> bool {
     let code = owntext::KINDS.iter().any(|(k, _)| *k == a.name);
-    code || matches!(a.name.as_str(), "ignorable" | "trusted")
+    code || matches!(
+        a.name.as_str(),
+        "ignorable" | "trusted" | "fills" | "values"
+    )
 }
 
 fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
@@ -1479,10 +1484,12 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // `catch`, and failures passed up by themselves: rewritten into
     // `match` and `?`, then checked again, keeping the first warnings.
     // Closures become functions and structs (closures.rs).
+    // Database rows that fill a type, and values inside the SQL (rows.rs).
+    let rows = rows::lower(&mut prog, &checked, &mut next_id);
     let closures = closures::lower(&mut prog, &checked, &mut next_id);
     // List tools and `==` that need code for each type (lists.rs).
     let lists = lists::lower(&mut prog, &checked, &mut next_id);
-    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists {
+    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists | rows {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
             Ok(c) => c,

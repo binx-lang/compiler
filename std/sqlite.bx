@@ -16,6 +16,7 @@
   only into programs that import this module: BinX doesn't reimplement it.
 */
 
+import json
 import process
 import time
 
@@ -233,28 +234,35 @@ type Conn {
 
   // Rows of the statements this connection ran: the same as `query` gives.
   @sql(sql)
+  @values(values, sqlite, query_with)
+  @fills
   fn query(self, sql: String, values: List[String?]) -> List[Row]! {
     self.execute(sql, values_of(values))?.rows
   }
 
   @sql(sql)
+  @fills
   fn query_with(self, sql: String, values: List[Value]) -> List[Row]! {
     self.execute(sql, values)?.rows
   }
 
   // Its only row: NotFound when there's none, Conflict when there are more.
   @sql(sql)
+  @values(values, sqlite, one_with)
+  @fills
   fn one(self, sql: String, values: List[String?]) -> Row! {
     only(self.execute(sql, values_of(values))?.rows)
   }
 
   @sql(sql)
+  @fills
   fn one_with(self, sql: String, values: List[Value]) -> Row! {
     only(self.execute(sql, values)?.rows)
   }
 
   // How many rows one statement inserted, updated or deleted.
   @sql(sql)
+  @values(values, sqlite, exec_with)
   fn exec(self, sql: String, values: List[String?]) -> Int! {
     self.execute(sql, values_of(values))?.affected
   }
@@ -266,6 +274,7 @@ type Conn {
 
   // Runs an INSERT, and gives the rowid it made.
   @sql(sql)
+  @values(values, sqlite, insert_with)
   fn insert(self, sql: String, values: List[String?]) -> Int! {
     self.execute(sql, values_of(values))?.insert_id
   }
@@ -725,10 +734,12 @@ type Statement {
   sql: String
   timeout: Int
 
+  @fills
   fn fetch(self, values: List[String?]) -> List[Row]! {
     self.run_with(values_of(values))?.rows
   }
 
+  @fills
   fn fetch_with(self, values: List[Value]) -> List[Row]! {
     self.run_with(values)?.rows
   }
@@ -854,14 +865,112 @@ type Row {
       Integer(n) -> time.from_unix(n)
       Real(x) -> wrong_time(name, "{x}")
       Blob(_) -> wrong_time(name, "bytes")
-      Text(s) -> {
-        let iso = if s.len() == 10 { s + " 00:00:00" } else { s }
-        time.parse(iso) catch bad { wrong_time(name, s) }
-      }
+      Text(s) -> moment(s) ?? wrong_time(name, s)
     }
   }
 
   // The names of the row's columns, in order.
+  // ---------------------------------------------- by place, to fill a type
+
+  // Where the column `name` is; -1 when the row has none.
+  fn place(self, name: String) -> Int {
+    self.index[name] ?? -1
+  }
+
+  fn is_null(self, i: Int) -> Bool {
+    match self.values[i] {
+      Null -> true
+      _ -> false
+    }
+  }
+
+  // Column `i` as each type: none for NULL, and for a value that isn't one.
+  fn string_at(self, i: Int) -> String? {
+    match self.values[i] {
+      Null -> none
+      Integer(n) -> "{n}"
+      Real(x) -> "{x}"
+      Text(s) -> s
+      Blob(b) -> b.to_string()
+    }
+  }
+
+  fn int_at(self, i: Int) -> Int? {
+    match self.values[i] {
+      Integer(n) -> n
+      Text(s) -> s.trim().to_int()
+      Real(x) -> {
+        let n = x.to_int() ?? 0
+        n.to_float() == x ? n : none
+      }
+      _ -> none
+    }
+  }
+
+  fn float_at(self, i: Int) -> Float? {
+    match self.values[i] {
+      Real(x) -> x
+      Integer(n) -> n.to_float()
+      Text(s) -> s.trim().to_float()
+      _ -> none
+    }
+  }
+
+  fn decimal_at(self, i: Int) -> Decimal? {
+    match self.values[i] {
+      Integer(n) -> n.to_decimal()
+      Text(s) -> s.trim().to_decimal()
+      Real(x) -> "{x}".to_decimal()
+      _ -> none
+    }
+  }
+
+  fn bool_at(self, i: Int) -> Bool? {
+    match self.values[i] {
+      Integer(n) -> n == 0 or n == 1 ? n == 1 : none
+      _ -> none
+    }
+  }
+
+  fn bytes_at(self, i: Int) -> Bytes? {
+    match self.values[i] {
+      Blob(b) -> b
+      Text(s) -> s.to_bytes()
+      _ -> none
+    }
+  }
+
+  fn time_at(self, i: Int) -> time.Time? {
+    match self.values[i] {
+      Text(s) -> moment(s)
+      Integer(n) -> time.from_unix(n)
+      _ -> none
+    }
+  }
+
+  // JSON text, for a list, a Map or a type of yours.
+  fn json_at(self, i: Int) -> String? {
+    self.string_at(i)
+  }
+
+  // Why column `i` can't fill `field`. It doesn't say what the value is:
+  // messages end up in logs, and it could be a password.
+  fn refused(self, i: Int, field: String, want: String) -> ! {
+    let name = self.names[i]
+    let holds = match self.values[i] {
+      Null -> return Failed("sqlite: column \"{name}\" is empty (NULL) in a row, and {field} must have a value")
+      Integer(_) -> "a whole number"
+      Real(_) -> "a number"
+      Text(_) -> "text"
+      Blob(_) -> "bytes"
+    }
+    return Failed("sqlite: column \"{name}\" holds {holds} that can't be read as {want}, for {field}")
+  }
+
+  fn missing(self, name: String, field: String) -> ! {
+    return Failed("sqlite: the query gives no column \"{name}\", which {field} needs (it gives {self.names.join(", ")})")
+  }
+
   fn columns_of(self) -> List[String] {
     self.names
   }
@@ -872,6 +981,23 @@ type Row {
       none -> panic("sqlite: no column \"{name}\" in this row (its columns: {self.names.join(", ")})")
     }
   }
+}
+
+// The moment a text says, read as UTC; none when it isn't one.
+private fn moment(s: String) -> time.Time? {
+  let iso = if s.len() == 10 { s + " 00:00:00" } else { s }
+  match time.parse(iso) {
+    ok(t) -> t
+    err(_) -> none
+  }
+}
+
+// A moment as SQLite's own functions write it ("2026-12-20 14:30:00", in
+// UTC), so it compares right with `current_timestamp`. A fraction of a
+// second only when there is one.
+fn time_text(t: time.Time) -> String {
+  let u = t.utc()
+  u.format(u.nanosecond() == 0 ? "YYYY-MM-DD HH:mm:ss" : "YYYY-MM-DD HH:mm:ss.SSSSSS")
 }
 
 private fn wrong_string(name: String, got: String, want: String) -> String {

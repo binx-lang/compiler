@@ -158,9 +158,10 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     }
     let failure_report = failures::analyze(&prog, &checked, &sm);
     // Closures become functions; failures are rewritten too.
+    let rows = crate::rows::lower(&mut prog, &checked, &mut next_id);
     let closures = crate::closures::lower(&mut prog, &checked, &mut next_id);
     let lists = crate::lists::lower(&mut prog, &checked, &mut next_id);
-    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists {
+    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists | rows {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
             Ok(c) => c,

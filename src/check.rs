@@ -1095,6 +1095,10 @@ pub struct Checked {
     pub adapted: HashMap<usize, Adapted>,
     /// `req.validated()`, by expression: what `closures::lower` makes of it.
     pub filled: HashMap<usize, Filled>,
+    /// Database queries whose rows fill a type, and those with their values
+    /// inside the SQL, by expression: `rows::lower` rewrites both.
+    pub rows: HashMap<usize, crate::rows::Filled>,
+    pub valued: HashMap<usize, crate::rows::Valued>,
     /// What `extend` added: the functions of each type and method name.
     pub extended: HashMap<(Type, String), Vec<String>>,
     /// Arguments passed to a `Json` parameter: the type to encode.
@@ -1786,6 +1790,15 @@ struct Checker {
     filled: HashMap<usize, Filled>,
     /// The type that `req.validated()` reads, from where its value goes.
     fill_want: Option<Type>,
+    /// The same for a database query: the call, and the type.
+    row_want: Option<(usize, Type)>,
+    /// The functions marked `@fills`, and those marked `@values`.
+    fills: HashSet<String>,
+    /// The row types they give, and where `@fills` is.
+    row_types: Vec<(usize, Span)>,
+    takes_values: HashMap<String, ValueMark>,
+    rows: HashMap<usize, crate::rows::Filled>,
+    valued: HashMap<usize, crate::rows::Valued>,
     extended: HashMap<(Type, String), Vec<String>>,
     /// The closures being checked, innermost last.
     frames: std::cell::RefCell<Vec<Frame>>,
@@ -1852,6 +1865,15 @@ pub struct Adapted {
     pub method: bool,
 }
 
+/// `@values(params, postgres)` above a driver's method.
+#[derive(Clone, Debug)]
+struct ValueMark {
+    dialect: crate::sql::Dialect,
+    /// Which argument is the SQL, not counting `self`.
+    sql: usize,
+    with: Option<String>,
+}
+
 /// `req.validated()` or `req.query_values()`: a type filled with what a
 /// visitor sent.
 #[derive(Clone, Debug)]
@@ -1863,6 +1885,16 @@ pub struct Filled {
     pub shape: String,
     /// From the address's query string, not the body.
     pub query: bool,
+}
+
+/// The call that `e` is, itself or under a `?` or a `catch`.
+fn call_in(e: &Expr) -> Option<usize> {
+    match &e.kind {
+        ExprKind::Try(x) => call_in(x),
+        ExprKind::Catch { value, .. } => call_in(value),
+        ExprKind::Method { .. } => Some(e.id),
+        _ => None,
+    }
 }
 
 /// The call that fills a type in `e`: itself, or under a `?` or a `catch`.
@@ -1928,6 +1960,12 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         adapted: HashMap::new(),
         filled: HashMap::new(),
         fill_want: None,
+        row_want: None,
+        fills: HashSet::new(),
+        row_types: Vec::new(),
+        takes_values: HashMap::new(),
+        rows: HashMap::new(),
+        valued: HashMap::new(),
         extended: HashMap::new(),
         made: false,
         own_methods: prog
@@ -2307,6 +2345,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         }
         let sym = symbol(&f.module, &f.name, f.is_extern);
         let order = c.sigs.len();
+        let fkey = key.clone();
         c.sigs.insert(
             key,
             Sig {
@@ -2323,7 +2362,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         if f.attr("ignorable").is_some() {
             c.ignorable.insert(sym);
         }
+        c.driver_marks(f, &fkey)?;
     }
+    c.row_types_are_whole()?;
 
     match prog
         .funcs
@@ -2417,6 +2458,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         closures: c.closures,
         adapted: c.adapted,
         filled: c.filled,
+        rows: c.rows,
+        valued: c.valued,
         extended: c.extended,
         json: c.json,
         json_reveal: c.json_reveal,
@@ -3468,6 +3511,7 @@ impl Checker {
                 if fill_call(e) {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
                 }
+                self.want_rows(e, w);
                 if let Some(args) = self.json_decode_call(e) {
                     self.json_decode(e, args, w, "the result")?;
                     result = w.clone();
@@ -3986,6 +4030,7 @@ impl Checker {
         if fill_call(e) {
             self.fill_want = Some(self.result_of(want).unwrap_or(want).clone());
         }
+        self.want_rows(e, want);
         let t = self.expr(e, true)?;
         self.fits(e, t, want, what)
     }
@@ -5843,6 +5888,12 @@ impl Checker {
             ufcs: recv.is_some(),
         });
         let given = args.len() + recv.is_some() as usize;
+        if let (Some(r), true) = (recv, params.len() == given + 1) {
+            if let Some(mark) = self.takes_values.get(key).cloned() {
+                self.values_in_sql(e, r, args, &params, &ret, &mark, shown)?;
+                return self.rows_as_wanted(e, key, ret);
+            }
+        }
         if params.len() != given {
             // A method counts what's in its parentheses, not `self`.
             if let Some(m) = &sig.method {
@@ -5918,7 +5969,309 @@ impl Checker {
                 &format!("argument {} of `{shown}`", i + 1 + skip),
             )?;
         }
-        Ok(ret)
+        self.rows_as_wanted(e, key, ret)
+    }
+
+    // ------------------------------------------------ database queries (rows.rs)
+
+    /// Remembers that `e`, if it's a call, goes where a `want` does.
+    fn want_rows(&mut self, e: &Expr, want: &Type) {
+        if let (false, Some(id)) = (self.fills.is_empty(), call_in(e)) {
+            self.row_want = Some((id, self.result_of(want).unwrap_or(want).clone()));
+        }
+    }
+
+    /// `@fills` and `@values(...)` above a driver's function: checked where
+    /// they're written.
+    fn driver_marks(&mut self, f: &Func, key: &str) -> R<()> {
+        if let Some(a) = f.attr("fills") {
+            let ret = self.sigs[key].ret.clone();
+            let row = self.row_given(&ret).map(|(row, _)| row);
+            let Some(Type::Struct(sid)) = row else {
+                return Err(Diag::new(format!("`@fills` is for a function that gives rows, and `{}` gives {}", f.shown(), self.tn(&ret)), a.span)
+                    .help("it gives a `Row!` or a `List[Row]!`, with `Row` a type of yours that has the methods in docs/databases.md"));
+            };
+            self.row_types.push((sid, a.span));
+            self.fills.insert(key.to_string());
+        }
+        let Some(a) = f.attr("values") else {
+            return Ok(());
+        };
+        let bad = |why: String| {
+            Diag::new(why, a.span).help("write `@values(params, postgres)`: the last parameter, a list of values, and whose placeholders to use (`postgres`, `mysql` or `sqlite`); then, if it's another one, the method that takes the values")
+        };
+        let [name, dialect, rest @ ..] = &a.args[..] else {
+            return Err(bad("`@values` needs a parameter and a database".into()));
+        };
+        if f.params.last().is_none_or(|p| p.name != *name) {
+            return Err(bad(format!(
+                "`{name}` isn't the last parameter of `{}`",
+                f.shown()
+            )));
+        }
+        let Some(dialect) = crate::sql::Dialect::named(dialect) else {
+            return Err(bad(format!(
+                "`@values` doesn't know the database `{dialect}`"
+            )));
+        };
+        let sql = f.attr("sql").and_then(|s| s.args.first());
+        let sql = sql.and_then(|s| f.params.iter().position(|p| p.name == *s));
+        let (Some(sql), true) = (sql, f.method.is_some()) else {
+            return Err(bad(format!(
+                "`@values` goes on a method that has `@sql(...)` too, and `{}` isn't one",
+                f.shown()
+            )));
+        };
+        self.takes_values.insert(
+            key.to_string(),
+            ValueMark {
+                dialect,
+                sql: sql - 1,
+                with: rest.first().cloned(),
+            },
+        );
+        Ok(())
+    }
+
+    /// A driver's row type has what filling a type needs.
+    fn row_types_are_whole(&self) -> R<()> {
+        for (sid, span) in &self.row_types {
+            let row = Type::Struct(*sid);
+            for (name, params, ret) in crate::rows::NEEDS {
+                let sig = self.method_name(&row, name).and_then(|k| self.sigs.get(&k));
+                if sig.is_some_and(|s| s.params[1..] == **params && self.tn(&s.ret) == *ret) {
+                    continue;
+                }
+                let mut ps = vec!["self".to_string()];
+                ps.extend(params.iter().map(|p| match p {
+                    Type::Int => "i: Int".to_string(),
+                    _ => "name: String".to_string(),
+                }));
+                return Err(Diag::new(
+                    format!(
+                        "`@fills` needs `{}` to have the method `{name}`",
+                        self.tn(&row)
+                    ),
+                    *span,
+                )
+                .help(format!(
+                    "add `fn {name}({}) -> {ret}`: docs/databases.md says what each one does",
+                    ps.join(", ")
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// `Row!` or `List[Row]!`: the Row, and whether it's a list.
+    fn row_given(&self, ret: &Type) -> Option<(Type, bool)> {
+        match self.result_of(ret)? {
+            Type::List(x) if matches!(**x, Type::Struct(_)) => Some(((**x).clone(), true)),
+            x @ Type::Struct(_) => Some((x.clone(), false)),
+            _ => None,
+        }
+    }
+
+    /// What a call gives where a type is wanted: that type, when the
+    /// function's rows can fill it.
+    fn rows_as_wanted(&mut self, e: &Expr, key: &str, ret: Type) -> R<Type> {
+        let want = match &self.row_want {
+            Some((id, _)) if *id == e.id => self.row_want.take().map(|(_, t)| t),
+            _ => None,
+        };
+        let (Some(want), true) = (want, self.fills.contains(key)) else {
+            return Ok(ret);
+        };
+        let Some((row, many)) = self.row_given(&ret) else {
+            return Ok(ret);
+        };
+        let given = if many {
+            Type::List(Box::new(row.clone()))
+        } else {
+            row.clone()
+        };
+        // Its rows as they are; or a type that says nothing.
+        let as_is = want == given || want == Type::Opt(Box::new(given)) || contains_never(&want);
+        if as_is || want == Type::Unit {
+            return Ok(ret);
+        }
+        let item = match (&want, many) {
+            (Type::List(x), true) => (**x).clone(),
+            (_, true) => {
+                return Err(Diag::new(
+                    format!(
+                        "this gives a list of rows, and {} is wanted here",
+                        self.tn(&want)
+                    ),
+                    e.span,
+                )
+                .help(format!(
+                    "a list is `List[{}]`; for one row, call `one`",
+                    self.tn(&want)
+                )));
+            }
+            (Type::Opt(x), false) => (**x).clone(),
+            (t, false) => t.clone(),
+        };
+        if let (Type::List(x), false) = (&item, many) {
+            if matches!(**x, Type::Struct(_)) {
+                return Err(Diag::new(
+                    format!("this gives one row, and {} is wanted here", self.tn(&want)),
+                    e.span,
+                )
+                .help("for a list, call `query`"));
+            }
+        }
+        let is_time = |sid: usize| is_time_struct(&self.structs[sid].name);
+        let mut defaults = Vec::new();
+        match &item {
+            Type::Struct(sid) if !is_time(*sid) && self.structs[*sid].case_of.is_none() => {
+                let ty = &self.structs[*sid];
+                let short = ty.name.rsplit('.').next().unwrap_or(&ty.name);
+                for (name, t) in &ty.fields {
+                    self.from_column(t).map_err(|bad| {
+                        Diag::new(
+                            format!("`{}.{name}` can't be read from a column: it's {bad}", self.tn(&item)),
+                            e.span,
+                        )
+                        .help("a field can be text, a number, Bool, Bytes, time.Time, or an optional of those (`String?`); a list, a Map or another type of yours is read from a JSON column")
+                    })?;
+                    let hidden = qualify(&ty.module, &crate::defaults::hidden(short, name));
+                    defaults.push(self.sigs.contains_key(&hidden));
+                }
+                if ty.fields.is_empty() {
+                    return Err(Diag::new(format!("{} has no fields to fill", self.tn(&item)), e.span)
+                        .help("give it a field for each column, with the column's name"));
+                }
+            }
+            t => self.from_column(t).map_err(|bad| {
+                Diag::new(format!("a row can't be read as {bad}"), e.span)
+                    .help("ask for a type of yours with a field for each column, or, for a query with one column, its value: `let count: Int = db.one(\"select count(*) from orders\")`")
+            })?,
+        }
+        self.rows.insert(
+            e.id,
+            crate::rows::Filled {
+                module: self.module.clone(),
+                got: ret,
+                many,
+                want: want.clone(),
+                defaults,
+            },
+        );
+        Ok(self.result_type(want))
+    }
+
+    /// Can one column's value be a `t`? Err says what `t` is.
+    fn from_column(&self, t: &Type) -> Result<(), String> {
+        let is_time = |sid: usize| is_time_struct(&self.structs[sid].name);
+        let inner = match t {
+            Type::Opt(x) => &**x,
+            t => t,
+        };
+        if crate::rows::reader(inner, &is_time).is_some() {
+            return Ok(());
+        }
+        match inner {
+            Type::List(_) | Type::Map(..) | Type::Struct(_) => {
+                self.encodable(inner, &mut Vec::new())
+            }
+            _ => Err(self.tn(t)),
+        }
+    }
+
+    /// `db.query("... where city = {city}")`: the `{...}` are values, sent
+    /// apart from the SQL.
+    #[allow(clippy::too_many_arguments)]
+    fn values_in_sql(
+        &mut self,
+        e: &Expr,
+        recv: &Expr,
+        args: &[Arg],
+        params: &[Type],
+        ret: &Type,
+        mark: &ValueMark,
+        shown: &str,
+    ) -> R<()> {
+        use crate::sql::Misplaced;
+        for (i, (a, p)) in args.iter().zip(&params[1..]).enumerate() {
+            if i != mark.sql {
+                self.coerce(&a.value, p, &format!("argument {} of `{shown}`", i + 1))?;
+            }
+        }
+        let sql = &args[mark.sql].value;
+        let mut text = String::new();
+        let mut given: Vec<&Expr> = Vec::new();
+        match &sql.kind {
+            ExprKind::Str(s) => text.push_str(s),
+            ExprKind::Interp(parts) => {
+                for p in parts {
+                    match p {
+                        InterpPart::Lit(s) => text.push_str(&s.replace(crate::sql::HOLE, " ")),
+                        InterpPart::Expr(x) => {
+                            text.push(crate::sql::HOLE);
+                            given.push(x);
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.coerce(sql, &Type::Str, &format!("the SQL of `{shown}`"))?;
+                return Err(Diag::new(
+                    format!("`{shown}` needs its list of values here, since the SQL isn't written in the call"),
+                    e.span,
+                )
+                .help("add the list, `[]` if the SQL takes none; or write the SQL in the call, with its values in it: `where city = {city}`"));
+            }
+        }
+        self.types[sql.id] = Type::Str;
+        let mut holes = Vec::new();
+        for x in &given {
+            let t = self.expr(x, true)?;
+            self.from_column(&t).map_err(|bad| {
+                Diag::new(format!("{bad} can't be a value in SQL"), x.span)
+                    .help("a value is text, a number, Bool, Bytes, time.Time, an optional of those, or a list of them for `in ({ids})`; other types are sent as JSON text")
+            })?;
+            holes.push(t);
+        }
+        let list = match mark.dialect {
+            crate::sql::Dialect::Postgres => "$1",
+            _ => "?",
+        };
+        match crate::sql::misplaced(&text, mark.dialect) {
+            None => {}
+            Some(Misplaced::Param(..)) => {
+                return Err(Diag::new(format!("the SQL has a `{list}`, but `{shown}` got no list of values"), sql.span)
+                    .help("put the value where it goes, `where city = {city}`, or give the list after the SQL"));
+            }
+            Some(Misplaced::Quoted(n)) => {
+                return Err(Diag::new("this value is inside quotes, where the database reads only text", given[n].span)
+                    .help("take the quotes away: `where city = {city}`; for a part of a text, build it first: `let start = \"{name}%\"`, then `where name like {start}`"));
+            }
+            Some(Misplaced::Name(n, place)) => {
+                return Err(Diag::new(format!("a value can't go {place}: the database needs a name there"), given[n].span)
+                    .help(format!("write the name in the SQL. To choose between some, take a text of your own for each (`let order = if newest {{ \"id desc\" }} else {{ \"id\" }}`) and give the list of values too: then every `{{...}}` is part of the SQL, and the values go in the list (`{list}`)")));
+            }
+        }
+        let on = self.types[recv.id].clone();
+        let driver = match &on {
+            Type::Struct(sid) => self.structs[*sid].module.clone(),
+            _ => String::new(),
+        };
+        self.valued.insert(
+            e.id,
+            crate::rows::Valued {
+                module: self.module.clone(),
+                dialect: mark.dialect,
+                driver,
+                with: mark.with.clone(),
+                sql: mark.sql,
+                holes,
+                on,
+                ret: ret.clone(),
+            },
+        );
+        Ok(())
     }
 
     /// Code here may call `module`'s `private fn`s: its own, or the ones of

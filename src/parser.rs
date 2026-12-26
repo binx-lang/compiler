@@ -1492,7 +1492,8 @@ impl Parser {
                 }
                 self.expect(Tok::RParen, "to close the setting's parentheses")?;
             }
-            let code = crate::owntext::KINDS.iter().any(|(k, _)| *k == name);
+            // (`@values(params, postgres)` is checked by check.rs.)
+            let code = name == "values" || crate::owntext::KINDS.iter().any(|(k, _)| *k == name);
             let allowed: &[&str] = match name.as_str() {
                 "unchecked" => &["overflow", "bounds"],
                 "trusted" => &["sql", "html", "code"],
@@ -1506,10 +1507,10 @@ impl Parser {
                     }
                     &[]
                 }
-                "inline" | "noinline" | "cold" | "checked" | "ignorable" => &[],
+                "inline" | "noinline" | "cold" | "checked" | "ignorable" | "fills" => &[],
                 _ => {
                     return Err(Diag::new(format!("there is no setting `@{name}`"), span).help(
-                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), and `@trusted` (its answer counts as such text)",
+                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills` and `@values(params, postgres)` for a database driver",
                     ))
                 }
             };
