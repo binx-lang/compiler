@@ -252,6 +252,10 @@ impl Server {
                     let split = matches!(u.fix, crate::check::Fix::Wrap(_));
                     add(&l.sm, &u.diag, if split { 0 } else { 1 });
                 }
+                for d in &l.sql_mistakes {
+                    let stops = l.sql_mode == crate::dbcheck::Mode::Error;
+                    add(&l.sm, d, if stops { 0 } else { 2 });
+                }
                 for d in ide::zone_warnings(&view(&l)) {
                     add(&l.sm, &d, 2);
                 }

@@ -73,6 +73,8 @@ pub struct Project {
     pub behaviour: Option<(crate::behaviour::Behaviour, crate::behaviour::Mode)>,
     /// `"processes": {"channels": "sized"}`: every channel needs a size.
     pub sized_channels: bool,
+    /// `"database"`: what the SQL is checked against (src/dbcheck.rs).
+    pub database: crate::dbcheck::Settings,
 }
 
 /// The build profiles: the checks each language's usual fast build makes,
@@ -1450,7 +1452,12 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         None => None,
         Some(v) => Some(traps(v, &root.join(MANIFEST))?),
     };
+    let database = match manifest.json.get("database") {
+        None => crate::dbcheck::Settings::by_default(root),
+        Some(v) => crate::dbcheck::Settings::read(v, root, &root.join(MANIFEST))?,
+    };
     Ok(Some(Project {
+        database,
         sandbox,
         hosts,
         traps,

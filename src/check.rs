@@ -1095,6 +1095,8 @@ pub struct Checked {
     pub adapted: HashMap<usize, Adapted>,
     /// `req.validated()`, by expression: what `closures::lower` makes of it.
     pub filled: HashMap<usize, Filled>,
+    /// The SQL written in calls of a database driver, for `dbcheck`.
+    pub queries: Vec<crate::dbcheck::Query>,
     /// Database queries whose rows fill a type, and those with their values
     /// inside the SQL, by expression: `rows::lower` rewrites both.
     pub rows: HashMap<usize, crate::rows::Filled>,
@@ -1533,7 +1535,7 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
 /// The candidate closest to `name` (a likely typo), if one is close enough:
 /// at most 1 edit for short names, 2 for longer ones.
-fn did_you_mean<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+pub fn did_you_mean<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     let limit = if name.chars().count() <= 4 { 1 } else { 2 };
     candidates
         .filter(|c| *c != name)
@@ -1543,17 +1545,23 @@ fn did_you_mean<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Op
         .map(|(_, c)| c)
 }
 
-/// Levenshtein distance, ignoring case (`Total` and `total` are 0 apart).
+/// Levenshtein distance, ignoring case (`Total` and `total` are 0 apart),
+/// with two letters swapped (`nmae`) as one mistake.
 fn edit_distance(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.to_lowercase().chars().collect();
     let b: Vec<char> = b.to_lowercase().chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
+    let mut above = row.clone();
     for (i, ca) in a.iter().enumerate() {
+        let two_above = std::mem::replace(&mut above, row.clone());
         let mut prev = row[0];
         row[0] = i + 1;
         for (j, cb) in b.iter().enumerate() {
             let cur = row[j + 1];
             row[j + 1] = (prev + (ca != cb) as usize).min(row[j] + 1).min(cur + 1);
+            if i > 0 && j > 0 && *ca == b[j - 1] && a[i - 1] == *cb {
+                row[j + 1] = row[j + 1].min(two_above[j - 1] + 1);
+            }
             prev = cur;
         }
     }
@@ -1797,6 +1805,11 @@ struct Checker {
     /// The row types they give, and where `@fills` is.
     row_types: Vec<(usize, Span)>,
     takes_values: HashMap<String, ValueMark>,
+    queries: Vec<crate::dbcheck::Query>,
+    /// Which parameter of a method is SQL (not counting `self`), and which
+    /// database a driver's type speaks to.
+    sql_params: HashMap<String, usize>,
+    speaks: HashMap<Type, crate::sql::Dialect>,
     rows: HashMap<usize, crate::rows::Filled>,
     valued: HashMap<usize, crate::rows::Valued>,
     extended: HashMap<(Type, String), Vec<String>>,
@@ -1966,6 +1979,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         takes_values: HashMap::new(),
         rows: HashMap::new(),
         valued: HashMap::new(),
+        queries: Vec::new(),
+        sql_params: HashMap::new(),
+        speaks: HashMap::new(),
         extended: HashMap::new(),
         made: false,
         own_methods: prog
@@ -2458,6 +2474,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         closures: c.closures,
         adapted: c.adapted,
         filled: c.filled,
+        queries: c.queries,
         rows: c.rows,
         valued: c.valued,
         extended: c.extended,
@@ -5891,6 +5908,7 @@ impl Checker {
         if let (Some(r), true) = (recv, params.len() == given + 1) {
             if let Some(mark) = self.takes_values.get(key).cloned() {
                 self.values_in_sql(e, r, args, &params, &ret, &mark, shown)?;
+                self.query_written(e, key, r, args);
                 return self.rows_as_wanted(e, key, ret);
             }
         }
@@ -5969,10 +5987,51 @@ impl Checker {
                 &format!("argument {} of `{shown}`", i + 1 + skip),
             )?;
         }
+        if let Some(r) = recv {
+            self.query_written(e, key, r, args);
+        }
         self.rows_as_wanted(e, key, ret)
     }
 
     // ------------------------------------------------ database queries (rows.rs)
+
+    /// Keeps the SQL written in a call of a driver, to check it.
+    fn query_written(&mut self, e: &Expr, key: &str, recv: &Expr, args: &[Arg]) {
+        let Some(&at) = self.sql_params.get(key) else {
+            return;
+        };
+        let on = &self.types[recv.id];
+        let Some(&dialect) = self.speaks.get(on) else {
+            return;
+        };
+        let Some(sql) = args.get(at) else { return };
+        let mut text = String::new();
+        let mut holes = Vec::new();
+        match &sql.value.kind {
+            ExprKind::Str(s) => text.push_str(s),
+            ExprKind::Interp(parts) if self.valued.contains_key(&e.id) => {
+                for p in parts {
+                    match p {
+                        InterpPart::Lit(s) => text.push_str(&s.replace(crate::sql::HOLE, " ")),
+                        InterpPart::Expr(x) => {
+                            text.push(crate::sql::HOLE);
+                            holes.push((x.span, self.types[x.id].clone()));
+                        }
+                    }
+                }
+            }
+            // Made of pieces: it isn't known here.
+            _ => return,
+        }
+        self.queries.push(crate::dbcheck::Query {
+            id: e.id,
+            module: self.module.clone(),
+            dialect,
+            text,
+            span: sql.value.span,
+            holes,
+        });
+    }
 
     /// Remembers that `e`, if it's a call, goes where a `want` does.
     fn want_rows(&mut self, e: &Expr, want: &Type) {
@@ -5994,6 +6053,11 @@ impl Checker {
             self.row_types.push((sid, a.span));
             self.fills.insert(key.to_string());
         }
+        let sql = f.attr("sql").and_then(|s| s.args.first());
+        let sql = sql.and_then(|s| f.params.iter().position(|p| p.name == *s));
+        if let (Some(at), Some(_)) = (sql, &f.method) {
+            self.sql_params.insert(key.to_string(), at - 1);
+        }
         let Some(a) = f.attr("values") else {
             return Ok(());
         };
@@ -6014,14 +6078,14 @@ impl Checker {
                 "`@values` doesn't know the database `{dialect}`"
             )));
         };
-        let sql = f.attr("sql").and_then(|s| s.args.first());
-        let sql = sql.and_then(|s| f.params.iter().position(|p| p.name == *s));
         let (Some(sql), true) = (sql, f.method.is_some()) else {
             return Err(bad(format!(
                 "`@values` goes on a method that has `@sql(...)` too, and `{}` isn't one",
                 f.shown()
             )));
         };
+        let on = self.sigs[key].params[0].clone();
+        self.speaks.insert(on, dialect);
         self.takes_values.insert(
             key.to_string(),
             ValueMark {
@@ -6114,7 +6178,10 @@ impl Checker {
             (t, false) => t.clone(),
         };
         if let (Type::List(x), false) = (&item, many) {
-            if matches!(**x, Type::Struct(_)) {
+            // (A list of moments is one column: an array.)
+            let types =
+                matches!(**x, Type::Struct(sid) if !is_time_struct(&self.structs[sid].name));
+            if types {
                 return Err(Diag::new(
                     format!("this gives one row, and {} is wanted here", self.tn(&want)),
                     e.span,

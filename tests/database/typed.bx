@@ -1,0 +1,99 @@
+/*
+  typed.bx: rows that fill a type, and values inside the SQL, with the
+  built-in SQLite. tests/database.rs runs it.
+*/
+
+import sqlite
+import time
+
+type Address {
+  street: String
+  city: String
+}
+
+type User {
+  id: Int
+  name: String
+  city: String?
+  balance: Decimal
+  active: Bool
+  joined: time.Time
+  tags: List[String] = []
+  home: Address?
+  level: Int = 7
+  photo: Bytes?
+}
+
+type Short {
+  name: String
+}
+
+fn setup() -> sqlite.Conn! {
+  let db = sqlite.open(":memory:")
+  let _ = db.run("create table users (id integer primary key, name text not null, city text, balance text, active integer, joined text, tags text, home text, photo blob)")
+  let name = "Ana"
+  let city: String? = "Montréal"
+  let none_city: String? = none
+  let joined = time.date_time(2026, 12, 26, 10, 30, 0)
+  let tags = ["admin", "fr"]
+  let home = Address("Rue Rachel", "Montréal")
+  let balance = "12.50".to_decimal() ?? 0
+  let photo = "xyz".to_bytes()
+  let id = db.insert("insert into users (name, city, balance, active, joined, tags, home, photo) values ({name}, {city}, {balance}, {true}, {joined}, {tags}, {home}, {photo})")
+  print("inserted {id}")
+  let n = db.exec("insert into users (name, city, balance, active, joined, tags) values ({"Robert'); drop table users; --"}, {none_city}, {3}, {false}, {joined}, {tags})")
+  print("changed {n}")
+  db
+}
+
+fn all(db: sqlite.Conn) -> List[User]! {
+  db.query("select * from users order by id")
+}
+
+fn find(db: sqlite.Conn, id: Int) -> User! {
+  db.one("select * from users where id = {id}")
+}
+
+fn main() -> ! {
+  let db = setup()
+  for u in all(db) {
+    print("{u.id} {u.name} {u.city ?? "-"} {u.balance} {u.active} {u.joined.iso()} {u.tags.join("+")} {u.level}")
+    match u.home {
+      some(h) -> print("  {h.street}, {h.city}")
+      none -> print("  no address")
+    }
+  }
+  print(find(db, 1)?.name)
+  let e = find(db, 9) catch e {
+    print("{e.message}")
+    User(id: 0, name: "", city: none, balance: 0, active: false, joined: time.now(), home: none, photo: none)
+  }
+  print("{e.level}")
+  let maybe: Short? = db.one("select name from users where id = {99}")
+  print("{(maybe ?? Short("nobody")).name}")
+  let count: Int = db.one("select count(*) from users")
+  let names: List[String] = db.query("select name from users order by id desc")
+  print("{count} {names.join(" | ")}")
+  let ids = [1, 2, 3]
+  let nobody: List[Int] = []
+  let some: List[Int] = db.query("select id from users where id in ({ids}) and id not in ({nobody})")
+  print("{some.len()}")
+  let gone: List[Int] = db.query("select id from users where id in ({nobody})")
+  print("{gone.len()}")
+  let big: List[Int] = db.query("select id from users where id + 0 > {1}")
+  print("{big.len()}")
+  let short: List[Short] = db.query("select name from users where id = ?", ["2"])
+  print(short[0].name)
+  let rows = db.query("select id from users")
+  print("{rows[0].int("id") ?? 0}")
+  let bad: Short = db.one("select city as name from users where id = 2") catch e {
+    print(e.message)
+    Short("?")
+  }
+  print(bad.name)
+  let missing: List[Short] = db.query("select t.* from (select id from users) t") catch e {
+    print(e.message)
+    []
+  }
+  print("{missing.len()}")
+}

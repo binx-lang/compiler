@@ -15,6 +15,7 @@ mod check;
 mod closures;
 mod codegen;
 mod consts;
+mod dbcheck;
 mod decimal;
 mod defaults;
 mod diag;
@@ -44,12 +45,14 @@ mod permissions;
 mod pkg;
 mod profile;
 mod protoc;
+mod query;
 mod records;
 mod regprio;
 mod repl;
 mod report;
 mod rows;
 mod sbom;
+mod schema;
 mod settings;
 mod sha256;
 mod signing;
@@ -498,6 +501,10 @@ struct Loaded {
     packages: Vec<(String, Vec<String>)>,
     /// binx.behaviour, and what happens outside it.
     behaviour: Option<(behaviour::Behaviour, behaviour::Mode)>,
+    /// The mistakes in your SQL (dbcheck.rs), and whether they stop the
+    /// build.
+    sql_mistakes: Vec<diag::Diag>,
+    sql_mode: dbcheck::Mode,
 }
 
 /// binx.json's rules about what the program may do: packages reaching
@@ -609,6 +616,15 @@ fn enforce_rules(l: &Loaded) {
             .help(help.to_string());
             eprint!("{}", l.sm.render(&d, color));
             errors += 1;
+        }
+    }
+    for d in &l.sql_mistakes {
+        let text = l.sm.render(d, color);
+        if l.sql_mode == dbcheck::Mode::Error {
+            eprint!("{text}");
+            errors += 1;
+        } else {
+            eprint!("{}", text.replacen("error", "warning", 1));
         }
     }
     if errors > 0 {
@@ -1485,6 +1501,15 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // `match` and `?`, then checked again, keeping the first warnings.
     // Closures become functions and structs (closures.rs).
     // Database rows that fill a type, and values inside the SQL (rows.rs).
+    let database = match &project {
+        Some(p) => p.database.clone(),
+        None => dbcheck::Settings::by_default(&dir),
+    };
+    let own = |m: &str| !STD.iter().any(|(n, _)| *n == m) && !pkg_modules.contains(m);
+    let sql_mistakes = match dbcheck::mistakes(&checked, &sm, &database, &own) {
+        Ok(all) => all,
+        Err(e) => return Err(LoadError::Message(e)),
+    };
     let rows = rows::lower(&mut prog, &checked, &mut next_id);
     let closures = closures::lower(&mut prog, &checked, &mut next_id);
     // List tools and `==` that need code for each type (lists.rs).
@@ -1558,6 +1583,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 .collect()
         }),
         behaviour: project.as_ref().and_then(|p| p.behaviour.clone()),
+        sql_mistakes,
+        sql_mode: database.check,
     })
 }
 

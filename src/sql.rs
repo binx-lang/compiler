@@ -23,14 +23,6 @@ impl Dialect {
         let mut all = Self::NAMES.iter();
         all.find(|(n, _)| *n == name).map(|(_, d)| *d)
     }
-
-    pub fn shown(self) -> &'static str {
-        match self {
-            Dialect::Postgres => "PostgreSQL",
-            Dialect::MySql => "MySQL",
-            Dialect::Sqlite => "SQLite",
-        }
-    }
 }
 
 /// Stands for a `{value}` in the text given to `read`: its number is how
@@ -85,9 +77,10 @@ impl Token {
 
 /// The longest first: `->>` before `->`.
 const OPS: &[&str] = &[
-    "#>>", "->>", "<=>", "!~*", "::", ":=", "<>", "<=", ">=", "!=", "==", "||", "&&", "->", "#>",
-    "@>", "<@", "@@", "~*", "!~", "<<", ">>", "=>", "?|", "?&", "(", ")", ",", ";", ".", "[", "]",
-    "+", "-", "*", "/", "%", "=", "<", ">", "~", "!", "@", "#", "&", "|", "^", "?", ":", "{", "}",
+    "#>>", "->>", "<=>", "<->", "<#>", "!~*", "::", ":=", "<>", "<=", ">=", "!=", "==", "||", "&&",
+    "->", "#>", "@>", "<@", "@@", "~*", "!~", "<<", ">>", "=>", "?|", "?&", "(", ")", ",", ";",
+    ".", "[", "]", "+", "-", "*", "/", "%", "=", "<", ">", "~", "!", "@", "#", "&", "|", "^", "?",
+    ":", "{", "}",
 ];
 
 pub fn read(text: &str, dialect: Dialect) -> Vec<Token> {
@@ -389,6 +382,8 @@ pub fn placeholders(
     let mut now = String::new();
     let mut order: Vec<usize> = Vec::new();
     let mut from = 0;
+    // The places in `order` of values sent as text.
+    let mut as_text = Vec::new();
     for (i, t) in toks.iter().enumerate() {
         let Kind::Hole(n) = t.kind else { continue };
         let n_same = same.get(n).copied().unwrap_or(n);
@@ -404,9 +399,22 @@ pub fn placeholders(
         } else {
             toks[i.max(2) - 2].start
         };
-        let mark = |order: &mut Vec<usize>| -> String {
+        // `{city} is null`: PostgreSQL can't tell the type of a value from
+        // that, nor may it share the one of `c.city = {city}`.
+        let mut next = toks[i + 1..].iter();
+        let untyped = dialect == Dialect::Postgres
+            && next.next().is_some_and(|t| t.is("is"))
+            && next.find(|t| !t.is("not")).is_some_and(|t| t.is("null"));
+        let mut mark = |order: &mut Vec<usize>| -> String {
+            if untyped {
+                as_text.push(order.len());
+                order.push(n);
+                return format!("${}::text", order.len());
+            }
             if dialect == Dialect::Postgres {
-                let at = order.iter().position(|o| *o == n_same).unwrap_or_else(|| {
+                let mut all = order.iter().enumerate();
+                let before = all.find(|(i, o)| **o == n_same && !as_text.contains(i));
+                let at = before.map(|(i, _)| i).unwrap_or_else(|| {
                     order.push(n_same);
                     order.len() - 1
                 });
@@ -550,6 +558,21 @@ mod tests {
         let (parts, order) = placeholders(q, Postgres, &[One, One], &[0, 0]);
         assert_eq!(parts, [Sent::Text("a = $1 and b = $1".into())]);
         assert_eq!(order, [0]);
+        // Whether it's NULL: a value of its own, as text.
+        let (parts, order) = placeholders(
+            "\0 is not null or a = \0 or \0 is null",
+            Postgres,
+            &[One; 3],
+            &[0, 0, 0],
+        );
+        assert_eq!(
+            parts,
+            [Sent::Text(
+                "$1::text is not null or a = $2 or $3::text is null".into()
+            )]
+        );
+        assert_eq!(order, [0, 0, 2]);
+        assert_eq!(sent("\0 is null", MySql, &[One]).0, "? is null");
         assert_eq!(sent("b = \0", MySql, &[Bytes]).0, "b = unhex(?)");
         assert_eq!(sent("b = \0", Postgres, &[Bytes]).0, "b = $1");
     }
