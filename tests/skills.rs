@@ -65,7 +65,7 @@ fn every_example_in_the_skills_runs() {
             let (ok, out) = if code.contains("fn test_") {
                 fs::write(dir.join("example_test.bx"), code).unwrap();
                 binx(&dir, &["test", "example_test.bx"])
-            } else if code.contains("http.serve") {
+            } else if code.contains("http.serve") || code.contains(".serve(") {
                 // A server never ends: it must compile.
                 fs::write(dir.join("main.bx"), code).unwrap();
                 binx(&dir, &["check", "main.bx"])

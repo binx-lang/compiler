@@ -1,3 +1,4 @@
 /bin/
 /rust/target/
 erl_crash.dump
+/routes/rust/target/

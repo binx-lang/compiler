@@ -1,0 +1,41 @@
+/*
+  routes.bx: the same small API as routes.go and rust/src/main.rs.
+
+    GET  /orders/{id}?page=2&city=Laval   three values, and a cookie: text
+    POST /orders                          a form filled into a type: JSON
+    and 20 routes that nobody asks for
+*/
+import http
+
+type NewOrder {
+  city: String
+  pallets: Int
+  fragile: Bool
+  email: String
+  note: String?
+}
+
+fn show(req: http.Request) -> http.Response {
+  let id = req.param("id").int() ?? 0
+  let page = req.query("page").int() ?? 1
+  let city = req.query("city").text() ?? "Montreal"
+  let theme = req.cookie("theme").text() ?? "light"
+  http.text("{id} {page} {city} {theme}")
+}
+
+fn store(req: http.Request) -> http.Response! {
+  let order: NewOrder = req.validated()
+  http.json(order)
+}
+
+fn other(req: http.Request) -> http.Response {
+  http.text(req.param("id").text() ?? "")
+}
+
+fn main() -> ! {
+  var app = http.routes().get('/orders/{id}', show).post("/orders", store)
+  for i in 0..20 {
+    app = app.get("/area{i}/" + '{id}/items', other)
+  }
+  app.serve(21991)?
+}

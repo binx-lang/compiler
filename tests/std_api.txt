@@ -308,8 +308,6 @@ fn http.reason(code: Int) -> String
 fn http.status_of(kind: Failure) -> Int
 fn http.failure(e: Error) -> Response
 fn http.answer(result: Response!) -> Response
-let http.MOST_BYTES
-let http.MOST_FIELDS
 enum http.SameSite
   http.SameSite.Lax
   http.SameSite.Strict
@@ -325,7 +323,6 @@ type http.Cookie
   http.Cookie.http_only: Bool = true
   http.Cookie.same_site: SameSite = Lax
 fn http.Cookie.encode_cookie(self) -> String
-let http.WRONG
 type http.Upload
   http.Upload.field: String
   http.Upload.name: String
@@ -1027,11 +1024,6 @@ fn tls.handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn!
 fn traps.caught(text: String) -> Bool
 fn traps.sprung(what: String)
 fn traps.count() -> Int
-enum url.Kept
-  url.Kept.NotSent
-  url.Kept.Exact
-  url.Kept.Pairs
-  url.Kept.Cookies
 type url.Value
   url.Value.name: String
   url.Value.source: String
