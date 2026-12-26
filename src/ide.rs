@@ -939,7 +939,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             let inside = f
                 .and_then(|st| st.method.as_ref())
                 .map(|m| (st_module(f), m.owner.as_str()));
-            members(l, &t, inside, &mut out);
+            members(l, &t, inside, &module, &mut out);
         }
         return out;
     }
@@ -1083,7 +1083,7 @@ fn st_module(f: Option<&Func>) -> &str {
 
 /// Fields and methods of a value of type `t`; `inside` is the type whose
 /// method the cursor is in (module, name): its private methods show there.
-fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, out: &mut Vec<Item>) {
+fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: &mut Vec<Item>) {
     let c = &l.checked;
     let method = |out: &mut Vec<Item>, name: &str, detail: String| {
         out.push(Item {
@@ -1211,6 +1211,9 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, out: &mut Vec<Ite
             }
             continue;
         };
+        if m.extends {
+            continue;
+        }
         let Some((tm, tn)) = owner else { continue };
         let short = tn.rsplit('.').next().unwrap_or(tn);
         if &g.module != tm || m.owner != short {
@@ -1220,6 +1223,23 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, out: &mut Vec<Ite
             continue;
         }
         method(out, &m.name, signature(l, g));
+    }
+    // What this file, or one it imports, adds with `extend`.
+    for g in l.prog.funcs.iter().filter(|g| {
+        g.module == here
+            || l.prog
+                .imports
+                .get(here)
+                .is_some_and(|all| all.contains(&g.module))
+    }) {
+        let Some(m) = g.method.as_ref().filter(|m| m.extends) else {
+            continue;
+        };
+        let key = check::qualify(&g.module, &g.name);
+        let added = c.extended.get(&(t.clone(), m.name.clone()));
+        if added.is_some_and(|keys| keys.contains(&key)) && (!m.private || g.module == here) {
+            method(out, &m.name, signature(l, g));
+        }
     }
 }
 

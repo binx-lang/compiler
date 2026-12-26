@@ -1,0 +1,26 @@
+import http
+import web
+
+fn show(req: http.Request) -> http.Response {
+  if req.expects_json() {
+    return http.json(["json", req.bearer_token() ?? "-"])
+  }
+  http.text("html {req.route}")
+}
+
+fn main() {
+  let app = http.routes().resource("/orders", show)
+  print(app.answer(http.incoming("GET", "/orders/2")).body)
+  print(app.answer(http.incoming("GET", "/orders").with_header("Accept", "application/json").with_header("Authorization", "Bearer abc")).body)
+  print("  Hello Big World ".slug())
+  var ns = [1, 2, 39]
+  print(ns.sum())
+  ns.double()
+  print("{ns.sum()} {ns.len()}")
+  print(1905.dollars())
+  let price = 250
+  let shown = price.dollars
+  print(shown())
+  let extend = 3
+  print(extend)
+}

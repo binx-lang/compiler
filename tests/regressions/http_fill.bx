@@ -1,0 +1,92 @@
+// Types filled from a form, a query string or JSON, and what is said when they can't be.
+import http
+import json
+import time
+
+type Line {
+  sku: String
+  qty: Int = 1
+}
+
+type Address {
+  city: String
+  zip: String?
+}
+
+type NewOrder {
+  city: String
+  pallets: Int
+  note: String?
+  fragile: Bool
+  weight: Float = 1.5
+  price: Decimal = 9.90
+  tags: List[String]
+  ids: List[Int] = [7]
+  lines: List[Line] = []
+  address: Address?
+  day: time.Time?
+  rates: Map[String, Float] = {}
+}
+
+type Filters {
+  city: String = "Montreal"
+  page: Int = 1
+}
+
+fn store(req: http.Request) -> http.Response! {
+  let order: NewOrder = req.validated()
+  http.json(order)
+}
+
+fn index(req: http.Request) -> http.Response! {
+  let f: Filters = req.query_values()
+  http.json(f)
+}
+
+fn read(req: http.Request) -> Filters! {
+  req.validated()
+}
+
+fn mine(req: http.Request) -> String {
+  let f: Filters = req.validated() catch e {
+    return "caught: {e.message} {json.encode(e.fields)}"
+  }
+  "page {f.page}"
+}
+
+fn main() {
+  let app = http.routes().post("/orders", store).get("/orders", index)
+  let form = fn(body: String) {
+    let r = app.answer(http.incoming("POST", "/orders").with_body(body, "application/x-www-form-urlencoded"))
+    print("{r.code} {r.body}")
+  }
+  let js = fn(body: String) {
+    let r = app.answer(http.incoming("POST", "/orders").with_body(body, "application/json; charset=utf-8"))
+    print("{r.code} {r.body}")
+  }
+  form("city=Laval&pallets=+12+&tags[]=a&tags[]=b%20c")
+  form("city=Trois-Rivi%C3%A8res&pallets=3&note=&fragile=on&weight=2.25&price=19.90&ids=1&ids=2&lines[0][sku]=A&lines[0][qty]=4&lines[1][sku]=B&address[city]=Laval&day=2026-12-26&rates[gst]=5&rates[qst]=9.975")
+  form("")
+  form("city=%20&pallets=many&fragile=perhaps&weight=nan&price=x&ids=1&ids=b&lines[0][qty]=z&address[zip]=H2X&day=soon")
+  form("city=a\"b\\\\&pallets=1")
+  js("\{\"city\":\"Laval\",\"pallets\":2,\"fragile\":false,\"tags\":[]}")
+  js("\{\"city\":5,\"pallets\":2.5,\"fragile\":\"no\",\"tags\":\"x\",\"ids\":[1,\"2\",null],\"lines\":[\{\"qty\":1},\{\"sku\":\"b\",\"qty\":\"c\"}],\"address\":\{\"zip\":4},\"day\":\"soon\",\"rates\":\{\"gst\":\"x\"},\"other\":[1,\{\"a\":\"]\"}]}")
+  js("\{\"city\":null}")
+  js("\{\"city\":\"Laval\"")
+  js("[]")
+  js("")
+  js("hello")
+  js("\{\"city\" 5}")
+  let r = app.answer(http.incoming("POST", "/orders").with_body("x", "text/plain"))
+  print("{r.code} {r.body}")
+  for q in ["", "?page=4", "?city=Laval&page=", "?page=x"] {
+    let res = app.answer(http.incoming("GET", "/orders{q}"))
+    print("{res.code} {res.body}")
+  }
+  print(mine(http.incoming("POST", "/").with_form({"page": "x"})))
+  print(mine(http.incoming("POST", "/").with_form({"page": "8"})))
+  match read(http.incoming("POST", "/").with_form({"city": "Gaspé"})) {
+    ok(f) -> print(f.city)
+    err(e) -> print(e.message)
+  }
+}

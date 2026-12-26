@@ -67,7 +67,7 @@ extern fn bx_tls_gone(h: Int) -> Bool
 extern fn bx_io_broken() -> Bool
 extern fn bx_ws_socket(session: Int) -> Int
 extern fn bx_net_peer(sock: Int) -> String
-extern fn bx_http_max_body(bytes: Int) -> Int
+extern fn bx_http_most(what: Int, set: Int) -> Int
 extern fn bx_http_find(data: Bytes, what: Bytes, from: Int) -> Int
 extern fn bx_http_keep(handler: fn(Request) -> Response) -> fn(Request) -> Response
 
@@ -81,10 +81,12 @@ enum Shutdown {
 }
 
 /*
-  What a server puts up with. How long it waits for a client, in seconds
-  (0: for ever), and how much it reads. The waits are nginx's: without them, a few clients that never finish their requests
-  could hold a server's connections. They say nothing about how long a
-  handler, or an answer it streams, may take.
+  What a server puts up with: how long it waits for a client, in seconds
+  (0: for ever), and how much it reads.
+
+  The waits are nginx's. Without them, a few clients that never finish their
+  requests could hold a server's connections. They say nothing about how
+  long a handler, or an answer it streams, may take.
 */
 type Limits {
   // From the connection, or a request's first byte, to the end of its head.
@@ -99,6 +101,9 @@ type Limits {
   // The most a request's body may hold, in bytes (16 MB): more is refused
   // with a 413. It's kept in memory, so think of how many can come at once.
   max_body: Int = 16_777_216
+  // The most fields and files read from one form. A form with more is refused
+  // by `validated`, and the rest of it isn't seen by `form` and `file`.
+  max_fields: Int = 1000
 }
 
 // Other limits for this program's servers. Call it before `serve`:
@@ -109,7 +114,8 @@ fn set_limits(l: Limits) {
   bx_http_set_limit(BODY, l.body * 1000)
   bx_http_set_limit(IDLE, l.idle * 1000)
   bx_http_set_limit(CLOSING, l.closing * 1000)
-  let _ = bx_http_max_body(l.max_body)
+  let _ = bx_http_most(MOST_BYTES, l.max_body)
+  let _ = bx_http_most(MOST_FIELDS, l.max_fields)
 }
 
 // The limits' numbers in the runtime (sched.c, http_limits).
@@ -186,6 +192,41 @@ type Request {
       "multipart/form-data" -> url.names_in(text_fields(self))
       _ -> []
     }
+  }
+
+  // ---- filling a type
+
+  // The JSON that a type is filled from; the compiler writes the call, for
+  // `let order: NewOrder = req.validated()`, and says what the type has
+  // (Checker::shape, src/check.rs).
+  private fn filled_text(self, shape: String, query: Bool) -> String! {
+    if query {
+      return fill_from(self.query_string, shape)
+    }
+    let kind = self.content_type()
+    if kind == "multipart/form-data" {
+      return fill_from(text_fields(self), shape)
+    }
+    if kind == "application/x-www-form-urlencoded" or self.body == "" {
+      return fill_from(self.body, shape)
+    }
+    if kind == "application/json" or kind.ends_with("+json") {
+      return self.body
+    }
+    Invalid("send a form or JSON, and say which in the Content-Type header")
+  }
+
+  // Why a body of JSON didn't fill the type.
+  private fn refused(self, shape: String) -> ! {
+    var r = JsonCheck(self.body.to_bytes(), shape.to_bytes())
+    r.check("")
+    if r.broken or r.wrong.len() == 0 {
+      return Invalid("the body isn't valid JSON")
+    }
+    if r.wrong.has("") {
+      return Invalid("the body must be a JSON object, like \{\"city\": \"Laval\"}")
+    }
+    Invalid(WRONG, r.wrong)
   }
 
   // ---- files
@@ -614,6 +655,10 @@ private fn error_response(code: Int) -> String {
   text(reason(code)).status(code).encode_response(false)
 }
 
+// What bx_http_most counts.
+let MOST_BYTES = 0
+let MOST_FIELDS = 1
+
 // ---------------------------------------------------------------- cookies
 
 // When a browser sends a cookie with a request that starts on another site.
@@ -683,6 +728,453 @@ type Cookie {
 // A cookie's path or domain: a `;` would end it and start another setting.
 private fn setting(text: String) -> String {
   text.replace(";", "%3B")
+}
+
+// ---------------------------------------------------------------- filling a type
+
+let WRONG = "some values are missing or wrong"
+
+// What a form or a query string sent, as JSON text for the type `shape`
+// describes; Invalid names every field that's missing or wrong.
+private fn fill_from(pairs: String, shape: String) -> String! {
+  let sent = url.pairs_in(pairs)
+  let most = bx_http_most(MOST_FIELDS, 0)
+  if sent.len() > most {
+    return Invalid("a form can have at most {most} fields")
+  }
+  var f = Filler(shape: shape.to_bytes())
+  for p in sent {
+    // A field left empty is sent as "": it counts as missing.
+    if p.value.trim() != "" {
+      f.note(p.name, p.value)
+    }
+  }
+  f.fill("")
+  if f.wrong.len() > 0 {
+    return Invalid(WRONG, f.wrong)
+  }
+  f.out.join("")
+}
+
+/*
+  Reads a type's short form (Checker::shape in src/check.rs) and writes JSON
+  for it. A type in a type is sent as PHP reads it: `address[city]`,
+  `lines[0][sku]`; a list as `tag=a&tag=b` or `tag[]=a&tag[]=b`.
+*/
+private type Filler {
+  shape: Bytes
+  at: Int = 0
+  values: Map[String, List[String]] = {}
+  // The names with something inside: "lines" and "lines[0]" for lines[0][sku].
+  groups: Map[String, Bool] = {}
+  out: List[String] = []
+  wrong: Map[String, String] = {}
+
+  var fn note(self, sent: String, value: String) {
+    let name = if sent.ends_with("[]") { sent.slice(0, sent.len() - 2) } else { sent }
+    var all = self.values[name] ?? []
+    all.push(value)
+    self.values[name] = all
+    // Eight deep is more than any form needs.
+    var depth = 0
+    var i = 1
+    while i < name.len() and depth < 8 {
+      if name.byte(i) == 91 {
+        self.groups[name.slice(0, i)] = true
+        depth += 1
+      }
+      i += 1
+    }
+  }
+
+  fn has(self, name: String) -> Bool {
+    self.values.has(name) or self.groups.has(name)
+  }
+
+  // Writes the value called `name`, of the type at `at`, and goes past it.
+  var fn fill(self, name: String) {
+    let kind = self.shape.byte(self.at)
+    match kind {
+      123 -> self.fill_fields(name)
+      91 -> self.fill_list(name)
+      109 -> self.fill_map(name)
+      63 -> {
+        self.at += 1
+        if self.has(name) {
+          self.fill(name)
+        } else {
+          self.at = past_type(self.shape, self.at)
+          self.out.push("null")
+        }
+      }
+      _ -> {
+        self.at += 1
+        let all = self.values[name] ?? []
+        if all.len() > 0 {
+          self.one(kind, name, all[all.len() - 1])
+        } else if kind == 98 {
+          // A box left unchecked isn't sent at all.
+          self.out.push("false")
+        } else {
+          self.wrong[dotted(name)] = "required"
+        }
+      }
+    }
+  }
+
+  private var fn one(self, kind: Int, name: String, text: String) {
+    match scalar(kind, text) {
+      some(json) -> self.out.push(json)
+      none -> self.wrong[dotted(name)] = must_be(kind)
+    }
+  }
+
+  // `{!city s~page i}`.
+  private var fn fill_fields(self, name: String) {
+    self.at += 1
+    self.out.push("\{")
+    var first = true
+    while self.shape.byte(self.at) != 125 {
+      let has_default = self.shape.byte(self.at) == 126
+      let space = space_after(self.shape, self.at)
+      let field = piece(self.shape, self.at + 1, space)
+      let key = if name == "" { field } else { "{name}[{field}]" }
+      self.at = space + 1
+      if has_default and not self.has(key) {
+        self.at = past_type(self.shape, self.at)
+        continue
+      }
+      self.out.push((first ? "\"" : ",\"") + field + "\":")
+      first = false
+      self.fill(key)
+    }
+    self.at += 1
+    self.out.push("}")
+  }
+
+  private var fn fill_list(self, name: String) {
+    self.at += 1
+    let item = self.at
+    let kind = self.shape.byte(item)
+    self.out.push("[")
+    if self.groups.has(name) {
+      // lines[0][sku]: from 0, up to the first number not sent.
+      var i = 0
+      while self.has("{name}[{i}]") {
+        if i > 0 {
+          self.out.push(",")
+        }
+        self.at = item
+        self.fill("{name}[{i}]")
+        i += 1
+      }
+    } else {
+      var i = 0
+      for v in self.values[name] ?? [] {
+        if i > 0 {
+          self.out.push(",")
+        }
+        self.one(kind, "{name}[{i}]", v)
+        i += 1
+      }
+    }
+    self.at = past_type(self.shape, item)
+    self.out.push("]")
+  }
+
+  // rates[gst]=5&rates[qst]=9.975
+  private var fn fill_map(self, name: String) {
+    self.at += 1
+    let item = self.at
+    let inside = "{name}["
+    var done: Map[String, Bool] = {}
+    self.out.push("\{")
+    for full in self.values.keys() {
+      if self.groups.has(name) and full.starts_with(inside) {
+        let rest = full.slice(inside.len(), full.len())
+        let key = rest.slice(0, rest.find("]") ?? rest.len())
+        if not done.has(key) {
+          self.out.push((done.len() > 0 ? "," : "") + json.encode(key) + ":")
+          done[key] = true
+          self.at = item
+          self.fill("{inside}{key}]")
+        }
+      }
+    }
+    self.at = past_type(self.shape, item)
+    self.out.push("}")
+  }
+}
+
+// The byte after the type that starts at `from`.
+private fn past_type(shape: Bytes, from: Int) -> Int {
+  var at = from
+  // A list, a Map or an optional: of what follows.
+  while shape.byte(at) == 91 or shape.byte(at) == 109 or shape.byte(at) == 63 {
+    at += 1
+  }
+  if shape.byte(at) != 123 {
+    return at + 1
+  }
+  var depth = 0
+  while true {
+    let c = shape.byte(at)
+    at += 1
+    if c == 123 {
+      depth += 1
+    } else if c == 125 {
+      depth -= 1
+      if depth == 0 {
+        return at
+      }
+    }
+  }
+  at
+}
+
+private fn space_after(shape: Bytes, from: Int) -> Int {
+  var at = from
+  while shape.byte(at) != 32 {
+    at += 1
+  }
+  at
+}
+
+// `lines[0][sku]` as `lines.0.sku`: how errors name a field.
+private fn dotted(name: String) -> String {
+  name.replace("][", ".").replace("[", ".").replace("]", "")
+}
+
+// `text` as JSON, for a kind of value; none when it isn't one.
+private fn scalar(kind: Int, text: String) -> String? {
+  let v = url.value("", text)
+  match kind {
+    115 -> json.encode(text)
+    105 -> match v.int() {
+      some(n) -> "{n}"
+      none -> none
+    }
+    102 -> match v.float() {
+      some(n) -> if n.is_nan() or n.abs() > 1.7976931348623157e308 { none } else { json.encode(n) }
+      none -> none
+    }
+    100 -> match v.decimal() {
+      some(n) -> "{n}"
+      none -> none
+    }
+    98 -> match v.bool() {
+      some(b) -> "{b}"
+      none -> none
+    }
+    116 -> match v.date() {
+      some(t) -> json.encode(t)
+      none -> none
+    }
+    _ -> none
+  }
+}
+
+private fn is_date(text: String) -> Bool {
+  match url.value("", text).date() {
+    some(_) -> true
+    none -> false
+  }
+}
+
+private fn must_be(kind: Int) -> String {
+  match kind {
+    115 -> "must be text"
+    105 -> "must be a whole number"
+    102 -> "must be a number"
+    100 -> "must be a number"
+    98 -> "must be true or false"
+    116 -> "must be a date"
+    91 -> "must be a list"
+    _ -> "must have fields of its own"
+  }
+}
+
+// Finds what is wrong in JSON that didn't fill a type: only used once it
+// failed, so it can take its time.
+private type JsonCheck {
+  text: Bytes
+  shape: Bytes
+  at: Int = 0
+  in_shape: Int = 0
+  broken: Bool = false
+  wrong: Map[String, String] = {}
+
+  // The next byte that isn't a space; 0 at the end.
+  fn next(self) -> Int {
+    let i = past_spaces(self.text, self.at)
+    if i < self.text.len() { self.text.byte(i) } else { 0 }
+  }
+
+  // Checks the value at `at` against the type at `in_shape`, past both.
+  var fn check(self, path: String) {
+    self.at = past_spaces(self.text, self.at)
+    let from = self.in_shape
+    let kind = self.shape.byte(from)
+    let c = self.next()
+    let nothing = c == 110
+    if kind == 63 and not nothing {
+      self.in_shape += 1
+      self.check(path)
+      return
+    }
+
+    if kind == 91 and c == 91 {
+      self.check_list(path)
+    } else if (kind == 123 or kind == 109) and c == 123 {
+      self.check_object(path, kind == 109)
+    } else {
+      let end = past_value(self.text, self.at)
+      let value = piece(self.text, self.at, end)
+      if end == self.at {
+        self.broken = true
+      } else if nothing and kind != 63 {
+        self.wrong[path] = "required"
+      } else if not nothing and not fits_kind(kind, c, value) {
+        self.wrong[path] = must_be(kind)
+      }
+      self.at = end
+    }
+    self.in_shape = past_type(self.shape, from)
+  }
+
+  private var fn check_list(self, path: String) {
+    let item = self.in_shape + 1
+    var i = 0
+    self.at += 1
+    while self.next() != 93 and not self.broken {
+      self.in_shape = item
+      self.check(path == "" ? "{i}" : "{path}.{i}")
+      i += 1
+      self.comma(93)
+    }
+    self.at = past_spaces(self.text, self.at) + 1
+  }
+
+  private var fn check_object(self, path: String, any_name: Bool) {
+    let start = self.in_shape
+    let before = if path == "" { "" } else { "{path}." }
+    var seen: Map[String, Bool] = {}
+    self.at += 1
+    while self.next() != 125 and not self.broken {
+      self.at = past_spaces(self.text, self.at)
+      let end = past_value(self.text, self.at)
+      let name = piece(self.text, self.at + 1, end - 1)
+      let quoted = self.next() == 34
+      self.at = end
+      if not quoted or self.next() != 58 {
+        self.broken = true
+        return
+      }
+      self.at = past_spaces(self.text, self.at) + 1
+      seen[name] = true
+      let place = if any_name { start + 1 } else { place_of(self.shape, start, name) }
+      if place < 0 {
+        self.at = past_value(self.text, past_spaces(self.text, self.at))
+      } else {
+        self.in_shape = place
+        self.check(before + name)
+      }
+      self.comma(125)
+    }
+    self.at = past_spaces(self.text, self.at) + 1
+
+    var at = start + 1
+    while not any_name and self.shape.byte(at) != 125 {
+      let space = space_after(self.shape, at)
+      let name = piece(self.shape, at + 1, space)
+      if self.shape.byte(at) == 33 and self.shape.byte(space + 1) != 63 and not seen.has(name) {
+        self.wrong[before + name] = "required"
+      }
+      at = past_type(self.shape, space + 1)
+    }
+  }
+
+  // Past a `,`, or at the byte that ends the list or object.
+  private var fn comma(self, end: Int) {
+    let c = self.next()
+    if c == 44 {
+      self.at = past_spaces(self.text, self.at) + 1
+    } else if c != end {
+      self.broken = true
+    }
+  }
+}
+
+private fn past_spaces(text: Bytes, from: Int) -> Int {
+  var i = from
+  while i < text.len() and (text.byte(i) == 32 or text.byte(i) == 10 or text.byte(i) == 13 or text.byte(i) == 9) {
+    i += 1
+  }
+  i
+}
+
+// The byte after the JSON value that starts at `from`.
+private fn past_value(text: Bytes, from: Int) -> Int {
+  var i = from
+  var depth = 0
+  var quoted = false
+  while i < text.len() {
+    let c = text.byte(i)
+    if quoted {
+      if c == 92 {
+        i += 1
+      } else if c == 34 {
+        quoted = false
+        if depth == 0 {
+          return i + 1
+        }
+      }
+    } else if c == 34 {
+      quoted = true
+    } else if c == 123 or c == 91 {
+      depth += 1
+    } else if c == 125 or c == 93 {
+      if depth == 0 {
+        return i
+      }
+      depth -= 1
+      if depth == 0 {
+        return i + 1
+      }
+    } else if depth == 0 and (c == 44 or c == 58 or c == 32 or c == 10 or c == 13 or c == 9) {
+      return i
+    }
+    i += 1
+  }
+  text.len()
+}
+
+// Where the type of field `name` starts, in the fields that start at `from`.
+private fn place_of(shape: Bytes, from: Int, name: String) -> Int {
+  var at = from + 1
+  while shape.byte(at) != 125 {
+    let space = space_after(shape, at)
+    if piece(shape, at + 1, space) == name {
+      return space + 1
+    }
+    at = past_type(shape, space + 1)
+  }
+  -1
+}
+
+// Whether a JSON value, which starts with the byte `c`, is of a kind.
+private fn fits_kind(kind: Int, c: Int, value: String) -> Bool {
+  let number = c == 45 or c >= 48 and c <= 57
+  match kind {
+    115 -> c == 34
+    105 -> number and not value.contains(".") and not value.lower().contains("e")
+    102 -> number
+    100 -> number
+    98 -> c == 116 or c == 102
+    116 -> c == 34 and is_date(value.slice(1, value.len() - 1))
+    120 -> true
+    _ -> false
+  }
 }
 
 // ---------------------------------------------------------------- uploads
@@ -782,10 +1274,6 @@ private type Part {
   end: Int
 }
 
-// The most parts read from one form: past it, the rest is ignored, so a
-// body of nothing but separators can't keep the server busy.
-let MAX_PARTS = 1000
-
 // The parts of a form sent with files (RFC 7578); none when the body isn't
 // one, and those read so far when it ends in the middle.
 private fn parts(req: Request) -> List[Part] {
@@ -808,7 +1296,10 @@ private fn parts(req: Request) -> List[Part] {
     return out
   }
   var at = first + mark.len()
-  while out.len() < MAX_PARTS {
+  // Up to a limit, so a body of nothing but separators can't keep the
+  // server busy.
+  let most = bx_http_most(MOST_FIELDS, 0)
+  while out.len() < most {
     // "--" after the separator ends the form.
     if at + 2 > data.len() or data.byte(at) == 45 {
       return out
@@ -1387,7 +1878,7 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
     return read_chunks(bx_http_bytes(start, head_end, start.len()), conn, sock, read)
   }
   let length = meta / 2
-  if length > bx_http_max_body(0) {
+  if length > bx_http_most(MOST_BYTES, 0) {
     return TooBig
   }
   var buf = start
@@ -1420,7 +1911,7 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
     if line >= 0 {
       let size = line / 2048
       let data = at + line % 2048
-      if body.len() + size > bx_http_max_body(0) {
+      if body.len() + size > bx_http_most(MOST_BYTES, 0) {
         return TooBig
       }
 
@@ -1737,7 +2228,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         } else {
           // A client that asked whether to send its body (curl, with a big
           // one) waits for this. One too big gets its 413 without sending it.
-          if wants_continue(head, parts[3]) and buf.len() == head_end and meta / 2 <= bx_http_max_body(0) {
+          if wants_continue(head, parts[3]) and buf.len() == head_end and meta / 2 <= bx_http_most(MOST_BYTES, 0) {
             if not write(conn, "HTTP/1.1 100 Continue\r\n\r\n") {
               break
             }

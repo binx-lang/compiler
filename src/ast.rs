@@ -168,6 +168,9 @@ pub struct Method {
     pub private: bool,
     /// `var fn`: may change `self`; called only on a `var`; returns nothing.
     pub var: bool,
+    /// Written in `extend Type { ... }`, outside the type: `owner` is then
+    /// the type as written there (`http.Request`, `List[Int]`).
+    pub extends: bool,
 }
 
 impl Func {

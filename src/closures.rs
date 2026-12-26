@@ -20,7 +20,7 @@
 //! and reference counting frees everything.
 
 use crate::ast::*;
-use crate::check::{Adapted, Callee, Checked, ClosureInfo, Type};
+use crate::check::{Adapted, Callee, Checked, ClosureInfo, Filled, Type};
 use crate::diag::Span;
 
 /// Rewrites the program's closures and calls through function values.
@@ -51,7 +51,7 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
             changed = true;
         }
     });
-    changed |= adapt(prog, chk, next_id);
+    changed |= adapt(prog, chk, next_id) | fill(prog, chk, next_id);
     if chk.closures.is_empty() {
         return changed;
     }
@@ -123,6 +123,144 @@ fn adapt(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
     prog.funcs.append(&mut funcs);
     prog.types.append(&mut types);
     changed
+}
+
+/// `req.validated()`, where a `NewOrder` goes, becomes a call to a function
+/// of its own:
+///
+///     fn main$filled1($req: http.Request) -> NewOrder! {
+///       let $text = $req.filled_text("{!city s!pallets i}", false)?
+///       let $value: NewOrder? = json.decode($text)
+///       match $value {
+///         some($v) -> $v
+///         none -> { $req.refused("{!city s!pallets i}")?  panic(...) }
+///       }
+///     }
+fn fill(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
+    let mut funcs = Vec::new();
+    for f in &mut prog.funcs {
+        let host = f.name.clone();
+        each_expr_in_mut(&mut f.body, &mut |e| {
+            let Some(info) = chk.filled.get(&e.id) else {
+                return;
+            };
+            let ExprKind::Method { recv, .. } = std::mem::replace(&mut e.kind, ExprKind::None)
+            else {
+                return;
+            };
+            let name = format!("{host}$filled{}", funcs.len() + 1);
+            funcs.push(filler(&name, info, e.span, next_id, chk));
+            e.kind = ExprKind::Call {
+                name,
+                name_span: e.span,
+                args: vec![Arg {
+                    name: None,
+                    value: *recv,
+                }],
+            };
+        });
+    }
+    let changed = !funcs.is_empty();
+    prog.funcs.append(&mut funcs);
+    changed
+}
+
+fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Checked) -> Func {
+    let mut fresh = |kind: ExprKind| {
+        let id = *next_id;
+        *next_id += 1;
+        Expr { id, kind, span }
+    };
+    let ty = rewritten(&info.ty, chk, span);
+    let mut call = |on: &str, name: &str, args: Vec<ExprKind>| {
+        let recv = Box::new(fresh(ExprKind::Var(on.into())));
+        let args = args
+            .into_iter()
+            .map(|k| Arg {
+                name: None,
+                value: fresh(k),
+            })
+            .collect();
+        fresh(ExprKind::Method {
+            recv,
+            name: name.into(),
+            name_span: span,
+            args,
+        })
+    };
+    let shape = || ExprKind::Str(info.shape.clone());
+    let text = call(
+        "$req",
+        "filled_text",
+        vec![shape(), ExprKind::Bool(info.query)],
+    );
+    let value = call("$json", "decode", vec![ExprKind::Var("$text".into())]);
+    let refused = call("$req", "refused", vec![shape()]);
+
+    let stmt = |kind: StmtKind| Stmt { kind, span };
+    let keep = |name: &str, ty: Option<TypeExpr>, value: Expr| {
+        stmt(StmtKind::Let {
+            name: name.into(),
+            name_span: span,
+            mutable: false,
+            ty,
+            value,
+        })
+    };
+    let why = fresh(ExprKind::Str("a value was refused with no reason".into()));
+    let stop = fresh(ExprKind::Call {
+        name: "panic".into(),
+        name_span: span,
+        args: vec![Arg {
+            name: None,
+            value: why,
+        }],
+    });
+    let arm = |pat: Pattern, body: Vec<Stmt>| Arm {
+        pat,
+        pat_span: span,
+        body,
+    };
+    let found = fresh(ExprKind::Var("$v".into()));
+    let arms = vec![
+        arm(
+            Pattern::Some("$v".into()),
+            vec![stmt(StmtKind::Expr(found))],
+        ),
+        arm(
+            Pattern::None,
+            vec![
+                stmt(StmtKind::Expr(fresh(ExprKind::Try(Box::new(refused))))),
+                stmt(StmtKind::Expr(stop)),
+            ],
+        ),
+    ];
+    let scrut = Box::new(fresh(ExprKind::Var("$value".into())));
+    let body = vec![
+        keep("$text", None, fresh(ExprKind::Try(Box::new(text)))),
+        keep(
+            "$value",
+            Some(TypeExpr::Opt(Box::new(ty.clone()), span)),
+            value,
+        ),
+        stmt(StmtKind::Expr(fresh(ExprKind::Match { scrut, arms }))),
+    ];
+    Func {
+        module: info.module.clone(),
+        is_extern: false,
+        name: name.to_string(),
+        name_span: span,
+        params: vec![Param {
+            name: "$req".into(),
+            span,
+            ty: rewritten(&info.request, chk, span),
+        }],
+        ret: Some(TypeExpr::Res(Some(Box::new(ty)), span)),
+        body,
+        attrs: Vec::new(),
+        method: None,
+        private: false,
+    }
 }
 
 /// The function `name` around the function value `e`, the struct that holds

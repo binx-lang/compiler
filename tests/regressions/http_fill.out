@@ -1,0 +1,21 @@
+200 {"city":"Laval","pallets":12,"note":null,"fragile":false,"weight":1.5,"price":9.90,"tags":["a","b c"],"ids":[7],"lines":[],"address":null,"day":null,"rates":{}}
+200 {"city":"Trois-Rivières","pallets":3,"note":null,"fragile":true,"weight":2.25,"price":19.90,"tags":[],"ids":[1,2],"lines":[{"sku":"A","qty":4},{"sku":"B","qty":1}],"address":{"city":"Laval","zip":null},"day":"2026-12-26T00:00:00Z","rates":{"gst":5.0,"qst":9.975}}
+422 {"error":"some values are missing or wrong","fields":{"city":"required","pallets":"required"}}
+422 {"error":"some values are missing or wrong","fields":{"city":"required","pallets":"must be a whole number","fragile":"must be true or false","weight":"must be a number","price":"must be a number","ids.1":"must be a whole number","lines.0.sku":"required","lines.0.qty":"must be a whole number","address.city":"required","day":"must be a date"}}
+200 {"city":"a\"b\\\\","pallets":1,"note":null,"fragile":false,"weight":1.5,"price":9.90,"tags":[],"ids":[7],"lines":[],"address":null,"day":null,"rates":{}}
+200 {"city":"Laval","pallets":2,"note":null,"fragile":false,"weight":1.5,"price":9.90,"tags":[],"ids":[7],"lines":[],"address":null,"day":null,"rates":{}}
+422 {"error":"some values are missing or wrong","fields":{"city":"must be text","pallets":"must be a whole number","fragile":"must be true or false","tags":"must be a list","ids.1":"must be a whole number","ids.2":"required","lines.0.sku":"required","lines.1.qty":"must be a whole number","address.zip":"must be text","address.city":"required","day":"must be a date","rates.gst":"must be a number"}}
+422 {"error":"some values are missing or wrong","fields":{"city":"required","pallets":"required","fragile":"required","tags":"required"}}
+422 {"error":"the body isn't valid JSON","fields":{}}
+422 {"error":"the body must be a JSON object, like {\"city\": \"Laval\"}","fields":{}}
+422 {"error":"some values are missing or wrong","fields":{"city":"required","pallets":"required"}}
+422 {"error":"the body must be a JSON object, like {\"city\": \"Laval\"}","fields":{}}
+422 {"error":"the body isn't valid JSON","fields":{}}
+422 {"error":"send a form or JSON, and say which in the Content-Type header","fields":{}}
+200 {"city":"Montreal","page":1}
+200 {"city":"Montreal","page":4}
+200 {"city":"Laval","page":1}
+422 {"error":"some values are missing or wrong","fields":{"page":"must be a whole number"}}
+caught: some values are missing or wrong {"page":"must be a whole number"}
+page 8
+Gaspé

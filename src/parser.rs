@@ -868,6 +868,8 @@ impl Parser {
                     types.push(t);
                     funcs.extend(methods);
                 }
+                // A word only here: a variable can be called `extend`.
+                Tok::Ident(w) if w == "extend" => funcs.extend(self.extend_decl()?),
                 Tok::Attr(_) => {
                     let span = self.span();
                     self.attributes("a type")?;
@@ -1061,7 +1063,7 @@ impl Parser {
                 return Err(unclosed(d, open, &format!("the fields of `{name}`")));
             }
             if self.starts_method() {
-                methods.push(self.method(&name)?);
+                methods.push(self.method(&TypeExpr::Named(name.clone(), name_span), false)?);
                 continue;
             }
             if let Some(first) = methods.first() {
@@ -1148,6 +1150,56 @@ impl Parser {
         }
     }
 
+    /// `extend http.Request { fn expects_json(self) -> Bool { ... } }`:
+    /// methods added to a type from outside it.
+    fn extend_decl(&mut self) -> R<Vec<Func>> {
+        self.advance();
+        let ty = self.type_expr()?;
+        if matches!(ty, TypeExpr::Opt(..) | TypeExpr::Res(..) | TypeExpr::Fn(..)) {
+            return Err(Diag::new(
+                format!(
+                    "`extend` adds methods to a type, and `{}` can't have any",
+                    ty.written()
+                ),
+                ty.span(),
+            )
+            .help("name the type itself, like `extend http.Request {` or `extend String {`"));
+        }
+        let owner = ty.written();
+        let open = self.open_block(&format!("the methods added to `{owner}`"))?;
+        let mut methods = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            if self.at(&Tok::Eof) {
+                let d = Diag::new("unexpected end of file", self.span());
+                return Err(unclosed(
+                    d,
+                    open,
+                    &format!("the methods added to `{owner}`"),
+                ));
+            }
+            if !self.starts_method() {
+                return Err(Diag::new(
+                    format!("`extend` adds methods, but this is {}", self.peek().describe()),
+                    self.span(),
+                )
+                .help(format!("a type's fields and cases can't be added to from outside: write methods, `fn name(self) {{ ... }}`. To keep more with a value, declare a type of your own with a `{owner}` in it")));
+            }
+            methods.push(self.method(&ty, true)?);
+        }
+        self.end_of_statement()?;
+        if methods.is_empty() {
+            return Err(
+                Diag::new(format!("this adds nothing to `{owner}`"), ty.span())
+                    .help("write the methods between the braces: `fn name(self) { ... }`"),
+            );
+        }
+        Ok(methods)
+    }
+
     /// `private` before a top-level `fn`, `type` or `enum`: eaten, and true.
     fn private_word(&mut self) -> R<bool> {
         if !matches!(self.peek(), Tok::Ident(w) if w == "private") {
@@ -1178,8 +1230,15 @@ impl Parser {
     }
 
     /// A method inside `type Owner { ... }`: `fn name(self, ...)`, with
-    /// `private` and/or `var` before `fn`, and settings above.
-    fn method(&mut self, owner: &str) -> R<Func> {
+    /// `private` and/or `var` before `fn`, and settings above. With
+    /// `extends`, one of an `extend Owner { ... }`.
+    fn method(&mut self, of: &TypeExpr, extends: bool) -> R<Func> {
+        let owner = &of.written();
+        // The type, written again at `span`.
+        let of = |span: Span| match of {
+            TypeExpr::Named(n, _) => TypeExpr::Named(n.clone(), span),
+            _ => of.clone(),
+        };
         let attrs = if self.at(&Tok::At) {
             self.attrs()?
         } else {
@@ -1220,7 +1279,7 @@ impl Parser {
         let mut params = vec![Param {
             name: "self".into(),
             span: self_span,
-            ty: TypeExpr::Named(owner.to_string(), self_span),
+            ty: of(self_span),
         }];
         while self.eat(&Tok::Comma) {
             if self.at(&Tok::RParen) {
@@ -1283,14 +1342,18 @@ impl Parser {
                 kind: StmtKind::Expr(tail),
                 span: Span::new(span.start, span.start),
             });
-            Some(TypeExpr::Named(owner.to_string(), span))
+            Some(of(span))
         } else {
             ret
         };
         Ok(Func {
             module: self.module.clone(),
             is_extern: false,
-            name: format!("{owner}${mname}"),
+            // `http.Request` is `http$Request` here: a `.` ends a module's name.
+            name: format!(
+                "{}${mname}",
+                owner.replace(|c: char| !c.is_alphanumeric() && c != '_', "$")
+            ),
             name_span,
             params,
             ret,
@@ -1301,6 +1364,7 @@ impl Parser {
                 name: mname,
                 private,
                 var,
+                extends,
             }),
             private: false,
         })
@@ -1346,7 +1410,7 @@ impl Parser {
                 return Err(unclosed(d, open, &what));
             }
             if self.starts_method() {
-                methods.push(self.method(&name)?);
+                methods.push(self.method(&TypeExpr::Named(name.clone(), name_span), false)?);
                 continue;
             }
             if let Some(first) = methods.first() {

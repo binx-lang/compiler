@@ -1,0 +1,263 @@
+// Mistakes with `extend`, methods as values, and types filled from requests.
+
+// case: `http.Request` has a method named `header` already
+import http
+
+extend http.Request {
+  fn header(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: `http.Request` has a field named `body` already
+import http
+
+extend http.Request {
+  fn body(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: `String` has a method named `upper` already
+extend String {
+  fn upper(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: `List[Int]` has a method named `sort` already
+extend List[Int] {
+  fn sort(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: `Channel[Int]` has a method named `send` already
+extend Channel[Int] {
+  fn send(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: `Process` has a method named `wait` already
+import process
+
+extend Process {
+  fn wait(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  print(process.memory().bytes)
+}
+
+// case: `Order` is a type of this file
+type Order {
+  id: Int
+}
+
+extend Order {
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: method `Int.half` is defined twice
+extend Int {
+  fn half(self) -> Int {
+    self / 2
+  }
+}
+
+extend Int {
+  fn half(self) -> Int {
+    self / 2
+  }
+}
+
+fn main() {
+}
+
+// case: `extend` adds methods to a type, and `Int?` can't have any
+extend Int? {
+  fn half(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: `extend` adds methods, but this is `n`
+extend Int {
+  n: Int
+}
+
+fn main() {
+}
+
+// case: this adds nothing to `Int`
+extend Int {
+}
+
+fn main() {
+}
+
+// case: this `{` is never closed
+extend Int {
+  fn half(self) -> Int {
+    1
+  }
+
+// case: `walk` is a private method of `Routes`
+import http
+
+extend http.Routes {
+  fn place(self) -> Int {
+    self.walk(0, "/".to_bytes(), 0)
+  }
+}
+
+fn main() {
+}
+
+// case: `walk` is a private method of `Routes`
+import http
+
+fn main() {
+  let f = http.routes().walk
+  let _ = f(0, "/".to_bytes(), 0)
+}
+
+// case: `up` changes its value (`var fn`), so it can't be used as a value
+type Counter {
+  n: Int
+
+  var fn up(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  let c = Counter(1)
+  let f = c.up
+  f()
+}
+
+// case: the value of `x` must be Int, but this is fn() -> Int
+type Order {
+  id: Int
+
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  let x: Int = Order(1).total
+  print(x)
+}
+
+// case: cannot put fn() -> Int into a string
+type Order {
+  id: Int
+
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  let o = Order(1)
+  print("{o.total}")
+}
+
+// case: `+` cannot be used with fn() -> Int and Int
+type Order {
+  id: Int
+
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  let o = Order(1)
+  print(o.total + 1)
+}
+
+// case: a fn() -> Int can't be printed directly
+type Order {
+  id: Int
+
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+  print(Order(1).total)
+}
+
+// case: `validated` needs to know which type to fill
+import http
+
+fn store(req: http.Request) -> http.Response! {
+  let order = req.validated()
+  http.json(order)
+}
+
+fn main() {
+  print(store(http.incoming("GET", "/")).code)
+}
+
+// case: `query_values` fills a type of yours, but this must be Int
+import http
+
+fn page(req: http.Request) -> Int! {
+  let n: Int = req.query_values()
+  n
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/")) ?? 0)
+}
+
+// case: enum Size can't be filled from a form or JSON
+import http
+
+enum Size {
+  Small
+  Large
+}
+
+type NewOrder {
+  size: Size
+}
+
+fn store(req: http.Request) -> NewOrder! {
+  req.validated()
+}
+
+fn main() {
+  print(store(http.incoming("GET", "/")) catch e { return })
+}

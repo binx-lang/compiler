@@ -147,6 +147,29 @@ fn cookie_in(header: String, name: String) -> Value {
   Value(name, header, Cookies)
 }
 
+// One value of a query string or a form.
+type Pair {
+  name: String
+  value: String
+}
+
+// Every value in "page=2&city=Laval", in order, read.
+fn pairs_in(pairs: String) -> List[Pair] {
+  let b = pairs.to_bytes()
+  var out: List[Pair] = []
+  var at = 0
+  while at < b.len() {
+    let end = until(b, at, b.len(), 38)
+    if end > at {
+      let mark = until(b, at, end, 61)
+      let from = if mark < end { mark + 1 } else { end }
+      out.push(Pair(decoded(b, at, mark, true), decoded(b, from, end, true)))
+    }
+    at = end + 1
+  }
+  out
+}
+
 // The names in "page=2&city=Laval", each once, in order.
 fn names_in(pairs: String) -> List[String] {
   let b = pairs.to_bytes()

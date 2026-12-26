@@ -988,11 +988,12 @@ int64_t bx_time_now_ms(void);
 
 void bx_http_set_limit(int64_t which, int64_t ms) { atomic_store(&http_limits[which], ms > 0 ? ms : 0); }
 
-// The most a request's body may hold; `bytes` above 0 sets it.
-int64_t bx_http_max_body(int64_t bytes) {
-    static _Atomic int64_t most = 16 << 20;
-    if (bytes > 0) atomic_store(&most, bytes);
-    return RELAXED(most);
+// The most a request may hold: 0, bytes in its body; 1, fields in its form.
+// `set` above 0 changes it.
+int64_t bx_http_most(int64_t what, int64_t set) {
+    static _Atomic int64_t most[2] = {16 << 20, 1000};
+    if (set > 0) atomic_store(&most[what], set);
+    return RELAXED(most[what]);
 }
 
 // Starts the clock: how often to look, in milliseconds, or 0 for never.

@@ -49,11 +49,6 @@ pub const RESERVED: &[(&str, &str, &str)] = &[
         "C, Rust, Go and Zig",
     ),
     ("defer", "cleanup when a block ends", "Go, Zig and Swift"),
-    (
-        "extend",
-        "functions added to another package's type",
-        "Kotlin, Swift and Dart",
-    ),
     ("impl", "implementing shared behavior for a type", "Rust"),
     (
         "interface",

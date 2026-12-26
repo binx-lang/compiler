@@ -246,7 +246,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
         }
         // No slow clients where there's no network.
         "bx_http_limit" => V::Int(0),
-        "bx_http_max_body" => V::Int(16 << 20),
+        "bx_http_most" => V::Int(if int(&args[0]) == 0 { 16 << 20 } else { 1000 }),
         "bx_http_find" => {
             let (b, what) = (bytes(&args[0]), bytes(&args[1]));
             let from = int(&args[2]);

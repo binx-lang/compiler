@@ -1093,6 +1093,10 @@ pub struct Checked {
     /// Function values to wrap in one of another shape, by expression
     /// (`closures::lower` does).
     pub adapted: HashMap<usize, Adapted>,
+    /// `req.validated()`, by expression: what `closures::lower` makes of it.
+    pub filled: HashMap<usize, Filled>,
+    /// What `extend` added: the functions of each type and method name.
+    pub extended: HashMap<(Type, String), Vec<String>>,
     /// Arguments passed to a `Json` parameter: the type to encode.
     pub json: Vec<Option<Type>>,
     /// Of those, the ones given to `json.encode_with_secrets`: written with
@@ -1592,6 +1596,13 @@ fn private_types(prog: &Program) -> HashMap<String, String> {
     out
 }
 
+/// Who `m`'s private methods are for: the type's own methods, or those an
+/// `extend` of the same type adds in the same file.
+fn owner_key(module: &str, m: &Method) -> String {
+    let how = if m.extends { "extend " } else { "" };
+    format!("{how}{}", qualify(module, &m.owner))
+}
+
 /// `queue.claim(...)` from another file, when `claim` is a `private fn`.
 fn private_fn(shown: &str, module: &str, span: Span) -> Diag {
     let short = module.rsplit('/').next().unwrap_or(module);
@@ -1772,6 +1783,10 @@ struct Checker {
     tail_want: Option<Type>,
     closures: HashMap<usize, ClosureInfo>,
     adapted: HashMap<usize, Adapted>,
+    filled: HashMap<usize, Filled>,
+    /// The type that `req.validated()` reads, from where its value goes.
+    fill_want: Option<Type>,
+    extended: HashMap<(Type, String), Vec<String>>,
     /// The closures being checked, innermost last.
     frames: std::cell::RefCell<Vec<Frame>>,
     /// The function type a closure is given to (from `coerce`), which gives
@@ -1789,6 +1804,9 @@ struct Checker {
     /// gives the value (also from inside an `if`, a `match` or a `catch`) is
     /// read as one.
     num_want: Option<Type>,
+    /// The methods written inside types: `http.Request$header`, and
+    /// Process's: `process.wait`.
+    own_methods: HashSet<String>,
     /// In a function `closures::lower` made: checked where it was written.
     made: bool,
     /// In a method: its type (`module.Owner`), for `private` methods.
@@ -1832,6 +1850,31 @@ pub struct Adapted {
     pub ret: Type,
     /// `orders.show`: the value goes with it.
     pub method: bool,
+}
+
+/// `req.validated()` or `req.query_values()`: a type filled with what a
+/// visitor sent.
+#[derive(Clone, Debug)]
+pub struct Filled {
+    pub module: String,
+    pub request: Type,
+    pub ty: Type,
+    /// The type's fields, for `Filler` in std/http.bx (`Checker::shape`).
+    pub shape: String,
+    /// From the address's query string, not the body.
+    pub query: bool,
+}
+
+/// The call that fills a type in `e`: itself, or under a `?` or a `catch`.
+fn fill_call(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Try(x) => fill_call(x),
+        ExprKind::Catch { value, .. } => fill_call(value),
+        ExprKind::Method { name, args, .. } => {
+            args.is_empty() && matches!(name.as_str(), "validated" | "query_values")
+        }
+        _ => false,
+    }
 }
 
 /// A closure being checked: variables in scopes below `floor` are outside it.
@@ -1883,7 +1926,19 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         fnrefs: vec![None; nexprs],
         closures: HashMap::new(),
         adapted: HashMap::new(),
+        filled: HashMap::new(),
+        fill_want: None,
+        extended: HashMap::new(),
         made: false,
+        own_methods: prog
+            .funcs
+            .iter()
+            .filter(|f| match &f.method {
+                Some(m) => !m.extends,
+                None => f.module == "process", // Process's (std/process.bx)
+            })
+            .map(|f| qualify(&f.module, &f.name))
+            .collect(),
         frames: std::cell::RefCell::new(Vec::new()),
         closure_want: None,
         closure_takes: None,
@@ -2247,6 +2302,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             Some(t) => c.resolve(t)?,
             None => Type::Unit,
         };
+        if let Some(m) = f.method.as_ref().filter(|m| m.extends) {
+            c.extension(f, m, &params[0], &key)?;
+        }
         let sym = symbol(&f.module, &f.name, f.is_extern);
         let order = c.sigs.len();
         c.sigs.insert(
@@ -2358,6 +2416,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         fnrefs: c.fnrefs,
         closures: c.closures,
         adapted: c.adapted,
+        filled: c.filled,
+        extended: c.extended,
         json: c.json,
         json_reveal: c.json_reveal,
         hidden: c.hidden,
@@ -2933,7 +2993,7 @@ impl Checker {
         self.ret = sig.ret.clone();
         self.fn_name = f.shown();
         self.made = f.method.is_none() && f.name.contains('$');
-        self.method_owner = f.method.as_ref().map(|m| qualify(&f.module, &m.owner));
+        self.method_owner = f.method.as_ref().map(|m| owner_key(&f.module, m));
         let params: Vec<String> = f
             .params
             .iter()
@@ -3396,6 +3456,9 @@ impl Checker {
                 // A closure returned by a function returning a function.
                 if matches!(e.kind, ExprKind::Closure { .. }) && matches!(w, Type::Func(..)) {
                     self.closure_want = Some(w.clone());
+                }
+                if fill_call(e) {
+                    self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
                 }
                 if let Some(args) = self.json_decode_call(e) {
                     self.json_decode(e, args, w, "the result")?;
@@ -3912,6 +3975,9 @@ impl Checker {
         }
         self.allow_result = self.result_of(want).is_some();
         self.num_want = self.number_in(want);
+        if fill_call(e) {
+            self.fill_want = Some(self.result_of(want).unwrap_or(want).clone());
+        }
         let t = self.expr(e, true)?;
         self.fits(e, t, want, what)
     }
@@ -4012,9 +4078,10 @@ impl Checker {
         let ExprKind::Var(m) = &recv.kind else {
             return None;
         };
+        // `$json`: written by closures::lower, in any file.
         (name == "decode"
-            && self.lookup(m).is_none()
-            && self.import_target(m).as_deref() == Some("json"))
+            && (m == "$json"
+                || self.lookup(m).is_none() && self.import_target(m).as_deref() == Some("json")))
         .then_some(args.as_slice())
     }
 
@@ -4050,6 +4117,81 @@ impl Checker {
         self.callees[e.id] = Some(Callee::JsonDecode(defaults));
         self.types[e.id] = want.clone();
         Ok(())
+    }
+
+    /// `req.validated()`: a type of the program, filled with what was sent.
+    fn fill(&mut self, e: &Expr, name: &str, span: Span, request: Type) -> R<Type> {
+        let read = if name == "validated" {
+            "a form or JSON"
+        } else {
+            "the values of the address"
+        };
+        let ty = match self.fill_want.take() {
+            Some(t @ Type::Struct(sid)) if self.structs[sid].case_of.is_none() => t,
+            Some(t) if !contains_never(&t) => {
+                return Err(Diag::new(
+                    format!("`{name}` fills a type of yours, but this must be {}", self.tn(&t)),
+                    span,
+                )
+                .help(format!("declare a type with a field for each value, like `type NewOrder {{ city: String  pallets: Int }}`, and read it: `let order: NewOrder = req.{name}()`")));
+            }
+            _ => {
+                return Err(Diag::new(format!("`{name}` needs to know which type to fill"), span)
+                    .help(format!("say it where the value goes: `let order: NewOrder = req.{name}()`, with `NewOrder` a type of yours that has a field for each value")));
+            }
+        };
+        if let Err(bad) = self.encodable(&ty, &mut Vec::new()) {
+            return Err(Diag::new(format!("{bad} can't be filled from {read}"), span)
+                .help("its fields can be text, numbers, Bool, time.Time, other types made of those, and lists and optionals of them"));
+        }
+        self.filled.insert(
+            e.id,
+            Filled {
+                module: self.module.clone(),
+                request,
+                shape: self.shape(&ty, &mut Vec::new()),
+                ty: ty.clone(),
+                query: name != "validated",
+            },
+        );
+        Ok(self.result_type(ty))
+    }
+
+    /// The type `t` in the short form that `Filler` (std/http.bx) reads:
+    /// `{!city s~page i!tags [s!note ?s}`. One letter per kind; a field has
+    /// `~` before its name when it has a default value, `!` when not.
+    /// `inside`: the types around it; one of them again is `x`.
+    fn shape(&self, t: &Type, inside: &mut Vec<usize>) -> String {
+        match t {
+            Type::Str => "s".into(),
+            Type::Int => "i".into(),
+            Type::Float => "f".into(),
+            Type::Decimal => "d".into(),
+            Type::Bool => "b".into(),
+            Type::List(x) => format!("[{}", self.shape(x, inside)),
+            Type::Map(_, v) => format!("m{}", self.shape(v, inside)),
+            Type::Opt(x) => format!("?{}", self.shape(x, inside)),
+            Type::Struct(sid) if is_time_struct(&self.structs[*sid].name) => "t".into(),
+            Type::Struct(sid) if inside.contains(sid) => "x".into(),
+            Type::Struct(sid) => {
+                inside.push(*sid);
+                let ty = &self.structs[*sid];
+                let short = ty.name.rsplit('.').next().unwrap_or(&ty.name);
+                let mut out = String::from("{");
+                for (name, ft) in &ty.fields {
+                    let hidden = qualify(&ty.module, &crate::defaults::hidden(short, name));
+                    out.push(if self.sigs.contains_key(&hidden) {
+                        '~'
+                    } else {
+                        '!'
+                    });
+                    out.push_str(&format!("{name} {}", self.shape(ft, inside)));
+                }
+                inside.pop();
+                out + "}"
+            }
+            _ => "x".into(),
+        }
     }
 
     /// Every field with a default value inside `t`: in it, or in a type it
@@ -5083,6 +5225,9 @@ impl Checker {
                     }
                 }
                 let rt = self.expr(recv, true)?;
+                if fill_call(e) && self.tn(&rt) == "http.Request" {
+                    return self.fill(e, name, *name_span, rt);
+                }
                 match (name.as_str(), &rt) {
                     ("len", Type::Str | Type::Bytes | Type::List(_) | Type::Map(..)) => {
                         if !args.is_empty() {
@@ -5313,9 +5458,12 @@ impl Checker {
                             {
                                 Some(qualify("process", name)).filter(|k| self.sigs.contains_key(k))
                             }
-                            _ => self.method_key(&rt, name),
+                            _ => self.method_key(&rt, name, *name_span)?,
                         };
                         let Some(key) = found else {
+                            if let Some(d) = self.not_imported(&rt, name, *name_span) {
+                                return Err(d);
+                            }
                             let help = match rt {
                                 Type::Str => format!(
                                     "String methods: len, {}",
@@ -5417,7 +5565,7 @@ impl Checker {
                         }
                         let method = self.sigs[&key].method.clone();
                         if let Some(m) = &method {
-                            let owner = qualify(&self.sigs[&key].module, &m.owner);
+                            let owner = owner_key(&self.sigs[&key].module, m);
                             if m.private
                                 && !self.made
                                 && self.method_owner.as_deref() != Some(owner.as_str())
@@ -5777,29 +5925,131 @@ impl Checker {
         }
     }
 
-    /// The function behind method `name` of a value of type `t`.
-    fn method_key(&self, t: &Type, name: &str) -> Option<String> {
+    /// The function behind method `name` of a value of type `t`: one of its
+    /// own, or one that this file, or a module it imports, adds with `extend`.
+    fn method_key(&self, t: &Type, name: &str, span: Span) -> R<Option<String>> {
+        if let Some(key) = self.method_name(t, name) {
+            if self.sigs.contains_key(&key) {
+                return Ok(Some(key));
+            }
+        }
+        let Some(all) = self.extended.get(&(t.clone(), name.to_string())) else {
+            return Ok(None);
+        };
+        let here: Vec<&String> = all
+            .iter()
+            .filter(|k| {
+                let (module, method) = (&self.sigs[*k].module, &self.sigs[*k].method);
+                let private = method.as_ref().is_some_and(|m| m.private);
+                *module == self.module || !private && self.imports_as(module)
+            })
+            .collect();
+        if let [one, two, ..] = here[..] {
+            let named = |k: &String| match self.sigs[k].module.as_str() {
+                "" => "this file".to_string(),
+                m => format!("`{m}`"),
+            };
+            return Err(Diag::new(
+                format!(
+                    "`{name}` could be two methods: {} and {} both add one to {}",
+                    named(one),
+                    named(two),
+                    self.tn(t)
+                ),
+                span,
+            )
+            .help("import only one of them in this file, or rename one"));
+        }
+        Ok(here.first().map(|k| k.to_string()))
+    }
+
+    /// The error for a method that some module adds to `t`, but none that
+    /// this file imports.
+    fn not_imported(&self, t: &Type, name: &str, span: Span) -> Option<Diag> {
+        let all = self.extended.get(&(t.clone(), name.to_string()))?;
+        let private = |k: &String| self.sigs[k].method.as_ref().is_some_and(|m| m.private);
+        let key = all.iter().find(|k| !private(k))?;
+        let module = &self.sigs[key].module;
+        let d = Diag::new(format!("{} has no method `{name}` here", self.tn(t)), span);
+        Some(match module.as_str() {
+            "" => d.help("the program's main file adds one, which only that file can use: move it to a file of its own, and import that"),
+            m => d.help(format!("`{m}` adds one: `import {m}` at the top of this file")),
+        })
+    }
+
+    /// The name of the function behind a method written inside `t` itself.
+    fn method_name(&self, t: &Type, name: &str) -> Option<String> {
         let (module, owner) = match t {
             Type::Struct(sid) => (&self.structs[*sid].module, &self.structs[*sid].name),
             Type::Enum(eid) => (&self.enums[*eid].module, &self.enums[*eid].name),
             _ => return None,
         };
-        let key = qualify(module, &format!("{}${name}", bare(owner)));
-        self.sigs.contains_key(&key).then_some(key)
+        Some(qualify(module, &format!("{}${name}", bare(owner))))
+    }
+
+    /// Notes `f`, a method that `extend` adds to `t`. It only adds: a name
+    /// the type has already stays what it is.
+    fn extension(&mut self, f: &Func, m: &Method, t: &Type, key: &str) -> R<()> {
+        let (home, shown) = match t {
+            Type::Struct(sid) => (
+                Some(&self.structs[*sid].module),
+                &self.structs[*sid].fields[..],
+            ),
+            Type::Enum(eid) => (Some(&self.enums[*eid].module), &[][..]),
+            _ => (None, &[][..]),
+        };
+        if home == Some(&f.module) {
+            return Err(Diag::new(
+                format!("`{}` is a type of this file", m.owner),
+                f.params[0].ty.span(),
+            )
+            .help(format!(
+                "write `{}` inside it: `extend` is for the types of other files",
+                m.name
+            )));
+        }
+        let field = shown.iter().any(|(n, _)| *n == m.name);
+        let own = is_builtin_method(t, &m.name)
+            || match t {
+                Type::List(_) => {
+                    matches!(m.name.as_str(), "sort_by" | "sort_with")
+                        || LIST_TOOLS.iter().any(|tool| tool.name == m.name)
+                }
+                Type::Chan(_) => matches!(
+                    m.name.as_str(),
+                    "send" | "receive" | "receive_within" | "close"
+                ),
+                Type::Proc => self.own_methods.contains(&format!("process.{}", m.name)),
+                _ => self
+                    .method_name(t, &m.name)
+                    .is_some_and(|k| self.own_methods.contains(&k)),
+            };
+        if field || own {
+            return Err(Diag::new(
+                format!("`{}` has a {} named `{}` already", m.owner, if field { "field" } else { "method" }, m.name),
+                f.name_span,
+            )
+            .help("`extend` adds methods and never replaces one, so what a type does can't change from outside: pick another name"));
+        }
+        self.extended
+            .entry((t.clone(), m.name.clone()))
+            .or_default()
+            .push(key.to_string());
+        Ok(())
     }
 
     /// `orders.show` without parentheses: a function that calls the method on
     /// this value, copied now as a closure copies what it uses. None when
     /// `name` isn't a method.
     fn method_value(&mut self, e: &Expr, base: &Type, name: &str, span: Span) -> R<Option<Type>> {
-        let Some(key) = self.method_key(base, name) else {
+        let Some(key) = self.method_key(base, name, span)? else {
             return Ok(None);
         };
         let sig = &self.sigs[&key];
         let m = sig.method.clone().expect("a method");
         if m.private
             && !self.made
-            && self.method_owner.as_deref() != Some(qualify(&sig.module, &m.owner).as_str())
+            && self.method_owner.as_deref() != Some(owner_key(&sig.module, &m).as_str())
         {
             return Err(Diag::new(
                 format!("`{}` is a private method of `{}`", m.name, m.owner),
