@@ -172,6 +172,21 @@ fn check(name: &str) {
     );
 
     // The same in a test run, and in a built program, whose note says so.
+    // Reading requests: addresses, cookies and forms, broken ones included.
+    // The output is the same as without a sanitizer.
+    for program in ["url_values", "form_values"] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/regressions");
+        let source = from.join(format!("{program}.bx"));
+        let o = binx(&d, &["run", "--sanitize", name, source.to_str().unwrap()]);
+        let e = err(&o);
+        assert!(
+            o.status.success() && !e.contains("Sanitizer") && !e.contains("runtime error:"),
+            "{program}, --sanitize {name}:\n{e}"
+        );
+        let expected = fs::read_to_string(from.join(format!("{program}.out"))).unwrap();
+        assert_eq!(out(&o), expected, "{program}, {name}");
+    }
+
     fs::write(d.join("calc_test.bx"), TESTS).unwrap();
     let o = binx(&d, &["test", &format!("--sanitize={name}"), "calc_test.bx"]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));
