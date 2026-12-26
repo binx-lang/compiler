@@ -48,7 +48,7 @@ In order:
 78. ~~**Closures**~~ ✅ (item 48): the backend passes functions with their context 312 times (middleware, transactions, handlers).
 79. **A PostgreSQL connection pool, and rows read into types** (the second database layer below).
 80. **A flexible JSON value**, for answers that aren't one fixed type (`map[string]any` in Go, 442 uses).
-81. **Routes with parameters**: `GET /airline/{id}`, and query strings read into values.
+81. **Routes with parameters**: `GET /airline/{id}`, and query strings read into values: see [web requests and routes](#web-requests-and-routes).
 82. ~~**An HTTP client**~~ ✅ [`http.request()`](http-client.md): chained settings like Laravel's, time limits, retries, redirects, [downloads to a file](http-client.md#large-downloads), kept connections, `http.pool`, mutual TLS, proxies, trace headers and `http.fake`. Next: HTTP/2, and cookies kept between requests.
 83. **Live updates** (✅ Server-Sent Events, item 36) and **`select`** (item 38).
 84. **Cryptography** (item 44): ✅ ECDSA P-256, ✅ RSA signatures, ✅ AES-GCM, ✅ Argon2id passwords (new hashes are Argon2id; PHP's Argon2id and bcrypt hashes are checked), then certificates, HKDF and ECDH, for app-store receipts and web push.
@@ -84,6 +84,31 @@ In order:
 111. ✅ **Named imports and aliases**: `import stats.{average, median}` makes those two names usable bare in that file, and `import math as m` renames a module there. Without them a function from another file is always `module.f`, so a package update can never break or change a call; a clash between two named imports is an error on the `import` line.
 
 **A design rule for what comes later:** everything stays a value. Methods inside a `type` (with `self`, done) change your copy, never a shared object, unlike PHP's objects. That keeps memory free of cycles, with no garbage collector needed.
+
+## Web requests and routes
+
+A small website or API should need nothing but BinX, and a framework should build on the same pieces. One rule decides what goes where: **BinX understands HTTP, and the framework decides how an app is written.** None of this is built yet; the names may still change.
+
+**In the language**
+
+133. **Functions added to another package's type**: `extend http.Request { fn expects_json(self) -> Bool { ... } }`. Files that import the package can then write `req.expects_json()`. It only adds: a name the type already has is a compile error, and so is the same name from two packages, so nothing can quietly replace a method. The word `extend` becomes reserved.
+134. **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)`.
+135. **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it.
+136. **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (today it gives `none` for the whole value). Forms and query strings do the same.
+
+**In the `http` module**
+
+137. **Everything a request carries:**
+    - **Values:** `req.param("id")`, `req.query("page")`, `req.form("email")` and `req.cookie("theme")`, then `.text()`, `.int()`, `.decimal()`, `.bool()` or `.date()`, each giving an optional: `req.query("page").int() ?? 1`. A name sent several times (`tags[]`) gives a list. The raw text after `?`, today `req.query`, becomes `req.query_string`.
+    - **The address:** `req.url()`, in parts (scheme, host, port, path, query). `url.parse(text)` does the same for any address, with its `#fragment`, which browsers never send to a server.
+    - **The visitor:** `req.ip()`, the address that really connected; every header, in the order it came; and with `http.serve_tls`, the TLS version, the client's certificate and the JA4 fingerprint, which tells one kind of browser or bot from another.
+    - **Uploaded files**, with a size limit.
+138. **Answers:** `http.redirect("/orders")`, and cookies that are safe by default (`HttpOnly`, `Secure`, `SameSite=Lax`).
+139. **Routes:** `http.routes()` with `.get`, `.post`, `.put`, `.patch` and `.delete`, `{id}` in a path, `.group(prefix, routes)`, `.before(check)` and `.serve(port)`. An unknown path answers 404, and a known one asked with another method answers 405.
+    - **A fixed path wins over `{id}`**, whatever the order they're written in: `/orders/new` is never taken for an order called `new`.
+    - **Your choice:** `http.routes().in_order()` makes the first match win instead, as in Laravel.
+
+**In the framework, added with `extend`:** named routes and `.resource(...)`; `bearer_token`, `expects_json`, `is("admin/*")`, `has` and `filled`; validation rules and messages, trimming and old input; sessions, login, encrypted cookies, CSRF protection and rate limits; trusted proxies and hosts; storing uploads on disk or S3.
 
 ## Language and compiler
 
