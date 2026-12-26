@@ -187,6 +187,20 @@ fn check(name: &str) {
         assert_eq!(out(&o), expected, "{program}, {name}");
     }
 
+    // Places handed from process to process (process.share_cores).
+    let hard = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/share_cores/hard.bx");
+    let o = binx(&d, &["run", "--sanitize", name, hard.to_str().unwrap()]);
+    let e = err(&o);
+    assert!(
+        o.status.success() && !e.contains("Sanitizer") && !e.contains("runtime error:"),
+        "share_cores, --sanitize {name}:\n{e}"
+    );
+    assert!(
+        out(&o).contains("100000, 20000, crashed, 1000"),
+        "{}",
+        out(&o)
+    );
+
     fs::write(d.join("calc_test.bx"), TESTS).unwrap();
     let o = binx(&d, &["test", &format!("--sanitize={name}"), "calc_test.bx"]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));

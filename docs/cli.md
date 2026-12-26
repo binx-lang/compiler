@@ -960,7 +960,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | Variable | Meaning |
 |---|---|
 | `BINX_SYSTEM_MALLOC=1` | Set when running a compiled program: every allocation goes to the system's `malloc` instead of BinX's small-block pools. Slower; for memory tools such as macOS's `leaks`. |
-| `BINX_WORKERS=N` | Number of worker threads running processes (1 to 256). The default is the number of CPU cores. `BINX_WORKERS=1` runs everything on one thread, which is handy for checking that a program doesn't depend on parallel timing. |
+| `BINX_WORKERS=N` | Number of worker threads running processes (1 to 256). The default is `"processes": {"cores": N}` in `binx.json`, else the number of CPU cores. `BINX_WORKERS=1` runs everything on one thread, which is handy for checking that a program doesn't depend on parallel timing. |
 | `BINX_SEED=N` | Runs the program the way `binx test --seed N` does: one thread, processes in an order chosen by the seed (the same every time), a virtual clock starting at 2027-01-01 00:00 UTC where sleeps take no real time, and the program's connections to itself on a simulated network. For replaying a race, not for production. See [Races](testing.md#races---seeds-and---seed). |
 | `BINX_FAULTS=list` | With `BINX_SEED`: the faults the simulated network injects, `all`, `none` or a list like `split,reset:10` (delay, split, reset, refuse, stall, each with an optional percentage). See [Network failures](network-faults.md#the-faults). |
 | `BINX_NET=sim` or `real` | With `BINX_SEED`: the simulated network (the default) or the real one. |

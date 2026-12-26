@@ -246,6 +246,38 @@ With 20 worker processes and this setting:
 - **What counts:** the values the process holds. A message counts for the process that has it: once sent, it stops counting for the sender, and counts for the reader once received (a reader that keeps a million messages holds them; one that drops each one stays flat). Arguments given to `spawn` count for the new process. The process's stack and a channel's own buffer aren't counted.
 - The playground can't measure a process's memory: `process.memory` and `process.limit_memory` need a compiled program (`binx run`).
 
+## How many cores a job may use
+
+A big job can take every core, and the rest of the program then waits its turn. Tell the job how many it may use:
+
+```
+import process
+
+fn import_all(files: List[String]) {
+  process.share_cores(4)               // this process and every one it starts from now on: 4 cores at most
+  for f in files {
+    spawn import_file(f)
+  }
+}
+```
+
+Start 10,000 processes there, and at most 4 run at the same moment; the others take turns. The web server beside it keeps the other cores. It's like the number of workers of a Laravel queue, for any part of the program.
+
+- **A process that waits doesn't count.** While one waits for a message, the network or a timer, another one runs in its place. (Work inside C code, such as a big file being read, does count.)
+- **`os.cores()` gives the limit** to the processes that have one, so code that splits a job into one part per core makes 4 parts.
+- **Leaving some free:** `process.share_cores(os.cores() - 2)`. More than the computer has means all of them, so the same code runs on any computer. Less than 1 stops the process with a message.
+- **It can be changed:** call it again in the same process, `process.share_cores(1_000)` to use them all again. But a process stays within the limit it was *started* with: inside a job limited to 4, a process can ask for 2, and asking for 8 leaves it at 4.
+- **What already runs isn't touched**, only the process that calls it and the ones it starts afterwards.
+- **How many, not which:** the operating system chooses the cores.
+
+**For the whole program**, in `binx.json`:
+
+```json
+"processes": {"cores": 4}
+```
+
+The program then starts with 4 worker threads, `main` included. The environment variable [`BINX_WORKERS`](settings.md#environment-variables) decides for one run, whatever `binx.json` says.
+
 ## Crashes stay inside their process
 
 When a process panics (overflow, a bad index, division by zero, a bad string slice, stack overflow), only that process stops, as in Erlang:

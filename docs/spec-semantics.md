@@ -1597,6 +1597,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 | `process.register(p, name)`, `named(name)`, `unregister(name)` | process names, removed when the process ends |
 | `level.set_priority()` | `High`, `Normal` (default) or `Low` for the calling process |
 | `process.limit_memory(size)`, `share_memory(size)` | memory limits (5.7) |
+| `process.share_cores(n)` | how many of a group run at once (5.7) |
 
 **When a stop takes effect.** A process asked to stop:
 
@@ -1683,6 +1684,8 @@ Priorities are not real-time guarantees: the operating system schedules the runt
 ### 5.7 Memory limits
 
 `process.limit_memory(size)` sets a limit on the memory the calling process holds, and on processes it starts afterwards. `process.share_memory(size)` puts the caller and the processes it starts afterwards in a group with a shared limit. `binx.json`'s `"processes": {"memory": ...}` sets them for every process but `main`. A process over its own limit is stopped (as by `stop`) at its next preemption point, with the reason `it used more than <size>, its memory limit`; `wait` gives `Stopped(reason)`, and `process.supervise` restarts it. When a group is over its limit, the process of the group holding the most memory is stopped, and restarted by `process.supervise` in the same way. If the process is `main`, the program ends with exit status 101. The exact amount by which a process may go over its limit before it is stopped is implementation-defined. What counts is the values a process holds; a message counts for the process that holds it.
+
+`process.share_cores(n)` puts the caller and the processes it starts afterwards into a group of which at most `n` run at the same moment. A process counts while it runs, not while it waits. The group is inside the one its caller was started in, whose limit holds too; calling it again replaces the caller's own group. `n` below 1 panics; `n` at or above the number of worker threads sets no limit.
 
 ### 5.8 No sharing
 
