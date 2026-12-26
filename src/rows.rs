@@ -92,11 +92,12 @@ pub const NEEDS: &[(&str, &[Type], &str)] = &[
     // 0 when it's empty (NULL).
     ("spot", &[Type::Int, Type::Int], "Int"),
     // How a column can be read without an optional (which takes memory of
-    // its own): INT_NOW, BOOL_NOW, FLOAT_NOW, or 0 for not at all.
+    // its own): 1 with int_now, 2 with bool_now, 4 with float_now, added
+    // up when there are several; 0 for not at all.
     ("direct", &[Type::Int], "Int"),
-    ("int_now", &[Type::Int], "Int"),
-    ("bool_now", &[Type::Int], "Bool"),
-    ("float_now", &[Type::Int], "Float"),
+    ("int_now", &[Type::Int, Type::Int], "Int"),
+    ("bool_now", &[Type::Int, Type::Int], "Bool"),
+    ("float_now", &[Type::Int, Type::Int], "Float"),
     ("string_at", &[Type::Int, Type::Int], "String?"),
     ("int_at", &[Type::Int, Type::Int], "Int?"),
     ("float_at", &[Type::Int, Type::Int], "Float?"),
@@ -114,13 +115,14 @@ pub const NEEDS: &[(&str, &[Type], &str)] = &[
     ("missing", &[Type::Str, Type::Str], "!"),
 ];
 
-/// What `direct` says of a column whose every value, when it isn't NULL, can
-/// be read with `int_now`, `bool_now` or `float_now`.
+/// What `direct` says of a column whose every value in the block, when it
+/// isn't NULL, can be read with `int_now`, `bool_now` or `float_now`: the sum
+/// of these numbers.
 fn now(t: &Type) -> Option<(&'static str, i64)> {
     match t {
         Type::Int => Some(("int_now", 1)),
         Type::Bool => Some(("bool_now", 2)),
-        Type::Float => Some(("float_now", 3)),
+        Type::Float => Some(("float_now", 4)),
         _ => None,
     }
 }
@@ -412,7 +414,9 @@ impl Made<'_> {
             c.line("if blocks.len() == 0 {\nreturn out\n}");
             c.line("let first = blocks[0]");
             let fields = self.places(&mut c, item, &r.defaults);
-            c.line("for block in blocks {\nfor r in 0..block.size() {");
+            c.line("for block in blocks {");
+            self.direct_ones(&mut c, item);
+            c.line("for r in 0..block.size() {");
             let value = self.values_of_row(&mut c, item, &fields);
             c.line(&format!("out.push({value})\n}}\n}}\nout\n}}"));
             return c;
@@ -430,6 +434,7 @@ impl Made<'_> {
         };
         c.line("let block = blocks[0]\nlet r = 0\nlet first = block");
         let fields = self.places(&mut c, &item, &r.defaults);
+        self.direct_ones(&mut c, &item);
         // `Int?`: none too when the only column is NULL.
         let read = match (&r.want, &fields) {
             (Type::Opt(_), None) => self.values_of_row(&mut c, &r.want, &fields),
@@ -452,7 +457,6 @@ impl Made<'_> {
                 c.line("let columns = first.columns_of().len()");
                 c.line("if columns != 1 {\nreturn Failed(\"the query gives {columns} columns, where one value was wanted\")\n}");
                 c.line("let c0 = 0");
-                self.directly(c, 0, item);
                 return None;
             }
         };
@@ -472,10 +476,21 @@ impl Made<'_> {
                     literal(&format!("{short}.{name}"))
                 ));
             }
-            self.directly(c, i, t);
             out.push((name.clone(), t.clone(), default));
         }
         Some(out)
+    }
+
+    /// For each column of `item`: can the whole block be read directly?
+    fn direct_ones(&self, c: &mut Code, item: &Type) {
+        match item {
+            Type::Struct(sid) if !self.is_time(*sid) => {
+                for (i, (_, t)) in self.chk.structs[*sid].fields.iter().enumerate() {
+                    self.directly(c, i, t);
+                }
+            }
+            _ => self.directly(c, 0, item),
+        }
     }
 
     /// `let d2 = ...`: can column c2, wanted as a `t`, be read directly?
@@ -486,7 +501,7 @@ impl Made<'_> {
         };
         if let Some((_, kind)) = now(inner) {
             c.line(&format!(
-                "let d{i} = c{i} >= 0 and first.direct(c{i}) == {kind}"
+                "let d{i} = c{i} >= 0 and (block.direct(c{i}) & {kind}) != 0"
             ));
         }
     }
@@ -552,7 +567,7 @@ impl Made<'_> {
             ));
         } else {
             if let Some((read, _)) = now(inner) {
-                c.line(&format!("if d{i} {{\nblock.{read}(p{i})\n}} else {{"));
+                c.line(&format!("if d{i} {{\nblock.{read}(p{i}, c{i})\n}} else {{"));
             }
             c.line(&format!(
                 "match block.{method}(p{i}, c{i}) {{\nsome(v) -> v\nnone -> {{\n{refuse}\n}}\n}}"

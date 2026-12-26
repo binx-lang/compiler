@@ -65,6 +65,11 @@ fn values_rows_and_built_in_extensions() {
 }
 
 #[test]
+fn blocks_of_rows_and_kept_statements() {
+    check("blocks");
+}
+
+#[test]
 fn failures_and_settings() {
     check("failures");
 }

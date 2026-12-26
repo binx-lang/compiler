@@ -1,0 +1,193 @@
+/*
+  Rows that come in several blocks, and the statements a connection keeps
+  (runtime/sqlite.c: bx_sqlite_fetch, take_kept, keep_statement).
+*/
+
+import fs
+import sqlite
+
+type Mixed {
+  id: Int
+  odd: Bool
+  half: Float
+  name: String?
+}
+
+type Note {
+  id: Int
+  body: String
+}
+
+fn say(what: String, r: String!) {
+  match r {
+    ok(s) -> print("{what}: {s}")
+    err(e) -> print("{what}: {e.message}")
+  }
+}
+
+fn total(db: sqlite.Conn) -> String! {
+  let n: Int = db.one("select sum(id) from mixed")
+  "{n}"
+}
+
+fn columns(db: sqlite.Conn) -> String! {
+  let rows = db.query("select * from things", [])
+  rows.len() == 0 ? "no rows" : rows[0].columns_of().join(",")
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  let db = sqlite.open("{dir}/a.db")
+  db.run("create table mixed (id integer primary key, odd, half real, name text)")
+  db.exec("""
+    insert into mixed with recursive t as (select 1 n union all select n + 1 from t where n < 3000)
+    select n, n % 2, n / 2.0, case when n % 3 = 0 then null else 'été ' || n end from t
+    """, [])
+
+  // Three blocks: the last one shorter.
+  let all: List[Mixed] = db.query("select * from mixed order by id")
+  print("{all.len()} {all[1023].id} {all[1024].id} {all[2999].half} {all[2999].name ?? "none"} {all[3].name ?? "none"} {all[4].odd}")
+  let rows = db.query("select * from mixed order by id", [])
+  print("{rows.len()} {rows[2047].int("id") ?? 0} {rows[2048].int("id") ?? 0} {rows[1500].string("name") ?? "none"}")
+  let none_at_all: List[Mixed] = db.query("select * from mixed where id < 0")
+  print("{none_at_all.len()}")
+  let exact: List[Int] = db.query("select id from mixed order by id limit 1024")
+  print("{exact.len()} {exact[1023]}")
+
+  // A column that changes its type halfway: in one block, and in another.
+  db.run("update mixed set half = id where id > 2500; update mixed set odd = '1' where id = 2000")
+  let halves: List[Float] = db.query("select half from mixed order by id")
+  print("{halves[2498]} {halves[2999]}")
+  say("a flag as text", read_flags(db))
+  db.run("update mixed set odd = 7 where id = 2000")
+  say("a flag of 7", read_flags(db))
+
+  // Many rows are too many for `one`.
+  say("one", one_of_many(db))
+
+  // Long texts end a block early.
+  db.run("create table notes (id integer primary key, body text)")
+  for i in 0..6 {
+    db.exec("insert into notes (body) values (?)", ["{i}".repeat(200_000)])
+  }
+  let notes: List[Note] = db.query("select id, body from notes order by id")
+  for n in notes {
+    print("{n.id} {n.body.len()} {n.body.slice(0, 3)}")
+  }
+
+  // A name used twice: the first one counts. No name at all.
+  let twice = db.one("select 1 as a, 2 as a, 3 as b", [])
+  print("{twice.int("a") ?? 0} {twice.int("b") ?? 0} {twice.columns_of().join(",")}")
+  let unnamed: Int = db.one("select 5 as \"\"")
+  print("{unnamed}")
+
+  // Kept statements, and tables that change under them.
+  db.run("create table things (id integer)")
+  db.exec("insert into things values (1)", [])
+  say("columns", columns(db))
+  say("columns", columns(db))
+  db.run("alter table things add column city text default 'Laval'")
+  say("columns", columns(db))
+  db.run("vacuum")
+  db.run("drop table things")
+  say("columns", columns(db))
+  db.run("create table things (city text)")
+  say("columns", columns(db))
+  db.exec("insert into things values ('Montréal')", [])
+  say("columns", columns(db))
+
+  // Values never stay from one run to the next, not even after a failure.
+  let q = "insert into things values (?)"
+  db.run("create unique index one_of_each on things (city)")
+  for city in ["Laval", "Laval", "Gatineau"] {
+    match db.exec(q, [city]) {
+      ok(n) -> print("{city} {n}")
+      err(e) -> print("{city} {e.message}")
+    }
+  }
+  let _ = db.exec(q, [none])
+  print("{db.query("select city from things where city is null", []).len()}")
+
+  // As many as the setting says; none at all.
+  for most in [0, 1, 2] {
+    let few = sqlite.open("{dir}/a.db?statement_cache={most}")
+    var sum = 0
+    for round in 0..3 {
+      let a: Int = few.one("select 1")
+      let b: Int = few.one("select {round} + 10")
+      let c: Int = few.one("select 100; -- a hundred")
+      sum += a + b + c
+    }
+    print("{most}: {sum}")
+    few.close()
+  }
+
+  // One statement used twice at the same moment, and one left unread.
+  let st = db.prepare("select count(*) as n from mixed where id > ?")
+  let again = db.prepare("select count(*) as n from mixed where id > ?")
+  print("{st.fetch(["10"])[0].int("n") ?? 0} {again.fetch(["2990"])[0].int("n") ?? 0}")
+  st.release()
+  st.release()
+  again.release()
+  say("released", released(st))
+  let done: Channel[Int] = channel(8)
+  for i in 1..9 {
+    spawn busy(db, i, done)
+  }
+  var sums = 0
+  for _ in 0..8 {
+    sums += done.receive() ?? 0
+  }
+  print("{sums}")
+
+  // Closed with statements still there.
+  let last = db.prepare("select 1 as n")
+  db.close()
+  print("{last.fetch([])[0].int("n") ?? 0}")
+  last.release()
+
+  // A database that stores its text as UTF-16.
+  let wide = sqlite.open("{dir}/wide.db")
+  wide.run("pragma encoding = 'UTF-16le'; create table t (s text); insert into t values ('Trois-Rivières')")
+  let s: String = wide.one("select s from t")
+  print("{s} {wide.one("select s from t", []).string("s") ?? ""}")
+  wide.close()
+
+  // A time limit that runs out after some rows were read.
+  let slow = sqlite.open(":memory:?timeout=50")
+  say("slow", forever(slow))
+  let after: Int = slow.one("select 1")
+  print("{after}")
+  slow.close()
+}
+
+fn read_flags(db: sqlite.Conn) -> String! {
+  let flags: List[Bool] = db.query("select odd from mixed order by id")
+  "{flags.len()}"
+}
+
+fn one_of_many(db: sqlite.Conn) -> String! {
+  let m: Mixed = db.one("select * from mixed")
+  m.name ?? "none"
+}
+
+fn released(st: sqlite.Statement) -> String! {
+  "{st.fetch(["1"]).len()}"
+}
+
+fn busy(db: sqlite.Conn, i: Int, done: Channel[Int]) {
+  var sum = 0
+  for _ in 0..200 {
+    let n: Int = db.one("select id from mixed where id = {i}") catch e {
+      print(e.message)
+      0
+    }
+    sum += n
+  }
+  done.send(sum)
+}
+
+fn forever(db: sqlite.Conn) -> String! {
+  let ns: List[Int] = db.query("with recursive t as (select 1 n union all select n + 1 from t) select n from t")
+  "{ns.len()}"
+}

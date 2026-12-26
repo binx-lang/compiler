@@ -18,6 +18,7 @@
 
 import json
 import process
+import math
 import time
 
 extern fn bx_sqlite_open(path: String, flags: Int) -> Int
@@ -36,13 +37,10 @@ extern fn bx_sqlite_prepare(h: Int, sql: String) -> Int
 extern fn bx_sqlite_finalize(h: Int)
 extern fn bx_sqlite_stmt_info(h: Int, what: Int) -> Int
 extern fn bx_sqlite_bind(h: Int, i: Int, kind: Int, n: Int, f: Float, b: Bytes) -> Int
-extern fn bx_sqlite_step(h: Int) -> Int
 extern fn bx_sqlite_reset(h: Int)
-extern fn bx_sqlite_column_type(h: Int, i: Int) -> Int
-extern fn bx_sqlite_column_int(h: Int, i: Int) -> Int
-extern fn bx_sqlite_column_float(h: Int, i: Int) -> Float
-extern fn bx_sqlite_column_bytes(h: Int, i: Int) -> Bytes
-extern fn bx_sqlite_column_text_info(h: Int, i: Int, what: Int) -> String
+extern fn bx_sqlite_keep(h: Int, most: Int)
+extern fn bx_sqlite_fetch(h: Int) -> Bytes
+extern fn bx_sqlite_place(block: Bytes, name: String) -> Int
 
 let ROW = 100
 let DONE = 101
@@ -112,6 +110,7 @@ type Config {
   journal_mode: String
   synchronous: String
   timeout: Int
+  statement_cache: Int = 100
 }
 
 /*
@@ -160,6 +159,13 @@ private fn parse_path(path: String) -> Config! {
       }
       "busy_timeout" -> cfg.busy_timeout = number(name, value)?
       "timeout" -> cfg.timeout = number(name, value)?
+      "statement_cache" -> {
+        let most = value.to_int() ?? -1
+        if most < 0 or most > 10_000 {
+          return Invalid("sqlite: statement_cache is how many statements a connection keeps, from 0 (none) to 10000, got {value}")
+        }
+        cfg.statement_cache = most
+      }
       "foreign_keys" -> cfg.foreign_keys = match value {
         "true" -> true
         "false" -> false
@@ -177,7 +183,7 @@ private fn parse_path(path: String) -> Config! {
         }
         cfg.synchronous = value
       }
-      _ -> return Invalid("sqlite: no setting named {name} (mode, busy_timeout, timeout, foreign_keys, journal_mode, synchronous)")
+      _ -> return Invalid("sqlite: no setting named {name} (mode, busy_timeout, timeout, statement_cache, foreign_keys, journal_mode, synchronous)")
     }
   }
   cfg
@@ -547,12 +553,13 @@ type Conn {
 
 // What a statement gave.
 type Outcome {
-  block: Block
+  parts: List[Block]
   affected: Int
   insert_id: Int
 
   fn rows(self) -> List[Row] {
-    let names = self.block.names
+    let first = self.parts[0]
+    let names = first.columns_of()
     var index: Map[String, Int] = {}
     for i in 0..names.len() {
       if not index.has(names[i]) {
@@ -561,20 +568,29 @@ type Outcome {
     }
 
     var out: List[Row] = []
-    for r in 0..self.block.size() {
-      out.push(Row(names, index, self.block.values.slice(r * names.len(), (r + 1) * names.len())))
+    for block in self.parts {
+      for r in 0..block.size() {
+        var values: List[Value] = []
+        for c in 0..names.len() {
+          values.push(block.value(block.cell(r, c)))
+        }
+        out.push(Row(names, index, values))
+      }
     }
     out
   }
 
   fn blocks(self) -> List[Block] {
-    self.block.size() == 0 ? [] : [self.block]
+    self.parts[0].size() == 0 ? [] : self.parts
   }
 }
 
 // An outcome with one row: anything else is a failure.
 private fn only(out: Outcome) -> Outcome! {
-  let n = out.block.size()
+  var n = 0
+  for block in out.parts {
+    n += block.size()
+  }
   if n == 0 {
     return NotFound("sqlite: no row")
   }
@@ -634,6 +650,7 @@ private fn connect(cfg: Config) -> Int! {
     }
   }
   let _ = bx_sqlite_busy_timeout(h, cfg.busy_timeout)
+  bx_sqlite_keep(h, cfg.statement_cache)
 
   var setup = ["pragma foreign_keys = {if cfg.foreign_keys { "on" } else { "off" }}"]
   if cfg.flags != 1 and not cfg.memory {
@@ -684,6 +701,9 @@ private fn prepare_one(h: Int, sql: String) -> Int! {
     failure(h, rc, 0)?
   }
   let used = bx_sqlite_stmt_info(st, 0)
+  if used == sql.len() {
+    return st
+  }
   let bytes = sql.to_bytes()
   let rest = (bytes.slice(used, bytes.len()).to_string() ?? "").trim()
   if rest != "" {
@@ -703,65 +723,50 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], timeout: Int) -> O
   if values.len() != wanted {
     return Invalid("sqlite: the SQL takes {wanted} values, got {values.len()}")
   }
-  bx_sqlite_reset(st)
+  let nothing = "".to_bytes()
   for i in 0..values.len() {
-    let empty = "".to_bytes()
     let rc = match values[i] {
-      Null -> bx_sqlite_bind(st, i + 1, 0, 0, 0.0, empty)
-      Integer(n) -> bx_sqlite_bind(st, i + 1, 1, n, 0.0, empty)
-      Real(x) -> bx_sqlite_bind(st, i + 1, 2, 0, x, empty)
+      Null -> bx_sqlite_bind(st, i + 1, 0, 0, 0.0, nothing)
+      Integer(n) -> bx_sqlite_bind(st, i + 1, 1, n, 0.0, nothing)
+      Real(x) -> bx_sqlite_bind(st, i + 1, 2, 0, x, nothing)
       Text(s) -> bx_sqlite_bind(st, i + 1, 3, 0, 0.0, s.to_bytes())
       Blob(b) -> bx_sqlite_bind(st, i + 1, 4, 0, 0.0, b)
     }
     if rc != 0 {
-      failure(h, rc, 0)?
+      failure(h, rc, 0) catch e {
+        bx_sqlite_reset(st)
+        return e
+      }
     }
   }
 
-  let count = bx_sqlite_stmt_info(st, 2)
-  var names: List[String] = []
-  for i in 0..count {
-    names.push(bx_sqlite_column_text_info(st, i, 0))
+  var blocks: List[Block] = []
+  if timeout > 0 {
+    bx_sqlite_deadline(h, timeout)
   }
-
-  var out: List[Value] = []
-  bx_sqlite_deadline(h, timeout)
   while true {
-    let rc = bx_sqlite_step(st)
-    if rc == DONE {
-      break
-    }
-    if rc != ROW {
+    let data = bx_sqlite_fetch(st)
+    let rc = data.int64_le(0)
+    if rc != ROW and rc != DONE {
       failure(h, rc, timeout) catch e {
         bx_sqlite_deadline(h, 0)
         bx_sqlite_reset(st)
         return e
       }
     }
-    for i in 0..count {
-      out.push(match bx_sqlite_column_type(st, i) {
-        1 -> Integer(bx_sqlite_column_int(st, i))
-        2 -> Real(bx_sqlite_column_float(st, i))
-        3 -> {
-          // Another program may have written text that isn't UTF-8 (SQLite
-          // doesn't check): its bytes are kept as they are.
-          let b = bx_sqlite_column_bytes(st, i)
-          match b.to_string() {
-            some(s) -> Text(s)
-            none -> Blob(b)
-          }
-        }
-        4 -> Blob(bx_sqlite_column_bytes(st, i))
-        _ -> Null
-      })
+    if rc == DONE {
+      if timeout > 0 {
+        bx_sqlite_deadline(h, 0)
+      }
+      // The last one says the columns even when there are no rows at all.
+      if blocks.len() == 0 or data.int64_le(16) > 0 {
+        blocks.push(block_of(data))
+      }
+      return Outcome(blocks, data.int64_le(40), data.int64_le(48))
     }
+    blocks.push(block_of(data))
   }
-  bx_sqlite_deadline(h, 0)
-
-  let changed = bx_sqlite_info(h, 0)
-  let id = bx_sqlite_info(h, 1)
-  bx_sqlite_reset(st)
-  Outcome(Block(names, out), changed, id)
+  panic("unreachable")
 }
 
 // A statement prepared once, to run many times with different values.
@@ -928,134 +933,163 @@ type Row {
 }
 
 /*
-  The rows of a result, for the code that fills a type of yours with them
-  (`let users: List[User] = db.query(...)`): every value, one row after the
-  other. Each is read by its row and column.
+  Rows of a result, for the code that fills a type of yours with them
+  (`let users: List[User] = db.query(...)`): their values in one piece of
+  memory, as runtime/sqlite.c packs them (bx_sqlite_fetch says how), each
+  read where it is.
 */
 type Block {
-  names: List[String]
-  values: List[Value]
+  data: Bytes
+
+  // How many columns, and where the first value is.
+  count: Int
+  start: Int
 
   // How many rows.
   fn size(self) -> Int {
-    self.names.len() == 0 ? 0 : self.values.len() / self.names.len()
+    self.data.int64_le(16)
   }
 
   // Where the column `name` is; -1 when there is none.
   fn place(self, name: String) -> Int {
-    var at = -1
-    for i in 0..self.names.len() {
-      if at < 0 and self.names[i] == name {
-        at = i
-      }
-    }
-    at
+    bx_sqlite_place(self.data, name)
+  }
+
+  @inline
+  fn cell(self, row: Int, column: Int) -> Int {
+    self.start + (row * self.count + column) * 16
   }
 
   // Where a value is; -1 when it's empty (NULL).
+  @inline
   fn spot(self, row: Int, column: Int) -> Int {
-    let at = row * self.names.len() + column
-    match self.values[at] {
-      Null -> -1
-      _ -> at
-    }
+    let at = self.start + (row * self.count + column) * 16
+    self.data.byte(at) == 5 ? -1 : at
   }
 
-  // SQLite gives each value its own type: none is known for a column.
+  // SQLite gives each value its own type, so this says what all of the
+  // column's values in this block are.
   fn direct(self, column: Int) -> Int {
-    let _ = column
-    0
+    self.data.byte(56 + column)
   }
 
-  fn int_now(self, spot: Int) -> Int {
-    self.int_at(spot, 0) ?? 0
+  @inline
+  fn int_now(self, spot: Int, _column: Int) -> Int {
+    self.data.int64_le(spot + 8)
   }
 
-  fn bool_now(self, spot: Int) -> Bool {
-    self.bool_at(spot, 0) ?? false
+  @inline
+  fn bool_now(self, spot: Int, _column: Int) -> Bool {
+    self.data.int64_le(spot + 8) == 1
   }
 
-  fn float_now(self, spot: Int) -> Float {
-    self.float_at(spot, 0) ?? 0.0
+  @inline
+  fn float_now(self, spot: Int, _column: Int) -> Float {
+    math.float_from_bits(self.data.int64_le(spot + 8))
+  }
+
+  // The bytes of a text or a blob.
+  private fn piece(self, spot: Int) -> Bytes {
+    let at = self.data.int64_le(24) + self.data.int64_le(spot + 8)
+    self.data.slice(at, at + (self.data.int64_le(spot) >> 8))
+  }
+
+  // Another program may have written text that isn't UTF-8 (SQLite doesn't
+  // check): then its bytes, as they are.
+  fn value(self, spot: Int) -> Value {
+    match self.data.byte(spot) {
+      1 -> Integer(self.int_now(spot, 0))
+      2 -> Real(self.float_now(spot, 0))
+      3 -> {
+        let b = self.piece(spot)
+        match b.to_string() {
+          some(s) -> Text(s)
+          none -> Blob(b)
+        }
+      }
+      4 -> Blob(self.piece(spot))
+      _ -> Null
+    }
   }
 
   // The value of a spot as each type: none when it isn't one.
   fn string_at(self, spot: Int, _column: Int) -> String? {
-    match self.values[spot] {
-      Null -> none
-      Integer(n) -> "{n}"
-      Real(x) -> "{x}"
-      Text(s) -> s
-      Blob(b) -> b.to_string()
+    match self.data.byte(spot) {
+      1 -> "{self.int_now(spot, 0)}"
+      2 -> "{self.float_now(spot, 0)}"
+      _ -> self.piece(spot).to_string()
     }
   }
 
+  // The text of a TEXT value; "" for anything else.
+  private fn text_at(self, spot: Int) -> String {
+    if self.data.byte(spot) != 3 {
+      return ""
+    }
+    (self.piece(spot).to_string() ?? "").trim()
+  }
+
   fn int_at(self, spot: Int, _column: Int) -> Int? {
-    match self.values[spot] {
-      Integer(n) -> n
-      Text(s) -> s.trim().to_int()
-      Real(x) -> {
+    match self.data.byte(spot) {
+      1 -> self.int_now(spot, 0)
+      2 -> {
+        let x = self.float_now(spot, 0)
         let n = x.to_int() ?? 0
         n.to_float() == x ? n : none
       }
-      _ -> none
+      _ -> self.text_at(spot).to_int()
     }
   }
 
   fn float_at(self, spot: Int, _column: Int) -> Float? {
-    match self.values[spot] {
-      Real(x) -> x
-      Integer(n) -> n.to_float()
-      Text(s) -> s.trim().to_float()
-      _ -> none
+    match self.data.byte(spot) {
+      1 -> self.int_now(spot, 0).to_float()
+      2 -> self.float_now(spot, 0)
+      _ -> self.text_at(spot).to_float()
     }
   }
 
   fn decimal_at(self, spot: Int, _column: Int) -> Decimal? {
-    match self.values[spot] {
-      Integer(n) -> n.to_decimal()
-      Text(s) -> s.trim().to_decimal()
-      Real(x) -> "{x}".to_decimal()
-      _ -> none
+    match self.data.byte(spot) {
+      1 -> self.int_now(spot, 0).to_decimal()
+      2 -> "{self.float_now(spot, 0)}".to_decimal()
+      _ -> self.text_at(spot).to_decimal()
     }
   }
 
   fn bool_at(self, spot: Int, _column: Int) -> Bool? {
-    match self.values[spot] {
-      Integer(n) -> n == 0 or n == 1 ? n == 1 : none
-      _ -> none
+    if self.data.byte(spot) != 1 {
+      return none
     }
+    let n = self.int_now(spot, 0)
+    n == 0 or n == 1 ? n == 1 : none
   }
 
   fn bytes_at(self, spot: Int, _column: Int) -> Bytes? {
-    match self.values[spot] {
-      Blob(b) -> b
-      Text(s) -> s.to_bytes()
-      _ -> none
-    }
+    self.data.byte(spot) < 3 ? none : self.piece(spot)
   }
 
   fn time_at(self, spot: Int, _column: Int) -> time.Time? {
-    match self.values[spot] {
-      Text(s) -> moment(s)
-      Integer(n) -> time.from_unix(n)
+    match self.data.byte(spot) {
+      1 -> time.from_unix(self.int_now(spot, 0))
+      3 -> moment(self.piece(spot).to_string() ?? "")
       _ -> none
     }
   }
 
   // JSON text, for a list, a Map or a type of yours.
-  fn json_at(self, spot: Int, _column: Int) -> String? {
-    self.string_at(spot, _column)
+  fn json_at(self, spot: Int, column: Int) -> String? {
+    self.string_at(spot, column)
   }
 
   // Why a column can't fill `field`. It doesn't say what the value is:
   // messages end up in logs, and it could be a password.
   fn refused(self, spot: Int, column: Int, field: String, want: String) -> ! {
-    let name = self.names[column]
+    let name = self.columns_of()[column]
     if spot < 0 {
       return Failed("sqlite: column \"{name}\" is empty (NULL) in a row, and {field} must have a value")
     }
-    let holds = match self.values[spot] {
+    let holds = match self.value(spot) {
       Null -> "nothing"
       Integer(_) -> "a whole number"
       Real(_) -> "a number"
@@ -1066,12 +1100,25 @@ type Block {
   }
 
   fn missing(self, name: String, field: String) -> ! {
-    return Failed("sqlite: the query gives no column \"{name}\", which {field} needs (it gives {self.names.join(", ")})")
+    return Failed("sqlite: the query gives no column \"{name}\", which {field} needs (it gives {self.columns_of().join(", ")})")
   }
 
   fn columns_of(self) -> List[String] {
-    self.names
+    var out: List[String] = []
+    if self.count == 0 {
+      return out
+    }
+    let names = self.data.slice(56 + self.count, self.start).to_string() ?? ""
+    let parts = names.split("\0")
+    for i in 0..self.count {
+      out.push(parts[i])
+    }
+    out
   }
+}
+
+private fn block_of(data: Bytes) -> Block {
+  Block(data, data.int64_le(8), data.int64_le(32))
 }
 
 // The moment a text says, read as UTC; none when it isn't one.

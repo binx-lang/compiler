@@ -1,0 +1,36 @@
+3000 1024 1025 1500.0 none été 4 true
+3000 2048 2049 été 1501
+0
+1024 1024
+1249.5 3000.0
+a flag as text: sqlite: column "odd" holds text that can't be read as a Bool, for the value
+a flag of 7: sqlite: column "odd" holds a whole number that can't be read as a Bool, for the value
+one: sqlite: 3000 rows where one was expected
+1 200000 000
+2 200000 111
+3 200000 222
+4 200000 333
+5 200000 444
+6 200000 555
+1 3 a,a,b
+5
+columns: id
+columns: id
+columns: id,city
+columns: sqlite: no such table: things [1]
+columns: no rows
+columns: city
+Laval 1
+Laval sqlite: UNIQUE constraint failed: things.city [2067]
+Gatineau 1
+1
+0: 336
+1: 336
+2: 336
+2990 10
+released: sqlite: the statement was released
+7200
+1
+Trois-Rivières Trois-Rivières
+slow: sqlite: the statement took longer than 50 ms, and was stopped
+1
