@@ -1600,6 +1600,7 @@ static _Thread_local char *line_buf;
 static _Thread_local size_t line_len, line_cap;
 
 static void line_add(const char *p, size_t n) {
+    if (n == 0) return; // the buffer may not be there yet
     if (line_len + n > line_cap) {
         size_t cap = line_cap ? line_cap : 256;
         while (cap < line_len + n) cap *= 2;
