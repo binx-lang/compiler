@@ -646,6 +646,9 @@ static BxProc *take_first(BxWorker *w, int prio) {
     return p;
 }
 
+// The worker's own queue got `n` processes long: does another worker help?
+static void call_help(BxWorker *w, int64_t n);
+
 static void push(BxWorker *w, BxProc *p) {
     p->next = NULL;
     // Once p is queued and the lock is released, another worker can take
@@ -668,25 +671,40 @@ static void push(BxWorker *w, BxProc *p) {
         }
     }
     if (w != bx_tls_worker) notify(w); // another worker's queue: make sure it runs
-    else {
-        int help = worth_sharing(w, n); // a backlog here
-        if (w->in_turn) {
-            uint64_t now = ticks() - w->in_system;
-            if (!w->gave_at) w->gave_at = now;
-            // At most one wake-up every LONG_US: each costs a system call.
-            // Without a watching worker (the program was quiet), one is
-            // woken to be it.
-            if ((w->current->runs_on || runs_long(w, now - w->gave_at) || !atomic_load(&watching)) &&
-                now - w->helped_at > long_ticks) {
-                w->helped_at = now;
-                help = 1;
-            }
-        }
-        if (help && atomic_load(&spinning) == 0) wake_idle();
-    }
+    else call_help(w, n);
 }
 
-// Runnable again: stays on this worker (its cache, its sockets' kqueue).
+static void call_help(BxWorker *w, int64_t n) {
+    int help = worth_sharing(w, n); // a backlog here
+    if (w->in_turn) {
+        uint64_t now = ticks() - w->in_system;
+        if (!w->gave_at) w->gave_at = now;
+        // At most one wake-up every LONG_US: each costs a system call.
+        // Without a watching worker (the program was quiet), one is
+        // woken to be it.
+        if ((w->current->runs_on || runs_long(w, now - w->gave_at) || !atomic_load(&watching)) &&
+            now - w->helped_at > long_ticks) {
+            w->helped_at = now;
+            help = 1;
+        }
+    }
+    if (help && atomic_load(&spinning) == 0) wake_idle();
+}
+
+// `n` processes of normal priority, linked from `first` to `last`: the same
+// as pushing each onto this worker's queue, with one turn at its lock.
+static void push_many(BxProc *first, BxProc *last, int64_t n) {
+    BxWorker *w = bx_tls_worker;
+    last->next = NULL;
+    bx_lock(&w->lock);
+    int64_t len = w->qlen + n;
+    SET(w->qlen, len);
+    if (w->tail) w->tail->next = first;
+    else SET(w->head, first);
+    w->tail = last;
+    bx_unlock(&w->lock);
+    call_help(w, len);
+}
 static void enqueue(BxProc *p) { push(bx_tls_worker, p); }
 
 // Seeded runs: take a process chosen by the seed from one of the queues.
@@ -1522,6 +1540,24 @@ static int sim_idle(BxWorker *w) {
     return woke > 0 || sim_fire(sim_now) > 0 || 1;
 }
 
+// A worker whose turns are mostly spent in line for a channel's lock only
+// makes that line longer: a crowd on one channel is served faster by two or
+// three cores than by eight. So once its own queue is empty it rests a
+// moment, instead of taking more of the same work. (A million processes that
+// answer on one channel: 0.33 s instead of 0.48, on 8 cores. From 100 us to
+// 1 ms, and from a third to a fifth of the time, it's all about the same.)
+#define REST_US 500
+#define REST_PART 3 // in line for a third of its time, or more
+static BxProc *rest(BxWorker *w) {
+    if (w->line_len * REST_PART < w->turn_len || w->line_len < 1 || sim_on) return NULL;
+    w->line_len /= 2; // forgotten in a few rests
+    struct timespec nap = {0, REST_US * 1000};
+    atomic_store(&w->sleeping, SLEEPING);
+    if (!has_queued(w)) q_sleep(w->kq, &nap);
+    atomic_store(&w->sleeping, AWAKE);
+    return dequeue(w);
+}
+
 static BxProc *find_work(BxWorker *w) {
     if (sim_on) {
         int64_t was = sim_now;
@@ -1530,6 +1566,7 @@ static BxProc *find_work(BxWorker *w) {
     }
     BxProc *p = dequeue(w);
     if (p) return p;
+    if ((p = rest(w))) return p;
     // At most half the workers search at once; the rest go to sleep at once.
     int max_spin = max_spinners >= 0 ? max_spinners : (nworkers / 2 > 0 ? nworkers / 2 : 1);
     int spins = 0;
@@ -1654,6 +1691,34 @@ void bx_wake(BxProc *p) {
             return;
         }
     }
+}
+
+// Processes to wake together (a channel closed under a crowd): they are
+// queued in batches. wake_later() each, then wake_rest().
+#define WAKE_BATCH 256
+typedef struct {
+    BxProc *first, *last;
+    int64_t n;
+} WakeBatch;
+
+static void wake_rest(WakeBatch *b) {
+    if (!b->n) return;
+    add_active(b->n);
+    push_many(b->first, b->last, b->n);
+    b->n = 0;
+}
+
+static void wake_later(WakeBatch *b, BxProc *p) {
+    uint8_t s = ST_CHAN_WAIT;
+    if (p->prio != PRIO_NORMAL || !atomic_compare_exchange_strong(&p->state, &s, ST_RUNNING)) {
+        bx_wake(p); // urgent, or still on its way to parking
+        return;
+    }
+    // From here on it's ours alone, until it's queued.
+    if (b->n) b->last->next = p;
+    else b->first = p;
+    b->last = p;
+    if (++b->n == WAKE_BATCH) wake_rest(b);
 }
 
 static void commit_park(BxProc *p) {
@@ -2528,14 +2593,41 @@ static BxProc *new_proc(void *fn) {
     bx_turn_move(bx_turn_used() - before);
     memset(p, 0, bytes);
     p->serial = new_serial();
-    before = bx_turn_used();
+    p->stack_hi = fn; // until it starts: see proc_start
+    if (extra) more(p)->fn = fn;
+    atomic_store(&p->state, ST_RUNNING);
+    return p;
+}
+
+// A process gets its stack when it first runs, not when it's spawned: a
+// program that spawns a million at once has most of them waiting for their
+// turn, and by then a finished one has left its stack to use again. Until
+// then stack_lo is NULL, stack_hi is the function, and up to EARLY_ARGS
+// arguments wait in fields that mean nothing yet.
+#define EARLY_ARGS 4
+
+static void args_keep(BxProc *p, const int64_t *a) {
+    p->fp = (uint64_t)a[0];
+    p->lr = (uint64_t)a[1];
+    p->sp = (uint64_t)a[2];
+    p->cstack = (char *)a[3];
+}
+
+// Gives `p` its stack, with its `n` arguments on it. The memory counts as
+// the process's own, not as that of whoever is running now.
+static void proc_start(BxProc *p, const int64_t *a, int64_t n) {
+    void *fn = p->stack_hi;
+    int64_t before = bx_turn_used();
     stack_new(p);
     int64_t size = bx_turn_used() - before;
     bx_turn_move(size);
-    p->mem = size;
+    p->mem += size;
+    p->cstack = NULL;
+    p->fp = 0;
     // Top of the new stack: 64 bytes of arguments, and below them what
     // resuming pops (see switch.s / switch_x86_64.s).
     uint64_t *args = (uint64_t *)(p->stack_hi - 64);
+    for (int64_t i = 0; i < n; i++) args[i] = (uint64_t)a[i];
 #if defined(__x86_64__)
     // x26..x22, r13, r12 (= the function), rbx (= the arguments), then the
     // address `ret` jumps to.
@@ -2553,9 +2645,6 @@ static BxProc *new_proc(void *fn) {
 #endif
     p->sp = (uint64_t)regs;
     p->lr = (uint64_t)bx_proc_entry;
-    if (extra) more(p)->fn = fn;
-    atomic_store(&p->state, ST_RUNNING);
-    return p;
 }
 
 // A spawned function returned (r: its value). If it returned a failure
@@ -2605,7 +2694,7 @@ static int32_t spawn_node = -1;
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
     sim_maybe_yield();
     p->ret_ref = (int)ret_ref;
-    int64_t *args = (int64_t *)(p->stack_hi - 64);
+    int64_t args[8] = {0};
     for (int64_t i = 0; i < n; i++) {
         int64_t v = stack[(n - 1 - i) * 2];
         if (refmask >> i & 1) {
@@ -2623,6 +2712,8 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
     if (__builtin_expect((refmask >> 8 & 0xff) != 0, 0))
         for (int64_t i = 0; i < n; i++)
             if (refmask >> (8 + i) & 1) conns_given((void *)args[i], p->serial, 0);
+    if (n > EARLY_ARGS) proc_start(p, args, n);
+    else args_keep(p, args);
     // A new process has the memory limit the one that started it set with
     // process.limit_memory. Without one, binx.json's applies (mem_limit_of).
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
@@ -2689,6 +2780,13 @@ static void *worker_loop(void *arg) {
             if (!cores_take(g, p)) continue;
             w->cores = g;
         }
+        if (!p->stack_lo) {
+            int64_t a[EARLY_ARGS] = {(int64_t)p->fp, (int64_t)p->lr, (int64_t)p->sp, (int64_t)p->cstack};
+            int64_t had = p->mem;
+            proc_start(p, a, EARLY_ARGS);
+            BxMemGroup *g = group_of(p);
+            if (g) atomic_fetch_add_explicit(&g->total, p->mem - had, memory_order_relaxed);
+        }
         SET(w->current_prio, (int64_t)p->prio);
         SET(w->current, p);
         atomic_store_explicit(&w->turns, w->turns + 1, memory_order_relaxed);
@@ -2715,6 +2813,8 @@ static void *worker_loop(void *arg) {
         int64_t len = w->turn_len + ((int64_t)(now - w->turn_at) - w->turn_len) / 8;
         if (len < 0) len = 0; // Intel: another core's clock can be a little behind
         __atomic_store_n(&w->turn_len, len, __ATOMIC_RELAXED);
+        w->line_len += ((int64_t)w->in_line - w->line_len) / 8;
+        w->in_line = 0;
         if (w->gave_at) {
             p->runs_on = runs_long(w, now - w->gave_at);
             w->gave_at = 0;
@@ -3021,6 +3121,15 @@ typedef struct {
     int stopped;   // it ended because it was stopped: 1 process.stop, 2 a memory limit
     int named;     // registered under a name (process.register)
 } BxChan;
+
+// A channel's lock. How long the worker stood in line for it is counted: see
+// rest().
+static inline void chan_lock(BxChan *c) {
+    if (__builtin_expect(bx_trylock(&c->lock), 1)) return;
+    uint64_t t = ticks();
+    bx_lock(&c->lock);
+    if (bx_tls_worker) bx_tls_worker->in_line += ticks() - t;
+}
 
 static const BxDesc CHAN_DESC = {K_CHAN, 0, 0};
 
@@ -3649,7 +3758,7 @@ static void room_made(BxChan *c) {
 // its place until the message is in. Stops it if it was asked to.
 static __attribute__((noinline)) int64_t send_must_wait(BxChan *c) {
     BxProc *cur = bx_current();
-    bx_lock(&c->lock);
+    chan_lock(c);
     if (stop_asked(cur)) {
         unwait_sender(c, cur);
         // It may have been woken to fill the room there is: the next
@@ -3703,7 +3812,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         size = bx_turn_used() - before;
         bx_turn_move(size);
     }
-    bx_lock(&c->lock);
+    chan_lock(c);
     if (c->closed) {
         bx_unlock(&c->lock);
         if (refs) {
@@ -3779,13 +3888,13 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
         // A process being stopped may have been woken early, while close
         // was still waking the others: wait until close is done with it.
         if (__builtin_expect(stop_asked(bx_current()), 0)) {
-            bx_lock(&c->lock);
+            chan_lock(c);
             bx_unlock(&c->lock);
         }
         r.status = 2;
         return r;
     }
-    bx_lock(&c->lock);
+    chan_lock(c);
     // A process asked to stop may still be in the waiters: take it out.
     if (__builtin_expect(c->nwait > 0, 0)) unwait_if_stopping(c);
     if (c->len > 0) {
@@ -3861,7 +3970,7 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
     BxCRefs *cr = crefs_of(cur);
     if (cr->t_active) { // back from parking
         deadline_end(cur);
-        bx_lock(&c->lock);
+        chan_lock(c);
         unwait(c, cur);
         bx_unlock(&c->lock);
     } else {
@@ -3874,7 +3983,7 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         return r;
     }
     if (bx_time_now_ms() >= cr->t_at) {
-        bx_lock(&c->lock);
+        chan_lock(c);
         unwait(c, cur);
         bx_unlock(&c->lock);
         SET(cur->chan_wait, 0);
@@ -3939,7 +4048,7 @@ void bx_io_unlimit(void) {
 }
 
 void bx_chan_close(BxChan *c) {
-    bx_lock(&c->lock);
+    chan_lock(c);
     BxProc **ws = c->waiters;
     int64_t n = c->nwait, h = c->whead, cap = c->wcap;
     c->waiters = NULL;
@@ -3953,11 +4062,13 @@ void bx_chan_close(BxChan *c) {
     }
     // Woken before the lock is let go: a waiter that process.stop woke early
     // takes this lock before it can end (bx_chan_recv), so it's still there.
+    WakeBatch batch = {0};
     for (int64_t i = 0; i < n; i++) {
         BxProc *w = ws[(h + i) % cap];
         w->in_rwait = 0;
-        if (claim_wake(w)) bx_wake(w);
+        if (claim_wake(w)) wake_later(&batch, w);
     }
+    wake_rest(&batch);
     bx_unlock(&c->lock);
     free(ws);
 }

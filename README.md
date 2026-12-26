@@ -37,7 +37,8 @@ Measured natively on one M1 Mac, with the same programs in every language. Best 
 |---|---|---|---|---|---|---|
 | JSON server, requests/s (2,000 connections) | 149,000 | **159,700** | 133,100 | 107,500 | 88,600 | 86,100 |
 | Memory of that server | 2–7 MB | **1 MB** | 3–34 MB | 19–196 MB | 88–173 MB | 104–170 MB |
-| 1 million processes alive at once | **0.97 s, 354 MB** | | 1.01 s, 501 MB | 1.87 s, 2.6 GB | 2.23 s, 2.5 GB | 2.71 s, 2.9 GB |
+| 1 million processes alive at once (December 26) | **0.85 s, 353 MB** | | 1.04 s, 501 MB | 2.27 s, 2.5 GB | 2.39 s, 2.8 GB | 2.99 s, 2.4 GB |
+| 2 million processes, in groups of 100 (December 26) | **0.20 s, 94 MB** | | 0.55 s, 226 MB | 0.45 s, 415 MB | 0.87 s, 491 MB | 0.80 s, 401 MB |
 | Hash map, 1M keys + 10M lookups | **0.20 s** | 0.49 s | 0.33 s | 0.41 s | | |
 | Exact decimals, 5M invoice lines | **0.08 s** | | 0.21 s | 1.46 s | | |
 | Matrix multiply 600×600, `--unchecked` | 0.73 s | 0.70 s | 0.72 s | | | |

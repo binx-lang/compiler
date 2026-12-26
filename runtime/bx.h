@@ -439,6 +439,8 @@ typedef struct BxWorker {
     uint64_t gave_at, helped_at;
     uint64_t turn_at;     // when this turn began
     int64_t turn_len;     // how long its turns take lately, in ticks (other workers read it)
+    uint64_t in_line;     // how much of this turn it waited for a channel's lock
+    int64_t line_len;     // and lately, on average
     uint64_t in_system;   // how much of this turn went to the network's system calls (macOS)
     struct BxCores *cores; // whose cores the running process counts in (process.share_cores)
     int in_turn; // a process runs (not the scheduler itself)
