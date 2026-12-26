@@ -1,0 +1,45 @@
+// json.decode uses a field's default value when the text leaves it out.
+import json
+
+
+let CITY = "Montreal"
+
+type Line {
+  sku: String
+  qty: Int = 1
+}
+
+type Order {
+  id: Int
+  city: String = CITY
+  page: Int = 2 + 1
+  rate: Float = 1.5
+  price: Decimal = 19.90
+  open: Bool = true
+  tags: List[String] = ["new", "web"]
+  extra: Map[String, Int] = {"a": 1}
+  note: String? = "none given"
+  size: Int? = 7
+  gone: String?
+  line: Line = Line("X1", 4)
+  lines: List[Line] = []
+}
+
+fn show(text: String) {
+  let o: Order? = json.decode(text)
+  match o {
+    some(x) -> print(json.encode(x))
+    none -> print("none")
+  }
+}
+
+fn main() {
+  show('{"id": 1}')
+  show('{"id": 2, "note": null, "size": null, "lines": [{"sku": "A"}, {"sku": "B", "qty": 9}], "tags": []}')
+  show('{"city": "Laval"}')
+  show('{"id": 3, "city": 4}')
+  let many: List[Line]? = json.decode('[{"sku": "A"}, {"sku": "B"}]')
+  print(json.encode(many))
+  let m: Map[String, Line]? = json.decode('{"x": {"sku": "A"}}')
+  print(json.encode(m))
+}

@@ -224,6 +224,16 @@ pub fn type_id(t: &Type) -> i64 {
     h as i64
 }
 
+/// A field's default value, for reading a type from text that leaves the
+/// field out: field `field` of type `sid`, and the function that gives its
+/// value (defaults.rs).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldDefault {
+    pub sid: usize,
+    pub field: usize,
+    pub sym: String,
+}
+
 /// What a call or method call refers to, resolved by the checker for the code generator.
 #[derive(Clone, Debug)]
 pub enum Callee {
@@ -275,8 +285,9 @@ pub enum Callee {
     ChanClose,
     /// Calling a function stored in a variable or parameter.
     Indirect,
-    /// `json.decode(text)`: the result type (`T?`) is the expression's type.
-    JsonDecode,
+    /// `json.decode(text)`: the result type (`T?`) is the expression's
+    /// type. With the default values the text may leave to the type.
+    JsonDecode(Vec<FieldDefault>),
     /// `List.filled(count, value)`: a new list of `count` copies of `value`.
     ListFilled,
     /// `String.from_bytes(list)`: `none` unless every item is 0 to 255 and
@@ -1565,7 +1576,19 @@ pub fn qualify(module: &str, name: &str) -> String {
     }
 }
 
-/// Assembly symbol of a function.
+/// The names of `private` types and enums, and of those enums' cases, each
+/// with its module.
+fn private_types(prog: &Program) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for t in prog.types.iter().filter(|t| t.private) {
+        let cases = t.cases.iter().flatten().map(|c| &c.name);
+        for name in std::iter::once(&t.name).chain(cases) {
+            out.insert(qualify(&t.module, name), t.module.clone());
+        }
+    }
+    out
+}
+
 /// `queue.claim(...)` from another file, when `claim` is a `private fn`.
 fn private_fn(shown: &str, module: &str, span: Span) -> Diag {
     let short = module.rsplit('/').next().unwrap_or(module);
@@ -1574,6 +1597,7 @@ fn private_fn(shown: &str, module: &str, span: Span) -> Diag {
     ))
 }
 
+/// Assembly symbol of a function.
 pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
     if is_extern {
         format!("_{name}")
@@ -1677,6 +1701,8 @@ struct Checker {
     open_privates: HashSet<String>,
     structs: Vec<StructInfo>,
     struct_ids: HashMap<String, usize>,
+    /// The `private` types and enums, and the cases of those: their module.
+    private_types: HashMap<String, String>,
     enums: Vec<EnumInfo>,
     enum_ids: HashMap<String, usize>,
     /// Program-wide case name (`shapes.Circle`) -> its struct.
@@ -1805,6 +1831,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         sigs: HashMap::new(),
         structs: Vec::new(),
         struct_ids: HashMap::new(),
+        private_types: private_types(prog),
         enums: Vec::new(),
         enum_ids: HashMap::new(),
         case_ids: HashMap::new(),
@@ -2825,6 +2852,7 @@ impl Checker {
                         }
                         None => qualify(&self.module, other),
                     };
+                    self.may_name(&key, other, *span)?;
                     if let Some(&id) = self.struct_ids.get(&key) {
                         return Ok(Type::Struct(id));
                     }
@@ -3994,9 +4022,36 @@ impl Checker {
                 e.span,
             ));
         }
-        self.callees[e.id] = Some(Callee::JsonDecode);
+        let mut defaults = Vec::new();
+        self.field_defaults(&inner, &mut HashSet::new(), &mut defaults);
+        self.callees[e.id] = Some(Callee::JsonDecode(defaults));
         self.types[e.id] = want.clone();
         Ok(())
+    }
+
+    /// Every field with a default value inside `t`: in it, or in a type it
+    /// holds. `seen`: the types already looked at (one can hold itself).
+    fn field_defaults(&self, t: &Type, seen: &mut HashSet<usize>, out: &mut Vec<FieldDefault>) {
+        match t {
+            Type::List(x) | Type::Opt(x) => self.field_defaults(x, seen, out),
+            Type::Map(_, v) => self.field_defaults(v, seen, out),
+            Type::Struct(sid) if !is_time_struct(&self.structs[*sid].name) && seen.insert(*sid) => {
+                let ty = &self.structs[*sid];
+                for (i, (name, ft)) in ty.fields.iter().enumerate() {
+                    let short = ty.name.rsplit('.').next().unwrap_or(&ty.name);
+                    let hidden = crate::defaults::hidden(short, name);
+                    if self.sigs.contains_key(&qualify(&ty.module, &hidden)) {
+                        out.push(FieldDefault {
+                            sid: *sid,
+                            field: i,
+                            sym: symbol(&ty.module, &hidden, false),
+                        });
+                    }
+                    self.field_defaults(ft, seen, out);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Joins the result types of branches; marks wraps on branch tails that need boxing.
@@ -5371,6 +5426,7 @@ impl Checker {
                         if self.sigs.contains_key(&key) {
                             return self.fn_value(e, &key, &qualify(m, name));
                         }
+                        self.may_name(&key, &qualify(m, name), *name_span)?;
                         if let Some(&sid) = self.case_ids.get(&key) {
                             return self.case_value(e, sid, &qualify(m, name));
                         }
@@ -5486,6 +5542,7 @@ impl Checker {
         args: &[Arg],
     ) -> R<Type> {
         if recv.is_none() {
+            self.may_name(key, shown, name_span)?;
             if let Some(&sid) = self.struct_ids.get(key).or_else(|| self.case_ids.get(key)) {
                 self.callees[e.id] = Some(Callee::Ctor(sid));
                 return self.construct(sid, args, e.span);
@@ -5676,6 +5733,15 @@ impl Checker {
     /// the module this test file tests.
     fn may_call_private(&self, module: &str) -> bool {
         module == self.module || (self.module.is_empty() && self.open_privates.contains(module))
+    }
+
+    /// An error when `key` is a `private` type of another file, or a case of
+    /// one.
+    fn may_name(&self, key: &str, shown: &str, span: Span) -> R<()> {
+        match self.private_types.get(key) {
+            Some(module) if !self.may_call_private(module) => Err(private_fn(shown, module, span)),
+            _ => Ok(()),
+        }
     }
 
     /// A function named as a value (`http.serve(8080, route)`).

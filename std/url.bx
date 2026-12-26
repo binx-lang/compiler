@@ -1,0 +1,619 @@
+// url: web addresses in parts, and the values sent in them.
+//
+//   import url
+//
+//   let u = url.parse("https://example.com/orders?page=2#totals")?
+//   print(u.host)                          // example.com
+//   print(u.query("page").int() ?? 1)      // 2
+//   print(u.with_query("page", "3").text())
+//
+// `http` uses it for `req.url()`, `req.query("page")`, `req.form("email")`
+// and `req.cookie("theme")`: each gives a `url.Value`, read as text, a
+// number, a date...
+//
+// Everything read here can come from anyone, so nothing in it stops the
+// program: a `%` that isn't part of a code stays as it is, and bytes that
+// aren't UTF-8 become the replacement character, as in browsers.
+
+import time
+
+// ================================================================ values
+
+// What a Value's `source` holds.
+enum Kept {
+  NotSent
+  // The value itself.
+  Exact
+  // "page=2&city=Laval", to look in when the value is read.
+  Pairs
+  // "theme=dark; id=7".
+  Cookies
+}
+
+/*
+  One value a visitor may have sent, not read yet: say what it should be,
+  and give a default with `??`.
+
+    let page = req.query("page").int() ?? 1
+
+  Each gives none when the value wasn't sent, or isn't what was asked for.
+*/
+type Value {
+  name: String
+  source: String
+  how: Kept
+
+  // The value as it was sent, or none. Sent empty (`?city=`), it's "".
+  fn text(self) -> String? {
+    match self.how {
+      Exact -> self.source
+      Pairs -> last_pair(self.source, self.name)
+      Cookies -> cookie(self.source, self.name)
+      NotSent -> none
+    }
+  }
+
+  // A whole number: "12", "-3".
+  fn int(self) -> Int? {
+    self.trimmed().to_int()
+  }
+
+  // An exact number, for money: "19.90".
+  fn decimal(self) -> Decimal? {
+    self.trimmed().to_decimal()
+  }
+
+  fn float(self) -> Float? {
+    self.trimmed().to_float()
+  }
+
+  // "1", "true", "on" and "yes" are true; "0", "false", "off" and "no" are
+  // false (any case). A checkbox left empty isn't sent at all: `?? false`.
+  fn bool(self) -> Bool? {
+    match self.trimmed().lower() {
+      "1" -> true
+      "true" -> true
+      "on" -> true
+      "yes" -> true
+      "0" -> false
+      "false" -> false
+      "off" -> false
+      "no" -> false
+      _ -> none
+    }
+  }
+
+  // A date or a moment, as a form's date field sends it ("2026-12-26",
+  // "2026-12-26T14:30") or in any other form time.parse reads. UTC unless
+  // it says otherwise.
+  fn date(self) -> time.Time? {
+    match time.parse(self.trimmed()) {
+      ok(t) -> t
+      err(_) -> none
+    }
+  }
+
+  // Every value sent with this name, in order: `?tag=a&tag=b`, or PHP's
+  // `?tag[]=a&tag[]=b`. Empty when there are none.
+  fn list(self) -> List[String] {
+    match self.how {
+      Pairs -> all_pairs(self.source, self.name)
+      _ -> match self.text() {
+        some(v) -> [v]
+        none -> []
+      }
+    }
+  }
+
+  // Whether it was sent, even empty.
+  fn sent(self) -> Bool {
+    match self.text() {
+      some(_) -> true
+      none -> false
+    }
+  }
+
+  // The value; missing or empty, Invalid (a 422) naming the field.
+  fn required(self) -> String! {
+    let v = self.text() ?? ""
+    if v.trim() == "" {
+      return Invalid("some values are missing or wrong", {self.name: "required"})
+    }
+    v
+  }
+
+  private fn trimmed(self) -> String {
+    (self.text() ?? "").trim()
+  }
+}
+
+// A value already known, or none: for a part of a path, or in tests.
+fn value(name: String, text: String?) -> Value {
+  match text {
+    some(t) -> Value(name, t, Exact)
+    none -> Value(name, "", NotSent)
+  }
+}
+
+// The value called `name` in `pairs`, text like "page=2&city=Laval": what
+// follows the `?` of an address, or a form's body. Sent twice, the last
+// one counts, as in PHP.
+fn value_in(pairs: String, name: String) -> Value {
+  Value(name, pairs, Pairs)
+}
+
+// The cookie called `name` in a Cookie header's text, "theme=dark; id=7".
+fn cookie_in(header: String, name: String) -> Value {
+  Value(name, header, Cookies)
+}
+
+// The names in "page=2&city=Laval", each once, in order.
+fn names_in(pairs: String) -> List[String] {
+  let b = pairs.to_bytes()
+  var out: List[String] = []
+  var at = 0
+  while at < b.len() {
+    let end = until(b, at, b.len(), 38)
+    if end > at {
+      let name = decoded(b, at, until(b, at, end, 61), true)
+      if not out.contains(name) {
+        out.push(name)
+      }
+    }
+    at = end + 1
+  }
+  out
+}
+
+// ================================================================ addresses
+
+/*
+  A web address in parts. `path`, `query_string` and `fragment` are as they
+  were written, with their `%` codes: `decode` reads those, and `query`
+  gives one value, read.
+*/
+type Url {
+  // "https", lowercase. "" when the text has only a path ("/orders?page=2").
+  scheme: String = ""
+  user: String = ""
+  #[Sensitive]
+  password: String = ""
+  // Lowercase; an IPv6 address without its brackets.
+  host: String = ""
+  // The one written, or the scheme's usual one (443 for https); 0 when
+  // neither is known.
+  port: Int = 0
+  path: String = "/"
+  // What follows the `?`, without it.
+  query_string: String = ""
+  // What follows the `#`, without it. Browsers never send it to a server.
+  fragment: String = ""
+
+  // One value of the query string: `u.query("page").int() ?? 1`.
+  fn query(self, name: String) -> Value {
+    value_in(self.query_string, name)
+  }
+
+  // "https://example.com:8443": the address without its path. "" for a
+  // path alone.
+  fn origin(self) -> String {
+    if self.scheme == "" {
+      return ""
+    }
+    let host = if self.host.contains(":") { "[{self.host}]" } else { self.host }
+    let port = if self.port == usual_port(self.scheme) { "" } else { ":{self.port}" }
+    "{self.scheme}://{host}{port}"
+  }
+
+  // The whole address as text, with the user and password if it has them.
+  fn text(self) -> String {
+    var out = self.origin()
+    if self.user != "" or self.password != "" {
+      let secret = if self.password == "" { "" } else { ":{encode(self.password)}" }
+      out = out.replace("://", "://{encode(self.user)}{secret}@")
+    }
+    out = out + self.path
+    if self.query_string != "" {
+      out = "{out}?{self.query_string}"
+    }
+    if self.fragment != "" {
+      out = "{out}#{self.fragment}"
+    }
+    out
+  }
+
+  // The same address with `name` set to `value` in its query string,
+  // instead of the values it had: links to the next page, to another order.
+  fn with_query(self, name: String, value: String) -> Url {
+    var u = self.without_query(name)
+    let pair = "{encode(name)}={encode(value)}"
+    u.query_string = if u.query_string == "" { pair } else { "{u.query_string}&{pair}" }
+    u
+  }
+
+  // The same address without `name` in its query string.
+  fn without_query(self, name: String) -> Url {
+    let b = self.query_string.to_bytes()
+    var kept: List[Byte] = []
+    var at = 0
+    while at < b.len() {
+      let end = until(b, at, b.len(), 38)
+      if end > at and decoded(b, at, until(b, at, end, 61), true) != name {
+        if kept.len() > 0 {
+          kept.push(38)
+        }
+        kept.append(b.slice(at, end))
+      }
+      at = end + 1
+    }
+    var u = self
+    u.query_string = readable(kept.to_bytes())
+    u
+  }
+}
+
+// `text`, an address like "https://example.com/orders?page=2#totals" or a
+// path alone ("/orders?page=2"), in parts. Invalid when it isn't one.
+fn parse(text: String) -> Url! {
+  let b = text.to_bytes()
+  for i in 0..b.len() {
+    // Browsers read a \\ as a /, other programs don't: they would disagree
+    // about which site https://good.com\\@bad.com is.
+    if b.byte(i) == 92 {
+      return Invalid("an address can't have a \\ in it: write %5C")
+    }
+    if b.byte(i) <= 32 or b.byte(i) == 127 {
+      return Invalid("an address can't have spaces or line breaks in it: write a space as %20")
+    }
+  }
+
+  var u = Url()
+  var at = 0
+  if b.len() == 0 {
+    return Invalid("an address can't be empty")
+  }
+  if b.byte(0) != 47 {
+    let colon = until(b, 0, b.len(), 58)
+    if not is_scheme(b, colon) or colon + 3 > b.len() or b.byte(colon + 1) != 47 or b.byte(colon + 2) != 47 {
+      return Invalid("not an address: it starts with https:// (or another scheme and ://), or with / for a path")
+    }
+    u.scheme = readable(b.slice(0, colon)).lower()
+    at = authority(b, colon + 3)
+    u = with_authority(u, b, colon + 3, at)
+  } else if b.len() > 1 and b.byte(1) == 47 {
+    return Invalid("an address that starts with // has no scheme: write https:// in front of it")
+  }
+
+  let hash = until(b, at, b.len(), 35)
+  let ask = until(b, at, hash, 63)
+  if ask > at {
+    u.path = readable(b.slice(at, ask))
+  }
+  if ask < hash {
+    u.query_string = readable(b.slice(ask + 1, hash))
+  }
+  if hash < b.len() {
+    u.fragment = readable(b.slice(hash + 1, b.len()))
+  }
+  u
+}
+
+// Letters, then letters, digits, `+`, `-` and `.`, up to `end`.
+private fn is_scheme(b: Bytes, end: Int) -> Bool {
+  for i in 0..end {
+    let c = b.byte(i)
+    let letter = (c >= 97 and c <= 122) or (c >= 65 and c <= 90)
+    if not letter and (i == 0 or not ((c >= 48 and c <= 57) or c == 43 or c == 45 or c == 46)) {
+      return false
+    }
+  }
+  end > 0
+}
+
+// Where the host and port that start at `at` end: at the path, the query or
+// the fragment.
+private fn authority(b: Bytes, at: Int) -> Int {
+  until(b, at, until(b, at, until(b, at, b.len(), 35), 63), 47)
+}
+
+// `u` with the user, password, host and port of b[from..end].
+private fn with_authority(u: Url, b: Bytes, from: Int, end: Int) -> Url! {
+  var out = u
+  var at = from
+  for i in from..end {
+    if b.byte(i) == 64 {
+      at = i + 1
+    }
+  }
+  if at > from {
+    let colon = until(b, from, at - 1, 58)
+    out.user = decoded(b, from, colon, false)
+    if colon < at - 1 {
+      out.password = decoded(b, colon + 1, at - 1, false)
+    }
+  }
+
+  // [::1]:8080, or example.com:8080
+  var host_end = end
+  if at < end and b.byte(at) == 91 {
+    let close = until(b, at, end, 93)
+    if close == end or (close + 1 < end and b.byte(close + 1) != 58) {
+      return Invalid("the address has a [ in its host without the ] that ends it")
+    }
+    out.host = readable(b.slice(at + 1, close)).lower()
+    host_end = close + 1
+  } else {
+    host_end = until(b, at, end, 58)
+    out.host = readable(b.slice(at, host_end)).lower()
+  }
+  if not is_host(out.host) {
+    return Invalid("the address has no host, or one with characters a host can't have")
+  }
+
+  out.port = usual_port(out.scheme)
+  if host_end + 1 < end {
+    let port = readable(b.slice(host_end + 1, end)).to_int() ?? 0
+    if port < 1 or port > 65535 {
+      return Invalid("the port of an address is a number from 1 to 65535")
+    }
+    out.port = port
+  }
+  out
+}
+
+// Letters (accents too), digits, `-`, `.`, `_`, and `:` for IPv6. Anything
+// else is refused: programs disagree about which host such a text names.
+private fn is_host(host: String) -> Bool {
+  for i in 0..host.len() {
+    let c = host.byte(i)
+    let fine = (c >= 97 and c <= 122) or (c >= 48 and c <= 58) or c == 45 or c == 46 or c == 95 or c >= 128
+    if not fine {
+      return false
+    }
+  }
+  host != ""
+}
+
+private fn usual_port(scheme: String) -> Int {
+  match scheme {
+    "https" -> 443
+    "http" -> 80
+    "wss" -> 443
+    "ws" -> 80
+    "ftp" -> 21
+    _ -> 0
+  }
+}
+
+// ================================================================ % codes
+
+// `text` with everything but letters, digits and `-._~` as `%` codes: for a
+// part of a path, or a value in a query string.
+fn encode(text: String) -> String {
+  let b = text.to_bytes()
+  var plain = true
+  for i in 0..b.len() {
+    if not stays(b.byte(i)) {
+      plain = false
+      break
+    }
+  }
+  if plain {
+    return text
+  }
+  var out: List[Byte] = []
+  for i in 0..b.len() {
+    let c = b.byte(i)
+    if stays(c) {
+      out.push(c)
+    } else {
+      out.push(37)
+      out.push(hex(c / 16))
+      out.push(hex(c % 16))
+    }
+  }
+  readable(out.to_bytes())
+}
+
+// `text` with its `%` codes read: "Montr%C3%A9al" is "Montréal".
+fn decode(text: String) -> String {
+  let b = text.to_bytes()
+  decoded(b, 0, b.len(), false)
+}
+
+private fn stays(c: Int) -> Bool {
+  (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or (c >= 48 and c <= 57) or c == 45 or c == 46 or c == 95 or c == 126
+}
+
+private fn hex(n: Int) -> Int {
+  if n < 10 { 48 + n } else { 55 + n }
+}
+
+private fn unhex(c: Int) -> Int {
+  if c >= 48 and c <= 57 {
+    return c - 48
+  }
+  if c >= 65 and c <= 70 {
+    return c - 55
+  }
+  if c >= 97 and c <= 102 {
+    return c - 87
+  }
+  -1
+}
+
+// b[from..end] with its `%` codes read, and `+` as a space in forms and
+// query strings (`plus`).
+private fn decoded(b: Bytes, from: Int, end: Int, plus: Bool) -> String {
+  var plain = true
+  for i in from..end {
+    let c = b.byte(i)
+    if c == 37 or (c == 43 and plus) {
+      plain = false
+      break
+    }
+  }
+  if plain {
+    return readable(b.slice(from, end))
+  }
+  var out: List[Byte] = []
+  var i = from
+  while i < end {
+    let c = b.byte(i)
+    if c == 37 and i + 2 < end {
+      let high = unhex(b.byte(i + 1))
+      let low = unhex(b.byte(i + 2))
+      if high >= 0 and low >= 0 {
+        out.push(high * 16 + low)
+        i += 3
+        continue
+      }
+    }
+    out.push(if c == 43 and plus { 32 } else { c })
+    i += 1
+  }
+  readable(out.to_bytes())
+}
+
+// ================================================================ pairs
+
+// The first `c` in b[from..end], or `end`.
+private fn until(b: Bytes, from: Int, end: Int, c: Int) -> Int {
+  var i = from
+  while i < end {
+    if b.byte(i) == c {
+      return i
+    }
+    i += 1
+  }
+  end
+}
+
+// Whether b[from..end] is `name`, written plainly or with codes.
+private fn is_named(b: Bytes, from: Int, end: Int, name: String) -> Bool {
+  let n = end - from
+  if n < name.len() {
+    return false
+  }
+  if n == name.len() {
+    for i in 0..n {
+      if b.byte(from + i) != name.byte(i) {
+        // The same length and not the same: with a `+` it may still be.
+        return b.byte(from + i) == 43 and decoded(b, from, end, true) == name
+      }
+    }
+    return true
+  }
+  // Longer: only codes can make it the same.
+  until(b, from, end, 37) < end and decoded(b, from, end, true) == name
+}
+
+private fn last_pair(pairs: String, name: String) -> String? {
+  let b = pairs.to_bytes()
+  var from = -1
+  var to = 0
+  var at = 0
+  while at < b.len() {
+    let end = until(b, at, b.len(), 38)
+    let eq = until(b, at, end, 61)
+    if end > at and is_named(b, at, eq, name) {
+      from = if eq < end { eq + 1 } else { end }
+      to = end
+    }
+    at = end + 1
+  }
+  if from < 0 { none } else { decoded(b, from, to, true) }
+}
+
+private fn all_pairs(pairs: String, name: String) -> List[String] {
+  let b = pairs.to_bytes()
+  let many = "{name}[]"
+  var out: List[String] = []
+  var at = 0
+  while at < b.len() {
+    let end = until(b, at, b.len(), 38)
+    let eq = until(b, at, end, 61)
+    if end > at and (is_named(b, at, eq, name) or is_named(b, at, eq, many)) {
+      out.push(decoded(b, if eq < end { eq + 1 } else { end }, end, true))
+    }
+    at = end + 1
+  }
+  out
+}
+
+// The first one with this name: a browser sends the closest path's first.
+private fn cookie(header: String, name: String) -> String? {
+  let b = header.to_bytes()
+  var at = 0
+  while at < b.len() {
+    if b.byte(at) == 32 {
+      at += 1
+      continue
+    }
+    let end = until(b, at, b.len(), 59)
+    let eq = until(b, at, end, 61)
+    if eq < end and decoded(b, at, eq, false) == name {
+      var from = eq + 1
+      var to = end
+      // Some servers write them in quotes.
+      if to - from >= 2 and b.byte(from) == 34 and b.byte(to - 1) == 34 {
+        from += 1
+        to -= 1
+      }
+      return decoded(b, from, to, false)
+    }
+    at = end + 1
+  }
+  none
+}
+
+// ================================================================ text
+
+// The bytes as text. What isn't UTF-8 becomes the replacement character.
+private fn readable(b: Bytes) -> String {
+  match b.to_string() {
+    some(s) -> s
+    none -> repaired(b)
+  }
+}
+
+private fn repaired(b: Bytes) -> String {
+  var out: List[Byte] = []
+  var i = 0
+  while i < b.len() {
+    let n = letter_at(b, i)
+    if n > 0 {
+      out.append(b.slice(i, i + n))
+      i += n
+    } else {
+      out.push(239)
+      out.push(191)
+      out.push(189)
+      i += 1
+    }
+  }
+  out.to_bytes().to_string() ?? ""
+}
+
+// How many bytes the UTF-8 letter at `i` takes; 0 when there isn't one.
+private fn letter_at(b: Bytes, i: Int) -> Int {
+  let c = b.byte(i)
+  let n = if c < 128 {
+    1
+  } else if c >= 194 and c < 224 {
+    2
+  } else if c >= 224 and c < 240 {
+    3
+  } else if c >= 240 and c < 245 {
+    4
+  } else {
+    0
+  }
+  if n == 0 or i + n > b.len() {
+    return 0
+  }
+  match b.slice(i, i + n).to_string() {
+    some(_) -> n
+    none -> 0
+  }
+}

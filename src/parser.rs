@@ -848,9 +848,20 @@ impl Parser {
                 }
                 Tok::Ident(w) if w == "private" => {
                     self.private_word()?;
-                    let mut f = self.func()?;
-                    f.private = true;
-                    funcs.push(f);
+                    if self.at(&Tok::Fn) {
+                        let mut f = self.func()?;
+                        f.private = true;
+                        funcs.push(f);
+                    } else {
+                        let (mut t, methods) = if self.at(&Tok::Type) {
+                            self.type_decl()?
+                        } else {
+                            self.enum_decl()?
+                        };
+                        t.private = true;
+                        types.push(t);
+                        funcs.extend(methods);
+                    }
                 }
                 Tok::Type => {
                     let (t, methods) = self.type_decl()?;
@@ -1097,6 +1108,7 @@ impl Parser {
                 fields,
                 cases: None,
                 sensitive: false,
+                private: false,
             },
             methods,
         ))
@@ -1136,20 +1148,19 @@ impl Parser {
         }
     }
 
-    /// `private` before a top-level `fn`: eaten, and true. It goes only on
-    /// functions.
+    /// `private` before a top-level `fn`, `type` or `enum`: eaten, and true.
     fn private_word(&mut self) -> R<bool> {
         if !matches!(self.peek(), Tok::Ident(w) if w == "private") {
             return Ok(false);
         }
         let span = self.span();
         self.advance();
-        if !self.at(&Tok::Fn) {
+        if !matches!(self.peek(), Tok::Fn | Tok::Type | Tok::Enum) {
             return Err(Diag::new(
-                format!("`private` goes before `fn`, but this is {}", self.peek().describe()),
+                format!("`private` goes before `fn`, `type` or `enum`, but this is {}", self.peek().describe()),
                 span,
             )
-            .help("a private function is called only by its own file: `private fn parse_row(line: String) -> Row {`. Types and constants a file declares are always usable by the files that import it"));
+            .help("what is private is used only by its own file: `private fn parse_row(line: String) -> Row {`. The constants a file declares are always usable by the files that import it"));
         }
         Ok(true)
     }
@@ -1391,6 +1402,7 @@ impl Parser {
                 fields: Vec::new(),
                 cases: Some(cases),
                 sensitive: false,
+                private: false,
             },
             methods,
         ))

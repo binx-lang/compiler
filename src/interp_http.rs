@@ -9,6 +9,7 @@ use crate::interp::{shared, V};
 fn bytes(v: &V) -> &[u8] {
     match v {
         V::Str(s) => s.as_bytes(),
+        V::Bytes(b) => b,
         _ => b"",
     }
 }
@@ -245,6 +246,16 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
         }
         // No slow clients where there's no network.
         "bx_http_limit" => V::Int(0),
+        "bx_http_max_body" => V::Int(16 << 20),
+        "bx_http_find" => {
+            let (b, what) = (bytes(&args[0]), bytes(&args[1]));
+            let from = int(&args[2]);
+            let found = usize::try_from(from)
+                .ok()
+                .and_then(|i| b.get(i..))
+                .and_then(|rest| rest.windows(what.len().max(1)).position(|w| w == what));
+            V::Int(found.map_or(-1, |i| i as i64 + from))
+        }
         "bx_http_wait" => V::Unit,
         "bx_http_waited" => V::Bool(false),
         _ => return None,

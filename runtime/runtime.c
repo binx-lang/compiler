@@ -466,6 +466,58 @@ void *bx_deep_copy_inside(void *o, int64_t *links) {
     return c;
 }
 
+// Values made permanent: the ones still to look into.
+typedef struct {
+    BxHdr **at;
+    int64_t n, cap;
+} Keeping;
+
+static void keep_value(int64_t v, Keeping *k) {
+    BxHdr *h = (BxHdr *)v;
+    // None, an inline Decimal, a literal, a channel, or one seen already.
+    if (!h || (v & 1) || h->rc < 0) return;
+    h->rc = RC_IMMORTAL;
+    if (k->n == k->cap) {
+        k->cap = k->cap ? k->cap * 2 : 64;
+        k->at = realloc(k->at, sizeof *k->at * (size_t)k->cap);
+        if (!k->at) bx_fatal("out of memory");
+    }
+    k->at[k->n++] = h;
+}
+
+// A copy of `o` that is never freed, so every process can use the same one
+// with no copy and no count, like a literal's. Changing it changes a copy, as
+// for any value that isn't one's own. For what a server's processes all use.
+void *bx_http_keep(void *o) {
+    void *c = bx_deep_copy(o);
+    Keeping k = {0};
+    keep_value((int64_t)c, &k);
+    while (k.n > 0) {
+        BxHdr *h = k.at[--k.n];
+        switch (h->desc->kind) {
+        case K_STRUCT:
+            for (int64_t i = 0; i < h->desc->nfields; i++)
+                if (bx_field_ref(h->desc, i)) keep_value((int64_t)((BxStruct *)h)->f[i], &k);
+            break;
+        case K_LIST: {
+            BxList *l = (BxList *)h;
+            for (int64_t i = 0; h->desc->refmask == LIST_REFS && i < l->len; i++) keep_value((int64_t)l->items[i], &k);
+            break;
+        }
+        case K_MAP: {
+            int64_t pos = 0, key, val;
+            while (bx_map_next(h, &pos, &key, &val)) {
+                if (h->desc->refmask & 1) keep_value(key, &k);
+                if (h->desc->refmask & 2) keep_value(val, &k);
+            }
+            break;
+        }
+        }
+    }
+    free(k.at);
+    return c;
+}
+
 static void *copy_value(void *o, int depth, struct BxLater *later) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
@@ -995,6 +1047,7 @@ int bx_simnet_active(void);
 int bx_simnet_is(int64_t fd);
 int64_t bx_simnet_listen(int64_t port, int local);
 int64_t bx_simnet_port(int64_t fd);
+int64_t bx_simnet_peer(int64_t fd);
 int64_t bx_simnet_accept(int64_t fd);
 int64_t bx_simnet_connect(const BxStr *host, int64_t port);
 int64_t bx_simnet_connected(int64_t fd, const BxStr *host, int64_t port);
@@ -1120,6 +1173,30 @@ int64_t bx_net_port(int64_t h) {
     if (fd < 0 || getsockname((int)fd, (struct sockaddr *)&addr, &n) < 0) return 0;
     if (addr.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&addr)->sin_port);
     return ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
+}
+
+// The IP address at the other end of a connection, "" when it's gone.
+BxStr *bx_net_peer(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    char text[INET6_ADDRSTRLEN] = "";
+    if (fd >= 0 && bx_simnet_is(fd)) {
+        // Node 0 is 10.0.0.1, and so on.
+        int64_t node = bx_simnet_peer(fd);
+        snprintf(text, sizeof text, "10.0.%d.%d", (int)(node / 250), (int)(node % 250) + 1);
+        return bx_str_from(text, (int64_t)strlen(text));
+    }
+    struct sockaddr_storage a;
+    socklen_t n = sizeof a;
+    if (fd < 0 || getpeername((int)fd, (struct sockaddr *)&a, &n) < 0) return bx_str_from("", 0);
+    if (a.ss_family == AF_INET) {
+        inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, text, sizeof text);
+    } else if (a.ss_family == AF_INET6) {
+        // A server listens for both kinds at once: IPv4 comes as ::ffff:1.2.3.4.
+        const struct in6_addr *v6 = &((struct sockaddr_in6 *)&a)->sin6_addr;
+        if (IN6_IS_ADDR_V4MAPPED(v6)) inet_ntop(AF_INET, v6->s6_addr + 12, text, sizeof text);
+        else inet_ntop(AF_INET6, v6, text, sizeof text);
+    }
+    return bx_str_from(text, (int64_t)strlen(text));
 }
 
 // A connected socket, -1 on error, or -2 if the caller must park and retry.

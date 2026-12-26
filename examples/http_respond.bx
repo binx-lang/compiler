@@ -14,7 +14,7 @@ type Echo {
 fn route(req: http.Request) -> http.Response {
   match req.path {
     "/missing" -> http.text("not here").status(404)
-    _ -> http.json(Echo(req.method, req.path, req.query, req.body, req.header("HOST")))
+    _ -> http.json(Echo(req.method, req.path, req.query_string, req.body, req.header("HOST")))
   }
 }
 

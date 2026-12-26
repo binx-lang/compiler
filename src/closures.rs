@@ -230,6 +230,7 @@ fn build(
             fields,
             cases: None,
             sensitive: false,
+            private: false,
         });
         let ctor = fresh(ExprKind::Call {
             name: env_type,

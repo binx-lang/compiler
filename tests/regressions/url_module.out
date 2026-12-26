@@ -1,0 +1,21 @@
+https ana p@ss example.com 8443 /post/1%20a page=2&city=Montr%C3%A9al+Nord&tag[]=a&tag[]=b&x /part/1
+https://ana:p%40ss@example.com:8443/post/1%20a?page=2&city=Montr%C3%A9al+Nord&tag[]=a&tag[]=b&x#/part/1
+2
+Montréal Nord
+a|b
+true
+7
+https://ana:p%40ss@example.com:8443/post/1%20a?city=Montr%C3%A9al+Nord&x&page=3%20%26%204#/part/1
+: an address can't be empty
+example.com: not an address: it starts with https:// (or another scheme and ://), or with / for a path
+https://: the address has no host, or one with characters a host can't have
+//a: an address that starts with // has no scheme: write https:// in front of it
+https://a b: an address can't have spaces or line breaks in it: write a space as %20
+http://a:99999: the port of an address is a number from 1 to 65535
+https://good.com\@evil.com: an address can't have a \ in it: write %5C
+http://[::1: the address has a [ in its host without the ] that ends it
+1http://a: not an address: it starts with https:// (or another scheme and ://), or with / for a path
+http://[::1]:81/a
+/orders?a=1
+%zz%4�é�
+dark

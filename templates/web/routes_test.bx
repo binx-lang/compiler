@@ -2,7 +2,7 @@ import http
 import routes
 
 fn get(path: String) -> http.Response {
-  routes.handle(http.Request("GET", path, "", "HTTP/1.1", "", ""))
+  routes.handle(http.incoming("GET", path))
 }
 
 fn test_home_says_bonjour() {

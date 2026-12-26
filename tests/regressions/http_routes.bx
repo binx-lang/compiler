@@ -1,0 +1,116 @@
+// Requests, forms, uploads, cookies and routes, without a network.
+import http
+
+type Order {
+  id: Int
+  city: String
+}
+
+type Orders {
+  list: List[Order]
+
+  fn index(self, req: http.Request) -> http.Response! {
+    let city = req.query("city").text() ?? "Montreal"
+    var found: List[Order] = []
+    for o in self.list {
+      if o.city == city {
+        found.push(o)
+      }
+    }
+    http.json(found)
+  }
+
+  fn show(self, req: http.Request) -> http.Response! {
+    let id = req.param("id").int() ?? 0
+    for o in self.list {
+      if o.id == id {
+        return http.json(o)
+      }
+    }
+    NotFound("no such order")
+  }
+
+  fn store(self, req: http.Request) -> http.Response! {
+    let city = req.form("city").required()
+    http.redirect("/orders").with_cookie("last_city", city).set_cookie(http.Cookie(name: "theme", value: "dark; Domain=evil", days: 30, same_site: http.AnySite, secure: false)).without_cookie("old")
+  }
+}
+
+fn say(text: String) -> fn(http.Request) -> http.Response! {
+  fn(req: http.Request) -> http.Response! {
+    http.text("{text} route={req.route} id={req.param("id").text() ?? "-"} path={req.param("path").text() ?? "-"} by={req.note("user").text() ?? "-"}")
+  }
+}
+
+fn only_admins(req: http.Request) -> ! {
+  if (req.header("X-Admin") ?? "") != "yes" {
+    return Forbidden("admins only")
+  }
+}
+
+fn logged(req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
+  let res = next(req.with("user", "Ana & co"))
+  res.with_header("X-Wrapped", "1")
+}
+
+fn upload(req: http.Request) -> http.Response! {
+  match req.file("photo") {
+    some(f) -> http.text("{f.name} {f.content_type} {f.size()} {f.extension()} city={req.form("city").text() ?? "-"} names={req.form_names().join(",")} files={req.files("photo").len()}")
+    none -> Invalid("send a photo", {"photo": "required"})
+  }
+}
+
+fn whereabouts(req: http.Request) -> http.Response! {
+  let u = req.url()
+  http.text("{req.ip()} {u.scheme} {u.host} {u.port} {u.path} {u.query_string} {u.text()} theme={req.cookie("theme").text() ?? "-"}")
+}
+
+fn app() -> http.Routes {
+  let orders = Orders([Order(1, "Montreal"), Order(2, "Laval")])
+  let admin = http.routes().get("/", say("admin home")).delete('/orders/{id}', say("removed")).before(only_admins).around(logged)
+  http.routes()
+    .get("/", say("home"))
+    .get('/orders/{id}', fn(req: http.Request) => orders.show(req))
+    .get("/orders", fn(req: http.Request) => orders.index(req))
+    .get("/orders/new", say("new"))
+    .get('/orders/{id}/lines', say("lines"))
+    .post("/orders", fn(req: http.Request) => orders.store(req))
+    .get("/café", say("coffee"))
+    .get('/files/{path...}', say("files"))
+    .any("/ping", say("pong"))
+    .post("/upload", upload)
+    .get("/where", whereabouts)
+    .group("/admin", admin)
+}
+
+fn show(app: http.Routes, req: http.Request) {
+  let res = app.answer(req)
+  var heads = ""
+  for h in res.headers {
+    heads = heads + " [{h.name}: {h.value}]"
+  }
+  print("{req.method} {req.path} -> {res.code} {res.body}{heads}")
+}
+
+fn main() -> ! {
+  let a = app()
+  for p in ["/", "/orders", "/orders/", "/orders?city=Laval", "/orders/2", "/orders/9", "/orders/new", "/orders/new/lines", "/orders/7/lines", "/orders/7/nope", "/caf%C3%A9", "/files", "/files/a/b%20c.txt", "/ping", "/admin", "/admin/", "//orders//2", "/nothing", "/%zz", "/orders/%2e%2e%2fetc"] {
+    show(a, http.incoming("GET", p))
+  }
+  show(a, http.incoming("HEAD", "/orders/2"))
+  show(a, http.incoming("PUT", "/orders/2"))
+  show(a, http.incoming("OPTIONS", "/orders"))
+  show(a, http.incoming("PURGE", "/ping"))
+  show(a, http.incoming("DELETE", "/admin/orders/2"))
+  show(a, http.incoming("DELETE", "/admin/orders/2").with_header("X-Admin", "yes"))
+  show(a, http.incoming("POST", "/orders").with_form({"city": "Trois-Rivières & co"}))
+  show(a, http.incoming("POST", "/orders").with_form({"city": " "}))
+  show(a, http.incoming("GET", "/where?x=1").with_header("Host", "Shop.example:8080").with_header("Cookie", "a=1; theme=dark%20blue"))
+  let first = http.routes().in_order().get('/orders/{id}', say("any")).get("/orders/new", say("never"))
+  show(first, http.incoming("GET", "/orders/new"))
+  show(first, http.incoming("POST", "/orders/new"))
+  let body = "--XX\r\nContent-Disposition: form-data; name=\"city\"\r\n\r\nLaval\r\n--XX\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"C:\\dir\\me.png\"\r\nContent-Type: text/html\r\n\r\nGIF89a....\r\n--XX\r\nContent-Disposition: form-data; name=\"empty\"; filename=\"\"\r\n\r\n\r\n--XX--\r\n"
+  show(a, http.incoming("POST", "/upload").with_body(body, "multipart/form-data; boundary=XX"))
+  show(a, http.incoming("POST", "/upload").with_body(body.slice(0, 200), "multipart/form-data; boundary=\"XX\""))
+  print(a.describe().len())
+}

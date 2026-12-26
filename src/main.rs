@@ -2271,8 +2271,13 @@ fn reachable_only(prog: &mut ast::Program, chk: &check::Checked) {
         live[i] = true;
         let mut found = Vec::new();
         ide::each_expr(&prog.funcs[i].body, &mut |e| {
-            if let Some(Some(check::Callee::Func { sym, .. })) = chk.callees.get(e.id) {
-                found.push(sym.clone());
+            match chk.callees.get(e.id) {
+                Some(Some(check::Callee::Func { sym, .. })) => found.push(sym.clone()),
+                // The default values of the type it reads.
+                Some(Some(check::Callee::JsonDecode(defaults))) => {
+                    found.extend(defaults.iter().map(|d| d.sym.clone()));
+                }
+                _ => {}
             }
             if let Some(Some(sym)) = chk.fnrefs.get(e.id) {
                 found.push(sym.clone());
