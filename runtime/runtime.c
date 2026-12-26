@@ -949,7 +949,7 @@ BxStr *bx_str_trim(const BxStr *s) {
 static BxStr *other_case(const BxStr *s, char first) {
     int64_t i = 0;
     while (i < s->len && (unsigned char)(s->data[i] - first) >= 26) i++;
-    if (i == s->len) return bx_retain((void *)s);
+    if (i >= s->len) return bx_retain((void *)s);
     BxStr *r = bx_str_from(s->data, s->len);
     for (; i < r->len; i++) r->data[i] ^= (unsigned char)(r->data[i] - first) < 26 ? 32 : 0;
     return r;
