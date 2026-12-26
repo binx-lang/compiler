@@ -642,6 +642,7 @@ fn process.stop(p: Process)
 fn process.stop_with(p: Process, reason: String)
 fn process.limit_memory(size: String)
 fn process.share_memory(size: String)
+fn process.share_cores(n: Int)
 fn process.memory() -> Int
 type process.Stats
   process.Stats.processes: Int

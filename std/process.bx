@@ -26,6 +26,8 @@ extern fn bx_proc_named(name: String) -> Process?
 extern fn bx_proc_unregister(name: String)
 extern fn bx_proc_limit_memory(size: String)
 extern fn bx_proc_share_memory(size: String)
+extern fn bx_proc_share_cores(n: Int)
+extern fn bx_proc_leave_cores()
 extern fn bx_proc_memory() -> Int
 extern fn bx_proc_set_priority(prio: Int)
 extern fn bx_proc_priority() -> Int
@@ -138,6 +140,19 @@ fn limit_memory(size: String) {
 // the most (1.4 GB)". Each can still have its own limit (`limit_memory`).
 fn share_memory(size: String) {
   bx_proc_share_memory(size)
+}
+
+// This process and the ones it starts from now on use at most `n` cores,
+// together: no more than `n` of them run at the same moment, and the others
+// take turns. One that waits (for a message, the network, a timer) doesn't
+// count. More than the computer has means all of them. Called again, it
+// changes the limit, within the one of the process that started this one.
+// `os.cores()` gives the limit.
+fn share_cores(n: Int) {
+  if n < 1 {
+    panic("process.share_cores: at least 1 core is needed, not {n}")
+  }
+  bx_proc_share_cores(n)
 }
 
 // Bytes of memory this process holds now.
@@ -495,6 +510,7 @@ fn landmark_with(name: String, ms: Int, tell: fn(Alarm)) -> Landmark {
 // Waits next to the work, and tells when it's late.
 private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tell: fn(Alarm)) {
   High.set_priority()
+  bx_proc_leave_cores()
   while true {
     let last = bx_proc_mark_last(mark.id)
     let left = ms - (time.now_ms() - last)

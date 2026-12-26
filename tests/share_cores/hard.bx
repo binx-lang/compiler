@@ -1,0 +1,119 @@
+// process.share_cores where it could go wrong: sleeping processes, 100,000
+// at once, some that start others, crashes, stops, and changes on the way
+// (tests/share_cores.rs, tests/sanitize.rs).
+import os
+import process
+import time
+
+fn work(n: Int) -> Int {
+  var x = 1
+  for i in 0..n {
+    x = (x * 1103515245 + 12345 + i) % 2147483648
+  }
+  x
+}
+
+// A process that waits doesn't take a place: 50 sleep at once with 1 core.
+fn sleeper(out: Channel[Int]) {
+  time.sleep(100)
+  out.send(1)
+}
+
+fn sleepers() -> Bool {
+  let out: Channel[Int] = channel(50)
+  let start = time.now_ms()
+  for _i in 0..50 {
+    spawn sleeper(out)
+  }
+  for _i in 0..50 {
+    let _ = out.receive()
+  }
+  time.now_ms() - start < 1500
+}
+
+// Many: each only a moment, some starting others, some crashing.
+fn small(i: Int, out: Channel[Int]) {
+  if i % 3 == 0 {
+    let _ = spawn small(i + 1, out)
+    return
+  }
+  out.send(work(i % 100))
+}
+
+fn crowd(n: Int) -> Int {
+  let out: Channel[Int] = channel(n)
+  for i in 0..n {
+    spawn small(i, out)
+  }
+  var got = 0
+  for _i in 0..n {
+    if (out.receive() ?? -1) >= 0 {
+      got += 1
+    }
+  }
+  got
+}
+
+fn talker(ask: Channel[Int], answer: Channel[Int]) {
+  for n in ask {
+    answer.send(n + 1)
+  }
+}
+
+// Two processes that hand one message back and forth, on one core.
+fn talk() -> Int {
+  let ask: Channel[Int] = channel()
+  let answer: Channel[Int] = channel()
+  spawn talker(ask, answer)
+  var n = 0
+  for _i in 0..20_000 {
+    ask.send(n)
+    n = answer.receive() ?? 0
+  }
+  ask.close()
+  n
+}
+
+fn forever() {
+  var n = 0
+  while true {
+    n = (n + 1) % 1000
+  }
+}
+
+fn crash(list: List[Int]) {
+  print(list[5])
+}
+
+fn group(cores: Int, out: Channel[String]) {
+  process.share_cores(cores)
+  let a = sleepers()
+  let b = crowd(100_000)
+  let c = talk()
+  let busy = [spawn forever(), spawn forever(), spawn forever()]
+  let bad = spawn crash([])
+  let how = process.wait(bad)
+  for p in busy {
+    process.stop(p)
+  }
+  for p in busy {
+    let _ = process.wait(p)
+  }
+  // Changed twice in one turn, and nested deeper.
+  process.share_cores(cores + 1)
+  process.share_cores(cores)
+  let d = crowd(1000)
+  let ended = match how {
+    Crashed(_) -> "crashed"
+    _ -> "?"
+  }
+  out.send("{cores}: waits free {a}, {b}, {c}, {ended}, {d}, {os.cores()}")
+}
+
+fn main() {
+  let out: Channel[String] = channel()
+  for n in [1, 2, 3] {
+    spawn group(n, out)
+    print(out.receive() ?? "lost")
+  }
+}

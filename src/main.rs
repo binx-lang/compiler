@@ -475,6 +475,7 @@ struct Loaded {
     proc_memory: Option<(i64, String)>,
     /// binx.json's `"memory": {"together": ...}`: (bytes, as written).
     proc_together: Option<(i64, String)>,
+    proc_cores: Option<i64>,
     /// binx.json's `"build": {"profile": ...}`.
     profile: Option<&'static str>,
     /// binx.json's `"build": {"top": ...}`.
@@ -809,6 +810,12 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             "  the processes but `main` share a memory limit of {text}, together (binx.json \"processes\")"
         ));
     }
+    if let Some(n) = l.proc_cores {
+        lines.push(format!(
+            "  the program uses at most {n} core{} (binx.json \"processes\")",
+            if n == 1 { "" } else { "s" }
+        ));
+    }
     if let (Some((each, e)), Some((together, t))) = (&l.proc_memory, &l.proc_together) {
         if each >= together {
             lines.push(format!(
@@ -999,6 +1006,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         checked,
         proc_memory,
         proc_together,
+        proc_cores,
         sandbox,
         hosts,
         traps,
@@ -1057,6 +1065,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         top,
         proc_memory.map_or(0, |(b, _)| b),
         proc_together.map_or(0, |(b, _)| b),
+        proc_cores.unwrap_or(0),
         &sandbox.as_ref().map_or(String::new(), |s| s.encode()),
         &hosts
             .as_ref()
@@ -1523,6 +1532,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         own_modules,
         proc_memory: project.as_ref().and_then(|p| p.proc_memory.clone()),
         proc_together: project.as_ref().and_then(|p| p.proc_together.clone()),
+        proc_cores: project.as_ref().and_then(|p| p.proc_cores),
         profile: project.as_ref().and_then(|p| p.profile),
         top: project.as_ref().and_then(|p| p.top),
         uses,

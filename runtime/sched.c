@@ -551,7 +551,6 @@ BxProc *bx_current(void) { return bx_tls_worker->current; }
 
 // os.cores(): how many processes can run at the same time, one per worker
 // thread (the CPU's cores, or BINX_WORKERS).
-int64_t bx_os_cores(void) { return nworkers; }
 
 static void deadlock(void) {
     // Several idle workers can see it at the same moment: one reports it.
@@ -1368,6 +1367,31 @@ static int poll_io(BxWorker *w, const struct timespec *timeout) {
 
 // Called by an idle worker: is every process stuck on a channel for good?
 static void loops_when_idle(void); // below, with channels
+
+// Every worker sleeps, nothing is queued, no socket or timer is waited for,
+// and yet `ready` processes should be running: the scheduler lost them. It
+// must never happen, and if it does it's BinX's fault, so the program says so
+// (once) instead of only standing still. Two seconds without a single turn:
+// the counts can be off for a moment, while a process is on its way.
+static void lost_processes(int64_t ready) {
+    static _Atomic uint64_t seen;
+    static _Atomic int64_t since;
+    static _Atomic int told;
+    uint64_t turns = 1;
+    for (int i = 0; i < nworkers; i++) turns += atomic_load_explicit(&workers[i].turns, memory_order_relaxed);
+    int64_t now = bx_time_now_ms();
+    if (atomic_exchange(&seen, turns) != turns) {
+        atomic_store(&since, now);
+        return;
+    }
+    if (now - atomic_load(&since) < 2000 || atomic_exchange(&told, 1)) return;
+    fflush(stdout);
+    fprintf(stderr,
+            "warning: this program stands still: %lld process%s ready to run, but BinX doesn't run %s. That's a bug in "
+            "BinX, not in your program: please report it (`binx report`)\n",
+            (long long)ready, ready == 1 ? " is" : "es are", ready == 1 ? "it" : "them");
+}
+
 static void check_deadlock(void) {
     for (int round = 0; round < 2; round++) {
         int64_t act = 0, io = 0;
@@ -1376,7 +1400,8 @@ static void check_deadlock(void) {
             act += atomic_load(&workers[i].n_active);
             io += atomic_load(&workers[i].n_io);
         }
-        if (act != 0 || io != 0 || any_queued()) return;
+        if (io != 0 || any_queued()) return;
+        if (act != 0) return lost_processes(act);
         // Looks stuck: confirm once more a moment later (counts may be mid-update).
         struct timespec ts = {0, 2000000};
         nanosleep(&ts, NULL);
@@ -1576,6 +1601,9 @@ typedef struct BxCRefs {
     // process.share_memory: the group whose shared limit it counts toward
     // (NULL: binx.json's, if any; see group_of).
     struct BxMemGroup *group;
+    // process.share_cores: the group it runs in, and the one it was started
+    // in, which it can't leave (NULL: none).
+    struct BxCores *cores, *cores_from;
     // process.put: its values (a List[String]: key, value, key, value...),
     // copied to every process it starts. NULL: none.
     void *locals;
@@ -1948,6 +1976,126 @@ void bx_cref_drop(int64_t mark, void *keep) {
 }
 
 static void deadline_clear(BxProc *p);
+// ---------------------------------------------------------------- shared cores
+//
+// process.share_cores(4): the process that calls it and the ones it starts
+// from now on, at most 4 of them running at the same moment. One counts from
+// the start of its turn to the end, so a process that waits (for a message, a
+// socket, a timer) leaves its place to another. One that finds no place goes
+// on the group's list, and each turn that ends sends the first of the list
+// back to a worker's queue, to try again: a place is never kept for a process
+// that isn't about to run.
+
+typedef struct BxCores {
+    bx_lock_t lock;
+    int limit;
+    int running;          // under lock
+    BxProc *head, *tail;  // under lock: ready, but without a place
+    _Atomic int64_t refs; // processes in it, and groups inside it
+    struct BxCores *outer; // the group it's inside of: its places count there too
+} BxCores;
+
+static BxCores *cores_keep(BxCores *g) {
+    if (g) atomic_fetch_add(&g->refs, 1);
+    return g;
+}
+
+static void cores_drop(BxCores *g) {
+    while (g && atomic_fetch_sub(&g->refs, 1) == 1) {
+        BxCores *outer = g->outer;
+        free(g);
+        g = outer;
+    }
+}
+
+// Gives back a place in `g` and in each group around it, up to `end` (not
+// included; NULL: all).
+static void cores_give(BxCores *g, BxCores *end) {
+    for (; g != end; g = g->outer) {
+        bx_lock(&g->lock);
+        g->running--;
+        BxProc *next = g->head;
+        if (next) {
+            g->head = next->next;
+            if (!g->head) g->tail = NULL;
+        }
+        bx_unlock(&g->lock);
+        if (next) enqueue(next);
+    }
+}
+
+// A place for `p` in `g` and in each group around it. 0 if one is full: `p`
+// is then on its list, and may already run on another worker.
+static int cores_take(BxCores *g, BxProc *p) {
+    for (BxCores *at = g; at; at = at->outer) {
+        bx_lock(&at->lock);
+        int full = at->running >= at->limit;
+        if (!full) {
+            at->running++;
+        } else {
+            cores_keep(g); // `p` may end, and its group with it, before this does
+            if (p->prio == PRIO_HIGH || !at->head) {
+                p->next = at->head;
+                at->head = p;
+                if (!at->tail) at->tail = p;
+            } else {
+                p->next = NULL;
+                at->tail->next = p;
+                at->tail = p;
+            }
+        }
+        bx_unlock(&at->lock);
+        if (full) {
+            cores_give(g, at);
+            cores_drop(g);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// process.share_cores(n). Called again, it replaces the limit this process
+// set before; the one it was started with stays around it.
+void bx_proc_share_cores(int64_t n) {
+    BxProc *p = bx_current();
+    BxCRefs *c = crefs_of(p);
+    BxCores *old = c->cores, *from = c->cores_from, *g = from;
+    if (n < nworkers) { // else it can never be reached
+        g = calloc(1, sizeof *g);
+        if (!g) bx_fatal("out of memory");
+        g->lock = BX_LOCK_INIT;
+        g->limit = (int)n;
+        g->running = 1; // this process
+        g->refs = 1;
+        g->outer = cores_keep(from);
+    } else {
+        cores_keep(g);
+    }
+    c->cores = bx_tls_worker->cores = g;
+    if (old != from) cores_give(old, from);
+    cores_drop(old);
+}
+
+// The watcher of a landmark runs outside every limit: a group whose places
+// are all taken is one of the things it must be able to tell.
+void bx_proc_leave_cores(void) {
+    BxCRefs *c = bx_current()->crefs;
+    if (!c || !c->cores) return;
+    cores_give(c->cores, NULL);
+    cores_drop(c->cores);
+    cores_drop(c->cores_from);
+    c->cores = c->cores_from = bx_tls_worker->cores = NULL;
+}
+
+// os.cores(): how many processes can run at once, here.
+int64_t bx_os_cores(void) {
+    int64_t n = nworkers;
+    BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
+    for (BxCores *g = p && p->crefs ? p->crefs->cores : NULL; g; g = g->outer)
+        if (g->limit < n) n = g->limit;
+    return n;
+}
+
 static void cref_free(BxProc *p) {
     BxCRefs *c = p->crefs;
     if (!c) return;
@@ -1956,6 +2104,8 @@ static void cref_free(BxProc *p) {
     if (c->stop_reason) bx_release(c->stop_reason);
     if (c->err) bx_release(c->err);
     if (c->locals) bx_release(c->locals);
+    cores_drop(c->cores);
+    cores_drop(c->cores_from);
     free(c->v);
     free(c);
     p->crefs = NULL;
@@ -2101,7 +2251,7 @@ typedef struct BxMemGroup {
     BxProc *victim;
 } BxMemGroup;
 
-extern const int64_t bx_opt_proc_together;
+extern const int64_t bx_opt_proc_together, bx_opt_proc_cores;
 static BxMemGroup *project_group; // binx.json's, made at startup
 
 static BxMemGroup *group_new(int64_t limit) {
@@ -2470,6 +2620,12 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
         atomic_fetch_add(&parent->crefs->group->refs, 1);
         crefs_of(p)->group = parent->crefs->group;
     }
+    // And the cores it may use (process.share_cores).
+    if (parent && parent->crefs && parent->crefs->cores) {
+        BxCRefs *c = crefs_of(p);
+        c->cores = cores_keep(parent->crefs->cores);
+        c->cores_from = cores_keep(parent->crefs->cores);
+    }
     // And a copy of its process values (process.put): a trace or request
     // id follows the work into every process it starts.
     if (parent && parent->crefs && parent->crefs->locals) {
@@ -2503,6 +2659,15 @@ static void *worker_loop(void *arg) {
         // a full run queue can't starve the processes waiting on them.
         if (w->turns % 61 == 0) poll_io(w, &NO_WAIT);
         BxProc *p = find_work(w);
+        // process.share_cores: a place first. One being stopped needs one too:
+        // it was sent here to use the place that came free, and only the end
+        // of a turn that has one sends the next.
+        BxCRefs *c = __atomic_load_n(&p->crefs, __ATOMIC_ACQUIRE);
+        if (__builtin_expect(c && c->cores, 0)) {
+            BxCores *g = c->cores;
+            if (!cores_take(g, p)) continue;
+            w->cores = g;
+        }
         SET(w->current_prio, (int64_t)p->prio);
         SET(w->current, p);
         atomic_store_explicit(&w->turns, w->turns + 1, memory_order_relaxed);
@@ -2532,6 +2697,10 @@ static void *worker_loop(void *arg) {
         if (w->gave_at) {
             p->runs_on = runs_long(w, now - w->gave_at);
             w->gave_at = 0;
+        }
+        if (w->cores) {
+            cores_give(w->cores, NULL);
+            w->cores = NULL;
         }
         bx_ws_let_go(w); // WebSocket answers it kept
         int64_t delta = bx_turn_end();
@@ -4663,6 +4832,8 @@ int main(int argc, char **argv) {
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     const char *env = getenv("BINX_WORKERS");
     nworkers = env ? atoi(env) : (int)cpus;
+    // binx.json's "processes": {"cores": 4}: for the whole program.
+    if (!env && bx_opt_proc_cores && bx_opt_proc_cores < nworkers) nworkers = (int)bx_opt_proc_cores;
     const char *seed = getenv("BINX_SEED");
     if (seed && *seed) {
         char *end;

@@ -1,6 +1,6 @@
 # Concurrency
 
-BinX runs code in **lightweight processes**, in the spirit of Erlang and Go. A process is far cheaper than an operating-system thread: a million of them fit in about 320 MB. You write ordinary code that looks blocking, and there's no `async`/`await`.
+BinX runs code in **lightweight processes**, in the spirit of Erlang and Go. A process is far cheaper than an operating-system thread: a million of them fit in about 415 MB. You write ordinary code that looks blocking, and there's no `async`/`await`.
 
 ## Starting processes
 
@@ -183,7 +183,7 @@ process stopped: it used more than 256 MB, its memory limit
     every process but `main` starts with a memory limit of 256 MB (binx.json "processes")
   ```
 
-  It costs nothing per process: a million processes take the same time and memory with it as without (0.92 s, 340 MB).
+  It costs nothing per process: a million processes take the same time and memory with it as without.
 
 ### A limit they share: `together`
 
@@ -245,6 +245,39 @@ With 20 worker processes and this setting:
 - `process.memory()` is the memory the running process holds now, in bytes.
 - **What counts:** the values the process holds. A message counts for the process that has it: once sent, it stops counting for the sender, and counts for the reader once received (a reader that keeps a million messages holds them; one that drops each one stays flat). Arguments given to `spawn` count for the new process. The process's stack and a channel's own buffer aren't counted.
 - The playground can't measure a process's memory: `process.memory` and `process.limit_memory` need a compiled program (`binx run`).
+
+## How many cores a job may use
+
+A big job can take every core, and the rest of the program then waits its turn. Tell the job how many it may use:
+
+```
+import process
+
+fn import_all(files: List[String]) {
+  process.share_cores(4)               // this process and every one it starts from now on: 4 cores at most
+  for f in files {
+    spawn import_file(f)
+  }
+}
+```
+
+Start 10,000 processes there, and at most 4 run at the same moment; the others take turns. The web server beside it keeps the other cores. It's like the number of workers of a Laravel queue, for any part of the program.
+
+- **A process that waits doesn't count.** While one waits for a message, the network or a timer, another one runs in its place. (Work inside C code, such as a big file being read, does count.)
+- **`os.cores()` gives the limit** to the processes that have one, so code that splits a job into one part per core makes 4 parts.
+- **Leaving some free:** `process.share_cores(os.cores() - 2)`. More than the computer has means all of them, so the same code runs on any computer. Less than 1 stops the process with a message.
+- **It can be changed:** call it again in the same process, `process.share_cores(1_000)` to use them all again. But a process stays within the limit it was *started* with: inside a job limited to 4, a process can ask for 2, and asking for 8 leaves it at 4.
+- **What already runs isn't touched**, only the process that calls it and the ones it starts afterwards.
+- **How many, not which:** the operating system chooses the cores.
+- **[Landmarks](stuck-work.md#landmarks) don't count:** the watcher of a landmark set inside the job runs outside the limit, so it can tell you when the job itself is stuck.
+
+**For the whole program**, in `binx.json`:
+
+```json
+"processes": {"cores": 4}
+```
+
+The program then starts with 4 worker threads, `main` included. The environment variable [`BINX_WORKERS`](settings.md#environment-variables) decides for one run, whatever `binx.json` says.
 
 ## Crashes stay inside their process
 
@@ -458,16 +491,18 @@ If every process is waiting on a channel, and no socket or timer can ever wake o
 panic: deadlock: every process is waiting on a channel, and nothing can wake them
 ```
 
+The opposite can't be your program's fault: processes are ready to run, and none runs. If BinX ever loses track of them like that, it says so after 2 seconds instead of standing still in silence. [Who notices what](stuck-work.md#who-notices-what) compares the ways to hear about stuck work.
+
 ## How it works
 
 - **M:N scheduling.** BinX starts one worker thread per CPU core (change this with `BINX_WORKERS`; see [cli.md](cli.md)) and spreads processes across them. Each worker has its own run queue. An idle worker steals up to 64 processes from a busy one. A process that wakes another one keeps it on its own worker, since most of the time it soon waits itself, and that costs no system call. If it computes on instead, a free core takes the waiting one, 0.04 ms later on an Apple M1: an idle worker looks for such work while others are busy, and a process that did this before gets help at once. A queue gets a second core once its last process would wait 0.2 ms: many tiny requests stay together, which is faster than passing them around, and longer work spreads out.
-- **Small, growable stacks.** A process starts with a 256-byte stack, and its record is 72 bytes. Every function checks for stack room on entry with two instructions. When the stack runs out, it's moved to a block twice as large. BinX has no pointers into the stack, so moving is always safe. A stack can grow up to 1 GB; past that the process stops with `stack overflow (is there a function that calls itself forever?)`.
+- **Small, growable stacks.** A process starts with a 256-byte stack, and its record is 136 bytes. Every function checks for stack room on entry with two instructions. When the stack runs out, it's moved to a block twice as large. BinX has no pointers into the stack, so moving is always safe. A stack can grow up to 1 GB; past that the process stops with `stack overflow (is there a function that calls itself forever?)`.
 - **Preemption without counters.** A monitor thread checks the workers every 10 ms. When one process has run for a whole time slice, the monitor lowers that worker's stack limit. The process's next function call or loop turn then fails the stack check it was already doing and yields. A busy loop can't freeze the other processes, and normal code pays nothing extra.
 - **Compute functions on their own stack.** Functions that only compute (numbers, true/false and lists of them) are compiled by LLVM, the optimizer behind C's clang and Rust. LLVM code can't have its stack moved, so a process calling one switches to a large, fixed compute stack: 16 MB of address space, of which only the pages actually used take memory. Those functions check the time slice every 4,096 loop turns and on entry to recursive functions, so they stay preemptible too.
 - **`--no-preempt`.** Turns time slicing off for the whole program: processes switch only when they wait or finish, like Rust's tokio. See [cli.md](cli.md).
 - **I/O with kqueue (macOS) or epoll (Linux).** Each worker waits on its own network events and timers, so there's no single shared I/O queue to fight over.
 - **Memory without atomics.** A process's values are only ever touched by one thread at a time, so reference counting uses plain, cheap instructions. Channels and Process handles are the only shared objects.
-- **Memory per process for free.** Each worker thread counts the bytes it allocates and frees, with one addition next to work the allocator does anyway. When a process's turn ends, the difference goes to that process. The limit is checked only when the allocator takes new memory, never on memory it reuses. Measured side by side with and without it: 0.92 s and 339 MB for a million processes, about 150,000 requests per second for the JSON web server, the same both ways.
+- **Memory per process for free.** Each worker thread counts the bytes it allocates and frees, with one addition next to work the allocator does anyway. When a process's turn ends, the difference goes to that process. The limit is checked only when the allocator takes new memory, never on memory it reuses. Measured side by side with and without it: 0.92 s and 415 MB for a million processes, about 150,000 requests per second for the JSON web server, the same both ways.
 - **Freed memory goes back to whoever needs it.** Each worker keeps its own lists of free memory blocks, so allocating takes no lock. When one worker frees much more than it allocates (a process starts short-lived ones that finish elsewhere), it hands the surplus to a shared pool, 256 blocks at a time, where the other workers take it back. 960,000 short processes run in under 48 MB (a test checks it).
 
 ## Performance
@@ -476,7 +511,7 @@ The same programs on the same M1 Mac (details in `bench/compare/README.md`):
 
 | 1,000,000 processes alive at once | Total time | Peak memory |
 |---|---|---|
-| **BinX** | **0.95 s** | **323 MB** |
+| **BinX** | **0.92 s** | **415 MB** |
 | Rust + tokio | 1.05 s | 501 MB |
 | Go | 2.15 s | 2.6 GB |
 | Erlang/OTP 29 | 2.50 s | 2.4 GB |

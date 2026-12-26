@@ -54,7 +54,7 @@ Reference counting moves the cost of freeing to a predictable place instead of r
 - **Small blocks** (up to 1,024 bytes: strings, numbers with decimals, records, lists of up to about 120 numbers, new process stacks) come from 64 KB spans of one size each (every 16 bytes up to 256, then 320, 384, 448, 512, 640, 768, 896 and 1,024). Each worker thread keeps its own free list per size, so allocating and freeing take a few instructions and no lock. Fixed sizes keep fragmentation low: a freed block is reused by the next value of its size.
 - **Bigger blocks** use the system's `malloc`.
 - **Freed small blocks are kept for reuse**, not returned to the operating system. A program's memory use settles at its peak working set, and doesn't creep upward with time.
-- **Process stacks** start at 256 bytes and grow by being copied, so a million processes fit in about 320 MB. A process whose stack would pass its limit stops with "stack overflow", and only that process stops.
+- **Process stacks** start at 256 bytes and grow by being copied, so a million processes fit in about 415 MB. A process whose stack would pass its limit stops with "stack overflow", and only that process stops.
 
 ## Compared with other languages
 

@@ -105,6 +105,7 @@ fn main() {
 - `each`: every process but `main` is stopped if it holds more (reason `it used more than 256 MB, its memory limit`); a supervisor restarts it.
 - `together`: one limit the processes share; when the group goes over, the one holding the most is stopped (usually the leak).
 - Both are checked; whichever is reached first applies. In code: `process.limit_memory("256 MB")`, `process.share_memory("2 GB")`.
+- A job that would take every core: `process.share_cores(4)` limits the running process and the ones it starts from now on; `"processes": {"cores": 4}` limits the whole program. `os.cores()` gives the limit.
 - Cost: `each` nothing measurable; `together` about 2% on a million-process benchmark, nothing on a web server.
 - `channel(1000)` bounds a queue so a slow reader can't pile up messages: prefer it to a plain `channel()` between a fast producer and a slow consumer.
 

@@ -84,6 +84,7 @@ pub fn generate(
     top: bool,
     proc_memory: i64,
     proc_together: i64,
+    proc_cores: i64,
     sandbox: &str,
     hosts: &str,
     traps: &str,
@@ -272,6 +273,11 @@ pub fn generate(
     let _ = writeln!(
         data,
         ".globl _bx_opt_proc_together\n_bx_opt_proc_together:\n    .quad {proc_together}"
+    );
+    // And `{"cores": 4}`: the cores the whole program uses (0: all).
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_proc_cores\n_bx_opt_proc_cores:\n    .quad {proc_cores}"
     );
     // The descriptor of a result's `err` case, for runtime/sched.c
     // (bx_proc_returned): a spawned function's unhandled failure.

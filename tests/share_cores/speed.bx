@@ -1,0 +1,50 @@
+// The same work with fewer cores takes longer: `total` of it in milliseconds,
+// free and with each limit (tests/share_cores.rs).
+import os
+import process
+import time
+
+// Work that takes the same processor time however often it's interrupted.
+fn work(n: Int) -> Int {
+  var x = 1
+  for i in 0..n {
+    x = (x * 1103515245 + 12345 + i) % 2147483648
+  }
+  x
+}
+
+fn worker(n: Int, out: Channel[Int]) {
+  out.send(work(n))
+}
+
+fn batch(count: Int, n: Int) -> Int {
+  let out: Channel[Int] = channel(count)
+  let start = time.now_ms()
+  for _i in 0..count {
+    spawn worker(n, out)
+  }
+  var sum = 0
+  for _i in 0..count {
+    sum += out.receive() ?? 0
+  }
+  assert(sum > 0)
+  time.now_ms() - start
+}
+
+fn limited(cores: Int, out: Channel[Int]) {
+  process.share_cores(cores)
+  assert_eq(os.cores(), cores)
+  out.send(batch(48, 4_000_000))
+}
+
+fn main() {
+  let out: Channel[Int] = channel()
+  spawn limited(1, out)
+  let one = out.receive() ?? 0
+  spawn limited(2, out)
+  let two = out.receive() ?? 0
+  spawn limited(4, out)
+  let four = out.receive() ?? 0
+  let all = batch(48, 4_000_000)
+  print("{one} {two} {four} {all}")
+}

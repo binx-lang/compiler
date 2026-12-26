@@ -6,7 +6,7 @@ BinX combines three things that rarely come together: code as simple to read as 
 
 **Web services and APIs.** This is what BinX was built around. Each connection gets its own process, so handlers are written as plain top-to-bottom code with no `async`/`await` and no callbacks. A crash in one request stops only that request. JSON encoding and decoding are generated at compile time for your own types. Measured on an M1 Mac, a BinX JSON server answers about 150,000 requests per second in 2 to 7 MB of memory, faster than the same server in Rust, Go, Erlang and Elixir, and with 2,000 connections in about a fifth of Rust's memory.
 
-**Real-time and connection-heavy servers.** Chat, notifications, multiplayer game servers, live dashboards, over [WebSockets](stdlib.md#websocket-two-way-connections) or Server-Sent Events. Each user can have their own process holding their state, and a million idle connections fit in about 320 MB. Erlang made this model famous (WhatsApp, Discord); BinX offers it with native speed and a single small executable.
+**Real-time and connection-heavy servers.** Chat, notifications, multiplayer game servers, live dashboards, over [WebSockets](stdlib.md#websocket-two-way-connections) or Server-Sent Events. Each user can have their own process holding their state, and a million idle connections fit in about 415 MB. Erlang made this model famous (WhatsApp, Discord); BinX offers it with native speed and a single small executable.
 
 **Microservices, proxies and gateways.** A service is one self-contained executable of a few hundred kilobytes, using a few megabytes of RAM and starting instantly, with nothing to install next to it. That means small containers, cheap cloud bills, and many services per machine.
 

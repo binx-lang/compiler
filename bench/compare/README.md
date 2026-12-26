@@ -41,7 +41,7 @@ take turns within each round, and each figure is the best of the rounds.
 
 | | Total | Spawn 1M | Peak memory |
 |---|---|---|---|
-| **BinX** | **0.90 s** | **0.15 s** | **339 MB** |
+| **BinX** (December 26) | **0.92 s** | **0.15 s** | **415 MB** |
 | Rust + tokio | 1.01 s | 0.17 s | 501 MB |
 | Go | 1.87 s | 0.52 s | 2.6 GB |
 | Erlang | 2.23 s | 0.74 s | 2.5 GB |

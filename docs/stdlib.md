@@ -1093,7 +1093,7 @@ fn main() {
 | Function | Meaning |
 |---|---|
 | `os.args() -> List[String]` | The arguments the program was started with, without its own name |
-| `os.cores() -> Int` | How many processes can run at the same time: one per CPU core, or the `BINX_WORKERS` environment variable. Split a big job into this many parts. |
+| `os.cores() -> Int` | How many processes can run at the same time: one per CPU core, or fewer with `process.share_cores`, `binx.json`'s `"processes": {"cores": 4}` or the `BINX_WORKERS` environment variable. Split a big job into this many parts. |
 | `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
 | `os.listen_signals(which) -> Channel[String]` | The same for some of them, added together: 1 for `HUP`, 2 for `INT`, 4 for `TERM`. `os.listen_signals(6)` leaves `SIGHUP` alone. |
 | `os.signals() -> Channel[String]` | From now on, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGHUP` no longer stop the program: each arrives as a message, `"TERM"`, `"INT"` or `"HUP"`. |
@@ -1240,6 +1240,7 @@ match worker.wait() {
 | `process.unregister(name: String)` | Takes the name away (the process keeps running). |
 | `process.limit_memory(size: String)` | The running process may hold at most `size`: `"64 MB"`, `"512 KB"`, `"2 GB"` (B, KB, MB, GB, any case; `"64M"` works too). Going over stops it, as `stop` does, with the reason `it used more than 64 MB, its memory limit`; the rest of the program keeps running, and a supervisor restarts it. Processes it starts afterwards get the same limit. See [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped). |
 | `process.share_memory(size: String)` | The running process and the ones it starts from now on may hold at most `size` together. When the group goes over, the one holding the most is stopped (usually the one that leaks), with the reason `its group went over 2 GB, the memory limit its processes share, and it held the most (1.4 GB)`. Works with `limit_memory`: each can have its own limit too. |
+| `process.share_cores(n: Int)` | The running process and the ones it starts from now on use at most `n` cores together ([how](concurrency.md#how-many-cores-a-job-may-use)) |
 | `process.memory() -> Int` | Bytes of memory the running process holds now. |
 | `process.High.set_priority()` | How urgent the running process is: `process.High`, `process.Normal` (every process starts there) or `process.Low`. High runs before the others; Low runs when nothing else waits, and after every 8 normal turns. See [priorities](concurrency.md#priorities-urgent-work-first). |
 | `process.priority() -> process.Priority` | The running process's priority. |

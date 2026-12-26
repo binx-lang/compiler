@@ -1731,6 +1731,11 @@ impl Vm {
                 self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
                 Ok(Stop::Go)
             }
+            // One process runs at a time here: within any limit.
+            Some(Native::Proc(name)) if matches!(name.as_str(), "bx_proc_share_cores" | "bx_proc_leave_cores") => {
+                self.procs[pid].as_mut().unwrap().stack.push(V::Unit);
+                Ok(Stop::Go)
+            }
             Some(Native::Proc(name)) if name == "bx_proc_stats" => {
                 let processes = self.procs.iter().filter(|p| p.is_some()).count() as i64;
                 let waiting = (self.sleepers.len() + self.timers.len()) as i64;

@@ -107,6 +107,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 139. ✅ **Routes:** `http.routes()` with `.get`, `.post`, `.put`, `.patch` and `.delete`, `{id}` in a path, `.group(prefix, routes)`, `.before(check)` and `.serve(port)`. An unknown path answers 404, and a known one asked with another method answers 405.
     - **A fixed path wins over `{id}`**, whatever the order they're written in: `/orders/new` is never taken for an order called `new`.
     - **Your choice:** `http.routes().in_order()` makes the first match win instead, as in Laravel.
+140. ✅ **How many cores a job may use:** `process.share_cores(4)` for a process and the ones it starts, `"processes": {"cores": 4}` for the whole program.
 
 **In the framework, added with `extend`:** named routes and `.resource(...)`; `bearer_token`, `expects_json`, `is("admin/*")`, `has` and `filled`; validation rules and messages, trimming and old input; sessions, login, encrypted cookies, CSRF protection and rate limits; trusted proxies and hosts; storing uploads on disk or S3.
 
