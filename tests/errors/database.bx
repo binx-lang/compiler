@@ -1,0 +1,56 @@
+// Databases: rows that fill a type, and values inside the SQL.
+
+// case: this gives a list of rows, and User is wanted here
+import sqlite
+
+type User {
+  id: Int
+  name: String
+}
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let user: User = db.query("select id, name from users")
+  print(user.name)
+}
+
+// case: this gives one row, and List[User] is wanted here
+import sqlite
+
+type User {
+  id: Int
+  name: String
+}
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let users: List[User] = db.one("select id, name from users")
+  print("{users.len()}")
+}
+
+// case: this value is inside quotes, where the database reads only text
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let city = "Laval"
+  let _ = db.exec("delete from orders where city = '{city}'")
+}
+
+// case: a value can't go after `order by`: the database needs a name there
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let by = "name"
+  let rows = db.query("select id, name from users order by {by}")
+  print("{rows.len()}")
+}
+
+// case: the SQL has a `?`, but `exec` got no list of values
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let _ = db.exec("delete from orders where id = ?")
+}

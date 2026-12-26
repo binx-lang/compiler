@@ -788,7 +788,20 @@ fn sqlite.Row.decimal(self, name: String) -> Decimal?
 fn sqlite.Row.bool(self, name: String) -> Bool?
 fn sqlite.Row.bytes(self, name: String) -> Bytes?
 fn sqlite.Row.timestamp(self, name: String) -> time.Time?
+fn sqlite.Row.place(self, name: String) -> Int
+fn sqlite.Row.is_null(self, i: Int) -> Bool
+fn sqlite.Row.string_at(self, i: Int) -> String?
+fn sqlite.Row.int_at(self, i: Int) -> Int?
+fn sqlite.Row.float_at(self, i: Int) -> Float?
+fn sqlite.Row.decimal_at(self, i: Int) -> Decimal?
+fn sqlite.Row.bool_at(self, i: Int) -> Bool?
+fn sqlite.Row.bytes_at(self, i: Int) -> Bytes?
+fn sqlite.Row.time_at(self, i: Int) -> time.Time?
+fn sqlite.Row.json_at(self, i: Int) -> String?
+fn sqlite.Row.refused(self, i: Int, field: String, want: String) -> !
+fn sqlite.Row.missing(self, name: String, field: String) -> !
 fn sqlite.Row.columns_of(self) -> List[String]
+fn sqlite.time_text(t: time.Time) -> String
 fn sqlite.pool(path: String, size: Int) -> Conn!
 enum sqlite.Ask
   sqlite.Ask.Take(reply: Channel[Conn!], who: Process)

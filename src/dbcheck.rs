@@ -12,22 +12,9 @@ use crate::check::{Checked, Type};
 use crate::diag::{Diag, SourceMap, Span};
 use crate::jsonv::J;
 use crate::query::{check, creates, Given, HoleType};
+use crate::rows::Query;
 use crate::schema::{same, Holds, Schema, Table};
 use crate::sql::{Dialect, HOLE};
-
-/// The SQL in one call of a database driver.
-#[derive(Clone, Debug)]
-pub struct Query {
-    /// The call.
-    pub id: usize,
-    pub module: String,
-    pub dialect: Dialect,
-    /// The SQL, with a `HOLE` for each `{value}`.
-    pub text: String,
-    /// Where the text is written, quotes included.
-    pub span: Span,
-    pub holes: Vec<(Span, Type)>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {

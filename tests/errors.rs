@@ -134,6 +134,7 @@ fn errors_doc_is_current() {
                 "statements" => "Variables, loops and returns",
                 "expressions" => "Values, operators and calls",
                 "closures" => "Closures",
+                "database" => "Databases",
                 other => other,
             };
             doc.push_str(&format!("\n## {title}\n"));

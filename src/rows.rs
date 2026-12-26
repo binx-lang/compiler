@@ -32,6 +32,20 @@ use crate::closures::rewritten;
 use crate::diag::Span;
 use crate::sql::{Dialect, Hole, Sent};
 
+/// The SQL in one call of a database driver.
+#[derive(Clone, Debug)]
+pub struct Query {
+    /// The call.
+    pub id: usize,
+    pub module: String,
+    pub dialect: Dialect,
+    /// The SQL, with a `HOLE` for each `{value}`.
+    pub text: String,
+    /// Where the text is written, quotes included.
+    pub span: Span,
+    pub holes: Vec<(Span, Type)>,
+}
+
 /// A call whose rows fill a type.
 #[derive(Clone, Debug)]
 pub struct Filled {

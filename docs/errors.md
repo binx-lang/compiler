@@ -217,6 +217,123 @@ error: `test` is a field holding a function, which can't be called directly yet
   = help: store it in a variable first, then call that: `let test = adult.test`, then `test(...)`
 ```
 
+## Databases
+
+### this gives a list of rows, and User is wanted here
+
+```binx
+import sqlite
+
+type User {
+  id: Int
+  name: String
+}
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let user: User = db.query("select id, name from users")
+  print(user.name)
+}
+```
+
+```text
+error: this gives a list of rows, and User is wanted here
+  --> app.bx:10:20
+   |
+10 |   let user: User = db.query("select id, name from users")
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: a list is `List[User]`; for one row, call `one`
+```
+
+### this gives one row, and List[User] is wanted here
+
+```binx
+import sqlite
+
+type User {
+  id: Int
+  name: String
+}
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let users: List[User] = db.one("select id, name from users")
+  print("{users.len()}")
+}
+```
+
+```text
+error: this gives one row, and List[User] is wanted here
+  --> app.bx:10:27
+   |
+10 |   let users: List[User] = db.one("select id, name from users")
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for a list, call `query`
+```
+
+### this value is inside quotes, where the database reads only text
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let city = "Laval"
+  let _ = db.exec("delete from orders where city = '{city}'")
+}
+```
+
+```text
+error: this value is inside quotes, where the database reads only text
+ --> app.bx:6:54
+  |
+6 |   let _ = db.exec("delete from orders where city = '{city}'")
+  |                                                      ^^^^
+  = help: take the quotes away: `where city = {city}`; for a part of a text, build it first: `let start = "{name}%"`, then `where name like {start}`
+```
+
+### a value can't go after `order by`: the database needs a name there
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let by = "name"
+  let rows = db.query("select id, name from users order by {by}")
+  print("{rows.len()}")
+}
+```
+
+```text
+error: a value can't go after `order by`: the database needs a name there
+ --> app.bx:6:61
+  |
+6 |   let rows = db.query("select id, name from users order by {by}")
+  |                                                             ^^
+  = help: write the name in the SQL. To choose between some, take a text of your own for each (`let order = if newest { "id desc" } else { "id" }`) and give the list of values too: then every `{...}` is part of the SQL, and the values go in the list (`?`)
+```
+
+### the SQL has a `?`, but `exec` got no list of values
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let _ = db.exec("delete from orders where id = ?")
+}
+```
+
+```text
+error: the SQL has a `?`, but `exec` got no list of values
+ --> app.bx:5:19
+  |
+5 |   let _ = db.exec("delete from orders where id = ?")
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: put the value where it goes, `where city = {city}`, or give the list after the SQL
+```
+
 ## Types and functions
 
 ### this number doesn't fit in a Decimal
@@ -803,7 +920,7 @@ error: there is no setting `@fast`
   |
 1 | @fast
   |  ^^^^
-  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), and `@trusted` (its answer counts as such text)
+  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills` and `@values(params, postgres)` for a database driver
 ```
 
 ### `@unchecked` doesn't know `speed`

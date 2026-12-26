@@ -1096,7 +1096,7 @@ pub struct Checked {
     /// `req.validated()`, by expression: what `closures::lower` makes of it.
     pub filled: HashMap<usize, Filled>,
     /// The SQL written in calls of a database driver, for `dbcheck`.
-    pub queries: Vec<crate::dbcheck::Query>,
+    pub queries: Vec<crate::rows::Query>,
     /// Database queries whose rows fill a type, and those with their values
     /// inside the SQL, by expression: `rows::lower` rewrites both.
     pub rows: HashMap<usize, crate::rows::Filled>,
@@ -1805,7 +1805,7 @@ struct Checker {
     /// The row types they give, and where `@fills` is.
     row_types: Vec<(usize, Span)>,
     takes_values: HashMap<String, ValueMark>,
-    queries: Vec<crate::dbcheck::Query>,
+    queries: Vec<crate::rows::Query>,
     /// Which parameter of a method is SQL (not counting `self`), and which
     /// database a driver's type speaks to.
     sql_params: HashMap<String, usize>,
@@ -6023,7 +6023,7 @@ impl Checker {
             // Made of pieces: it isn't known here.
             _ => return,
         }
-        self.queries.push(crate::dbcheck::Query {
+        self.queries.push(crate::rows::Query {
             id: e.id,
             module: self.module.clone(),
             dialect,
