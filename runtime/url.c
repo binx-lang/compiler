@@ -160,6 +160,147 @@ BxStr *bx_url_cookie(const BxStr *header, const BxStr *name) {
     return NULL;
 }
 
+// ---------------------------------------------------------------- forms
+
+/*
+  A form as JSON for a type, the quick way: for a type with plain fields and a
+  form with nothing unusual in it. NULL for anything else, a mistake in the
+  form included: then std/http.bx's Filler does it, which knows every case and
+  says what's wrong. So this never decides that a form is bad, and what it
+  does write is what Filler would.
+*/
+enum { FLAT_PAIRS = 24, FLAT_BYTES = 4096 };
+
+typedef struct {
+    const char *name, *value;
+    int64_t name_len, value_len;
+} Sent;
+
+static int blank(const char *p, int64_t n) {
+    for (int64_t i = 0; i < n; i++)
+        if (p[i] != ' ' && (p[i] < '\t' || p[i] > '\r')) return 0;
+    return 1;
+}
+
+// A number written the one way JSON has it too, and short enough to be exact:
+// "12", "-3", and with a `point` "19.90".
+static int plain_number(const char *p, int64_t n, int point) {
+    int64_t i = n > 0 && p[0] == '-', first = i;
+    while (i < n && p[i] >= '0' && p[i] <= '9') i++;
+    if (i == first || i - first > 15 || (p[first] == '0' && i - first > 1) || (p[0] == '-' && p[1] == '0')) return 0;
+    if (i == n) return 1;
+    if (!point || p[i] != '.' || n - i < 2 || n > 16) return 0;
+    for (i++; i < n; i++)
+        if (p[i] < '0' || p[i] > '9') return 0;
+    return 1;
+}
+
+static int is_word(const char *p, int64_t n, const char *word) {
+    return n == (int64_t)strlen(word) && memcmp(p, word, (size_t)n) == 0;
+}
+
+// Writes a value of the type `kind` at `out`: where it ends, or NULL. It takes
+// at most 6 bytes for each of the value's, and 2.
+static char *flat_value(char *out, char kind, const Sent *s) {
+    static const char hex[] = "0123456789abcdef";
+    const char *p = s->value;
+    int64_t n = s->value_len;
+    if (kind == 's') {
+        *out++ = '"';
+        for (int64_t i = 0; i < n; i++) {
+            unsigned char c = (unsigned char)p[i];
+            if (c >= 0x20 && c != '"' && c != '\\') {
+                *out++ = (char)c;
+                continue;
+            }
+            memcpy(out, "\\u00", 4);
+            out[4] = hex[c >> 4];
+            out[5] = hex[c & 15];
+            out += 6;
+        }
+        *out++ = '"';
+        return out;
+    }
+    if (kind == 'b') {
+        int yes = is_word(p, n, "on") || is_word(p, n, "1") || is_word(p, n, "true");
+        if (!yes && !is_word(p, n, "0") && !is_word(p, n, "false")) return NULL;
+        memcpy(out, yes ? "true" : "false", yes ? 4 : 5);
+        return out + (yes ? 4 : 5);
+    }
+    if (!(kind == 'i' || kind == 'd' || kind == 'f') || !plain_number(p, n, kind != 'i')) return NULL;
+    memcpy(out, p, (size_t)n);
+    return out + n;
+}
+
+BxStr *bx_url_flat(const BxStr *pairs, const BxStr *shape) {
+    if (pairs->len > FLAT_BYTES || shape->len > FLAT_BYTES) return NULL;
+    Sent sent[FLAT_PAIRS];
+    char read[FLAT_BYTES];
+    int64_t used = 0, count = 0;
+    const char *at = pairs->data, *end = at + pairs->len;
+    for (const char *stop; at < end; at = stop + 1) {
+        stop = until(at, end, '&');
+        if (stop == at) continue;
+        if (count == FLAT_PAIRS) return NULL;
+        const char *eq = until(at, stop, '='), *from = eq < stop ? eq + 1 : stop;
+        Sent *s = &sent[count];
+        s->name = read + used;
+        s->name_len = decode_into(read + used, at, eq - at, 1);
+        used += s->name_len;
+        s->value = read + used;
+        s->value_len = decode_into(read + used, from, stop - from, 1);
+        used += s->value_len;
+        if (!bx_utf8_valid((const unsigned char *)s->name, s->name_len) ||
+            !bx_utf8_valid((const unsigned char *)s->value, s->value_len))
+            return NULL;
+        if (memchr(s->name, '[', (size_t)s->name_len)) return NULL;
+        count += !blank(s->value, s->value_len); // left empty: not sent
+    }
+
+    // Each value is written once at most, in 6 times its length. A field takes
+    // 3 bytes and its name in the shape, and 11 and its name in the JSON.
+    BxStr *r = bx_str_alloc(6 * used + 4 * shape->len + 2);
+    char *out = r->data;
+    const char *t = shape->data, *shape_end = t + shape->len;
+    int first = 1;
+    if (t == shape_end || *t++ != '{') goto other;
+    *out++ = '{';
+    while (t < shape_end && *t != '}') {
+        int has_default = *t++ == '~';
+        const char *name = t, *space = until(t, shape_end, ' ');
+        int64_t name_len = space - name;
+        t = space + 1;
+        int optional = t < shape_end && *t == '?';
+        t += optional;
+        char kind = t < shape_end ? *t++ : 0;
+        if (kind != 's' && kind != 'b' && kind != 'i' && kind != 'd' && kind != 'f') goto other;
+        const Sent *s = NULL;
+        for (int64_t i = count - 1; i >= 0 && !s; i--)
+            if (sent[i].name_len == name_len && memcmp(sent[i].name, name, (size_t)name_len) == 0) s = &sent[i];
+        if (!s && has_default) continue;
+        if (!s && !optional && kind != 'b') goto other; // required
+        if (!first) *out++ = ',';
+        first = 0;
+        *out++ = '"';
+        memcpy(out, name, (size_t)name_len);
+        out += name_len;
+        *out++ = '"';
+        *out++ = ':';
+        if (s) {
+            if (!(out = flat_value(out, kind, s))) goto other;
+        } else {
+            memcpy(out, optional ? "null" : "false", optional ? 4 : 5);
+            out += optional ? 4 : 5;
+        }
+    }
+    *out++ = '}';
+    r->len = out - r->data;
+    return r;
+other:
+    bx_release(r);
+    return NULL;
+}
+
 // ---------------------------------------------------------------- paths
 
 // The next part of a path from *at on, past the slashes before it: its

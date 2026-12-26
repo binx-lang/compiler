@@ -69,6 +69,7 @@ extern fn bx_ws_socket(session: Int) -> Int
 extern fn bx_net_peer(sock: Int) -> String
 extern fn bx_http_most(what: Int, set: Int) -> Int
 extern fn bx_url_part(route: String, path: String, name: String) -> String?
+extern fn bx_url_flat(pairs: String, shape: String) -> String?
 extern fn bx_url_pairs(pairs: String) -> List[String]
 extern fn bx_http_find(data: Bytes, what: Bytes, from: Int) -> Int
 extern fn bx_http_keep(handler: fn(Request) -> Response) -> fn(Request) -> Response
@@ -786,6 +787,18 @@ private fn setting(text: String) -> String {
 // What a form or a query string sent, as JSON text for the type `shape`
 // describes; Invalid names every field that's missing or wrong.
 private fn fill_from(pairs: String, shape: String) -> String! {
+  // Up to 24 values: `max_fields` may allow fewer.
+  if most_fields() < 24 {
+    return fill_slowly(pairs, shape)
+  }
+  match bx_url_flat(pairs, shape) {
+    some(json) -> json
+    none -> fill_slowly(pairs, shape)
+  }
+}
+
+// The same for any type and any form, saying what's wrong with it.
+private fn fill_slowly(pairs: String, shape: String) -> String! {
   let all = bx_url_pairs(pairs)
   let most = most_fields()
   if all.len() / 2 > most {
@@ -1637,47 +1650,46 @@ type Routes {
   // The answer to one request: for a server started another way
   // (`http.serve_tls(443, cert, key, app.answer)`), and for tests.
   fn answer(self, req: Request) -> Response {
-    var allowed: List[String] = []
-    if self.ordered {
-      for r in self.list {
-        if fits(r.path, req.path) {
-          if takes(r.method, req.method) {
-            return self.run(r, req)
-          }
-          if not allowed.contains(r.method) {
-            allowed.push(r.method)
-          }
-        }
+    let at = if self.ordered { -1 } else { self.exact[req.path] ?? self.walk(0, req.path.to_bytes(), 0) }
+    if at < 0 and not self.ordered {
+      return refusal(req, [])
+    }
+    let fitting = if self.ordered { self.fitting(req.path) } else { self.places[at].routes }
+
+    // The method itself, then HEAD as a GET, then `any`: or, with
+    // `in_order`, the first that takes it.
+    var best = -1
+    for i in fitting {
+      let method = self.list[i].method
+      if method == req.method or (self.ordered and takes(method, req.method)) {
+        return self.run(self.list[i], req)
       }
-    } else {
-      let at = self.exact[req.path] ?? self.walk(0, req.path.to_bytes(), 0)
-      if at >= 0 {
-        // The method itself, then HEAD as a GET, then `any`.
-        var best = -1
-        for i in self.places[at].routes {
-          let method = self.list[i].method
-          if method == req.method {
-            return self.run(self.list[i], req)
-          }
-          if takes(method, req.method) and (best < 0 or method == "GET") {
-            best = i
-          }
-          allowed.push(method)
-        }
-        if best >= 0 {
-          return self.run(self.list[best], req)
-        }
+      if takes(method, req.method) and (best < 0 or method == "GET") {
+        best = i
       }
+    }
+    if best >= 0 {
+      return self.run(self.list[best], req)
     }
 
-    if allowed.len() == 0 {
-      return text("Not Found").status(404)
+    var allowed: List[String] = []
+    for i in fitting {
+      if not allowed.contains(self.list[i].method) {
+        allowed.push(self.list[i].method)
+      }
     }
-    if allowed.contains("GET") {
-      allowed.push("HEAD")
+    refusal(req, allowed)
+  }
+
+  // Every route that `path` fits, in the order they were added.
+  private fn fitting(self, path: String) -> List[Int] {
+    var out: List[Int] = []
+    for i in 0..self.list.len() {
+      if fits(self.list[i].path, path) {
+        out.push(i)
+      }
     }
-    let res = if req.method == "OPTIONS" { text("").status(204) } else { text("Method Not Allowed").status(405) }
-    res.with_header("Allow", allowed.join(", "))
+    out
   }
 
   // Serves them on `port`, as `http.serve` does.
@@ -1801,6 +1813,20 @@ fn routes() -> Routes {
 // path[from..end] as text; "" when it isn't UTF-8, which no route is.
 private fn piece(path: Bytes, from: Int, end: Int) -> String {
   path.slice(from, end).to_string() ?? ""
+}
+
+// The answer when no route takes the request: the methods there are at its
+// address, if any.
+private fn refusal(req: Request, methods: List[String]) -> Response {
+  if methods.len() == 0 {
+    return text("Not Found").status(404)
+  }
+  var allowed = methods
+  if allowed.contains("GET") {
+    allowed.push("HEAD")
+  }
+  let res = if req.method == "OPTIONS" { text("").status(204) } else { text("Method Not Allowed").status(405) }
+  res.with_header("Allow", allowed.join(", "))
 }
 
 private fn joined(a: List[Step], b: List[Step]) -> List[Step] {

@@ -260,6 +260,8 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
             let all = url::pairs(bytes(&args[0])).flat_map(|(n, v)| [read(n), read(v)]);
             V::List(shared(all.collect()))
         }
+        // Only a quicker way: the slow one gives the same.
+        "bx_url_flat" => V::None,
         "bx_url_cookie" => url::cookie(bytes(&args[0]), bytes(&args[1]))
             .map_or(V::None, |v| V::Str(url::decoded(v, false).into())),
         "bx_url_part" => url::part(bytes(&args[0]), bytes(&args[1]), bytes(&args[2]))
