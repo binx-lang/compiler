@@ -2593,14 +2593,41 @@ static BxProc *new_proc(void *fn) {
     bx_turn_move(bx_turn_used() - before);
     memset(p, 0, bytes);
     p->serial = new_serial();
-    before = bx_turn_used();
+    p->stack_hi = fn; // until it starts: see proc_start
+    if (extra) more(p)->fn = fn;
+    atomic_store(&p->state, ST_RUNNING);
+    return p;
+}
+
+// A process gets its stack when it first runs, not when it's spawned: a
+// program that spawns a million at once has most of them waiting for their
+// turn, and by then a finished one has left its stack to use again. Until
+// then stack_lo is NULL, stack_hi is the function, and up to EARLY_ARGS
+// arguments wait in fields that mean nothing yet.
+#define EARLY_ARGS 4
+
+static void args_keep(BxProc *p, const int64_t *a) {
+    p->fp = (uint64_t)a[0];
+    p->lr = (uint64_t)a[1];
+    p->sp = (uint64_t)a[2];
+    p->cstack = (char *)a[3];
+}
+
+// Gives `p` its stack, with its `n` arguments on it. The memory counts as
+// the process's own, not as that of whoever is running now.
+static void proc_start(BxProc *p, const int64_t *a, int64_t n) {
+    void *fn = p->stack_hi;
+    int64_t before = bx_turn_used();
     stack_new(p);
     int64_t size = bx_turn_used() - before;
     bx_turn_move(size);
-    p->mem = size;
+    p->mem += size;
+    p->cstack = NULL;
+    p->fp = 0;
     // Top of the new stack: 64 bytes of arguments, and below them what
     // resuming pops (see switch.s / switch_x86_64.s).
     uint64_t *args = (uint64_t *)(p->stack_hi - 64);
+    for (int64_t i = 0; i < n; i++) args[i] = (uint64_t)a[i];
 #if defined(__x86_64__)
     // x26..x22, r13, r12 (= the function), rbx (= the arguments), then the
     // address `ret` jumps to.
@@ -2618,9 +2645,6 @@ static BxProc *new_proc(void *fn) {
 #endif
     p->sp = (uint64_t)regs;
     p->lr = (uint64_t)bx_proc_entry;
-    if (extra) more(p)->fn = fn;
-    atomic_store(&p->state, ST_RUNNING);
-    return p;
 }
 
 // A spawned function returned (r: its value). If it returned a failure
@@ -2670,7 +2694,7 @@ static int32_t spawn_node = -1;
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
     sim_maybe_yield();
     p->ret_ref = (int)ret_ref;
-    int64_t *args = (int64_t *)(p->stack_hi - 64);
+    int64_t args[8] = {0};
     for (int64_t i = 0; i < n; i++) {
         int64_t v = stack[(n - 1 - i) * 2];
         if (refmask >> i & 1) {
@@ -2688,6 +2712,8 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
     if (__builtin_expect((refmask >> 8 & 0xff) != 0, 0))
         for (int64_t i = 0; i < n; i++)
             if (refmask >> (8 + i) & 1) conns_given((void *)args[i], p->serial, 0);
+    if (n > EARLY_ARGS) proc_start(p, args, n);
+    else args_keep(p, args);
     // A new process has the memory limit the one that started it set with
     // process.limit_memory. Without one, binx.json's applies (mem_limit_of).
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
@@ -2753,6 +2779,13 @@ static void *worker_loop(void *arg) {
             BxCores *g = c->cores;
             if (!cores_take(g, p)) continue;
             w->cores = g;
+        }
+        if (!p->stack_lo) {
+            int64_t a[EARLY_ARGS] = {(int64_t)p->fp, (int64_t)p->lr, (int64_t)p->sp, (int64_t)p->cstack};
+            int64_t had = p->mem;
+            proc_start(p, a, EARLY_ARGS);
+            BxMemGroup *g = group_of(p);
+            if (g) atomic_fetch_add_explicit(&g->total, p->mem - had, memory_order_relaxed);
         }
         SET(w->current_prio, (int64_t)p->prio);
         SET(w->current, p);
