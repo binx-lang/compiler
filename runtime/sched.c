@@ -1601,6 +1601,54 @@ static BxProc *rest(BxWorker *w) {
     return dequeue(w);
 }
 
+#ifdef __linux__
+static int64_t now_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+// Waits for the network when there's nothing else to do anywhere: sleeps at
+// once, because what comes next is often the answer of a program on this
+// machine (a database), which Linux likes to run on this very core.
+//
+// Sometimes it runs it on another one. Then both cores sleep in every
+// question, and waking them costs more than the answer: a row from MySQL
+// took 50 us instead of 17, for as long as the two stayed apart. It shows:
+// the sleep takes longer than a core needs to change programs, and still
+// ends soon. From then on this thread offers its core to whoever wants it,
+// and looks, for a moment, before it sleeps: a neighbour's program runs at
+// once, and an answer from elsewhere finds it awake. Now and then it sleeps
+// at once again, to see whether that's still needed.
+#define APART_US 20   // a sleep this long was on two cores
+#define SOON_US 100   // and one longer than this isn't worth staying awake for
+#define TIMED 32      // one sleep of so many is measured (the clock isn't free)
+#define OFFER_US 70   // how long it looks before it sleeps
+#define OFFER_WAITS 100 // how many times, before it sleeps at once again
+static int wait_alone(BxWorker *w) {
+    static __thread int offers, sleeps;
+    if (offers > 0) {
+        if (--offers == 0) sleeps = 0; // measure the next one
+        int64_t start = now_us();
+        do {
+            for (int i = 0; i < 16; i++) {
+                sched_yield();
+                int woke = poll_io(w, &NO_WAIT);
+                if (woke != 0 || any_queued()) return woke;
+            }
+        } while (now_us() - start < OFFER_US);
+        offers = 0; // the answers take longer now
+        return poll_io(w, &IDLE_WAIT);
+    }
+    if (sleeps++ % TIMED != 0) return poll_io(w, &IDLE_WAIT);
+    int64_t start = now_us();
+    int woke = poll_io(w, &IDLE_WAIT);
+    int64_t us = now_us() - start;
+    if (woke > 0 && us >= APART_US && us < SOON_US) offers = OFFER_WAITS;
+    return woke;
+}
+#endif
+
 static BxProc *find_work(BxWorker *w) {
     if (sim_on) {
         int64_t was = sim_now;
@@ -1619,7 +1667,7 @@ static BxProc *find_work(BxWorker *w) {
     // it elsewhere, and there looking around first is what pays: a web
     // server with one visitor gives 7% more answers.)
     if (!sim_on && !any_queued() && all_others_sleep(w)) {
-        int woke = poll_io(w, &IDLE_WAIT);
+        int woke = wait_alone(w);
         if (woke > 0 && (p = dequeue(w))) {
             idle_naps = 0;
             if (worth_sharing(w, woke)) wake_idle();
