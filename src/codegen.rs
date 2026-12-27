@@ -4448,8 +4448,8 @@ impl<'a> Gen<'a> {
 
         let checks = (self.checks, self.bounds);
         let std = self.std_modules.iter().any(|m| *m == f.module);
-        self.checks = std || !self.unchecked;
-        self.bounds = std || !self.unchecked;
+        self.checks = std || !(self.unchecked || f.unchecked("overflow"));
+        self.bounds = std || !(self.unchecked || f.unchecked("bounds"));
         self.block(&body, true);
         (self.checks, self.bounds) = checks;
 
@@ -5045,7 +5045,6 @@ fn load_item(dst: &str, items: &str, idx: &str, byte: bool) -> String {
     }
 }
 
-/// Whether a parameter of this declared type is reference counted.
 /// The `@inline` functions that `open_call` can write out: one calculation
 /// over the parameters, after a few `let`s if need be, with nothing that
 /// changes or waits for anything.
@@ -5131,10 +5130,7 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
                 1 + size(chk, all, f, cond)? + size(chk, all, f, t)? + size(chk, all, f, o)?
             }
             ExprKind::Method { recv, args, .. } => {
-                let ufcs = !matches!(
-                    &chk.callees[e.id],
-                    Some(Callee::Func { ufcs: false, .. })
-                );
+                let ufcs = !matches!(&chk.callees[e.id], Some(Callee::Func { ufcs: false, .. }));
                 let mut every: Vec<&Expr> = Vec::new();
                 if ufcs {
                     every.push(recv);
@@ -5150,9 +5146,7 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
         })
     }
     const MOST: usize = 40;
-    let asked = |f: &&Func| {
-        !f.is_extern && f.attr("inline").is_some() && f.attr("unchecked").is_none() && f.ret.is_some()
-    };
+    let asked = |f: &&Func| !f.is_extern && f.attr("inline").is_some() && f.ret.is_some();
     let all: HashMap<String, &Func> = prog
         .funcs
         .iter()
@@ -5165,6 +5159,7 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
         .collect()
 }
 
+/// Whether a parameter of this declared type is reference counted.
 fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
         TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Float" | "Bool"),
@@ -5595,12 +5590,7 @@ fn restless_names(chk: &Checked, b: &Block) -> HashSet<String> {
     type Out = std::cell::RefCell<HashSet<String>>;
     /// `waiting`: an operand of an outer expression can be waiting.
     fn expr(chk: &Checked, e: &Expr, waiting: bool, out: &Out) {
-        if waiting
-            && matches!(
-                chk.callees[e.id],
-                Some(Callee::ChanSend)
-            )
-        {
+        if waiting && matches!(chk.callees[e.id], Some(Callee::ChanSend)) {
             // A send can take the variable's value (see moves.rs).
             if let ExprKind::Method { args, .. } = &e.kind {
                 if let ExprKind::Var(n) = &args[0].value.kind {

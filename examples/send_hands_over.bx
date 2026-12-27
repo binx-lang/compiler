@@ -1,0 +1,121 @@
+// `ch.send(x)` gives the value itself away when nothing reads `x` afterwards,
+// instead of copying it. A program can't tell: it prints the same as with
+// copies, and nothing leaks.
+
+type Line {
+  item: String
+  cents: Int
+}
+
+type Order {
+  city: String
+  lines: List[Line]
+  notes: Map[String, String]
+  back: Channel[String]?
+}
+
+enum Job {
+  Small(order: Order)
+  Stop
+}
+
+fn make(n: Int) -> Order {
+  Order("Montreal {n}", [Line("latte {n}", 525), Line("croissant {n}", 725)], {"for {n}": "table {n}"}, none)
+}
+
+fn text(o: Order) -> String {
+  "{o.city} {o.lines.len()} {o.lines[1].item} {o.notes.keys().join(",")} {o.notes.values().join(",")}"
+}
+
+// Last use of a variable, of a parameter, of a match name; then not the last.
+fn param(o: Order, ch: Channel[Order]) {
+  ch.send(o)
+}
+
+fn worker(jobs: Channel[Job], out: Channel[String]) {
+  while true {
+    match jobs.receive() {
+      none -> return
+      some(job) -> match job {
+        Small(order) -> out.send(text(order))
+        Stop -> {
+          out.send("stopped")
+          return
+        }
+      }
+    }
+  }
+}
+
+fn main() {
+  let ch: Channel[Order] = channel(4)
+  let a = make(1)
+  ch.send(a)
+  print(text(ch.receive() ?? make(0)))
+
+  // Read again after: a copy.
+  var b = make(2)
+  ch.send(b)
+  b.city = "Laval"
+  print("{text(b)} | {text(ch.receive() ?? make(0))}")
+
+  // A part is held elsewhere: only that part is copied.
+  let c = make(3)
+  var lines = c.lines
+  ch.send(c)
+  lines.push(Line("tea", 300))
+  print("{lines.len()} | {text(ch.receive() ?? make(0))}")
+
+  param(make(4), ch)
+  let d = make(5)
+  param(d, ch)
+  print("{text(ch.receive() ?? make(0))} | {text(ch.receive() ?? make(0))} | {text(d)}")
+
+  // In loops: declared inside is new each round, outside is read again.
+  let same = make(6)
+  for i in 0..3 {
+    let fresh = make(10 + i)
+    ch.send(fresh)
+    print(text(ch.receive() ?? make(0)))
+    ch.send(same)
+    print(text(ch.receive() ?? make(0)))
+  }
+
+  // Taken, looked at, put back: a hundred times.
+  ch.send(make(7))
+  var seen = 0
+  for _ in 0..100 {
+    match ch.receive_within(0).value() {
+      some(o) -> {
+        seen += o.lines.len()
+        ch.send(o)
+      }
+      none -> print("nothing there")
+    }
+  }
+  print("{seen} {text(ch.receive() ?? make(0))}")
+
+  // The same name inside is another variable.
+  let k = make(8)
+  if seen > 0 {
+    ch.send(k)
+    let k = make(9)
+    ch.send(k)
+  }
+  print("{text(k)} | {text(ch.receive() ?? make(0))} | {text(ch.receive() ?? make(0))}")
+
+  let jobs: Channel[Job] = channel(2)
+  let out: Channel[String] = channel(100)
+  spawn worker(jobs, out)
+  for i in 0..20 {
+    jobs.send(Small(make(100 + i)))
+  }
+  jobs.send(Stop)
+  for _ in 0..21 {
+    print(out.receive() ?? "")
+  }
+  match ch.receive_within(20).value() {
+    some(_) -> print("more?")
+    none -> print("empty")
+  }
+}

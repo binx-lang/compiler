@@ -1,0 +1,56 @@
+// One connection used by eight processes at once: SQLite's calls on it take
+// turns, and each process gets its own rows, whole.
+
+import sqlite
+
+type Order {
+  id: Int
+  city: String
+  cents: Int
+}
+
+private fn worker(db: sqlite.Conn, me: Int, done: Channel[String]) {
+  done.send(work(db, me) catch e { "failed: {e.message}" })
+}
+
+private fn work(db: sqlite.Conn, me: Int) -> String! {
+  var sum = 0
+  for i in 0..300 {
+    let id = me * 1000 + i
+    let city = "Montreal {id}"
+    db.exec("insert into orders (id, city, cents) values ({id}, {city}, {id * 2})")
+    let order: Order = db.one("select id, city, cents from orders where id = {id}")
+    if order != Order(id, city, id * 2) {
+      return Failed("process {me} got {order.id} {order.city}")
+    }
+
+    let first = me * 1000
+    let mine: List[Order] = db.query("select cents, city, id from orders where id >= {first} and id < {first + 1000} order by id")
+    if mine.len() != i + 1 or mine[i].city != city {
+      return Failed("process {me} saw {mine.len()} rows of its own, not {i + 1}")
+    }
+    sum += order.cents
+  }
+  "{me}: {sum}"
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table orders (id integer primary key, city text not null, cents integer not null)")
+
+  let done: Channel[String] = channel(8)
+  for me in 0..8 {
+    spawn worker(db, me, done)
+  }
+
+  var said: List[String] = []
+  for _ in 0..8 {
+    said.push(done.receive() ?? "")
+  }
+  said.sort()
+  print(said.join("\n"))
+
+  let all = db.one("select count(*) n, sum(cents) total from orders")
+  print("{all.int("n") ?? 0} orders, {all.int("total") ?? 0}")
+  db.close()
+}

@@ -157,9 +157,11 @@ impl Moves<'_> {
             out.insert(d);
         }
         let cell = std::cell::RefCell::new(out);
-        each_child(e, &mut |x| self.reads(x, &mut cell.borrow_mut()), &mut |b| {
-            self.block_reads(b, &mut cell.borrow_mut())
-        });
+        each_child(
+            e,
+            &mut |x| self.reads(x, &mut cell.borrow_mut()),
+            &mut |b| self.block_reads(b, &mut cell.borrow_mut()),
+        );
     }
 
     fn block_reads(&self, b: &Block, out: &mut Reads) {
@@ -198,9 +200,9 @@ impl Moves<'_> {
         let mut later = after;
         for s in b.iter().rev() {
             match &s.kind {
-                StmtKind::Let { value: e, .. }
-                | StmtKind::Expr(e)
-                | StmtKind::Return(Some(e)) => later = self.expr(e, later),
+                StmtKind::Let { value: e, .. } | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+                    later = self.expr(e, later)
+                }
                 StmtKind::Assign { target, value } => {
                     self.reads(target, &mut later);
                     later = self.expr(value, later);
