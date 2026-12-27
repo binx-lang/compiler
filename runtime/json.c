@@ -794,6 +794,29 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
     }
 }
 
+// Where `text` stops being JSON (or goes over 200 levels), -1 when it's fine.
+int64_t bx_json_broken_at(const BxStr *text) {
+    const unsigned char *p = (const unsigned char *)text->data;
+    Rd r = {p, p + text->len, 0, {0, 0}};
+    if (skip_value(&r)) {
+        ws(&r);
+        if (r.p == r.end) return -1;
+    }
+    return r.p - p;
+}
+
+// Whether a JSON string is a moment a `time.Time` can be read from.
+int64_t bx_json_is_time(const BxStr *text) {
+    const unsigned char *p = (const unsigned char *)text->data;
+    Rd r = {p, p + text->len, 0, {0, 0}};
+    Buf b;
+    buf_init(&b);
+    int64_t ns, off;
+    int ok = read_str(&r, &b) && parse_time(b.p, (int)b.len, &ns, &off);
+    buf_free(&b);
+    return ok;
+}
+
 // json.decode: the value (owned), or NULL (none) if `text` isn't JSON of
 // shape `d`. For an Int/Bool result, the value comes boxed. `table` and
 // `values`: the fields' default values (BxDefaults).

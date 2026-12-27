@@ -35,7 +35,7 @@ BinX was designed to feel familiar to PHP developers, but it is compiled and typ
 | `require 'shapes.php';` | `import shapes` |
 | `use App\Services\Billing as B;` | `import billing as b` |
 | `use function App\Helpers\money_format;` | `import helpers.{money_format}` |
-| `json_encode($user)`, `json_decode($text)` | `json.encode(user)`, `let u: User? = json.decode(text)` |
+| `json_encode($user)`, `json_decode($text)` | `json.encode(user)`, `let u: User = json.decode(text)` (an error names the wrong fields), or `User?` for `none` |
 | `getenv('DB_HOST')`, `.env` | `env.get("DB_HOST")` (a `String?`), `env.load()?` |
 | `file_get_contents($path)` | `fs.read(path)?` (a `String!`) |
 | `composer require vendor/pkg` | `binx add github.com/vendor/pkg` |
@@ -154,7 +154,7 @@ fn main() {
 
 ## What changes in how you think
 
-- **Types first.** Declare a `type` for every JSON shape you send or receive; `json.decode` gives `none` when the input doesn't fit, so validation of the shape is free.
+- **Types first.** Declare a `type` for every JSON shape you send or receive; `let o: Order = json.decode(text)` passes up an error naming every wrong field when the input doesn't fit (`Order?` gives `none`), so validation of the shape is free.
 - **No null.** A value that can be missing is `T?`, and the compiler makes every caller decide what happens when it is.
 - **Failures are in the signature.** `-> Order!` tells every caller that it can fail; `binx check --failures` shows where each failure goes.
 - **Processes, not requests that die.** A BinX server stays running; each request is its own process, so a crash in one never affects another. Long-lived state lives in a process that owns it, reached through a channel, not in a global variable.

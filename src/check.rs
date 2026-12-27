@@ -1960,11 +1960,12 @@ struct ValueMark {
 }
 
 /// `req.validated()` or `req.query_values()`: a type filled with what a
-/// visitor sent.
+/// visitor sent. Or `json.decode(text)` where a failure can go up.
 #[derive(Clone, Debug)]
 pub struct Filled {
     pub module: String,
-    pub request: Type,
+    /// None: it's filled from a text of JSON.
+    pub request: Option<Type>,
     pub ty: Type,
     /// The type's fields, for `Filler` in std/http.bx (`Checker::shape`).
     pub shape: String,
@@ -2870,6 +2871,10 @@ impl Checker {
     /// The program-wide name of module `m` as the current module imports it,
     /// if it does (counting the import as used).
     fn import_target(&self, m: &str) -> Option<String> {
+        // Written by closures::lower, in any file.
+        if m == "$json" {
+            return Some("json".into());
+        }
         if !self.imports_module(m) {
             return None;
         }
@@ -4676,16 +4681,18 @@ impl Checker {
                 if matches!(e.kind, ExprKind::Closure { .. }) && matches!(w, Type::Func(..)) {
                     self.closure_want = Some(w.clone());
                 }
-                if fill_call(e) {
+                if fill_call(e) || self.decodes_json(e) {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
                 }
                 self.want_rows(e, w);
                 self.want_copy(e, w);
                 self.into_interface(e, w, true);
-                if let Some(args) = self.json_decode_call(e) {
-                    self.json_decode(e, args, w, "the result")?;
-                    result = w.clone();
-                    continue;
+                if let (Some(args), Type::Opt(x)) = (self.json_decode_call(e), w) {
+                    if !matches!(**x, Type::Opt(_) | Type::Never) {
+                        self.json_decode(e, args, w, x)?;
+                        result = w.clone();
+                        continue;
+                    }
                 }
             }
             // A statement the compiler wrote (zero-width) isn't code of
@@ -5201,12 +5208,14 @@ impl Checker {
                 self.item_want = Some((**item).clone());
             }
         }
-        if let Some(args) = self.json_decode_call(e) {
-            return self.json_decode(e, args, want, what);
+        if let (Some(args), Type::Opt(x)) = (self.json_decode_call(e), want) {
+            if !matches!(**x, Type::Opt(_) | Type::Never) {
+                return self.json_decode(e, args, want, x);
+            }
         }
         self.allow_result = self.result_of(want).is_some();
         self.num_want = self.number_in(want);
-        if fill_call(e) {
+        if fill_call(e) || self.decodes_json(e) {
             self.fill_want = Some(self.result_of(want).unwrap_or(want).clone());
         }
         self.want_rows(e, want);
@@ -5322,8 +5331,17 @@ impl Checker {
         .then_some(args.as_slice())
     }
 
-    /// `json.decode(text)` where a `want` is known: it reads `want`.
-    fn json_decode(&mut self, e: &Expr, args: &[Arg], want: &Type, what: &str) -> R<()> {
+    /// Is `e` `json.decode(text)`, itself or under a `?` or a `catch`?
+    fn decodes_json(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Try(x) => self.decodes_json(x),
+            ExprKind::Catch { value, .. } => self.decodes_json(value),
+            _ => self.json_decode_call(e).is_some(),
+        }
+    }
+
+    /// Whether `inner` can be read from the JSON text in `args`.
+    fn reads_json(&mut self, e: &Expr, args: &[Arg], inner: &Type) -> R<()> {
         if args.len() != 1 || args[0].name.is_some() {
             return Err(Diag::new(
                 "`json.decode` takes one argument: the JSON text",
@@ -5331,29 +5349,57 @@ impl Checker {
             ).help("the type to read comes from where the value goes: `let user: User? = json.decode(text)`"));
         }
         self.coerce(&args[0].value, &Type::Str, "the JSON text")?;
-        let inner = match want {
-            Type::Opt(x) if !matches!(**x, Type::Opt(_) | Type::Never) => (**x).clone(),
-            _ => {
-                return Err(Diag::new(format!("{what} must be {}, but `json.decode` gives an optional", self.tn(want)), e.span)
-                    .help("reading JSON can fail, so it gives `T?`: none if the text isn't valid JSON of that shape"));
-            }
-        };
-        if let Err(bad) = self.encodable(&inner, &mut Vec::new()) {
+        if let Err(bad) = self.encodable(inner, &mut Vec::new()) {
             return Err(
                 Diag::new(format!("{bad} cannot be read from JSON"), e.span).help(json_help(&bad))
             );
         }
-        if contains_never(&inner) {
+        if contains_never(inner) {
             return Err(Diag::new(
-                format!("cannot read {} from JSON", self.tn(&inner)),
+                format!("cannot read {} from JSON", self.tn(inner)),
                 e.span,
             ));
         }
+        Ok(())
+    }
+
+    /// `json.decode(text)` where a `T?` goes: none when it can't be read.
+    fn json_decode(&mut self, e: &Expr, args: &[Arg], want: &Type, inner: &Type) -> R<()> {
+        self.reads_json(e, args, inner)?;
         let mut defaults = Vec::new();
-        self.field_defaults(&inner, &mut HashSet::new(), &mut defaults);
+        self.field_defaults(inner, &mut HashSet::new(), &mut defaults);
         self.callees[e.id] = Some(Callee::JsonDecode(defaults));
         self.types[e.id] = want.clone();
         Ok(())
+    }
+
+    /// `json.decode(text)` where a `T` or a `T!` goes: a failure that says
+    /// what is wrong. The call is written by closures::fill.
+    fn json_fill(&mut self, e: &Expr, args: &[Arg]) -> R<Type> {
+        let inner = match self.fill_want.take() {
+            Some(t) if !matches!(t, Type::Unit | Type::Opt(_)) => t,
+            Some(t) if !contains_never(&t) => {
+                return Err(Diag::new(
+                    format!("`json.decode` can't read {} here", self.tn(&t)),
+                    e.span,
+                )
+                .help("read a `T?` straight from it: `let user: User? = json.decode(text)`"));
+            }
+            _ => {
+                return Err(Diag::new("`json.decode` needs to know which type to read", e.span)
+                    .help("say it where the value goes: `let user: User = json.decode(text)?` in a function that can fail, or `let user: User? = json.decode(text)`"));
+            }
+        };
+        self.reads_json(e, args, &inner)?;
+        let filled = Filled {
+            module: self.module.clone(),
+            request: None,
+            shape: self.shape(&inner, &mut Vec::new()),
+            ty: inner.clone(),
+            query: false,
+        };
+        self.filled.insert(e.id, filled);
+        Ok(self.result_type(inner))
     }
 
     /// `req.validated()`: a type of the program, filled with what was sent.
@@ -5385,7 +5431,7 @@ impl Checker {
             e.id,
             Filled {
                 module: self.module.clone(),
-                request,
+                request: Some(request),
                 shape: self.shape(&ty, &mut Vec::new()),
                 ty: ty.clone(),
                 query: name != "validated",
@@ -6476,10 +6522,8 @@ impl Checker {
                 name_span,
                 args,
             } => {
-                if self.json_decode_call(e).is_some() {
-                    return Err(Diag::new("`json.decode` needs to know which type to read", e.span).help(
-                        "say it where the value goes: `let user: User? = json.decode(text)`, or return it from a function that returns `User?`",
-                    ));
+                if let Some(args) = self.json_decode_call(e) {
+                    return self.json_fill(e, args);
                 }
                 // `List.filled(count, value)`
                 if let ExprKind::Var(m) = &recv.kind {
@@ -7164,7 +7208,7 @@ impl Checker {
                 Diag::new(format!("function `{shown}` is not defined"), name_span).help(help),
             );
         };
-        if sig.private && !self.may_call_private(&sig.module) {
+        if sig.private && !self.made && !self.may_call_private(&sig.module) {
             return Err(private_fn(&shown, &sig.module, name_span));
         }
         if sig.ext && sig.module != self.module {

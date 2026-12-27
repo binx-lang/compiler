@@ -1800,7 +1800,7 @@ The [concurrency guide](concurrency.md) explains scheduling, crashes and deadloc
 import json
 
 let text = json.encode(User("Ana", 31, none))   // {"name":"Ana","age":31,"email":null}
-let user: User? = json.decode(text)              // none if the text doesn't fit the type
+let user: User? = json.decode(text)              // none if the text doesn't fit the type; `User` or `User!`: an error that says why
 ```
 
 A parameter of type `Json` accepts any encodable value and receives its JSON text, so your own functions can take "anything as JSON" the way `http.json` does. Given on to another `Json` parameter, it goes as it is: `fn created(data: Json) -> http.Response { http.json(data).status(201) }`. Fields marked [`#[Sensitive]`](#hiding-secrets-sensitive) are written `"[hidden]"`. Encodable values: `Int`, `Float`, `Decimal`, `Bool`, `String`, lists, Maps, optionals, and your own types made of those. A Map is a JSON object with its keys in order; `Int` keys are written as strings (`{"12": "x"}`), and decoding rejects keys that aren't whole numbers. A `Decimal` is written exactly, with its decimal places (`19.90`), and read exactly from any JSON number. A `Float` is written the way `print` writes it, and `NaN` or infinity become `null` (JSON has no such numbers). Decoding a `Float` accepts any JSON number (`3` is `3.0`) and rejects numbers too large for a `Float`. See the [standard library](stdlib.md#json).

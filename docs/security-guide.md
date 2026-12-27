@@ -64,7 +64,7 @@ You didn't turn anything on. That's how BinX works by default.
 
 ## 1. Accept only the data you expect
 
-Describe what a request must look like with a type. `json.decode` fills it, or gives you `none`. There is no half-filled value, no missing key to forget, and no array where you expected text.
+Describe what a request must look like with a type. `json.decode` fills it, or gives you `none` (where a `SignUp` goes instead of a `SignUp?`, an error that names the wrong fields). There is no half-filled value, no missing key to forget, and no array where you expected text.
 
 This is a whole sign-up endpoint:
 

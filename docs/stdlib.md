@@ -961,7 +961,7 @@ let user: User? = json.decode('{"name": "Ana", "age": 31}')
 |---|---|
 | `json.encode(value) -> String` | Converts any encodable value to JSON text; [`#[Sensitive]`](language.md#hiding-secrets-sensitive) fields are written `"[hidden]"` |
 | `json.encode_with_secrets(value) -> String` | The same, with `#[Sensitive]` fields as they are: only where a secret must be sent |
-| `json.decode(text)` | Reads JSON into the type its result is stored as, giving `T?` |
+| `json.decode(text)` | Reads JSON into the type its result is stored as: a `T` or `T!` (an error says what's wrong), or a `T?` (`none`) |
 
 **Encodable values:**
 
@@ -982,7 +982,37 @@ Enums and `Bytes` can't be converted yet: the compiler says so.
 
 The compiler generates the encoder and decoder for each type while it compiles your program. Nothing is looked up at run time, which makes it fast and keeps it type-safe.
 
-**`json.decode` needs to know the type.** Store its result in a variable with a declared type (`let u: User? = json.decode(body)`), or return it from a function whose return type says it (`fn read_user(body: String) -> User?`). It gives `none` when:
+**`json.decode` needs to know the type.** Store its result in a variable with a declared type, or return it from a function whose return type says it (`fn read_user(body: String) -> User!`). The type also says what happens when the text doesn't fit:
+
+```
+// In a function that can fail: the error goes up, and says what's wrong.
+let user: User = json.decode(body)
+
+// none, with no reason.
+let user: User? = json.decode(body)
+```
+
+The error is an `Invalid` that names every wrong field at once, also inside lists and other types, and `e.fields` has them one by one:
+
+```
+type Server {
+  port: Int
+  hosts: List[String]
+}
+
+fn read(text: String) -> Server! {
+  json.decode(text)
+}
+
+match read('{"port": "eighty", "hosts": ["a", 5]}') {
+  ok(s) -> print("{s.port}")
+  err(e) -> print(e.message)   // port must be a whole number, hosts.1 must be text
+}
+```
+
+A text that isn't JSON says where it goes wrong: `the text isn't valid JSON: line 2, column 11`. If you know Laravel, `e.fields` is like `$validator->errors()`. Asking for the reasons costs nothing when the text is right: they are looked for only after it failed.
+
+It doesn't fit when:
 
 - the text isn't valid JSON;
 - a required field is missing, or a value has the wrong type;

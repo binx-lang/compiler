@@ -1970,7 +1970,7 @@ error: `json.decode` takes one argument: the JSON text
   = help: the type to read comes from where the value goes: `let user: User? = json.decode(text)`
 ```
 
-### the value of `u` must be User, but `json.decode` gives an optional
+### the value of `u` must be User, but this is User!, which can be an error
 
 ```binx
 import json
@@ -1986,12 +1986,12 @@ fn main() {
 ```
 
 ```text
-error: the value of `u` must be User, but `json.decode` gives an optional
+error: the value of `u` must be User, but this is User!, which can be an error
  --> app.bx:8:17
   |
 8 |   let u: User = json.decode('{}')
   |                 ^^^^^^^^^^^^^^^^^
-  = help: reading JSON can fail, so it gives `T?`: none if the text isn't valid JSON of that shape
+  = help: give a default for when it fails: `json.decode(...) ?? ...`; or handle the failure: `json.decode(...) catch e { ... }`
 ```
 
 ### Channel[Int] cannot be read from JSON
@@ -2030,7 +2030,7 @@ error: `json.decode` needs to know which type to read
   |
 4 |   print(json.decode("1"))
   |         ^^^^^^^^^^^^^^^^
-  = help: say it where the value goes: `let user: User? = json.decode(text)`, or return it from a function that returns `User?`
+  = help: say it where the value goes: `let user: User = json.decode(text)?` in a function that can fail, or `let user: User? = json.decode(text)`
 ```
 
 ### the branches of this `if` have different types: Int and String
