@@ -66,6 +66,10 @@ extern fn bx_net_gone(h: Int) -> Bool
 extern fn bx_tls_gone(h: Int) -> Bool
 extern fn bx_io_broken() -> Bool
 extern fn bx_ws_socket(session: Int) -> Int
+extern fn bx_net_write(fd: Int, data: String, from: Int) -> Int
+extern fn bx_ssl_write(session: Int, data: String, from: Int) -> Int
+extern fn bx_io_wait_needed() -> Bool
+extern fn bx_park()
 extern fn bx_net_peer(sock: Int) -> String
 extern fn bx_http_most(what: Int, set: Int) -> Int
 extern fn bx_url_part(route: String, path: String, name: String) -> String?
@@ -88,8 +92,9 @@ enum Shutdown {
   (0: for ever), and how much it reads.
 
   The waits are nginx's. Without them, a few clients that never finish their
-  requests could hold a server's connections. They say nothing about how
-  long a handler, or an answer it streams, may take.
+  requests, or never read their answers, could hold a server's connections
+  and its memory. They say nothing about how long a handler, or an answer
+  it streams, may take.
 */
 type Limits {
   // From the connection, or a request's first byte, to the end of its head.
@@ -98,6 +103,9 @@ type Limits {
   body: Int = 60
   // Between an answer and the client's next request.
   idle: Int = 75
+  // For the client to take the next part of its answer: a big one may take
+  // as long as it needs, as long as it moves.
+  send: Int = 60
   // After refusing a request (400, 408, 413, 431): how long to go on
   // listening, so a client that is still sending can read why.
   closing: Int = 2
@@ -116,6 +124,7 @@ fn set_limits(l: Limits) {
   bx_http_set_limit(HEAD, l.head * 1000)
   bx_http_set_limit(BODY, l.body * 1000)
   bx_http_set_limit(IDLE, l.idle * 1000)
+  bx_http_set_limit(SEND, l.send * 1000)
   bx_http_set_limit(CLOSING, l.closing * 1000)
   let _ = bx_http_most(0, l.max_body)
   let _ = bx_http_most(1, l.max_fields)
@@ -126,6 +135,7 @@ let HEAD = 0
 let BODY = 1
 let IDLE = 2
 let CLOSING = 3
+let SEND = 4
 
 type Header {
   name: String
@@ -2164,7 +2174,29 @@ private fn tls_read(session: Int) -> String? {
 }
 
 private fn tls_write(session: Int, data: String) -> Bool {
-  tls.Conn(session, 0).write(data)
+  var done = 0
+  while done < data.len() {
+    done = bx_ssl_write(session, data, done)
+    if done < 0 {
+      return false
+    }
+    if bx_io_wait_needed() and not taken(bx_ws_socket(session)) {
+      return false
+    }
+  }
+  true
+}
+
+/*
+  Waits until the client on `sock` takes more of its answer: false when it
+  took nothing for as long as Limits.send allows. An answer nobody reads
+  would otherwise stay in memory for ever, with its connection. The limit
+  costs nothing until an answer has to wait.
+*/
+private fn taken(sock: Int) -> Bool {
+  bx_http_wait(sock, bx_http_limit(SEND))
+  bx_park()
+  not bx_http_waited(sock)
 }
 
 private fn tls_close(session: Int) {
@@ -2180,7 +2212,17 @@ private fn plain_read(fd: Int) -> String? {
 }
 
 private fn plain_write(fd: Int, data: String) -> Bool {
-  net.Conn(fd).write(data)
+  var done = 0
+  while done < data.len() {
+    done = bx_net_write(fd, data, done)
+    if done < 0 {
+      return false
+    }
+    if bx_io_wait_needed() and not taken(fd) {
+      return false
+    }
+  }
+  true
 }
 
 private fn plain_close(fd: Int) {

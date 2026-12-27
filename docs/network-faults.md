@@ -60,6 +60,7 @@ Under a seed, `net.listen(9000)` doesn't open a real port, so the test also runs
 | `crash` | One of two [nodes](#several-machines-in-one-test) exchanging a message crashes, and starts again 1 to 5 seconds later | 1% of messages between nodes | A retry that repeats work already done, state kept only in memory, a client that doesn't reconnect |
 | `partition` | The link between two nodes is cut, one way or both, for 100 ms to 10 seconds | 2% of messages between nodes | Two servers that each think the other is gone, answers that never come back, missing time limits |
 | `skew` | A node's wall clock starts up to a second fast or slow | 50% of nodes | Leases, expiries and "who wrote last" decided by comparing two machines' clocks |
+| `disk` | A file's `sync()` takes 1 to 30 seconds: the disk stands still, as cloud disks do now and then | 2% of syncs | A process that waits for the disk while others wait for it: a lock kept for too long, a server that looks dead to the others |
 
 - **Pick some:** `--faults split,reset`. **All of them:** `--faults all`. **None:** `--faults none`, the same as leaving the flag out.
 - **Change how often:** add a percentage, `--faults reset:20,delay` (20% of writes reset, delays at their default), or `--faults all:10` (each fault 10% of the time). `0` turns a fault off.
@@ -114,9 +115,10 @@ Seed 14 crashed the API after the bank had charged but before its answer arrived
 | `sim.partition_one_way(from, to)` | Cuts one way only: `to` sees requests arrive, but its answers vanish. Real networks do this (a firewall rule, a broken route) |
 | `sim.heal(a, b)`, `sim.heal_all()` | Heals the link (or every link). What waited is delivered |
 | `node.skew(ms)` | The node's wall clock is off by `ms` (negative: behind). `time.now()` on it says so; `time.now_ms()`, a stopwatch, is unchanged |
+| `node.slow_disk(ms)` | Each `sync()` on the node takes `ms` longer, until `slow_disk(0)`. Two servers with one job each think they're alone when a disk stands still for longer than a lock lasts, and that's hard to try any other way |
 | `sim.test()`, `sim.named(name)`, `sim.here()` | The test itself as a node (to cut it off or skew it), a node by its name, and the name of the node the running process is on |
 
-**Or let the seed do it.** `--faults crash,partition,skew` makes those decisions on messages between nodes, at moments nobody would think to test. Each fault is listed in [The faults](#the-faults). They change nothing in a test without nodes, so `--faults all` replays exactly as it did before nodes existed.
+**Or let the seed do it.** `--faults crash,partition,skew` makes those decisions on messages between nodes, at moments nobody would think to test. Each fault is listed in [The faults](#the-faults). They change nothing in a test without nodes.
 
 **Isolation comes from the language.** Simulators for other languages have to keep each simulated machine's global state apart inside one test process. In BinX there's nothing to keep apart: there are no global variables, and processes share no memory. A node is simply the processes started on it, so a crash can't leave another node's state half-changed. Two things do cross between nodes without the network, and a test should avoid them for what it's testing:
 
@@ -132,7 +134,7 @@ Seed 14 crashed the API after the bank had charged but before its answer arrived
 | `net.connect(node, port)` to a [node](#several-machines-in-one-test)'s name (or `"test"`) | A simulated connection to what that node listens on; refused if nothing does. Never the real network |
 | `net.connect("localhost", port)` to a port the program listened on and then closed | Refused, inside the simulation, as a real machine would: the port stays the program's, so the replay can't depend on the real network |
 | `net.connect` to another host, or to a local port the program never listened on (a database in Docker, say) | **Real**, through the system. Real time passes while it waits, and no faults are added: BinX can't replay what another machine does |
-| `file.sync()`, `fs.sync(path)` | A simulated millisecond. The real disk isn't asked: a crashed node keeps what it wrote, and nothing here cuts the power |
+| `file.sync()`, `fs.sync(path)` | A simulated millisecond, or longer with `slow_disk` and the `disk` fault. The real disk isn't asked: a crashed node keeps what it wrote, and nothing here cuts the power |
 | `tls` and `http` on simulated connections | Simulated too: TLS handshakes, certificates and HTTP go through the same in-memory network |
 | The order processes run in, the clock, `time.sleep`, time limits | Decided by the seed, as described in [Races](testing.md#races---seeds-and---seed) |
 

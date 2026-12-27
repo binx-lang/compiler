@@ -23,9 +23,11 @@
 //   partition  the link between them is cut, one way or both, for 100 ms
 //              to 10 seconds: messages wait, connects hang
 //   skew       (when a node starts) its wall clock is off by up to a second
+// And one on files:
+//   disk    the disk stands still: a sync takes 1 to 30 seconds
 // Each is a percentage, `name:percent` (BINX_FAULTS=reset:10,delay), with a
 // default: delay 50, split 50, reset 2, refuse 5, stall 2, crash 1,
-// partition 2, skew 50.
+// partition 2, skew 50, disk 2.
 //
 // What stays real: connections to other hosts, and to a local port the
 // program doesn't listen on itself (a database in Docker, say). Those go
@@ -116,9 +118,9 @@ static int64_t nsocks, capsocks;
 
 // Network mode and faults, read once from the environment.
 static int net_mode = -1; // 1 simulated, 0 real
-enum { F_DELAY, F_SPLIT, F_RESET, F_REFUSE, F_STALL, F_CRASH, F_PARTITION, F_SKEW, NFAULTS };
-static const char *fault_names[NFAULTS] = {"delay", "split", "reset", "refuse", "stall", "crash", "partition", "skew"};
-static const int fault_default[NFAULTS] = {50, 50, 2, 5, 2, 1, 2, 50};
+enum { F_DELAY, F_SPLIT, F_RESET, F_REFUSE, F_STALL, F_CRASH, F_PARTITION, F_SKEW, F_DISK, NFAULTS };
+static const char *fault_names[NFAULTS] = {"delay", "split", "reset", "refuse", "stall", "crash", "partition", "skew", "disk"};
+static const int fault_default[NFAULTS] = {50, 50, 2, 5, 2, 1, 2, 50, 2};
 static int fault_pct[NFAULTS]; // 0: off
 
 static int roll(int f) { return fault_pct[f] && (int)(bx_sim_rand() % 100) < fault_pct[f]; }
@@ -170,7 +172,7 @@ void bx_simnet_init(int seeded) {
         if (!found) {
             char msg[300];
             snprintf(msg, sizeof msg,
-                     "BINX_FAULTS: unknown fault \"%.*s\": the faults are delay, split, reset, refuse, stall, crash, partition and skew (or all)",
+                     "BINX_FAULTS: unknown fault \"%.*s\": the faults are delay, split, reset, refuse, stall, crash, partition, skew and disk (or all)",
                      (int)nlen, s);
             bx_fatal(msg);
         }
@@ -232,6 +234,7 @@ typedef struct {
     void *fn, *start, *ready;
     int64_t restart_at;
     int64_t skew_ms; // its wall clock's error
+    int64_t disk_ms; // how much longer each sync takes
 } SimNode;
 
 static SimNode *nodes; // [0] is the test itself, always up
@@ -855,6 +858,19 @@ int64_t bx_simnet_listening(int64_t id, int64_t port) {
 
 void bx_simnet_skew(int64_t id, int64_t ms) {
     nodes[id].skew_ms = ms;
+}
+
+void bx_simnet_slow_disk(int64_t id, int64_t ms) {
+    nodes[id].disk_ms = ms < 0 ? 0 : ms;
+}
+
+// How long a sync takes on the running process's node, in ms, in a seeded
+// run; 0: ask the real disk.
+int64_t bx_simnet_sync_ms(void) {
+    if (!bx_sim_on()) return 0;
+    int64_t ms = 1 + (nnodes ? nodes[bx_sim_node_current()].disk_ms : 0);
+    if (roll(F_DISK)) ms += 1000 + (int64_t)(bx_sim_rand() % 29001);
+    return ms;
 }
 
 // The running process's node's clock error, for time.now().

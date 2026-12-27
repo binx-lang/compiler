@@ -1,6 +1,7 @@
 // Simulated nodes (the sim module): every function, in a seeded run.
 // Run by tests/simnodes.rs with `binx test --seed 1`.
 
+import fs
 import net
 import process
 import sim
@@ -273,4 +274,39 @@ fn test_skew_moves_the_wall_clock_only() {
   assert(time.now().unix_ms() - wall >= 4_900, "the wall clock is behind")
   assert(time.now_ms() - watch < 100, "the stopwatch isn't")
   sim.test().skew(0)
+}
+
+// ================================================================ disks
+
+fn keeps(ch: Channel[Int]) -> ! {
+  let path = "{fs.temp_dir()}/{sim.here()}"
+  fs.write(path, "latte")
+  while true {
+    let start = time.now_ms()
+    fs.sync(path)
+    ch.send(time.now_ms() - start)
+    time.sleep(100)
+  }
+}
+
+fn test_a_slow_disk_holds_up_its_own_node_only() {
+  let slow: Channel[Int] = channel()
+  let quick: Channel[Int] = channel()
+  let a = sim.node("api-a", fn() { keeps(slow) catch e { panic(e.message) } })
+  let _ = sim.node("api-b", fn() { keeps(quick) catch e { panic(e.message) } })
+  assert((slow.receive() ?? 0) < 50)
+  a.slow_disk(20_000)
+  time.sleep(200)
+  let mark = quick.receive() ?? 99_999
+  assert(mark < 50, "{mark} ms")
+  // The one under way isn't changed, and the next ones are.
+  var longest = 0
+  for _ in 0..4 {
+    let took = slow.receive() ?? 0
+    longest = took > longest ? took : longest
+  }
+  assert(longest >= 20_000 and longest < 20_100, "{longest} ms")
+  a.slow_disk(0)
+  let _last = slow.receive() ?? 0
+  assert((slow.receive() ?? 99_999) < 50)
 }

@@ -222,15 +222,15 @@ HTTPS uses [`tls`](#tls-encrypted-connections), so it has the same guarantees. P
 
 Each connection runs in its own lightweight process, so a slow client never holds up the others. Connections are kept alive between requests (HTTP/1.1 keep-alive), and pipelined requests are answered in order.
 
-**Slow clients** can't hold a server's connections for ever. A request's head must arrive within 60 seconds, its body may not stop arriving for 60 seconds (either is answered `408 Request Timeout`), and a connection with no new request closes after 75 seconds: nginx's limits. `http.set_limits`, called before `serve`, picks others, in seconds; 0 is no limit:
+**Slow clients** can't hold a server's connections for ever. A request's head must arrive within 60 seconds, its body may not stop arriving for 60 seconds (either is answered `408 Request Timeout`), and a connection with no new request closes after 75 seconds: nginx's limits. A client that stops reading its answer is let go after 60 seconds too, or that answer would stay in memory for ever; one that reads slowly has all the time it needs. `http.set_limits`, called before `serve`, picks others, in seconds; 0 is no limit:
 
 ```
-http.set_limits(http.Limits(head: 10, body: 30, idle: 120))   // each has its default: 60, 60 and 75
+http.set_limits(http.Limits(head: 10, body: 30, idle: 120, send: 30))   // each has its default: 60, 60, 75 and 60
 ```
 
 **A refused client can read why.** After a `400`, `408`, `413` or `431`, the server goes on listening for up to 2 seconds (`closing` in `http.Limits`; 0 closes at once) before it closes the connection: closed while the client is still sending, the system may throw the answer away, and an upload that's too big would look like a broken connection.
 
-They cover only what the client sends: a handler, and an answer it streams, take the time they need. Behind a load balancer, keep `idle` above the balancer's own (60 seconds on AWS), so it never uses a connection the server is closing. Seeded tests (`binx test --seed`) have no limits.
+They cover only waits for the client: a handler, and an answer it streams, take the time they need. Behind a load balancer, keep `idle` above the balancer's own (60 seconds on AWS), so it never uses a connection the server is closing. Seeded tests (`binx test --seed`) have no limits.
 
 ### Stopping: graceful shutdown
 
@@ -412,6 +412,7 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | `head` | 60 | Seconds from the connection, or a request's first byte, to the end of its headers |
 | `body` | 60 | Seconds between two parts of a request's body |
 | `idle` | 75 | Seconds between an answer and the client's next request |
+| `send` | 60 | Seconds for the client to take the next part of its answer; then the connection closes, and a stream's `write` gives `false` |
 | `closing` | 2 | Seconds to go on listening after refusing a request, so the client can read why |
 | `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory |
 | `max_fields` | 1,000 | Fields and files read from one form |
@@ -663,7 +664,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.hmac_sha256(key, msg) -> Bytes` | HMAC-SHA-256: 32 bytes only someone with the key can make (webhook signatures, tokens). |
 | `crypto.hmac_md5(key, msg) -> Bytes` | HMAC-MD5, 16 bytes: only for old protocols that ask for it (SMTP's CRAM-MD5 login). Use `hmac_sha256` for anything new. |
 | `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
-| `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
+| `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. In a seeded test they come from the seed, so it replays; nowhere else. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
 | `crypto.aes256_gcm_seal(key, nonce, plain, aad) -> Bytes` | `plain` encrypted with AES-256-GCM, followed by its 16-byte tag. `key` is 32 bytes, `nonce` 12 (never reuse a nonce with the same key: make each with `crypto.random_bytes(12)`). `aad` is extra data that isn't encrypted but must match when opening (an id, a version; `"".to_bytes()` for none). Another key or nonce length panics. |
 | `crypto.aes256_gcm_open(key, nonce, sealed, aad) -> Bytes?` | The plain bytes back, or `none` when anything was changed: the data, the tag, the `aad`, the nonce, or the key. Never a panic for bad input from outside. |
@@ -1365,7 +1366,7 @@ fn test_the_bank_answers() {
 }
 ```
 
-For seeded tests (`binx test --seed`, `--seeds`): each node stands for a program on its own machine, reached by its name (`net.connect("bank", 5432)`). A test can crash a node and start it again, cut the network between two nodes (both ways or one), and set a node's clock wrong; `--faults crash,partition,skew` lets the seed do the same at random, replayed exactly by the seed. Outside a seeded run, `sim.node` stops the test, saying so. Everything is in [Several machines in one test](network-faults.md#several-machines-in-one-test).
+For seeded tests (`binx test --seed`, `--seeds`): each node stands for a program on its own machine, reached by its name (`net.connect("bank", 5432)`). A test can crash a node and start it again, cut the network between two nodes (both ways or one), set a node's clock wrong and make its disk stand still (`node.slow_disk(ms)`); `--faults crash,partition,skew,disk` lets the seed do the same at random, replayed exactly by the seed. Outside a seeded run, `sim.node` stops the test, saying so. Everything is in [Several machines in one test](network-faults.md#several-machines-in-one-test).
 
 ## `sqlite`: a database in a file
 

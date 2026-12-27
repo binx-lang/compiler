@@ -743,11 +743,11 @@ pub(crate) fn with_main(src: &str, names: &[(String, Option<String>, bool)]) -> 
 }
 
 /// The faults `--faults` accepts (the runtime checks them too, in simnet.c):
-/// delay, split, reset, refuse, stall, crash, partition, skew or all, each
+/// delay, split, reset, refuse, stall, crash, partition, skew, disk or all, each
 /// with an optional
 /// `:percent`.
 fn check_faults(list: &str) {
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 10] = [
         "delay",
         "split",
         "reset",
@@ -756,6 +756,7 @@ fn check_faults(list: &str) {
         "crash",
         "partition",
         "skew",
+        "disk",
         "all",
     ];
     if list == "none" {
@@ -768,7 +769,7 @@ fn check_faults(list: &str) {
         };
         if !NAMES.contains(&name) {
             fail(format!(
-                "--faults: unknown fault \"{name}\": the faults are delay, split, reset, refuse, stall, crash, partition and skew (or all)"
+                "--faults: unknown fault \"{name}\": the faults are delay, split, reset, refuse, stall, crash, partition, skew and disk (or all)"
             ));
         }
         if let Some(p) = pct {

@@ -46,6 +46,7 @@ extern fn bx_simnet_node_restart(id: Int)
 extern fn bx_simnet_cut(from: Int, to: Int)
 extern fn bx_simnet_heal(from: Int, to: Int)
 extern fn bx_simnet_skew(id: Int, ms: Int)
+extern fn bx_simnet_slow_disk(id: Int, ms: Int)
 extern fn bx_simnet_listening(id: Int, port: Int) -> Bool
 
 // ================================================================ nodes
@@ -111,6 +112,17 @@ type Node {
   */
   fn skew(self, ms: Int) {
     bx_simnet_skew(self.id, ms)
+  }
+
+  /*
+    The node's disk is slow: each `file.sync()` and `fs.sync(path)` on it
+    takes `ms` milliseconds longer, until `slow_disk(0)`. A disk that stands
+    still for 20 seconds, and then goes on, is what the cloud does now and
+    then. Only the process that waits for the disk is held up: what else the
+    program does meanwhile is what this tests.
+  */
+  fn slow_disk(self, ms: Int) {
+    bx_simnet_slow_disk(self.id, ms)
   }
 }
 

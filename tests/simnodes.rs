@@ -1,6 +1,6 @@
 //! Simulated nodes (std/sim.bx, runtime/simnet.c): several machines in one
 //! seeded test, crashed, restarted, cut apart and set wrong by the test or
-//! by the seed (`--faults crash,partition,skew`), and replayed exactly.
+//! by the seed (`--faults crash,partition,skew,disk`), and replayed exactly.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,7 @@ fn the_seed_crashes_cuts_and_skews_nodes() {
         ("crash:100", "crash"),
         ("partition:100", "partition"),
         ("skew:100", "skew"),
+        ("disk:100", "disk"),
     ] {
         passes(
             &d,

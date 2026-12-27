@@ -1,6 +1,7 @@
 // The faults the seed injects between nodes, each at 100% (run by
-// tests/simnodes.rs with --faults crash:100, partition:100 or skew:100).
+// tests/simnodes.rs with --faults crash:100, partition:100, skew:100 or disk:100).
 
+import fs
 import net
 import sim
 import time
@@ -70,4 +71,14 @@ fn test_skew() {
   let there = ch.receive() ?? 0
   let off = there - time.now().unix_ms()
   assert(off != 0 and off >= -1_001 and off <= 1_001, "off by {off} ms")
+}
+
+// disk: a sync takes 1 to 30 seconds, on a node and in the test itself.
+fn test_disk() -> ! {
+  let path = "{fs.temp_dir()}/orders"
+  fs.write(path, "latte")
+  let start = time.now_ms()
+  fs.sync(path)
+  let took = time.now_ms() - start
+  assert(took >= 1_000 and took <= 30_100, "{took} ms")
 }

@@ -1246,7 +1246,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         flags.push("@unchecked in the code".to_string());
     }
     Compiled {
-        asm,
+        asm: peephole::load_straight(&asm),
         ir,
         cov_lines,
         // Sanitizers need the system's C library: theirs replaces parts of it.

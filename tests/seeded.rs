@@ -270,6 +270,52 @@ fn seeds_find_a_race_and_replay_it() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Ids, tokens and random pauses made with crypto.random_bytes replay too,
+/// in a test. In a real program a seed changes no key, whoever set it.
+#[test]
+fn a_seeded_test_replays_its_random_bytes() {
+    let d = temp("bytes");
+    fs::write(
+        d.join("ids_test.bx"),
+        r#"import crypto
+
+fn test_ids() {
+  let ids = [crypto.random_bytes(5), crypto.random_bytes(0), crypto.random_bytes(16), crypto.random_bytes(8)]
+  assert(false, "ids {ids[0].hex()} {ids[1].len()} {ids[2].hex()} {ids[3].hex()}")
+}
+"#,
+    )
+    .unwrap();
+    let ids = |args: &[&str]| {
+        let all = text(&binx(&d, &[&["test"], args, &["ids_test.bx"]].concat()));
+        let line = all.lines().find(|l| l.contains("panic: ids ")).expect(&all);
+        line.split(" (at").next().unwrap().trim().to_string()
+    };
+    let three = ids(&["--seed", "3"]);
+    assert_eq!(three, ids(&["--seed", "3"]));
+    assert_ne!(three, ids(&["--seed", "4"]));
+    assert_ne!(ids(&[]), ids(&[]));
+    // Four different values, none of them zeros.
+    let parts: Vec<&str> = three.split(' ').skip(2).collect();
+    assert_eq!(
+        parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
+        [10, 1, 32, 16],
+        "{three}"
+    );
+    assert!(!three.contains("00000000"), "{three}");
+
+    fs::write(
+        d.join("keys.bx"),
+        "import crypto\n\nfn main() {\n  print(crypto.random_bytes(16).hex())\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "keys.bx", "-o", "keys"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let exe = d.join("keys");
+    assert_ne!(run(&exe, "3"), run(&exe, "3"));
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn a_test_that_times_out_under_a_seed_says_which() {
     let d = temp("timeout");

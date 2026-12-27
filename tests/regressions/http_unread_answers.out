@@ -1,0 +1,3 @@
+read slowly: whole true, longer than the limit true
+a stream nobody reads: over after its limit, true
+read too late: whole false
