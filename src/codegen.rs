@@ -4189,6 +4189,9 @@ impl<'a> Gen<'a> {
                 let else_l = self.label("else");
                 let end_l = self.label("endif");
                 self.branch_false(cond, &else_l);
+                if els.is_none() && self.chosen(then, &else_l) {
+                    return;
+                }
                 let (in_then, in_else) = self.branch_bounds(cond);
                 let saved = self.at_least.clone();
                 if let Some((n, k)) = in_then.filter(|(n, _)| crate::llvm::changes(then, n) == 0) {
@@ -4213,6 +4216,73 @@ impl<'a> Gen<'a> {
             ExprKind::Match { scrut, arms } => self.match_expr(scrut, arms, want),
             ExprKind::Catch { .. } => unreachable!("rewritten into a match after checking"),
         }
+    }
+
+    /// `if a > b { n += 100 }`, once its condition is written: computes the
+    /// sum either way and picks one of the two, without a jump. A small
+    /// method that did this 100 million times took 180 ms with the jump, 137
+    /// without. False, and nothing changed, when it's anything else.
+    fn chosen(&mut self, then: &Block, else_l: &str) -> bool {
+        let [stmt] = &then[..] else {
+            return false;
+        };
+        let StmtKind::Assign { target, value } = &stmt.kind else {
+            return false;
+        };
+        let (target, value): (&Expr, &Expr) = (target, value);
+        let (ExprKind::Var(name), ExprKind::Binary(op, l, by)) = (&target.kind, &value.kind) else {
+            return false;
+        };
+        let (ExprKind::Var(from), ExprKind::Int(by)) = (&l.kind, &by.kind) else {
+            return false;
+        };
+        if from != name
+            || !matches!(op, BinOp::Add | BinOp::Sub)
+            || !(1..=4095).contains(by)
+            || *self.ty(value) != Type::Int
+            || self.chk.wrap[value.id]
+            || self.cov.is_some()
+        {
+            return false;
+        }
+        let Some(Simple::Slot(slot)) = self.simple(target) else {
+            return false;
+        };
+        let Some(var) = self.regs[slot] else {
+            return false;
+        };
+        // The condition's last two lines: `cmp`, and the jump when it's false.
+        // (`and`, `or` and `== 0` jump in other ways, and are left alone.)
+        let jump = self.last_line().unwrap_or("").to_string();
+        let Some(no) = jump
+            .strip_suffix(else_l)
+            .and_then(|j| j.trim_end().strip_prefix("b."))
+        else {
+            return false;
+        };
+        if self.body.matches(else_l).count() != 1 {
+            return false;
+        }
+        self.drop_last_line();
+        let cmp = self.last_line().unwrap_or("").to_string();
+        if !cmp.starts_with("cmp ") || cmp.contains("x3") {
+            self.emit(jump);
+            return false;
+        }
+        self.drop_last_line();
+        let (sum, wrong) = match op {
+            BinOp::Add => ("add", "lt"),
+            _ => ("sub", "gt"),
+        };
+        self.emit(format!("{sum} x3, x{var}, #{by}"));
+        self.emit(cmp);
+        self.emit(format!("csel x3, x{var}, x3, {no}"));
+        // Past the largest (or smallest) Int, it comes out on the wrong side.
+        let t = self.trap(Trap::Overflow, value.span.start);
+        self.emit(format!("cmp x3, x{var}"));
+        self.emit(format!("b.{wrong} {t}"));
+        self.emit(format!("mov x{var}, x3"));
+        true
     }
 
     /// The lower bound an `if` condition gives a variable in each branch:
