@@ -128,6 +128,8 @@ fn main() {
 | `file.write_block(data) -> !` | Writes Bytes (buffered) |
 | `file.seek(pos) -> !` | The next read starts `pos` bytes from the file's start. To split a big file across processes, each reading its own part (see `os.cores`). Not for gzip files, which can only be read from their start. |
 | `file.write_line(line) -> !` | Writes `line` and `\n` |
+| `file.flush() -> !` | Hands what's buffered to the system: other programs see it, and it stays if this one is killed. When it fails halfway (a full disk), the next try writes only what's left |
+| `file.moved() -> Bool!` | Whether the name it was opened by now leads to another file, or to none: a log that `logrotate` renamed. Writing goes on in the file that's open |
 | `file.sync() -> !` | Waits until everything written so far is [really on the disk](#safe-from-a-power-cut-sync) |
 | `file.close() -> !` | Writes what's left and closes. A written file is only complete after `close`. |
 

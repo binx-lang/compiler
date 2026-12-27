@@ -1,0 +1,56 @@
+// native
+// `file.flush` hands over what's written, `file.moved` notices a file that
+// somebody renamed or removed.
+import fs
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  let path = dir + "/orders.log"
+  let f = fs.create(path)
+
+  f.write_line("latte")
+  print("buffered: {fs.size(path)}")
+  f.flush()
+  print("flushed: {fs.size(path)}")
+  f.flush()
+  print("nothing left: {fs.size(path)}")
+  print("moved: {f.moved()}")
+
+  // Renamed: it goes on in the same file, wherever that is now.
+  fs.rename(path, path + ".1")
+  print("renamed: {f.moved()}")
+  f.write_line("mocha")
+  f.flush()
+  print(fs.lines(path + ".1").join(", "))
+
+  // Another file has the name.
+  fs.write(path, "")
+  print("another: {f.moved()}")
+  fs.rename(path + ".1", path)
+  print("back: {f.moved()}")
+
+  // A file to read can ask too, but has nothing to flush: it said it was
+  // closed.
+  let r = fs.open(path)
+  print("reading: {r.moved()}")
+  r.flush() catch e {
+    print(e.message)
+  }
+  let _ = f.read_line() catch e {
+    print(e.message)
+    none
+  }
+  fs.remove(path)
+  print("removed: {r.moved()}")
+  r.close()
+  f.close()
+
+  f.flush() catch e {
+    print(e.message)
+  }
+  let gone = f.moved() catch e {
+    print(e.message)
+    false
+  }
+  print("{gone}")
+}

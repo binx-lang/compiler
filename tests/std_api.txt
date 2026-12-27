@@ -188,6 +188,8 @@ fn fs.File.write_block(self, data: Bytes) -> !
 fn fs.File.write_text(self, text: String) -> !
 fn fs.File.write_line(self, line: String) -> !
 fn fs.File.seek(self, pos: Int) -> !
+fn fs.File.flush(self) -> !
+fn fs.File.moved(self) -> Bool!
 fn fs.File.sync(self) -> !
 fn fs.File.close(self) -> !
 fn fs.read(path: String) -> String!

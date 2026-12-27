@@ -357,6 +357,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **`file.flush()` and `file.moved()`** ([docs](docs/stdlib.md#files-and-folders-import-fs)): hand what's written to the system without closing the file, and notice that somebody renamed it (`logrotate`). A write that a full disk stopped halfway goes on where it stopped, where another try wrote the first half twice.
 - **`file.sync()` and `fs.sync(path)`** ([docs](docs/stdlib.md#safe-from-a-power-cut-sync)) wait until what was written is really on the disk, safe from a power cut. Other processes run meanwhile, also on one core. Under a seed they don't wait for the real disk, so tests of programs that sync a lot stay fast.
 - **`crypto.sha1` and `crypto.rsa_encrypt`**, for the MySQL driver's logins: SHA-1 for `mysql_native_password`, RSA with OAEP padding to send a password to a server without TLS (`caching_sha2_password`), both from mbedTLS like the rest of `crypto`. Checked against FIPS 180-1's vectors and by OpenSSL decrypting what BinX encrypts. See [crypto](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes).
 

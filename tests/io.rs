@@ -59,6 +59,20 @@ fn lines_from_a_pipe() {
     assert_eq!(text(&o.stderr), "tick 0\ntick 1\ntick 2\n");
 }
 
+/// A write that a full disk stopped halfway goes on where it stopped: a second
+/// try wrote the first half again. (On Linux: macOS counts the limit from
+/// where the program writes, so emptying the file makes no room.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_doubles_nothing() {
+    let o = Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\""])
+        .arg(build("full_disk"))
+        .output()
+        .unwrap();
+    assert_eq!(text(&o.stdout), "true 2700 true\n", "{}", text(&o.stderr));
+}
+
 #[test]
 fn an_input_with_nothing() {
     let exe = build("lines");

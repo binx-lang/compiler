@@ -1,0 +1,33 @@
+// Run with a limit on the size of a file, which stops a write halfway as a
+// full disk does.
+import fs
+
+fn main() -> ! {
+  let path = fs.temp_dir() + "/log"
+  let f = fs.open_append(path)
+  var all = ""
+  for i in 0..900 {
+    all += "{i % 10}"
+  }
+  all = all.repeat(3)
+  f.write_text(all)
+
+  var got = ""
+  var failures = 0
+  for _ in 0..10 {
+    var full = false
+    f.flush() catch _ {
+      full = true
+    }
+    got += fs.read(path)
+    // Room again: the file is emptied, and the next try goes on.
+    fs.write(path, "")
+    if not full {
+      break
+    }
+    failures++
+  }
+  f.close()
+  got += fs.read(path)
+  print("{failures > 0} {got.len()} {got == all}")
+}

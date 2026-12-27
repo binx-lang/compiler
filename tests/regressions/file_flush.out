@@ -1,0 +1,15 @@
+buffered: 0
+flushed: 6
+nothing left: 6
+moved: false
+renamed: true
+latte, mocha
+another: true
+back: false
+reading: false
+the file was opened to read, not to write
+the file was opened to write, not to read
+removed: true
+the file is closed
+the file is closed
+false
