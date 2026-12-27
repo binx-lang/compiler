@@ -466,6 +466,48 @@ void *bx_deep_copy_inside(void *o, int64_t *links) {
     return c;
 }
 
+// What the memory block `p` counts for (the counts of bx_turn_used).
+int64_t bx_block_bytes(void *p) {
+    if (is_small(p)) return classes[span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] - 1].size;
+    return p ? (int64_t)block_size(p) : 0;
+}
+
+// Makes the value `o` fit to leave its process, using it itself where
+// nothing else holds it: only the parts somebody still has are copied (and
+// let go of). `size` grows by the memory it all counts for. The answer is
+// `o` when its count is 1.
+void *bx_give(void *o, int depth, int64_t *size) {
+    BxHdr *h = o;
+    if (!h || ((uintptr_t)o & 1) || h->rc < 0) return o; // a literal, or a channel: its reference goes along
+    if (h->rc > 1 || depth > NEST) {
+        int64_t before = bx_turn_used();
+        void *c = bx_deep_copy(o);
+        *size += bx_turn_used() - before;
+        bx_release(o);
+        return c;
+    }
+    *size += bx_block_bytes(o);
+    switch (h->desc->kind) {
+    case K_STRUCT: {
+        BxStruct *s = o;
+        for (int64_t i = 0; i < h->desc->nfields; i++)
+            if (bx_field_ref(h->desc, i)) s->f[i] = bx_give(s->f[i], depth + 1, size);
+        break;
+    }
+    case K_LIST: {
+        BxList *l = o;
+        *size += bx_block_bytes(l->items);
+        if (h->desc->refmask == LIST_REFS)
+            for (int64_t i = 0; i < l->len; i++) l->items[i] = bx_give(l->items[i], depth + 1, size);
+        break;
+    }
+    case K_MAP:
+        bx_map_give(o, depth, size);
+        break;
+    }
+    return o;
+}
+
 // Values made permanent: the ones still to look into.
 typedef struct {
     BxHdr **at;

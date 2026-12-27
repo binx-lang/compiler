@@ -36,6 +36,7 @@ mod lists;
 mod llvm;
 mod lsp;
 mod mcp;
+mod moves;
 mod new;
 mod outline;
 mod owntext;

@@ -388,6 +388,9 @@ static inline void bx_sys_ended(uint64_t began) { (void)began; }
 
 void bx_turn_begin(int64_t budget); // budget: bytes it may grow by, or INT64_MAX
 int64_t bx_turn_end(void);          // bytes the turn added (may be negative)
+int64_t bx_block_bytes(void *p);
+void *bx_give(void *o, int depth, int64_t *size);
+void bx_map_give(void *o, int depth, int64_t *size);
 int64_t bx_turn_used(void);         // so far in this turn
 void bx_turn_move(int64_t n);       // n bytes stop counting for this turn (a message sent)
 

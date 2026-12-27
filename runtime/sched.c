@@ -3853,13 +3853,26 @@ static void message_ready(BxChan *c) {
 }
 
 // Sends a deep copy of `v`: 0. On a full channel(n), 1: the sender parks,
-// then calls again (it is woken when a message is taken).
+// then calls again (it is woken when a message is taken). With 2 in `refs`
+// the sender won't use `v` again: 2 when the message took `v` itself, so the
+// sender has nothing left to release.
 int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     sim_maybe_yield();
     int64_t turn = __builtin_expect(c->max != 0, 0) ? send_must_wait(c) : 0;
     if (turn == 1) return 1;
     int64_t copy = v, size = 0, links = 0;
-    if (refs) {
+    int taken = 0;
+    if (refs & 2) {
+        // The sender is done with it: the message takes the value itself.
+        // Not when it holds channels that count their messages (`loops`).
+        BxHdr *h = (BxHdr *)v;
+        taken = h && !(v & 1) && h->rc == 1 && !c->loops;
+        refs = 1;
+    }
+    if (taken) {
+        bx_give((void *)v, 0, &size);
+        bx_turn_move(size);
+    } else if (refs) {
         // The copy belongs to the message, not to the sender's memory.
         int64_t before = bx_turn_used();
         copy = (int64_t)(c->loops ? bx_deep_copy_inside((void *)v, &links) : bx_deep_copy((void *)v));
@@ -3872,7 +3885,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         if (refs) {
             if (links) each_link((void *)copy, LINK_OUTSIDE, NULL, NULL);
             bx_turn_move(-size);
-            bx_release((void *)copy);
+            if (!taken) bx_release((void *)copy); // else still the sender's
         }
         bx_panic_msg("send on a closed channel");
     }
@@ -3882,7 +3895,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         if (refs) {
             if (links) each_link((void *)copy, LINK_OUTSIDE, NULL, NULL);
             bx_turn_move(-size);
-            bx_release((void *)copy);
+            if (!taken) bx_release((void *)copy); // else still the sender's
         }
         return 1;
     }
@@ -3909,7 +3922,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
     message_ready(c);
     bx_unlock(&c->lock);
-    return 0;
+    return taken ? 2 : 0;
 }
 
 typedef struct {
@@ -4021,6 +4034,7 @@ static void unwait(BxChan *c, BxProc *p) {
 // like bx_chan_recv; the process's crefs remember the deadline meanwhile.
 BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
     BxProc *cur = bx_current();
+    int first = 0;
     BxCRefs *cr = crefs_of(cur);
     if (cr->t_active) { // back from parking
         deadline_end(cur);
@@ -4029,13 +4043,18 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         bx_unlock(&c->lock);
     } else {
         cr->t_active = 1;
-        cr->t_at = ms_from_now(ms);
+        // Often a message is there already, and nobody needs to know what
+        // time it is: the clock is read below, only if this has to wait.
+        // (In seeded runs reading it is what makes time pass.)
+        if (sim_on) cr->t_at = ms_from_now(ms);
+        else first = 1;
     }
     BxRecv r = bx_chan_recv(c, box);
     if (r.status != 1) {
         cr->t_active = 0;
         return r;
     }
+    if (first) cr->t_at = ms_from_now(ms);
     if (bx_time_now_ms() >= cr->t_at) {
         chan_lock(c);
         unwait(c, cur);

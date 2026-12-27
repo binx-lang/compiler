@@ -132,6 +132,7 @@ pub fn generate(
         traps: Vec::new(),
         loops: Vec::new(),
         restless: HashSet::new(),
+        given: HashSet::new(),
         giving: None,
         ends: HashSet::new(),
         settled: Vec::new(),
@@ -398,6 +399,8 @@ struct Gen<'a> {
     /// Variables changed by a block inside an expression, while an operand
     /// before that block can be waiting (see `restless_names`).
     restless: HashSet<String>,
+    /// The sends that may take their variable's value (see moves.rs).
+    given: HashSet<usize>,
     /// `x = f(x, ...)`: the place and the argument to hand over (see `give`).
     giving: Option<(Expr, *const Expr)>,
     /// What this function gives back when it ends here: a variable among
@@ -1670,6 +1673,7 @@ impl<'a> Gen<'a> {
         self.loops.clear();
         self.settled.clear();
         self.restless = restless_names(self.chk, &f.body);
+        self.given = crate::moves::given_away(self.chk, f);
         self.depth = 0;
         self.max_depth = 0;
         self.ret_label = self.label("ret");
@@ -3780,7 +3784,16 @@ impl<'a> Gen<'a> {
                     self.place(&top);
                     self.emit("ldr x0, [sp, #16]");
                     self.emit("ldr x1, [sp]");
-                    self.load_imm("x2", refs);
+                    // The message may take the value itself, instead of a
+                    // copy: one nobody else has, or a variable's last one.
+                    let from = match &value.kind {
+                        ExprKind::Var(n) if !ov && self.given.contains(&e.id) => {
+                            Some(self.lookup(n))
+                        }
+                        _ => None,
+                    };
+                    let gives = refs == 1 && (ov || from.is_some());
+                    self.load_imm("x2", refs | (gives as i64) << 1);
                     let site = self.call_site();
                     self.body.push_str(&ccall_text_at("_bx_chan_send", &site));
                     self.emit("cmp x0, #1");
@@ -3788,6 +3801,17 @@ impl<'a> Gen<'a> {
                     self.emit("bl _bx_park");
                     self.emit(format!("b {top}"));
                     self.place(&sent);
+                    if gives {
+                        // 2: taken, so there's nothing left to release here.
+                        let kept = self.label("kept");
+                        self.emit("cmp x0, #2");
+                        self.emit(format!("b.ne {kept}"));
+                        match from {
+                            Some(slot) => self.slot_op("str", "xzr", slot),
+                            None => self.emit("str xzr, [sp]"),
+                        }
+                        self.place(&kept);
+                    }
                     self.drop_base(ov);
                     self.drop_base(oc);
                 }
@@ -4552,9 +4576,11 @@ impl<'a> Gen<'a> {
                             let s = self.declare(name, false);
                             self.store_slot(s);
                         } else {
-                            self.retain_x0();
+                            // The value itself goes to the name: nothing
+                            // else looks at what was matched any more.
                             let s = self.declare(name, true);
                             self.store_slot(s);
+                            self.slot_op("str", "xzr", h);
                         }
                     }
                 }
@@ -5370,6 +5396,19 @@ fn restless_names(chk: &Checked, b: &Block) -> HashSet<String> {
     type Out = std::cell::RefCell<HashSet<String>>;
     /// `waiting`: an operand of an outer expression can be waiting.
     fn expr(chk: &Checked, e: &Expr, waiting: bool, out: &Out) {
+        if waiting
+            && matches!(
+                chk.callees[e.id],
+                Some(Callee::ChanSend)
+            )
+        {
+            // A send can take the variable's value (see moves.rs).
+            if let ExprKind::Method { args, .. } = &e.kind {
+                if let ExprKind::Var(n) = &args[0].value.kind {
+                    out.borrow_mut().insert(n.clone());
+                }
+            }
+        }
         if waiting
             && matches!(
                 chk.callees[e.id],
