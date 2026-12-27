@@ -29,6 +29,11 @@ pub struct Program {
     pub aliases: HashMap<String, HashMap<String, String>>,
     /// Copied literal -> its original (see `Module::twins`).
     pub twins: HashMap<usize, usize>,
+    /// Check only the bodies of generic code, each `T` standing for a type
+    /// nothing is known about (generics.rs, `written`).
+    pub only_generic: bool,
+    /// Generic types and functions, set aside (generics.rs).
+    pub templates: std::rc::Rc<crate::generics::Templates>,
     /// Names a module imports by themselves (`import stats.{average}`): per
     /// module, (name, the module's name as written there, where it's
     /// listed). Resolved by `imports::named` before checking.
@@ -43,6 +48,8 @@ pub struct Program {
     pub open_privates: HashSet<String>,
     /// `extend #[Model] { ... }`: what every type with the mark gets.
     pub mark_fns: Vec<MarkFns>,
+    /// `extend Type implements Interface`.
+    pub implements: Vec<Implements>,
     /// The types a mark adds functions to (marks.rs).
     pub marked: Vec<crate::marks::Marked>,
     /// Imports that a mark uses: (module, the name written there).
@@ -107,6 +114,7 @@ impl Import {
 /// One parsed file.
 pub struct Module {
     pub mark_fns: Vec<MarkFns>,
+    pub implements: Vec<Implements>,
     pub imports: Vec<Import>,
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
@@ -146,6 +154,16 @@ pub struct ConstDecl {
     pub value: Expr,
 }
 
+/// The `T` of `type Page[T]` or `fn first[T: Priced](...)`: stands for a
+/// type that each use decides.
+#[derive(Clone, Debug)]
+pub struct TypeParam {
+    pub name: String,
+    pub span: Span,
+    /// The interface its type must implement (`: Priced`).
+    pub needs: Option<TypeExpr>,
+}
+
 #[derive(Clone)]
 pub struct TypeDecl {
     pub module: String,
@@ -161,6 +179,24 @@ pub struct TypeDecl {
     /// `#[Mark]`: the type is a mark, written `#[Name(...)]` on others.
     pub is_mark: bool,
     pub marks: Vec<Mark>,
+    /// `type Page[T]`: the types each use of it decides (generics.rs).
+    pub generics: Vec<TypeParam>,
+    /// `Page[Order]`: the generic type it's a copy of, and for which types.
+    pub of: Option<(String, Vec<TypeExpr>)>,
+    /// `type FileCache implements Cache`: the interfaces it says it has.
+    pub implements: Vec<TypeExpr>,
+    /// For an `interface`: the functions a type must have to implement it.
+    /// It's an enum besides, with a case for each type that does
+    /// (interfaces.rs).
+    pub interface: Option<Vec<String>>,
+}
+
+/// `extend redis.Client implements Cache { ... }`.
+#[derive(Clone)]
+pub struct Implements {
+    pub module: String,
+    pub ty: TypeExpr,
+    pub interface: TypeExpr,
 }
 
 /// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.
@@ -204,6 +240,8 @@ pub struct Func {
     /// `private fn` outside a type: only its own module (file) calls it.
     /// (A private method says so in `method`.)
     pub private: bool,
+    /// `fn first[T](...)`: the types each call decides (generics.rs).
+    pub generics: Vec<TypeParam>,
 }
 
 /// What makes a function a method.
@@ -240,6 +278,7 @@ impl Func {
             Some(m) => format!("{}.{}", m.owner, m.name),
             None => self.name.clone(),
         }
+        .replace(crate::generics::DOT, ".")
     }
 }
 
@@ -286,6 +325,9 @@ pub enum TypeExpr {
     Res(Option<Box<TypeExpr>>, Span),
     /// A function type: `fn(Int, String) -> Bool`.
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
+    /// A type of yours with its types given: `Page[Order]`. generics.rs
+    /// makes the copy it names, so nothing after it sees one.
+    App(String, Vec<TypeExpr>, Span),
     /// A type already worked out by the checker (closures::lower).
     Known(crate::check::Type, Span),
 }
@@ -294,23 +336,34 @@ impl TypeExpr {
     /// The type as it would be written, built from its parts (types the
     /// compiler inferred have no source text of their own).
     pub fn written(&self) -> String {
+        self.written_as(&|t| format!("{t:?}"))
+    }
+
+    /// The same, with `known` naming the types that are worked out already.
+    pub fn written_as(&self, known: &dyn Fn(&crate::check::Type) -> String) -> String {
         match self {
             TypeExpr::Named(n, _) => n.clone(),
-            TypeExpr::List(x, _) => format!("List[{}]", x.written()),
-            TypeExpr::Map(k, v, _) => format!("Map[{}, {}]", k.written(), v.written()),
-            TypeExpr::Chan(x, _) => format!("Channel[{}]", x.written()),
-            TypeExpr::Received(x, _) => format!("Received[{}]", x.written()),
-            TypeExpr::Opt(x, _) => format!("{}?", x.written()),
-            TypeExpr::Res(Some(x), _) => format!("{}!", x.written()),
+            TypeExpr::List(x, _) => format!("List[{}]", x.written_as(known)),
+            TypeExpr::Map(k, v, _) => {
+                format!("Map[{}, {}]", k.written_as(known), v.written_as(known))
+            }
+            TypeExpr::Chan(x, _) => format!("Channel[{}]", x.written_as(known)),
+            TypeExpr::Received(x, _) => format!("Received[{}]", x.written_as(known)),
+            TypeExpr::App(n, given, _) => {
+                let given: Vec<String> = given.iter().map(|t| t.written_as(known)).collect();
+                format!("{n}[{}]", given.join(", "))
+            }
+            TypeExpr::Opt(x, _) => format!("{}?", x.written_as(known)),
+            TypeExpr::Res(Some(x), _) => format!("{}!", x.written_as(known)),
             TypeExpr::Res(None, _) => "!".into(),
             TypeExpr::Fn(ps, r, _) => {
-                let ps: Vec<String> = ps.iter().map(|p| p.written()).collect();
+                let ps: Vec<String> = ps.iter().map(|p| p.written_as(known)).collect();
                 match r {
-                    Some(r) => format!("fn({}) -> {}", ps.join(", "), r.written()),
+                    Some(r) => format!("fn({}) -> {}", ps.join(", "), r.written_as(known)),
                     None => format!("fn({})", ps.join(", ")),
                 }
             }
-            TypeExpr::Known(t, _) => format!("{t:?}"),
+            TypeExpr::Known(t, _) => known(t),
         }
     }
 
@@ -321,6 +374,7 @@ impl TypeExpr {
             | TypeExpr::Map(_, _, s)
             | TypeExpr::Chan(_, s)
             | TypeExpr::Received(_, s)
+            | TypeExpr::App(_, _, s)
             | TypeExpr::Opt(_, s)
             | TypeExpr::Res(_, s)
             | TypeExpr::Fn(_, _, s)

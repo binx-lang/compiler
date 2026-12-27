@@ -632,6 +632,9 @@ fn rewrite(
                 m.owner = format!("{home}.{}", m.owner);
             }
         }
+        for needs in f.generics.iter_mut().filter_map(|p| p.needs.as_mut()) {
+            ty(needs, names, &used);
+        }
         for p in &mut f.params {
             ty(&mut p.ty, names, &used);
         }
@@ -653,7 +656,16 @@ fn rewrite(
         }
         fix_expr(&mut c.value, &mut fix);
     }
+    let extended = prog.implements.iter_mut().filter(|x| x.module == module);
+    for x in extended {
+        ty(&mut x.ty, names, &used);
+        ty(&mut x.interface, names, &used);
+    }
     for t in prog.types.iter_mut().filter(|t| t.module == module) {
+        let needs = t.generics.iter_mut().filter_map(|p| p.needs.as_mut());
+        for i in t.implements.iter_mut().chain(needs) {
+            ty(i, names, &used);
+        }
         for fd in &mut t.fields {
             ty(&mut fd.ty, names, &used);
         }
@@ -701,6 +713,13 @@ fn ty(
                 used.borrow_mut().insert(n.clone());
                 *n = format!("{m}.{n}");
             }
+        }
+        TypeExpr::App(n, given, _) => {
+            if let Some(m) = names.get(n.as_str()) {
+                used.borrow_mut().insert(n.clone());
+                *n = format!("{m}.{n}");
+            }
+            given.iter_mut().for_each(|t| ty(t, names, used));
         }
         TypeExpr::List(x, _)
         | TypeExpr::Chan(x, _)

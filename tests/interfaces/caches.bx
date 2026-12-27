@@ -1,0 +1,114 @@
+interface Cache {
+  fn get(self, key: String) -> String?!
+  var fn put(self, key: String, value: String)
+  fn name(self) -> String
+
+  fn get_or(self, key: String, fallback: String) -> String! {
+    self.get(key) ?? fallback
+  }
+}
+
+type MemoryCache implements Cache {
+  held: Map[String, String] = {}
+
+  fn get(self, key: String) -> String? {
+    self.held[key]
+  }
+
+  var fn put(self, key: String, value: String) {
+    self.held[key] = value
+  }
+
+  fn name(self) -> String {
+    "memory"
+  }
+}
+
+type NoCache implements Cache {
+  why: String
+
+  fn get(self, _key: String) -> String?! {
+    return Unavailable("no cache: {self.why}")
+  }
+
+  fn put(self, _key: String, _value: String) {
+    print("dropped")
+  }
+
+  fn name(self) -> String {
+    "none"
+  }
+
+  fn get_or(self, _key: String, fallback: String) -> String! {
+    "always {fallback}"
+  }
+}
+
+type LoggedCache implements Cache {
+  inner: Cache
+
+  fn get(self, key: String) -> String?! {
+    print("get {key}")
+    self.inner.get(key)
+  }
+
+  var fn put(self, key: String, value: String) {
+    self.inner.put(key, value)
+  }
+
+  fn name(self) -> String {
+    "logged {self.inner.name()}"
+  }
+}
+
+fn open(driver: String) -> Cache! {
+  match driver {
+    "memory" -> MemoryCache()
+    "none" -> NoCache("off")
+    "logged" -> LoggedCache(MemoryCache())
+    _ -> return NotFound("no driver {driver}")
+  }
+}
+
+fn greeting(cache: Cache) -> String! {
+  cache.get("greeting") ?? "Bonjour"
+}
+
+fn maybe(on: Bool) -> Cache? {
+  if on {
+    MemoryCache()
+  } else {
+    none
+  }
+}
+
+fn work(done: Channel[Cache]) {
+  done.send(MemoryCache({"k": "from another process"}))
+}
+
+fn main() -> ! {
+  for d in ["memory", "none", "logged", "disk"] {
+    var c = open(d) catch e {
+      print("error: {e.message}")
+      continue
+    }
+    c.put("greeting", "Salut")
+    let g = greeting(c) catch e {
+      e.message
+    }
+    print("{c.name()}: {g}, {c.get_or("x", "y") catch "failed"}")
+  }
+  var m = MemoryCache()
+  m.put("greeting", "Allo")
+  print("{greeting(m)} {m.get_or("a", "b")}")
+  let all: List[Cache] = [m, NoCache("list"), maybe(true) ?? NoCache("x")]
+  for c in all {
+    print(c.name())
+  }
+  let done: Channel[Cache] = channel(1)
+  spawn work(done)
+  match done.receive() {
+    some(c) -> print("{c.get("k") ?? "?"}")
+    none -> print("closed")
+  }
+}

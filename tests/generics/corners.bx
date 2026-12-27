@@ -1,0 +1,118 @@
+// What's easy to forget: bytes, functions as values, the ends of a `match`,
+// comparing and sorting.
+type Box[T] {
+  item: T
+  all: List[T] = []
+}
+
+enum Answer[T] {
+  Found(value: T)
+  Several(all: List[T])
+  Nothing
+}
+
+fn first_or[T](items: List[T], fallback: T) -> T {
+  items.first() ?? fallback
+}
+
+fn or_first[T](fallback: T, items: List[T]) -> T {
+  items.first() ?? fallback
+}
+
+fn plus[T: Number](items: List[T], more: T) -> List[T] {
+  var out: List[T] = []
+  for i in items {
+    out.push(i + more)
+  }
+  out
+}
+
+fn double[T: Number](x: T) -> T {
+  x + x
+}
+
+fn twice(change: fn(Int) -> Int, x: Int) -> Int {
+  change(change(x))
+}
+
+fn each[T, U](items: List[T], change: fn(T) -> U) -> List[U] {
+  var out: List[U] = []
+  for i in items {
+    out.push(change(i))
+  }
+  out
+}
+
+fn search[T](items: List[T], wanted: fn(T) -> Bool) -> Answer[T] {
+  let out = only(items, wanted)
+  match out.len() {
+    0 -> Nothing
+    1 -> Found(out[0])
+    _ -> if out.len() > 9 {
+      Nothing
+    } else {
+      Several(out)
+    }
+  }
+}
+
+fn only[T](items: List[T], keep: fn(T) -> Bool) -> List[T] {
+  var out: List[T] = []
+  for i in items {
+    if keep(i) {
+      out.push(i)
+    }
+  }
+  out
+}
+
+fn sorted[T: Ordered](items: List[T]) -> List[T] {
+  var out = items
+  out.sort()
+  out
+}
+
+fn same[T](a: T, b: T) -> Bool {
+  a == b
+}
+
+fn told[T: Ordered](a: Answer[T]) -> String {
+  match a {
+    Found(v) -> "found {v}"
+    Several(all) -> "{all.len()}"
+    Nothing -> "nothing"
+  }
+}
+
+fn maybe(on: Bool) -> Box[Int]! {
+  if not on {
+    return NotFound("off")
+  }
+  Box(5)
+}
+
+fn main() {
+  let bytes: List[Byte] = [250, 2, 3]
+  print("{first_or(bytes, 0)} {or_first(0, bytes)} {plus(bytes, 5).to_bytes().hex()}")
+  let held = Box(item: 7, all: bytes)
+  print("{held.item} {held.all.len()}")
+
+  print("{twice(double, 4)}")
+  let half_up: fn(Float) -> Float = double
+  print("{half_up(1.25)}")
+  print("{each([1, 2, 3], double)[2]}")
+
+  print(told(search([1, 5, 9], fn(x) => x > 5)))
+  print(told(search([1, 5, 9], fn(x) => x > 1)))
+  print(told(search([1, 5, 9], fn(x) => x > 9)))
+  let list: List[Answer[Int]] = [Nothing, Found(1)]
+  let by_name: Map[String, Box[Float]] = {"a": Box(0.5)}
+  print("{told(list[0])} {told(list[1])} {by_name.len()}")
+
+  print(sorted(["b", "c", "a"]).join(" "))
+  print("{same(Box(1), Box(1))} {same(Box(1), Box(2))} {same("a", "b")}")
+  let kept = maybe(false) catch {
+    Box(9)
+  }
+  print("{kept.item}")
+}

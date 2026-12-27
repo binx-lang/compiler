@@ -62,6 +62,19 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     // Every mark is looked up, also those no function reads.
     let mut made = Vec::new();
     for t in &prog.types {
+        if let (Some(m), false) = (t.marks.first(), t.generics.is_empty()) {
+            let whole: Vec<&str> = t.generics.iter().map(|p| p.name.as_str()).collect();
+            return Err(Diag::new(
+                format!(
+                    "`#[{}]` can't be on `{}[{}]`, which is many types",
+                    m.written,
+                    t.name,
+                    whole.join(", ")
+                ),
+                m.span,
+            )
+            .help("put the mark on a type without `[...]`, and use that one inside this"));
+        }
         let mut read = |marks: &[Mark]| -> Result<Vec<(Id, Values)>, Diag> {
             let mut out: Vec<(Id, Values)> = Vec::new();
             for m in marks {
@@ -667,6 +680,7 @@ impl Copy<'_> {
             }],
             method: None,
             private: false,
+            generics: Vec::new(),
         });
         ExprKind::Call {
             name,
@@ -1016,7 +1030,7 @@ fn leaves(body: &Block) -> bool {
     found
 }
 
-fn each_type(t: &mut TypeExpr, f: &impl Fn(&mut TypeExpr)) {
+pub fn each_type(t: &mut TypeExpr, f: &impl Fn(&mut TypeExpr)) {
     f(t);
     match t {
         TypeExpr::List(x, _)
@@ -1034,6 +1048,7 @@ fn each_type(t: &mut TypeExpr, f: &impl Fn(&mut TypeExpr)) {
                 each_type(r, f);
             }
         }
+        TypeExpr::App(_, given, _) => given.iter_mut().for_each(|t| each_type(t, f)),
         TypeExpr::Named(..) | TypeExpr::Res(None, _) | TypeExpr::Known(..) => {}
     }
 }

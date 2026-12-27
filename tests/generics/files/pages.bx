@@ -1,0 +1,16 @@
+type Page[T] {
+  items: List[T]
+  number: Int = 1
+
+  fn count(self) -> Int {
+    self.items.len()
+  }
+}
+
+fn page[T](items: List[T], n: Int) -> Page[T] {
+  Page(items: items.slice(0, n))
+}
+
+private fn hidden[T](x: T) -> T {
+  x
+}

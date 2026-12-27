@@ -310,6 +310,7 @@ fn try_loop(
         // The loop's own function, whatever it came from.
         method: None,
         private: false,
+        generics: Vec::new(),
     };
     Some((func, caps))
 }

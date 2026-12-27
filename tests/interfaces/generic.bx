@@ -1,0 +1,140 @@
+import json
+
+interface Shown {
+  fn text(self) -> String
+}
+
+interface Store[T] {
+  fn find(self, id: Int) -> T!
+  fn all(self) -> List[T]
+
+  fn count(self) -> Int {
+    self.all().len()
+  }
+}
+
+type Order implements Shown {
+  id: Int
+  cents: Int
+
+  fn text(self) -> String {
+    "order {self.id}"
+  }
+}
+
+enum Mood implements Shown {
+  Happy
+  Sad(why: String)
+
+  fn text(self) -> String {
+    match self {
+      Happy -> "happy"
+      Sad(w) -> "sad: {w}"
+    }
+  }
+}
+
+type MemoryStore[T] implements Store[T] {
+  items: List[T] = []
+
+  fn find(self, id: Int) -> T! {
+    if id >= self.items.len() {
+      return NotFound("no {id}")
+    }
+    self.items[id]
+  }
+
+  fn all(self) -> List[T] {
+    self.items
+  }
+}
+
+type FakeOrders implements Store[Order] {
+  fn find(self, id: Int) -> Order {
+    Order(id, 100)
+  }
+
+  fn all(self) -> List[Order] {
+    [Order(1, 100)]
+  }
+}
+
+extend List[Int] implements Shown {
+  fn text(self) -> String {
+    "{self.len()} numbers"
+  }
+}
+
+fn sum[T: Number](items: List[T]) -> T {
+  var total: T = 0
+  for i in items {
+    total += i
+  }
+  total
+}
+
+fn largest[T: Ordered](items: List[T]) -> T? {
+  var top = items.first()
+  for i in items {
+    match top {
+      some(t) -> if i > t {
+        top = i
+      }
+      none -> {}
+    }
+  }
+  top
+}
+
+fn group_by[T, K: Key](items: List[T], key: fn(T) -> K) -> Map[K, List[T]] {
+  var out: Map[K, List[T]] = {}
+  for i in items {
+    var held = out[key(i)] ?? []
+    held.push(i)
+    out[key(i)] = held
+  }
+  out
+}
+
+fn lines[T: Shown](items: List[T]) -> String {
+  var out: List[String] = []
+  for i in items {
+    out.push(i.text())
+  }
+  out.join("; ")
+}
+
+type Shelf[T: Shown] {
+  items: List[T]
+
+  fn label(self) -> String {
+    lines(self.items)
+  }
+}
+
+fn report(s: Store[Order]) -> String! {
+  "{s.count()} orders, {s.find(0).text()}"
+}
+
+fn main() -> ! {
+  print("{sum([1, 2, 3])} {sum([1.5, 2.5])} {sum([19.99, 0.01])}")
+  let prices: List[Decimal] = [19.99, 0.01]
+  print("{sum(prices)}")
+  print("{largest(["a", "c", "b"]) ?? "?"} {largest([3, 9, 2]) ?? 0}")
+  let by = group_by(["Laval", "Levis", "Montreal"], fn(c) => c.slice(0, 1))
+  for k in by.keys() {
+    print("{k}: {(by[k] ?? []).join(", ")}")
+  }
+  let shown: List[Shown] = [Order(1, 5), Happy, Sad("rain"), [1, 2, 3]]
+  print(lines(shown))
+  print(lines([Order(7, 1), Order(8, 1)]))
+  print(Shelf([Happy, Happy]).label())
+  let s = MemoryStore([Order(4, 1), Order(5, 2)])
+  print(report(s))
+  print(report(FakeOrders()))
+  print(report(MemoryStore()) catch e {
+    "failed: {e.message}"
+  })
+  print("{s.count()}")
+  print(json.encode(s.items))
+}

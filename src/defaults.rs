@@ -111,6 +111,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                 }],
                 method: None,
                 private: false,
+                generics: Vec::new(),
             });
         }
     }

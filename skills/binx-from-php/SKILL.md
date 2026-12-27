@@ -42,7 +42,7 @@ BinX was designed to feel familiar to PHP developers, but it is compiled and typ
 
 ## Classes become types with methods
 
-A PHP class becomes a `type`: its fields first, then its methods, each taking `self` (PHP's `$this`). `private fn` is a private method. There's no inheritance, no interfaces yet, and no `static` properties; a PHP class constant becomes `let NAME = value` at the top of the file.
+A PHP class becomes a `type`: its fields first, then its methods, each taking `self` (PHP's `$this`). `private fn` is a private method. `interface` and `implements` work as in PHP. There's no inheritance, and no `static` properties; a PHP class constant becomes `let NAME = value` at the top of the file.
 
 | PHP | BinX |
 |---|---|
@@ -145,7 +145,7 @@ fn main() {
 | Scheduled tasks | A process with a loop and `time.sleep(ms)` |
 | Carbon / `date()` / `strtotime` | `time.now()`, `t.add_days(30)`, `t.format("YYYY-MM-DD HH:mm:ss")` (PHP's `"Y-m-d H:i:s"`), `time.parse("2026-12-17T09:30:00-05:00")?`; Carbon's helpers have the same names in snake_case: `t.is_weekend()`, `t.start_of_week()`, `t.next(time.Monday)`, `t.diff_in_days(u)`, `t.ago()`; zones with `time.zone("America/Montreal")?` and `t.in_zone(z)` |
 | Eloquent / PDO | The `postgres` package (`binx add github.com/binx-packages/postgres`): `let user: User = db.one("select * from users where id = {id}")`: the row fills your type, and `{id}` is sent apart from the SQL (never string building). The same with `mysql` and the built-in `sqlite` |
-| Collections (`->map()->filter()`) | A `for` loop building a new list, or your own `fn keep(xs: List[User], wanted: fn(User) -> Bool)` called with a closure (write the real type: there are no generics of your own) (list methods like `filter` are planned) |
+| Collections (`->map()->filter()`) | A `for` loop building a new list, or your own `fn keep[T](xs: List[T], wanted: fn(T) -> Bool) -> List[T]`, called with a closure (list methods like `filter` are planned) |
 | `config/*.php`, `.env` | `env.load()?` and `env.get("NAME")`; project settings in `binx.json` |
 | `Hash::make`, `Hash::check`, `Hash::needsRehash` (`password_hash` with `PASSWORD_ARGON2ID`) | `crypto.password_hash(pw)?`, `crypto.password_verify(pw, stored, crypto.Argon2())`, `crypto.password_needs_rehash(stored, crypto.Argon2())`: the same `$argon2id$...` text, so PHP's stored hashes keep working, bcrypt ones (`$2y$`) included; `password_needs_rehash` is true for those, so store a new hash at sign-in and users move to Argon2id |
 | `response()->stream()`, `response()->eventStream()` | `http.stream(content_type, run)` and `http.events(run)`, writing through `s.write`, `s.send(http.Event(...))`, while `s.alive()` |

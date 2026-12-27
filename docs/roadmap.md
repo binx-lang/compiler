@@ -334,6 +334,10 @@ Devices, sensors and microcontrollers.
     - **An MCP server** wrapping the `binx` command, so an agent can check, format, test and benchmark the code it writes, and read the exact error messages, instead of guessing.
 61. **A tuning advisor** (a first step is done: [profiles](cli.md#profiles-another-languages-trade-offs) turn another language's trade-offs on in one word, and [every setting](settings.md) is on one page): you describe what the program does and where it runs (a web API on 2 cores, a nightly batch job over 50 GB of mainframe files, a sensor on a Raspberry Pi), and BinX suggests the settings for that case, showing every option with what it gains and what it costs in safety, from measured numbers. First as a section of the agent skill above, then as `binx advise`, which also reads the code (where the hot loops are, what touches the network) and runs a short profile.
 
+## Code for many types
+
+✅ [Generics and interfaces](generics-and-interfaces.md): `type Page[T]`, `fn first_or[T]`, `interface Cache`, `implements`. What a framework is built from: pages and collections of any model, and drivers that can be swapped (cache, queue, mail). Next, the [`queue` package](https://github.com/binx-packages/queue) can take its drivers through an interface instead of a type full of functions.
+
 ## Databases, in three layers
 
 Each layer is useful alone, and the next is built on it:

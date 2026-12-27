@@ -363,7 +363,7 @@ Until these arrive (see the [roadmap](roadmap.md)), here's what to use instead:
 
 | PHP | For now in BinX |
 |---|---|
-| Interfaces, inheritance | A `type` with its own methods; put one type inside another, or use an enum for "one of several kinds" |
+| Inheritance (`extends`) | [Interfaces](generics-and-interfaces.md), which can come with functions already written; or put one type inside another |
 | Your own exception classes | The built-in kinds (`NotFound`, `Invalid`, `Conflict`...), each with a message and a Map of fields |
 | Sessions | Keep a random code in a [cookie](web.md#cookies), and what it stands for in your database or [`redis`](https://github.com/binx-packages/redis) |
 | `preg_match` | String methods (`contains`, `find`, `split`), or the [`regex`](https://github.com/binx-packages/regex) package |

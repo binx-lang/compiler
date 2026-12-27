@@ -1,0 +1,91 @@
+import json
+
+type Page[T] {
+  items: List[T]
+  number: Int = 1
+  total: Int = 0
+
+  fn has_more(self) -> Bool {
+    self.number * 20 < self.total
+  }
+
+  fn first(self) -> T? {
+    self.items.first()
+  }
+
+  fn next(self, items: List[T]) -> Page[T] {
+    Page(items: items, number: self.number + 1, total: self.total)
+  }
+}
+
+type Pair[K, V] {
+  key: K
+  value: V
+}
+
+type Order {
+  id: Int
+  city: String
+}
+
+fn first_or[T](items: List[T], fallback: T) -> T {
+  items.first() ?? fallback
+}
+
+fn each[T, U](items: List[T], change: fn(T) -> U) -> List[U] {
+  var out: List[U] = []
+  for x in items {
+    out.push(change(x))
+  }
+  out
+}
+
+fn only[T](items: List[T], keep: fn(T) -> Bool) -> List[T] {
+  var out: List[T] = []
+  for x in items {
+    if keep(x) {
+      out.push(x)
+    }
+  }
+  out
+}
+
+fn zip[A, B](a: List[A], b: List[B]) -> List[Pair[A, B]] {
+  var out: List[Pair[A, B]] = []
+  for i in 0..a.len() {
+    if i < b.len() {
+      out.push(Pair(a[i], b[i]))
+    }
+  }
+  out
+}
+
+fn nothing[T]() -> List[T] {
+  []
+}
+
+fn orders() -> Page[Order] {
+  Page(items: [Order(1, "Montreal"), Order(2, "Laval")], total: 45)
+}
+
+fn main() {
+  let page: Page[Order] = orders()
+  print("{page.items.len()} {page.has_more()} {page.next([]).number}")
+  match page.first() {
+    some(o) -> print("{o.id} {o.city}")
+    none -> print("none")
+  }
+  print(first_or(["Quebec"], "x"))
+  print("{first_or([], 7)}")
+  let names = each(page.items, fn(o) => o.city)
+  print(names.join(", "))
+  let lens = each(names, fn(n) => n.len())
+  print("{lens.len()}")
+  print("{only(lens, fn(n) => n > 5).len()}")
+  for p in zip(names, lens) {
+    print("{p.key}={p.value}")
+  }
+  let empty: List[Float] = nothing()
+  print("{empty.len()}")
+  print(json.encode(page))
+}
