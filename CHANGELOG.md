@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Values in order, then by name** ([docs](docs/language.md#your-own-types)): `Order(5, city: "Laval")`, as in PHP. It was all with names, or none.
 - **A constant can hold a value of your own type** ([docs](docs/language.md#constants-let-outside-functions)): `let SHOP = Address("Montreal", zip: "H2X")`, an enum's case, `none`. Like a list, it's made once and every process reads the same one.
 - **Copying a Map is 4 to 27 times faster**: its table is copied as it is, where every key's place was worked out again. 40,000 numbers took 830 µs and take 30. A Map is copied when it's changed while somebody else still has it, and when it's sent to another process.
+- **Writing a `Float` as text is 24 times faster or more**, in `"{price}"`, `print` and JSON: a price took 917 ns and takes 38, a number with 17 digits took 3,767 and takes 40. `x.fixed(2)` and reading a usual number no longer go through C's library either. The text is the same as before for every number.
 - **`p.watch_as(who, ended)`** ([docs](docs/concurrency.md#knowing-when-a-process-ends-and-why)): one channel hears about many processes, and which one each time.
 - **`file.position()`** ([docs](docs/stdlib.md#fs-files-and-folders)): where the next read or write is, to come back to a line with `seek`.
 - **Fixed: `assert_eq(DAYS, ["mon"])`**, `DAYS` being a constant that is a list, didn't compile.

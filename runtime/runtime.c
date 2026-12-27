@@ -1106,14 +1106,25 @@ BxStr *bx_str_concat(const BxStr *a, const BxStr *b) {
     return s;
 }
 
+static const char PAIRS[201] = "0001020304050607080910111213141516171819"
+                              "2021222324252627282930313233343536373839"
+                              "4041424344454647484950515253545556575859"
+                              "6061626364656667686970717273747576777879"
+                              "8081828384858687888990919293949596979899";
+
 int bx_fmt_int(char out[24], int64_t v) {
     char tmp[24];
     int i = 24;
     uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
-    do {
-        tmp[--i] = (char)('0' + u % 10);
-        u /= 10;
-    } while (u);
+    // Two digits at a time: half the divisions.
+    while (u >= 100) {
+        uint64_t next = u / 100;
+        i -= 2;
+        memcpy(tmp + i, PAIRS + 2 * (u - next * 100), 2);
+        u = next;
+    }
+    if (u >= 10) i -= 2, memcpy(tmp + i, PAIRS + 2 * u, 2);
+    else tmp[--i] = (char)('0' + u);
     if (v < 0) tmp[--i] = '-';
     memcpy(out, tmp + i, (size_t)(24 - i));
     return 24 - i;
