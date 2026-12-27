@@ -58,6 +58,24 @@ fn main() {
 
 Values are **copied** when they're sent and when they're passed to `spawn`. Afterwards the sender and the receiver each have their own data, so two processes can never change the same value. Data races, and the locks to prevent them, don't exist in BinX code.
 
+**A copy is only made when somebody could notice it.** When nothing reads the value after `ch.send(ticket)`, it's handed over as it is, however big:
+
+```binx
+type Ticket {
+  table: Int
+  items: List[String]
+}
+
+fn take_orders(tables: Channel[Int], kitchen: Channel[Ticket]) {
+  for table in tables {
+    let ticket = Ticket(table, ["latte", "croissant"])
+    kitchen.send(ticket)  // nothing reads `ticket` afterwards: no copy
+  }
+}
+```
+
+There's nothing to write for it. If the function does read `ticket` later, the receiver gets a copy, as always. A part that something else still holds, like a list that's also in another variable, is copied, and the rest is handed over.
+
 ### When there is nothing to send
 
 A channel can't carry optional values: `Channel[Int?]` is an error, because `none` from a channel means it's closed, and nobody could tell the two apart. Say what happened instead, in one of three ways:
