@@ -80,11 +80,14 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         };
         next_id = n;
         if let Some(f) = m.funcs.iter().find(|f| f.is_extern && !is_std) {
+            if let Err(d) = crate::native::check(f) {
+                return Err((sm, d));
+            }
             let d = Diag::new(
-                format!("`{}` is a C function, and there is no C code here", f.name),
+                format!("there is no C code for `{}`", f.name),
                 f.name_span,
             )
-            .help("C code comes with a package or a project, in its folder `c`, and needs `binx build` or `binx run`");
+            .help("the interpreter and the playground run no C: use `binx run` or `binx build`, with the C in the folder `c` of the project");
             return Err((sm, d));
         }
         split.extend(calc::split(&m, &module));

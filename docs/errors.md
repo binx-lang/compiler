@@ -8615,19 +8615,64 @@ error: expected `{` to start the `if`, found end of line
   = help: a block is written in braces: `if total > 0 {` ... `}`
 ```
 
-### `extern` functions can only be declared in the standard library
+### there is no C code for `system`
 
 ```binx
 extern fn system(cmd: String) -> Int
 ```
 
 ```text
-error: `extern` functions can only be declared in the standard library
- --> app.bx:1:1
+error: there is no C code for `system`
+ --> app.bx:1:11
   |
 1 | extern fn system(cmd: String) -> Int
-  | ^^^^^^
-  = help: BinX code calls the system through safe standard-library modules, like `import net`
+  |           ^^^^^^
+  = help: put the C file that has it in the folder `c`, next to this file
+```
+
+### C code can't take a `List[Int]`
+
+```binx
+extern fn total(prices: List[Int]) -> Int
+```
+
+```text
+error: C code can't take a `List[Int]`
+ --> app.bx:1:17
+  |
+1 | extern fn total(prices: List[Int]) -> Int
+  |                 ^^^^^^
+  = help: only plain values cross over to C: Int, Float, Bool, String, Bytes, and each of them with a `?`
+```
+
+### C code can't give a `Map[String, Int]`
+
+```binx
+extern fn counts(text: String) -> Map[String, Int]
+```
+
+```text
+error: C code can't give a `Map[String, Int]`
+ --> app.bx:1:11
+  |
+1 | extern fn counts(text: String) -> Map[String, Int]
+  |           ^^^^^^
+  = help: only plain values cross over to C: Int, Float, Bool, String, Bytes, and each of them with a `?`
+```
+
+### a C function can't be called `double`
+
+```binx
+extern fn double(n: Int) -> Int
+```
+
+```text
+error: a C function can't be called `double`
+ --> app.bx:1:11
+  |
+1 | extern fn double(n: Int) -> Int
+  |           ^^^^^^
+  = help: C, or BinX's own header, uses that name: choose another, in both places
 ```
 
 ### expected `fn`, `type`, `enum`, `let` or `import` at the top level, found `print`

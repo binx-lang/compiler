@@ -632,7 +632,7 @@ fn enforce_rules(l: &Loaded) {
             };
             let d = diag::Diag::new(
                 format!(
-                    "{who} uses {what} (`import {}`), which binx.json's sandbox doesn't allow",
+                    "{who} uses {what} (`{}`), which binx.json's sandbox doesn't allow",
                     u.import
                 ),
                 u.span,
@@ -1414,7 +1414,11 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                     )
                     .help(format!(
                         "put the C file that has it in the folder `c`, next to {}",
-                        if project.is_some() { pkg::MANIFEST } else { "this file" }
+                        if project.is_some() {
+                            pkg::MANIFEST
+                        } else {
+                            "this file"
+                        }
                     ));
                     return Err(LoadError::Diag(sm, d));
                 }
@@ -1426,7 +1430,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 });
             }
             let funcs = module.funcs.iter().filter(|f| f.is_extern).cloned();
-            match natives.iter_mut().find(|l: &&mut native::Library| l.dir == at) {
+            match natives
+                .iter_mut()
+                .find(|l: &&mut native::Library| l.dir == at)
+            {
                 Some(l) => l.funcs.extend(funcs),
                 None => natives.push(native::Library {
                     owner,
@@ -2656,12 +2663,9 @@ fn native_objects(lib: &native::Library, scratch: &Path) -> Vec<PathBuf> {
         for j in jobs {
             let out = j.wait_with_output();
             // Its warnings are its author's to read; an error is said whole.
-            if let Some(said) = out
-                .as_ref()
-                .map_or(Some(String::new()), |o| {
-                    (!o.status.success()).then(|| String::from_utf8_lossy(&o.stderr).into_owned())
-                })
-            {
+            if let Some(said) = out.as_ref().map_or(Some(String::new()), |o| {
+                (!o.status.success()).then(|| String::from_utf8_lossy(&o.stderr).into_owned())
+            }) {
                 let _ = fs::remove_dir_all(&fresh);
                 eprint!("{said}");
                 fail(format!("the C code of {who} doesn't compile (above). If it's about `binx.h`, a function in C and its `extern fn` don't agree"));

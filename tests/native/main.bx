@@ -1,0 +1,7 @@
+import tools
+import env
+
+fn main() {
+  tools.all()
+  tools.wrong(env.get("WRONG") ?? "")
+}

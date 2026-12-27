@@ -91,9 +91,9 @@ fn kind(t: &TypeExpr) -> Option<(Kind, bool)> {
 /// Words C keeps for itself, so no C function can have them as its name.
 const C_WORDS: &[&str] = &[
     "auto", "case", "char", "const", "default", "do", "double", "extern", "float", "goto",
-    "inline", "int", "long", "main", "register", "restrict", "short", "signed", "sizeof",
-    "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "bool",
-    "asm", "typeof", "true", "false",
+    "inline", "int", "long", "main", "register", "restrict", "short", "signed", "sizeof", "static",
+    "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "bool", "asm",
+    "typeof", "true", "false",
 ];
 
 /// Can this `extern fn` be a C function?
@@ -101,19 +101,18 @@ pub fn check(f: &Func) -> Result<(), Diag> {
     const PLAIN: &str = "only plain values cross over to C: Int, Float, Bool, String, Bytes, and each of them with a `?`";
     for p in &f.params {
         if kind(&p.ty).is_none() {
-            return Err(Diag::new(
-                format!("C code can't take a `{}`", p.ty.written()),
-                p.span,
-            )
-            .help(PLAIN));
+            return Err(
+                Diag::new(format!("C code can't take a `{}`", p.ty.written()), p.span).help(PLAIN),
+            );
         }
     }
     if let Some(t) = &f.ret {
         if kind(t).is_none() {
-            return Err(
-                Diag::new(format!("C code can't give a `{}`", t.written()), f.name_span)
-                    .help(PLAIN),
-            );
+            return Err(Diag::new(
+                format!("C code can't give a `{}`", t.written()),
+                f.name_span,
+            )
+            .help(PLAIN));
         }
     }
     if C_WORDS.contains(&f.name.as_str()) || f.name.starts_with("binx_") {
@@ -198,11 +197,7 @@ pub fn header(lib: &Library) -> String {
         // A name of its own in the program, so two packages can both have
         // a function called `open`.
         let own = symbol(&f.module, &f.name).replace("_bxc_", "_bxu_");
-        out.push_str(&format!(
-            "{} __asm__(\"{}\");\n",
-            prototype(f),
-            label(&own)
-        ));
+        out.push_str(&format!("{} __asm__(\"{}\");\n", prototype(f), label(&own)));
     }
     out
 }
@@ -210,7 +205,8 @@ pub fn header(lib: &Library) -> String {
 /// The C between the two sides: for each `extern fn`, the function BinX code
 /// really calls.
 pub fn glue(lib: &Library) -> String {
-    let mut out = String::from("#include \"bx.h\"\n#include \"binx.h\"\n#include \"native_glue.h\"\n\n");
+    let mut out =
+        String::from("#include \"bx.h\"\n#include \"binx.h\"\n#include \"native_glue.h\"\n\n");
     if !lib.settings.parallel {
         out.push_str("static bx_lock_t one_at_a_time = BX_LOCK_INIT;\n\n");
     }
@@ -355,8 +351,8 @@ pub fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
             ));
         }
         if at.is_dir() {
-            let inside = std::fs::read_dir(&at)
-                .map_err(|e| format!("cannot read {}: {e}", at.display()))?;
+            let inside =
+                std::fs::read_dir(&at).map_err(|e| format!("cannot read {}: {e}", at.display()))?;
             for e in inside {
                 let e = e.map_err(|e| format!("cannot read {}: {e}", at.display()))?;
                 let file = e.file_name().to_string_lossy().into_owned();
@@ -391,7 +387,11 @@ pub fn settings(v: &crate::jsonv::J, file: &Path) -> Result<Settings, String> {
         let want = || {
             bad(&format!(
                 "needs a list of names in \"{k}\", made of letters, digits and _{}",
-                if k == "defines" { ", each with a value if it has one, like \"WIDTH=8\"" } else { "" }
+                if k == "defines" {
+                    ", each with a value if it has one, like \"WIDTH=8\""
+                } else {
+                    ""
+                }
             ))
         };
         let J::Arr(xs) = v else { return Err(want()) };
@@ -400,9 +400,8 @@ pub fn settings(v: &crate::jsonv::J, file: &Path) -> Result<Settings, String> {
                 x.str()
                     .filter(|s| {
                         s.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                            && s.chars().all(|c| {
-                                c.is_ascii_alphanumeric() || c == '_' || also.contains(c)
-                            })
+                            && s.chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '_' || also.contains(c))
                     })
                     .map(str::to_string)
                     .ok_or_else(want)
