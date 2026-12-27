@@ -206,3 +206,42 @@ fn the_formatter_leaves_marks_as_written() {
         assert_eq!(err, "", "{f}");
     }
 }
+
+/// A library's mark, before any type has it: what its functions need isn't
+/// unused, and its default values aren't lines that no test ran.
+#[test]
+fn a_mark_that_no_type_has_yet() {
+    let d = std::env::temp_dir().join(format!("binx-marks-alone-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let lib = "import json
+
+#[Mark]
+type Saved {
+  folder: String = \"data\"
+}
+
+extend #[Saved] {
+  fn as_text(self) -> String {
+    json.encode(self)
+  }
+}
+
+fn hello() -> String {
+  \"hello\"
+}
+
+fn usual() -> Saved {
+  Saved()
+}
+";
+    std::fs::write(d.join("saved.bx"), lib).unwrap();
+    std::fs::write(
+        d.join("saved_test.bx"),
+        "import saved\n\nfn test_hello() {\n  assert_eq(saved.hello(), \"hello\")\n  assert_eq(saved.usual().folder, \"data\")\n}\n",
+    )
+    .unwrap();
+    let (out, err) = binx(&d, &["check", "saved.bx"], "1");
+    assert_eq!(err, "ok: saved.bx\n", "{out}");
+    let (out, err) = binx(&d, &["test", "--coverage", "--min", "100"], "1");
+    assert!(out.contains("Total     100.0%"), "{out}{err}");
+}

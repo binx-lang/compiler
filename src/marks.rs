@@ -106,6 +106,19 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
         }
     }
 
+    // The functions of a mark no type has here (a library checked alone) are
+    // never checked: what their file imports may be for them.
+    let unused = fns.values().flatten().filter(|i| {
+        let given = |made: &(_, _, _, _, Vec<usize>)| made.4.contains(i);
+        !made.iter().any(given)
+    });
+    for &i in unused {
+        let module = &prog.mark_fns[i].module;
+        for m in prog.imports.get(module).into_iter().flatten() {
+            used.insert((module.clone(), m.clone()));
+        }
+    }
+
     let mut funcs = Vec::new();
     let mut marked = Vec::new();
     let mut aliases = Vec::new();
