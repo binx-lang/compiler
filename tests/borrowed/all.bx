@@ -164,6 +164,15 @@ fn count[T](items: List[T], other: T) -> Int {
   n
 }
 
+// A number arrives as JSON text, made for this call.
+fn as_json(value: Json, times: Int) -> Int {
+  var n = 0
+  for _i in 0..times {
+    n += value.len()
+  }
+  n
+}
+
 fn send_on(out: Channel[String], text: String) {
   out.send(text)
 }
@@ -224,6 +233,9 @@ fn main() {
   print(sum(tree(10)))
   print("{twice(size_of, "a,bb")} {twice(fn(t) => size_of(t) + name.len(), "x,y")}")
   print("{count(fresh(4), "z")} {count([1, 2], 3)}")
+
+  print("{as_json(12345, 2)} {as_json([1, 2, 3], 1)} {as_json(order.client, 1)}")
+  spawn as_json(777, 1)
 
   let all: List[Priced] = [Coffee("small"), Cake(fresh(2)), Coffee("Laval")]
   for p in all {

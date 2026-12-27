@@ -585,9 +585,12 @@ impl<'a> Gen<'a> {
         matches!(&self.chk.types[id], Type::List(t) if byte_sized(t))
     }
 
-    /// Does the value of `e` (after any optional-wrap) need reference counting?
+    /// Does the value of `e` (after any conversion: into an optional, a
+    /// result, or the JSON text of a number) need reference counting?
     fn val_ref(&self, e: &Expr) -> bool {
-        self.chk.wrap[e.id] || self.chk.okwrap[e.id].is_some() || is_ref(self.ty(e))
+        let made =
+            self.chk.wrap[e.id] || self.chk.okwrap[e.id].is_some() || self.chk.json[e.id].is_some();
+        made || is_ref(self.ty(e))
     }
 
     /// x0 (owned) becomes the only field of a new value of struct `sid`:
