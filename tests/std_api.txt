@@ -565,6 +565,30 @@ type http.ClientSpan
   http.ClientSpan.end_ns: Int
   http.ClientSpan.code: Int
   http.ClientSpan.failure: String
+fn io.read_line() -> String?!
+fn io.ask(question: String) -> String!
+fn io.ask_secret(question: String) -> String!
+fn io.read_all() -> String!
+fn io.read_bytes(max: Int) -> Bytes?!
+fn io.read_key() -> String?!
+fn io.keys_on() -> Bool
+fn io.keys_on_with_ctrl_c() -> Bool
+fn io.keys_off()
+let io.LETTERED
+let io.NUMBERED
+fn io.write(text: String)
+fn io.write_bytes(data: Bytes)
+fn io.print_error(text: String)
+fn io.write_error(text: String)
+fn io.input_is_terminal() -> Bool
+fn io.output_is_terminal() -> Bool
+fn io.errors_are_terminal() -> Bool
+type io.Size
+  io.Size.columns: Int
+  io.Size.rows: Int
+fn io.terminal_size() -> Size?
+let io.PRETEND
+fn io.pretend(input: String)
 fn json.encode(value: Json) -> String
 fn json.encode_with_secrets(value: Json) -> String
 fn math.pi() -> Float

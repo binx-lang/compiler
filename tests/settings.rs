@@ -109,7 +109,7 @@ fn settings_end_to_end() {
     fs::write(pkg.join("binx.json"), r#"{"name": "fast"}"#).unwrap();
     fs::write(
         pkg.join("fast.bx"),
-        "@unchecked(overflow)\nfn double(n: Int) -> Int {\n  n * 2\n}\n",
+        "@unchecked(overflow)\nfn double(n: Int) -> Int {\n  once(n) * 2\n}\n\n@inline\nfn once(n: Int) -> Int {\n  n\n}\n",
     )
     .unwrap();
     fs::write(
@@ -141,7 +141,9 @@ fn settings_end_to_end() {
     assert!(o.status.success(), "{t}");
     assert_eq!(String::from_utf8_lossy(&o.stdout), "-2\n", "{t}");
     assert!(
-        t.contains("@unchecked(overflow) on `fast.double`") && !t.contains("ignored"),
+        t.contains("@unchecked(overflow) on `fast.double`")
+            && !t.contains("ignored")
+            && !t.contains("@inline"), // how a package is fast is its own business
         "{t}"
     );
     fs::write(

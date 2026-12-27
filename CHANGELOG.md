@@ -6,6 +6,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Reading the keyboard, pipes and keys: `import io`** ([docs](docs/stdlib.md#io-the-keyboard-the-screen-and-pipes)): `io.ask("Name? ")`, `io.ask_secret`, `io.read_line`, `io.read_all`, `io.read_key` (`"up"`, `"ctrl+a"`), `io.print_error` for the error output, and `io.terminal_size`. Other processes run meanwhile, and the terminal is put back however the program ends.
+- `binx build`, `run` and `check` no longer list the `@inline` settings inside packages: they changed nothing for you, and Kafka alone wrote six lines each time.
+- **A program started with its input or an output closed** (`app <&-`) gets an empty one, as Rust's do. Its number went to the first file or connection the program opened.
 - **Urgent processes wake in time when every core computes** ([docs](docs/concurrency.md#urgent-work-wakes-in-time)): a `High` process that slept, or waited for a socket or a time limit, woke up to a whole turn late, 11 ms in the middle case. Now it's 0.06 ms. Programs without `High` don't change.
 - **Several servers that work as one team**: the new [`cluster`](https://github.com/binx-packages/cluster) package, with jobs that run on one server at a time, locks and shared data, and nothing else to install.
 - **A type can't take the name of a built-in one**, also `Map`, `Channel`, `Received`, `Process` and `Json`: `type Map[K, V] { ... }` was accepted, and then `Map[K, V]` still meant the built-in one.

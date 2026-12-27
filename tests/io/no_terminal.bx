@@ -1,0 +1,18 @@
+// The same questions without a terminal.
+import io
+
+fn main() -> ! {
+  print("{io.input_is_terminal()} {io.output_is_terminal()} {io.errors_are_terminal()} {io.keys_on()}")
+  match io.terminal_size() {
+    some(s) -> print("{s.columns}")
+    none -> print("no size")
+  }
+  print("{io.ask_secret("Password? ")} then")
+  while true {
+    let k = io.read_key() ?? "over"
+    print("<{k}>")
+    if k == "over" {
+      break
+    }
+  }
+}

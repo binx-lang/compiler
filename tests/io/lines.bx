@@ -1,0 +1,24 @@
+// Lines as they come, while another process works.
+import io
+import process
+import time
+
+fn ticks() {
+  for i in 0..3 {
+    time.sleep(50)
+    io.print_error("tick {i}")
+  }
+}
+
+fn main() -> ! {
+  let p = spawn ticks()
+  print("hello {io.ask("Name? ")}")
+  while true {
+    match io.read_line()? {
+      some(l) -> print("[{l}]")
+      none -> break
+    }
+  }
+  print("still the end: {io.read_line()? ?? "none"}")
+  let _ = p.wait()
+}

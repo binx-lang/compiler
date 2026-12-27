@@ -92,6 +92,10 @@ static void clear_err(void) {
     if (bx_err_get(p)) bx_err_put(p, NULL);
 }
 
+// For io.c.
+void bx_io_failed(const char *what, const char *path, int e) { set_errno(what, path, e); }
+void bx_io_no_error(void) { clear_err(); }
+
 void bx_trap_file(const char *path); // runtime/traps.c
 void bx_trap_env(const char *name);
 
@@ -1693,6 +1697,7 @@ void bx_main_failed(BxStr *msg, int64_t code) {
 
 void bx_os_exit(int64_t code) {
     fflush(stdout);
+    bx_io_restore();
     bx_cov_flush();
     _exit((int)code);
 }

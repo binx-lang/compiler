@@ -3036,6 +3036,7 @@ static void on_crash(int sig, siginfo_t *info, void *ctx) {
             "  likely: a process ran out of its fixed 8 MB stack (very deep recursion),\n"
             "  or a list index outside the list (--like-c doesn't check indexes)\n"
             "  help: run it without --like-c to get the exact line\n");
+        bx_io_restore();
         bx_cov_flush();
         _exit(1);
     }
@@ -3047,6 +3048,7 @@ static void on_crash(int sig, siginfo_t *info, void *ctx) {
             "  of the program's memory, so the program stops here.\n"
             "  help: `binx test --sanitize address` finds the line in the C code;\n"
             "  tell the package's author if it isn't yours\n");
+        bx_io_restore();
         bx_cov_flush();
         _exit(1);
     }
@@ -3060,6 +3062,7 @@ static void on_crash(int sig, siginfo_t *info, void *ctx) {
         "  in (Mbed TLS), or the system.\n"
         "  help: please report it with `binx report`, which opens an issue with\n"
         "  your system's details; a program that shows it is the best help\n");
+    bx_io_restore();
     bx_cov_flush();
     _exit(1);
 }

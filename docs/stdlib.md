@@ -1104,6 +1104,104 @@ Every operation that can fail returns an optional, a result or a `Bool`, so a fa
 
 Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, as Go does, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). An answer too long for one packet (a name with dozens of addresses) is asked for again over TCP. On macOS it uses the system's.
 
+## `io`: the keyboard, the screen and pipes
+
+```
+import io
+
+fn main() -> ! {
+  let name = io.ask("Your name? ")
+  let secret = io.ask_secret("Password? ")      // what is typed isn't shown
+  print("Hello {name}, {secret.len()} letters")
+}
+```
+
+A program's input is the keyboard when somebody starts it in a terminal, and a file or another program's output with `app < orders.csv` or `cat orders.csv | app`. The same functions read them all:
+
+```
+import io
+
+fn main() -> ! {
+  var lines = 0
+  while true {
+    match io.read_line()? {
+      some(_) -> lines++
+      none -> break                     // the end of the input
+    }
+  }
+  print("{lines} lines")
+}
+```
+
+**Other processes run while one waits for the keyboard**, and several may read the same input: each line goes whole to one of them. If you know PHP: `io.read_line()` is `fgets(STDIN)`, `io.print_error` is `fwrite(STDERR, ...)`, and `io.ask` and `io.ask_secret` are Laravel's `$this->ask()` and `$this->secret()`.
+
+| Function | Meaning |
+|---|---|
+| `io.ask(question) -> String!` | Shows the question and gives the line typed, without the spaces around it. `Unavailable` when the input has ended and nobody can answer |
+| `io.ask_secret(question) -> String!` | The same, and what is typed isn't shown |
+| `io.read_line() -> String?!` | The next line, without its line ending; `none` at the end |
+| `io.read_all() -> String!` | Everything until the end. `Invalid` if it isn't text (UTF-8) |
+| `io.read_bytes(max) -> Bytes?!` | The next bytes, as many as there are, up to `max`; `none` at the end. For data that isn't text, or too big to keep whole |
+| `io.write(text)` | Shows text without a new line, at once: `io.write("Saving...")`. `print` is for whole lines |
+| `io.write_bytes(data)` | The same for Bytes, as they are: `app > photo.jpg` |
+| `io.print_error(text)` | A line to the error output, which stays on the screen with `app > file` |
+| `io.write_error(text)` | The same without a new line |
+| `io.input_is_terminal()`, `io.output_is_terminal()`, `io.errors_are_terminal()` | `Bool`: is that end a terminal? Ask before showing colors, or before a question in a program that also runs in scripts |
+| `io.terminal_size() -> io.Size?` | `columns` and `rows` of the window now, or `none` without a terminal |
+
+### One key at a time
+
+`io.read_key()` gives the next key without waiting for Enter, by its name:
+
+```
+import io
+
+fn main() -> ! {
+  var row = 0
+  let _ = io.keys_on()
+  while true {
+    match io.read_key()? ?? "q" {
+      "up" -> row -= 1
+      "down" -> row += 1
+      "q" -> break
+      _ -> {}
+    }
+    io.write("\rrow {row} ")
+  }
+  io.keys_off()
+}
+```
+
+A letter is itself (`"a"`, `"É"`, `" "`). The others are `"enter"`, `"escape"`, `"tab"`, `"backspace"`, `"delete"`, `"insert"`, `"up"`, `"down"`, `"left"`, `"right"`, `"home"`, `"end"`, `"page up"`, `"page down"` and `"f1"` to `"f12"`, with what was held in front: `"ctrl+a"`, `"alt+x"`, `"shift+tab"`, `"ctrl+shift+left"`. A key without a name comes as the terminal sent it.
+
+| Function | Meaning |
+|---|---|
+| `io.read_key() -> String?!` | The next key; `none` at the end of the input. Alone, for "press any key", it needs nothing else |
+| `io.keys_on() -> Bool` | From here on keys come at once and aren't shown, also between two calls. Ctrl+C still ends the program. `false` when the input isn't a terminal |
+| `io.keys_on_with_ctrl_c() -> Bool` | The same, and Ctrl+C is a key too (`"ctrl+c"`): give people another way out |
+| `io.keys_off()` | Lines again, shown as they are typed |
+
+**The terminal is always put back as it was**: at the end, with `os.exit`, after a panic, and when Ctrl+C or `kill` ends the program. Only `kill -9` leaves it, and there `stty sane` helps.
+
+### Testing a program that asks
+
+`io.pretend(input)` gives the test's process, and those it starts, something to read instead of the real input. `read_key` takes one line for each key.
+
+```
+import io
+
+fn greet() -> String! {
+  "Hello {io.ask("Name? ")}"
+}
+
+fn test_greet() -> ! {
+  io.pretend("Ana\n")
+  assert_eq(greet()?, "Hello Ana")
+}
+```
+
+The playground has no keyboard, so there these functions stop the program with a message; `io.pretend` works in tests only of compiled programs.
+
 ## `os`: the running program
 
 ```

@@ -1,0 +1,373 @@
+// io: the keyboard and the screen, or whatever stands in their place.
+//
+//   import io
+//
+//   let name = io.ask("Your name? ")          // shows it, and waits for a line
+//   io.write("Saving...")                     // no new line, shown at once
+//   io.print_error("no such city")            // to the error output
+//
+//   for line in io.read_all().split("\n") { ... }     // `cat orders.csv | app`
+//
+// A program's input is the keyboard when somebody starts it in a terminal,
+// and a file or another program's output with `app < file` or `other | app`.
+// The same functions read them all, and other processes run meanwhile.
+
+import process
+import time
+
+extern fn bx_io_line() -> String?
+extern fn bx_io_block(max: Int) -> Bytes?
+extern fn bx_io_key() -> Bytes?
+extern fn bx_io_not_yet() -> Bool
+extern fn bx_io_asks_again() -> Bool
+extern fn bx_io_write(to: Int, data: Bytes)
+extern fn bx_io_is_terminal(fd: Int) -> Bool
+extern fn bx_io_size() -> Int
+extern fn bx_io_mode(mode: Int) -> Bool
+extern fn bx_io_mode_now() -> Int
+extern fn bx_io_pretends(now: Bool) -> Bool
+extern fn bx_os_failed() -> Bool
+extern fn bx_os_take_error() -> String
+extern fn bx_park()
+
+// ---------------------------------------------------------------- reading
+
+// The next line of the input, without its line ending; none at the end.
+//
+//   while true {
+//     match io.read_line()? {
+//       some(line) -> count += 1
+//       none -> break
+//     }
+//   }
+fn read_line() -> String?! {
+  if bx_io_pretends(false) {
+    match process.get(PRETEND) {
+      some(left) -> return pretend_line(left)
+      none -> {}
+    }
+  }
+  while true {
+    match bx_io_line() {
+      some(line) -> return line
+      none -> {}
+    }
+    if not bx_io_not_yet() {
+      return ended()
+    }
+    wait()
+  }
+  none
+}
+
+// Shows `question` and gives the line that is typed, without the spaces
+// around it. `Unavailable` when the input ended and nobody can answer.
+//
+//   let city = io.ask("City? ")
+fn ask(question: String) -> String! {
+  write(question)
+  answer(read_line())
+}
+
+// The same for a password: what is typed isn't shown.
+fn ask_secret(question: String) -> String! {
+  write(question)
+  let hidden = bx_io_mode(1)
+  let line = read_line() catch e {
+    let _ = bx_io_mode(0)
+    return e
+  }
+  if hidden {
+    let _ = bx_io_mode(0)
+  }
+  answer(line)
+}
+
+private fn answer(line: String?) -> String! {
+  match line {
+    some(text) -> text.trim()
+    none -> Unavailable("the input ended before an answer")
+  }
+}
+
+// Everything until the end of the input, as text. `Invalid` when it isn't
+// text (UTF-8): use `read_bytes` for that.
+fn read_all() -> String! {
+  var all: List[Byte] = []
+  while true {
+    match read_bytes(1 << 20)? {
+      some(block) -> all.append(block)
+      none -> break
+    }
+  }
+  match all.to_bytes().to_string() {
+    some(text) -> text
+    none -> Invalid("the input isn't text (UTF-8)")
+  }
+}
+
+// The next bytes of the input, as many as there are up to `max`; none at the
+// end. For data that isn't text, or too big to keep whole.
+fn read_bytes(max: Int) -> Bytes?! {
+  if max < 1 {
+    return Invalid("io.read_bytes takes at least 1 byte at a time, not {max}")
+  }
+  if bx_io_pretends(false) {
+    match process.get(PRETEND) {
+      some(left) -> return pretend_bytes(left, max)
+      none -> {}
+    }
+  }
+  while true {
+    match bx_io_block(max) {
+      some(block) -> return block
+      none -> {}
+    }
+    if not bx_io_not_yet() {
+      return ended()
+    }
+    wait()
+  }
+  none
+}
+
+// The end of the input, or why it couldn't be read.
+private fn ended[T]() -> T?! {
+  if bx_os_failed() {
+    return error(bx_os_take_error())
+  }
+  none
+}
+
+private fn wait() {
+  if bx_io_asks_again() {
+    time.sleep(20)
+  } else {
+    bx_park()
+  }
+}
+
+// ---------------------------------------------------------------- one key at a time
+
+// The next key, without waiting for Enter and without showing it; none at
+// the end of the input. A letter is itself ("a", "É", "7", " "), the others
+// have names: "enter", "escape", "tab", "backspace", "delete", "insert",
+// "up", "down", "left", "right", "home", "end", "page up", "page down",
+// "f1" to "f12", with "ctrl+", "alt+" or "shift+" in front.
+//
+//   match io.read_key()? ?? "q" {
+//     "up" -> row -= 1
+//     "q" -> break
+//     _ -> {}
+//   }
+//
+// Between `keys_on` and `keys_off` nothing that is typed shows, also between
+// two calls: for games, menus and full-screen programs.
+fn read_key() -> String?! {
+  if bx_io_pretends(false) {
+    match process.get(PRETEND) {
+      some(left) -> return pretend_line(left)
+      none -> {}
+    }
+  }
+  let alone = bx_io_mode_now() == 0
+  if alone {
+    let _ = bx_io_mode(2)
+  }
+  let key = next_key() catch e {
+    let _ = bx_io_mode(0)
+    return e
+  }
+  if alone {
+    let _ = bx_io_mode(0)
+  }
+  key
+}
+
+private fn next_key() -> String?! {
+  while true {
+    match bx_io_key() {
+      some(key) -> return name_of(key)
+      none -> {}
+    }
+    if not bx_io_not_yet() {
+      return ended()
+    }
+    wait()
+  }
+  none
+}
+
+// From here on each key comes at once and isn't shown. The terminal is put
+// back when the program ends, also by Ctrl+C or a crash. False when the
+// input isn't a terminal: `read_key` then reads letters from what it is.
+fn keys_on() -> Bool {
+  bx_io_mode(2)
+}
+
+// The same, and Ctrl+C is a key like the others ("ctrl+c") instead of
+// ending the program: give people another way out.
+fn keys_on_with_ctrl_c() -> Bool {
+  bx_io_mode(3)
+}
+
+// Lines again, shown as they are typed.
+fn keys_off() {
+  let _ = bx_io_mode(0)
+}
+
+// What the terminal sends for a key, as its name.
+private fn name_of(key: Bytes) -> String {
+  let first = key.byte(0)
+  if key.len() == 1 and (first < 32 or first == 127) {
+    return control_name(first)
+  }
+  if first == 27 {
+    if key.len() == 2 {
+      return "alt+" + name_of(key.slice(1, 2))
+    }
+    return sequence_name(key)
+  }
+  key.to_string() ?? "�"
+}
+
+private fn control_name(c: Int) -> String {
+  match c {
+    0 -> "ctrl+space"
+    9 -> "tab"
+    10 -> "enter"
+    13 -> "enter"
+    27 -> "escape"
+    127 -> "backspace"
+    _ -> "ctrl+" + "abcdefghijklmnopqrstuvwxyz?\\]^_".slice(c - 1, c)
+  }
+}
+
+// ESC [ 1 ; 5 A is ctrl+up: a number or nothing, which of shift (1), alt
+// (2) and ctrl (4) were down, plus one, and a letter or ~.
+private fn sequence_name(key: Bytes) -> String {
+  let last = key.byte(key.len() - 1)
+  let inside = (key.slice(2, key.len() - 1).to_string() ?? "").split(";")
+  let number = inside[0].to_int() ?? 0
+  let held = if inside.len() > 1 { (inside[1].to_int() ?? 1) - 1 } else { 0 }
+  if last == 90 {
+    return "shift+tab"
+  }
+  let name = if last == 126 { NUMBERED[number] ?? "" } else { LETTERED[last] ?? "" }
+  if name == "" {
+    return key.to_string() ?? "�"
+  }
+  let ctrl = if held & 4 != 0 { "ctrl+" } else { "" }
+  let alt = if held & 2 != 0 { "alt+" } else { "" }
+  let shift = if held & 1 != 0 { "shift+" } else { "" }
+  "{ctrl}{alt}{shift}{name}"
+}
+
+let LETTERED = {
+  65: "up", 66: "down", 67: "right", 68: "left", 70: "end", 72: "home", 80: "f1", 81: "f2", 82: "f3", 83: "f4"
+}
+
+let NUMBERED = {
+  1: "home", 2: "insert", 3: "delete", 4: "end", 5: "page up", 6: "page down", 7: "home", 8: "end",
+  11: "f1", 12: "f2", 13: "f3", 14: "f4", 15: "f5", 17: "f6", 18: "f7", 19: "f8", 20: "f9", 21: "f10", 23: "f11", 24: "f12"
+}
+
+// ---------------------------------------------------------------- writing
+
+// Shows text without going to a new line, at once: for a question, or a
+// line that changes. `print` is for whole lines.
+fn write(text: String) {
+  bx_io_write(1, text.to_bytes())
+}
+
+// Bytes to the output, as they are: `app > photo.jpg`.
+fn write_bytes(data: Bytes) {
+  bx_io_write(1, data)
+}
+
+// A line to the error output: it stays on the screen when somebody writes
+// `app > file`, and doesn't end up in the file.
+fn print_error(text: String) {
+  bx_io_write(2, (text + "\n").to_bytes())
+}
+
+// The same without a new line.
+fn write_error(text: String) {
+  bx_io_write(2, text.to_bytes())
+}
+
+// ---------------------------------------------------------------- the terminal
+
+// Is somebody there to read and to type? Each says whether that end is a
+// terminal, not a file or another program: before a question, or colors.
+fn input_is_terminal() -> Bool {
+  bx_io_is_terminal(0)
+}
+
+fn output_is_terminal() -> Bool {
+  bx_io_is_terminal(1)
+}
+
+fn errors_are_terminal() -> Bool {
+  bx_io_is_terminal(2)
+}
+
+// How many letters fit in the window. Ask again when it matters: people
+// change it.
+type Size {
+  columns: Int
+  rows: Int
+}
+
+// The terminal's size, or none without one (a cron job, a server).
+fn terminal_size() -> Size? {
+  let s = bx_io_size()
+  if s == 0 {
+    return none
+  }
+  Size(s >> 32, s & 0xFFFF_FFFF)
+}
+
+// ---------------------------------------------------------------- in tests
+
+let PRETEND = "binx.io.pretend"
+
+// In a test: from here on, this process and those it starts read `input`
+// instead of the real one. `read_key` takes a line for each key.
+//
+//   io.pretend("Laval\n")
+//   assert_eq(io.ask("City? "), "Laval")
+fn pretend(input: String) {
+  let _ = bx_io_pretends(true)
+  process.put(PRETEND, input)
+}
+
+private fn pretend_line(left: String) -> String? {
+  if left == "" {
+    return none
+  }
+  match left.find("\n") {
+    some(at) -> {
+      process.put(PRETEND, left.slice(at + 1, left.len()))
+      left.slice(0, at)
+    }
+    none -> {
+      process.put(PRETEND, "")
+      left
+    }
+  }
+}
+
+private fn pretend_bytes(left: String, max: Int) -> Bytes? {
+  let b = left.to_bytes()
+  if b.len() == 0 {
+    return none
+  }
+  // Only whole letters stay behind, so it may take up to 3 bytes more.
+  var end = if max < b.len() { max } else { b.len() }
+  while end < b.len() and b.byte(end) & 0xC0 == 0x80 {
+    end++
+  }
+  process.put(PRETEND, left.slice(end, left.len()))
+  b.slice(0, end)
+}
