@@ -176,11 +176,29 @@ BinX code can't corrupt memory. C can, and nothing written in C is held by BinX'
 | C that comes in without you noticing | `binx add` asks, `binx.json` must allow it, and `binx check --permissions` lists every C function. `binx sbom` marks packages with C code |
 | Someone changing the C later | `binx.lock`'s checksum covers every file in `c/`, and the build uses no others from the package |
 | C doing what the package may not (`"permissions"`) | [The sandbox](sandbox.md). C can call the system by itself, so `"permissions"` can't stop it. The sandbox is the system's own, and holds C too |
-| A mistake with memory | `binx test --sanitize address` watches the package's C as well, and names the line. Without it, a crash says whose C it was |
+| A mistake with memory | [`"isolated"`](#in-a-program-of-its-own-isolated) keeps it out of your program. `binx test --sanitize address` watches the package's C as well, and names the line. Without it, a crash says whose C it was |
 
-**A crash in C stops the whole program**, not one process: it may have damaged any of its memory.
+**A crash in C stops the whole program**, not one process: it may have damaged any of its memory. Unless it runs somewhere else:
 
-**To have no C from packages at all**, for a program where that matters:
+## In a program of its own: `"isolated"`
+
+```json
+"c": "isolated"
+```
+
+In your project's `binx.json`, this runs the C of every package in a helper, a second program that BinX starts and ends with yours. Nothing changes in the code, nor in the package:
+
+- **A crash there stops only the BinX process that made the call**, with a message that names the function. The rest goes on, a [supervisor](concurrency.md) can start that process again, and the next call gets a new helper. What the C kept in its variables starts again too.
+- **C can't touch your program's memory**, not even by mistake: it gets a copy of what the call sends.
+- **The helper is under the same [sandbox](sandbox.md)** as the program.
+
+It costs time: about 5 µs for a call that takes 0.01 µs inside the program (measured on an Apple M-series Mac). For resizing a photo that's nothing; for a million small calls it's five seconds. A package whose C is `"parallel"` gets a helper for each core.
+
+With settings of your own C beside it, write `"c": {"packages": "isolated"}`. Your own C always runs inside your program. So does everything under `--sanitize`, which watches one program.
+
+## No C at all: `"forbidden"`
+
+For a program where that matters:
 
 ```json
 "c": "forbidden"

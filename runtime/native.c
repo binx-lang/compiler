@@ -247,8 +247,16 @@ static int send_wire(int fd, BxWire *w) {
 static int read_wire(int fd, BxWire *w) {
     uint64_t n;
     w->len = w->at = 0;
-    if (!read_all(fd, &n, 8) || n > (uint64_t)1 << 40) return 0;
-    return read_all(fd, more(w, (size_t)n), (size_t)n);
+    if (!read_all(fd, &n, 8)) return 0;
+    if (n > w->cap) { // a size no computer has is a helper gone wrong, not a lack of memory
+        char *p = n < (uint64_t)1 << 48 ? malloc((size_t)n) : NULL;
+        if (!p) return 0;
+        bx_wire_done(w);
+        w->p = p;
+        w->cap = (size_t)n;
+    }
+    w->len = (size_t)n;
+    return read_all(fd, w->p, w->len);
 }
 
 static void quiet(int fd) {
