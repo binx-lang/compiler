@@ -6,6 +6,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A constant that is a list or a map is made once**, at its first use, and every process reads the same one: `let DAYS = ["mon", ...]` was built again at each use. Reading an item of a list of 16 went from 22 to 1 ns, and the size no longer matters.
+- **base64 is 10 to 80 times faster** (write 17.8 GB/s, read 5.7 GB/s on an M1), and `base64.url_decode` is strict: spaces, line ends and leftover bits give `none`, so a token has one spelling.
+- A `Json` parameter given on to another `Json` parameter goes as it is. It was written as JSON a second time, as a quoted text.
 - **Reading the keyboard, pipes and keys: `import io`** ([docs](docs/stdlib.md#io-the-keyboard-the-screen-and-pipes)): `io.ask("Name? ")`, `io.ask_secret`, `io.read_line`, `io.read_all`, `io.read_key` (`"up"`, `"ctrl+a"`), `io.print_error` for the error output, and `io.terminal_size`. Other processes run meanwhile, and the terminal is put back however the program ends.
 - When two packages need versions of a third that can't go together, the message names both, what each asks for, and the line to write in `binx.json`.
 - `binx build`, `run` and `check` no longer list the `@inline` settings inside packages: they changed nothing for you, and Kafka alone wrote six lines each time.

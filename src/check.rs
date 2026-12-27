@@ -1717,6 +1717,8 @@ struct Local {
     stmt: Option<(Span, bool)>,
     /// A `let` that holds this Int, whatever the program does.
     known: Option<i64>,
+    /// A `Json` parameter: its text is JSON already.
+    is_json: bool,
     /// Plain assignments `x = value`: (statement, value is simple).
     assigns: std::cell::RefCell<Vec<(Span, bool)>>,
 }
@@ -1730,6 +1732,7 @@ impl Local {
             used: std::cell::Cell::new(false),
             stmt: None,
             known: None,
+            is_json: false,
             assigns: Default::default(),
         }
     }
@@ -4225,11 +4228,14 @@ impl Checker {
                 );
             }
             // A `Json` parameter holds the JSON text of whatever was passed.
-            let ty = if ty == Type::Json { Type::Str } else { ty };
+            let is_json = ty == Type::Json;
+            let ty = if is_json { Type::Str } else { ty };
             self.not_a_constant(&p.name, p.span)?;
             // `self` changes only in a `var fn`.
             let mutable = p.name == "self" && f.method.as_ref().is_some_and(|m| m.var);
-            scope.insert(p.name.clone(), Local::new(ty, mutable, None));
+            let mut local = Local::new(ty, mutable, None);
+            local.is_json = is_json;
+            scope.insert(p.name.clone(), local);
         }
         self.scopes.push(scope);
         let need_value = self.ret != Type::Unit;
@@ -4366,7 +4372,7 @@ impl Checker {
         let l = self.lookup_quiet(name);
         if let Some(l) = l {
             l.used.set(true);
-            self.note_capture(name, &l.ty);
+            self.note_capture(name, if l.is_json { &Type::Json } else { &l.ty });
         }
         l
     }
@@ -4751,7 +4757,10 @@ impl Checker {
                 ty,
                 value,
             } => {
-                let declared = match ty {
+                // A closure's copy of a `Json` parameter (closures.rs).
+                let is_json = matches!(&value.kind, ExprKind::Field { base, .. }
+                    if matches!(&base.kind, ExprKind::Var(n) if n == "$env") && ty.is_some());
+                let declared = match ty.as_ref().filter(|_| !is_json) {
                     Some(t) => {
                         let d = self.resolve(t)?;
                         self.coerce(value, &d, &format!("the value of `{name}`"))?;
@@ -4798,6 +4807,7 @@ impl Checker {
                 let known = if *mutable { None } else { self.known(value) };
                 if let Some(l) = self.scopes.last_mut().unwrap().get_mut(name) {
                     l.known = known;
+                    l.is_json = is_json;
                     l.stmt = Some((s.span, removable));
                 }
                 Ok(if diverges { Type::Never } else { Type::Unit })
@@ -7239,6 +7249,12 @@ impl Checker {
             }
             if *p == Type::Json {
                 let t = self.expr(&a.value, true)?;
+                // One's own `Json` parameter goes on as it is: it was
+                // written as JSON when this function was called.
+                if matches!(&a.value.kind, ExprKind::Var(n) if self.lookup_quiet(n).is_some_and(|l| l.is_json))
+                {
+                    continue;
+                }
                 if let Err(bad) = self.encodable(&t, &mut Vec::new()) {
                     let d = if t == Type::Unit {
                         Diag::new("this produces no value to convert to JSON", a.value.span)

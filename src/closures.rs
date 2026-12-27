@@ -542,6 +542,10 @@ fn build(
             value: fresh(ExprKind::CodeAddr(name.to_string())),
         }];
         for (v, t) in &info.captures {
+            // A `Json` parameter's text is JSON already, in here too: the
+            // `let` says so, and check.rs reads it.
+            let is_json = *t == Type::Json;
+            let t = if is_json { &Type::Str } else { t };
             fields.push(FieldDecl {
                 name: v.clone(),
                 span,
@@ -566,7 +570,7 @@ fn build(
                     name: v.clone(),
                     name_span: span,
                     mutable: false,
-                    ty: None,
+                    ty: is_json.then(|| TypeExpr::Named("Json".into(), span)),
                     value: read,
                 },
                 span,

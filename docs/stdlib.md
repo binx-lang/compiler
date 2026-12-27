@@ -910,9 +910,9 @@ More is planned (BLAKE3, ChaCha20-Poly1305, X25519): see the [roadmap](roadmap.m
 | Function | Gives |
 |---|---|
 | `base64.encode(data: Bytes) -> String` | Base64 text with `=` padding (RFC 4648): `"TW9udHLDqWFs"` for `"Montréal"`. |
-| `base64.decode(text) -> Bytes?` | The bytes, or `none` if `text` isn't base64. |
+| `base64.decode(text) -> Bytes?` | The bytes, or `none` if `text` isn't base64. Line ends inside are fine, as in emails and key files. |
 | `base64.url_encode(data: Bytes) -> String` | base64url (RFC 4648 §5): `-` and `_` instead of `+` and `/`, and no padding. What JWT, JWK, WebAuthn and URLs use. |
-| `base64.url_decode(text) -> Bytes?` | The bytes of base64url text, padded or not; `none` if it isn't base64url (`+` and `/` belong to standard base64: use `decode`). |
+| `base64.url_decode(text) -> Bytes?` | The bytes of base64url text, padded or not; `none` if it isn't base64url (`+` and `/` belong to standard base64: use `decode`). Strict, with no spaces, line ends or leftover bits: each value has one text, so nobody can write a token in a second way. |
 
 ## `gzip`
 
