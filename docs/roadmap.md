@@ -180,8 +180,9 @@ A small website or API should need nothing but BinX, and a framework should buil
     - **Assembly, C++, Rust and Zig**: anything that can export plain C functions fits the same boundary. A Rust package would ship a small crate built as a static library (`crate-type = ["staticlib"]`, `panic = "abort"`), a C++ one its `.cpp` files. A `.s` file is written for one processor, so assembly must come per processor or with a C fallback.
     - **When it pays off:** reusing a proven C library, special instructions, or SIMD kernels. Hand-written C rarely beats BinX's own number-crunching code, which LLVM compiles too.
 141. ✅ **Critical mode** ([docs](critical-mode.md)): `"critical": true` refuses to build code that could hang, grow without end or skip a check, and says what to write instead.
-142. ✅ **Big values freed little by little** ([docs](memory.md#big-values-are-freed-little-by-little)): dropping a list of a million orders held a core for 12 ms; other processes now wait 0.2 ms at most.
     - Next: BinX's own packages that pass it, a time limit for sending to a full channel, memory reserved at the start, and a known worst-case time.
+142. ✅ **Big values freed little by little** ([docs](memory.md#big-values-are-freed-little-by-little)): dropping a list of a million orders held a core for 12 ms; other processes now wait 0.2 ms at most.
+143. ✅ **Calls that cost less** ([how](development.md)): the smallest functions are written out where they're called, a function that only looks at a value borrows it, and one that calls nothing needs no frame. A small method call: 0.9 ns instead of 3.5.
 58. **`?? return`, `?? break` and `?? continue`**: leave early when a value is missing, without a `match`. `let user = find(email) ?? return`, `let v = x ?? continue` in a loop, and the same after `?:`. They have no value of their own (like `panic(...)`, which already works there: `find(id) ?? panic("no user {id}")`), so the variable gets the unwrapped type. As in Swift's `guard let` and Rust's `let ... else`. The compiler releases the values the expression was holding before leaving, as `?` already does.
 
 107. **Call any function value directly**: `job.start(order)` when `start` is a field holding a function, `rules[0](5)`, and `make_check()(5)`. Today they need a variable first (`let start = job.start`, then `start(order)`), and the compiler says so. Found writing the postgres package's tracing hooks.
@@ -263,6 +264,7 @@ The path to running systems at Erlang's scale (as at WhatsApp or Discord).
 130. ✅ **Permissions that hold while the program runs**: a package can't use what `binx.json` doesn't allow it, not even through a function it was handed ([how](packages.md#they-hold-while-the-program-runs-too))
 131. ✅ **A temporary folder of its own**: `fs.temp_dir()`, removed when the program ends, however it ends; `"temp": true` allows it in a sandbox ([how](sandbox.md#a-folder-for-temporary-files)).
 132. ✅ **[`List[Byte]`](language.md#many-bytes-listbyte)**: a list with one byte per item, for pixels, sound and data to send, with `append`, `to_bytes` and `Bytes.to_list`.
+143. ✅ **Safe from a power cut**: `file.sync()` and `fs.sync(path)` wait until what was written is really on the disk, while other processes run ([how](stdlib.md#safe-from-a-power-cut-sync)).
 
 ## Science and data work
 

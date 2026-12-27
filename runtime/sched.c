@@ -3350,6 +3350,9 @@ static void *worker_loop(void *arg) {
                 for (int tries = 0; atomic_load(&dead_waiting) && tries < 100000; tries++)
                     if (!dead_slice()) sched_yield();
                 cref_free(p);
+                // Its stack too: usually the worker's stack limit points into it, but
+                // not while the monitor is asking for the end of this turn.
+                stack_free(p);
 #endif
                 exit(0);
             }

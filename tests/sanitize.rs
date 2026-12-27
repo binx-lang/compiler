@@ -235,6 +235,43 @@ fn check(name: &str) {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// AddressSanitizer watches the runtime's C code, not the code BinX makes.
+/// So here freed memory is overwritten with garbage: a value read after it
+/// was let go of gives a wrong answer, or a crash.
+#[test]
+fn values_are_never_read_after_they_are_freed() {
+    let d = dir("garbage");
+    if works(&d, "address") {
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        for program in [
+            "borrowed/all",
+            "regressions/eight_parameters",
+            "regressions/loop_list_changed",
+            "regressions/method_values",
+            "regressions/deep_values",
+            "regressions/form_values",
+        ] {
+            let exe = d.join("program");
+            let source = tests.join(format!("{program}.bx"));
+            let args = ["build", "--sanitize", "address", source.to_str().unwrap()];
+            let o = binx(&d, &[&args[..], &["-o", exe.to_str().unwrap()]].concat());
+            assert!(o.status.success(), "{program}: {}", err(&o));
+            let o = Command::new(&exe)
+                .current_dir(&d)
+                .env("BINX_SYSTEM_MALLOC", "1") // every block, not whole arenas
+                .env(
+                    "ASAN_OPTIONS",
+                    "max_free_fill_size=1048576:free_fill_byte=219",
+                )
+                .output()
+                .unwrap();
+            let expected = fs::read_to_string(tests.join(format!("{program}.out"))).unwrap();
+            assert_eq!(out(&o), expected, "{program}:\n{}", err(&o));
+        }
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn undefined_behavior_sanitizer_finds_nothing() {
     check("undefined");

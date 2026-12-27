@@ -1,0 +1,134 @@
+/*
+  all.bx: `if a > b { n += 100 }` is computed without a jump. Every
+  comparison, both ways round, and both ends of an Int.
+*/
+
+import process
+
+type Order {
+  cents: Int
+  weight: Int
+
+  fn with_lt(self, w: Int) -> Int {
+    var sum = self.cents
+    if self.weight < w {
+      sum += 100
+    }
+    sum
+  }
+
+  fn with_le(self, w: Int) -> Int {
+    var sum = self.cents
+    if self.weight <= w {
+      sum -= 100
+    }
+    sum
+  }
+
+  fn with_gt(self, w: Int) -> Int {
+    var sum = self.cents
+    if self.weight > w {
+      sum += 4095
+    }
+    sum
+  }
+
+  fn with_ge(self, w: Int) -> Int {
+    var sum = self.cents
+    if self.weight >= w {
+      sum -= 1
+    }
+    sum
+  }
+
+  fn with_eq(self, w: Int) -> Int {
+    var sum = self.cents
+    if self.weight == w {
+      sum += 7
+    }
+    sum
+  }
+
+  fn with_ne(self, w: Int) -> Int {
+    var sum = self.cents
+    if self.weight != w {
+      sum -= 7
+    }
+    sum
+  }
+
+  // The condition reads what the sum changes.
+  fn itself(self) -> Int {
+    var sum = self.cents
+    if sum > self.weight {
+      sum -= 5
+    }
+    if 5 > sum {
+      sum += 5
+    }
+    sum
+  }
+
+  // Written with a jump, as before.
+  fn others(self, w: Int) -> Int {
+    var sum = self.cents
+    if self.weight > w and w > 0 {
+      sum += 1
+    }
+    if self.weight > w or w > 5 {
+      sum += 10
+    }
+    if self.weight == 0 {
+      sum += 100
+    }
+    if self.weight > w {
+      sum += 5000
+    }
+    if self.weight > w {
+      sum += w
+    }
+    if self.weight > w {
+      sum += 2
+    } else {
+      sum += 3
+    }
+    sum
+  }
+}
+
+fn up(n: Int, much: Bool, out: Channel[Int]) {
+  let o = Order(n, much ? 9 : 1)
+  out.send(o.with_gt(5))
+}
+
+fn down(n: Int, much: Bool, out: Channel[Int]) {
+  let o = Order(n, much ? 9 : 1)
+  out.send(o.with_ge(5))
+}
+
+fn main() {
+  for w in 3..8 {
+    let o = Order(1_000, 5)
+    print("{o.with_lt(w)} {o.with_le(w)} {o.with_gt(w)} {o.with_ge(w)} {o.with_eq(w)} {o.with_ne(w)} {o.others(w)}")
+  }
+  print("{Order(3, 1).itself()} {Order(30, 1).itself()} {Order(-4, 0).itself()} {Order(8, 7).itself()} {Order(3, 0).others(-1)}")
+
+  // Past the end only counts when the condition holds.
+  let largest = 9_223_372_036_854_775_807
+  let smallest = -largest - 1
+  let out: Channel[Int] = channel(8)
+  for much in [false, true] {
+    for n in [largest, largest - 4095, largest - 4094] {
+      match (spawn up(n, much, out)).wait() {
+        Crashed(why) -> print("{much}: {why}")
+        _ -> print("{much}: {out.receive() ?? 0}")
+      }
+    }
+    for n in [smallest, smallest + 1] {
+      match (spawn down(n, much, out)).wait() {
+        Crashed(why) -> print("{much}: {why}")
+        _ -> print("{much}: {out.receive() ?? 0}")
+      }
+    }
+  }
+}
