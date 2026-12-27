@@ -401,10 +401,14 @@ fn isolated_c() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), "leaving\n");
     let left = || {
         let o = Command::new("ps")
-            .args(["-Ao", "command"])
+            .args(["-Ao", "stat,command"])
             .output()
             .unwrap();
-        String::from_utf8_lossy(&o.stdout).contains(&name)
+        // (`Z`: it ended, and a container's first process, which should
+        // collect it, is `cargo` here and doesn't.)
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .any(|l| l.contains(&name) && !l.trim_start().starts_with('Z'))
     };
     for _ in 0..100 {
         if !left() {
