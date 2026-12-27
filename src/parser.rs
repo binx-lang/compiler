@@ -1395,6 +1395,7 @@ impl Parser {
         }
         self.expect(Tok::Fn, "")?;
         let (mname, name_span) = self.member(Tok::LParen, "for the method")?;
+        let generics = self.type_params(&mname)?;
         self.expect(Tok::LParen, "after the method name")?;
         // `self` first: the value the method is called on. Without it, a
         // function of the type itself: `Order.find(1)`.
@@ -1523,7 +1524,7 @@ impl Parser {
                 mark: None,
             }),
             private: false,
-            generics: Vec::new(),
+            generics,
         })
     }
 

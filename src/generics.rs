@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::check::{self, qualify, Checked};
+use crate::defaults::is_hidden;
 use crate::diag::{Diag, Span};
 use crate::marks::each_type;
 
@@ -25,8 +26,70 @@ use crate::marks::each_type;
 pub struct Templates {
     pub types: HashMap<String, TypeDecl>,
     pub funcs: HashMap<String, Func>,
-    /// A generic type's name -> its methods.
+    /// A generic type's name -> its methods, and its fields' defaults
+    /// (defaults.rs).
     pub methods: HashMap<String, Vec<Func>>,
+    /// A generic enum's case -> the enum, and which of its cases.
+    pub cases: HashMap<String, (String, usize)>,
+}
+
+/// What a name of generic code is.
+#[derive(Clone, Copy)]
+pub enum Of<'a> {
+    Func(&'a Func),
+    Type(&'a TypeDecl),
+    Case(&'a TypeDecl, &'a CaseDecl),
+    /// `empty` in `Page.empty()`.
+    OnType(&'a TypeDecl, &'a Func),
+}
+
+impl<'a> Of<'a> {
+    pub fn module(self) -> &'a str {
+        match self {
+            Of::Func(f) => &f.module,
+            Of::Type(t) | Of::Case(t, _) | Of::OnType(t, _) => &t.module,
+        }
+    }
+
+    pub fn params(self) -> &'a [TypeParam] {
+        match self {
+            Of::Func(f) => &f.generics,
+            Of::Type(t) | Of::Case(t, _) | Of::OnType(t, _) => &t.generics,
+        }
+    }
+
+    /// The values it's given, by name.
+    pub fn takes(self) -> Vec<(&'a str, &'a TypeExpr)> {
+        let fields = |f: &'a [FieldDecl]| f.iter().map(|f| (f.name.as_str(), &f.ty)).collect();
+        match self {
+            Of::Func(f) | Of::OnType(_, f) => {
+                let params = f.params.iter();
+                params.map(|p| (p.name.as_str(), &p.ty)).collect()
+            }
+            Of::Type(t) => fields(&t.fields),
+            Of::Case(_, c) => fields(&c.fields),
+        }
+    }
+
+    pub fn func(self) -> Option<&'a Func> {
+        match self {
+            Of::Func(f) | Of::OnType(_, f) => Some(f),
+            Of::Type(_) | Of::Case(..) => None,
+        }
+    }
+
+    /// Whose the types are, as messages say it.
+    pub fn name(self) -> String {
+        match self {
+            Of::Func(f) => f.shown(),
+            Of::Type(t) | Of::Case(t, _) | Of::OnType(t, _) => t.name.clone(),
+        }
+    }
+
+    /// The qualified name of the type.
+    pub fn key(self) -> String {
+        qualify(self.module(), &self.name())
+    }
 }
 
 /// A copy to make: the template's qualified name, and the type each of its
@@ -84,18 +147,45 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
                     .help("rename one of them"),
             );
         }
+        for (i, c) in d.cases.iter().flatten().enumerate() {
+            t.cases
+                .insert(qualify(&d.module, &c.name), (key.clone(), i));
+        }
         t.methods.insert(key.clone(), Vec::new());
         t.types.insert(key, d);
     }
     for mut f in std::mem::take(&mut prog.funcs) {
-        let owner = f.method.as_ref().filter(|m| !m.extends);
-        let owner = owner.map(|m| qualify(&f.module, &m.owner));
+        let owner = match &f.method {
+            Some(m) => (!m.extends).then_some(m.owner.as_str()),
+            None if is_hidden(&f.name) => f.name.split_once('$').map(|(of, _)| of),
+            None => None,
+        };
+        let owner = owner.map(|o| qualify(&f.module, o));
         if let Some(of) = owner.as_ref().and_then(|o| t.types.get(o)) {
+            // `Page[T]` with `fn map[T]`: two different `T`s.
+            for p in &f.generics {
+                if of.generics.iter().any(|o| o.name == p.name) {
+                    return Err(Diag::new(
+                        format!("`{}` already stands for a type of `{}`", p.name, of.name),
+                        p.span,
+                    )
+                    .help(format!(
+                        "give this one another name, like `U`; or remove it, if it's the `{}` of `{}[{}]`",
+                        p.name, of.name, p.name
+                    )));
+                }
+            }
             // `self` in `type Page[T]` is a `Page[T]`.
-            for p in f.params.iter_mut().filter(|p| p.name == "self") {
+            // So is what a `var fn` gives back.
+            let changed = f.method.as_ref().is_some_and(|m| m.var);
+            let me = f.params.iter_mut().filter(|p| p.name == "self");
+            for ty in me
+                .map(|p| &mut p.ty)
+                .chain(f.ret.iter_mut().filter(|_| changed))
+            {
                 let own = |p: &TypeParam| TypeExpr::Named(p.name.clone(), p.span);
                 let given = of.generics.iter().map(own).collect();
-                p.ty = TypeExpr::App(of.name.clone(), given, p.ty.span());
+                *ty = TypeExpr::App(of.name.clone(), given, ty.span());
             }
             let all = t.methods.get_mut(&qualify(&of.module, &of.name));
             all.expect("each has a list").push(f);
@@ -132,62 +222,64 @@ fn written(prog: &mut Program, next_id: &mut usize) -> Result<Vec<check::Unused>
     }
     let mut all = prog.clone();
     all.only_generic = true;
-    let mut stand_ins = |module: &str, of: &str, params: &[TypeParam]| -> Vec<TypeExpr> {
-        let one = |p: &TypeParam| {
-            let name = format!("{}{UNSHOWN}{of}{UNSHOWN}", p.name);
-            all.types.push(TypeDecl {
-                module: module.to_string(),
-                name: name.clone(),
-                name_span: p.span,
-                fields: Vec::new(),
-                cases: None,
-                sensitive: false,
-                private: false,
-                is_mark: false,
-                marks: Vec::new(),
-                generics: Vec::new(),
-                of: None,
-            });
-            TypeExpr::Named(name, p.span)
-        };
-        params.iter().map(one).collect()
-    };
     let mut asked = Asked::default();
     let mut types: Vec<&String> = templates.types.keys().collect();
-    let mut funcs: Vec<&String> = templates.funcs.keys().collect();
     types.sort();
+    for key in types {
+        let what = Of::Type(&templates.types[key]);
+        let one = stand_ins(&mut all, key, what);
+        asked.types.push(one);
+    }
+    make(&mut all, &asked, next_id);
+    // Methods with types of their own came with the types above.
+    let templates = all.templates.clone();
+    let mut asked = Asked::default();
+    let mut funcs: Vec<&String> = templates.funcs.keys().collect();
     funcs.sort();
-    for (keys, wanted, of_types) in [
-        (types, &mut asked.types, true),
-        (funcs, &mut asked.funcs, false),
-    ] {
-        for key in keys {
-            let (module, name, params) = match of_types {
-                true => {
-                    let t = &templates.types[key];
-                    (&t.module, &t.name, &t.generics)
-                }
-                false => {
-                    let f = &templates.funcs[key];
-                    (&f.module, &f.name, &f.generics)
-                }
-            };
-            let given = stand_ins(module, name, params);
-            let shown: Vec<String> = given
-                .iter()
-                .map(|g| qualify(module, &g.written()))
-                .collect();
-            wanted.push(Wanted {
-                of: key.clone(),
-                given,
-                name: copy_name(name, &shown),
-            });
-        }
+    for key in funcs {
+        let what = Of::Func(&templates.funcs[key]);
+        let one = stand_ins(&mut all, key, what);
+        asked.funcs.push(one);
     }
     make(&mut all, &asked, next_id);
     let checked = check::check(&all, *next_id)?;
     prog.used_by_marks.extend(checked.used_imports);
     Ok(checked.unused)
+}
+
+/// The copy of `what` for types that nothing is known about, which are added
+/// to the program.
+fn stand_ins(all: &mut Program, key: &str, what: Of) -> Wanted {
+    let module = what.module();
+    let mut given = Vec::new();
+    let mut shown = Vec::new();
+    for p in what.params() {
+        let name = format!("{}{UNSHOWN}{}{UNSHOWN}", p.name, last(key));
+        shown.push(qualify(module, &name));
+        given.push(TypeExpr::Named(name.clone(), p.span));
+        all.types.push(TypeDecl {
+            module: module.to_string(),
+            name,
+            name_span: p.span,
+            fields: Vec::new(),
+            cases: None,
+            sensitive: false,
+            private: false,
+            is_mark: false,
+            marks: Vec::new(),
+            generics: Vec::new(),
+            of: None,
+        });
+    }
+    let name = match what {
+        Of::Func(f) => &f.name,
+        _ => last(key),
+    };
+    Wanted {
+        of: key.to_string(),
+        given,
+        name: copy_name(name, &shown),
+    }
 }
 
 /// Checks the program, making the copies its generic code needs.
@@ -208,34 +300,38 @@ pub fn check(prog: &mut Program, next_id: &mut usize) -> Result<Checked, Diag> {
 /// Adds the copies asked for to the program.
 fn make(prog: &mut Program, asked: &Asked, next_id: &mut usize) {
     let templates = prog.templates.clone();
-    {
-        for w in &asked.types {
-            let t = &templates.types[&w.of];
-            let with = Types::new(&t.generics, &w.given);
-            let mut d = t.clone();
-            d.name = w.name.clone();
-            d.generics.clear();
-            d.of = Some((w.of.clone(), w.given.clone()));
-            let cases = d.cases.iter_mut().flatten().flat_map(|c| &mut c.fields);
-            for f in d.fields.iter_mut().chain(cases) {
-                with.put(&mut f.ty);
-            }
-            for m in &templates.methods[&w.of] {
-                let mut f = with.function(m, next_id, &mut prog.twins);
-                let method = f.method.as_mut().expect("a method");
-                method.owner = w.name.clone();
-                f.name = format!("{}${}", w.name, method.name);
+    for w in &asked.types {
+        let t = &templates.types[&w.of];
+        let with = Types::new(&t.generics, &w.given);
+        let mut d = t.clone();
+        d.name = w.name.clone();
+        d.generics.clear();
+        d.of = Some((w.of.clone(), w.given.clone()));
+        let cases = d.cases.iter_mut().flatten().flat_map(|c| &mut c.fields);
+        for f in d.fields.iter_mut().chain(cases) {
+            with.put(&mut f.ty);
+        }
+        for m in &templates.methods[&w.of] {
+            let mut f = with.function(m, next_id, &mut prog.twins);
+            give_to(&mut f, &w.name);
+            if f.generics.is_empty() {
                 prog.funcs.push(f);
+            } else {
+                let own = std::rc::Rc::make_mut(&mut prog.templates);
+                own.funcs.insert(qualify(&f.module, &f.name), f);
             }
-            prog.types.push(d);
         }
-        for w in &asked.funcs {
-            let t = &templates.funcs[&w.of];
-            let mut f = Types::new(&t.generics, &w.given).function(t, next_id, &mut prog.twins);
-            f.name = w.name.clone();
-            f.generics.clear();
-            prog.funcs.push(f);
+        prog.types.push(d);
+    }
+    for w in &asked.funcs {
+        let t = &prog.templates.clone().funcs[&w.of];
+        let mut f = Types::new(&t.generics, &w.given).function(t, next_id, &mut prog.twins);
+        if let Some(m) = &mut f.method {
+            m.name = called(t, &w.name).to_string();
         }
+        f.name = w.name.clone();
+        f.generics.clear();
+        prog.funcs.push(f);
     }
 }
 
@@ -247,8 +343,11 @@ fn call_copies(prog: &mut Program, calls: &HashMap<usize, String>) {
     each_expr_mut(prog, &mut |e| {
         let Some(to) = calls.get(&e.id) else { return };
         match &mut e.kind {
-            ExprKind::Call { name, .. } | ExprKind::Method { name, .. } => *name = to.clone(),
-            _ => {} // can't happen: only calls are noted
+            ExprKind::Call { name, .. }
+            | ExprKind::Method { name, .. }
+            | ExprKind::Field { name, .. }
+            | ExprKind::Var(name) => *name = to.clone(),
+            _ => {} // can't happen: only names are noted
         }
     });
 }
@@ -329,7 +428,31 @@ fn at(t: &TypeExpr, span: Span) -> TypeExpr {
 
 impl Templates {
     pub fn has(&self, key: &str) -> bool {
-        self.types.contains_key(key) || self.funcs.contains_key(key)
+        self.types.contains_key(key) || self.funcs.contains_key(key) || self.cases.contains_key(key)
+    }
+
+    pub fn get(&self, key: &str) -> Option<Of<'_>> {
+        if let Some(f) = self.funcs.get(key) {
+            return Some(Of::Func(f));
+        }
+        if let Some(t) = self.types.get(key) {
+            return Some(Of::Type(t));
+        }
+        if let Some((of, i)) = self.cases.get(key) {
+            let t = &self.types[of];
+            return t.cases.as_ref().map(|c| Of::Case(t, &c[*i]));
+        }
+        // `pages.Page$empty`; a package's module has a `$` too.
+        let name = last(key);
+        let (owner, name) = name.split_once('$')?;
+        let of = &key[..key.len() - name.len() - 1];
+        debug_assert!(of.ends_with(owner));
+        let named = |f: &&Func| {
+            let m = f.method.as_ref();
+            m.is_some_and(|m| m.on_type && m.name == name)
+        };
+        let f = self.methods.get(of)?.iter().find(named)?;
+        Some(Of::OnType(&self.types[of], f))
     }
 }
 
@@ -352,14 +475,50 @@ pub fn last(key: &str) -> &str {
     key.rsplit('.').next().unwrap_or(key)
 }
 
-/// Those of `params` that `ty` names.
-pub fn named_in(ty: &TypeExpr, params: &[TypeParam]) -> Vec<TypeParam> {
-    let one = |p: &&TypeParam| unknown(ty, std::slice::from_ref(*p), &[None]);
-    params.iter().filter(one).cloned().collect()
+/// Is `e` the default of a field left out (defaults.rs)? It says nothing about
+/// a `T`: it takes it from the others.
+pub fn is_default(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Call { name, .. } | ExprKind::Method { name, .. } if is_hidden(name))
 }
 
-/// A field left out, whose default (defaults.rs) says nothing about a `T`:
-/// it takes it from the others.
-pub fn is_default(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Call { name, .. } | ExprKind::Method { name, .. } if name.ends_with("$default"))
+/// The name of a type's function inside the type: `map` of `Page$map`,
+/// `number$default` of `Page$number$default`.
+pub fn inner(f: &Func) -> &str {
+    match &f.method {
+        Some(m) => &m.name,
+        None => f.name.split_once('$').map_or(&f.name, |(_, name)| name),
+    }
+}
+
+/// Makes `f`, a function of a generic type, one of its copy `owner`.
+fn give_to(f: &mut Func, owner: &str) {
+    f.name = format!("{owner}${}", inner(f));
+    if let Some(m) = &mut f.method {
+        m.owner = owner.to_string();
+    }
+}
+
+/// The method `m`, with types of its own, of the copy `owner` of its type: a
+/// template itself, by its qualified name.
+pub fn method_of(
+    m: &Func,
+    params: &[TypeParam],
+    given: &[TypeExpr],
+    owner: &str,
+) -> (String, Func) {
+    let with = Types::new(params, given);
+    let mut f = m.clone();
+    f.params.iter_mut().for_each(|p| with.put(&mut p.ty));
+    f.ret.iter_mut().for_each(|t| with.put(t));
+    give_to(&mut f, owner);
+    (qualify(&f.module, &f.name), f)
+}
+
+/// What a call writes for the copy `name` of `f`: `map[Int]` for the method
+/// `Order$map[Int]`.
+pub fn called<'a>(f: &Func, name: &'a str) -> &'a str {
+    match &f.method {
+        Some(m) => &name[f.name.len() - m.name.len()..],
+        None => name,
+    }
 }

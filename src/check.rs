@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::decimal::Dec;
 use crate::diag::{Diag, SourceMap, Span};
-use crate::generics::{self, Asked, Templates, Wanted, ABSOLUTE};
+use crate::generics::{self, Asked, Of, Templates, Wanted, ABSOLUTE};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
@@ -1592,6 +1592,15 @@ fn bare(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
+/// The name of a case, program-wide. Each copy of a generic enum has its own
+/// (`Tree[Int]#Leaf`).
+fn case_key(t: &TypeDecl, case: &str) -> String {
+    match t.of {
+        Some(_) => qualify(&t.module, &format!("{}#{case}", t.name)),
+        None => qualify(&t.module, case),
+    }
+}
+
 pub fn qualify(module: &str, name: &str) -> String {
     if module.is_empty() {
         name.to_string()
@@ -1741,7 +1750,7 @@ struct Checker {
     templates: std::rc::Rc<Templates>,
     asked: Asked,
     bound: Vec<(String, Type)>,
-    copy_of: HashMap<usize, (String, Vec<Type>)>,
+    copy_of: HashMap<Type, (String, Vec<Type>)>,
     /// Arguments checked to find out what a `T` is: once is enough.
     prechecked: HashMap<usize, Type>,
     /// The type wanted from a call, for a `T` no argument tells.
@@ -2150,7 +2159,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         let Some(cases) = &t.cases else { continue };
         let eid = c.enum_ids[&qualify(&t.module, &t.name)];
         for (tag, case) in cases.iter().enumerate() {
-            let key = qualify(&t.module, &case.name);
+            let key = case_key(t, &case.name);
             if c.case_ids.contains_key(&key)
                 || c.struct_ids.contains_key(&key)
                 || c.enum_ids.contains_key(&key)
@@ -2224,7 +2233,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         let Some(cases) = &t.cases else { continue };
         c.module = t.module.clone();
         for case in cases {
-            let sid = c.case_ids[&qualify(&t.module, &case.name)];
+            let sid = c.case_ids[&case_key(t, &case.name)];
             let mut fields: Vec<(String, Type)> = Vec::new();
             for f in &case.fields {
                 if fields.iter().any(|(n, _)| *n == f.name) {
@@ -2343,7 +2352,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         if let Some((of, given)) = &t.of {
             c.module = t.module.clone();
             let given = given.iter().map(|g| c.resolve(g)).collect::<R<_>>()?;
-            c.copy_of.insert(i, (of.clone(), given));
+            let copy = match c.enum_ids.get(&qualify(&t.module, &t.name)) {
+                Some(&eid) => Type::Enum(eid),
+                None => Type::Struct(i),
+            };
+            c.copy_of.insert(copy, (of.clone(), given));
         }
     }
 
@@ -2998,7 +3011,11 @@ impl Checker {
     /// A call that may be of generic code: `want` tells it a `T` that no
     /// argument does.
     fn want_copy(&mut self, e: &Expr, want: &Type) {
-        if let ExprKind::Call { .. } | ExprKind::Method { .. } = &e.kind {
+        if let ExprKind::Call { .. }
+        | ExprKind::Method { .. }
+        | ExprKind::Var(_)
+        | ExprKind::Field { .. } = &e.kind
+        {
             self.copy_want = Some((e.id, want.clone()));
         }
     }
@@ -3018,8 +3035,8 @@ impl Checker {
                 span,
             ),
             Type::Struct(sid) if *sid == self.error_sid => TypeExpr::Named("Error".into(), span),
-            Type::Struct(sid) if self.copy_of.contains_key(sid) => {
-                let (of, given) = &self.copy_of[sid];
+            Type::Struct(_) | Type::Enum(_) if self.copy_of.contains_key(t) => {
+                let (of, given) = &self.copy_of[t];
                 let given = given.iter().map(|t| self.as_written(t, span)).collect();
                 TypeExpr::App(format!("{ABSOLUTE}{of}"), given, span)
             }
@@ -3033,6 +3050,11 @@ impl Checker {
             }
             _ => TypeExpr::Known(t.clone(), span),
         }
+    }
+
+    fn all_written(&self, given: &[Type]) -> Vec<TypeExpr> {
+        let at = Span::new(0, 0);
+        given.iter().map(|t| self.as_written(t, at)).collect()
     }
 
     /// Reads part of a template's declaration, in its own module, with its
@@ -3099,10 +3121,42 @@ impl Checker {
         if let Some(&sid) = self.struct_ids.get(&full) {
             return Ok(Type::Struct(sid));
         }
+        if let Some(&eid) = self.enum_ids.get(&full) {
+            return Ok(Type::Enum(eid));
+        }
         let asked = self.wanted(key, &given, &name, span)?;
         self.asked.types.push(asked);
-        // Until the copy is declared, what's needed to go on: its fields and
-        // what its methods look like.
+        // Until the copy is declared, what's needed to go on: its fields or
+        // cases, and what its methods look like.
+        if let Some(cases) = &t.cases {
+            let eid = self.enums.len();
+            self.enum_ids.insert(full.clone(), eid);
+            let first = self.structs.len();
+            self.enums.push(EnumInfo {
+                name: full,
+                module: t.module.clone(),
+                cases: (first..first + cases.len()).collect(),
+            });
+            for (tag, case) in cases.iter().enumerate() {
+                let key = qualify(&t.module, &format!("{name}#{}", case.name));
+                self.case_ids.insert(key, first + tag);
+                self.structs.push(StructInfo {
+                    name: case.name.clone(),
+                    module: t.module.clone(),
+                    fields: Vec::new(),
+                    case_of: Some((eid, tag)),
+                });
+            }
+            self.hidden.resize(self.structs.len(), Vec::new());
+            self.copy_of
+                .insert(Type::Enum(eid), (key.to_string(), given.clone()));
+            for (tag, case) in cases.iter().enumerate() {
+                self.structs[first + tag].fields =
+                    self.copied_fields(&t.module, &t.generics, &given, &case.fields)?;
+            }
+            self.copied_methods(key, &given, &name)?;
+            return Ok(Type::Enum(eid));
+        }
         let sid = self.structs.len();
         self.struct_ids.insert(full.clone(), sid);
         self.structs.push(StructInfo {
@@ -3112,23 +3166,53 @@ impl Checker {
             case_of: None,
         });
         self.hidden.resize(self.structs.len(), Vec::new());
-        self.copy_of.insert(sid, (key.to_string(), given.clone()));
-        let fields = self.in_template(&t.module, &t.generics, &given, |c| {
-            t.fields
-                .iter()
-                .map(|f| Ok((f.name.clone(), c.resolve(&f.ty)?)))
-                .collect()
-        })?;
-        self.structs[sid].fields = fields;
-        for m in &templates.methods[key] {
-            let method = m.method.as_ref().expect("a method");
-            self.copied_fn(m, &t.generics, &given, &format!("{name}${}", method.name))?;
-        }
+        self.copy_of
+            .insert(Type::Struct(sid), (key.to_string(), given.clone()));
+        self.structs[sid].fields = self.copied_fields(&t.module, &t.generics, &given, &t.fields)?;
+        self.copied_methods(key, &given, &name)?;
         Ok(Type::Struct(sid))
     }
 
+    fn copied_fields(
+        &mut self,
+        module: &str,
+        params: &[TypeParam],
+        given: &[Type],
+        fields: &[FieldDecl],
+    ) -> R<Vec<(String, Type)>> {
+        self.in_template(module, params, given, |c| {
+            let field = |f: &FieldDecl| Ok((f.name.clone(), c.resolve(&f.ty)?));
+            fields.iter().map(field).collect()
+        })
+    }
+
+    fn copied_methods(&mut self, key: &str, given: &[Type], owner: &str) -> R<()> {
+        let templates = self.templates.clone();
+        let params = &templates.types[key].generics;
+        for m in &templates.methods[key] {
+            let name = generics::inner(m);
+            // One with types of its own waits for its calls.
+            if !m.generics.is_empty() {
+                let (at, f) = generics::method_of(m, params, &self.all_written(given), owner);
+                std::rc::Rc::make_mut(&mut self.templates)
+                    .funcs
+                    .insert(at, f);
+                continue;
+            }
+            self.copied_fn(m, params, given, &format!("{owner}${name}"), Some(owner))?;
+        }
+        Ok(())
+    }
+
     /// Declares the copy `name` of the function `f`, as calls see it.
-    fn copied_fn(&mut self, f: &Func, params: &[TypeParam], given: &[Type], name: &str) -> R<()> {
+    fn copied_fn(
+        &mut self,
+        f: &Func,
+        params: &[TypeParam],
+        given: &[Type],
+        name: &str,
+        owner: Option<&str>,
+    ) -> R<()> {
         let (takes, ret) = self.in_template(&f.module, params, given, |c| {
             let takes = f.params.iter().map(|p| c.resolve_param(&p.ty));
             let takes = takes.collect::<R<Vec<_>>>()?;
@@ -3139,7 +3223,10 @@ impl Checker {
         })?;
         let mut method = f.method.clone();
         if let Some(m) = &mut method {
-            m.owner = name.rsplit_once('$').expect("a method").0.to_string();
+            match owner {
+                Some(owner) => m.owner = owner.to_string(),
+                None => m.name = generics::called(f, name).to_string(),
+            }
         }
         let sym = symbol(&f.module, name, false);
         if f.attr("ignorable").is_some() {
@@ -3162,36 +3249,33 @@ impl Checker {
         Ok(())
     }
 
-    /// A call of the generic function or type `key`: works out what its
-    /// types are, and gives the name of the copy to call.
+    /// A use of the generic function, type or case `key` (or `Page$empty`, a
+    /// function of a generic type): works out what its types are, and gives
+    /// the name of the copy.
     fn copy_for(
         &mut self,
         e: &Expr,
         key: &str,
         shown: &str,
         name_span: Span,
+        recv: Option<&Expr>,
         args: &[Arg],
     ) -> R<String> {
         let want = self.copy_want.take().filter(|(id, _)| *id == e.id);
         let templates = self.templates.clone();
-        let f = templates.funcs.get(key);
-        let (module, params, takes): (&str, &[TypeParam], Vec<(&str, &TypeExpr)>) = match f {
-            Some(f) => {
-                let takes = f.params.iter().map(|p| (p.name.as_str(), &p.ty));
-                (&f.module, &f.generics, takes.collect())
+        let what = templates.get(key).expect("the caller found it");
+        let (module, params, mut takes) = (what.module(), what.params(), what.takes());
+        let f = what.func();
+        if let Some(f) = f.filter(|f| f.params.len() != args.len() + recv.is_some() as usize) {
+            let mut ps: Vec<String> = f.params.iter().map(|p| p.ty.written()).collect();
+            let skip = recv.is_some() as usize;
+            let needs = ps.len() - skip;
+            if recv.is_some() {
+                ps[0] = "self".into();
             }
-            None => {
-                let t = &templates.types[key];
-                let takes = t.fields.iter().map(|f| (f.name.as_str(), &f.ty));
-                (&t.module, &t.generics, takes.collect())
-            }
-        };
-        if let Some(f) = f.filter(|f| f.params.len() != args.len()) {
-            let ps: Vec<String> = f.params.iter().map(|p| p.ty.written()).collect();
             return Err(Diag::new(
                 format!(
-                    "`{shown}` takes {} argument(s), but {} were given",
-                    ps.len(),
+                    "`{shown}` takes {needs} argument(s), but {} were given",
                     args.len()
                 ),
                 e.span,
@@ -3199,6 +3283,11 @@ impl Checker {
             .help(format!("it is declared as `fn {shown}({})`", ps.join(", "))));
         }
         let mut found: Vec<Option<Type>> = vec![None; params.len()];
+        if let Some(r) = recv {
+            let (_, ty) = takes.remove(0);
+            let t = self.types[r.id].clone();
+            self.learn(ty, &t, params, &mut found);
+        }
         for (i, a) in args.iter().enumerate() {
             let ty = match &a.name {
                 Some((n, _)) => takes.iter().find(|(f, _)| f == n),
@@ -3207,7 +3296,7 @@ impl Checker {
             // One that's too many or misspelled is said with the others.
             let Some((_, ty)) = ty else { continue };
             // Nothing to learn from this one: checked with its type known.
-            if !generics::unknown(ty, params, &found) || generics::is_default(&a.value) {
+            if !generics::unknown(ty, params, &found) || self.unsettled(&a.value) {
                 continue;
             }
             if let (ExprKind::Closure { .. }, TypeExpr::Fn(ps, ..)) = (&a.value.kind, ty) {
@@ -3226,25 +3315,19 @@ impl Checker {
             self.prechecked.insert(a.value.id, t);
         }
         if let Some((_, want)) = &want {
-            match f.map(|f| &f.ret) {
-                Some(Some(ret)) => {
-                    let ret = match (ret, self.result_of(want)) {
-                        (TypeExpr::Res(Some(x), _), None) => x,
-                        _ => ret,
-                    };
-                    self.learn(ret, want, params, &mut found);
-                }
-                Some(None) => {}
-                None => {
-                    let want = self.result_of(want).unwrap_or(want);
-                    let want = if let Type::Opt(x) = want { x } else { want };
-                    if let Type::Struct(sid) = want {
-                        if let Some((of, given)) = self.copy_of.get(sid) {
-                            if of == key {
-                                for (f, g) in found.iter_mut().zip(given) {
-                                    f.get_or_insert_with(|| g.clone());
-                                }
-                            }
+            if let Some(ret) = f.and_then(|f| f.ret.as_ref()) {
+                let ret = match (ret, self.result_of(want)) {
+                    (TypeExpr::Res(Some(x), _), None) => x,
+                    _ => ret,
+                };
+                self.learn(ret, want, params, &mut found);
+            } else if f.is_none() {
+                let want = self.result_of(want).unwrap_or(want);
+                let want = if let Type::Opt(x) = want { x } else { want };
+                if let Some((of, given)) = self.copy_of.get(want) {
+                    if *of == what.key() {
+                        for (f, g) in found.iter_mut().zip(given) {
+                            f.get_or_insert_with(|| g.clone());
                         }
                     }
                 }
@@ -3254,18 +3337,19 @@ impl Checker {
         for (p, t) in params.iter().zip(found) {
             let Some(t) = t else {
                 let whole: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+                let of = what.name();
                 let example = match f {
                     Some(_) => {
                         format!("say it where the value goes: `let found: ... = {shown}(...)`")
                     }
                     None => format!(
-                        "say it where the value goes: `let x: {shown}[{}] = {shown}(...)`",
+                        "say it where the value goes: `let x: {of}[{}] = ...`",
                         vec!["Int"; whole.len()].join(", ")
                     ),
                 };
                 return Err(Diag::new(
                     format!(
-                        "nothing here tells what `{}` of `{shown}[{}]` is",
+                        "nothing here tells what `{}` of `{of}[{}]` is",
                         p.name,
                         whole.join(", ")
                     ),
@@ -3275,27 +3359,106 @@ impl Checker {
             };
             given.push(t);
         }
-        let copy = match f {
-            None => match self.copied_type(key, given, name_span)? {
-                Type::Struct(sid) => self.structs[sid].name.clone(),
-                t => unreachable!("a copy of a type is a type, not {t:?}"),
-            },
-            Some(f) => {
-                let shown: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
-                let name = generics::copy_name(&f.name, &shown);
-                let full = qualify(&f.module, &name);
-                if !self.sigs.contains_key(&full) {
-                    let asked = self.wanted(key, &given, &name, name_span)?;
-                    self.asked.funcs.push(asked);
-                    self.copied_fn(f, params, &given, &name)?;
-                }
-                full
+        if let Of::Func(f) = what {
+            let types: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
+            let name = generics::copy_name(&f.name, &types);
+            let full = qualify(&f.module, &name);
+            if !self.sigs.contains_key(&full) {
+                let asked = self.wanted(key, &given, &name, name_span)?;
+                self.asked.funcs.push(asked);
+                self.copied_fn(f, params, &given, &name, None)?;
             }
+            let called = generics::called(f, &name);
+            self.asked.calls.insert(e.id, called.to_string());
+            return Ok(full);
+        }
+        let copy = match self.copied_type(&what.key(), given, name_span)? {
+            Type::Struct(sid) => self.structs[sid].name.clone(),
+            Type::Enum(eid) => self.enums[eid].name.clone(),
+            t => unreachable!("a copy of a type is a type, not {t:?}"),
         };
-        self.asked
-            .calls
-            .insert(e.id, generics::last(&copy).to_string());
-        Ok(copy)
+        let name = generics::last(&copy).to_string();
+        Ok(match what {
+            Of::Case(_, case) => {
+                self.asked
+                    .calls
+                    .insert(e.id, format!("{name}#{}", case.name));
+                format!("{copy}#{}", case.name)
+            }
+            Of::OnType(_, f) => {
+                // `Page.empty()` becomes `Page[Order].empty()`.
+                if let ExprKind::Method { recv, .. } = &e.kind {
+                    self.asked.calls.insert(recv.id, name);
+                }
+                let method = f.method.as_ref().expect("a function of a type");
+                format!("{copy}${}", method.name)
+            }
+            _ => {
+                // The defaults of the fields left out are the copy's too.
+                if let Some(&sid) = self.struct_ids.get(&copy) {
+                    for (i, a) in args.iter().enumerate() {
+                        let fields = &self.structs[sid].fields;
+                        let of = match &a.name {
+                            Some((n, _)) => fields.iter().find(|(f, _)| f == n),
+                            None => fields.get(i),
+                        };
+                        let Some((field, ty)) = of.filter(|_| generics::is_default(&a.value))
+                        else {
+                            continue;
+                        };
+                        let (field, ty) = (field.clone(), ty.clone());
+                        let to = crate::defaults::hidden(&name, &field);
+                        self.asked.calls.insert(a.value.id, to);
+                        self.prechecked.insert(a.value.id, ty);
+                    }
+                }
+                self.asked.calls.insert(e.id, name);
+                copy
+            }
+        })
+    }
+
+    /// An argument that says nothing about a `T`, but takes it from the
+    /// others: a field's default, `Leaf`, or a generic call without values.
+    fn unsettled(&self, e: &Expr) -> bool {
+        let of = |m: &str, name: &str| {
+            let target = self
+                .import_target(m)
+                .filter(|_| self.lookup_quiet(m).is_none());
+            target.is_some_and(|m| self.templates.has(&qualify(&m, name)))
+        };
+        let own = |name: &str| self.templates.has(&qualify(&self.module, name));
+        generics::is_default(e)
+            || match &e.kind {
+                ExprKind::Var(n) => self.lookup_quiet(n).is_none() && own(n),
+                ExprKind::Call { name, args, .. } => args.is_empty() && own(name),
+                ExprKind::Field { base, name, .. } => {
+                    matches!(&base.kind, ExprKind::Var(m) if of(m, name))
+                }
+                ExprKind::Method {
+                    recv, name, args, ..
+                } => {
+                    args.is_empty()
+                        && (matches!(&recv.kind, ExprKind::Var(m) if of(m, name))
+                            || self.template_meant(recv).is_some())
+                }
+                _ => false,
+            }
+    }
+
+    /// `Page` in `Page.empty()`, or `pages.Page`: the generic type it names.
+    fn template_meant(&self, e: &Expr) -> Option<String> {
+        let key = match &e.kind {
+            ExprKind::Var(n) if self.lookup_quiet(n).is_none() => qualify(&self.module, n),
+            ExprKind::Field { base, name, .. } => match &base.kind {
+                ExprKind::Var(m) if self.lookup_quiet(m).is_none() => {
+                    qualify(&self.import_target(m)?, name)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.templates.types.contains_key(&key).then_some(key)
     }
 
     /// What a value of type `t`, where the declaration says `ty`, tells about
@@ -3335,8 +3498,8 @@ impl Checker {
                     self.learn(x, t, params, found);
                 }
             }
-            (TypeExpr::App(_, given, _), Type::Struct(sid)) => {
-                if let Some((_, types)) = self.copy_of.get(sid) {
+            (TypeExpr::App(_, given, _), Type::Struct(_) | Type::Enum(_)) => {
+                if let Some((_, types)) = self.copy_of.get(t) {
                     for (x, t) in given.iter().zip(types) {
                         self.learn(x, t, params, found);
                     }
@@ -5037,6 +5200,10 @@ impl Checker {
                     if let Some(&sid) = self.case_ids.get(&key) {
                         return self.case_value(e, sid, name);
                     }
+                    if self.templates.cases.contains_key(&key) {
+                        let copy = self.copy_for(e, &key, name, e.span, None, &[])?;
+                        return self.case_value(e, self.case_ids[&copy], name);
+                    }
                     let locals: Vec<String> =
                         self.scopes.iter().flat_map(|s| s.keys().cloned()).collect();
                     if crate::stdlib::STD.iter().any(|(m, _)| *m == name) {
@@ -5799,6 +5966,15 @@ impl Checker {
                         return self.call_key(e, &key, &shown, *name_span, None, args);
                     }
                 }
+                // `Page.empty()`, `Page` being generic.
+                if let Some(of) = self.template_meant(recv) {
+                    let key = format!("{of}${name}");
+                    if self.templates.get(&key).is_some() {
+                        let shown = format!("{}.{name}", bare(&of));
+                        let copy = self.copy_for(e, &key, &shown, *name_span, None, args)?;
+                        return self.call_key(e, &copy, &shown, *name_span, None, args);
+                    }
+                }
                 // `Order.find(1)`
                 if let Some((t, on)) = self.type_meant(recv)? {
                     let key = self.type_fn(&t, &on, name, *name_span)?;
@@ -6041,6 +6217,21 @@ impl Checker {
                             }
                             _ => self.method_key(&rt, name, *name_span)?,
                         };
+                        // A method with types of its own: `page.map(...)`.
+                        let of = match &rt {
+                            Type::Struct(sid) => Some(&self.structs[*sid].name),
+                            Type::Enum(eid) => Some(&self.enums[*eid].name),
+                            _ => None,
+                        };
+                        let generic = of
+                            .map(|of| format!("{of}${name}"))
+                            .filter(|k| found.is_none() && self.templates.funcs.contains_key(k));
+                        let found = match generic {
+                            Some(k) => {
+                                Some(self.copy_for(e, &k, name, *name_span, Some(recv), args)?)
+                            }
+                            None => found,
+                        };
                         let Some(key) = found else {
                             if let Some(d) = self.not_imported(&rt, name, *name_span) {
                                 return Err(d);
@@ -6189,6 +6380,11 @@ impl Checker {
                         if let Some(&sid) = self.case_ids.get(&key) {
                             return self.case_value(e, sid, &qualify(m, name));
                         }
+                        if self.templates.cases.contains_key(&key) {
+                            let shown = qualify(m, name);
+                            let copy = self.copy_for(e, &key, &shown, *name_span, None, &[])?;
+                            return self.case_value(e, self.case_ids[&copy], &shown);
+                        }
                         return Err(Diag::new(
                             format!("module `{m}` has no function `{name}`"),
                             *name_span,
@@ -6311,7 +6507,7 @@ impl Checker {
         if recv.is_none() {
             self.may_name(key, shown, name_span)?;
             if self.templates.has(key) {
-                let copy = self.copy_for(e, key, shown, name_span, args)?;
+                let copy = self.copy_for(e, key, shown, name_span, None, args)?;
                 return self.call_key(e, &copy, shown, name_span, None, args);
             }
             if let Some(&sid) = self.struct_ids.get(key).or_else(|| self.case_ids.get(key)) {

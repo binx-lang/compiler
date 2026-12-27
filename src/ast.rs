@@ -261,6 +261,7 @@ impl Func {
             Some(m) => format!("{}.{}", m.owner, m.name),
             None => self.name.clone(),
         }
+        .replace(crate::generics::DOT, ".")
     }
 }
 
