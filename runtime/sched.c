@@ -3339,6 +3339,15 @@ static void *worker_loop(void *arg) {
         case ACT_FINISH:
             if (p->is_main) {
                 fflush(stdout);
+#ifdef BX_ASAN
+                // The system takes everything back at once. But the leak
+                // checker would call what waits to be freed forgotten: its
+                // blocks are only known to values in our own memory. (Not
+                // without end: other processes may still let go of more.)
+                for (int tries = 0; atomic_load(&dead_waiting) && tries < 100000; tries++)
+                    if (!dead_slice()) sched_yield();
+                cref_free(p);
+#endif
                 exit(0);
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
