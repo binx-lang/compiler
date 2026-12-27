@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A field's default can use names listed in an import**: with `import kinds.{Stats}`, `stats: Stats = Stats()` works. It said "calling `Stats` isn't" a fixed value.
+- A program with about ten or more constants that are lists, which also sends values it made between processes, could fail to build ("symbol 'Lkept8' is already defined").
 - **A constant that is a list or a map is made once**, at its first use, and every process reads the same one: `let DAYS = ["mon", ...]` was built again at each use. Reading an item of a list of 16 went from 22 to 1 ns, and the size no longer matters.
 - **base64 is 10 to 80 times faster** (write 17.8 GB/s, read 5.7 GB/s on an M1), and `base64.url_decode` is strict: spaces, line ends and leftover bits give `none`, so a token has one spelling.
 - A file that declares a mark (`#[Mark]`) no type has yet no longer has its imports called unused, and `binx test --coverage` no longer counts a mark's default values as lines that never ran.

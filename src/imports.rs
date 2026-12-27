@@ -668,6 +668,9 @@ fn rewrite(
         }
         for fd in &mut t.fields {
             ty(&mut fd.ty, names, &used);
+            if let Some(value) = &mut fd.default {
+                fix_expr(value, &mut fix);
+            }
         }
         for c in t.cases.iter_mut().flatten() {
             for fd in &mut c.fields {

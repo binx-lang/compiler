@@ -352,7 +352,7 @@ pub fn generate(
     let mut kept: Vec<&usize> = g.kept.values().collect();
     kept.sort_unstable();
     for nth in kept {
-        let _ = writeln!(data, "Lkept{nth}:\n    .quad 0");
+        let _ = writeln!(data, "Lconst{nth}:\n    .quad 0");
     }
     text + "\n" + &data
 }
@@ -388,7 +388,7 @@ struct Gen<'a> {
     strings: Vec<String>,
     /// Where each text is in `strings`: a big program has tens of thousands.
     string_ids: HashMap<String, usize>,
-    /// Constants read from their place in the binary (`Lkept{i}`), by their
+    /// Constants read from their place in the binary (`Lconst{i}`), by their
     /// hidden function.
     kept: HashMap<String, usize>,
     /// Decimal literals: immortal objects in the binary (`Ldec{i}`).
@@ -4556,7 +4556,7 @@ impl<'a> Gen<'a> {
     fn kept_constant(&mut self, sym: &str) {
         let next = self.kept.len();
         let nth = *self.kept.entry(sym.to_string()).or_insert(next);
-        let place = format!("Lkept{nth}");
+        let place = format!("Lconst{nth}");
         let there = self.label("there");
         self.load_addr("x0", &place);
         self.emit("ldr x0, [x0]");
