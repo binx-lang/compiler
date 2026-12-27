@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`let id = db.transaction(fn(tx) -> Int! { ... })`** ([docs](docs/sqlite.md#transactions)): a transaction gives what its function gives, like Laravel's `DB::transaction`. One that gives nothing is written as before.
 - **Fixed: a statement that failed on `sqlite.pool` kept its connection** until its process ended. After as many failures as the pool has connections (32 duplicate inserts on one kept-alive web connection), every call to the database waited for ever.
 - **Waiting for SQLite's lock stops only the process that waits** ([docs](docs/sqlite.md)). SQLite slept on the worker's thread: with more writers waiting than cores, nothing in the program ran for up to 5 seconds. It also works under `--seeds` now. 40 writers in turn take 0.1 s.
+- **A supervisor that is stopped stops its children** ([docs](docs/concurrency.md#supervisors-restart-what-crashes)), as in Erlang. They went on, with nobody to restart them.
 - **"Database is locked" is `Unavailable`**, not `Conflict`: a web server answers 503 (try again) and no longer 409, which means a duplicate.
 - **A generic function takes one that gives nothing** ([docs](docs/generics-and-interfaces.md#generic-functions)): a `fn() -> !` where a `fn() -> T!` is asked for.
 - **`assert_eq` compares optionals** ([docs](docs/testing.md)): `assert_eq(xs.first(), 5)`, `assert_eq(find(7), none)`. A test had to write `xs.first() ?? 0`, which hides a `none`.

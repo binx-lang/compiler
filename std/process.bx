@@ -372,18 +372,35 @@ fn supervise(children: List[Process]) -> Exit {
 // `supervise` with your own limit: at most `max_restarts` restarts within
 // `seconds` seconds.
 fn supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> Exit {
-  let ended: Channel[Ended] = channel()
+  let news: Channel[Ended] = channel()
+  let result: Channel[Exit] = channel()
+  let me = current()
+  let watcher = spawn report_ended(me, -1, news)
+  spawn tend(children, max_restarts, seconds, news, result)
+  let how = result.receive() ?? Finished
+  watcher.stop()
+  how
+}
+
+// The supervisor's work, in a process of its own: it goes on for a moment
+// when the supervisor is stopped, to stop the children too. Only it starts
+// them again, so none can start just as the others are stopped.
+private fn tend(children: List[Process], max_restarts: Int, seconds: Int, news: Channel[Ended], result: Channel[Exit]) {
   var kids = children
   for i in 0..kids.len() {
-    spawn report_ended(kids[i], i, ended)
+    spawn report_ended(kids[i], i, news)
   }
   var running = kids.len()
   var restarts: List[Int] = []
   while running > 0 {
-    let next = ended.receive()
+    let next = news.receive()
     let e = match next {
       some(x) -> x
       none -> panic("process.supervise: the channel closed")
+    }
+    if e.index < 0 {
+      stop_all(kids, "its supervisor was stopped")
+      return
     }
     match e.fault {
       none -> running -= 1
@@ -391,19 +408,24 @@ fn supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> E
         let now = time.now_ms()
         restarts = since(restarts, now - seconds * 1000)
         if restarts.len() >= max_restarts {
-          for k in kids {
-            stop_with(k, "its supervisor gave up")
-          }
-          return Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}")
+          stop_all(kids, "its supervisor gave up")
+          result.send(Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}"))
+          return
         }
         restarts.push(now)
         let again = restart(kids[e.index])
         kids[e.index] = again
-        spawn report_ended(again, e.index, ended)
+        spawn report_ended(again, e.index, news)
       }
     }
   }
-  Finished
+  result.send(Finished)
+}
+
+private fn stop_all(kids: List[Process], reason: String) {
+  for k in kids {
+    stop_with(k, reason)
+  }
 }
 
 type Ended {
