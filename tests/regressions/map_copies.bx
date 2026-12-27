@@ -1,0 +1,89 @@
+/*
+  A copied Map keeps its order, finds every key and leaves the first one
+  alone: with and without holes, for another process too.
+*/
+
+fn numbers(n: Int) -> Map[Int, Int] {
+  var m: Map[Int, Int] = {}
+  for i in 0..n {
+    m[i * 7] = i
+  }
+  m
+}
+
+fn texts(n: Int) -> Map[String, List[Int]] {
+  var m: Map[String, List[Int]] = {}
+  for i in 0..n {
+    m["city {i}"] = [i]
+  }
+  m
+}
+
+fn check_numbers(n: Int, drop: Int) -> Bool {
+  var m = numbers(n)
+  for i in 0..drop {
+    m.remove(i * 14)
+  }
+  var c = m
+  c[-1] = 5
+  c[0] = 9
+  var right = not m.has(-1) and c.len() == m.len() + (m.has(0) ? 1 : 2)
+  for k in m.keys() {
+    right = right and (k == 0 or (c[k] ?? -1) == (m[k] ?? -2))
+  }
+  for i in n..n * 3 {
+    c[i * 7] = i
+  }
+  for i in 0..n * 3 {
+    let there = i >= n or i % 2 == 1 or i >= drop * 2 or i == 0
+    right = right and c.has(i * 7) == there
+  }
+  right
+}
+
+// Another process gets a copy of its own.
+fn change(m: Map[String, List[Int]], back: Channel[Map[String, List[Int]]]) {
+  var c = m
+  c["new"] = [1, 2, 3]
+  let _ = c.remove("city 1")
+  back.send(c)
+}
+
+fn check_texts(n: Int, drop: Int) -> Bool {
+  var m = texts(n)
+  for i in 0..drop {
+    m.remove("city {i * 2}")
+  }
+  let back: Channel[Map[String, List[Int]]] = channel()
+  spawn change(m, back)
+  let c = back.receive() ?? {}
+  var here = m
+  here["city 1"] = [100]
+  var right = not c.has("city 1") and not m.has("new")
+  right = right and (c["new"] ?? []).len() == 3
+  right = right and (n < 2 or (m["city 1"] ?? [])[0] == 1)
+  for k in m.keys() {
+    if k != "city 1" {
+      right = right and (c[k] ?? []) == (m[k] ?? []) and here.has(k)
+    }
+  }
+  right
+}
+
+fn main() {
+  for n in [0, 1, 2, 6, 7, 100, 5000] {
+    for drop in [0, n / 4, n / 2] {
+      if not check_numbers(n, drop) {
+        print("numbers: {n}, {drop} removed")
+      }
+      if not check_texts(n, drop) {
+        print("texts: {n}, {drop} removed")
+      }
+    }
+  }
+  var order = {"b": 1, "a": 2, "c": 3}
+  let _ = order.remove("a")
+  var copy = order
+  copy["a"] = 4
+  print("{order.keys().join(",")} {copy.keys().join(",")}")
+}

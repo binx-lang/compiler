@@ -281,7 +281,7 @@ fn main() {
   print({"a": 1}.shout())
 }
 
-// case: Channel methods: send, receive, close
+// case: Channel methods: send, send_within, receive, receive_within, close
 fn main() {
   let c: Channel[Int] = channel()
   c.shout()

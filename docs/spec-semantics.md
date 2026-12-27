@@ -190,13 +190,16 @@ fn main() {
 
 **Constants.** `let NAME = value` at the top level declares a constant of
 the module, used as `NAME` in it and as `m.NAME` elsewhere. Its value is
-restricted to literals, other constants, lists and maps of them, string
-interpolation of them, and unary and binary operators; its type is written,
-or read from the value (an empty list or map, and whole numbers too large
-for an `Int`, need it written). Constants form no cycle. No local, parameter,
+restricted to literals, `none`, other constants, enum cases, values of
+declared types, lists and maps of them, string interpolation of them, and
+unary and binary operators; its type is written, or read from the value (an
+empty list or map, `none`, a value of a generic type, and whole numbers too
+large for an `Int`, need it written). Constants form no cycle, through the
+defaults of fields either. No local, parameter,
 loop variable or binding of the module may take a constant's name, and a
-constant can't be assigned. Each use evaluates the value where it appears
-(the compiler folds it).
+constant can't be assigned. Numbers, texts and Bools are folded where they're
+used; any other value is made once, at its first use, and shared by every
+process.
 
 ```binx
 let CITY = "Montreal"
@@ -1762,6 +1765,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 | `p.wait()` | waits until `p` ends; gives `Finished`, `Crashed(message)` or `Stopped(reason)` (`process.Exit`). Any number of processes may wait; a process that ended long ago answers at once |
 | `p.wait_within(ms)` | as `wait`, or `none` after `ms` milliseconds (the process keeps running) |
 | `p.watch(ch)` | sends the `Exit` on `ch` once `p` ends |
+| `p.watch_as(who, ch)` | sends `Exited(who, how)` on `ch` once `p` ends, `how` being its `Exit` |
 | `p.stop()`, `p.stop_with(reason)` | asks `p` to stop; `wait` then gives `Stopped(reason)` (`asked to stop` by default). Stopping an ended process does nothing |
 | `process.current()` | the calling process |
 | `process.link(p)` | links the caller and `p`: if either crashes or is stopped, the other is stopped with `a linked process crashed: ...`; a normal finish stops nobody |

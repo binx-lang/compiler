@@ -362,7 +362,33 @@ fn main() {
 ```
 
 - `p.wait()` waits until the process has ended and gives `Finished`, `Crashed(message)` (the message with its file and line) or `Stopped(reason)`. Any number of processes can wait for the same one, and waiting for one that ended long ago answers at once.
-- `p.watch(exits)` sends the same answer to a `Channel[process.Exit]` once the process ends, so one channel can hear about many processes.
+- `p.watch(exits)` sends the same answer to a `Channel[process.Exit]` once the process ends, so one channel can hear about many processes. To know which one it was, `p.watch_as(who, ended)`:
+
+```binx
+import process
+
+fn pack(order: Int) {
+  print("order {order} is packed")
+}
+
+fn main() {
+  let ended: Channel[process.Exited[Int]] = channel()
+  for order in 101..104 {
+    let p = spawn pack(order)
+    p.watch_as(order, ended)
+  }
+  for _ in 0..3 {
+    match ended.receive() {
+      some(e) -> match e.how {
+        Finished -> print("{e.who} is done")
+        Crashed(_), Stopped(_) -> print("{e.who} needs a look")
+      }
+      none -> break
+    }
+  }
+}
+```
+
 - A `Process` is a value like a channel: keep it in a list, pass it to another process, send it on a channel. Copies refer to the same process.
 - `spawn f(args)` on its own line, as before, keeps no handle and costs nothing extra.
 

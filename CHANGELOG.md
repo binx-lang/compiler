@@ -8,6 +8,12 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **Several patterns with one answer** ([docs](docs/language.md#match)): `"sat", "sun" -> "weekend"`, as in PHP's `match`. Each needed an arm of its own, with the same code.
 - **Values in order, then by name** ([docs](docs/language.md#your-own-types)): `Order(5, city: "Laval")`, as in PHP. It was all with names, or none.
+- **A constant can hold a value of your own type** ([docs](docs/language.md#constants-let-outside-functions)): `let SHOP = Address("Montreal", zip: "H2X")`, an enum's case, `none`. Like a list, it's made once and every process reads the same one.
+- **Copying a Map is 4 to 27 times faster**: its table is copied as it is, where every key's place was worked out again. 40,000 numbers took 830 µs and take 30. A Map is copied when it's changed while somebody else still has it, and when it's sent to another process.
+- **`p.watch_as(who, ended)`** ([docs](docs/concurrency.md#knowing-when-a-process-ends-and-why)): one channel hears about many processes, and which one each time.
+- **`file.position()`** ([docs](docs/stdlib.md#fs-files-and-folders)): where the next read or write is, to come back to a line with `seek`.
+- **Fixed: `assert_eq(DAYS, ["mon"])`**, `DAYS` being a constant that is a list, didn't compile.
+- **Fixed: two types whose defaults build each other** compiled, and the program never stopped building them. The compiler says so now.
 - **`binx check --fix` takes unused names out of `import models.{Order, Line}`**, and the line when none is left.
 - **Clearer errors** where people coming from other languages trip: `time.unix(5)` says `time.from_unix(...)`; `if e.kind == Invalid` says to use `match`; `v -> ...` for "everything else" says `_`; `shop.Cash ->` says `Cash`; `process.Process` says `Process`; `db.execute("... {id}")` says which functions take the values like that.
 - **Changing a value inside a Map or a list no longer copies it**: `var lines = by_city[city] ?? []`, `lines.push(order)`, `by_city[city] = lines` takes the list out and puts it back. Grouping 40,000 values took 17 seconds, and takes 1 ms. The same for a function that starts with `var out = xs`: 40,000 calls of `m = put(m, k)` went from 15 seconds to 1 ms. ([how it works](docs/memory.md))

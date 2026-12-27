@@ -128,6 +128,7 @@ fn main() {
 | `file.write_text(text) -> !` | Writes `text` (buffered) |
 | `file.write_block(data) -> !` | Writes Bytes (buffered) |
 | `file.seek(pos) -> !` | The next read starts `pos` bytes from the file's start. To split a big file across processes, each reading its own part (see `os.cores`). Not for gzip files, which can only be read from their start. |
+| `file.position() -> Int!` | How many bytes from the file's start the next read, or write, is. Keep it with each line to come back to that line with `seek`. Not for gzip files |
 | `file.write_line(line) -> !` | Writes `line` and `\n` |
 | `file.flush() -> !` | Hands what's buffered to the system: other programs see it, and it stays if this one is killed. When it fails halfway (a full disk), the next try writes only what's left |
 | `file.moved() -> Bool!` | Whether the name it was opened by now leads to another file, or to none: a log that `logrotate` renamed. Writing goes on in the file that's open |
@@ -1391,6 +1392,7 @@ match worker.wait() {
 |---|---|
 | `p.wait() -> Exit` | Waits until the process has ended: `Finished`, `Crashed(message)` with the panic's message, file and line, or `Stopped(reason)`. Answers at once if it already ended. |
 | `p.watch(exits: Channel[Exit])` | Sends how the process ended to `exits`, once it ends (a monitor). |
+| `p.watch_as[T](who: T, ended: Channel[Exited[T]])` | The same for many processes on one channel: `Exited(who, how)` says which one ended. `who` is anything that tells them apart: a name, a number, a value of yours. |
 | `p.restart() -> Process` | Starts the same function again, with the arguments the process was first given. |
 | `p.stop()` / `p.stop_with(reason: String)` | Asks the process to stop: at its next loop turn if running, at once if sleeping or waiting on a channel or a socket. `wait` then gives `Stopped(reason)`. Does nothing if it has ended. |
 | `p.wait_within(ms: Int) -> Exit?` | As `wait`, but gives up after `ms` milliseconds: `none` if the process is still running (it keeps running). |

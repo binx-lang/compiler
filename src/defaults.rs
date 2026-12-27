@@ -59,26 +59,9 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     }
 
     // What a default may name: the module's constants, types and enum cases.
-    let mut fixed_names: HashSet<(String, String)> = HashSet::new();
-    let mut builders: HashSet<(String, String)> = HashSet::new();
+    let (mut fixed_names, builders) = cases_and_types(prog);
     for c in &prog.consts {
         fixed_names.insert((c.module.clone(), c.name.clone()));
-    }
-    for t in &prog.types {
-        match &t.cases {
-            Some(cases) => {
-                for c in cases {
-                    if c.fields.is_empty() {
-                        fixed_names.insert((t.module.clone(), c.name.clone()));
-                    } else {
-                        builders.insert((t.module.clone(), c.name.clone()));
-                    }
-                }
-            }
-            None => {
-                builders.insert((t.module.clone(), t.name.clone()));
-            }
-        }
     }
     let scope = Scope {
         fixed: &fixed_names,
@@ -129,9 +112,15 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     // The left-out fields, added to each construction by name.
     let imports = prog.imports.clone();
     let aliases = prog.aliases.clone();
-    for func in &mut prog.funcs {
-        let module = func.module.clone();
-        each_expr_in_mut(&mut func.body, &mut |e: &mut Expr| {
+    let mut consts: Vec<(String, Block)> = Vec::new();
+    for c in &prog.consts {
+        let kind = StmtKind::Expr(c.value.clone());
+        let span = c.value.span;
+        consts.push((c.module.clone(), vec![Stmt { kind, span }]));
+    }
+    let bodies = prog.funcs.iter_mut().map(|f| (&f.module, &mut f.body));
+    for (module, body) in bodies.chain(consts.iter_mut().map(|(m, b)| (&*m, b))) {
+        each_expr_in_mut(body, &mut |e: &mut Expr| {
             let span = e.span;
             match &mut e.kind {
                 ExprKind::Call { name, args, .. } => {
@@ -154,7 +143,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                     let ExprKind::Var(written) = &recv.kind else {
                         return;
                     };
-                    let Some(target) = module_of(written, &module, &imports, &aliases) else {
+                    let Some(target) = module_of(written, module, &imports, &aliases) else {
                         return;
                     };
                     if let Some(fields) = types.get(&(target, name.clone())) {
@@ -181,8 +170,36 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
             }
         });
     }
+    for (c, (_, mut body)) in prog.consts.iter_mut().zip(consts) {
+        if let Some(StmtKind::Expr(value)) = body.pop().map(|s| s.kind) {
+            c.value = value;
+        }
+    }
     Ok(())
 }
+
+/// What a fixed value is made of besides literals, as (module, name): the
+/// enum cases without fields, and what builds a value (types, other cases).
+pub fn cases_and_types(prog: &Program) -> (Names, Names) {
+    let (mut plain, mut builders) = (Names::new(), Names::new());
+    for t in &prog.types {
+        let Some(cases) = &t.cases else {
+            builders.insert((t.module.clone(), t.name.clone()));
+            continue;
+        };
+        for c in cases {
+            let names = if c.fields.is_empty() {
+                &mut plain
+            } else {
+                &mut builders
+            };
+            names.insert((t.module.clone(), c.name.clone()));
+        }
+    }
+    (plain, builders)
+}
+
+pub type Names = HashSet<(String, String)>;
 
 /// Adds the default of each defaulted field `args` leaves out: any of them
 /// when the construction is by name (or has no values at all), those at the
@@ -243,7 +260,7 @@ fn fill(
 }
 
 /// The module `written` names inside `module`, if it's one of its imports.
-fn module_of(
+pub fn module_of(
     written: &str,
     module: &str,
     imports: &HashMap<String, Vec<String>>,

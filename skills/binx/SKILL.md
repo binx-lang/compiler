@@ -431,7 +431,7 @@ Methods and constants, the rules the compiler enforces:
 - Fields and methods can be named with the language's own words (`type: String`, `event.type`, `Event(type: "left")`): use them for JSON names. Variables, parameters and functions can't.
 - A method can't share a field's name: a field `timeout` and a setter go as `timeout` and `with_timeout`.
 - Field defaults: `city: String = "Montreal"`, `lines: List[Line] = []`, `note: String? = none`. Built by name, any defaulted field can be left out: `Order(cents: 1200)`; built in order, the last ones can: `http.Response(200, "saved")`. Add a new field at the end, with a default, so code that builds the type keeps working. A default is a fixed value (literals, constants, `none`, `[]`, `{}`, enum cases, types built from them, methods on literals); never a function call like `time.now()`. Each value gets its own copy of a default list. Types can have any number of fields.
-- No `var` and no `const` outside functions. A fixed value is `let MAX = 50` at the top of the file (numbers, text, lists, maps, arithmetic on them; no function calls), used as `MAX`, or `module.MAX` from another file. No variable may reuse a constant's name.
+- No `var` and no `const` outside functions. A fixed value is `let MAX = 50` at the top of the file (numbers, text, lists, maps, values of your own types like `Address("Laval")`, arithmetic on them; no function calls), used as `MAX`, or `module.MAX` from another file. No variable may reuse a constant's name.
 
 ## Processes and channels
 

@@ -1,0 +1,50 @@
+/*
+  `p.watch_as(who, ended)`: one channel hears about many processes, and which
+  one each time.
+*/
+
+import process
+import time
+
+type Job {
+  id: Int
+  city: String
+}
+
+fn work(id: Int) {
+  time.sleep(id * 10)
+  if id == 2 {
+    panic("no more milk")
+  }
+}
+
+fn how(e: process.Exit) -> String {
+  match e {
+    Finished -> "finished"
+    Crashed(message) -> "crashed: {message.contains("no more milk")}"
+    Stopped(reason) -> "stopped: {reason}"
+  }
+}
+
+fn main() {
+  let ended: Channel[process.Exited[Int]] = channel()
+  for id in 1..4 {
+    let p = spawn work(id)
+    p.watch_as(id, ended)
+  }
+  for _ in 0..3 {
+    match ended.receive() {
+      some(e) -> print("{e.who} {how(e.how)}")
+      none -> print("closed")
+    }
+  }
+
+  let jobs: Channel[process.Exited[Job]] = channel()
+  let p = spawn work(500)
+  p.watch_as(Job(7, city: "Laval"), jobs)
+  p.stop_with("enough")
+  match jobs.receive() {
+    some(e) -> print("{e.who.id} {e.who.city} {how(e.how)}")
+    none -> print("closed")
+  }
+}

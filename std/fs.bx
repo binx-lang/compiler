@@ -45,6 +45,7 @@ extern fn bx_fs_read_bytes_all(path: String) -> Bytes?
 extern fn bx_fs_read_raw(path: String) -> Bytes?
 extern fn bx_fs_read_bytes(fd: Int, max: Int) -> Bytes?
 extern fn bx_fs_seek(fd: Int, pos: Int) -> Bool
+extern fn bx_fs_position(fd: Int) -> Int
 extern fn bx_fs_write_bytes(path: String, data: Bytes) -> Bool
 extern fn bx_fs_write_bytes_to(fd: Int, data: Bytes) -> Bool
 extern fn bx_os_failed() -> Bool
@@ -125,6 +126,17 @@ type File {
     if not bx_fs_seek(self.fd, pos) {
       return error(bx_os_take_error())
     }
+  }
+
+  // How many bytes from the file's start the next read, or write, is: keep
+  // it with each line to come back to that line with `seek`. Not for gzip
+  // files.
+  fn position(self) -> Int! {
+    let at = bx_fs_position(self.fd)
+    if at < 0 {
+      return error(bx_os_take_error())
+    }
+    at
   }
 
   // Hands everything written so far to the system: other programs see it,

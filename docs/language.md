@@ -255,17 +255,23 @@ let GREETING = "Bonjour"
 let TAX_RATE: Decimal = 14.975              // without the type, 14.975 is a Float
 let PROVINCES: List[String] = ["QC", "ON"]  // write the type when it can't be read from the value
 let SECONDS_PER_DAY = 24 * 60 * 60          // arithmetic on constants is fine
+let SHOP = Address("Montreal", zip: "H2X")  // a value of your own type
+
+type Address {
+  city: String
+  zip: String
+}
 
 fn main() {
-  print("{GREETING} from Montreal: {SECONDS_PER_DAY}s a day")
+  print("{GREETING} from {SHOP.city}: {SECONDS_PER_DAY}s a day")
 }
 ```
 
 - **One word for "a name that never changes"**: `let`, inside or outside functions. There's no `const` keyword, so two spellings can't drift apart.
-- **The value must be known when the program compiles:** numbers, text, `true`/`false`, lists and maps of them, other constants, and arithmetic on all of these. Calling a function (`time.now()`, `fs.read(...)`) is an error: a value that comes from running the program belongs in a function.
+- **The value must be known when the program compiles:** numbers, text, `true`/`false`, `none`, values of your own types and enums, lists and maps of them, other constants, and arithmetic on all of these. Calling a function (`time.now()`, `fs.read(...)`) is an error: a value that comes from running the program belongs in a function.
 - **No `var` outside functions.** BinX runs many processes at once, and one value they all change would be a data race. For a value that changes, give it one owner: a process, or `process.put` for values that follow the work (see [concurrency.md](concurrency.md)).
 - **A constant's name can't be reused** for a variable, parameter or loop variable in the same file: `MAX` always means the constant. The compiler says so if you try.
-- **Constants cost nothing:** the compiler writes a number, a text or `true`/`false` in each place that uses it. A list or a map is made anew each time it's used: inside a loop, keep it in a `let` before the loop.
+- **Constants cost nothing:** the compiler writes a number, a text or `true`/`false` in each place that uses it. A list, a map or a value of your own type is made once, at its first use, and every process reads the same one.
 - By convention, constants are written in capitals: `MAX_LINES`, `DEFAULT_CITY`.
 
 ## Functions

@@ -303,10 +303,40 @@ int bx_map_drop(void *o, int depth, BxDying *later) {
     return 1;
 }
 
+// A Map without holes, its table copied as it is: every key stays in its
+// place, so none is hashed or looked up again. The keys and values are the
+// same ones, not counted yet. NULL when it has holes.
+static BxMap *same_table(const BxMap *m) {
+    if (m->len != m->used) return NULL;
+    BxMap *c = bx_map_new((int64_t)m->h.desc->refmask);
+    if (!m->len) return c;
+    size_t slots = (size_t)m->nindex;
+    c->e = bx_alloc(sizeof(BxEntry) * (size_t)m->cap);
+    c->index = bx_alloc(sizeof(int32_t) * slots);
+    c->tags = bx_alloc(slots + 8);
+    memcpy(c->e, m->e, sizeof(BxEntry) * (size_t)m->used);
+    memcpy(c->index, m->index, sizeof(int32_t) * slots);
+    memcpy(c->tags, m->tags, slots + 8);
+    c->len = m->len;
+    c->used = m->used;
+    c->cap = m->cap;
+    c->nindex = m->nindex;
+    return c;
+}
+
 // A copy of `o` for copy-on-write: the keys and values are shared (retained).
 void *bx_map_copy(const void *o) {
     const BxMap *m = o;
-    BxMap *c = bx_map_new((int64_t)m->h.desc->refmask);
+    BxMap *c = same_table(m);
+    if (c) {
+        int keys = key_ref(m), vals = val_ref(m);
+        for (int64_t i = 0; (keys || vals) && i < c->used; i++) {
+            if (keys) bx_retain((void *)c->e[i].key);
+            if (vals) bx_retain((void *)c->e[i].val);
+        }
+        return c;
+    }
+    c = bx_map_new((int64_t)m->h.desc->refmask);
     for (int64_t i = 0; i < m->used; i++) {
         if (m->e[i].hash & REMOVED) continue;
         int64_t v = m->e[i].val;
@@ -318,13 +348,19 @@ void *bx_map_copy(const void *o) {
 // A copy for another process: nothing shared (bx_deep_copy).
 void *bx_map_copy_deep(const void *o, int depth, struct BxLater *later) {
     const BxMap *m = o;
-    BxMap *c = bx_map_new((int64_t)m->h.desc->refmask);
-    for (int64_t i = 0; i < m->used; i++) {
-        if (m->e[i].hash & REMOVED) continue;
-        int64_t k = m->e[i].key;
-        if (key_ref(m)) k = (int64_t)bx_deep_copy((void *)k);
-        *slot_of(c, k) = m->e[i].val;
-        if (key_ref(m)) bx_release((void *)k); // the map retained it
+    BxMap *c = same_table(m);
+    if (c) {
+        for (int64_t i = 0; key_ref(m) && i < c->used; i++)
+            c->e[i].key = (int64_t)bx_deep_copy((void *)c->e[i].key);
+    } else {
+        c = bx_map_new((int64_t)m->h.desc->refmask);
+        for (int64_t i = 0; i < m->used; i++) {
+            if (m->e[i].hash & REMOVED) continue;
+            int64_t k = m->e[i].key;
+            if (key_ref(m)) k = (int64_t)bx_deep_copy((void *)k);
+            *slot_of(c, k) = m->e[i].val;
+            if (key_ref(m)) bx_release((void *)k); // the map retained it
+        }
     }
     // Then the values, once the entries don't move any more.
     if (val_ref(m))

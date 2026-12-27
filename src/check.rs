@@ -1363,10 +1363,12 @@ fn lower_methods_and_consts(prog: &mut Program, checked: &Checked, next_id: &mut
         *next_id += 1;
         Expr { id, kind, span }
     };
+    let mut renamed: HashMap<usize, usize> = HashMap::new();
     crate::ast::each_expr_mut(prog, &mut |e| {
         if !consts.contains(&e.id) {
             return;
         }
+        let old = e.id;
         let span = e.span;
         e.kind = match std::mem::replace(&mut e.kind, ExprKind::None) {
             ExprKind::Var(name) => ExprKind::Call {
@@ -1388,7 +1390,12 @@ fn lower_methods_and_consts(prog: &mut Program, checked: &Checked, next_id: &mut
         };
         // A new id: the call gets its own entries when checked again.
         e.id = fresh(ExprKind::None, span).id;
+        renamed.insert(old, e.id);
     });
+    // `assert_eq(DAYS, ["mon"])`: its message still knows its copy of `DAYS`.
+    let now = |id: usize| renamed.get(&id).copied().unwrap_or(id);
+    let twins = std::mem::take(&mut prog.twins);
+    prog.twins = twins.into_iter().map(|(c, o)| (now(c), now(o))).collect();
     let calls: HashSet<usize> = checked.var_calls.iter().copied().collect();
     if !calls.is_empty() {
         for f in &mut prog.funcs {
@@ -4314,6 +4321,14 @@ impl Checker {
                 .help(
                     "a `Json` parameter accepts any value and receives it as JSON text (a String)",
                 )),
+                // The type of a constant, worked out in consts.rs.
+                n if n.starts_with(ABSOLUTE) => {
+                    let key = &n[ABSOLUTE.len_utf8()..];
+                    Ok(match self.enum_ids.get(key) {
+                        Some(&id) => Type::Enum(id),
+                        None => Type::Struct(self.struct_ids[key]),
+                    })
+                }
                 "Int" => Ok(Type::Int),
                 "Float" => Ok(Type::Float),
                 "Decimal" => Ok(Type::Decimal),
@@ -7098,12 +7113,14 @@ impl Checker {
                         };
                         // A method with types of its own: `page.map(...)`.
                         let of = match &rt {
-                            Type::Struct(sid) => Some(&self.structs[*sid].name),
-                            Type::Enum(eid) => Some(&self.enums[*eid].name),
-                            _ => None,
+                            Type::Struct(sid) => format!("{}$", self.structs[*sid].name),
+                            Type::Enum(eid) => format!("{}$", self.enums[*eid].name),
+                            // `worker.watch_as(5, ended)`
+                            Type::Proc if self.imports_as("process") => "process.".into(),
+                            _ => String::new(),
                         };
-                        let generic = of
-                            .map(|of| format!("{of}${name}"))
+                        let generic = Some(format!("{of}{name}"))
+                            .filter(|_| !of.is_empty())
                             .filter(|k| found.is_none() && self.templates.funcs.contains_key(k));
                         let found = match generic {
                             Some(k) => {
@@ -7151,7 +7168,7 @@ impl Checker {
                                     "Map methods: len, has, remove, keys, values".to_string()
                                 }
                                 Type::Chan(_) => {
-                                    "Channel methods: send, receive, close".to_string()
+                                    "Channel methods: send, send_within, receive, receive_within, close".to_string()
                                 }
                                 Type::Proc => "`import process` for `wait` and `watch`".to_string(),
                                 _ => self.no_method_help(&rt, name),

@@ -3535,7 +3535,7 @@ error: Channel[Int] has no method `shout`
   |
 3 |   c.shout()
   |     ^^^^^
-  = help: Channel methods: send, receive, close
+  = help: Channel methods: send, send_within, receive, receive_within, close
 ```
 
 ### Bool has no method `shout`
@@ -9855,7 +9855,7 @@ error: a constant's value must be known when the program compiles, and calling `
   |
 3 | let STARTED = time.now()
   |               ^^^^^^^^^^
-  = help: constants hold numbers, text, true/false, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
+  = help: constants hold numbers, text, true/false, values of your own types, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
 ```
 
 ### `MAX` is a constant of this file
@@ -10053,7 +10053,7 @@ error: a constant's value must be known when the program compiles, and calling `
   |
 1 | let A = [1, 2].len()
   |         ^^^^^^^^^^^^
-  = help: constants hold numbers, text, true/false, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
+  = help: constants hold numbers, text, true/false, values of your own types, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
 ```
 
 ### can't tell the type of this constant from a number this large (only a Decimal holds it)
@@ -10111,6 +10111,98 @@ error: `B` isn't a constant
 1 | let A = B
   |         ^
   = help: a constant can use other constants (`let B = A * 2`), not variables or functions
+```
+
+### the default of `Address.other` needs itself, without end
+
+```binx
+type Address {
+  city: String
+  other: Address? = HOME
+}
+
+let HOME = Address("Laval")
+
+fn main() {
+  print(HOME.city)
+}
+```
+
+```text
+error: the default of `Address.other` needs itself, without end
+ --> app.bx:3:3
+  |
+3 |   other: Address? = HOME
+  |   ^^^^^
+  = help: Address.other uses HOME uses Address.other: give one of them another default, like `none` or `[]`
+```
+
+### the default of `Truck.driver` needs itself, without end
+
+```binx
+type Truck {
+  driver: Driver? = Driver()
+}
+
+type Driver {
+  truck: Truck? = Truck()
+}
+
+fn main() {
+  let t = Truck()
+  print("{t == t}")
+}
+```
+
+```text
+error: the default of `Truck.driver` needs itself, without end
+ --> app.bx:2:3
+  |
+2 |   driver: Driver? = Driver()
+  |   ^^^^^^
+  = help: Truck.driver uses Driver.truck uses Truck.driver: give one of them another default, like `none` or `[]`
+```
+
+### can't tell the type of this constant from `none`
+
+```binx
+let LIMIT = none
+
+fn main() {
+  print("{LIMIT ?? 5}")
+}
+```
+
+```text
+error: can't tell the type of this constant from `none`
+ --> app.bx:1:13
+  |
+1 | let LIMIT = none
+  |             ^^^^
+  = help: write its type: `let LIMIT: Int? = none`
+```
+
+### can't tell the type of this constant from this value
+
+```binx
+type Page[T] {
+  items: List[T]
+}
+
+let EMPTY = Page([1])
+
+fn main() {
+  print("{EMPTY.items.len()}")
+}
+```
+
+```text
+error: can't tell the type of this constant from this value
+ --> app.bx:5:13
+  |
+5 | let EMPTY = Page([1])
+  |             ^^^^^^^^^
+  = help: write its type: `let FIRST: Page[Int] = Page([1, 2])`
 ```
 
 ## own_text
