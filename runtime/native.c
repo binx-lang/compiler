@@ -271,6 +271,7 @@ static void quiet(int fd) {
 
 static _Noreturn void helper(BxCLib *lib, int fd) {
     in_helper = 1;
+    bx_cov_file();
     // A crash ends the helper at once: the program says what happened.
     signal(SIGSEGV, SIG_DFL);
     signal(SIGBUS, SIG_DFL);
@@ -297,6 +298,7 @@ static _Noreturn void launch(int line) {
     signal(SIGTERM, SIG_IGN);
     signal(SIGHUP, SIG_IGN);
     signal(SIGPIPE, SIG_IGN);
+    bx_cov_file();
     pid_t *pids = NULL;
     size_t n = 0;
     int32_t id;
@@ -338,7 +340,14 @@ static _Noreturn void launch(int line) {
         while (sendmsg(line, &m, 0) < 0 && errno == EINTR) {}
         close(ends[0]);
     }
-    // The program ended: so does any C still running.
+    // The program ended, and its helpers see that too. C that is still
+    // running half a second later is stopped.
+    for (int wait = 0; wait < 50 && n > 0; wait++) {
+        for (size_t i = 0; i < n;)
+            if (waitpid(pids[i], NULL, WNOHANG) != 0) pids[i] = pids[--n];
+            else i++;
+        if (n > 0) usleep(10000);
+    }
     for (size_t i = 0; i < n; i++) kill(pids[i], SIGKILL);
     bx_cov_flush();
     _exit(0);
