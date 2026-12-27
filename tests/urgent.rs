@@ -55,7 +55,18 @@ fn urgent_work_wakes_in_time_on_a_busy_computer() {
     // One wake-up for a sleep; a question over a socket takes several.
     let (one, several) = (plain * 2 + 3_000, plain * 6 + 8_000);
     // One worker that hashes can't be interrupted: no "hash" with one.
-    for (workers, load) in [(1, "cpu"), (2, "cpu"), (2, "hash"), (4, "cpu")] {
+    // With two, several times: which one hashes changes from run to run.
+    let hash = (2, "hash");
+    for (workers, load) in [
+        (1, "cpu"),
+        (2, "cpu"),
+        (4, "cpu"),
+        hash,
+        hash,
+        hash,
+        hash,
+        (3, "hash"),
+    ] {
         // Other tests may run on this computer: the best of a few.
         let mut seen = Vec::new();
         let fine = (0..4).any(|_| {
