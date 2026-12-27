@@ -3243,6 +3243,9 @@ static void *worker_loop(void *arg) {
     bx_tls_worker = w;
     bx_alt_stack();
     bx_profile_thread();
+    // Its memory counts exist from the start: it may free what others let go
+    // of before its first turn, and what isn't counted stays on their account.
+    bx_turn_begin(INT64_MAX);
     for (;;) {
         // A busy worker still collects I/O and timer events now and then, so
         // a full run queue can't starve the processes waiting on them.
