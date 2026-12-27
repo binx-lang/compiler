@@ -1,0 +1,52 @@
+// A big list is let go of while its items are still used: by other lists of
+// the same process, which goes on taking and letting go of them.
+
+type Order {
+  city: String
+  lines: List[String]
+}
+
+fn work(rounds: Int) -> Int {
+  var names: List[String] = []
+  for i in 0..30_000 {
+    names.push("name {i}")
+  }
+  let order = Order("Laval", ["latte", "bagel"])
+
+  var total = 0
+  for i in 0..rounds {
+    var twice: List[String] = []
+    var orders: List[Order] = []
+    var by_name: Map[Int, String] = {}
+    for n in names {
+      twice.push(n)
+      twice.push(n)
+    }
+    for j in 0..10_000 {
+      orders.push(order)
+      by_name[j] = names[j]
+    }
+    total += twice.len() + orders.len() + by_name.len()
+  }
+  for i in 0..names.len() {
+    assert_eq(names[i], "name {i}")
+  }
+  assert_eq(order.lines.join(" "), "latte bagel")
+  total
+}
+
+fn send(to: Channel[Int], rounds: Int) {
+  to.send(work(rounds))
+}
+
+fn main() {
+  let done: Channel[Int] = channel()
+  for i in 0..4 {
+    spawn send(done, 40)
+  }
+  var total = work(40)
+  for i in 0..4 {
+    total += done.receive() ?? 0
+  }
+  print("{total}")
+}
