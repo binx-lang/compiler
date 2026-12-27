@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Urgent processes wake in time when every core computes** ([docs](docs/concurrency.md#urgent-work-wakes-in-time)): a `High` process that slept, or waited for a socket or a time limit, woke up to a whole turn late, 11 ms in the middle case. Now it's 0.06 ms. Programs without `High` don't change.
 - **Several servers that work as one team**: the new [`cluster`](https://github.com/binx-packages/cluster) package, with jobs that run on one server at a time, locks and shared data, and nothing else to install.
 - **A type can't take the name of a built-in one**, also `Map`, `Channel`, `Received`, `Process` and `Json`: `type Map[K, V] { ... }` was accepted, and then `Map[K, V]` still meant the built-in one.
 - **Interfaces** ([docs](docs/generics-and-interfaces.md#interfaces)): `interface Cache { fn get(self, key: String) -> String?! }` says what a type must be able to do, `type FileCache implements Cache { ... }` says that one does, and a function that takes a `Cache` takes any of them. A forgotten function is an error with the line to add. `extend redis.Client implements Cache` works for types that aren't yours, and a call costs about as much as one on the type itself.

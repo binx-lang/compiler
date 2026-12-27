@@ -476,6 +476,9 @@ typedef struct BxWorker {
     // The running process's priority, for other workers deciding whether
     // to interrupt it (a process of another worker may end and be freed at
     // any moment, so they never read it through `current`).
+    pthread_t thread;
+    _Atomic int on_time;       // the system was asked to run this thread at once
+    uint32_t given;            // the lookout's last pass that gave it a process (still_waiting)
     int64_t current_prio;
     _Atomic(void *) kept; // the WebSocket whose answers this turn keeps (websocket.c)
     // When the running process first gave others something to do this turn

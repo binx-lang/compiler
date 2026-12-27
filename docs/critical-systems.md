@@ -40,7 +40,7 @@ What it does guarantee:
 - **No collector pauses.** Nothing stops every process to scan memory.
 - **Freeing a big value doesn't hold up the others.** While a million values are freed, another process on the same core waits about 0.2 ms at most. It was 12. [How](memory.md#big-values-are-freed-little-by-little)
 - **No process can hog a thread.** Each runs at most 10 ms at a time; then it yields at its next function call or loop turn (number-crunching loops compiled by LLVM check every 4,096 turns). Those checks already exist for the stack, so preemption costs nothing extra. [How it works](concurrency.md#how-it-works)
-- **Urgent work first.** A `High` priority process runs before every normal one, and interrupts one at its next function call or loop turn instead of waiting for its slice to end. `Low` processes are slowed, never stopped. [Priorities](concurrency.md#priorities-urgent-work-first)
+- **Urgent work first.** A `High` priority process runs before every normal one, and interrupts one at its next function call or loop turn instead of waiting for its slice to end. It also wakes in time from a sleep or a socket when every core computes: 0.06 ms late in the middle case, where it was 11. [How](concurrency.md#urgent-work-wakes-in-time) `Low` processes are slowed, never stopped. [Priorities](concurrency.md#priorities-urgent-work-first)
 - **Bounded queues.** Sized channels make a fast writer wait for a slow reader, so memory stays flat under overload. [Sized channels](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)
 - **Deadlines on every wait.** `receive_within`, `connect_within` and `read_within` give up after a time you choose. [Time limits](concurrency.md#time-limits-dont-wait-forever)
 

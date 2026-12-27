@@ -1,0 +1,114 @@
+/*
+  Every core computes, and an urgent process waits: for time, for a socket,
+  and for a message with a time limit. It wakes in time all the same, though
+  nobody has a free moment to look whether it should. Prints the middle one
+  of its delays, in microseconds.
+*/
+
+import crypto
+import net
+import os
+import process
+import time
+
+fn compute() {
+  var x = 1
+  while true {
+    for i in 0..1_000_000 {
+      x = (x * 31 + i) % 1_000_003
+    }
+    if x < 0 {
+      print("never")
+    }
+  }
+}
+
+// One long call after another into the runtime's C, which can't stop halfway.
+fn hash() {
+  while true {
+    let _ = crypto.pbkdf2_sha256("latte".to_bytes(), "montreal".to_bytes(), 200_000, 32)
+  }
+}
+
+fn middle(all: List[Int]) -> Int {
+  var sorted = all
+  sorted.sort()
+  sorted[sorted.len() / 2]
+}
+
+fn us_since(start: time.Time) -> Int {
+  (time.now().ns - start.ns) / 1000
+}
+
+fn sleeps(out: Channel[Int]) {
+  process.High.set_priority()
+  var late: List[Int] = []
+  for _ in 0..200 {
+    let start = time.now()
+    time.sleep(2)
+    late.push(us_since(start) - 2000)
+  }
+  out.send(middle(late))
+}
+
+fn waits(out: Channel[Int]) {
+  process.High.set_priority()
+  let never: Channel[Int] = channel()
+  var late: List[Int] = []
+  for _ in 0..200 {
+    let start = time.now()
+    let _ = never.receive_within(2)
+    late.push(us_since(start) - 2000)
+  }
+  out.send(middle(late))
+}
+
+fn echo(l: net.Listener) {
+  process.High.set_priority()
+  let c = l.accept() ?? panic("nobody came")
+  while true {
+    match c.read() {
+      some(m) -> {
+        // Not while the other side is still awake.
+        time.sleep(1)
+        c.write(m)
+      }
+      none -> return
+    }
+  }
+}
+
+fn talks(port: Int, out: Channel[Int]) {
+  process.High.set_priority()
+  let c = net.connect("127.0.0.1", port) ?? panic("can't connect")
+  var late: List[Int] = []
+  for _ in 0..200 {
+    let start = time.now()
+    c.write("latte")
+    let _ = c.read()
+    late.push(us_since(start) - 1000)
+  }
+  c.close()
+  out.send(middle(late))
+}
+
+fn main() {
+  let a = os.args()
+  for i in 0..a[0].to_int() ?? 1 {
+    if i == 0 and a[1] == "hash" {
+      spawn hash()
+    } else {
+      spawn compute()
+    }
+  }
+  let out: Channel[Int] = channel()
+  spawn sleeps(out)
+  let slept = out.receive() ?? -1
+  spawn waits(out)
+  let waited = out.receive() ?? -1
+  let l = net.listen(0) ?? panic("can't listen")
+  spawn echo(l)
+  spawn talks(l.port, out)
+  let talked = out.receive() ?? -1
+  print("{slept} {waited} {talked}")
+}
