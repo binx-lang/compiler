@@ -8,3 +8,5 @@
 
 # Hand-written assembly benchmarks (the rest of *.s is generated)
 !bench/compute/*.s
+# What a test run for coverage leaves behind.
+*.profraw
