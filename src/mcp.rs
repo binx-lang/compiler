@@ -104,6 +104,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/spec-semantics.md"),
     ),
     (
+        "c-libraries",
+        "Using C libraries: extern fn, the C in a package's folder c/, what crosses over (numbers, text, bytes and their optionals), binx.h, building and calling it safely, and binx.json's \"c\"",
+        include_str!("../docs/c-libraries.md"),
+    ),
+    (
         "sandbox",
         "The sandbox: binx.json's \"sandbox\" limits a program, through the operating system, to the network or not, the folders it lists, and never starting other programs; \"strict_network\" lists the only servers it may connect to",
         include_str!("../docs/sandbox.md"),

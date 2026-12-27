@@ -216,7 +216,7 @@ Every top-level declaration of a module is visible to every module that imports 
 
 A `private fn` may be called, or named as a value, only from its own module and from a test file: a program whose main file's name ends in `_test.bx` may use the private functions of its own modules (the modules next to it), never those of a package or of the standard library. From anywhere else, the call or value is an error: `` `shop.taxes` is private to the `shop` module ``. The same holds for naming a `private type` or `private enum`, or a case of one; a value of such a type may still pass through code that doesn't name it. Constants have no `private`.
 
-The other exception: an `extern fn` (a function implemented in C) may be declared only in the standard library, and it may be called only from its own module: `` `bx_x` is internal to the `json` module``. Code outside the standard library reaches the operating system only through the standard modules' BinX functions.
+The other exception: an `extern fn` (a function implemented in C) may be called only from its own module: `` `bx_x` is internal to the `json` module``. In a package it needs the `"c"` permission of the project that uses the package. Code without C reaches the operating system only through the standard modules' BinX functions.
 
 ### Methods added with `extend`
 

@@ -744,7 +744,7 @@ TopItem   = Import | Function | TypeDecl | EnumDecl | Extend | ExtendMark | Cons
 
 Import    = "import" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
 Function  = { Setting } [ "private" ] FnSig Block Term ;
-Extern    = "extern" FnSig Term ;      (* standard library modules only *)
+Extern    = "extern" FnSig Term ;      (* a function in C, 6.6 *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
 Param     = IDENT ":" Type ;
 Setting   = "@" IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] Term { NL } ;
@@ -998,12 +998,14 @@ fn main() {
 
 ### 6.6 Extern functions
 
-`extern fn` declares a function implemented outside BinX. It is a signature
-with no body. It is accepted only in standard-library modules; anywhere else
-it is an error.
+`extern fn` declares a function implemented outside BinX, in C. It is a
+signature with no body. Outside the standard library, its C code is in the
+folder `c` of its package or project ([Using C libraries](c-libraries.md));
+without one it is an error. Its parameters and result are `Int`, `Float`,
+`Bool`, `String`, `Bytes`, or one of them with `?`.
 
 ```binx-error
-// error: `extern` functions can only be declared in the standard library
+// error: there is no C code for `strlen`
 extern fn strlen(s: String) -> Int
 ```
 

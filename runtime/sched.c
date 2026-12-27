@@ -18,6 +18,7 @@
 //   kqueue (the "poller"); the others sleep until there is work again.
 
 #include "bx.h"
+#include "native_glue.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -2655,6 +2656,17 @@ static void on_crash(int sig, siginfo_t *info, void *ctx) {
             "  likely: a process ran out of its fixed 8 MB stack (very deep recursion),\n"
             "  or a list index outside the list (--like-c doesn't check indexes)\n"
             "  help: run it without --like-c to get the exact line\n");
+        bx_cov_flush();
+        _exit(1);
+    }
+    if (bx_in_c) {
+        put("crash: a memory error inside the C code of ");
+        put(bx_in_c);
+        put("\n"
+            "  BinX code can't cause this, and can't catch it: it may have damaged any\n"
+            "  of the program's memory, so the program stops here.\n"
+            "  help: `binx test --sanitize address` finds the line in the C code;\n"
+            "  tell the package's author if it isn't yours\n");
         bx_cov_flush();
         _exit(1);
     }

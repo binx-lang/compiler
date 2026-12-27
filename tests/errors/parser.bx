@@ -124,8 +124,17 @@ fn main() let x = 1
 fn main() {
   if true
 
-// case: `extern` functions can only be declared in the standard library
+// case: there is no C code for `system`
 extern fn system(cmd: String) -> Int
+
+// case: C code can't take a `List[Int]`
+extern fn total(prices: List[Int]) -> Int
+
+// case: C code can't give a `Map[String, Int]`
+extern fn counts(text: String) -> Map[String, Int]
+
+// case: a C function can't be called `double`
+extern fn double(n: Int) -> Int
 
 // case: expected `fn`, `type`, `enum`, `let` or `import` at the top level, found `print`
 print("hi")

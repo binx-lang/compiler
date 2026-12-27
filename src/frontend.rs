@@ -79,6 +79,17 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
             Err(d) => return Err((sm, d)),
         };
         next_id = n;
+        if let Some(f) = m.funcs.iter().find(|f| f.is_extern && !is_std) {
+            if let Err(d) = crate::native::check(f) {
+                return Err((sm, d));
+            }
+            let d = Diag::new(
+                format!("there is no C code for `{}`", f.name),
+                f.name_span,
+            )
+            .help("the interpreter and the playground run no C: use `binx run` or `binx build`, with the C in the folder `c` of the project");
+            return Err((sm, d));
+        }
         split.extend(calc::split(&m, &module));
         let mut imports = Vec::new();
         let mut spans = Vec::new();

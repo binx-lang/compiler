@@ -38,8 +38,8 @@ const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 const GRACE: Duration = Duration::from_secs(3);
 
-/// The files that matter: every `.bx` file and `binx.json` under `root`,
-/// with when each last changed and its size.
+/// The files that matter: every `.bx` file and `binx.json` under `root`, and
+/// what is in a folder `c` (C code, src/native.rs), with when each last changed and its size.
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
     let mut out = BTreeMap::new();
     let mut dirs = vec![root.to_path_buf()];
@@ -58,7 +58,12 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, (SystemTime, u64)> {
                 {
                     dirs.push(path);
                 }
-            } else if name.ends_with(".bx") || name == pkg::MANIFEST {
+            } else if name.ends_with(".bx")
+                || name == pkg::MANIFEST
+                || path
+                    .strip_prefix(root)
+                    .is_ok_and(|p| p.iter().any(|part| part == crate::native::FOLDER))
+            {
                 let changed = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 out.insert(path, (changed, meta.len()));
             }
@@ -270,17 +275,25 @@ mod tests {
         fs::create_dir_all(d.join(".git")).unwrap();
         fs::write(d.join("app.bx"), "a").unwrap();
         fs::write(d.join("lib/tax.bx"), "b").unwrap();
+        fs::create_dir_all(d.join("lib/c")).unwrap();
+        fs::write(d.join("lib/c/tax.c"), "b").unwrap();
+        fs::write(d.join("lib/notes.txt"), "b").unwrap();
         fs::write(d.join(".git/x.bx"), "hidden").unwrap();
         fs::write(d.join("notes.txt"), "not code").unwrap();
         let a = snapshot(&d);
-        assert_eq!(a.len(), 2);
+        assert_eq!(a.len(), 3);
         fs::write(d.join("lib/tax.bx"), "bb").unwrap();
+        fs::write(d.join("lib/c/tax.c"), "bb").unwrap();
+        fs::write(d.join("lib/notes.txt"), "bb").unwrap();
         fs::remove_file(d.join("app.bx")).unwrap();
         fs::write(d.join("new.bx"), "c").unwrap();
         let b = snapshot(&d);
         let mut c = changed(&a, &b, &d);
         c.sort();
-        assert_eq!(c, ["app.bx (removed)", "lib/tax.bx", "new.bx"]);
+        assert_eq!(
+            c,
+            ["app.bx (removed)", "lib/c/tax.c", "lib/tax.bx", "new.bx"]
+        );
         let _ = fs::remove_dir_all(&d);
     }
 }

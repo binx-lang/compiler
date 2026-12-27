@@ -52,7 +52,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing, 
 | `and` / `or` / `not` | Boolean logic. `and` and `or` short-circuit. |
 | `import` | Loads a module: `import http` or `import shapes`. |
 | `spawn` | Runs a function call as a new lightweight process. |
-| `extern` | Declares a function implemented in C. Allowed only in the standard library. |
+| `extern` | Declares a function implemented in C, in the folder `c` ([Using C libraries](c-libraries.md)). |
 
 Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type` or `enum` only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
 

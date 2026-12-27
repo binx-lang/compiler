@@ -1,0 +1,40 @@
+extern fn add(a: Int, b: Int) -> Int
+extern fn half(x: Float) -> Float
+extern fn is_even(n: Int) -> Bool
+extern fn shout(text: String) -> String
+extern fn turned(data: Bytes) -> Bytes
+extern fn first_number(text: String) -> Int?
+extern fn root(x: Float) -> Float?
+extern fn flag(n: Int) -> Bool?
+extern fn after(text: String, sep: String) -> String?
+extern fn seen(n: Int?, x: Float?, b: Bool?, s: String?, d: Bytes?) -> String
+extern fn count_up()
+extern fn counted() -> Int
+extern fn bad_text() -> String
+extern fn nothing() -> Bytes
+extern fn crash()
+
+fn all() {
+  print("{add(2, 40)} {half(5.0)} {is_even(4)} {is_even(5)}")
+  print(shout("bonjour montréal"))
+  print("[{shout("")}]")
+  print(turned("abc".to_bytes()).to_string() ?? "?")
+  print("{turned("".to_bytes()).len()}")
+  print("{first_number("order 42") ?? -1} {first_number("none") ?? -1}")
+  print("{root(9.0) ?? -1.0} {root(-1.0) ?? -1.0}")
+  print("{flag(1) ?? false} {flag(0) ?? true} {flag(-1) ?? true}")
+  print("{after("city=Laval", "=") ?? "none"} {after("city", "=") ?? "none"}")
+  print(seen(1, 2.5, true, "hi", "xyz".to_bytes()))
+  print(seen(none, none, none, none, none))
+  print("{shout("x".repeat(100_000)).len()}")
+  for i in 0..1000 {
+    count_up()
+  }
+  print("{counted()}")
+}
+
+fn wrong(which: String) {
+  if which == "text" { print(bad_text()) }
+  if which == "nothing" { print("{nothing().len()}") }
+  if which == "crash" { crash() }
+}

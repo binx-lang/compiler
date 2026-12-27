@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Packages can bring C code** ([Using C libraries](docs/c-libraries.md)): `extern fn shrink_jpeg(photo: Bytes, width: Int) -> Bytes?`, with the C in the package's folder `c`. Only plain values cross over, copied and checked, and C that doesn't match its declaration doesn't compile. Nothing gets in unseen: a project allows it in `"permissions"`, or refuses it from every package with `"c": "forbidden"`. `binx.lock` covers the C files, the sandbox holds them, and `binx test --sanitize address` finds their memory mistakes.
 - **Databases answer faster**, measured on Linux with the same work in each: a list of 5,000 rows from MySQL takes 15% less time, a single row from PostgreSQL 7% less, and one from SQLite 13% less.
 - **Sending a value hands it over instead of copying it** ([docs](docs/concurrency.md#channels)), when nothing reads it afterwards. Sending and receiving a type with lists in it takes less than half the time. Nothing to change in a program.
 - **`@inline` works in all compiled code** ([docs](docs/attributes.md)) for a small calculation, not only in number-crunching code.

@@ -1625,7 +1625,9 @@ fn private_fn(shown: &str, module: &str, span: Span) -> Diag {
 
 /// Assembly symbol of a function.
 pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
-    if is_extern {
+    if is_extern && !crate::stdlib::STD.iter().any(|(m, _)| *m == module) {
+        crate::native::symbol(module, name)
+    } else if is_extern {
         format!("_{name}")
     } else if module.is_empty() && name == "main" {
         "_bx_main".into()

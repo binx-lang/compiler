@@ -305,6 +305,13 @@ pub fn build(root: &Path) -> Result<String, String> {
                 ("value".into(), s(fp)),
             ]));
         }
+        // C code of its own (src/native.rs): outside BinX's checks.
+        if crate::native::files(&p.dir).is_ok_and(|fs| fs.iter().any(|(n, _)| n.ends_with(".c"))) {
+            props.push(J::Obj(vec![
+                ("name".into(), s("binx:c-code")),
+                ("value".into(), s("true")),
+            ]));
+        }
         if !props.is_empty() {
             c.push(("properties".into(), J::Arr(props)));
         }

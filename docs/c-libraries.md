@@ -1,0 +1,195 @@
+# Using C libraries
+
+Most of what has been written for computers in fifty years is in C: image formats, hardware, science, the database nobody made a package for. A BinX package can bring C code and offer it as ordinary BinX functions. Whoever uses the package never sees any C. It's what an extension is to PHP, only much smaller.
+
+If BinX can already do it, write it in BinX: [BinX's checks don't reach inside C](#what-c-can-do-to-a-program).
+
+## A first package
+
+A package called `checksum`, with one C function. Its C files go in the folder `c`:
+
+```
+checksum/
+  binx.json
+  checksum.bx
+  c/checksum.c
+```
+
+`checksum.bx` declares the C function with `extern fn`, and offers a BinX function that uses it:
+
+```
+extern fn sum_bytes(data: Bytes) -> Int
+
+// The sum of every byte, as old file formats use it to notice damage.
+fn of(data: Bytes) -> Int {
+  sum_bytes(data)
+}
+```
+
+`c/checksum.c` has the function itself. `binx.h` is written by BinX:
+
+```c
+#include "binx.h"
+
+int64_t sum_bytes(binx_bytes data) {
+    int64_t sum = 0;
+    for (size_t i = 0; i < data.len; i++) sum += data.data[i];
+    return sum;
+}
+```
+
+A program uses it like any package:
+
+```
+import checksum
+
+fn main() {
+  print("{checksum.of("Montreal".to_bytes())}")   // 834
+}
+```
+
+An `extern fn` can only be called in the file that declares it, so a package always decides what it offers and how.
+
+**A project needs the package allowed.** `binx add` says that it brings C code and asks; the answer is in the project's `binx.json`, and without it nothing builds:
+
+```json
+"permissions": {
+  "checksum": ["c"]
+}
+```
+
+Your own project can have C too, in its own folder `c` next to `binx.json`. It needs no permission.
+
+## What crosses over
+
+Only plain values. `binx.h` has the exact shape each of your functions must have, taken from the `extern fn` lines, so **C that doesn't agree with its declaration doesn't compile**.
+
+| In BinX | As a parameter in C | As the result in C |
+|---|---|---|
+| `Int` | `int64_t` | `int64_t` |
+| `Float` | `double` | `double` |
+| `Bool` | `bool` | `bool` |
+| `String` | `binx_text`: `data` and `len`, with a 0 after the text | `binx_result` |
+| `Bytes` | `binx_bytes`: `data` and `len`, no 0 after them | `binx_result` |
+| `Int?`, `Float?`, `Bool?` | a pointer, `NULL` for `none` | returns `bool` (is there a value?) and writes it through a last parameter |
+| `String?`, `Bytes?` | as above, with `data` `NULL` for `none` | `binx_result`, `binx_none()` for `none` |
+| nothing | | `void` |
+
+Lists, Maps and your own types don't cross: send their parts, or JSON.
+
+**Giving text or bytes back**: `binx_give(data, len)` copies them. What you allocated stays yours to free:
+
+```c
+binx_result shout(binx_text text) {
+    char *big = malloc(text.len + 1);
+    for (size_t i = 0; i < text.len; i++) big[i] = toupper((unsigned char)text.data[i]);
+    binx_result answer = binx_give(big, text.len);
+    free(big);
+    return answer;
+}
+```
+
+**Something that can be missing** is a `?`, and failures are made in BinX, where the message belongs:
+
+```c
+bool first_number(binx_text text, int64_t *found) {
+    const char *p = text.data;
+    while (*p && !isdigit((unsigned char)*p)) p++;
+    if (!*p) return false;
+    *found = strtoll(p, NULL, 10);
+    return true;
+}
+```
+
+```
+extern fn first_number(text: String) -> Int?
+
+fn order_number(subject: String) -> Int! {
+  match first_number(subject) {
+    some(n) -> n
+    none -> Invalid("there's no order number in \"{subject}\"")
+  }
+}
+```
+
+**What BinX checks** when C answers: a `String` must be UTF-8, and a type without `?` must have a value. If not, the process stops with a message that names the function. For text you can't be sure of, declare `Bytes` and use `to_string()`.
+
+**What the C must keep to**: read what it's given, never write to it, and don't keep a pointer to it after returning. Copy what you need later.
+
+## Settings
+
+In the package's own `binx.json`, all optional:
+
+```json
+"c": {
+  "libraries": ["z"],
+  "defines": ["WIDTH=8"],
+  "parallel": true
+}
+```
+
+| Setting | What it does |
+|---|---|
+| `"libraries"` | Libraries installed on the computer, by the name after `-l`: `"z"` is zlib. The program can then only be built on the system it's for, not with `--target`. To avoid that, put the library's own `.c` files in `c/` |
+| `"defines"` | Names the C code is compiled with, like `-D` |
+| `"parallel"` | `true`: these functions may run on several cores at once. Without it they run **one at a time**, because much C keeps things in shared variables. Set it when every function works only with what it's given |
+
+There's no setting for other compiler options: some of them run programs, and a package mustn't do that while you build.
+
+**A long call keeps its core.** While C runs, BinX can't let another process have a turn on that core. The other cores go on.
+
+## A library that's installed: zlib
+
+```json
+{
+  "name": "adler",
+  "edition": "2027",
+  "c": {"libraries": ["z"], "parallel": true}
+}
+```
+
+```
+extern fn adler(data: Bytes) -> Int
+
+fn of(data: Bytes) -> Int {
+  adler(data)
+}
+```
+
+```c
+#include <zlib.h>
+#include "binx.h"
+
+int64_t adler(binx_bytes data) {
+    return (int64_t)adler32_z(adler32(0, NULL, 0), data.data, data.len);
+}
+```
+
+`adler.of("Montreal".to_bytes())` is `242615107`, computed by zlib.
+
+## What C can do to a program
+
+BinX code can't corrupt memory. C can, and nothing written in C is held by BinX's rules. So:
+
+| Risk | What holds it |
+|---|---|
+| C that comes in without you noticing | `binx add` asks, `binx.json` must allow it, and `binx check --permissions` lists every C function. `binx sbom` marks packages with C code |
+| Someone changing the C later | `binx.lock`'s checksum covers every file in `c/`, and the build uses no others from the package |
+| C doing what the package may not (`"permissions"`) | [The sandbox](sandbox.md). C can call the system by itself, so `"permissions"` can't stop it. The sandbox is the system's own, and holds C too |
+| A mistake with memory | `binx test --sanitize address` watches the package's C as well, and names the line. Without it, a crash says whose C it was |
+
+**A crash in C stops the whole program**, not one process: it may have damaged any of its memory.
+
+**To have no C from packages at all**, for a program where that matters:
+
+```json
+"c": "forbidden"
+```
+
+Any package that brings some then stops the build, whatever `"permissions"` says. If your project has C of its own and settings for it, write `"c": {"packages": "forbidden"}`.
+
+## Not yet
+
+- **C++, Rust and assembly** in `c/`: only `.c` files are compiled.
+- **C calling back into BinX**, and handles that live in C between calls (a pointer can't cross; keep a table in C and give its number).
+- **The interpreter and the playground** have no C: use `binx run` or `binx build`.
