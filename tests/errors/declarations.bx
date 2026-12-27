@@ -494,3 +494,14 @@ type Order {
 fn main() {
   print(Order().cents)
 }
+
+// case: `assert_eq` cannot compare Int? and String
+fn main() {
+  let xs = [5]
+  assert_eq(xs.first(), "5")
+}
+
+// case: both sides are `none`
+fn main() {
+  assert_eq(none, none)
+}

@@ -1,0 +1,49 @@
+// native
+/*
+  What the function of a transaction gives, `db.transaction` gives; and one that
+  gives nothing goes in the same place.
+*/
+
+import fs
+import sqlite
+
+type Order {
+  id: Int
+  city: String
+}
+
+fn count(db: sqlite.Conn) -> Int! {
+  db.query("select id, city from orders").len()
+}
+
+fn main() -> ! {
+  for db in [sqlite.open(":memory:")?, sqlite.pool("{fs.temp_dir()}/a.db", 2)?] {
+    db.exec("create table orders (id integer primary key, city text not null)")
+    let city = "Laval"
+
+    let id = db.transaction(fn(tx) -> Int! {
+      tx.insert("insert into orders (city) values ({city})")
+    })
+    print("id {id}")
+
+    let order = db.transaction_with("immediate", fn(tx) -> Order! {
+      let id = tx.insert("insert into orders (city) values ({"Montreal"})")
+      Order(id, "Montreal")
+    })
+    print("{order.id} {order.city}")
+
+    db.transaction(fn(tx) -> ! {
+      tx.exec("update orders set city = {"Longueuil"} where id = {1}")
+    })
+
+    let wrong = db.transaction(fn(tx) -> Int! {
+      let _ = tx.insert("insert into orders (city) values ({city})")
+      return Invalid("too late")
+    }) catch e {
+      print(e.message)
+      -1
+    }
+    print("{wrong}, {count(db)} orders")
+    db.close()
+  }
+}

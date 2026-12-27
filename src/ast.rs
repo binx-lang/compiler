@@ -27,7 +27,8 @@ pub struct Program {
     /// `money`, `import util` is module `money$util` (src/pkg.rs). Per
     /// module: name as written -> module name.
     pub aliases: HashMap<String, HashMap<String, String>>,
-    /// Copied literal -> its original (see `Module::twins`).
+    /// Copied literal -> its original (see `Module::twins`). The comparison
+    /// that an `assert_eq` makes is its own.
     pub twins: HashMap<usize, usize>,
     /// Check only the bodies of generic code, each `T` standing for a type
     /// nothing is known about (generics.rs, `written`).

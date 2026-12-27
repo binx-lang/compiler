@@ -1482,7 +1482,7 @@ int64_t bx_net_listen(const BxStr *address, int64_t port) {
         if (p) bx_err_put(p, bx_str_from(bx_act_why(), (int64_t)strlen(bx_act_why())));
         return PORT_REFUSED;
     }
-    return bx_fd_handle(raw_listen(address, port));
+    return bx_fd_opened(bx_fd_handle(raw_listen(address, port)));
 }
 
 // The port a listener has: the one it asked for, or got when it asked for 0.
@@ -1566,7 +1566,7 @@ int64_t bx_net_accept(int64_t h) {
     int64_t c = raw_accept(fd);
     // Waiting, but closed meanwhile by another process: see bx_fd_kick.
     if (c == -2 && bx_fd_of(h) < 0) bx_fd_kick(fd);
-    return c >= 0 ? bx_fd_handle(c) : c;
+    return c >= 0 ? bx_fd_opened(bx_fd_handle(c)) : c;
 }
 
 // What a read gives when it has nothing, and why (bx_io_broken).
@@ -1772,7 +1772,7 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
         return -5;
     }
     int64_t sim = bx_simnet_connect(host, port);
-    if (sim != -3) return sim;
+    if (sim != -3) return bx_fd_opened(sim);
     signal(SIGPIPE, SIG_IGN);
     struct sockaddr_storage addrs[16];
     socklen_t lens[16];
@@ -1794,7 +1794,7 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
     }
     bx_fd_register(fd);
     if (i + 1 < naddrs) pending_put(fd, addrs, lens, i + 1, naddrs);
-    return bx_fd_handle(fd);
+    return bx_fd_opened(bx_fd_handle(fd));
 }
 
 /*

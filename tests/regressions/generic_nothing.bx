@@ -1,0 +1,47 @@
+/*
+  `fn(Int) -> T!` takes a function that gives nothing but may fail, too: T is
+  nothing then. "Nothing here tells what T is", it said.
+*/
+
+fn within[T](work: fn(Int) -> T!) -> T! {
+  let out: T! = work(5)
+  match out {
+    err(e) -> print("rollback: {e.message}")
+    _ -> print("commit")
+  }
+  out
+}
+
+type Order {
+  id: Int
+}
+
+fn fails() -> ! {
+  within(fn(n) -> ! {
+    return Invalid("no {n}")
+  })
+  print("never here")
+}
+
+fn main() -> ! {
+  let id = within(fn(n) -> Int! {
+    n + 1
+  })
+  print("{id}")
+  let order = within(fn(n) -> Order! {
+    Order(n)
+  })
+  print("{order.id}")
+  within(fn(n) -> ! {
+    print("{n}")
+  })
+  fails() catch e {
+    print("caught: {e.message}")
+  }
+  let late: Int = within(fn(n) -> Int! {
+    return NotFound("gone {n}")
+  }) catch NotFound {
+    0
+  }
+  print("{late}")
+}

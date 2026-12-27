@@ -159,6 +159,16 @@ db.transaction(fn(tx: sqlite.Conn) -> ! {
 })?
 ```
 
+What the function gives, `transaction` gives, once everything is saved:
+
+```binx
+let id = db.transaction(fn(tx) -> Int! {
+  let id = tx.insert("insert into orders (city) values ({city})")
+  tx.exec("update stock set left = left - 1 where item = {"latte"}")
+  id
+})
+```
+
 `transaction_with(mode, work)` chooses how it starts: `"deferred"` (the default: locks when first needed), `"immediate"` (takes the write lock at once, the usual choice for writes: two writers then never fail halfway with a lock conflict) or `"exclusive"`.
 
 By hand, use `begin()`, `commit()` and `rollback()`, and `in_transaction()` to know where you are. Savepoints mark a point inside a transaction to go back to:

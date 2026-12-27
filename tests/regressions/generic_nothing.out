@@ -1,0 +1,10 @@
+commit
+6
+commit
+5
+5
+commit
+rollback: no 5
+caught: no 5
+rollback: gone 5
+0

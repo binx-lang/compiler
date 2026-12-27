@@ -4060,7 +4060,8 @@ impl<'a> Gen<'a> {
                         _ => None,
                     };
                     let gives = refs == 1 && (ov || from.is_some());
-                    self.load_imm("x2", refs | (gives as i64) << 1);
+                    let open = refs == 1 && self.chk.holds_open(item);
+                    self.load_imm("x2", refs | (gives as i64) << 1 | (open as i64) << 2);
                     let site = self.call_site();
                     self.body.push_str(&ccall_text_at("_bx_chan_send", &site));
                     self.emit("cmp x0, #1");
@@ -5055,6 +5056,11 @@ impl<'a> Gen<'a> {
             // It may hold a connection, the new process's from now on.
             if self.chk.holds_conn(self.ty(a)) {
                 mask |= 1 << (8 + i);
+            }
+            // Or a file, or a function that copied one: no longer only the
+            // spawner's.
+            if self.chk.holds_open(self.ty(a)) {
+                mask |= 1 << (24 + i);
             }
         }
         // A function of the standard library acts for whoever starts it

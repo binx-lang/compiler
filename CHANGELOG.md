@@ -7,6 +7,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Language
 
 - **Changing a value inside a Map or a list no longer copies it**: `var lines = by_city[city] ?? []`, `lines.push(order)`, `by_city[city] = lines` takes the list out and puts it back. Grouping 40,000 values took 17 seconds, and takes 1 ms. The same for a function that starts with `var out = xs`: 40,000 calls of `m = put(m, k)` went from 15 seconds to 1 ms. ([how it works](docs/memory.md))
+- **`let id = db.transaction(fn(tx) -> Int! { ... })`** ([docs](docs/sqlite.md#transactions)): a transaction gives what its function gives, like Laravel's `DB::transaction`. One that gives nothing is written as before.
+- **A generic function takes one that gives nothing** ([docs](docs/generics-and-interfaces.md#generic-functions)): a `fn() -> !` where a `fn() -> T!` is asked for.
+- **`assert_eq` compares optionals** ([docs](docs/testing.md)): `assert_eq(xs.first(), 5)`, `assert_eq(find(7), none)`. A test had to write `xs.first() ?? 0`, which hides a `none`.
+- **What a process forgot to close is closed when it ends** ([docs](docs/concurrency.md#crashes-stay-inside-their-process)), also when it ends normally: connections and files it opened and never handed on. They stayed open until the program ended, and what was written to such a file only reached it then.
+- **Under a seed, timers go off while another process computes**: a 30 ms limit took 9,940 virtual ms.
 - **A constant of another file** that is a list or a Map (`names.CITIES.contains(x)`) was made again at each use and never freed. It's made once, as one of the file itself.
 - **A field's default can use names listed in an import**: with `import kinds.{Stats}`, `stats: Stats = Stats()` works. It said "calling `Stats` isn't" a fixed value.
 - A program with about ten or more constants that are lists, which also sends values it made between processes, could fail to build ("symbol 'Lkept8' is already defined").

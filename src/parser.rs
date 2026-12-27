@@ -392,10 +392,11 @@ impl Parser {
                     sides.push((v, InterpPart::Expr(copy)));
                     continue;
                 }
-                // `[]` and `{}` get their type from the other side.
+                // `[]`, `{}` and `none` get their type from the other side.
                 let empty = match &v.kind {
                     ExprKind::List(items) if items.is_empty() => "[]",
                     ExprKind::Map(entries) if entries.is_empty() => "{}",
+                    ExprKind::None => "none",
                     _ => "",
                 };
                 if !empty.is_empty() {
@@ -421,6 +422,8 @@ impl Parser {
             let (r, r2) = sides.pop().unwrap();
             let (l, l2) = sides.pop().unwrap();
             let ne = self.node(ExprKind::Binary(BinOp::Ne, Box::new(l), Box::new(r)), span);
+            // Its own twin: a comparison that takes optionals too.
+            self.twins.push((ne.id, ne.id));
             let (l, r) = (l2, r2);
             let msg = self.node(
                 ExprKind::Interp(vec![

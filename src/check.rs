@@ -1056,7 +1056,7 @@ impl Checked {
         while let Some(t) = todo.pop() {
             match t {
                 Type::Struct(sid) if seen.insert(*sid) => {
-                    if conn_bit(&self.structs[*sid].name) != 0 {
+                    if conn_bit(&self.structs[*sid].name) & !OPEN_OTHER != 0 {
                         return true;
                     }
                     todo.extend(self.structs[*sid].fields.iter().map(|(_, t)| t));
@@ -1076,12 +1076,47 @@ impl Checked {
     }
 }
 
+impl Checked {
+    /// May a value of type `t` hold something open: a connection, a listener
+    /// or a file? (A function may, among what it copied.) Sending one, or
+    /// spawning with it, leaves it to others too (handed_on, runtime/sched.c).
+    pub fn holds_open(&self, t: &Type) -> bool {
+        let mut todo = vec![t];
+        let mut seen = HashSet::new();
+        while let Some(t) = todo.pop() {
+            match t {
+                Type::Func(..) => return true,
+                Type::Struct(sid) if seen.insert(*sid) => {
+                    if conn_bit(&self.structs[*sid].name) != 0 {
+                        return true;
+                    }
+                    todo.extend(self.structs[*sid].fields.iter().map(|(_, t)| t));
+                }
+                Type::Enum(eid) => {
+                    for &sid in &self.enums[*eid].cases {
+                        if seen.insert(sid) {
+                            todo.extend(self.structs[sid].fields.iter().map(|(_, t)| t));
+                        }
+                    }
+                }
+                Type::List(x) | Type::Opt(x) | Type::Map(_, x) => todo.push(x),
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+/// The bit of a type whose first field is another open handle.
+const OPEN_OTHER: u64 = 1 << 61;
+
 /// Is it a connection, `net.Conn` or `tls.Conn`? The bit that says so in its
 /// descriptor's mask (CONN_NET and CONN_TLS in runtime/bx.h), else 0.
 pub fn conn_bit(name: &str) -> u64 {
     match name {
         "net.Conn" => 1 << 63,
         "tls.Conn" => 1 << 62,
+        "fs.File" | "net.Listener" => OPEN_OTHER,
         _ => 0,
     }
 }
@@ -3878,6 +3913,14 @@ impl Checker {
             (TypeExpr::Res(Some(x), _), _) => {
                 let inner = self.result_of(t).unwrap_or(t);
                 self.learn(x, inner, params, found);
+                // `fn(Conn) -> T!`, given a `fn(Conn) -> !`: T is nothing,
+                // and `T!` is `!`. (Not for a plain `T`, which is a value.)
+                let named = |p: &TypeParam| matches!(&**x, TypeExpr::Named(n, _) if *n == p.name);
+                if self.result_of(t) == Some(&Type::Unit) {
+                    if let Some(i) = params.iter().position(named) {
+                        found[i].get_or_insert(Type::Unit);
+                    }
+                }
             }
             (TypeExpr::Received(x, _), Type::Enum(eid)) => {
                 if let Some(t) = self.received_inner.get(eid) {
@@ -6168,16 +6211,38 @@ impl Checker {
                         lt = rt.clone();
                     }
                 }
+                // `assert_eq(find(7), none)`, `assert_eq(xs.first(), 5)`: an
+                // optional and a value, or another optional.
+                let optional = |t: &Type| matches!(t, Type::Opt(_));
+                if self.twins.get(&e.id) == Some(&e.id)
+                    && lt != rt
+                    && (optional(&lt) || optional(&rt))
+                {
+                    let decimal = Type::Opt(Box::new(Type::Decimal));
+                    let float = Type::Opt(Box::new(Type::Float));
+                    if (lt == decimal && self.lit_as_decimal(r))
+                        || (lt == float && self.lit_as_float(r))
+                    {
+                        rt = lt.clone();
+                        self.wrap[r.id] = true;
+                    } else if optional(&lt) && compat(&rt, &lt).is_some() {
+                        self.fits(r, rt, &lt, "what was expected")?;
+                        rt = lt.clone();
+                    } else if optional(&rt) && compat(&lt, &rt).is_some() {
+                        self.fits(l, lt, &rt, "what it got")?;
+                        lt = rt.clone();
+                    }
+                }
                 let num = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Decimal);
                 let both =
                     |t: Type| compat(&lt, &t) == Some(false) && compat(&rt, &t) == Some(false);
+                let (a, b) = (self.tn(&lt), self.tn(&rt));
                 let bad = Diag::new(
-                    format!(
-                        "`{}` cannot be used with {} and {}",
-                        op.symbol(),
-                        self.tn(&lt),
-                        self.tn(&rt)
-                    ),
+                    if self.twins.get(&e.id) == Some(&e.id) {
+                        format!("`assert_eq` cannot compare {a} and {b}")
+                    } else {
+                        format!("`{}` cannot be used with {a} and {b}", op.symbol())
+                    },
                     e.span,
                 );
                 if let Some(help) = self.uncalled(l).or_else(|| self.uncalled(r)) {
@@ -6262,8 +6327,13 @@ impl Checker {
                         let ok = [Type::Int, Type::Float, Type::Decimal, Type::Bool, Type::Str, Type::Bytes].into_iter().any(&both);
                         // Types, enums, lists and Maps: field by field, item
                         // by item (`lists::lower` writes the function).
-                        let deep = lt == rt && matches!(lt, Type::Struct(_) | Type::Enum(_) | Type::List(_) | Type::Map(..));
+                        let deep = lt == rt
+                            && (matches!(lt, Type::Struct(_) | Type::Enum(_) | Type::List(_) | Type::Map(..))
+                                || matches!(lt, Type::Opt(_)) && self.twins.get(&e.id) == Some(&e.id));
                         if deep {
+                            if matches!(lt, Type::Opt(_)) && contains_never(&lt) {
+                                return Err(bad.help("both sides are `none`, and nothing says what they would hold: compare with a value that has a type"));
+                            }
                             if contains_never(&lt) {
                                 return Err(bad.help("both sides are empty, and nothing says what they would hold: compare with a list or a Map that has a type"));
                             }

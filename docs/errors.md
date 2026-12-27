@@ -1580,6 +1580,41 @@ error: a field's default must be a fixed value, and this isn't
   = help: a default is a literal, a constant, `none`, a list or map of them, an enum case, or a type built from them: the same every time. For a value worked out each time, write a function that builds the type
 ```
 
+### `assert_eq` cannot compare Int? and String
+
+```binx
+fn main() {
+  let xs = [5]
+  assert_eq(xs.first(), "5")
+}
+```
+
+```text
+error: `assert_eq` cannot compare Int? and String
+ --> app.bx:3:3
+  |
+3 |   assert_eq(xs.first(), "5")
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: only values of the same type can be compared; `"1" == 1` is always an error in BinX
+```
+
+### `assert_eq` cannot compare none and none
+
+```binx
+fn main() {
+  assert_eq(none, none)
+}
+```
+
+```text
+error: `assert_eq` cannot compare none and none
+ --> app.bx:2:3
+  |
+2 |   assert_eq(none, none)
+  |   ^^^^^^^^^^^^^^^^^^^^^
+  = help: both sides are `none`, and nothing says what they would hold: compare with a value that has a type
+```
+
 ## enum_texts
 
 ### `Paid` and `Done` have the same text, "paid"

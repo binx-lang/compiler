@@ -965,15 +965,16 @@ static void file_free(File *f) {
 
 static int flush(File *f);
 
-// Process `p` crashed or was stopped: flush and close the files it used
-// last, so what it wrote isn't lost and no file stays open.
+// Process `p` ended: flush and close the files it used last (all of them if
+// it crashed or was stopped, else what it forgot: bx_fd_forgotten), so what
+// it wrote isn't lost and no file stays open.
 static void close_owned(uint64_t p) {
     int64_t hi = atomic_load(&files_hi);
     for (int64_t fd = 0; fd <= hi; fd++) {
         if (!__atomic_load_n(&files[fd], __ATOMIC_RELAXED)) continue;
         bx_lock(&file_locks[fd]);
         File *f = files[fd];
-        if (f && f->owner == p) {
+        if (f && f->owner == p && bx_fd_forgotten(fd, p)) {
             if (f->writing) flush(f);
             __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
             bx_fd_retire(fd);
@@ -1085,7 +1086,7 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     bx_lock(&file_locks[fd]);
     __atomic_store_n(&files[fd], f, __ATOMIC_RELAXED);
     bx_unlock(&file_locks[fd]);
-    return bx_fd_handle(fd);
+    return bx_fd_opened(bx_fd_handle(fd));
 }
 
 #define LINES "read_block gives any bytes"
