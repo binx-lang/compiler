@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A type can't take the name of a built-in one**, also `Map`, `Channel`, `Received`, `Process` and `Json`: `type Map[K, V] { ... }` was accepted, and then `Map[K, V]` still meant the built-in one.
 - **Interfaces** ([docs](docs/generics-and-interfaces.md#interfaces)): `interface Cache { fn get(self, key: String) -> String?! }` says what a type must be able to do, `type FileCache implements Cache { ... }` says that one does, and a function that takes a `Cache` takes any of them. A forgotten function is an error with the line to add. `extend redis.Client implements Cache` works for types that aren't yours, and a call costs about as much as one on the type itself.
 - **Generics of your own** ([docs](docs/generics-and-interfaces.md#generics)): `type Page[T] { items: List[T] }`, `fn first_or[T](items: List[T], fallback: T) -> T`, enums and interfaces too. `[T: Number]`, `[T: Ordered]`, `[T: Key]` or `[T: YourInterface]` says what `T` must be able to do. Generic code is checked where it's written, and costs nothing at run time.
 - **`??` covers a value that may be missing and may fail** ([docs](docs/language.md#operators)): with `cache.get(key)` giving `String?!`, `cache.get(key) ?? "none"` is a `String` in both cases. Before, it was an error.

@@ -973,6 +973,13 @@ pub fn is_byte_method(c: &Callee) -> bool {
     }
 }
 
+/// Names that always mean the type BinX brings, so no program can declare
+/// its own. (`Byte` isn't here: it only means something inside `List[Byte]`.)
+const BUILT_IN: [&str; 13] = [
+    "Int", "Float", "Decimal", "Bool", "String", "Bytes", "List", "Map", "Channel", "Received",
+    "Process", "Json", "Error",
+];
+
 /// The built-in methods of values of type `t`.
 pub fn builtin_table(t: &Type) -> &'static [BuiltinMethod] {
     match t {
@@ -2120,17 +2127,23 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         tail_want: None,
     };
 
+    // Those with a type parameter aren't in `prog.types`: `type Map[K, V]`
+    // would be there, and `Map[K, V]` still mean the built-in one.
+    let mut generic: Vec<_> = prog.templates.types.values().collect();
+    generic.sort_by_key(|t| t.name_span.start);
+    for t in prog.types.iter().chain(generic) {
+        if BUILT_IN.contains(&t.name.as_str()) {
+            return Err(
+                Diag::new(format!("`{}` is a built-in type", t.name), t.name_span).help(format!(
+                    "built-in types ({}) keep their names: pick another name for your type",
+                    BUILT_IN.join(", ")
+                )),
+            );
+        }
+    }
+
     // Types: names first, so fields can refer to any type.
     for (i, t) in prog.types.iter().enumerate() {
-        if matches!(
-            t.name.as_str(),
-            "Int" | "Float" | "Decimal" | "Bool" | "String" | "Bytes" | "List" | "Error"
-        ) {
-            return Err(Diag::new(
-                format!("`{}` is a built-in type", t.name),
-                t.name_span,
-            ).help("built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type"));
-        }
         let key = qualify(&t.module, &t.name);
         if t.cases.is_some() {
             if c.struct_ids.contains_key(&key) || c.enum_ids.contains_key(&key) {

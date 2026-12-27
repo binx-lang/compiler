@@ -371,7 +371,7 @@ error: `Int` is a built-in type
   |
 1 | type Int {
   |      ^^^
-  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type
+  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Received, Process, Json, Error) keep their names: pick another name for your type
 ```
 
 ### type `User` is defined twice
@@ -898,7 +898,51 @@ error: `Bytes` is a built-in type
   |
 1 | type Bytes {
   |      ^^^^^
-  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type
+  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Received, Process, Json, Error) keep their names: pick another name for your type
+```
+
+### `Map` is a built-in type
+
+```binx
+type Map[K, V] {
+  keys: List[K]
+  values: List[V]
+}
+
+fn main() {
+  print("hi")
+}
+```
+
+```text
+error: `Map` is a built-in type
+ --> app.bx:1:6
+  |
+1 | type Map[K, V] {
+  |      ^^^
+  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Received, Process, Json, Error) keep their names: pick another name for your type
+```
+
+### `Process` is a built-in type
+
+```binx
+enum Process {
+  Brewing
+  Served
+}
+
+fn main() {
+  print("hi")
+}
+```
+
+```text
+error: `Process` is a built-in type
+ --> app.bx:1:6
+  |
+1 | enum Process {
+  |      ^^^^^^^
+  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Received, Process, Json, Error) keep their names: pick another name for your type
 ```
 
 ### there is no setting `@fast`
@@ -10859,7 +10903,7 @@ error: `Error` is a built-in type
   |
 1 | type Error {
   |      ^^^^^
-  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Json, Error) keep their names: pick another name for your type
+  = help: built-in types (Int, Float, Decimal, Bool, String, Bytes, List, Map, Channel, Received, Process, Json, Error) keep their names: pick another name for your type
 ```
 
 ### the arms of this `match` have different types: Int! and String!

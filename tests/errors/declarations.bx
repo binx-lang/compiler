@@ -222,6 +222,26 @@ fn main() {
   print("hi")
 }
 
+// case: `Map` is a built-in type
+type Map[K, V] {
+  keys: List[K]
+  values: List[V]
+}
+
+fn main() {
+  print("hi")
+}
+
+// case: `Process` is a built-in type
+enum Process {
+  Brewing
+  Served
+}
+
+fn main() {
+  print("hi")
+}
+
 // case: there is no setting `@fast`
 @fast
 fn add(a: Int, b: Int) -> Int {
