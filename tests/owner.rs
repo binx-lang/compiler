@@ -20,14 +20,27 @@ fn dir(name: &str) -> PathBuf {
 
 /// In its own BINX_HOME: another compiler of this version may have left its
 /// programs in the usual one.
-fn binx(d: &Path, home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_binx"))
-        .args(args)
+fn command(d: &Path, home: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_binx"));
+    c.args(args)
         .current_dir(d)
         .env("BINX_HOME", home)
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    c
+}
+
+fn binx(d: &Path, home: &Path, args: &[&str]) -> Output {
+    command(d, home, args).output().unwrap()
+}
+
+/// The program's `// test-env: NAME=value` lines: `priorities` shows who
+/// goes first on one worker, and with more of them the order may differ.
+fn asked_env(program: &Path) -> Vec<(String, String)> {
+    let src = std::fs::read_to_string(program).unwrap();
+    src.lines()
+        .filter_map(|l| l.strip_prefix("// test-env: ")?.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect()
 }
 
 fn text(b: &[u8]) -> String {
@@ -60,11 +73,11 @@ fn all_of(folder: &str) {
         for _ in 0..4 {
             s.spawn(|| {
                 while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let o = binx(
-                        &d,
-                        &home,
-                        &["run", &format!("{name}.bx"), "--sanitize", "owner"],
-                    );
+                    let file = format!("{name}.bx");
+                    let o = command(&d, &home, &["run", &file, "--sanitize", "owner"])
+                        .envs(asked_env(&d.join(&file)))
+                        .output()
+                        .unwrap();
                     let want = std::fs::read(d.join(format!("{name}.out"))).unwrap();
                     let err = text(&o.stderr);
                     if o.stdout != want

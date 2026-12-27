@@ -1629,6 +1629,7 @@ A channel is a shared FIFO queue of messages of one type.
 | `channel_named(name)` | the program's one channel with that name, made on first use; every later call from any process gives the same channel |
 | `ch.send(x)` | adds a deep copy of `x` at the end |
 | `ch.receive()` | `T?`: takes the first message, waiting while the channel is open and empty; `none` once it is closed and empty |
+| `ch.send_within(x, ms)` | `Bool`: as `send`, waiting at most `ms` milliseconds for room (`ms <= 0`: not at all). `true` once the message is in the channel; `false` if it stayed full, and then nothing was sent |
 | `ch.receive_within(ms)` | `Received[T]`: `Message(x)` with the first message, waiting at most `ms` milliseconds for it; `Closed` once the channel is closed and empty; `TimedOut` if nothing came in time (`ms <= 0` takes only what is already there). When both hold, the answer is `Closed` |
 | `r.value()` | on a `Received[T]`, `T?`: the message, or `none` for `TimedOut` and `Closed` |
 | `ch.close()` | closes the channel; closing a closed channel does nothing |

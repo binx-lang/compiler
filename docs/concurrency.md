@@ -53,6 +53,7 @@ fn main() {
 | `ch.receive() -> T?` | Waits for the next message. `none` once the channel is closed and empty. |
 | `let ch: Channel[T] = channel_named("mailer")` | The channel with that name, shared by the whole program: made by the first call, the same one after. See [names](#names-find-a-service-after-it-restarts). |
 | `ch.receive_within(ms)` | The same, but waits at most `ms` milliseconds, and answers `Message(x)`, `TimedOut` or `Closed`. See [time limits](#time-limits-dont-wait-forever). |
+| `ch.send_within(x, ms) -> Bool` | The same as `send`, but waits at most `ms` milliseconds for room: `false` when the channel stayed full, and then nothing was sent. See [channels with a size](#channels-with-a-size-a-slow-reader-slows-the-writer). |
 | `for x in ch` | Receives until the channel is closed and empty |
 | `ch.close()` | No more messages. Waiting receivers wake up with `none`. |
 
@@ -110,6 +111,7 @@ A process waiting for something that never comes is stuck, and nobody notices. T
 | Wait | With a time limit |
 |---|---|
 | `ch.receive()` | `ch.receive_within(5000)`: `Message(x)`, `TimedOut` or `Closed` |
+| `ch.send(x)`, on a full channel | `ch.send_within(x, 50)`: `true` when it went in, `false` when there was no room in time |
 | `p.wait()` (a process) | `p.wait_within(5000)`: `none` if it's still running (it keeps running; `stop` it if it should end) |
 | `conn.read()` (`net`, `tls`) | `conn.read_within(5000)`: `none` if nothing arrived; the connection stays open |
 
@@ -151,6 +153,18 @@ for order in jobs {
 ```
 
 - A sender waits only while the channel is full, and goes on as soon as a reader takes a message. Waiting senders are woken in the order they began to wait, and one that finds its room already taken by another process keeps its place in the line.
+- **When waiting isn't an option**, `ch.send_within(x, ms)` gives up after `ms` milliseconds, and says so. With `0` it doesn't wait at all. So one visitor with a slow connection can't hold up a whole chat room:
+
+  ```
+  // Everybody in the room gets the message. Who can't keep up has to leave.
+  for visitor in room {
+    if not visitor.messages.send_within(message, 0) {
+      visitor.connection.stop()
+    }
+  }
+  ```
+
+  The answer must be used, as any answer: a message that didn't go in is never lost in silence. On a closed channel it fails, like `send`.
 - Closing the channel wakes waiting senders: their `send` fails, as any send on a closed channel does. A waiting sender can be stopped (`p.stop()`) like any waiting process.
 - A channel that's full while nobody will ever read it is a [deadlock](#deadlock-detection), reported as such.
 - `channel(0)` or a negative size stops the program: `a channel's size must be at least 1`.
@@ -399,7 +413,7 @@ fn main() {
 - When a child crashes, or is stopped by a [memory limit](#memory-limits-a-runaway-process-is-stopped) (its own or its group's), it's started again: the same function, with the arguments it was first given (a `Process` keeps its own copy of them; `p.restart()` does this by hand).
 - `supervise` returns `Finished` once no child is left to run: each has finished normally or was stopped on purpose.
 - **It gives up when restarting doesn't help:** after 5 restarts within 10 seconds it stops restarting and returns `Crashed`, with the last crash. Something is wrong that a restart won't fix (the database is gone, the config is broken), and looping forever would hide it. `process.supervise_with(children, max_restarts, seconds)` sets your own limit.
-- **When it gives up, it stops the other children too**, with the reason `its supervisor gave up`, so nothing is left running half-alone.
+- **When it gives up, it stops the other children too**, with the reason `its supervisor gave up`, so nothing is left running half-alone. The same when the supervisor itself is stopped (`stop`, a link, a memory limit): its children stop with the reason `its supervisor was stopped`.
 - A child stopped on purpose (`stop`, or a [link](#links-processes-that-live-and-die-together)) isn't restarted: that was a decision, not a fault. If it goes over its memory limit after it was asked to stop, it stays stopped.
 - **Trees:** run a supervisor in a process of its own, and `panic` when it gives up, to have a supervisor above restart the whole group.
 

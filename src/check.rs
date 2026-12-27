@@ -303,6 +303,8 @@ pub enum Callee {
     ChanNamed(Type),
     ChanSend,
     ChanRecv,
+    /// `ch.send_within(x, ms)`: did it go in?
+    ChanSendWithin,
     /// `ch.receive_within(ms)`.
     ChanRecvWithin,
     /// `.value()` on what `receive_within` answered: the message, or none.
@@ -1674,6 +1676,9 @@ fn method_example(name: &str) -> &'static str {
         "send" => "e.g. `jobs.send(job)`",
         "receive" => "e.g. `let job = jobs.receive()`",
         "receive_within" => "e.g. `jobs.receive_within(5000)` (waits at most 5 seconds)",
+        "send_within" => {
+            "e.g. `if not jobs.send_within(job, 50) { ... }` (waits at most 50 ms for room)"
+        }
         _ => "e.g. `jobs.close()`",
     }
 }
@@ -6959,11 +6964,15 @@ impl Checker {
                         let item = (**item).clone();
                         self.list_tool(e, recv, name, &item, args)?
                     }
-                    ("send" | "receive" | "receive_within" | "close", Type::Chan(item)) => {
+                    (
+                        "send" | "send_within" | "receive" | "receive_within" | "close",
+                        Type::Chan(item),
+                    ) => {
                         no_named(args)?;
                         let item = (**item).clone();
                         let (want, callee, ret) = match name.as_str() {
                             "send" => (1, Callee::ChanSend, Type::Unit),
+                            "send_within" => (2, Callee::ChanSendWithin, Type::Bool),
                             "receive" => (0, Callee::ChanRecv, Type::Opt(Box::new(item.clone()))),
                             "receive_within" => {
                                 (1, Callee::ChanRecvWithin, self.received_type(item.clone()))
@@ -6983,8 +6992,15 @@ impl Checker {
                                 &Type::Int,
                                 "the time limit (milliseconds)",
                             )?;
-                        } else if want == 1 {
+                        } else if want >= 1 {
                             self.coerce(&args[0].value, &item, "the message")?;
+                        }
+                        if want == 2 {
+                            self.coerce(
+                                &args[1].value,
+                                &Type::Int,
+                                "the time limit (milliseconds)",
+                            )?;
                         }
                         self.callees[e.id] = Some(callee);
                         ret
@@ -8289,7 +8305,7 @@ impl Checker {
                 }
                 Type::Chan(_) => matches!(
                     m.name.as_str(),
-                    "send" | "receive" | "receive_within" | "close"
+                    "send" | "send_within" | "receive" | "receive_within" | "close"
                 ),
                 Type::Proc => self.own_methods.contains(&format!("process.{}", m.name)),
                 _ => self

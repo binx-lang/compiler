@@ -489,9 +489,9 @@ struct Loaded {
     /// `@unchecked` settings in packages binx.json doesn't allow, ignored:
     /// (where it's written, the package).
     ignored: Vec<(diag::Span, String)>,
-    /// Where packages write `@inline`: how their author made them fast, and
+    /// Where packages write `@inline`, `@noinline` and `@cold`: how their author made them fast, and
     /// nothing for you to know at each build.
-    their_inlines: Vec<diag::Span>,
+    their_hints: Vec<diag::Span>,
     /// `@trusted` functions in packages: (where it's written, the package).
     vouched: Vec<(diag::Span, String)>,
     /// The packages each package uses, directly or not.
@@ -817,6 +817,10 @@ fn for_the_check(a: &ast::Attr) -> bool {
     )
 }
 
+/// They only say how code is compiled. A package's own aren't listed: how it
+/// is fast is its own business.
+const SPEED_HINTS: [&str; 3] = ["inline", "noinline", "cold"];
+
 fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
     let mut lines = Vec::new();
     if !sanitize().is_empty() {
@@ -858,7 +862,8 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         // (`@ignorable` and `@sql` change what's accepted, not what the
         // program does.)
         let theirs = |a: &ast::Attr| {
-            a.name == "inline" && l.their_inlines.iter().any(|s| s.start == a.span.start)
+            SPEED_HINTS.contains(&a.name.as_str())
+                && l.their_hints.iter().any(|s| s.start == a.span.start)
         };
         for a in f.attrs.iter().filter(|a| !for_the_check(a) && !theirs(a)) {
             let args = if a.args.is_empty() {
@@ -1416,7 +1421,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // Modules of packages: their unused code isn't your build's problem.
     let mut pkg_modules: HashSet<String> = HashSet::new();
     let mut ignored: Vec<(diag::Span, String)> = Vec::new();
-    let mut their_inlines: Vec<diag::Span> = Vec::new();
+    let mut their_hints: Vec<diag::Span> = Vec::new();
     let mut vouched: Vec<(diag::Span, String)> = Vec::new();
     // (module name, path to show, source, is standard library, package or
     // None for your own code)
@@ -1528,11 +1533,15 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             for a in module.funcs.iter().filter_map(|f| f.attr("trusted")) {
                 vouched.push((a.span, pkg.clone()));
             }
-            their_inlines.extend(
+            their_hints.extend(
                 module
                     .funcs
                     .iter()
-                    .filter_map(|f| f.attr("inline"))
+                    .flat_map(|f| {
+                        f.attrs
+                            .iter()
+                            .filter(|a| SPEED_HINTS.contains(&a.name.as_str()))
+                    })
                     .map(|a| a.span),
             );
             if !p.allow_unchecked.contains(pkg) {
@@ -1898,7 +1907,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         checked,
         unused,
         ignored,
-        their_inlines,
+        their_hints,
         vouched,
         pkgs_used: project.as_ref().map(pkgs_used).unwrap_or_default(),
         failures: failure_report,

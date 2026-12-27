@@ -1,0 +1,140 @@
+/*
+  ch.send_within(x, ms): true when the message went in, false when the
+  channel stayed full for that long. Then nothing was sent, and the message
+  is still the sender's.
+*/
+
+import process
+import time
+
+type Line {
+  item: String
+  cents: List[Int]
+}
+
+fn line(n: Int) -> Line {
+  Line("latte {n}", [n, n * 2])
+}
+
+fn drain(c: Channel[Line]) -> String {
+  var seen: List[String] = []
+  while true {
+    match c.receive_within(0) {
+      Message(l) -> seen.push("{l.item} {l.cents[1]}")
+      _ -> break
+    }
+  }
+  seen.join(", ")
+}
+
+fn slow_reader(c: Channel[Int], out: Channel[Int], ms: Int) {
+  time.sleep(ms)
+  for n in c {
+    out.send(n)
+  }
+}
+
+fn waiter(c: Channel[Int], n: Int, ms: Int, out: Channel[String]) {
+  out.send(c.send_within(n, ms) ? "{n} went in" : "{n} gave up")
+}
+
+fn on_closed(c: Channel[Int]) {
+  if c.send_within(5, 1000) {
+    print("sent on a closed channel?")
+  }
+}
+
+fn full_and_not() {
+  // Room, no room, room again; with a value made here, and with a variable
+  // read afterwards.
+  let c: Channel[Line] = channel(2)
+  let mine = line(1)
+  print("{c.send_within(mine, 0)} {c.send_within(line(2), 0)} {c.send_within(line(3), 0)} {c.send_within(mine, 5)}")
+  print("still here: {mine.item} {mine.cents[0]}")
+  print(drain(c))
+
+  // The last use of a variable, refused and then taken.
+  let last = line(4)
+  let other = line(5)
+  let _ = c.send_within(other, 0)
+  let _ = c.send_within(line(6), 0)
+  if c.send_within(last, 1) {
+    print("no room, and it went in?")
+  }
+  print(drain(c))
+
+  // Without a size there is always room.
+  let open: Channel[Int] = channel()
+  var all = true
+  for n in 0..1000 {
+    all = open.send_within(n, 0) and all
+  }
+  print("always room: {all}")
+}
+
+fn waits_for_room() {
+  let c: Channel[Int] = channel(1)
+  let out: Channel[Int] = channel()
+  c.send(1)
+  spawn slow_reader(c, out, 30)
+  let start = time.now()
+  let sent = c.send_within(2, 10_000)
+  print("{sent}, in time: {start.since().in_ms() < 5000}, {out.receive() ?? 0} {out.receive() ?? 0}")
+  c.close()
+}
+
+// One that gives up leaves its place; the others keep theirs.
+fn in_turn() {
+  let c: Channel[Int] = channel(1)
+  let out: Channel[String] = channel()
+  c.send(0)
+  spawn waiter(c, 1, 10_000, out)
+  time.sleep(20)
+  spawn waiter(c, 2, 20, out)
+  time.sleep(20)
+  spawn waiter(c, 3, 10_000, out)
+  print(out.receive() ?? "")
+  time.sleep(20)
+  var got: List[String] = []
+  for _ in 0..3 {
+    got.push("{c.receive() ?? -1}")
+    if got.len() < 3 {
+      got.push(out.receive() ?? "")
+    }
+  }
+  print(got.join(", "))
+}
+
+fn how(p: Process) -> String {
+  let ended = match p.wait_within(5000) {
+    some(e) -> e
+    none -> return "still running"
+  }
+  match ended {
+    Finished -> "finished"
+    Stopped(_) -> "stopped"
+    Crashed(why) -> why.starts_with("send on a closed channel") ? "send on a closed channel" : why
+  }
+}
+
+fn stopped_and_closed() {
+  let c: Channel[Int] = channel(1)
+  c.send(0)
+  let out: Channel[String] = channel()
+  let p = spawn waiter(c, 1, 60_000, out)
+  time.sleep(10)
+  p.stop()
+  print("waiting, then {how(p)}")
+
+  let q = spawn on_closed(c)
+  time.sleep(10)
+  c.close()
+  print("closed meanwhile: {how(q)}")
+}
+
+fn main() {
+  full_and_not()
+  waits_for_room()
+  in_turn()
+  stopped_and_closed()
+}

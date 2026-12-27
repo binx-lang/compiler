@@ -1,0 +1,155 @@
+// native
+/*
+  A pool gives a connection back also when its statement fails: after as
+  many failures as it has connections, every later call waited for ever.
+
+  And waiting for a lock stops only the process that waits: SQLite slept on
+  the worker's thread, so with as many writers waiting as workers nothing
+  ran, not even the one that had the lock (5 s, then "database is locked").
+*/
+
+import fs
+import sqlite
+import time
+
+fn add(db: sqlite.Conn, out: Channel[String]) {
+  let done = db.transaction_with("immediate", fn(tx) -> ! {
+    let _ = tx.exec("update counters set n = n + 1")
+    time.sleep(1)
+  })
+  match done {
+    ok -> out.send("ok")
+    err(e) -> out.send(e.message)
+  }
+}
+
+fn failures_give_back(path: String) -> ! {
+  let db = sqlite.pool(path, 2)
+  let _ = db.run("create table codes (code text unique); insert into codes values ('latte')")
+  let same = "latte"
+  var failed = 0
+  for _ in 0..5 {
+    let _ = db.exec("insert into codes (code) values ({same})") catch Conflict {
+      failed += 1
+      0
+    }
+    let _ = db.run("insert into codes (code) values ('latte')") catch Conflict {
+      failed += 1
+      0
+    }
+    let _: List[Int] = db.query("select nothing from codes") catch Invalid {
+      failed += 1
+      []
+    }
+  }
+  let n: Int = db.one("select count(*) from codes")
+  print("{failed} failures, {n} code")
+  db.close()
+}
+
+fn many_writers(path: String) -> ! {
+  let db = sqlite.pool(path, 40)
+  let _ = db.run("create table counters (n integer); insert into counters values (0)")
+  let out: Channel[String] = channel()
+  let start = time.now()
+  for _ in 0..40 {
+    spawn add(db, out)
+  }
+  var good = 0
+  for _ in 0..40 {
+    let said = out.receive() ?? "nothing"
+    if said == "ok" {
+      good += 1
+    } else {
+      print(said)
+    }
+  }
+  let n: Int = db.one("select n from counters")
+  print("{good} of 40 wrote, counted {n}, in time: {start.since().in_ms() < 4000}")
+  db.close()
+}
+
+fn code_of(e: Error) -> String {
+  let kind = match e.kind {
+    Unavailable -> "Unavailable"
+    Conflict -> "Conflict"
+    _ -> "another kind"
+  }
+  "{kind} {e.fields["code"] ?? "-"} timeout: {e.fields["timeout"] ?? "no"}"
+}
+
+// Another connection has the lock, and doesn't let go of it in time.
+fn never_free(path: String) -> ! {
+  let owner = sqlite.open(path)
+  let _ = owner.run("create table lines (n integer); begin immediate; insert into lines values (1)")
+
+  let short = sqlite.open("{path}?busy_timeout=40")
+  let _ = short.exec("insert into lines values (2)") catch e {
+    print("exec: {code_of(e)}")
+    0
+  }
+  let _ = short.run("insert into lines values (2)") catch e {
+    print("run: {code_of(e)}")
+    0
+  }
+  // Reading goes on: the lock is for writing.
+  let n: Int = short.one("select count(*) from lines")
+  print("{n} lines seen")
+
+  // Its own time limit is shorter than the wait.
+  let limited = sqlite.open(path)?.with_timeout(40)
+  let _ = limited.exec("insert into lines values (2)") catch e {
+    print("limited: {code_of(e)}")
+    0
+  }
+  let _ = limited.run("insert into lines values (2)") catch e {
+    print("limited run: {code_of(e)}")
+    0
+  }
+  let _ = owner.run("rollback")
+
+  // The same connection and the same statement work afterwards.
+  print("{short.exec("insert into lines values (2)")} and {limited.exec("insert into lines values (3)")}")
+  short.close()
+  limited.close()
+  owner.close()
+}
+
+fn let_go(owner: sqlite.Conn) {
+  time.sleep(30)
+  let _ = owner.run("commit") catch e {
+    print(e.message)
+    0
+  }
+}
+
+// A script that has to wait in the middle goes on there: what came before
+// isn't done twice. A prepared statement keeps its values while it waits.
+fn goes_on(path: String) -> ! {
+  let owner = sqlite.open(path)
+  let _ = owner.run("create table steps (n integer); begin immediate")
+  let other = sqlite.open(path)
+  spawn let_go(owner)
+  let _ = other.run("create temp table seen (n integer); insert into seen values (1); insert into steps values (1); insert into steps values (2)")
+  let seen: Int = other.one("select count(*) from seen")
+  let steps: Int = other.one("select count(*) from steps")
+  print("{seen} seen, {steps} steps")
+
+  let _ = owner.run("begin immediate")
+  let add = other.prepare("insert into steps values (?)")
+  spawn let_go(owner)
+  let changed = add.apply(["7"])
+  add.release()
+  let last: Int = other.one("select max(n) from steps")
+  print("{changed} changed, last {last}")
+  other.close()
+  owner.close()
+}
+
+fn main() -> ! {
+  let folder = fs.temp_dir()?
+  failures_give_back("{folder}/pool.db")
+  many_writers("{folder}/writers.db")
+  never_free("{folder}/never.db")
+  goes_on("{folder}/steps.db")
+}

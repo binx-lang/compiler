@@ -278,7 +278,10 @@ impl Moves<'_> {
                 self.expr(scrut, start)
             }
             ExprKind::Method { recv, args, .. }
-                if matches!(self.chk.callees[e.id], Some(Callee::ChanSend)) =>
+                if matches!(
+                    self.chk.callees[e.id],
+                    Some(Callee::ChanSend | Callee::ChanSendWithin)
+                ) =>
             {
                 let mut later = after;
                 self.reads(recv, &mut later);
@@ -288,6 +291,9 @@ impl Moves<'_> {
                     }
                 }
                 self.reads(&args[0].value, &mut later);
+                if let Some(limit) = args.get(1) {
+                    self.reads(&limit.value, &mut later); // before it's sent
+                }
                 later
             }
             _ => {

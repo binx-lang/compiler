@@ -57,7 +57,7 @@ sqlite.open(":memory:")
 | Setting | Values | Default | What it does |
 |---|---|---|---|
 | `mode` | `ro`, `rw`, `rwc` | `rwc` | Read only, read and write, or read, write and create the file. |
-| `busy_timeout` | milliseconds | `5000` | How long to wait for a lock another connection holds before failing with `Conflict`. |
+| `busy_timeout` | milliseconds | `5000` | How long to wait for a lock another connection holds before failing with `Unavailable`. Only the process that asked waits: the others go on. |
 | `timeout` | milliseconds, `0` for none | `0` | Stops any statement that runs longer (see [time limits](#time-limits-and-cancelling)). |
 | `statement_cache` | `0` to `10000` | `100` | How many queries a connection remembers, so that running one again doesn't prepare it again. `0`: none. |
 | `foreign_keys` | `true`, `false` | `true` | Checks `references`. SQLite's own default is off: BinX turns it on. |
@@ -130,11 +130,11 @@ Every failure comes back as its [kind](language.md#kinds-of-failure-notfound-inv
 
 | Kind | When |
 |---|---|
-| `Conflict` | A UNIQUE, PRIMARY KEY or FOREIGN KEY constraint; the database is locked by another connection (after `busy_timeout`). |
+| `Conflict` | A UNIQUE, PRIMARY KEY or FOREIGN KEY constraint. |
 | `Invalid` | A NOT NULL or CHECK constraint, a value of the wrong type for the column, SQL that's wrong (`near "selct": syntax error`), a table that doesn't exist, the wrong number of values. |
 | `NotFound` | The file doesn't exist (with `mode=rw` or `ro`), its folder doesn't, or the program has no permission to open it; `one` found no row. |
 | `Forbidden` | Writing to a read-only database. |
-| `Unavailable` | The disk is full, the connection was closed, or a statement passed its time limit (`e.fields["timeout"]` is `"yes"`). |
+| `Unavailable` | Another connection keeps the database locked (after `busy_timeout`; a later try may do), the disk is full, the connection was closed, or a statement passed its time limit (`e.fields["timeout"]` is `"yes"`). |
 | `Failed` | Anything else, like a file that isn't a database. |
 
 ```binx

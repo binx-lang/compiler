@@ -802,11 +802,13 @@ type sqlite.Outcome
   sqlite.Outcome.affected: Int
   sqlite.Outcome.insert_id: Int
 fn sqlite.open(path: String) -> Conn!
+let sqlite.WAIT
 type sqlite.Statement
   sqlite.Statement.conn: Int
   sqlite.Statement.h: Int
   sqlite.Statement.sql: String
   sqlite.Statement.timeout: Int
+  sqlite.Statement.limit: Int
 fn sqlite.Statement.fetch(self, values: List[String?]) -> List[Row]!
 fn sqlite.Statement.fetch_with(self, values: List[Value]) -> List[Row]!
 fn sqlite.Statement.blocks(self, values: List[String?]) -> List[Block]!

@@ -1858,6 +1858,7 @@ fn main() {
 - Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash or go over a memory limit. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
 - The arguments are copied into the new process, so processes never share data.
 - `ch.send(x)` doesn't wait on a plain `channel()`, which has no fixed capacity. A channel with a size, `channel(1000)`, makes a sender wait while it's full (see [channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)).
+- On a channel with a size, `ch.send(x)` waits for room. `ch.send_within(x, ms)` waits at most `ms` milliseconds, and gives `false` when there was none.
 - `ch.receive()` waits for a message and gives `T?`, which is `none` once the channel is closed and empty. `ch.receive_within(ms)` waits at most `ms` milliseconds and answers `Message(x)`, `TimedOut` or `Closed`; `.value()` on that gives a `T?` (see [time limits](concurrency.md#time-limits-dont-wait-forever)).
 - `let inbox: Channel[Email] = channel_named("mailer")` gives the program's channel with that name, the same one for every process that asks (see [names](concurrency.md#names-find-a-service-after-it-restarts)).
 - `for x in ch` receives until the channel is closed and empty.

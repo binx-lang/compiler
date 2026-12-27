@@ -264,6 +264,9 @@ enum Op {
     ChanNamed(i64),
     Send,
     Recv,
+    /// `ch.send_within(x, ms)`: the channel, the message and the limit are on
+    /// the stack.
+    SendWithin,
     /// `ch.receive_within(ms)`: the channel and the limit are on the stack.
     RecvWithin,
     /// `.value()` on what it answered: the message, or none.
@@ -1020,6 +1023,12 @@ impl<'a> Comp<'a> {
                         self.expr(recv);
                         self.expr(&args[0].value);
                         self.emit(Op::Send);
+                    }
+                    Callee::ChanSendWithin => {
+                        self.expr(recv);
+                        self.expr(&args[0].value);
+                        self.expr(&args[1].value);
+                        self.emit(Op::SendWithin);
                     }
                     Callee::ChanRecv => {
                         self.expr(recv);
@@ -2013,9 +2022,14 @@ impl Vm {
                 while i < self.timers.len() {
                     if self.timers[i].0 <= t {
                         let (_, pid, c) = self.timers.swap_remove(i);
-                        let ws = &mut self.chans[c].waiters;
-                        if let Some(k) = ws.iter().position(|&w| w == pid) {
-                            ws.remove(k);
+                        let ch = &mut self.chans[c];
+                        if let Some(k) = ch.waiters.iter().position(|&w| w == pid) {
+                            ch.waiters.remove(k);
+                            self.ready.push_back(pid);
+                        }
+                        // send_within: the same, among those waiting for room.
+                        if let Some(k) = ch.senders.iter().position(|&(_, w)| w == pid) {
+                            ch.senders.remove(k);
                             self.ready.push_back(pid);
                         }
                     } else {
@@ -2733,15 +2747,30 @@ impl Vm {
                 };
                 self.procs[pid].as_mut().unwrap().stack.push(V::Chan(id));
             }
-            Op::Send => {
-                let V::Chan(c) = st[st.len() - 2] else {
+            Op::Send | Op::SendWithin => {
+                let limit = match op {
+                    Op::SendWithin => match st.last() {
+                        Some(V::Int(ms)) => Some(*ms),
+                        _ => unreachable!(),
+                    },
+                    _ => None,
+                };
+                let under = if limit.is_some() { 3 } else { 2 };
+                let V::Chan(c) = st[st.len() - under] else {
                     unreachable!()
                 };
+                // When it gives up, and whether that's now.
+                let at = limit.map(|ms| {
+                    let now = (self.now)();
+                    let at = *p.deadline.get_or_insert(now.saturating_add(ms.max(0)));
+                    (at, now >= at)
+                });
                 let ch = &mut self.chans[c];
                 if ch.closed {
                     return Err(format!("send on a closed channel{}", self.in_fn(pid)));
                 }
-                if ch.max > 0 && ch.q.len() >= ch.max {
+                let full = ch.max > 0 && ch.q.len() >= ch.max;
+                if full && !at.is_some_and(|(_, over)| over) {
                     // Full: wait for room, then run this instruction again.
                     // Woken, but the room was taken meanwhile: it keeps the
                     // place it had.
@@ -2749,18 +2778,36 @@ impl Vm {
                         ch.next_place += 1;
                         ch.next_place
                     });
-                    let at = ch.senders.partition_point(|&(n, _)| n < place);
-                    if ch.senders.get(at) != Some(&(place, pid)) {
-                        ch.senders.insert(at, (place, pid));
+                    let i = ch.senders.partition_point(|&(n, _)| n < place);
+                    if ch.senders.get(i) != Some(&(place, pid)) {
+                        ch.senders.insert(i, (place, pid));
+                    }
+                    if let Some((at, _)) = at {
+                        if !self.timers.iter().any(|t| t.1 == pid) {
+                            self.timers.push((at, pid, c));
+                        }
                     }
                     p.frames.last_mut().unwrap().pc = pc;
                     return Ok(Stop::Park);
                 }
+                p.send_place = None;
+                if limit.is_some() {
+                    st.pop();
+                    p.deadline = None;
+                    self.timers.retain(|t| t.1 != pid);
+                }
                 let v = st.pop().unwrap();
                 st.pop();
-                st.push(V::Unit);
+                if limit.is_some() {
+                    st.push(V::Bool(!full));
+                    if full {
+                        ch.senders.retain(|&(_, w)| w != pid);
+                        return Ok(Stop::Go);
+                    }
+                } else {
+                    st.push(V::Unit);
+                }
                 ch.q.push_back(v);
-                p.send_place = None;
                 while let Some(w) = ch.waiters.pop_front() {
                     if self.procs[w].is_some() {
                         self.ready.push_back(w);

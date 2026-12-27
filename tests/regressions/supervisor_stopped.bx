@@ -1,0 +1,69 @@
+/*
+  A supervisor that is stopped stops its children, as in Erlang, also those
+  it had started again. They went on for as long as the program ran.
+*/
+
+import process
+import time
+
+fn child(c: Channel[Int]) {
+  for n in c {
+    if n == 0 {
+      panic("on purpose")
+    }
+  }
+}
+
+fn crew(kids: Channel[Process], c: Channel[Int], result: Channel[String]) {
+  let one = spawn child(c)
+  let two = spawn child(c)
+  kids.send(one)
+  kids.send(two)
+  match process.supervise([one, two]) {
+    Finished -> result.send("finished")
+    Crashed(message) -> result.send("gave up: {message}")
+    Stopped(reason) -> result.send("stopped: {reason}")
+  }
+}
+
+fn say(p: Process) {
+  match p.wait_within(5000) {
+    some(how) -> match how {
+      Finished -> print("finished")
+      Crashed(message) -> print("crashed: {message}")
+      Stopped(reason) -> print("stopped: {reason}")
+    }
+    none -> print("still running")
+  }
+}
+
+fn main() {
+  let kids: Channel[Process] = channel()
+  let c: Channel[Int] = channel()
+  let result: Channel[String] = channel()
+
+  // Stopped from outside.
+  let boss = spawn crew(kids, c, result)
+  let first = kids.receive() ?? boss
+  let second = kids.receive() ?? boss
+  time.sleep(20)
+  boss.stop()
+  say(boss)
+  say(first)
+  say(second)
+
+  // One that ends by itself still says how.
+  spawn crew(kids, c, result)
+  let _ = kids.receive()
+  let _ = kids.receive()
+  c.close()
+  print(result.receive() ?? "nothing")
+
+  // The processes that did the watching are gone too.
+  var tries = 0
+  while process.stats().processes > 1 and tries < 200 {
+    time.sleep(10)
+    tries += 1
+  }
+  print("{process.stats().processes} running")
+}

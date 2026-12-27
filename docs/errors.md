@@ -12959,6 +12959,26 @@ error: `value` takes no arguments
   = help: e.g. `jobs.receive_within(200).value() ?? 0`
 ```
 
+### `send_within` takes 2 argument(s)
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  if c.send_within(5) {
+    print("sent")
+  }
+}
+```
+
+```text
+error: `send_within` takes 2 argument(s)
+ --> app.bx:3:6
+  |
+3 |   if c.send_within(5) {
+  |      ^^^^^^^^^^^^^^^^
+  = help: e.g. `if not jobs.send_within(job, 50) { ... }` (waits at most 50 ms for room)
+```
+
 ### `receive_within` takes 1 argument(s)
 
 ```binx

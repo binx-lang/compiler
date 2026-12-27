@@ -316,6 +316,14 @@ fn main() {
   print(c.receive_within(200).value(0) ?? 0)
 }
 
+// case: `send_within` takes 2 argument(s)
+fn main() {
+  let c: Channel[Int] = channel(1)
+  if c.send_within(5) {
+    print("sent")
+  }
+}
+
 // case: `receive_within` takes 1 argument(s)
 fn main() {
   let c: Channel[Int] = channel()

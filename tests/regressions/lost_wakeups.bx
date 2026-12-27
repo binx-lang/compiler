@@ -1,0 +1,99 @@
+// native
+/*
+  A message that arrived in the very moment another process gave up waiting
+  woke that one, which left. The process that still waited slept on, with the
+  message in the channel: about 1 time in 100,000 here, with several cores.
+
+  The same for room in a full channel, with `send_within`.
+*/
+
+// Each asks once, without waiting, and leaves.
+fn quick_reader(c: Channel[Int], got: Channel[Int], go: Channel[Int]) {
+  let _ = go.receive()
+  match c.receive_within(0) {
+    Message(n) -> got.send(n)
+    _ -> {}
+  }
+}
+
+fn quick_writer(c: Channel[Int], done: Channel[Int], go: Channel[Int]) {
+  let _ = go.receive()
+  if c.send_within(1, 0) {
+    done.send(1)
+  }
+}
+
+// These wait as long as it takes.
+fn patient_reader(c: Channel[Int], got: Channel[Int], go: Channel[Int]) {
+  let _ = go.receive()
+  for n in c {
+    got.send(n)
+  }
+}
+
+fn patient_writer(c: Channel[Int], done: Channel[Int], go: Channel[Int]) {
+  let _ = go.receive()
+  match c.send_within(2, 600_000) {
+    true -> done.send(2)
+    false -> {}
+  }
+}
+
+fn giver(c: Channel[Int], go: Channel[Int]) {
+  let _ = go.receive()
+  c.send(1)
+}
+
+fn taker(c: Channel[Int], go: Channel[Int]) {
+  let _ = go.receive()
+  let _ = c.receive()
+}
+
+// Is the one message taken by somebody?
+fn message_is_taken() -> Bool {
+  let c: Channel[Int] = channel()
+  let got: Channel[Int] = channel()
+  let go: Channel[Int] = channel()
+  for _ in 0..2 {
+    spawn quick_reader(c, got, go)
+  }
+  spawn patient_reader(c, got, go)
+  spawn giver(c, go)
+  go.close()
+  let taken = match got.receive_within(2000) {
+    Message(_) -> true
+    _ -> false
+  }
+  c.close()
+  taken
+}
+
+// Is the one place taken by somebody?
+fn room_is_taken() -> Bool {
+  let c: Channel[Int] = channel(1)
+  let done: Channel[Int] = channel()
+  let go: Channel[Int] = channel()
+  c.send(0)
+  for _ in 0..4 {
+    spawn quick_writer(c, done, go)
+  }
+  spawn patient_writer(c, done, go)
+  spawn taker(c, go)
+  go.close()
+  let taken = match done.receive_within(2000) {
+    Message(_) -> true
+    _ -> false
+  }
+  let _ = c.receive_within(0) // room for the other one, if it still waits
+  taken
+}
+
+fn main() {
+  var messages = 0
+  var rooms = 0
+  for _ in 0..1_500_000 {
+    messages += message_is_taken() ? 0 : 1
+    rooms += room_is_taken() ? 0 : 1
+  }
+  print("{messages} messages and {rooms} places nobody took")
+}
