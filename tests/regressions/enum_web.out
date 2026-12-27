@@ -1,0 +1,24 @@
+200 {"page":2,"status":"paid","levels":[],"only":null,"city":"Laval"}
+200 {"page":2,"status":"paid","levels":[],"only":null,"city":"Laval"}
+422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
+422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
+200 {"page":1,"status":"paid","levels":["1","2"],"only":"2","city":"Laval"}
+200 {"page":1,"status":"paid","levels":["1","2"],"only":"2","city":"Laval"}
+422 {"error":"some values are missing or wrong","fields":{"page":"must be a whole number","levels.1":"must be one of 1, 2, Failed","only":"must be one of 1, 2, Failed"}}
+422 {"error":"some values are missing or wrong","fields":{"page":"must be a whole number","levels.1":"must be one of 1, 2, Failed","only":"must be one of 1, 2, Failed"}}
+200 {"page":1,"status":"do}ne \"x\" ] [ \\","levels":[],"only":null,"city":"a"}
+200 {"page":1,"status":"do}ne \"x\" ] [ \\","levels":[],"only":null,"city":"a"}
+200 {"page":1,"status":"pending","levels":[],"only":null,"city":"Laval"}
+200 {"page":1,"status":"pending","levels":[],"only":null,"city":"Laval"}
+200 {"page":1,"status":"pending","levels":[],"only":null,"city":"Laval"}
+200 {"page":1,"status":"pending","levels":[],"only":null,"city":"Laval"}
+200 {"status":"paid","level":"Failed","city":"Laval"}
+200 {"status":"paid","level":null,"city":"Laval"}
+422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
+422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
+422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
+200 {"status":"do}ne \"x\" ] [ \\","level":null,"city":"Laval"}
+422 {"error":"some values are missing or wrong","fields":{"status":"required"}}
+422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\","levels.1":"must be one of 1, 2, Failed"}}
+200 paid
+422 {"error":"Status must be one of pending, paid, do}ne \"x\" ] [ \\","fields":{}}

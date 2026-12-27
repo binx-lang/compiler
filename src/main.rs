@@ -21,6 +21,7 @@ mod decimal;
 mod defaults;
 mod diag;
 mod edition;
+mod enums;
 mod explain;
 mod failures;
 mod fmt;
@@ -1752,6 +1753,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     if let Err(d) = marks::lower(&mut prog, &mut next_id) {
         return Err(LoadError::Diag(sm, d));
     }
+    // `status.text()` and the like, for enums that have a text (enums.rs).
+    enums::declare(&mut prog, &mut next_id);
     // `env.settings(Config)`: a hidden function per type (settings.rs).
     if let Err(d) = settings::lower(&mut prog, &mut next_id) {
         return Err(LoadError::Diag(sm, d));
@@ -1803,7 +1806,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     let closures = closures::lower(&mut prog, &checked, &mut next_id);
     // List tools and `==` that need code for each type (lists.rs).
     let lists = lists::lower(&mut prog, &checked, &mut next_id);
-    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists | rows {
+    let texts = enums::lower(&mut prog, &checked, &mut next_id);
+    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists | rows | texts {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
             Ok(c) => c,

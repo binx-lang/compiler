@@ -1,0 +1,4 @@
+enum City {
+  Montreal = "mtl"
+  Quebec = "qc"
+}

@@ -1215,7 +1215,7 @@ struct DumpSite {
 pub struct Program {
     funcs: Vec<FnCode>,
     dumps: Vec<DumpSite>,
-    structs: Vec<(String, Vec<(String, Type)>)>,
+    structs: Structs,
     /// Per type, its `#[Sensitive]` fields (empty when none).
     hidden: Vec<Vec<bool>>,
     /// Each enum's cases, as indexes into `structs`.
@@ -1311,6 +1311,10 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         .iter()
         .map(|s| (s.name.clone(), s.fields.clone()))
         .collect();
+    let structs = Structs {
+        all: structs,
+        texts: chk.enums.iter().map(|e| e.texts.clone()).collect(),
+    };
     let enums = chk.enums.iter().map(|e| e.cases.clone()).collect();
     let hidden = chk.hidden.clone();
     Some(Program {
@@ -3399,7 +3403,19 @@ fn json_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
-type Structs = [(String, Vec<(String, Type)>)];
+/// The program's types: their names and fields, by index, and the text of
+/// each case of the enums that have one (enums.rs).
+struct Structs {
+    all: Vec<(String, Vec<(String, Type)>)>,
+    texts: Vec<Vec<String>>,
+}
+
+impl std::ops::Deref for Structs {
+    type Target = [(String, Vec<(String, Type)>)];
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
 
 /// What `dd`/`dump` needs to show your own types.
 struct Tables<'a> {
@@ -3757,6 +3773,10 @@ fn json_encode<'a>(v: &'a V, t: &'a Type, structs: &'a Structs, hide: &Hide, out
             (Type::Map(_, vt), V::Map(m)) => {
                 out.push('{');
                 open.push((Open::Map(m, vt), 0));
+            }
+            (Type::Enum(eid), V::Struct(vals)) => {
+                let V::Int(tag) = vals[0] else { unreachable!() };
+                json_str(&structs.texts[*eid][tag as usize], out);
             }
             (Type::Struct(sid), V::Struct(fields)) if check::is_time_struct(&structs[*sid].0) => {
                 let (V::Int(ns), V::Int(off)) = (&fields[0], &fields[1]) else {
@@ -4297,6 +4317,12 @@ pub fn json_broken_at(b: &[u8]) -> i64 {
     r.i as i64
 }
 
+/// The text of a JSON string; "" when it isn't one.
+pub fn json_unquote(b: &[u8]) -> String {
+    let mut r = Rd { b, i: 0, depth: 0 };
+    r.string().unwrap_or_default()
+}
+
 /// Whether a JSON string is a moment a `time.Time` can be read from.
 pub fn json_is_time(b: &[u8]) -> bool {
     let mut r = Rd { b, i: 0, depth: 0 };
@@ -4325,6 +4351,11 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> 
             }
         }
         Type::Str => r.string().map(|s| V::Str(s.into())),
+        Type::Enum(eid) => {
+            let s = r.string()?;
+            let tag = structs.texts[*eid].iter().position(|t| *t == s)?;
+            Some(V::Struct(shared(vec![V::Int(tag as i64)])))
+        }
         Type::Struct(sid) if check::is_time_struct(&structs[*sid].0) => {
             let s = r.string()?;
             time_parse(&s)

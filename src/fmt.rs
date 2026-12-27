@@ -698,6 +698,11 @@ mod tests {
             f("type User { id: Int, name: String = \"Ana\", }\nenum Color {Red,Green(level:Int),Blue}\n"),
             "type User {\n  id: Int\n  name: String = \"Ana\"\n}\nenum Color {\n  Red\n  Green(level: Int)\n  Blue\n}\n"
         );
+        // The texts of the cases stay with them, and nothing lines them up.
+        assert_eq!(
+            f("enum Status { Pending=\"pending\", Lost, InTransit  =  \"in transit\" }\n"),
+            "enum Status {\n  Pending = \"pending\"\n  Lost\n  InTransit = \"in transit\"\n}\n"
+        );
         // Fields after the `{`, the `}` after the last one.
         assert_eq!(
             f("type User {id: Int\n    name: String}\n"),

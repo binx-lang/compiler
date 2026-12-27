@@ -247,7 +247,7 @@ import http
 
 enum Size {
   Small
-  Large
+  Other(cm: Int)
 }
 
 type NewOrder {

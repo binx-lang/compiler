@@ -248,6 +248,29 @@ static char *flat_value(char *out, char kind, const Sent *s) {
     return out + n;
 }
 
+// An enum's type: `e["must be one of a, b","a","b"]`, `t` at the `[`.
+static const char *past_quotes(const char *t) {
+    for (t++; *t != '"'; t++) t += *t == '\\';
+    return t + 1;
+}
+
+static const char *past_texts(const char *t) {
+    while (*t++ != ']') t = past_quotes(t);
+    return t;
+}
+
+// Is `s` one of the texts at `t`? (One with a code in it, like \", isn't found:
+// Filler reads those.)
+static int is_text_of(const char *t, const Sent *s) {
+    if (memchr(s->value, '"', (size_t)s->value_len) || memchr(s->value, '\\', (size_t)s->value_len)) return 0;
+    for (t = past_quotes(t + 1); *t != ']';) {
+        const char *text = t + 2;
+        t = past_quotes(t + 1);
+        if (t - 1 - text == s->value_len && memcmp(text, s->value, (size_t)s->value_len) == 0) return 1;
+    }
+    return 0;
+}
+
 BxStr *bx_url_flat(const BxStr *pairs, const BxStr *shape) {
     if (pairs->len > FLAT_BYTES || shape->len > FLAT_BYTES) return NULL;
     Sent sent[FLAT_PAIRS];
@@ -289,7 +312,9 @@ BxStr *bx_url_flat(const BxStr *pairs, const BxStr *shape) {
         int optional = t < shape_end && *t == '?';
         t += optional;
         char kind = t < shape_end ? *t++ : 0;
-        if (kind != 's' && kind != 'b' && kind != 'i' && kind != 'd' && kind != 'f') goto other;
+        const char *texts = t;
+        if (kind == 'e') t = past_texts(t);
+        else if (kind != 's' && kind != 'b' && kind != 'i' && kind != 'd' && kind != 'f') goto other;
         const Sent *s = NULL;
         for (int64_t i = count - 1; i >= 0 && !s; i--)
             if (sent[i].name_len == name_len && memcmp(sent[i].name, name, (size_t)name_len) == 0) s = &sent[i];
@@ -303,7 +328,8 @@ BxStr *bx_url_flat(const BxStr *pairs, const BxStr *shape) {
         *out++ = '"';
         *out++ = ':';
         if (s) {
-            if (!(out = flat_value(out, kind, s))) goto other;
+            if (kind == 'e' && !is_text_of(texts, s)) goto other;
+            if (!(out = flat_value(out, kind == 'e' ? 's' : kind, s))) goto other;
         } else {
             memcpy(out, optional ? "null" : "false", optional ? 4 : 5);
             out += optional ? 4 : 5;

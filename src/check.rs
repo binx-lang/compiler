@@ -218,6 +218,9 @@ pub struct EnumInfo {
     pub name: String,
     pub module: String,
     pub cases: Vec<usize>,
+    /// The text of each case, for an enum whose cases all have no fields
+    /// (enums.rs); empty for any other.
+    pub texts: Vec<String>,
 }
 
 /// A number that stands for `t` in this program (named channels check
@@ -1003,6 +1006,26 @@ impl Checked {
         }
     }
 
+    /// The texts of an enum that has them (enums.rs).
+    pub fn texts(&self, t: &Type) -> Option<&[String]> {
+        match t {
+            Type::Enum(eid) => Some(&self.enums[*eid].texts[..]).filter(|t| !t.is_empty()),
+            _ => None,
+        }
+    }
+
+    /// For the case of an enum that has a text: its place in the enum.
+    pub fn text_case(&self, sid: usize) -> Option<usize> {
+        let (eid, tag) = self.structs[sid].case_of?;
+        (!self.enums[eid].texts.is_empty()).then_some(tag)
+    }
+
+    /// The text of that case.
+    pub fn case_text(&self, sid: usize) -> Option<&str> {
+        let (eid, tag) = self.structs[sid].case_of?;
+        self.enums[eid].texts.get(tag).map(String::as_str)
+    }
+
     /// Is this the standard library's `time.Time` (JSON writes it as text)?
     pub fn is_time(&self, sid: usize) -> bool {
         is_time_struct(&self.structs[sid].name)
@@ -1071,6 +1094,9 @@ pub struct Checked {
     /// `==` and `!=` between two values of a type, an enum, a list or a Map
     /// (their type): `lists::lower` writes the function that compares them.
     pub deep_eqs: HashMap<usize, Type>,
+    /// Enums inside a string or given to `print` (which enum): `enums::lower`
+    /// puts their text there.
+    pub enum_texts: HashMap<usize, usize>,
     /// Calls ending a `-> !` function whose value is dropped: a `return`
     /// goes after each (see `lower_failures`).
     pub drop_tails: Vec<usize>,
@@ -1812,6 +1838,7 @@ struct Checker {
     allow_result: bool,
     /// Expressions that pass their failure up by themselves (`auto ?`).
     auto_try: Vec<usize>,
+    enum_texts: HashMap<usize, usize>,
     deep_eqs: HashMap<usize, Type>,
     /// The last line of a `-> !` function when it's a call with a value:
     /// the value is dropped (lowering adds a `return` after it).
@@ -2045,6 +2072,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         allow_result: false,
         auto_try: Vec::new(),
         deep_eqs: HashMap::new(),
+        enum_texts: HashMap::new(),
         drop_tails: Vec::new(),
         reserved_calls: Vec::new(),
         fn_tails: HashSet::new(),
@@ -2164,6 +2192,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 name: key.clone(),
                 module: t.module.clone(),
                 cases: Vec::new(),
+                texts: t.texts().unwrap_or_default(),
             });
             // A placeholder keeps `structs[i]` lined up with `prog.types[i]`.
             c.structs.push(StructInfo {
@@ -2231,6 +2260,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         name: "Failure".into(),
         module: String::new(),
         cases: Vec::new(),
+        texts: Vec::new(),
     });
     for (tag, kind) in FAILURE_KINDS.iter().enumerate() {
         let sid = c.structs.len();
@@ -2271,6 +2301,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         name: "an error".into(),
         module: String::new(),
         cases: vec![c.err_sid],
+        texts: Vec::new(),
     });
     for t in &prog.types {
         let Some(cases) = &t.cases else { continue };
@@ -2640,6 +2671,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         const_uses: std::mem::take(&mut c.const_uses),
         auto_try: std::mem::take(&mut c.auto_try),
         deep_eqs: std::mem::take(&mut c.deep_eqs),
+        enum_texts: std::mem::take(&mut c.enum_texts),
         drop_tails: std::mem::take(&mut c.drop_tails),
         reserved_calls: std::mem::take(&mut c.reserved_calls),
         catches: std::mem::take(&mut c.catches),
@@ -2738,6 +2770,7 @@ impl Checker {
             name,
             module: String::new(),
             cases: vec![ok_sid, self.err_sid],
+            texts: Vec::new(),
         });
         self.results.insert(t.clone(), eid);
         self.result_inner.insert(eid, t);
@@ -2773,6 +2806,7 @@ impl Checker {
             name: format!("Received[{}]", self.tn(&t)),
             module: String::new(),
             cases: (first..first + 3).collect(),
+            texts: Vec::new(),
         });
         self.received.insert(t.clone(), eid);
         self.received_inner.insert(eid, t);
@@ -2840,6 +2874,42 @@ impl Checker {
         }
     }
 
+    /// Is `t` an enum that has a text (enums.rs)?
+    fn has_text(&self, t: &Type) -> bool {
+        matches!(t, Type::Enum(eid) if !self.enums[*eid].texts.is_empty())
+    }
+
+    /// Help for the text `e` where the enum `eid` is wanted: the case it is,
+    /// or how to read one.
+    fn from_text_help(&self, eid: usize, e: &Expr) -> String {
+        let en = &self.enums[eid];
+        let its = match &e.kind {
+            ExprKind::Str(s) => en.texts.iter().position(|t| t == s),
+            _ => None,
+        };
+        let name = self.tn(&Type::Enum(eid));
+        if let Some(i) = its {
+            let of = name.rsplit_once('.').map(|(m, _)| m);
+            let case = qualify(of.unwrap_or(""), &self.structs[en.cases[i]].name);
+            return format!("write the case itself: `{case}`");
+        }
+        let x = short_text(e).unwrap_or_else(|| "text".into());
+        format!("read it from the text: `{name}.from({x})`, which fails with any text that isn't one of its own")
+    }
+
+    /// Help for an enum of the program where a text is wanted.
+    fn no_text_help(&self, eid: usize) -> Option<String> {
+        let e = &self.enums[eid];
+        let sid = *e
+            .cases
+            .iter()
+            .find(|s| !self.structs[**s].fields.is_empty())?;
+        let ours = !self.interfaces.contains_key(&eid)
+            && !self.result_inner.contains_key(&eid)
+            && !self.received_inner.contains_key(&eid);
+        ours.then(|| format!("only an enum whose cases all have no fields has a text, and `{}` of `{}` has some: write a `match` that says what each case is", self.structs[sid].name, bare(&e.name)))
+    }
+
     /// Can values of type `t` be converted to JSON? Err names the part that can't.
     fn encodable(&self, t: &Type, seen: &mut Vec<usize>) -> Result<(), String> {
         match t {
@@ -2853,6 +2923,7 @@ impl Checker {
             Type::Enum(eid) if self.interfaces.contains_key(eid) => {
                 Err(format!("interface {}", self.enums[*eid].name))
             }
+            Type::Enum(eid) if !self.enums[*eid].texts.is_empty() => Ok(()),
             Type::Enum(eid) => Err(format!("enum {}", self.enums[*eid].name)),
             Type::Struct(sid) => {
                 if seen.contains(sid) {
@@ -2997,15 +3068,24 @@ impl Checker {
             })
             .collect();
         found.sort_by_key(|(_, s)| s.order);
-        found
+        let mut names: Vec<String> = found
             .into_iter()
             .map(|(k, _)| k[prefix.len()..].to_string())
-            .collect()
+            .collect();
+        if self.has_text(t) && !names.iter().any(|n| n == "text") {
+            names.push("text".into());
+        }
+        names
     }
 
     /// Help for `x.name()` when x's type has no such method: what it has.
     fn no_method_help(&self, t: &Type, name: &str) -> String {
         let methods = self.methods_of(t);
+        if let (Type::Enum(eid), "text") = (t, name) {
+            if let Some(why) = self.no_text_help(*eid) {
+                return why;
+            }
+        }
         let fields: Vec<String> = match t {
             Type::Struct(sid) => self.structs[*sid]
                 .fields
@@ -3270,6 +3350,7 @@ impl Checker {
                 name: full,
                 module: t.module.clone(),
                 cases: (first..first + cases.len()).collect(),
+                texts: Vec::new(),
             });
             for (tag, case) in cases.iter().enumerate() {
                 let key = qualify(&t.module, &format!("{name}#{}", case.name));
@@ -3867,8 +3948,17 @@ impl Checker {
                     continue;
                 };
                 let written = crate::interfaces::signature(f);
-                let Some(key) = self.own_fn(ty, &m.name) else {
-                    if self.interfaces[eid].contains(&m.name) {
+                let asked = &self.sigs[&qualify(&f.module, &f.name)];
+                let must = self.interfaces[eid].contains(&m.name);
+                // The `text` of an enum that has one is there already.
+                let text = || {
+                    let key = self.enum_key(ty, &m.name).filter(|_| must)?;
+                    let its = &self.sigs[&key];
+                    (its.params == [ty.clone()] && asked.params.len() == 1 && asked.ret == its.ret)
+                        .then_some(key)
+                };
+                let Some(key) = self.own_fn(ty, &m.name).or_else(text) else {
+                    if must {
                         return Err(Diag::new(
                             format!("{shown} implements `{of}`, but has no `{}`", m.name),
                             *span,
@@ -3877,7 +3967,7 @@ impl Checker {
                     }
                     continue;
                 };
-                let (asked, own) = (&self.sigs[&qualify(&f.module, &f.name)], &self.sigs[&key]);
+                let own = &self.sigs[&key];
                 let mine = own.method.as_ref().expect("a method");
                 let at = prog
                     .funcs
@@ -4050,7 +4140,10 @@ impl Checker {
                         format!("a Map key can't be {}", self.tn(&kt)),
                         k.span(),
                     )
-                    .help("Map keys are Int or String, e.g. `Map[String, Int]`"));
+                    .help(match self.has_text(&kt) {
+                        true => "Map keys are Int or String: use the enum's text, `Map[String, Int]`, and `m[status.text()]`",
+                        false => "Map keys are Int or String, e.g. `Map[String, Int]`",
+                    }));
                 }
                 let vt = self.resolve(v)?;
                 if matches!(vt, Type::Opt(_)) {
@@ -5320,6 +5413,8 @@ impl Checker {
                     },
                     (Type::Opt(_), _) => "this value might be none: give a default with `??`, or check it with `match`".into(),
                     (Type::Int | Type::Float | Type::Decimal | Type::Bool, Type::Str) => format!("turn it into text: `\"{{{x}}}\"`"),
+                    (Type::Enum(_), Type::Str) if self.has_text(&t) => format!("its text is `{x}.text()`"),
+                    (Type::Str, Type::Enum(eid)) if self.has_text(want) => self.from_text_help(*eid, e),
                     (Type::Str, Type::Int) if literal_text => "remove the quotes to write a number: `5`, not `\"5\"`".into(),
                     (Type::Str, Type::Int) => format!("read a number from the text: `{x}.to_int() ?? 0`"),
                     (Type::Str, Type::Float) => format!("read a number from the text: `{x}.to_float() ?? 0.0`"),
@@ -5451,7 +5546,7 @@ impl Checker {
         };
         if let Err(bad) = self.encodable(&ty, &mut Vec::new()) {
             return Err(Diag::new(format!("{bad} can't be filled from {read}"), span)
-                .help("its fields can be text, numbers, Bool, time.Time, other types made of those, and lists and optionals of them"));
+                .help("its fields can be text, numbers, Bool, time.Time, enums whose cases have no fields, other types made of those, and lists and optionals of them"));
         }
         self.filled.insert(
             e.id,
@@ -5468,7 +5563,8 @@ impl Checker {
 
     /// The type `t` in the short form that `Filler` (std/http.bx) reads:
     /// `{!city s~page i!tags [s!note ?s}`. One letter per kind; a field has
-    /// `~` before its name when it has a default value, `!` when not.
+    /// `~` before its name when it has a default value, `!` when not. An enum
+    /// is `e["must be one of a, b","a","b"]` (enums.rs).
     /// `inside`: the types around it; one of them again is `x`.
     fn shape(&self, t: &Type, inside: &mut Vec<usize>) -> String {
         match t {
@@ -5480,6 +5576,7 @@ impl Checker {
             Type::List(x) => format!("[{}", self.shape(x, inside)),
             Type::Map(_, v) => format!("m{}", self.shape(v, inside)),
             Type::Opt(x) => format!("?{}", self.shape(x, inside)),
+            Type::Enum(eid) => crate::enums::shape(&self.enums[*eid].texts),
             Type::Struct(sid) if is_time_struct(&self.structs[*sid].name) => "t".into(),
             Type::Struct(sid) if inside.contains(sid) => "x".into(),
             Type::Struct(sid) => {
@@ -5859,9 +5956,17 @@ impl Checker {
                             }
                             t = self.types[x.id].clone();
                         }
+                        // Its text (enums.rs); `assert_eq` shows its name.
+                        if let (None, true, Type::Enum(eid)) = (twin, self.has_text(&t), &t) {
+                            self.enum_texts.insert(x.id, *eid);
+                            continue;
+                        }
                         // `assert_eq` shows a list or a type as `dump` does.
                         if twin.is_none() && t.shown_whole() {
-                            let forgot = self.uncalled(x);
+                            let forgot = self.uncalled(x).or_else(|| match &t {
+                                Type::Enum(eid) => self.no_text_help(*eid),
+                                _ => None,
+                            });
                             let help = if let Some(help) = &forgot {
                                 help
                             } else if t == Type::Bytes {
@@ -5911,7 +6016,12 @@ impl Checker {
                         format!("a Map key can't be {}", self.tn(&kt)),
                         entries[0].0.span,
                     )
-                    .help("Map keys are Int or String"));
+                    .help(match self.has_text(&kt) {
+                        true => {
+                            "Map keys are Int or String: use the enum's text, like `Paid.text()`"
+                        }
+                        false => "Map keys are Int or String",
+                    }));
                 }
                 if matches!(vt, Type::Opt(_)) {
                     return Err(Diag::new("a Map can't hold optional values", e.span).help(
@@ -6129,6 +6239,16 @@ impl Checker {
                         if !ok && !deep {
                             return Err(if lt == rt || (matches!(lt, Type::Opt(_)) && matches!(rt, Type::Opt(_))) {
                                 bad.help("an optional isn't compared with `==`: use `match`, or give it a default first (`(a ?? 0) == (b ?? 0)`)")
+                            } else if let (Type::Enum(_), Type::Str) | (Type::Str, Type::Enum(_)) = (&lt, &rt) {
+                                let (side, text) = if lt == Type::Str { (r, l) } else { (l, r) };
+                                let (t, x) = (if lt == Type::Str { &rt } else { &lt }, short_text(side).unwrap_or_else(|| "x".into()));
+                                match (t, &text.kind) {
+                                    (Type::Enum(eid), ExprKind::Str(_)) if self.has_text(t) => {
+                                        bad.help(self.from_text_help(*eid, text))
+                                    }
+                                    _ if self.has_text(t) => bad.help(format!("compare its text: `{x}.text()`")),
+                                    _ => bad.help("an enum is compared with one of its cases, or read with `match`"),
+                                }
                             } else {
                                 bad.help("only values of the same type can be compared; `\"1\" == 1` is always an error in BinX")
                             });
@@ -6376,12 +6496,17 @@ impl Checker {
                     self.coerce(&args[0].value, &Type::Str, "the message of `error`")?;
                     return Ok(Type::Enum(self.err_any));
                 }
-                if let Some(tag) = FAILURE_KINDS.iter().position(|k| k == name) {
+                // `$failure$Invalid`: written by the compiler, always the
+                // built-in one.
+                let built_in = name.strip_prefix(crate::enums::FAILURE);
+                let kind = built_in.unwrap_or(name);
+                if let Some(tag) = FAILURE_KINDS.iter().position(|k| *k == kind) {
                     let key = qualify(&self.module, name);
-                    if self.lookup(name).is_none()
-                        && !self.sigs.contains_key(&key)
-                        && !self.case_ids.contains_key(&key)
-                        && !self.struct_ids.contains_key(&key)
+                    if built_in.is_some()
+                        || self.lookup(name).is_none()
+                            && !self.sigs.contains_key(&key)
+                            && !self.case_ids.contains_key(&key)
+                            && !self.struct_ids.contains_key(&key)
                     {
                         let kind = self.enums[self.failure_eid].cases[tag];
                         let fields = args.len() == 2;
@@ -6427,6 +6552,12 @@ impl Checker {
                                 .help("pass the values in order: print(\"total: {n}\")"));
                         }
                         let t = self.expr(&a.value, true)?;
+                        if let Type::Enum(eid) = t {
+                            if self.has_text(&t) {
+                                self.enum_texts.insert(a.value.id, eid);
+                                continue;
+                            }
+                        }
                         if !matches!(
                             t,
                             Type::Int
@@ -6441,6 +6572,10 @@ impl Checker {
                                 Type::Func(..) if self.uncalled(&a.value).is_some() => self.uncalled(&a.value).unwrap_or_default(),
                                 Type::List(item) if **item == Type::Str => format!("to show it: `print({what}.join(\", \"))`; to look at it while debugging: `dump({what})`"),
                                 Type::Struct(_) => format!("print one field: `print({what}.name)`, or put several in a string: `print(\"{{{what}.name}}\")`; to see it all while debugging: `dump({what})`"),
+                                Type::Enum(eid) => {
+                                    let look = format!("to look at it while debugging: `dump({what})`");
+                                    self.no_text_help(*eid).map_or(look.clone(), |why| format!("{why}; {look}"))
+                                }
                                 _ => format!("to look at it while debugging: `dump({what})`"),
                             };
                             return Err(Diag::new(
@@ -7580,7 +7715,7 @@ impl Checker {
                             format!("`{}.{name}` can't be read from a column: it's {bad}", self.tn(&item)),
                             e.span,
                         )
-                        .help("a field can be text, a number, Bool, Bytes, time.Time, or an optional of those (`String?`); a list, a Map or another type of yours is read from a JSON column")
+                        .help("a field can be text, a number, Bool, Bytes, time.Time, an enum whose cases have no fields, or an optional of those (`String?`); a list, a Map or another type of yours is read from a JSON column")
                     })?;
                     let hidden = qualify(&ty.module, &crate::defaults::hidden(short, name));
                     defaults.push(self.sigs.contains_key(&hidden));
@@ -7630,7 +7765,7 @@ impl Checker {
             Type::Opt(x) => &**x,
             t => t,
         };
-        if crate::rows::reader(inner, &is_time).is_some() {
+        if crate::rows::reader(inner, &is_time).is_some() || self.has_text(inner) {
             return Ok(());
         }
         match inner {
@@ -7691,7 +7826,7 @@ impl Checker {
             let t = self.expr(x, true)?;
             self.from_column(&t).map_err(|bad| {
                 Diag::new(format!("{bad} can't be a value in SQL"), x.span)
-                    .help("a value is text, a number, Bool, Bytes, time.Time, an optional of those, or a list of them for `in ({ids})`; other types are sent as JSON text")
+                    .help("a value is text, a number, Bool, Bytes, time.Time, an enum whose cases have no fields, an optional of those, or a list of them for `in ({ids})`; other types are sent as JSON text")
             })?;
             holes.push(t);
         }
@@ -7852,6 +7987,11 @@ impl Checker {
         }
         let has = self.type_fns(t);
         let d = Diag::new(format!("the type `{shown}` has no function `{name}`"), span);
+        if let (Type::Enum(eid), "from" | "all") = (t, name) {
+            if let Some(why) = self.no_text_help(*eid) {
+                return Err(d.help(why.replace("has a text", "has `from` and `all`")));
+            }
+        }
         Err(
             if let Some(close) = did_you_mean(name, has.iter().map(String::as_str)) {
                 d.help(format!("did you mean `{shown}.{close}`?"))
@@ -7874,7 +8014,10 @@ impl Checker {
             .filter_map(|(k, s)| {
                 let m = s.method.as_ref().filter(|m| m.on_type && !m.private)?;
                 let added = self.extended.get(&(t.clone(), m.name.clone()));
-                let its = self.method_name(t, &m.name).as_ref() == Some(k)
+                let own = self.method_name(t, &m.name);
+                let its = own.as_ref() == Some(k)
+                    || self.enum_key(t, &m.name).as_ref() == Some(k)
+                        && !own.is_some_and(|o| self.sigs.contains_key(&o))
                     || m.mark.is_some() && added.is_some_and(|a| a.contains(k));
                 its.then(|| (s.order, m.name.clone()))
             })
@@ -7883,7 +8026,22 @@ impl Checker {
         has.into_iter().map(|(_, n)| n).collect()
     }
 
+    /// `status.text()`, `Status.from(text)`, `Status.all()`: what every enum
+    /// with a text has (enums.rs), when nothing else has that name.
+    fn enum_key(&self, t: &Type, name: &str) -> Option<String> {
+        let Type::Enum(eid) = t else { return None };
+        let key = crate::enums::hidden(&self.enums[*eid].name, name);
+        let sig = self.sigs.get(&key)?;
+        sig.method.is_some().then_some(key)
+    }
+
     fn any_key(&self, t: &Type, name: &str, span: Span) -> R<Option<String>> {
+        let found = self.written_key(t, name, span)?;
+        Ok(found.or_else(|| self.enum_key(t, name)))
+    }
+
+    /// The function called `name` that `t` has, or that this file sees added.
+    fn written_key(&self, t: &Type, name: &str, span: Span) -> R<Option<String>> {
         if let Some(key) = self.method_name(t, name) {
             if self.sigs.contains_key(&key) {
                 return Ok(Some(key));
@@ -8811,7 +8969,7 @@ const FAILED: usize = 6;
 /// names the part that can't).
 fn json_help(bad: &str) -> String {
     if bad.starts_with("enum ") {
-        "enums can't be converted to JSON yet: convert it to a type with fields first, using `match`".into()
+        "an enum goes to and from JSON as the text of its case, so only when none of its cases has fields: convert this one to a type with fields first, using `match`".into()
     } else if bad.starts_with("interface ") {
         "it can be any type that implements it: give the interface a function for this, like `fn to_json(self) -> String`, and let each type answer with `json.encode(self)`".into()
     } else {

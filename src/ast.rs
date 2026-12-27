@@ -205,6 +205,20 @@ pub struct CaseDecl {
     pub name: String,
     pub span: Span,
     pub fields: Vec<FieldDecl>,
+    /// `Paid = "paid"`: the text it's written as; its name when there's none.
+    pub text: Option<String>,
+}
+
+impl TypeDecl {
+    /// The text of each case, if it's a text enum: none of its cases has
+    /// fields (enums.rs).
+    pub fn texts(&self) -> Option<Vec<String>> {
+        let cases = self.cases.as_ref().filter(|_| self.interface.is_none())?;
+        let plain = self.generics.is_empty() && self.of.is_none();
+        let text = |c: &CaseDecl| c.text.clone().unwrap_or_else(|| c.name.clone());
+        (plain && cases.iter().all(|c| c.fields.is_empty()))
+            .then(|| cases.iter().map(text).collect())
+    }
 }
 
 #[derive(Clone)]

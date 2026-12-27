@@ -161,6 +161,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     if let Err(d) = crate::marks::lower(&mut prog, &mut next_id) {
         return Err((sm, d));
     }
+    crate::enums::declare(&mut prog, &mut next_id);
     if let Err(d) = crate::settings::lower(&mut prog, &mut next_id) {
         return Err((sm, d));
     }
@@ -191,7 +192,8 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     let rows = crate::rows::lower(&mut prog, &checked, &mut next_id);
     let closures = crate::closures::lower(&mut prog, &checked, &mut next_id);
     let lists = crate::lists::lower(&mut prog, &checked, &mut next_id);
-    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists | rows {
+    let texts = crate::enums::lower(&mut prog, &checked, &mut next_id);
+    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists | rows | texts {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
             Ok(c) => c,

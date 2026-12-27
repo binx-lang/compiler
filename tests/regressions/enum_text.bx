@@ -1,0 +1,137 @@
+// An enum whose cases have no fields has a text: in strings, `print`, JSON,
+// and `text`, `from` and `all`.
+import json
+import time
+
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+  InTransit = "in_transit"
+  Lost
+}
+
+// Names that the compiler's own code could trip on, and texts to escape.
+enum Odd {
+  Invalid = "a \"quoted\" \\ text"
+  Failed = "two\nlines\tand a tab"
+  text = "été, 50% \{of\} [it]"
+  Empty = ""
+}
+
+// Its own functions stay.
+enum Size {
+  Small = "s"
+  Large = "l"
+
+  fn text(self) -> String {
+    match self {
+      Small -> "the small one"
+      Large -> "the large one"
+    }
+  }
+
+  fn from(n: Int) -> Size {
+    n > 10 ? Large : Small
+  }
+}
+
+type Order {
+  id: Int
+  status: Status = Pending
+  before: Status? = none
+  steps: List[Status] = []
+  by_city: Map[String, Status] = {}
+  #[Sensitive]
+  secret: Status = Lost
+}
+
+fn status_of(id: Int) -> Status! {
+  if id == 0 {
+    return NotFound("no order {id}")
+  }
+  Status.from(id == 1 ? "paid" : "nowhere")
+}
+
+fn from_kind(o: Odd) -> String {
+  "<{o}>"
+}
+
+fn main() -> ! {
+  let s = InTransit
+  print(s)
+  print("{s}, {Lost}, {Status.from("paid") ?? Pending}", Paid, 5)
+  print(s.text() + "/" + Paid.text())
+  print("{status_of(1)}")
+  for each in Status.all() {
+    print("{each} {each == Paid}")
+  }
+
+  // What isn't one of them.
+  for text in ["Paid", "", "nope"] {
+    let read = Status.from(text) catch e {
+      print("{e.message} [{text}]")
+      continue
+    }
+    print("read {read}")
+  }
+  match status_of(2) {
+    ok(v) -> print("ok {v}")
+    err(e) -> match e.kind {
+      Invalid -> print("invalid: {e.message}")
+      _ -> print("another kind")
+    }
+  }
+
+  // As values.
+  let read = Status.from
+  let written = s.text
+  print("{read("in_transit") ?? Lost} {written()}")
+
+  print(from_kind(Invalid), from_kind(Failed), from_kind(text), from_kind(Empty))
+  for o in Odd.all() {
+    let again: Odd = json.decode(json.encode(o))
+    assert_eq(again, o)
+    assert_eq(Odd.from(o.text()), o)
+    print(json.encode(o))
+  }
+
+  print("{Small} {Large} {Small.text()} {Size.from(50)} {Size.all().len()}")
+  print("{time.Monday}")
+
+  var o = Order(7)
+  print(json.encode(o))
+  o = Order(8, Paid, Lost, [Paid, InTransit], {"Laval": Paid, "Gatineau": Lost}, InTransit)
+  let text = json.encode_with_secrets(o)
+  print(text)
+  let back: Order = json.decode(text)
+  assert_eq(back, o)
+  dump(back)
+  print(json.encode([o.status]), json.encode({"a": Paid}))
+
+  // Written with codes, with a default left out, and wrong ones.
+  let coded: Order = json.decode("\{\"id\": 1, \"status\": \"\\u0070aid\", \"steps\": [\"Lo\\u0073t\"]}")
+  print("{coded.status} {coded.steps[0]} {coded.secret} {coded.before ?? Paid}")
+  let defaults: Order = json.decode("\{\"id\": 1}")
+  print("{defaults.status}")
+  for wrong in [
+    "\{\"id\": 1, \"status\": \"Paid\"}",
+    "\{\"id\": \"x\", \"status\": \"\\u0070aid\", \"before\": \"p\", \"steps\": [\"paid\", 3, null], \"by_city\": \{\"Laval\": \"pai\"}}",
+    "\{\"id\": 1, \"status\": null}",
+    "\{\"id\": 1, \"status\": \{\"a\": 1}, \"before\": null, \"secret\": [\"paid\"]}",
+    "\{\"status\": \"paid",
+  ] {
+    let bad: Order = json.decode(wrong) catch e {
+      print(e.message)
+      continue
+    }
+    print("read {bad.id}")
+  }
+  let one: Status = json.decode("\"lost\"") catch e {
+    print(e.message)
+    Lost
+  }
+  let maybe: Status? = json.decode("\"nope\"")
+  print("{one} {maybe ?? Paid}")
+  let list: List[Status] = json.decode("[\"paid\",\"Lost\"]")
+  print("{list.len()} {list[1]}")
+}

@@ -263,6 +263,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
         "bx_http_limit" => V::Int(0),
         "bx_http_most" => V::Int(if int(&args[0]) == 0 { 16 << 20 } else { 1000 }),
         "bx_json_broken_at" => V::Int(interp::json_broken_at(bytes(&args[0]))),
+        "bx_json_unquote" => V::Str(interp::json_unquote(bytes(&args[0])).into()),
         "bx_json_is_time" => V::Bool(interp::json_is_time(bytes(&args[0]))),
         "bx_url_text" => V::Str(url::readable(bytes(&args[0])).into()),
         "bx_url_decode" => V::Str(url::decoded(bytes(&args[0]), false).into()),

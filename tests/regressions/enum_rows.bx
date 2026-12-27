@@ -1,0 +1,76 @@
+// native
+// Columns that fill enums, and enums as values in the SQL.
+import sqlite
+
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+  // (rows.rs writes code that fails with this kind.)
+  Failed = "it failed"
+}
+
+enum Level {
+  Low = "1"
+  High = "2"
+}
+
+type Order {
+  id: Int
+  status: Status
+  level: Level = Low
+}
+
+type Count {
+  status: Status?
+  n: Int
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.exec("create table orders (id integer primary key, status text, level integer not null)")
+  for s in Status.all() {
+    db.exec("insert into orders (status, level) values ({s}, {High})")
+  }
+
+  let paid: List[Order] = db.query("select * from orders where status = {Paid}")
+  print("{paid.len()} {paid[0].status} {paid[0].level}")
+
+  let some: List[Order] = db.query("select * from orders where status in ({[Paid, Failed]}) order by id")
+  print("{some.len()} {some[1].status}")
+
+  let one: Status = db.one("select status from orders where id = {1}")
+  let all: List[Status] = db.query("select status from orders order by id")
+  print("{one} {all.len()} {all[2]}")
+
+  let by_hand = db.query("select id from orders where level = ? and status = ?", [High.text(), Paid.text()])
+  print("{by_hand.len()}")
+
+  let nothing: Status? = none
+  db.exec("insert into orders (status, level) values ({nothing}, {Low})")
+  let counts: List[Count] = db.query("select status, count(*) as n from orders group by status order by status")
+  for c in counts {
+    match c.status {
+      some(s) -> print("{s}: {c.n}")
+      none -> print("nothing: {c.n}")
+    }
+  }
+
+  // What isn't one of them, nothing, a number, and two columns.
+  db.exec("insert into orders (status, level) values ('other', 7)")
+  for id in [5, 4] {
+    let bad: List[Order] = db.query("select id, status from orders where id = {id}") catch e {
+      print(e.message)
+      continue
+    }
+    print("read {bad.len()}")
+  }
+  let level: Level = db.one("select level from orders where level = 7") catch e {
+    print(e.message)
+    Low
+  }
+  let two: Status = db.one("select * from orders") catch e {
+    print(e.message)
+    Pending
+  }
+  print("{level} {two}")
+}

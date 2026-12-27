@@ -1,0 +1,86 @@
+// Fields that are enums, filled from an address, a form and JSON: by the
+// quick path (bx_url_flat, runtime/url.c) and by Filler (std/http.bx).
+import http
+
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+  Odd = "do}ne \"x\" ] [ \\"
+}
+
+enum Level {
+  Low = "1"
+  High = "2"
+  Failed
+}
+
+type Filters {
+  page: Int = 1
+  status: Status = Pending
+  levels: List[Level] = []
+  only: Level?
+  city: String = "Laval"
+}
+
+type Flat {
+  status: Status
+  level: Level?
+  city: String
+}
+
+fn list(req: http.Request) -> http.Response! {
+  let f: Filters = req.query_values()
+  http.json(f)
+}
+
+fn store(req: http.Request) -> http.Response! {
+  let f: Filters = req.validated()
+  http.json(f)
+}
+
+fn flat(req: http.Request) -> http.Response! {
+  let f: Flat = req.query_values()
+  http.json(f)
+}
+
+fn one(req: http.Request) -> http.Response! {
+  let status = Status.from(req.param("status").text() ?? "")
+  http.text("{status}")
+}
+
+fn show(a: http.Response) {
+  print("{a.code} {a.body}")
+}
+
+fn main() {
+  let app = http.routes().get("/orders", list).post("/orders", store).get("/flat", flat).get('/by/{status}', one)
+  for q in [
+    "status=paid&page=2",
+    "status=Paid",
+    "status=paid&levels=1&levels=2&only=2",
+    "levels=1&levels=3&only=x&page=z",
+    "status=do%7Dne+%22x%22+%5D+%5B+%5C&city=a",
+    "",
+    "only=&status=",
+  ] {
+    show(app.answer(http.incoming("GET", "/orders?{q}")))
+    show(app.answer(http.incoming("POST", "/orders").with_body(q, "application/x-www-form-urlencoded")))
+  }
+
+  for q in [
+    "status=paid&level=Failed&city=Laval",
+    "status=p%61id&city=Laval",
+    "status=pai&level=1&city=Laval",
+    "status=paid%22&city=Laval",
+    "status=paid%5C&city=Laval",
+    "status=do%7Dne+%22x%22+%5D+%5B+%5C&city=Laval",
+    "city=Laval",
+  ] {
+    show(app.answer(http.incoming("GET", "/flat?{q}")))
+  }
+
+  let body = "\{\"status\": \"nope\", \"levels\": [\"1\", \"\"]}"
+  show(app.answer(http.incoming("POST", "/orders").with_body(body, "application/json")))
+  show(app.answer(http.incoming("GET", "/by/paid")))
+  show(app.answer(http.incoming("GET", "/by/lost")))
+}

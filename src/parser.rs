@@ -1813,11 +1813,28 @@ impl Parser {
                 }
                 self.expect(Tok::RParen, "to close the case's fields")?;
             }
-            cases.push(CaseDecl {
+            let text = self.case_text(&cname, !fields.is_empty())?;
+            let case = CaseDecl {
                 name: cname,
                 span: cspan,
                 fields,
+                text: text.as_ref().map(|(t, _)| t.clone()),
+            };
+            // (Two cases of one name are the checker's to refuse.)
+            let mine = case.text.as_ref().unwrap_or(&case.name);
+            let same = cases.iter().find(|c: &&CaseDecl| {
+                let its = c.text.as_ref().unwrap_or(&c.name);
+                c.fields.is_empty() && case.fields.is_empty() && its == mine && c.name != case.name
             });
+            if let Some(other) = same {
+                let span = text.map_or(cspan, |(_, s)| s);
+                return Err(Diag::new(
+                    format!("`{}` and `{}` have the same text, \"{mine}\"", other.name, case.name),
+                    span,
+                )
+                .help("each case needs its own, or a text could mean either of them; without `= \"...\"`, a case's text is its name"));
+            }
+            cases.push(case);
             // Cases go one per line; a comma between them works too
             // (`enum Color { Red, Green }`), as most languages write it.
             if !self.eat(&Tok::Comma) {
@@ -1848,6 +1865,41 @@ impl Parser {
             },
             methods,
         ))
+    }
+
+    /// `= "paid"` after the case `name` of an enum, if it's there: its text.
+    fn case_text(&mut self, name: &str, has_fields: bool) -> R<Option<(String, Span)>> {
+        if !self.eat(&Tok::Assign) {
+            return Ok(None);
+        }
+        let span = self.span();
+        if has_fields {
+            return Err(Diag::new(
+                format!("`{name}` has fields, so it can't have a text"),
+                span,
+            )
+            .help("a text says which case it is, and the values of the fields would be lost: take the `= ...` out"));
+        }
+        let given = self.peek().clone();
+        let number = match &given {
+            Tok::Int(n) => Some(n.to_string()),
+            _ => None,
+        };
+        if let Tok::Str(text) = given {
+            self.advance();
+            // (Nothing more: `"a" + "b"` is a calculation.)
+            if matches!(
+                self.peek(),
+                Tok::Newline | Tok::Comma | Tok::RBrace | Tok::Eof
+            ) {
+                return Ok(Some((text, span)));
+            }
+        }
+        let help = match number {
+            Some(n) => format!("write the number in quotes, `{name} = \"{n}\"`: a case is always a text outside the program"),
+            None => format!("write the text itself in quotes, like `{name} = \"{}\"`: no `{{...}}`, no constant, no calculation", name.to_lowercase()),
+        };
+        Err(Diag::new(format!("the text of `{name}` must be a plain text"), span).help(help))
     }
 
     /// The settings before a function: `@name` or `@name(arg, arg)`, one

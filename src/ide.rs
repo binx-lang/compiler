@@ -65,7 +65,9 @@ pub use crate::ast::each_expr;
 fn func_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Func> {
     let file = l.sm.file_at(at);
     let end = file.base + file.text.len();
-    l.prog.funcs.iter().find(|f| {
+    // (An enum's hidden functions have its name's place: enums.rs.)
+    let written = |f: &&Func| !crate::enums::is_hidden(&f.name);
+    l.prog.funcs.iter().filter(written).find(|f| {
         f.name_span.start >= file.base && f.name_span.start <= end && {
             // The last in the file, not in the list: a `var fn` ends with a
             // statement nobody wrote, whose place is the function's name.
@@ -355,6 +357,9 @@ fn signature(l: &Loaded, f: &Func) -> String {
             f.ret.as_ref().map_or(String::new(), |r| r.written())
         );
     }
+    if let Some(text) = crate::enums::shown(f) {
+        return text;
+    }
     let method = f.method.as_ref();
     let on_value = f.has_self();
     // Added by a mark (marks.rs): `Self` is the type that has it.
@@ -573,7 +578,8 @@ fn struct_decl(l: &Loaded, sid: usize) -> Option<Span> {
 /// What to show when hovering `at`: (the span it's about, Markdown).
 pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
     // Declarations: a function's or type's name, a parameter.
-    for f in funcs_written(l).chain(&l.prog.funcs) {
+    let written = |f: &&Func| !crate::enums::is_hidden(&f.name);
+    for f in funcs_written(l).chain(&l.prog.funcs).filter(written) {
         if contains(f.name_span, at) {
             return Some((
                 f.name_span,
@@ -664,6 +670,14 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
                 }
                 Some(Callee::Ctor(sid)) => {
                     let s = &l.checked.structs[*sid];
+                    // A case with a text: `Status.Paid = "paid"`.
+                    if let (Some((eid, _)), Some(i)) = (s.case_of, l.checked.text_case(*sid)) {
+                        let e = &l.checked.enums[eid];
+                        let text = crate::rows::literal(&e.texts[i]);
+                        let case = s.name.rsplit('.').next().unwrap_or(&s.name);
+                        let shown = format!("{}.{case} = {text}", e.name);
+                        return Some((*name_span, with_doc(shown, String::new())));
+                    }
                     let fields: Vec<String> = s
                         .fields
                         .iter()
@@ -728,7 +742,7 @@ fn type_text(l: &Loaded, t: &crate::ast::TypeDecl) -> String {
                 .iter()
                 .map(|c| {
                     if c.fields.is_empty() {
-                        format!("  {}", c.name)
+                        format!("  {}", case_text(c))
                     } else {
                         let fs: Vec<String> = c.fields.iter().map(field).collect();
                         format!("  {}({})", c.name, fs.join(", "))
@@ -737,6 +751,14 @@ fn type_text(l: &Loaded, t: &crate::ast::TypeDecl) -> String {
                 .collect();
             format!("enum {name} {{\n{}\n}}", cs.join("\n"))
         }
+    }
+}
+
+/// `Paid`, or `Paid = "paid"`, as written.
+fn case_text(c: &crate::ast::CaseDecl) -> String {
+    match &c.text {
+        Some(t) => format!("{} = {}", c.name, crate::rows::literal(t)),
+        None => c.name.clone(),
     }
 }
 
@@ -1037,6 +1059,9 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 let Some(t) = g.method.as_ref().filter(|t| t.on_type) else {
                     continue;
                 };
+                if hidden_by_own(l, g) {
+                    continue;
+                }
                 let its = match t.mark.map(|i| &l.prog.marked[i]) {
                     Some(t) => t.module == home && t.name == name,
                     None => g.module == home && t.owner == name,
@@ -1124,7 +1149,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 out.push(Item {
                     label: c.name.clone(),
                     kind: 20,
-                    detail: format!("{}.{}", t.name, c.name),
+                    detail: format!("{}.{}", t.name, case_text(c)),
                 });
             }
         }
@@ -1200,7 +1225,11 @@ fn named_type(l: &Loaded, name: &str) -> Option<Type> {
             .structs
             .iter()
             .position(|s| s.name == name && s.case_of.is_none())
-            .map(Type::Struct),
+            .map(Type::Struct)
+            .or_else(|| {
+                let enums = &l.checked.enums;
+                enums.iter().position(|e| e.name == name).map(Type::Enum)
+            }),
     }
 }
 
@@ -1395,7 +1424,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         if &g.module != tm || m.owner != short || m.on_type {
             continue;
         }
-        if m.private && inside != Some((tm.as_str(), short)) {
+        if m.private && inside != Some((tm.as_str(), short)) || hidden_by_own(l, g) {
             continue;
         }
         method(out, &m.name, signature(l, g));
@@ -1428,6 +1457,16 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
             method(out, &m.name, signature(l, g));
         }
     }
+}
+
+/// Is `g` one that every enum with a text has (`text`, `from`, `all`), where
+/// this enum has its own of that name?
+fn hidden_by_own(l: &Loaded, g: &Func) -> bool {
+    let its = g.name.strip_suffix("$enum");
+    its.is_some_and(|name| {
+        let own = |f: &&Func| f.module == g.module && f.name == name;
+        l.prog.funcs.iter().any(|f| own(&f))
+    })
 }
 
 /// The module a file holds: its functions' (or "" for the root file).
