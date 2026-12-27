@@ -117,3 +117,17 @@ fn in_a_sandbox() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A seed can't cut the power, so it doesn't wait for the real disk: on a
+/// Mac these would take 15 seconds.
+#[test]
+fn a_seed_does_not_wait_for_the_disk() {
+    let d = dir("many");
+    let exe = build("tests/sync/many.bx", &d);
+    let start = std::time::Instant::now();
+    let out = Command::new(&exe).env("BINX_SEED", "1").output().unwrap();
+    assert_eq!(text(&out.stdout), "done\n", "{}", text(&out.stderr));
+    let took = start.elapsed().as_millis();
+    assert!(took < 5_000, "{took} ms");
+    let _ = std::fs::remove_dir_all(&d);
+}

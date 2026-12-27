@@ -171,7 +171,7 @@ fn main() -> ! {
 }
 ```
 
-The disk takes some milliseconds for each `sync` (about 5 on a Mac's), and other processes run meanwhile. So write many lines, then `sync` once. When it fails, treat the file as lost: the disk doesn't say which part it has, and every later `sync` of that open file fails too. A database does all this for you.
+The disk takes some milliseconds for each `sync` (about 5 on a Mac's), and other processes run meanwhile. So write many lines, then `sync` once. When it fails, treat the file as lost: the disk doesn't say which part it has, and every later `sync` of that open file fails too. A database does all this for you. Under a seed (`binx test --seeds`) a sync takes a simulated millisecond and doesn't wait for the real disk.
 
 **gzip is built in.** `fs.open` and `fs.read` recognise gzip by its first bytes (not by the name), including files of several gzip parts such as the `bgzip` files used for sequencing data (`.fastq.gz`, `.vcf.gz`). The data's checksum is verified: a damaged file gives `its checksum doesn't match: the data is damaged`, and a cut-off one `the file ends too early (it is truncated)`, never silently wrong data. To write gzip, use [`gzip.compress`](#gzip) and `fs.write_bytes`. Zstandard, LZ4, Snappy and ZIP are [packages](packages.md).
 
