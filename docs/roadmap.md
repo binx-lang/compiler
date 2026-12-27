@@ -187,7 +187,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 146. ✅ **A process that waits on a socket can be stopped at once** ([docs](concurrency.md#stopping-a-process)), like one that sleeps or waits on a channel.
 58. **`?? return`, `?? break` and `?? continue`**: leave early when a value is missing, without a `match`. `let user = find(email) ?? return`, `let v = x ?? continue` in a loop, and the same after `?:`. They have no value of their own (like `panic(...)`, which already works there: `find(id) ?? panic("no user {id}")`), so the variable gets the unwrapped type. As in Swift's `guard let` and Rust's `let ... else`. The compiler releases the values the expression was holding before leaving, as `?` already does.
 
-107. **Call any function value directly**: `job.start(order)` when `start` is a field holding a function, `rules[0](5)`, and `make_check()(5)`. Today they need a variable first (`let start = job.start`, then `start(order)`), and the compiler says so. Found writing the postgres package's tracing hooks.
+107. ✅ **[Call any function value directly](language.md#closures)**: `job.start(order)` when `start` is a field holding a function, `rules[0](5)`, and `make_check()(5)`. Found writing the postgres package's tracing hooks.
 108. **`??` chains through optionals**: `a ?? b ?? "none"` when `b` is optional too gives the first value present, as in Swift and Kotlin. Today the middle one must be unwrapped by hand. Found writing observe's partial-success reader.
 109. **Joining lists with `+`**: `xs + ys` gives a new list with both, as strings join today. Today it takes a loop of `push`.
 

@@ -1,0 +1,91 @@
+// Calling a function that isn't in a variable: a field, a list's item, what
+// a call gives back.
+import process
+
+type Rule {
+  name: String
+  test: fn(Int) -> Bool
+  then: fn(String, Int)
+}
+
+type Shop {
+  rules: List[Rule]
+  total: fn(List[Float]) -> Float
+  find: fn(Int) -> String!
+
+  // Its own field, from inside.
+  fn first(self, n: Int) -> Bool {
+    self.rules[0].test(n)
+  }
+}
+
+fn adder(by: Int) -> fn(Int) -> Int {
+  fn(n) => n + by
+}
+
+fn curried(a: Int) -> fn(Int) -> fn(Int) -> Int {
+  fn(b) => fn(c) => a * 100 + b * 10 + c
+}
+
+fn noted(n: Int) -> Int {
+  print("noted {n}")
+  n
+}
+
+fn all[T](checks: List[fn(T) -> Bool], value: T) -> Bool {
+  for i in 0..checks.len() {
+    if not checks[i](value) {
+      return false
+    }
+  }
+  true
+}
+
+fn order(shop: Shop, id: Int) -> String! {
+  let found = shop.find(id)
+  "found {found}"
+}
+
+fn main() -> ! {
+  let even = Rule("even", fn(n) => n % 2 == 0, fn(s, n) { print("{s} {n}") })
+  print("{even.test(4)} {even.test(5)}")
+  even.then("then", 3)
+
+  let shop = Shop(
+    [even],
+    fn(prices) => prices[0],
+    fn(id) {
+      if id == 0 {
+        return NotFound("no order {id}")
+      }
+      "order {id}"
+    }
+  )
+  print("{shop.first(2)} {shop.rules[0].test(3)}")
+  print("{shop.total([4, 5.5])}")
+  print(order(shop, 7))
+  print(order(shop, 0) catch e { e.message })
+  print(shop.find(0) ?? "none")
+
+  let steps = [adder(1), adder(10)]
+  print("{steps[1](5)} {adder(2)(3)} {curried(1)(2)(3)}")
+
+  // First the function, then what it's given.
+  print("{steps[noted(0)](noted(8))}")
+
+  print("{all([fn(n: Int) => n > 1, fn(n: Int) => n < 9], 5)} {all([fn(s: String) => s == "a"], "b")}")
+  let by_name = {"double": fn(n: Int) => n * 2}
+  match by_name["double"] {
+    some(f) -> print("{f(4)}")
+    none -> print("none")
+  }
+
+  let there = spawn even.then("in another process", 1)
+  there.wait()
+  let twice = steps[1]
+  let other = spawn twice(1)
+  other.wait()
+  let say = even.then
+  let last = spawn say("the last", 2)
+  last.wait()
+}

@@ -1747,7 +1747,7 @@ let summer = discount(15)
 print(summer(400))            // 340
 ```
 
-**In types and lists:** a field or a list item can hold a function (`test: fn(Int) -> Bool`, `List[fn(Int) -> Int]`). To call it, put it in a variable first: `let test = rule.test`, then `test(5)`. (Calling `rule.test(5)` or `checks[0](5)` directly is planned.)
+**In types and lists:** a field or a list item can hold a function (`test: fn(Int) -> Bool`, `List[fn(Int) -> Int]`). Call it where it is: `rule.test(5)`, `checks[0](5)`. What a call gives back can be called too: `discount(15)(400)`.
 
 **A function that may be missing** has its type in parentheses, then `?`:
 

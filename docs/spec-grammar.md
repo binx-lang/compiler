@@ -1524,10 +1524,11 @@ accepts labels in every call; the checker allows them only when creating a
 value of a record type or an enum case. A value of a record type is created
 by calling the type's name: there is no `Type { field: value }` syntax.
 
-Only a name can be called directly. A call whose callee is the result of an
-index, a call or a method call is an error ("a function taken from a list,
-or returned by a call, can't be called directly yet"). A parenthesised
-callee such as `(f)(1)` is not a call: the `(` after `)` is left over.
+What an index, a call or a method call gives can be called too, when it's a
+function: `checks[0](5)`, `maker()(5)`. So can a field that holds one:
+`rule.test(5)`. A type's method comes before a field of the same name. A
+parenthesised callee such as `(f)(1)` is not a call: the `(` after `)` is
+left over.
 
 ```binx
 type City {
@@ -1544,11 +1545,24 @@ fn main() {
 // Quebec 291041
 ```
 
-```binx-error
-// error: a function taken from a list, or returned by a call, can't be called directly yet
+```binx
+fn above(limit: Int) -> fn(Int) -> Bool {
+  fn(x) => x > limit
+}
+
 fn main() {
-  let checks = [fn(x: Int) => x > 0]
-  print(checks[0](1))
+  let checks = [above(0), above(10)]
+  print(checks[1](5), " ", above(3)(5))
+}
+// prints:
+// false true
+```
+
+```binx-error
+// error: this is Int, not a function: it can't be called
+fn main() {
+  let ages = [18, 65]
+  print(ages[0](1))
 }
 ```
 

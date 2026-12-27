@@ -361,7 +361,7 @@ fn main() {
 - `fn(x: Int) => expr`, or a block `fn(x: Int) -> Int { ... }`. Parameter types can be left out when the closure goes to a parameter, a typed `let`, a typed list or a function's result: `keep(xs, fn(x) => x > min)`. Elsewhere write them.
 - It **copies** the variables it uses when it's made. Changing them inside (`total += x`, `xs.push(x)`) is an error: return the new value instead. Later changes outside don't reach it.
 - A `return` inside needs the result type written: `fn(n: Int) -> String { ... }`.
-- A function in a field or list is called through a variable: `let test = rule.test`, then `test(5)` (not `rule.test(5)` or `checks[0](5)`, not supported yet).
+- A function in a field or a list is called where it is: `rule.test(5)`, `checks[0](5)`, `maker()(5)`. One that may be missing is `test: (fn(Int) -> Bool)? = none`, with the parentheses: `match rule.test { some(f) -> f(5)  none -> true }`.
 - Closures can go to other processes (`spawn worker(fn(s) => s + suffix, out)`): the copies go with them.
 
 ## Types, enums, optionals and methods

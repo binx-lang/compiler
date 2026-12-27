@@ -2610,17 +2610,23 @@ impl Parser {
     fn postfix_expr(&mut self) -> R<Expr> {
         let mut e = self.primary()?;
         loop {
-            if self.at(&Tok::LParen)
-                && matches!(
-                    e.kind,
-                    ExprKind::Index { .. } | ExprKind::Call { .. } | ExprKind::Method { .. }
-                )
-            {
-                return Err(Diag::new(
-                    "a function taken from a list, or returned by a call, can't be called directly yet",
-                    self.span(),
-                )
-                .help("store it in a variable first, then call that: `let check = rules[0]`, then `check(5)`"));
+            // `checks[0](5)`, `maker()(5)`
+            let gives = matches!(
+                e.kind,
+                ExprKind::Index { .. } | ExprKind::Call { .. } | ExprKind::Method { .. }
+            );
+            if gives && self.at(&Tok::LParen) {
+                self.advance();
+                let args = self.call_args()?;
+                let span = e.span.to(self.prev_span());
+                let kind = ExprKind::Method {
+                    name: crate::held::CALL.into(),
+                    name_span: e.span,
+                    recv: Box::new(e),
+                    args,
+                };
+                e = self.node(kind, span);
+                continue;
             }
             if self.eat(&Tok::Dot) {
                 let (name, name_span) = self.ident("after `.`")?;

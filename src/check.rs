@@ -12,6 +12,7 @@ use crate::ast::*;
 use crate::decimal::Dec;
 use crate::diag::{Diag, SourceMap, Span};
 use crate::generics::{self, Asked, Of, Templates, Wanted, ABSOLUTE};
+use crate::held;
 use crate::interfaces::{Case, Has, Inside, Put};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -149,6 +150,21 @@ fn contains_never(t: &Type) -> bool {
         Type::Map(k, v) => contains_never(k) || contains_never(v),
         _ => false,
     }
+}
+
+/// `(fn(Int) -> Int)?`
+fn may_be_missing(t: &Type) -> bool {
+    matches!(t, Type::Opt(x) if matches!(**x, Type::Func(..)))
+}
+
+fn uncallable_yet(name: &str, at: Span) -> Diag {
+    Diag::new(
+        format!("`{name}` may be missing: it can't be called yet"),
+        at,
+    )
+    .help(format!(
+        "see whether it's there: `match {name} {{ some(f) -> f(...)  none -> ... }}`"
+    ))
 }
 
 /// Can a value of type `a` be used where `e` is expected?
@@ -4969,8 +4985,11 @@ impl Checker {
             }
             StmtKind::Spawn(call) => {
                 self.expr_result(call, true)?;
+                self.spawns_held(call);
                 match &self.callees[call.id] {
                     Some(Callee::Func { ext: false, .. }) => Ok(Type::Unit),
+                    // `spawn rule.test(5)`: a function by the next check.
+                    None if self.asked.held.contains_key(&call.id) => Ok(Type::Unit),
                     _ => Err(Diag::new("only your own functions can be spawned", call.span)
                         .help("write a function for the process to run, then `spawn that_function(args)`")),
                 }
@@ -6166,8 +6185,11 @@ impl Checker {
             }
             ExprKind::Spawn(call) => {
                 self.expr_result(call, true)?;
+                self.spawns_held(call);
                 match &self.callees[call.id] {
                     Some(Callee::Func { ext: false, .. }) => Type::Proc,
+                    None if self.asked.held.contains_key(&call.id) => Type::Proc,
+                    None if self.asked.held.contains_key(&call.id) => Type::Proc,
                     _ => return Err(Diag::new(
                         "only your own functions can be spawned",
                         call.span,
@@ -6524,31 +6546,13 @@ impl Checker {
                         }
                         _ => &args[..],
                     };
-                    no_named(args)?;
-                    if args.len() != params.len() {
-                        return Err(Diag::new(
-                            format!(
-                                "`{name}` takes {} argument(s), but {} were given",
-                                params.len(),
-                                args.len()
-                            ),
-                            e.span,
-                        )
-                        .help("pass exactly the values its type lists, in order"));
-                    }
-                    for (i, (a, p)) in args.iter().zip(&params).enumerate() {
-                        self.coerce(&a.value, p, &format!("argument {} of `{name}`", i + 1))?;
-                    }
+                    self.value_args(name, &params, args, e.span)?;
                     self.callees[e.id] = Some(Callee::Indirect);
                     return Ok(ret);
                 }
                 if let Some(v) = self.lookup(name) {
-                    if matches!(&v.ty, Type::Opt(x) if matches!(**x, Type::Func(..))) {
-                        return Err(Diag::new(
-                            format!("`{name}` may be missing: it can't be called yet"),
-                            *name_span,
-                        )
-                        .help(format!("see whether it's there: `match {name} {{ some(f) -> f(...)  none -> ... }}`")));
+                    if may_be_missing(&v.ty) {
+                        return Err(uncallable_yet(name, *name_span));
                     }
                     return Err(Diag::new(
                         format!("`{name}` is a value, not a function"),
@@ -6608,6 +6612,9 @@ impl Checker {
                 let rt = self.expr(recv, true)?;
                 if fill_call(e) && self.tn(&rt) == "http.Request" {
                     return self.fill(e, name, *name_span, rt);
+                }
+                if let Some(held) = self.held(&rt, name) {
+                    return self.held_call(e, recv, &held, args);
                 }
                 match (name.as_str(), &rt) {
                     ("len", Type::Str | Type::Bytes | Type::List(_) | Type::Map(..)) => {
@@ -6933,23 +6940,6 @@ impl Checker {
                                 }
                                 None => help,
                             };
-                            // `rule.test(5)`, `test` being a field holding a function.
-                            if let Type::Struct(sid) = &rt {
-                                let field_fn = self.structs[*sid]
-                                    .fields
-                                    .iter()
-                                    .any(|(n, t)| n == name && matches!(t, Type::Func(..)));
-                                if field_fn {
-                                    let owner = short_text(recv).unwrap_or_else(|| "value".into());
-                                    return Err(Diag::new(
-                                        format!("`{name}` is a field holding a function, which can't be called directly yet"),
-                                        *name_span,
-                                    )
-                                    .help(format!(
-                                        "store it in a variable first, then call that: `let {name} = {owner}.{name}`, then `{name}(...)`"
-                                    )));
-                                }
-                            }
                             return Err(Diag::new(
                                 format!("{} has no method `{name}`", self.tn(&rt)),
                                 *name_span,
@@ -8156,6 +8146,91 @@ impl Checker {
         true
     }
 
+    /// What `rule.test(5)` calls, `test` being a field of the type of `rule`
+    /// that holds a function, or `checks[0](5)`: its type.
+    fn held(&self, recv: &Type, name: &str) -> Option<Type> {
+        if name == held::CALL {
+            return Some(recv.clone());
+        }
+        let Type::Struct(sid) = recv else {
+            return None;
+        };
+        let fields = &self.structs[*sid].fields;
+        let (_, t) = fields.iter().find(|(n, _)| n == name)?;
+        (matches!(t, Type::Func(..)) || may_be_missing(t)).then(|| t.clone())
+    }
+
+    /// Calls a function that isn't in a variable (held.rs).
+    fn held_call(&mut self, e: &Expr, recv: &Expr, held: &Type, args: &[Arg]) -> R<Type> {
+        let ExprKind::Method { name, .. } = &e.kind else {
+            unreachable!("only methods hold one")
+        };
+        let before = short_text(recv);
+        let shown = match before {
+            Some(b) if name == held::CALL => b,
+            Some(b) => format!("{b}.{name}"),
+            None if name == held::CALL => "this function".into(),
+            None => name.clone(),
+        };
+        let at = Span::to(
+            recv.span,
+            if name == held::CALL {
+                recv.span
+            } else {
+                e.span
+            },
+        );
+        if may_be_missing(held) {
+            return Err(uncallable_yet(&shown, at));
+        }
+        let Type::Func(params, ret) = held else {
+            return Err(Diag::new(
+                format!(
+                    "this is {}, not a function: it can't be called",
+                    self.tn(held)
+                ),
+                recv.span,
+            )
+            .help("remove the last `(...)` to use the value"));
+        };
+        self.value_args(&shown, params, args, e.span)?;
+        self.asked.held.insert(e.id, held.clone());
+        Ok((**ret).clone())
+    }
+
+    /// `spawn f(3)`, `f` being a variable: a call as `rule.test(3)` is.
+    fn spawns_held(&mut self, call: &Expr) {
+        let ExprKind::Call { name, .. } = &call.kind else {
+            return;
+        };
+        if matches!(self.callees[call.id], Some(Callee::Indirect)) {
+            if let Some(t) = self.lookup(name).map(|l| l.ty.clone()) {
+                self.asked.held.insert(call.id, t);
+                self.callees[call.id] = None;
+            }
+        }
+    }
+
+    /// The arguments of a call through a function value: in order, unnamed.
+    fn value_args(&mut self, name: &str, params: &[Type], args: &[Arg], span: Span) -> R<()> {
+        no_named(args)?;
+        if args.len() != params.len() {
+            return Err(Diag::new(
+                format!(
+                    "`{name}` takes {} argument(s), but {} were given",
+                    params.len(),
+                    args.len()
+                ),
+                span,
+            )
+            .help("pass exactly the values its type lists, in order"));
+        }
+        for (i, (a, p)) in args.iter().zip(params).enumerate() {
+            self.coerce(&a.value, p, &format!("argument {} of `{name}`", i + 1))?;
+        }
+        Ok(())
+    }
+
     /// A function named as a value (`http.serve(8080, route)`).
     fn fn_value(&mut self, e: &Expr, key: &str, shown: &str) -> R<Type> {
         let sig = &self.sigs[key];
@@ -8945,7 +9020,14 @@ fn short_text(e: &Expr) -> Option<String> {
             let parts: Option<Vec<String>> = items.iter().map(short_text).collect();
             format!("[{}]", parts?.join(", "))
         }
+        // `rule.test(5)`, as it was written.
+        ExprKind::Call { name, args, .. } if held::made(name) => {
+            format!("{}({})", short_text(&args[0].value)?, args_text(&args[1..]))
+        }
         ExprKind::Call { name, args, .. } => format!("{name}({})", args_text(args)),
+        ExprKind::Method {
+            recv, name, args, ..
+        } if name == held::CALL => format!("{}({})", short_text(recv)?, args_text(args)),
         ExprKind::Method {
             recv, name, args, ..
         } => format!("{}.{name}({})", short_text(recv)?, args_text(args)),

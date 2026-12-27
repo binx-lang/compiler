@@ -19,6 +19,7 @@ use crate::ast::*;
 use crate::check::{self, qualify, Checked};
 use crate::defaults::is_hidden;
 use crate::diag::{Diag, Span};
+use crate::held;
 use crate::interfaces::{self, Case, Put};
 use crate::marks::each_type;
 
@@ -122,6 +123,8 @@ pub struct Asked {
     /// `a ?? b` whose `a` can be missing and can have failed, for a `b` that
     /// is neither.
     pub defaults: HashSet<usize>,
+    /// Calls of a function that isn't in a variable, and its type (held.rs).
+    pub held: HashMap<usize, check::Type>,
     /// Every type that implements an interface.
     pub cases: Vec<Case>,
 }
@@ -418,12 +421,13 @@ pub fn check(prog: &mut Program, next_id: &mut usize) -> Result<Checked, Diag> {
         let asked = std::mem::take(&mut checked.asked);
         let more = interfaces::fill(prog, &asked.cases, next_id);
         let copies = asked.types.len() + asked.funcs.len() + asked.calls.len();
-        if !more && copies + asked.puts.len() + asked.defaults.len() == 0 {
+        if !more && copies + asked.puts.len() + asked.defaults.len() + asked.held.len() == 0 {
             checked.unused.append(&mut warnings);
             return Ok(checked);
         }
         call_copies(prog, &asked.calls);
         both_missing(prog, &asked.defaults, next_id);
+        held::call(prog, &checked, &asked.held, next_id);
         interfaces::put(prog, &asked.puts, next_id);
         make(prog, &asked, next_id);
     }
