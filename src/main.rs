@@ -35,6 +35,7 @@ mod lexer;
 mod lists;
 mod llvm;
 mod lsp;
+mod marks;
 mod mcp;
 mod moves;
 mod new;
@@ -1307,6 +1308,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         named: HashMap::new(),
         named_unused: Vec::new(),
         open_privates: HashSet::new(),
+        mark_fns: Vec::new(),
+        marked: Vec::new(),
+        used_by_marks: Default::default(),
     };
     // Packages from binx.json (src/pkg.rs), if the file is in a project.
     let project = pkg::project_for(path).map_err(LoadError::Message)?;
@@ -1560,6 +1564,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         prog.funcs.extend(module.funcs);
         prog.consts.extend(module.consts);
         prog.twins.extend(module.twins);
+        prog.mark_fns.extend(module.mark_fns);
     }
 
     // `import stats.{average}`: those names, resolved (imports.rs).
@@ -1583,6 +1588,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             .collect();
     }
     if let Err(d) = imports::named(&mut prog, &mut next_id) {
+        return Err(LoadError::Diag(sm, d));
+    }
+    // `#[Model]`: the functions a mark adds to a type (marks.rs).
+    if let Err(d) = marks::lower(&mut prog, &mut next_id) {
         return Err(LoadError::Diag(sm, d));
     }
     // `env.settings(Config)`: a hidden function per type (settings.rs).
@@ -1621,7 +1630,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         None => dbcheck::Settings::by_default(&dir),
     };
     let own = |m: &str| !STD.iter().any(|(n, _)| *n == m) && !pkg_modules.contains(m);
-    let sql_mistakes = match dbcheck::mistakes(&checked, &sm, &database, &own) {
+    let sql_mistakes = match dbcheck::mistakes(&checked, &sm, &database, &prog.marked, &own) {
         Ok(all) => all,
         Err(e) => return Err(LoadError::Message(e)),
     };

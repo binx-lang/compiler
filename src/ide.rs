@@ -356,6 +356,15 @@ fn signature(l: &Loaded, f: &Func) -> String {
     }
     let method = f.method.as_ref();
     let on_value = f.has_self();
+    // Added by a mark (marks.rs): `Self` is the type that has it.
+    let marked = method.and_then(|m| m.mark).map(|i| &l.prog.marked[i]);
+    let text = |span: Span| {
+        let text = l.sm.text(span);
+        match marked {
+            Some(t) => text.replace("Self", &t.name),
+            None => text.to_string(),
+        }
+    };
     let ps: Vec<String> = f
         .params
         .iter()
@@ -365,17 +374,17 @@ fn signature(l: &Loaded, f: &Func) -> String {
             if i == 0 && on_value {
                 "self".to_string()
             } else {
-                format!("{}: {}", p.name, l.sm.text(p.ty.span()))
+                format!("{}: {}", p.name, text(p.ty.span()))
             }
         })
         .collect();
     // A `var fn` returns its changed `self` only inside the compiler.
     let ret = match (&f.ret, method) {
         (_, Some(m)) if m.var => String::new(),
-        (Some(r), _) => format!(" -> {}", l.sm.text(r.span())),
+        (Some(r), _) => format!(" -> {}", text(r.span())),
         (None, _) => String::new(),
     };
-    let module = if f.module.is_empty() || f.module.contains('$') {
+    let module = if marked.is_some() || f.module.is_empty() || f.module.contains('$') {
         String::new()
     } else {
         format!("{}.", f.module)
@@ -386,7 +395,11 @@ fn signature(l: &Loaded, f: &Func) -> String {
         Some(m) if m.var => "var fn",
         _ => "fn",
     };
-    format!("{head} {module}{}({}){ret}", f.shown(), ps.join(", "))
+    let shown = match (marked, method) {
+        (Some(t), Some(m)) => format!("{}.{}", t.name, m.name),
+        _ => f.shown(),
+    };
+    format!("{head} {module}{shown}({}){ret}", ps.join(", "))
 }
 
 /// The comments right above `span`'s line: its documentation. `#` and `//`
@@ -917,11 +930,18 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 _ => real(m),
             };
             let inside = f.and_then(|f| f.method.as_ref()).map(|m| m.owner.as_str());
-            for g in l.prog.funcs.iter().filter(|g| g.module == home) {
-                let Some(t) = g.method.as_ref().filter(|t| t.on_type && t.owner == name) else {
+            for g in l.prog.funcs.iter() {
+                let Some(t) = g.method.as_ref().filter(|t| t.on_type) else {
                     continue;
                 };
-                if !t.private || home == module && inside == Some(name) {
+                let its = match t.mark.map(|i| &l.prog.marked[i]) {
+                    Some(t) => t.module == home && t.name == name,
+                    None => g.module == home && t.owner == name,
+                };
+                if !its {
+                    continue;
+                }
+                if !t.private || t.mark.is_none() && home == module && inside == Some(name) {
                     out.push(Item {
                         label: t.name.clone(),
                         kind: 3,
@@ -1273,8 +1293,10 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         method(out, &m.name, signature(l, g));
     }
     // What this file, or one it imports, adds with `extend`.
+    // What a mark adds is there wherever the type is.
     for g in l.prog.funcs.iter().filter(|g| {
         g.module == here
+            || g.method.as_ref().is_some_and(|m| m.mark.is_some())
             || l.prog
                 .imports
                 .get(here)
@@ -1285,7 +1307,16 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         };
         let key = check::qualify(&g.module, &g.name);
         let added = c.extended.get(&(t.clone(), m.name.clone()));
-        if added.is_some_and(|keys| keys.contains(&key)) && (!m.private || g.module == here) {
+        // (A mark's own file finds them as the type's.)
+        let marked = m.mark.map(|i| &l.prog.marked[i]);
+        let its = marked.is_some_and(|x| {
+            owner.is_some_and(|(tm, tn)| {
+                *tm == x.module && tn.rsplit('.').next() == Some(x.name.as_str())
+            })
+        });
+        if (its || added.is_some_and(|keys| keys.contains(&key)))
+            && (!m.private || g.module == here)
+        {
             method(out, &m.name, signature(l, g));
         }
     }

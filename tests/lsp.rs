@@ -1028,3 +1028,70 @@ fn main() {
     let h = lsp.request("textDocument/hover", &at("= Order.find", "find"));
     assert!(h.contains("find(id: Int) -> Order"), "{h}");
 }
+
+/// What a mark adds is offered on the type and on its values, with the
+/// type's own name in it.
+#[test]
+fn functions_of_a_mark_in_the_editor() {
+    const SRC: &str = r#"#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  // The first one.
+  fn first() -> Self? {
+    none
+  }
+
+  fn title(self) -> String {
+    Self.table
+  }
+
+  private fn step(self) -> Int {
+    1
+  }
+}
+
+#[Model(table: "orders")]
+type Order {
+  id: Int
+}
+
+fn main() {
+  let order = Order.first() ?? Order(1)
+  print(order.title())
+}
+"#;
+    let d = temp("markfns");
+    let app = d.join("app");
+    fs::write(app.join("main.bx"), SRC).unwrap();
+    let uri = format!("file://{}", app.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+    let at = |line_has: &str, word: &str| {
+        format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{}}}"#,
+            pos(SRC, line_has, word)
+        )
+    };
+    let c = lsp.request("textDocument/completion", &at("= Order.first", "first"));
+    assert!(c.contains("fn Order.first() -> Order?"), "{c}");
+    assert!(!c.contains("\"title\""), "{c}");
+    let c = lsp.request("textDocument/completion", &at("print(order.title", "title"));
+    assert!(c.contains("fn Order.title(self) -> String"), "{c}");
+    let h = lsp.request("textDocument/hover", &at("= Order.first", "first"));
+    assert!(
+        h.contains("Order.first() -> Order?") && h.contains("The first one."),
+        "{h}"
+    );
+}

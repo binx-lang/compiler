@@ -1,0 +1,66 @@
+// A small framework: what a package that adds models would have.
+import sqlite
+
+#[Mark]
+type Model {
+  table: String = ""
+  soft: Bool = false
+}
+
+#[Mark]
+type BelongsTo {
+  key: String = "id"
+}
+
+private type Hidden {
+  n: Int
+}
+
+fn db() -> sqlite.Conn! {
+  sqlite.open("shop.db")
+}
+
+extend #[Model] {
+  fn find(id: Int) -> Self! {
+    db().one("select {Self.columns} from {Self.table ?: Self.plural} where id = {id}")
+  }
+
+  // `deleted` is a column only where the mark says so.
+  fn all() -> List[Self]! {
+    if Self.soft {
+      db().query("select {Self.columns} from {Self.table ?: Self.plural} where deleted = 0 order by id")
+    } else {
+      db().query("select {Self.columns} from {Self.table ?: Self.plural} order by id")
+    }
+  }
+
+  fn first() -> Self! {
+    Self.find(1)
+  }
+
+  fn describe(self) -> String {
+    var out: List[String] = []
+    for f in Self.fields {
+      if f.has(BelongsTo) {
+        out.push("{f.name} -> {f.get(BelongsTo).key}")
+      } else {
+        out.push("{f.name}: {f.type}{f.optional ? " or none" : ""}")
+      }
+    }
+    "{Self.type_name}({out.join(", ")}) {self.hidden().n}"
+  }
+
+  private fn hidden(self) -> Hidden {
+    Hidden(self.values().len())
+  }
+
+  fn values(self) -> List[String] {
+    var out: List[String] = []
+    for f in Self.fields {
+      if f.column and not f.optional {
+        out.push("{f.value}")
+      }
+    }
+    out
+  }
+}

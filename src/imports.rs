@@ -285,7 +285,7 @@ fn same_letters(import: &Import, file: &Path) -> Result<(), Diag> {
 }
 
 /// `OrderLine` is in order_line.bx, `HTTPClient` in http_client.bx.
-fn snake(name: &str) -> String {
+pub fn snake(name: &str) -> String {
     let c: Vec<char> = name.chars().collect();
     let mut out = String::new();
     for i in 0..c.len() {
@@ -537,7 +537,7 @@ fn not_in(prog: &Program, global: &str, written: &str, name: &str, span: Span) -
 }
 
 /// Levenshtein distance.
-fn distance(a: &str, b: &str) -> usize {
+pub fn distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, ca) in a.chars().enumerate() {
@@ -604,7 +604,27 @@ fn rewrite(
         }
         _ => {}
     };
-    for f in prog.funcs.iter_mut().filter(|f| f.module == module) {
+    // `#[Model]`, a mark listed from another file.
+    let mark = |name: &mut String| {
+        if let Some(home) = names.get(name.as_str()) {
+            used.borrow_mut().insert(name.clone());
+            *name = format!("{home}.{name}");
+        }
+    };
+    for t in prog.types.iter_mut().filter(|t| t.module == module) {
+        let on_fields = t.fields.iter_mut().flat_map(|f| f.marks.iter_mut());
+        t.marks
+            .iter_mut()
+            .chain(on_fields)
+            .for_each(|m| mark(&mut m.name));
+    }
+    let added = prog.mark_fns.iter_mut().filter(|x| x.module == module);
+    let added = added.flat_map(|x| {
+        mark(&mut x.mark);
+        x.funcs.iter_mut()
+    });
+    let own = prog.funcs.iter_mut().filter(|f| f.module == module);
+    for f in own.chain(added) {
         // `extend Order { fn latest() ... }`: no `self` says the type.
         if let Some(m) = f.method.as_mut().filter(|m| m.extends && m.on_type) {
             if let Some(home) = names.get(&m.owner) {

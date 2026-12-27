@@ -346,6 +346,7 @@ fn idents(toks: &[Token], f: &mut dyn FnMut(Span, &str)) {
                     }
                 }
             }
+            Tok::Attr(_, inner) => idents(inner, f),
             _ => {}
         }
     }
@@ -360,6 +361,9 @@ fn member_uses(toks: &[Token], f: &mut dyn FnMut(&str, &str, Span)) {
                     member_uses(inner, f);
                 }
             }
+        }
+        if let Tok::Attr(_, inner) = &t.tok {
+            member_uses(inner, f);
         }
         if let (Some(Tok::Ident(a)), Tok::Dot, Some(Tok::Ident(b))) = (
             i.checked_sub(1).map(|j| &toks[j].tok),

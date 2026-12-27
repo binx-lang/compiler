@@ -47,6 +47,9 @@ Why two forms: a setting talks to the **compiler** about one function, and some 
 - [Attributes on types and fields: `#[...]`](#attributes-on-types-and-fields-)
   - [`#[Sensitive]`](#sensitive)
   - [Rules](#rules-for-attributes)
+- [Marks of your own: `#[Mark]`](#marks-of-your-own-mark)
+  - [What `Self` is](#what-self-is)
+  - [Rules for marks](#rules-for-marks)
 - [Tags: `#[Tag(...)]`](#tags-tag)
   - [Listing them: `binx tags`](#listing-them-binx-tags)
   - [Rules for tags](#rules-for-tags)
@@ -266,9 +269,133 @@ The full story: [Hiding secrets](language.md#hiding-secrets-sensitive).
 ### Rules for attributes
 
 - `#[Sensitive]` goes on its own line, above a `type` or a field; on a function, a method or an `enum` it's an error that says where it goes. `#[Tag(...)]` goes above almost anything ([its rules](#rules-for-tags)).
-- `#[Sensitive]` and `#[Tag(...)]` are the attributes today. Any other name is an error (`#[SensitiveParameter]` and `#[sensitive]` get "write it `#[Sensitive]`", `#[tag]` gets "write it `#[Tag(...)]`"), so code written today can't mean something else when more arrive.
+- BinX's own attributes are `#[Sensitive]`, `#[Tag(...)]` and `#[Mark]`; the others are [marks](#marks-of-your-own-mark) that a file or a package declares. Any other name is an error (`#[SensitiveParameter]` and `#[sensitive]` get "write it `#[Sensitive]`", `#[tag]` gets "write it `#[Tag(...)]`"), so a typo can't pass unseen.
 - Each attribute once per field or type.
 - `binx fmt` keeps them as written. `#[` can never start a comment, so it was reserved for attributes from the start.
+
+## Marks of your own: `#[Mark]`
+
+A package can add attributes too: `#[Model]` for a framework's models, `#[BelongsTo]` for a field that points to another type. In BinX they're called marks. It's what PHP does with classes that have `#[Attribute]`, except that BinX reads them when it compiles, so they cost nothing when the program runs.
+
+**Whoever uses a mark** imports it and writes it above a type or a field:
+
+```
+import framework.{Model}
+
+#[Model(table: "old_orders")]
+type Order {
+  id: Int
+  city: String
+}
+
+let order = Order.find(1)      // a function that #[Model] added
+```
+
+**Whoever writes one** declares it as a type with `#[Mark]` above it, and says in `extend #[Model]` what every type with the mark gets. A whole program, in one file:
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Mark]
+type Label {
+  text: String
+}
+
+extend #[Model] {
+  // The SQL that a framework would send to the database.
+  fn find_sql() -> String {
+    "select {Self.columns} from {Self.table ?: Self.plural} where id = ?"
+  }
+
+  fn describe(self) -> String {
+    var out: List[String] = []
+    for f in Self.fields {
+      if f.has(Label) {
+        out.push("{f.get(Label).text}: {f.value}")
+      } else {
+        out.push("{f.name}: {f.value}")
+      }
+    }
+    "{Self.type_name}, {out.join(", ")}"
+  }
+}
+
+#[Model(table: "old_orders")]
+type Order {
+  id: Int
+
+  #[Label(text: "ville")]
+  city: String
+}
+
+#[Model]
+type OrderLine {
+  id: Int
+  item: String
+}
+
+fn main() {
+  print(Order.find_sql())
+  print(OrderLine.find_sql())
+  print(Order(1, "Montreal").describe())
+}
+// prints:
+// select id, city from old_orders where id = ?
+// select id, item from order_lines where id = ?
+// Order, id: 1, ville: Montreal
+```
+
+### What `Self` is
+
+Inside `extend #[Model]`, `Self` is the type that has the mark: `Order` in one copy of the functions, `OrderLine` in another. `-> Self!`, `List[Self]`, `Self(...)` and `Self.find(1)` all work.
+
+| Written | Is |
+|---|---|
+| `Self.table` | The value of the mark: what the type wrote, or its default |
+| `Self.type_name` | `"OrderLine"` |
+| `Self.plural` | `"order_lines"`: the table its name suggests. English rules, and not all of them: for `Person`, write the table in the mark |
+| `Self.columns` | `"id, item"`: the fields that a database column can hold. A list, a Map or another type with fields isn't one |
+| `for f in Self.fields { ... }` | Once for each field |
+
+In that loop:
+
+| Written | Is |
+|---|---|
+| `f.name`, `f.type` | `"city"`, `"String"` |
+| `f.optional`, `f.column` | Is it a `T?`? Can a database column hold it? |
+| `f.value` | This field of `self`, with its own type |
+| `f.has(Label)` | Does the field have this mark? |
+| `f.get(Label).text` | A value of that mark. Ask `f.has(Label)` first: without the mark, it's an error |
+
+### It's all done when the program compiles
+
+- **Each type gets a copy of the functions**, with the text of `Self.table` and the like already in it. There's nothing to look up when the program runs, unlike PHP's reflection.
+- **An `if` on what's known keeps only the branch that applies.** `if Self.soft { ... }` or `if f.has(Label) { ... }` leaves the other one out, so it can use a column that only some types have.
+- **The copies are checked like code you wrote.** With a [`migrations/` folder](databases.md#sql-checked-when-it-compiles), their SQL is checked for each type, and a misspelled column is shown at your field:
+
+```
+error: the table `order_lines` has no column `itm`
+ --> models/order_line.bx:9:3
+  |
+9 |   itm: String
+  |   ^^^
+  = help: did you mean `item`? (migrations/001.sql). `#[Model]` on `OrderLine` asks: select id, order_id, itm from order_lines where id = ?
+```
+
+- **A package's code never runs while your program compiles.** A mark only adds functions, which you can read in the package. (In Rust, a macro is a program that runs during the build, and may do anything you can.)
+
+### Rules for marks
+
+- The values of a mark are fixed: String, Int, Float, Decimal, Bool, a List of them, or optional. They're given like a type's: by name, or in order. One without a default must be given.
+- A value can't be called `type_name`, `plural`, `columns` or `fields`: `Self` has those already.
+- **A function the type writes itself wins** over the one its mark adds, so a model can have its own `find`. A field with the name of an added function is an error.
+- The functions are there wherever the type is: a file that uses `Order.find(1)` doesn't import the framework.
+- `private fn` in `extend #[Model]` is only for the mark's other functions.
+- The functions are checked for the types that have the mark. While you write a package, have a type with it in your tests.
+- `break` and `continue` can't leave a loop over `Self.fields`: it's written out once per field.
 
 ## Tags: `#[Tag(...)]`
 

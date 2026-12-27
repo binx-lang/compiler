@@ -46,6 +46,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         named: HashMap::new(),
         named_unused: Vec::new(),
         open_privates: std::collections::HashSet::new(),
+        mark_fns: Vec::new(),
+        marked: Vec::new(),
+        used_by_marks: Default::default(),
     };
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];
@@ -133,10 +136,14 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         prog.funcs.extend(m.funcs);
         prog.consts.extend(m.consts);
         prog.twins.extend(m.twins);
+        prog.mark_fns.extend(m.mark_fns);
         sm.add_spans(&m.spans);
     }
     // As in the compiler: named imports (imports.rs), then constants (consts.rs).
     if let Err(d) = crate::imports::named(&mut prog, &mut next_id) {
+        return Err((sm, d));
+    }
+    if let Err(d) = crate::marks::lower(&mut prog, &mut next_id) {
         return Err((sm, d));
     }
     if let Err(d) = crate::settings::lower(&mut prog, &mut next_id) {

@@ -348,6 +348,7 @@ fn around(
             ty,
             sensitive: false,
             default: None,
+            marks: Vec::new(),
         };
         decl = Some(TypeDecl {
             module: info.module.clone(),
@@ -360,6 +361,8 @@ fn around(
             cases: None,
             sensitive: false,
             private: false,
+            is_mark: false,
+            marks: Vec::new(),
         });
         params.push(Param {
             name: "$env".into(),
@@ -526,6 +529,7 @@ fn build(
             ty: TypeExpr::Named("Int".into(), span),
             sensitive: false,
             default: None,
+            marks: Vec::new(),
         }];
         let mut args = vec![Arg {
             name: None,
@@ -538,6 +542,7 @@ fn build(
                 ty: known(t),
                 sensitive: false,
                 default: None,
+                marks: Vec::new(),
             });
             args.push(Arg {
                 name: None,
@@ -574,6 +579,8 @@ fn build(
             cases: None,
             sensitive: false,
             private: false,
+            is_mark: false,
+            marks: Vec::new(),
         });
         let ctor = fresh(ExprKind::Call {
             name: env_type,

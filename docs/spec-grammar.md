@@ -740,7 +740,7 @@ arguments, function-type parameters) accepts one trailing comma.
 
 ```
 Module    = { NL } { TopItem { NL } } EOF ;
-TopItem   = Import | Function | TypeDecl | EnumDecl | Extend | Constant | Extern ;
+TopItem   = Import | Function | TypeDecl | EnumDecl | Extend | ExtendMark | Constant | Extern ;
 
 Import    = "import" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
 Function  = { Setting } [ "private" ] FnSig Block Term ;
@@ -749,13 +749,14 @@ FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
 Param     = IDENT ":" Type ;
 Setting   = "@" IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] Term { NL } ;
 TypeDecl  = { Attribute } [ "private" ] "type" IDENT Open { { NL } { Attribute } Field ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
-Attribute = ATTR NL { NL } ;           (* `#[Sensitive]`, the only one so far *)
+Attribute = ATTR NL { NL } ;           (* `#[Sensitive]`, `#[Mark]`, or a mark: `#[Model(table: "orders")]` *)
 Field     = IDENT ":" Type ;
 EnumDecl  = [ "private" ] "enum" IDENT Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
 Method    = { Setting } [ "private" ] [ "var" ] "fn" IDENT
             "(" [ ( "self" | Param ) { "," Param } [ "," ] ] ")" [ "->" Type ] Block Term ;
 Extend    = "extend" Type Open { NL } Method { { NL } Method } { NL } "}" Term ;
+ExtendMark = "extend" ATTR Open { NL } Method { { NL } Method } { NL } "}" Term ;
 Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 ```
 

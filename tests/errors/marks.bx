@@ -1,0 +1,511 @@
+// Mistakes with marks: `#[Mark]` types, `#[Model]` on types and fields, and
+// `extend #[Model]`.
+
+// case: BinX has no attribute `#[Modle]`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Modle]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: `Order` is a type, but not a mark
+type Order {
+  id: Int
+}
+
+#[Order]
+type Line {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: `#[Model]` has no `tabel`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model(tabel: "orders")]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: `#[Model]` has too many values
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model("orders", "clients")]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: `#[Model]` needs `table`
+#[Mark]
+type Model {
+  table: String
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: `table` needs a String written out here
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model(table: 5)]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: `table` is given twice
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model(table: "a", table: "b")]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: a value without a name comes after one with a name
+#[Mark]
+type Model {
+  table: String = ""
+  key: String = "id"
+}
+
+#[Model(table: "orders", "number")]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: `#[Model]` is written twice
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model]
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: `#[Mark]` takes no values
+#[Mark(name: "x")]
+type Model {
+  table: String = ""
+}
+
+fn main() {
+}
+
+// case: `#[Mark]` goes on a type, not a field
+type Model {
+  #[Mark]
+  table: String
+}
+
+fn main() {
+}
+
+// case: `#[Model]` goes on a type or a field, but this is `fn`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model]
+fn total() -> Int {
+  1
+}
+
+fn main() {
+}
+
+// case: `#[Column]` goes on a field or a type, not a method
+#[Mark]
+type Column {
+  name: String = ""
+}
+
+type Order {
+  id: Int
+
+  #[Column]
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+
+// case: a mark's value can't be called `columns`
+#[Mark]
+type Model {
+  columns: String = ""
+}
+
+fn main() {
+}
+
+// case: a mark can't hold a Map[String, Int]
+#[Mark]
+type Model {
+  sizes: Map[String, Int]
+}
+
+fn main() {
+}
+
+// case: `Self` has no `tabel`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn where_from() -> String {
+    Self.tabel
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  print(Order.where_from())
+}
+
+// case: `Self` is a type, not a value
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() -> String {
+    "{Self}"
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  print(Order.show())
+}
+
+// case: `Self.fields` is for a loop
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    print(Self.fields)
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+
+// case: a field has no `nam`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      print(f.nam)
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+
+// case: `f` is a field of a type, not a value
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      print(f)
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+
+// case: the field `id` of `Order` has no `#[Column]`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Mark]
+type Column {
+  name: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      print(f.get(Column).name)
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+
+// case: `#[Column]` has no `size`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Mark]
+type Column {
+  name: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      if f.has(Column) {
+        print(f.get(Column).size)
+      }
+    }
+  }
+}
+
+#[Model]
+type Order {
+  #[Column]
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+
+// case: this needs the name of a mark
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      print("{f.has("Column")}")
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+
+// case: a loop over `Self.fields` can't be left early
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn first() {
+    for f in Self.fields {
+      print(f.name)
+      break
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.first()
+}
+
+// case: `Order` has a field `total`, and `#[Model]` adds a function with that name
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn total() -> Int {
+    0
+  }
+}
+
+#[Model]
+type Order {
+  total: Int
+}
+
+fn main() {
+}
+
+// case: `Order` has no field `totl`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show(self) {
+    print("{self.totl}")
+  }
+}
+
+#[Model]
+type Order {
+  total: Int
+}
+
+fn main() {
+  Order(5).show()
+}
+
+// case: this adds nothing to `#[Model]`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+}
+
+fn main() {
+}
+
+// case: `extend` adds functions, but this is `total`
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  total: Int
+}
+
+fn main() {
+}
+
+// case: `extend #[Model]` is for every type with the mark, whatever its values
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model(table: "orders")] {
+  fn show(self) {
+    print("one")
+  }
+}
+
+fn main() {
+}
+
+// case: `framework` isn't imported here
+#[framework.Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+
+// case: the `(` of `#[Model(` is never closed
+#[Model(table: "orders"
+type Order {
+  id: Int
+}
+
+fn main() {
+}
