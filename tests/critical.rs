@@ -215,6 +215,27 @@ fn functions_that_call_themselves() {
     );
 }
 
+/// A function kept in a list is matched by what it's given: missing values
+/// and empty lists fit too, other types don't.
+#[test]
+fn functions_kept_in_a_list() {
+    let p = Place::new("kept");
+    let code = |ty: &str, given: &str| {
+        format!("fn step(x: {ty}) {{\n  let all: List[fn({ty})] = [step]\n  for f in all {{\n    f({given})\n  }}\n}}\n\nfn main() {{\n  let start: {ty} = {given}\n  step(start)\n}}\n")
+    };
+    for (ty, given) in [
+        ("Int?", "none"),
+        ("Int?", "7"),
+        ("List[Int]", "[]"),
+        ("List[Int]", "[1]"),
+        ("List[Int]?", "[1]"),
+    ] {
+        p.one(&code(ty, given), 2, "`step` calls itself", "");
+    }
+    // `f` is kept, but what it's given is of another type.
+    p.fine("fn show(n: Int) {\n  let all: List[fn(List[Int])] = [fn(xs: List[Int]) => print(\"{xs.len()} {n}\")]\n  for f in all {\n    f([n])\n  }\n}\n\nfn main() {\n  let f = show\n  f(1)\n}\n");
+}
+
 /// Code that looks like it calls itself, and doesn't.
 #[test]
 fn functions_that_dont_call_themselves() {
@@ -444,6 +465,32 @@ fn packages_are_counted() {
         "",
     );
     p.fine("import tools\n\nfn main() {\n  print(\"{tools.fine()}\")\n}\n");
+
+    // Checks turned off count only when your binx.json lets them be.
+    p.write(
+        "tools/tools.bx",
+        "@unchecked\nfn add(a: Int, b: Int) -> Int {\n  if b > 100 {\n    panic(\"too much\")\n  }\n  if a > 100 {\n    panic(\"too much\")\n  }\n  a + b\n}\n",
+    );
+    let main = "import tools\n\nfn main() {\n  print(\"{tools.add(1, 2)}\")\n}\n";
+    p.one(main, 1, "program: 2 places that stop on purpose", "");
+    let settings = fs::read_to_string(p.0.join("binx.json")).unwrap();
+    p.write(
+        "binx.json",
+        &settings.replace(
+            "\"critical\"",
+            "\"build\": {\"allow_unchecked\": [\"tools\"]}, \"critical\"",
+        ),
+    );
+    p.one(
+        main,
+        1,
+        "program: 1 function with its checks off, 2 places",
+        "",
+    );
+    p.write(
+        "tools/tools.bx",
+        "import part\n\nfn used() -> Int {\n  var n = 0\n  while n < 3 {\n    n += part.one()\n  }\n  n\n}\n",
+    );
 
     // Reached only through another package: at your import of that one's
     // file there's nothing to point at but its own import.
