@@ -1,0 +1,78 @@
+// native
+// Every size from 0 to 200 bytes, read back; a wrong character anywhere; and
+// texts written in a second way. The runtime reads 64 characters at a time,
+// so each place in a block and after the last one is tried.
+import base64
+import crypto
+
+// The same, one character at a time.
+fn slowly(data: Bytes, abc: String, pad: Bool) -> String {
+  var out: List[Byte] = []
+  var i = 0
+  while i < data.len() {
+    let a = data.byte(i)
+    let b = i + 1 < data.len() ? data.byte(i + 1) : 0
+    let c = i + 2 < data.len() ? data.byte(i + 2) : 0
+    out.push(abc.byte(a >> 2))
+    out.push(abc.byte((a & 3) << 4 | b >> 4))
+    if i + 1 < data.len() {
+      out.push(abc.byte((b & 15) << 2 | c >> 6))
+    } else if pad {
+      out.push("=".byte(0))
+    }
+    if i + 2 < data.len() {
+      out.push(abc.byte(c & 63))
+    } else if pad {
+      out.push("=".byte(0))
+    }
+    i += 3
+  }
+  out.to_bytes().to_string() ?? ""
+}
+
+fn sizes() -> Int {
+  let abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+  var wrong = 0
+  for n in 0..201 {
+    let data = crypto.random_bytes(n)
+    let plain = base64.encode(data)
+    let url = base64.url_encode(data)
+    if plain != slowly(data, abc + "+/", true) or url != slowly(data, abc + "-_", false) {
+      wrong++
+    }
+    if (base64.decode(plain) ?? "?".to_bytes()) != data or (base64.url_decode(url) ?? "?".to_bytes()) != data {
+      wrong++
+    }
+  }
+  wrong
+}
+
+// One character of a good text replaced by each of the 128 of ASCII.
+fn bad_characters() -> Int {
+  let good = base64.url_encode(crypto.random_bytes(99))
+  var taken = 0
+  for place in 0..good.len() {
+    for b in 0..128 {
+      let one = Bytes.from_list([b]) ?? "".to_bytes()
+      let text = good.slice(0, place) + (one.to_string() ?? "") + good.slice(place + 1, good.len())
+      if shown(base64.url_decode(text)) != "none" {
+        taken++
+      }
+    }
+  }
+  taken / good.len()
+}
+
+fn shown(b: Bytes?) -> String {
+  match b {
+    some(x) -> x.hex()
+    none -> "none"
+  }
+}
+
+fn main() {
+  print("{sizes()} wrong, {bad_characters()} characters are allowed")
+  for t in ["", "QUJD    ", "QR", "QQ", "QUJD\n", "QUI=", "QUI", "QUI==", "Q", "QUJD=", "QQ==", "QQ=", "====", "=", "Q===", "+/+/", "-_-_", "QUJDQUJD\r\nQUJD", "QUJ", "QU.D"] {
+    print("{t.replace("\n", "\\n").replace("\r", "\\r")}: url {shown(base64.url_decode(t))}, standard {shown(base64.decode(t))}")
+  }
+}
