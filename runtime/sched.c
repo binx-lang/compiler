@@ -5580,14 +5580,18 @@ static BxWorker *best_for(int prio, BxWorker *but) {
 
 // An urgent process still waits for the worker it was given to: the system
 // gave that one's core to another program, or it's in a long call to C code.
-// Another worker gets it. 1: there's still one that waits.
+// Another worker gets it, and has until the next pass to begin (or this one
+// would take it back, for as long as the call lasts). 1: there's still one
+// that waits.
 static int still_waiting(int move) {
+    static uint32_t pass;
     int waits = 0;
+    pass++;
     for (int i = 0; i < nworkers; i++) {
         BxWorker *w = &workers[i];
         if (!PEEK(w->hi_head)) continue;
         waits = 1;
-        if (!move) continue;
+        if (!move || w->given == pass) continue;
         BxWorker *other = best_for(PRIO_HIGH, w);
         if (other == w || PEEK(other->hi_head)) continue;
         bx_lock(&w->lock);
@@ -5595,6 +5599,7 @@ static int still_waiting(int move) {
         bx_unlock(&w->lock);
         if (p) {
             work_at_once(other);
+            other->given = pass;
             push(other, p);
         }
     }
