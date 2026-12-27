@@ -5128,6 +5128,7 @@ int main(int argc, char **argv) {
         sim_budget = SIM_SLICE;
         nworkers = 1;
     }
+    bx_c_helper_start(); // isolated C (native.c): before threads and the sandbox
     guard_init();
     bx_simnet_init(sim_on);
     top_listen(argc > 0 ? argv[0] : "");
