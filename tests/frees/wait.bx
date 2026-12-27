@@ -1,6 +1,10 @@
 /*
-  wait.bx: the longest a process waits while another one drops big values.
-  Run with BINX_WORKERS=1: both share one core.
+  wait.bx: the longest a quick process waits while another one drops a big
+  value. Run with BINX_WORKERS=1: all share one core.
+
+  Two processes send a number back and forth: each only needs the core for a
+  moment, like one that answers a request. No sleep decides when it happens:
+  macOS can end a background program's sleep of 5 ms after 200.
 */
 
 import time
@@ -18,28 +22,51 @@ fn orders(n: Int) -> List[Order] {
   all
 }
 
-fn worker(n: Int, started: Channel[Int]) {
-  let all = orders(n)
-  started.send(all.len())
-  time.sleep(5)
+fn worker(started: Channel[Int], go: Channel[Int], over: Channel[Int]) {
+  hold(started, go)
+  over.send(1)
+}
+
+// The orders are let go of when it ends.
+fn hold(started: Channel[Int], go: Channel[Int]) {
+  let all = orders(1_000_000)
+  started.send(1)
+  let _ = go.receive()
+  assert(all.len() == 1_000_000)
+}
+
+fn echo(ask: Channel[Int], answer: Channel[Int]) {
+  for n in ask {
+    answer.send(n)
+  }
 }
 
 fn main() {
-  for n in [1_000_000] {
-    let started: Channel[Int] = channel()
-    spawn worker(n, started)
-    let _ = started.receive()
-    var last = time.now().ns
-    let end = last + 80_000_000
-    var longest = 0
-    while last < end {
-      time.sleep(0)
-      let now = time.now().ns
-      if now - last > longest {
-        longest = now - last
-      }
-      last = now
+  let started: Channel[Int] = channel(1)
+  let go: Channel[Int] = channel(1)
+  let over: Channel[Int] = channel(1)
+  let ask: Channel[Int] = channel(1)
+  let answer: Channel[Int] = channel(1)
+  spawn worker(started, go, over)
+  spawn echo(ask, answer)
+  let _ = started.receive()
+
+  var longest = 0
+  var last = time.now().ns
+  go.send(1)
+  // Until it let go of them, and for 100 ms more: they're freed meanwhile.
+  var end = 0
+  while end == 0 or last < end {
+    ask.send(1)
+    let _ = answer.receive()
+    let now = time.now().ns
+    if now - last > longest {
+      longest = now - last
     }
-    print("{longest / 1000}")
+    last = now
+    if end == 0 and (over.receive_within(0).value() ?? 0) == 1 {
+      end = now + 100_000_000
+    }
   }
+  print("{longest / 1000}")
 }
