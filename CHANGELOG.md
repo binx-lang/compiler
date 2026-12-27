@@ -12,6 +12,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Waiting for SQLite's lock stops only the process that waits** ([docs](docs/sqlite.md)). SQLite slept on the worker's thread: with more writers waiting than cores, nothing in the program ran for up to 5 seconds. It also works under `--seeds` now. 40 writers in turn take 0.1 s.
 - **A supervisor that is stopped stops its children** ([docs](docs/concurrency.md#supervisors-restart-what-crashes)), as in Erlang. They went on, with nobody to restart them.
 - **"Database is locked" is `Unavailable`**, not `Conflict`: a web server answers 503 (try again) and no longer 409, which means a duplicate.
+- A package's own `@noinline` and `@cold` are no longer listed at each build, like its `@inline`: the `markdown` package printed 100 lines. What weakens a check still is.
 - **A generic function takes one that gives nothing** ([docs](docs/generics-and-interfaces.md#generic-functions)): a `fn() -> !` where a `fn() -> T!` is asked for.
 - **`assert_eq` compares optionals** ([docs](docs/testing.md)): `assert_eq(xs.first(), 5)`, `assert_eq(find(7), none)`. A test had to write `xs.first() ?? 0`, which hides a `none`.
 - **What a process forgot to close is closed when it ends** ([docs](docs/concurrency.md#crashes-stay-inside-their-process)), also when it ends normally: connections and files it opened and never handed on. They stayed open until the program ended, and what was written to such a file only reached it then.
