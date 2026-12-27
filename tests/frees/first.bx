@@ -1,0 +1,31 @@
+/*
+  first.bx: cores that have run nothing yet help to free; it counts too.
+*/
+
+import process
+import time
+
+fn blocks() -> Int {
+  var all: List[List[Int]] = []
+  for i in 0..3_000 {
+    var one: List[Int] = []
+    for k in 0..2_000 {
+      one.push(i + k)
+    }
+    all.push(one)
+  }
+  all.len()
+}
+
+fn main() {
+  let before = process.memory()
+  let n = blocks()
+  var grew = process.memory() - before
+  for _i in 0..300 {
+    if grew >= 10_000 {
+      time.sleep(10)
+      grew = process.memory() - before
+    }
+  }
+  print(grew < 10_000 ? "{n} blocks came back" : "still holds {grew} bytes")
+}

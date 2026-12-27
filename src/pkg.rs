@@ -54,6 +54,9 @@ pub struct Project {
     pub proc_together: Option<(i64, String)>,
     /// `"processes": {"cores": 4}`: the cores the whole program uses.
     pub proc_cores: Option<i64>,
+    /// `"processes": {"free_at_once": 4096}`: how many values are freed
+    /// before the other processes get their turn.
+    pub free_at_once: Option<i64>,
     /// `"build": {"profile": "rust"}`: the checks to turn off in your code,
     /// as another language does (see `PROFILES`).
     pub profile: Option<&'static str>,
@@ -1390,6 +1393,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
     let mut proc_memory = None;
     let mut proc_together = None;
     let mut proc_cores = None;
+    let mut free_at_once = None;
     let mut sized_channels = false;
     if let Some(p) = manifest.json.get("processes") {
         let file = root.join(MANIFEST);
@@ -1446,6 +1450,17 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                         ))
                     }
                 },
+                "free_at_once" => match v {
+                    J::Num(n) if n.fract() == 0.0 && (1.0..=1e9).contains(n) => {
+                        free_at_once = Some(*n as i64)
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{}: \"processes\": \"free_at_once\" must be how many values are freed before other processes get their turn, from 1 to 1000000000, like 4096",
+                            file.display()
+                        ))
+                    }
+                },
                 "channels" => match v.str() {
                     Some("sized") => sized_channels = true,
                     Some("any") => sized_channels = false,
@@ -1458,7 +1473,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                 },
                 _ => {
                     return Err(format!(
-                        "{}: \"processes\" doesn't know \"{k}\" (it has \"memory\": the limit each process starts with, e.g. \"256 MB\", \"cores\": how many the program uses, and \"channels\": \"sized\" or \"any\")",
+                        "{}: \"processes\" doesn't know \"{k}\" (it has \"memory\": the limit each process starts with, e.g. \"256 MB\", \"cores\": how many the program uses, \"free_at_once\": how many values are freed before others get their turn, and \"channels\": \"sized\" or \"any\")",
                         file.display()
                     ))
                 }
@@ -1509,6 +1524,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         proc_memory,
         proc_together,
         proc_cores,
+        free_at_once,
         profile,
         top,
         permissions,

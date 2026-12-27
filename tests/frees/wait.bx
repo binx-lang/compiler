@@ -1,0 +1,45 @@
+/*
+  wait.bx: the longest a process waits while another one drops big values.
+  Run with BINX_WORKERS=1: both share one core.
+*/
+
+import time
+
+type Order {
+  id: Int
+  city: String
+}
+
+fn orders(n: Int) -> List[Order] {
+  var all: List[Order] = []
+  for i in 0..n {
+    all.push(Order(i, "Montreal {i}"))
+  }
+  all
+}
+
+fn worker(n: Int, started: Channel[Int]) {
+  let all = orders(n)
+  started.send(all.len())
+  time.sleep(5)
+}
+
+fn main() {
+  for n in [1_000_000] {
+    let started: Channel[Int] = channel()
+    spawn worker(n, started)
+    let _ = started.receive()
+    var last = time.now().ns
+    let end = last + 80_000_000
+    var longest = 0
+    while last < end {
+      time.sleep(0)
+      let now = time.now().ns
+      if now - last > longest {
+        longest = now - last
+      }
+      last = now
+    }
+    print("{longest / 1000}")
+  }
+}

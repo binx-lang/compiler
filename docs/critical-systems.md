@@ -6,7 +6,7 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 
 | Question | Answer |
 |---|---|
-| Does it pause to collect garbage? | No. Memory is freed by reference counting at points visible in the code. [Memory](memory.md) |
+| Does it pause to collect garbage? | No. Memory is freed by reference counting at points visible in the code, and a big value little by little, so nobody waits for it. [Memory](memory.md) |
 | Can memory leak through cycles? | No: values can't point at each other, and channels that end up in each other's messages are found and freed. Every example program ends with zero leaks under a leak checker, on every change. [Memory](memory.md#the-guarantees) |
 | Can one bug take down the server? | A panic stops only its process; a supervisor restarts it. [Crashes](concurrency.md#crashes-stay-inside-their-process) |
 | Can one process eat all the memory? | Not if it has a limit: it's stopped at the limit, the rest goes on, and a supervisor restarts it. [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
@@ -28,7 +28,7 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 
 ## Memory without a garbage collector
 
-Reference counting with copy-on-write, and no value shared between processes: no pauses, no leaks from cycles, no data races, no use after free. The costs are the copy when a message is sent and the work of freeing a big value at the moment it's dropped, both visible in the code. The full explanation, with a comparison to Rust, Swift, Go, Erlang and C: [How BinX manages memory](memory.md).
+Reference counting with copy-on-write, and no value shared between processes: no pauses, no leaks from cycles, no data races, no use after free. The cost is the copy when a message is sent, visible in the code. A big value is [freed little by little](memory.md#big-values-are-freed-little-by-little), between the turns of the processes. The full explanation, with a comparison to Rust, Swift, Go, Erlang and C: [How BinX manages memory](memory.md).
 
 ## Real-time
 
@@ -37,6 +37,7 @@ BinX is a **soft real-time** system, like Erlang and Go: it keeps latency low an
 What it does guarantee:
 
 - **No collector pauses.** Nothing stops every process to scan memory.
+- **Freeing a big value doesn't hold up the others.** While a million values are freed, another process on the same core waits about 0.2 ms at most. It was 12. [How](memory.md#big-values-are-freed-little-by-little)
 - **No process can hog a thread.** Each runs at most 10 ms at a time; then it yields at its next function call or loop turn (number-crunching loops compiled by LLVM check every 4,096 turns). Those checks already exist for the stack, so preemption costs nothing extra. [How it works](concurrency.md#how-it-works)
 - **Urgent work first.** A `High` priority process runs before every normal one, and interrupts one at its next function call or loop turn instead of waiting for its slice to end. `Low` processes are slowed, never stopped. [Priorities](concurrency.md#priorities-urgent-work-first)
 - **Bounded queues.** Sized channels make a fast writer wait for a slow reader, so memory stays flat under overload. [Sized channels](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)

@@ -37,6 +37,7 @@ Three rules hold for all of them:
   "processes": {
     "memory": {"each": "256 MB", "together": "2 GB"},
     "cores": 4,
+    "free_at_once": 4096,
     "channels": "sized"
   },
   "sandbox": {
@@ -73,6 +74,7 @@ Three rules hold for all of them:
 | `tasks` | The project's commands, run with `binx task <name>`: one command, or a list run in order (`@name` runs another task) | `"binx test"`, `["binx fmt --check", "binx test"]` | none (`binx new` adds a few) | [`binx task`](cli.md#binx-task) |
 | `processes.memory.together` | One limit the processes share (all but `main`) | a size, `"2 GB"` | none | [A limit they share](concurrency.md#a-limit-they-share-together) |
 | `processes.cores` | How many CPU cores the whole program uses, `main` included (`BINX_WORKERS` decides for one run) | 1 to 256 | all | [How many cores](concurrency.md#how-many-cores-a-job-may-use) |
+| `processes.free_at_once` | How many values are freed in one go when a big one is dropped; the rest waits until the other processes had their turn | 1 to 1,000,000,000 | `4096` | [Big values](memory.md#big-values-are-freed-little-by-little) |
 | `processes.channels` | `"sized"`: every `channel()` in your code must have a size, so no queue can grow without end; one without is a build error at its line | `"sized"`, `"any"` | `"any"` | [Channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer) |
 | `signatures` | How strict package signatures are | `"checked"`: a signer, once seen, can't change; `"required"`: every package signed; `"pinned"`: signed by a key listed in `signers` | `"checked"` | [Signed packages](packages.md#signed-packages) |
 | `signers` | The keys allowed to sign each package, by fingerprint | `{"github.com/acme/money": ["SHA256:..."]}` | none: the first signer seen is recorded in binx.lock | [Signed packages](packages.md#signed-packages) |
