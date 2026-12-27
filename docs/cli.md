@@ -451,6 +451,14 @@ error: this code never runs
   = help: it comes after the `return` above it: remove it, or move it before (`binx check --fix` removes it)
 ```
 
+### `--critical`: ready for a program that can't fail?
+
+```sh
+binx check --critical main.bx
+```
+
+Lists what [critical mode](critical-mode.md) would refuse, with what to write instead, without turning it on in `binx.json`. It exits with 1 when there's something to change. A file without a `main`, like a package's, is judged as a part of a program: the memory limits and the sandbox are left to the program.
+
 ### `--permissions`: what each package can reach
 
 ```sh

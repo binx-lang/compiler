@@ -256,6 +256,9 @@ impl Server {
                     let stops = l.sql_mode == crate::dbcheck::Mode::Error;
                     add(&l.sm, d, if stops { 0 } else { 2 });
                 }
+                for d in l.critical.iter().flatten() {
+                    add(&l.sm, d, 0);
+                }
                 for d in ide::zone_warnings(&view(&l)) {
                     add(&l.sm, &d, 2);
                 }

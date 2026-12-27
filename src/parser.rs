@@ -115,6 +115,57 @@ type R<T> = Result<T, Diag>;
 /// How to write a long calculation.
 pub const ON_SEVERAL_LINES: &str = "a calculation ends at the end of its line; to write it over several lines, put it in parentheses: `(` before its first value and `)` after its last";
 
+/// `@endless` is for a function whose work is one `while true` loop.
+fn endless_shape(f: &Func) -> R<()> {
+    let Some(a) = f.attr("endless") else {
+        return Ok(());
+    };
+    match endless_loops(&f.body) {
+        1 => Ok(()),
+        n => Err(Diag::new(
+            format!(
+                "`@endless` is for a function with one `while true` loop, and `{}` has {}",
+                f.shown(),
+                if n == 0 { "none".to_string() } else { n.to_string() }
+            ),
+            a.span,
+        )
+        .help(if n == 0 {
+            "take `@endless` out, or put it above the function whose loop runs until the program stops"
+        } else {
+            "keep the one loop that runs until the program stops, and give each loop inside it a maximum: `for turn in 0..100 { ... }`"
+        })),
+    }
+}
+
+/// The `while true` loops of a function, those inside its `if`s and other
+/// loops included.
+fn endless_loops(b: &Block) -> usize {
+    fn inside(e: &Expr) -> usize {
+        match &e.kind {
+            ExprKind::If { then, els, .. } => {
+                endless_loops(then) + els.as_ref().map_or(0, endless_loops)
+            }
+            ExprKind::Match { arms, .. } => arms.iter().map(|a| endless_loops(&a.body)).sum(),
+            ExprKind::Catch { value, body, .. } => inside(value) + endless_loops(body),
+            _ => 0,
+        }
+    }
+    b.iter()
+        .map(|s| match &s.kind {
+            StmtKind::While { cond, body } => {
+                usize::from(matches!(cond.kind, ExprKind::Bool(true))) + endless_loops(body)
+            }
+            StmtKind::For { body, .. } => endless_loops(body),
+            StmtKind::Let { value, .. } | StmtKind::Expr(value) | StmtKind::Return(Some(value)) => {
+                inside(value)
+            }
+            StmtKind::Assign { value, .. } => inside(value),
+            _ => 0,
+        })
+        .sum()
+}
+
 impl Parser {
     fn peek(&self) -> &Tok {
         &self.toks[self.pos].tok
@@ -866,6 +917,7 @@ impl Parser {
                     let mut f = self.func()?;
                     f.attrs = attrs;
                     f.private = private;
+                    endless_shape(&f)?;
                     funcs.push(f);
                 }
                 Tok::Ident(w) if w == "private" => {
@@ -1496,7 +1548,7 @@ impl Parser {
         } else {
             ret
         };
-        Ok(Func {
+        let f = Func {
             module: self.module.clone(),
             is_extern: false,
             // `http.Request` is `http$Request` here: a `.` ends a module's name.
@@ -1519,7 +1571,9 @@ impl Parser {
                 mark: None,
             }),
             private: false,
-        })
+        };
+        endless_shape(&f)?;
+        Ok(f)
     }
 
     /// `let NAME = value` outside functions.
@@ -1665,10 +1719,10 @@ impl Parser {
                     }
                     &[]
                 }
-                "inline" | "noinline" | "cold" | "checked" | "ignorable" => &[],
+                "inline" | "noinline" | "cold" | "checked" | "ignorable" | "endless" => &[],
                 _ => {
                     return Err(Diag::new(format!("there is no setting `@{name}`"), span).help(
-                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills(blocks)` and `@values(params, postgres)` for a database driver",
+                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@endless` (its `while true` is the work a critical program does until it stops), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills(blocks)` and `@values(params, postgres)` for a database driver",
                     ))
                 }
             };

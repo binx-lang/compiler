@@ -75,6 +75,9 @@ pub struct Project {
     pub behaviour: Option<(crate::behaviour::Behaviour, crate::behaviour::Mode)>,
     /// `"processes": {"channels": "sized"}`: every channel needs a size.
     pub sized_channels: bool,
+    /// `"critical": true`: rules for programs that can't fail
+    /// (src/critical.rs).
+    pub critical: bool,
     /// `"c"`: how the project's own C is built, and whether packages may
     /// bring some (src/native.rs).
     pub c: crate::native::Settings,
@@ -1477,6 +1480,16 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         Some(v) => Some(traps(v, &root.join(MANIFEST))?),
     };
     let c = c_settings(&manifest, root)?;
+    let critical = match manifest.json.get("critical") {
+        None | Some(J::Bool(false)) => false,
+        Some(J::Bool(true)) => true,
+        Some(_) => {
+            return Err(format!(
+                "{}: \"critical\" is true (code that breaks a rule for critical programs isn't built) or false",
+                root.join(MANIFEST).display()
+            ))
+        }
+    };
     let database = match manifest.json.get("database") {
         None => crate::dbcheck::Settings::by_default(root),
         Some(v) => crate::dbcheck::Settings::read(v, root, &root.join(MANIFEST))?,
@@ -1500,6 +1513,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         top,
         permissions,
         sized_channels,
+        critical,
     }))
 }
 

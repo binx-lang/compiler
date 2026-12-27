@@ -329,3 +329,13 @@ fn main() {
     shipping
   print(total)
 }
+
+// case: `@endless` is for a function with one `while true` loop, and `beat` has none
+@endless
+fn beat() {
+  print("72")
+}
+
+fn main() {
+  beat()
+}

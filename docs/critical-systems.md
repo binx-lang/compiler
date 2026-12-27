@@ -18,10 +18,13 @@ What BinX guarantees, how, and where its limits are, for engineers deciding whet
 | Can I test several services crashing, cut apart, with clocks off? | Yes: `sim.node` starts several programs in one test, and `--faults crash,partition,skew` crashes, restarts, partitions and skews them by the seed, replayed exactly. [Several machines](network-faults.md#several-machines-in-one-test) |
 | Do I know what each package can do? | Yes: `binx check --permissions`, and binx.json can forbid the rest. [Permissions](packages.md#permissions-what-a-package-can-reach) |
 | Can I prove which code is inside a build? | Yes: builds are reproducible byte for byte, and `binx sbom` lists every component with its checksum. [Supply chain](#supply-chain) |
+| Can the compiler refuse code that could hang or grow without end? | Yes: `"critical": true` in binx.json. Every loop, wait and queue needs a limit, no check can be turned off, and no C comes in. [Critical mode](critical-mode.md) |
 | Can I prove who published a package? | Yes: signed releases (`binx sign`), checked on every download, with the signer recorded and pinned. [Signed packages](packages.md#signed-packages) |
 | Can SRE see it in Grafana and follow a request across services? | Yes: the [observe](https://github.com/binx-packages/observe) package gives Prometheus metrics (including processes started, crashed and waiting, from the scheduler), OpenTelemetry traces that follow a request into every process it starts, and OpenTelemetry metrics and logs, with every log line linked to its trace. [Production visibility](#production-visibility) |
 | Will my code still compile in 10 years? | Yes: [the compatibility promise](#the-compatibility-promise). |
 | Is it hard real-time? | No, and it doesn't claim to be. [Real-time](#real-time) |
+
+**Building one?** Start with [critical mode](critical-mode.md): one line in `binx.json`, and code that could hang, grow without end or skip a check isn't built.
 
 ## Memory without a garbage collector
 
