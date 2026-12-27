@@ -3913,6 +3913,14 @@ impl Checker {
             (TypeExpr::Res(Some(x), _), _) => {
                 let inner = self.result_of(t).unwrap_or(t);
                 self.learn(x, inner, params, found);
+                // `fn(Conn) -> T!`, given a `fn(Conn) -> !`: T is nothing,
+                // and `T!` is `!`. (Not for a plain `T`, which is a value.)
+                let named = |p: &TypeParam| matches!(&**x, TypeExpr::Named(n, _) if *n == p.name);
+                if self.result_of(t) == Some(&Type::Unit) {
+                    if let Some(i) = params.iter().position(named) {
+                        found[i].get_or_insert(Type::Unit);
+                    }
+                }
             }
             (TypeExpr::Received(x, _), Type::Enum(eid)) => {
                 if let Some(t) = self.received_inner.get(eid) {

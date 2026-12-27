@@ -786,8 +786,8 @@ fn sqlite.Conn.with_timeout(self, ms: Int) -> Conn
 fn sqlite.Conn.cancel(self)
 fn sqlite.Conn.in_transaction(self) -> Bool
 fn sqlite.Conn.backup_to(self, path: String) -> !
-fn sqlite.Conn.transaction(self, work: fn(Conn) -> !) -> !
-fn sqlite.Conn.transaction_with(self, mode: String, work: fn(Conn) -> !) -> !
+fn sqlite.Conn.transaction[T](self, work: fn(Conn) -> T!) -> T!
+fn sqlite.Conn.transaction_with[T](self, mode: String, work: fn(Conn) -> T!) -> T!
 fn sqlite.Conn.begin(self) -> !
 fn sqlite.Conn.commit(self) -> !
 fn sqlite.Conn.rollback(self) -> !

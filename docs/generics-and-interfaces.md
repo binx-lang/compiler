@@ -429,6 +429,19 @@ fn main() {
 
 A generic function can be passed to another: `each(prices, double)`, and a list of bytes counts as a list of numbers.
 
+**A function that gives nothing** goes where a `fn(...) -> T!` is asked for: `T` is nothing then, and `T!` is `!`. Keep the whole result in a variable, and both kinds work:
+
+```binx
+fn timed[T](work: fn() -> T!) -> T! {
+  let start = time.now_ms()
+  let out: T! = work()
+  print("took {time.now_ms() - start} ms")
+  out
+}
+```
+
+`let total = timed(fn() -> Int! { ... })` gives a number, and `timed(fn() -> ! { ... })` stands on a line of its own.
+
 `T` must be the same everywhere in one call: `first_or(["Quebec"], 5)` is an error, "argument 2 must be String, but this is Int".
 
 ### Generic enums

@@ -430,10 +430,17 @@ type Conn {
     }
   }
 
-  // Runs `work` in a transaction: commits if it succeeds, rolls back if it
-  // fails, and passes the failure up unchanged. On a pool, the whole
-  // transaction runs on one borrowed connection.
-  fn transaction(self, work: fn(Conn) -> !) -> ! {
+  /*
+    Runs `work` in a transaction: commits if it succeeds, rolls back if it
+    fails, and passes the failure up unchanged. What `work` gives, this gives:
+
+      let id = db.transaction(fn(tx) -> Int! {
+        tx.insert("insert into orders (city) values ({city})")
+      })
+
+    On a pool, the whole transaction runs on one borrowed connection.
+  */
+  fn transaction[T](self, work: fn(Conn) -> T!) -> T! {
     self.transaction_with("deferred", work)
   }
 
@@ -443,38 +450,30 @@ type Conn {
     SQLITE_BUSY halfway through, the usual choice for writes) or
     "exclusive".
   */
-  fn transaction_with(self, mode: String, work: fn(Conn) -> !) -> ! {
+  fn transaction_with[T](self, mode: String, work: fn(Conn) -> T!) -> T! {
     if not one_of(mode, ["deferred", "immediate", "exclusive"]) {
       return Invalid("sqlite: a transaction is deferred, immediate or exclusive, got {mode}")
     }
     match self.link {
       Pooled(box) -> {
-        let c = self.lend(box)?
-        match c.transaction_with(mode, work) {
-          ok -> c.close()
-          err(e) -> {
-            c.close()
-            return e
-          }
-        }
+        let c = self.lend(box)
+        let out: T! = c.transaction_with(mode, work)
+        c.close()
+        out
       }
       Direct(_) -> {
-        self.run("begin {checked(mode)}")?
-        match work(self) {
-          ok -> match self.commit() {
-            ok -> {}
-            // A commit can fail (a deferred foreign key, a busy database)
-            // and leave the transaction open: undo it.
-            err(e) -> {
-              self.rollback() catch _ {}
-              return e
-            }
-          }
-          err(e) -> {
+        self.run("begin {checked(mode)}")
+        let out: T! = work(self)
+        match out {
+          err(_) -> self.rollback() catch _ {}
+          // A commit can fail (a deferred foreign key, a busy database)
+          // and leave the transaction open: undo it.
+          _ -> self.commit() catch e {
             self.rollback() catch _ {}
             return e
           }
         }
+        out
       }
     }
   }
