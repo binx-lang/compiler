@@ -1735,7 +1735,7 @@ mod tests {
     /// until its own code starts.
     #[test]
     fn an_interface_jumps_with_the_return_address_in_place() {
-        let start = ".text\n.p2align 2\n_bx_0Shape$area:\n    ldr x16, [x0, #8]\n    adrp x17, Ldesc4@PAGE\n    add x17, x17, Ldesc4@PAGEOFF\n    cmp x16, x17\n    b.ne Ltype1\n    b _bx_0Square$area\nLtype1:\n";
+        let start = ".section __TEXT,__text,regular,pure_instructions\n.p2align 2\n_bx_0Shape$area:\n    ldr x16, [x0, #8]\n    adrp x17, Ldesc4@PAGE\n    add x17, x17, Ldesc4@PAGEOFF\n    cmp x16, x17\n    b.ne Ltype1\n    b _bx_0Square$area\nLtype1:\n";
         let whole = translate(&format!("{start}    b _bx_0Rect$area\n"));
         assert!(!whole.contains("pop"), "{whole}");
         let more = translate(&format!("{start}    ldr x9, [x28]\n    ret\n"));
