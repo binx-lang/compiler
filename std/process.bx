@@ -111,10 +111,10 @@ fn report(p: Process, exits: Channel[Exit]) {
 }
 
 // Asks the process to stop. A running process stops at its next function
-// call or loop turn, one waiting on a channel at once, and one sleeping or
-// waiting on a socket when that wait ends. It's released like a crashed one
-// (nothing leaks), quietly: `wait` gives `Stopped("stopped")`. Stopping a
-// process that has already ended does nothing.
+// call or loop turn, and one that sleeps, or waits on a channel or a socket,
+// at once. It's released like a crashed one (nothing leaks), quietly: `wait`
+// gives `Stopped("stopped")`. Stopping a process that has already ended does
+// nothing.
 fn stop(p: Process) {
   bx_proc_stop(p, none)
 }

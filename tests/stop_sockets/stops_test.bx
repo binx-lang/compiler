@@ -1,0 +1,113 @@
+/*
+  A process that waits on a socket stops at once: to read, for a visitor,
+  with or without a time limit. Nothing is closed to help it, so
+  without that each of these tests would wait for ever.
+*/
+
+import net
+import process
+import time
+
+fn reads(c: net.Conn) {
+  let _ = c.read()
+  print("never read")
+}
+
+fn reads_within(c: net.Conn) {
+  let _ = c.read_bytes_within(3_600_000) catch _ { none }
+  print("never read")
+}
+
+fn accepts(l: net.Listener) {
+  let _ = l.accept()
+  print("nobody comes")
+}
+
+fn stopped(p: Process) -> Bool {
+  time.sleep(20)
+  let start = time.now_ms()
+  p.stop_with("no longer needed")
+  let how = p.wait()
+  how == process.Stopped("no longer needed") and time.now_ms() - start < 2000
+}
+
+fn test_reading() {
+  let l = net.listen(0) ?? panic("can't listen")
+  let one = net.connect("localhost", l.port) ?? panic("can't connect")
+  let a = l.accept() ?? panic("nobody came")
+  assert(stopped(spawn reads(one)))
+  // Its connection closed with it.
+  assert_eq(a.read() ?? "the end", "the end")
+  let two = net.connect("localhost", l.port) ?? panic("can't connect")
+  let b = l.accept() ?? panic("nobody came")
+  assert(stopped(spawn reads_within(two)))
+  assert_eq(b.read() ?? "the end", "the end")
+}
+
+// Several wait at one door: only the one that's asked stops.
+fn test_accepting() {
+  let l = net.listen(0) ?? panic("can't listen")
+  let first = spawn accepts(l)
+  let second = spawn accepts(l)
+  let third = spawn accepts(l)
+  assert(stopped(second))
+  assert(not first.ended())
+  assert(not third.ended())
+  assert(stopped(first))
+  assert(stopped(third))
+  // The door still works.
+  let c = net.connect("localhost", l.port) ?? panic("can't connect")
+  let v = l.accept() ?? panic("nobody came")
+  let _ = v.write("bonjour")
+  assert_eq(c.read() ?? "", "bonjour")
+}
+
+fn echo(c: net.Conn) {
+  while true {
+    match c.read() {
+      some(m) -> {
+        let _ = c.write(m)
+      }
+      none -> return
+    }
+  }
+}
+
+// Stopped at any moment: just before it waits, while it waits, as an answer
+// arrives. It always ends, and what it held is closed.
+fn test_at_any_moment() {
+  let l = net.listen(0) ?? panic("can't listen")
+  for i in 0..300 {
+    let c = net.connect("localhost", l.port) ?? panic("can't connect")
+    let v = l.accept() ?? panic("nobody came")
+    let p = spawn echo(v)
+    for _ in 0..i % 4 {
+      let _ = c.write("latte")
+    }
+    p.stop()
+    let _ = p.wait()
+    c.close()
+    v.close()
+  }
+}
+
+fn boss(c: net.Conn, told: Channel[Bool]) {
+  let p = spawn reads(c)
+  process.link(p)
+  told.send(true)
+  time.sleep(20)
+  panic("the boss fell")
+}
+
+// A link reaches it too: the other one crashed.
+fn test_linked() {
+  let l = net.listen(0) ?? panic("can't listen")
+  let mine = net.connect("localhost", l.port) ?? panic("can't connect")
+  let theirs = l.accept() ?? panic("nobody came")
+  let told: Channel[Bool] = channel()
+  let p = spawn boss(mine, told)
+  let _ = told.receive()
+  let _ = p.wait()
+  // The reader ended, and its connection with it.
+  assert_eq(theirs.read() ?? "the end", "the end")
+}

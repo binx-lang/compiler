@@ -8,11 +8,15 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
+/// Each test gets its own copy: macOS kills a program whose file is replaced.
 fn build(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("binx-io-{name}-{}", std::process::id()));
+    static BUILT: AtomicU32 = AtomicU32::new(0);
+    let nth = BUILT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("binx-io-{name}-{}-{nth}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let exe = dir.join("app");
     let o = Command::new(env!("CARGO_BIN_EXE_binx"))
@@ -124,16 +128,20 @@ fn several_readers_get_whole_lines() {
 }
 
 #[test]
-fn a_stopped_reader_takes_nothing() {
+fn a_reader_that_ends_takes_nothing() {
     let mut c = Command::new(build("stopped"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     std::thread::sleep(Duration::from_millis(600));
-    c.stdin.take().unwrap().write_all(b"Laval\n").unwrap();
+    let mut to = c.stdin.take().unwrap();
+    to.write_all(b"Laval\n").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    to.write_all("Québec\n".as_bytes()).unwrap();
+    drop(to);
     let o = c.wait_with_output().unwrap();
-    assert_eq!(text(&o.stdout), "stopped\n[Laval]\n[none]\n");
+    assert_eq!(text(&o.stdout), "stopped\n[Laval]\n[Québec]\n[none]\n");
 }
 
 #[test]

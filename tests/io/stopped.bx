@@ -1,10 +1,11 @@
-// A process stopped while it waits for the input takes nothing with it.
+// The input isn't the first reader's: a process that is stopped while it
+// waits for it, or that ends, takes nothing with it.
 import io
 import process
 import time
 
 fn waits(got: Channel[String]) {
-  got.send(io.read_line() ?? "" ?? "")
+  got.send(io.read_line() ?? "")
 }
 
 fn main() -> ! {
@@ -14,6 +15,9 @@ fn main() -> ! {
   first.stop()
   let _ = first.wait()
   print("stopped")
+  let second = spawn waits(got)
+  print("[{got.receive() ?? ""}]")
+  let _ = second.wait()
   print("[{io.read_line()? ?? "none"}]")
   print("[{io.read_line()? ?? "none"}]")
 }

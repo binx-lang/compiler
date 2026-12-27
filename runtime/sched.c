@@ -1003,6 +1003,12 @@ int64_t bx_fd_register(int64_t fd) {
     return 1;
 }
 
+// The same for the program's own input (io.c): it's nobody's, so it doesn't
+// close with the first process that reads it.
+void bx_fd_register_for_all(int64_t fd) {
+    if (bx_fd_register(fd)) SET(fds[fd].owner, 0);
+}
+
 static void extra_lock(FdSlot *s) {
     int exp = 0;
     while (!atomic_compare_exchange_weak(&s->lock, &exp, 1)) exp = 0;
@@ -1306,6 +1312,7 @@ static inline int watch_in(int q, FdSlot *s, int64_t fd, int bit) {
     return 0;
 }
 
+static void remember_wait(BxProc *p, int64_t fd, int64_t dir);
 int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     if (fd < 0 || fd >= nfds) { // not in the table: one-shot wait
         bx_io_register((int)fd, (int)dir);
@@ -1347,7 +1354,10 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     }
     p->io_wait = 1;
     SET(p->waiting_on, 2);
-    if (p->crefs) io_limit_arm(p, fd, dir);
+    if (p->crefs) {
+        io_limit_arm(p, fd, dir);
+        remember_wait(p, fd, dir);
+    }
     return 1;
 }
 
@@ -1811,6 +1821,9 @@ typedef struct BxCRefs {
     // timer takes the process out of its slot, so only one side wakes it),
     // or -1.
     int64_t t_fd, t_dir;
+    // The last socket wait: descriptor * 2 + direction, or -1. process.stop
+    // takes the process off that socket (stop_wait).
+    _Atomic int64_t s_wait;
     // Why the last file or system call failed (runtime/fs.c), or NULL.
     void *err; // a BxStr
     // process.limit_memory: at most this many bytes (0: no limit), and
@@ -1965,7 +1978,10 @@ void bx_sim_park(int64_t fd, int64_t dir) {
     sim_net_waits++;
     p->io_wait = 1;
     SET(p->waiting_on, 2);
-    if (p->crefs) io_limit_arm(p, fd, dir);
+    if (p->crefs) {
+        io_limit_arm(p, fd, dir);
+        atomic_store(&p->crefs->s_wait, fd * 2 + dir);
+    }
 }
 
 void bx_sim_unpark(BxProc *p) {
@@ -2188,6 +2204,7 @@ static BxCRefs *crefs_of(BxProc *p) {
         if (!c) bx_fatal("out of memory");
         c->t_index = -1;
         c->t_fd = -1;
+        atomic_store(&c->s_wait, -1);
         __atomic_store_n(&p->crefs, c, __ATOMIC_RELEASE);
     }
     return c;
@@ -3558,7 +3575,8 @@ void bx_proc_mark_free(int64_t id) {
 static int guard_fd = -1;
 
 // Never waits, and a guard that has gone away does no harm: the calling
-// thread has SIGPIPE blocked, or gets it blocked for this one write.
+// thread has SIGPIPE blocked, or gets it blocked for this one write. (macOS
+// sends it to the whole program instead: guard_init turns it off.)
 static void guard_say(const char *s, size_t len) {
     if (guard_fd < 0) return;
     sigset_t pipe_only, old;
@@ -3582,6 +3600,9 @@ static void guard_init(void) {
     unsetenv("BINX_GUARD"); // programs this one starts aren't the watched one
     if (fd < 3 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) return;
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+#ifdef F_SETNOSIGPIPE
+    fcntl(fd, F_SETNOSIGPIPE, 1);
+#endif
     guard_fd = fd;
     guard_say("+", 1);
 }
@@ -4838,10 +4859,38 @@ static void names_forget(BxChan *h) {
     }
 }
 
+// Takes `p` off the socket it waits on, if it still does, and wakes it: as
+// if something had happened there. Whoever takes it out wakes it, so it's
+// woken once: an event, its time limit, or this.
+static void stop_wait(BxProc *p) {
+    int64_t at = atomic_load(&p->crefs->s_wait);
+    if (at < 0) return;
+    int64_t fd = at >> 1;
+    int dir = (int)(at & 1);
+    if (bx_simnet_is(fd)) {
+        if (!bx_simnet_take(fd, dir, p)) return;
+        sim_net_waits--;
+    } else {
+        FdSlot *s = &fds[fd];
+        BxProc *exp = p;
+        if (!atomic_compare_exchange_strong(&s->waiter[dir], &exp, NULL) && !extra_remove(s, dir, p)) return;
+        if (PEEK(s->quiet)) atomic_fetch_sub(&quiet_waits, 1);
+    }
+    add_io(-1);
+    bx_wake(p);
+}
+
+// `p`, running, is about to wait on a socket. Asked to stop meanwhile, by one
+// that didn't see this yet: then its wait is over already.
+static void remember_wait(BxProc *p, int64_t fd, int64_t dir) {
+    atomic_store(&p->crefs->s_wait, fd * 2 + dir);
+    if (atomic_load(&p->crefs->stop)) stop_wait(p);
+}
+
 // process.stop: ask the process to stop, with `reason` (a String, or none).
 // It stops at its next function call or loop turn, at once if it's waiting
-// on a channel, and when its wait ends if it's sleeping or waiting on a
-// socket. Stopping a process that has ended does nothing.
+// on a channel or a socket, or sleeping. Stopping a process that has ended
+// does nothing.
 // Asks p to stop with `reason`, which becomes p's: the caller gives a copy
 // nobody else holds, made before taking stop_lock (allocating can stop the
 // caller itself). Under stop_lock; p has crefs. 0 if it was already asked
@@ -4868,6 +4917,7 @@ static int stop_locked(BxProc *p, BxStr *reason) {
             break;
         }
     }
+    stop_wait(p);
     {
         for (int i = 0; i < nworkers; i++) {
             BxWorker *w = &workers[i];

@@ -300,6 +300,7 @@ BxStr *bx_str_from(const char *p, int64_t n);
 int bx_date_iso(char *out, int64_t ns, int64_t off); // at most 40 characters: how many
 void *bx_list_new(int64_t refs, int64_t n);
 int64_t bx_fd_register(int64_t fd);
+void bx_fd_register_for_all(int64_t fd);
 int64_t bx_fd_wait(int64_t fd, int64_t dir);
 void bx_fd_forget(int64_t fd);
 void bx_fd_kick(int64_t fd);

@@ -227,6 +227,30 @@ fn a_program_that_ends_well_or_gives_no_signs() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The guard's own end isn't the program's: macOS sends the signal of a pipe
+/// nobody reads to the whole program, not to the thread that wrote.
+#[test]
+fn a_program_outlives_its_guard() {
+    let dir = temp("outlives");
+    build(
+        &dir,
+        "import time\n\nfn main() {\n  for _ in 0..25 {\n    time.sleep(100)\n  }\n  print(\"done\")\n}\n",
+    );
+    // The shell keeps the pipe's writing end for the program, and the reader
+    // leaves after the first sign of life.
+    let o = Command::new("sh")
+        .args([
+            "-c",
+            "{ BINX_GUARD=9 ./shop 9>&1 >&3; echo $? >&3; } 3>said | head -c 1",
+        ])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "+");
+    assert_eq!(fs::read_to_string(dir.join("said")).unwrap(), "done\n0\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn mistakes_are_explained() {
     let dir = temp("mistakes");

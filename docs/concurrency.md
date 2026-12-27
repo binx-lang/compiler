@@ -357,7 +357,8 @@ fn main() {
 - **A running process** stops at its next loop turn, even inside a long computation.
 - **A process waiting on a channel** (including one waiting for another process) stops at once.
 - **A sleeping process** (`time.sleep`) stops at once.
-- **A process waiting on a socket** stops when that wait ends: give the read a [time limit](#time-limits-dont-wait-forever) (`read_within`) so it can't wait forever.
+- **A process waiting on a socket** (to read, to write, for a visitor) stops at once, and its connections close with it.
+- **A process in a call to C** (a DNS lookup, a file, a password being hashed) stops when the call is over.
 - **It's released like a crashed one**, so nothing leaks: its values, its stack, its sockets. But it ends quietly: a stop is a decision, not a bug, so no panic is printed.
 - Stopping a process that has already ended does nothing, and a process can stop itself: `process.current().stop()`.
 - With `--no-preempt`, loops have no turn checks, so a busy loop can't be stopped until it waits on something.

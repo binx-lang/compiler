@@ -32,7 +32,7 @@
 
 int bx_sim_on(void); // sched.c
 int64_t bx_fd_wait(int64_t fd, int64_t dir);
-int64_t bx_fd_register(int64_t fd);
+void bx_fd_register_for_all(int64_t fd);
 void bx_io_failed(const char *what, const char *path, int e); // fs.c
 void bx_io_no_error(void);
 
@@ -96,7 +96,7 @@ static int more(void) {
         if (!bx_sim_on() && select(1, &set, NULL, NULL, &now) == 0) {
             if (!in_watch) {
                 __atomic_store_n(&in_watch, can_watch() ? 1 : 2, __ATOMIC_RELAXED);
-                if (in_watch == 1) bx_fd_register(0);
+                if (in_watch == 1) bx_fd_register_for_all(0);
             }
             if (in_watch == 2 || bx_fd_wait(0, 0)) return WAIT;
             continue; // it came meanwhile
