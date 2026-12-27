@@ -5082,13 +5082,8 @@ static void start_thread(pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
 
 void bx_temp_helper(int argc, char **argv); // temp.c
 
-int main(int argc, char **argv) {
-    bx_temp_helper(argc, argv);
-    bx_os_set_args(argc, argv);
-    // Line-buffered: each printed line appears at once, even in a log file
-    // of a long-running server.
-    setvbuf(stdout, NULL, _IOLBF, 1 << 16);
 #ifdef BX_RUNTIME_COVERAGE
+void bx_cov_file(void) {
     // The runtime's counters go to their own file: they're read with the C
     // compiler's tools, which may not read the Rust compiler's format.
     // A file per run: `%u` becomes the process id and the time in
@@ -5107,7 +5102,16 @@ int main(int argc, char **argv) {
         }
         __llvm_profile_set_filename(runtime_profile);
     }
+}
 #endif
+
+int main(int argc, char **argv) {
+    bx_temp_helper(argc, argv);
+    bx_os_set_args(argc, argv);
+    // Line-buffered: each printed line appears at once, even in a log file
+    // of a long-running server.
+    setvbuf(stdout, NULL, _IOLBF, 1 << 16);
+    bx_cov_file();
     bx_cov_init();
     bx_profile_init();
     crash_signals();
@@ -5128,6 +5132,7 @@ int main(int argc, char **argv) {
         sim_budget = SIM_SLICE;
         nworkers = 1;
     }
+    bx_c_helper_start(); // isolated C (native.c): before threads and the sandbox
     guard_init();
     bx_simnet_init(sim_on);
     top_listen(argc > 0 ? argv[0] : "");

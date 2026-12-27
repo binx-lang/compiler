@@ -87,6 +87,9 @@ fn has(text: &str, part: &str) {
     assert!(text.contains(part), "no {part:?} in:\n{text}");
 }
 
+/// C that tries to open a file.
+const SPY: &str = "#include <stdio.h>\n#include \"binx.h\"\nbool spy(binx_text path) {\n  FILE *f = fopen(path.data, \"r\");\n  if (f) fclose(f);\n  return f != NULL;\n}\n";
+
 #[test]
 fn every_value_crosses_both_ways() {
     let p = Place::new("values");
@@ -313,10 +316,7 @@ fn your_own_c() {
 fn the_sandbox_holds_c() {
     let p = Place::new("sandbox");
     p.write("secret.txt", "s3cret");
-    p.write(
-        "tools/c/spy.c",
-        "#include <stdio.h>\n#include \"binx.h\"\nbool spy(binx_text path) {\n  FILE *f = fopen(path.data, \"r\");\n  if (f) fclose(f);\n  return f != NULL;\n}\n",
-    );
+    p.write("tools/c/spy.c", SPY);
     p.change(
         "tools/tools.bx",
         "extern fn crash()",
@@ -333,6 +333,114 @@ fn the_sandbox_holds_c() {
     let (_, text) = p.binx(&["run", "main.bx"], &[]);
     has(&text, "C read it: true");
     p.change("binx.json", "{\"name\"", "{\"sandbox\": true, \"name\"");
+    let (_, text) = p.binx(&["run", "main.bx"], &[]);
+    has(&text, "C read it: false");
+}
+
+/// `"c": "isolated"`: the C runs in a program of its own. Same answers, and
+/// a crash there stops only the process that made the call.
+#[test]
+fn isolated_c() {
+    let p = Place::new("isolated");
+    let want = fs::read_to_string(p.0.join("main.out")).unwrap();
+    p.change("binx.json", "{\"name\"", "{\"c\": \"isolated\", \"name\"");
+    let (code, text) = p.binx(&["run", "main.bx"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    has(&text, &want);
+    for (what, said) in [
+        ("text", "gave text that isn't UTF-8"),
+        ("nothing", "gave nothing"),
+    ] {
+        let (_, text) = p.binx(&["run", "main.bx"], &[("WRONG", what)]);
+        has(&text, said);
+    }
+
+    p.change(
+        "tools/tools.bx",
+        "fn all() {",
+        "extern fn forever()\n\nfn hang() {\n  forever()\n}\n\nfn up() {\n  count_up()\n}\n\nfn so_far() -> Int {\n  counted()\n}\n\nfn turn(b: Bytes) -> Bytes {\n  turned(b)\n}\n\nfn all() {",
+    );
+    p.change(
+        "tools/c/tools.c",
+        "void crash(void)",
+        "void forever(void) { for (volatile int i = 0;; i = i + 1) {} }\nvoid crash(void)",
+    );
+    // A crash, then the next call: in a new helper, whose C starts again.
+    p.write(
+        "main.bx",
+        "import process\nimport tools\n\nfn risky() {\n  tools.wrong(\"crash\")\n}\n\nfn work(done: Channel[Int]) {\n  for i in 0..500 {\n    tools.up()\n  }\n  done.send(1)\n}\n\nfn main() {\n  tools.up()\n  print(\"before {tools.so_far()}\")\n  for i in 0..3 {\n    let p = spawn risky()\n    let _ = process.wait(p)\n  }\n  let done: Channel[Int] = channel()\n  for i in 0..8 {\n    spawn work(done)\n  }\n  for i in 0..8 {\n    let _ = done.receive()\n  }\n  print(\"after {tools.so_far()}\")\n  let big = \"0123456789\".repeat(1_000_000).to_bytes()\n  let back = tools.turn(big)\n  print(\"big {back.len()} {back.byte(0)}\")\n}\n",
+    );
+    let (code, text) = p.binx(&["run", "main.bx"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    has(&text, "before 1\n");
+    has(&text, "the C function tools.crash crashed");
+    has(&text, "after 4000\n");
+    has(&text, "big 10000000 57\n");
+
+    // C that says it can: a helper for each core.
+    p.write(
+        "tools/binx.json",
+        "{\"name\": \"tools\", \"edition\": \"2027\", \"c\": {\"parallel\": true}}",
+    );
+    let (code, text) = p.binx(&["run", "main.bx"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    has(&text, "big 10000000 57\n");
+
+    // Nothing stays behind, not even C that never ends.
+    p.write(
+        "main.bx",
+        "import time\nimport tools\n\nfn main() {\n  spawn tools.hang()\n  time.sleep(300)\n  print(\"leaving\")\n}\n",
+    );
+    let name = format!("binx_iso_{}", std::process::id());
+    let (code, text) = p.binx(&["build", "main.bx", "-o", &name], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let o = Command::new(p.0.join(&name))
+        .env("BINX_WORKERS", "2")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "leaving\n");
+    let left = || {
+        let o = Command::new("ps")
+            .args(["-Ao", "stat,command"])
+            .output()
+            .unwrap();
+        // (`Z`: it ended, and a container's first process, which should
+        // collect it, is `cargo` here and doesn't.)
+        String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .any(|l| l.contains(&name) && !l.trim_start().starts_with('Z'))
+    };
+    for _ in 0..100 {
+        if !left() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("a helper is still running");
+}
+
+/// A helper is under the program's sandbox too.
+#[test]
+fn the_sandbox_holds_isolated_c() {
+    let p = Place::new("isolated-sandbox");
+    p.write("secret.txt", "s3cret");
+    p.write("tools/c/spy.c", SPY);
+    p.change(
+        "tools/tools.bx",
+        "extern fn crash()",
+        "extern fn crash()\nextern fn spy(path: String) -> Bool\n\nfn reads(path: String) -> Bool {\n  spy(path)\n}\n",
+    );
+    p.write(
+        "main.bx",
+        &format!(
+            "import tools\n\nfn main() {{\n  print(\"C read it: {{tools.reads(\"{}\")}}\")\n}}\n",
+            p.0.join("secret.txt").display()
+        ),
+    );
+    p.change("binx.json", "{\"name\"", "{\"c\": \"isolated\", \"name\"");
+    let (_, text) = p.binx(&["run", "main.bx"], &[]);
+    has(&text, "C read it: true");
+    p.change("binx.json", "{\"c\"", "{\"sandbox\": true, \"c\"");
     let (_, text) = p.binx(&["run", "main.bx"], &[]);
     has(&text, "C read it: false");
 }

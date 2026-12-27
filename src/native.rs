@@ -31,6 +31,8 @@ pub struct Library {
     pub dir: PathBuf,
     pub settings: Settings,
     pub funcs: Vec<Func>,
+    /// It runs in a program of its own (`"c": "isolated"`).
+    pub isolated: bool,
 }
 
 /// binx.json's `"c"`: how the C in `c/` is built and called.
@@ -45,6 +47,8 @@ pub struct Settings {
     pub parallel: bool,
     /// `"packages": "forbidden"`: no package may bring C.
     pub forbidden: bool,
+    /// `"packages": "isolated"`: their C runs in a program of its own.
+    pub isolated: bool,
 }
 
 impl Library {
@@ -207,6 +211,10 @@ pub fn header(lib: &Library) -> String {
 pub fn glue(lib: &Library) -> String {
     let mut out =
         String::from("#include \"bx.h\"\n#include \"binx.h\"\n#include \"native_glue.h\"\n\n");
+    if lib.isolated {
+        isolated(&mut out, lib);
+        return out;
+    }
     if !lib.settings.parallel {
         out.push_str("static bx_lock_t one_at_a_time = BX_LOCK_INIT;\n\n");
     }
@@ -374,12 +382,13 @@ pub fn settings(v: &crate::jsonv::J, file: &Path) -> Result<Settings, String> {
     let bad = |why: &str| format!("{}: \"c\" {why}", file.display());
     let mut s = Settings::default();
     let kv = match v {
-        J::Str(w) if w == "forbidden" => {
-            s.forbidden = true;
+        J::Str(w) if w == "forbidden" || w == "isolated" => {
+            s.forbidden = w == "forbidden";
+            s.isolated = w == "isolated";
             return Ok(s);
         }
         J::Obj(kv) => kv,
-        _ => return Err(bad("is \"forbidden\" (no package may bring C code), or an object like {\"libraries\": [\"z\"]}")),
+        _ => return Err(bad("is \"forbidden\" (no package may bring C code), \"isolated\" (their C runs in a program of its own), or an object like {\"libraries\": [\"z\"]}")),
     };
     // Names only: anything else could be a compiler option, and some of
     // those run programs.
@@ -414,11 +423,146 @@ pub fn settings(v: &crate::jsonv::J, file: &Path) -> Result<Settings, String> {
             ("libraries", v) => s.libraries = names(k, v, ".-+")?,
             ("parallel", J::Bool(b)) => s.parallel = *b,
             ("parallel", _) => return Err(bad("\"parallel\" is true (its functions may run on several cores at once) or false")),
-            ("packages", J::Str(w)) if w == "forbidden" => s.forbidden = true,
-            ("packages", J::Str(w)) if w == "allowed" => s.forbidden = false,
-            ("packages", _) => return Err(bad("\"packages\" is \"allowed\" (those \"permissions\" lists) or \"forbidden\"")),
+            ("packages", J::Str(w)) if ["allowed", "isolated", "forbidden"].contains(&w.as_str()) => {
+                s.forbidden = w == "forbidden";
+                s.isolated = w == "isolated";
+            }
+            ("packages", _) => return Err(bad("\"packages\" is \"allowed\" (those \"permissions\" lists), \"isolated\" (in a program of its own) or \"forbidden\"")),
             _ => return Err(bad(&format!("doesn't know \"{k}\" (it has \"defines\", \"libraries\", \"parallel\" and \"packages\")"))),
         }
     }
     Ok(s)
+}
+
+// ---------------------------------------------------------------- isolated
+
+/// The glue for `"c": "isolated"`: each function sends its call to the
+/// helper, a program of its own (runtime/native.c), where `serve` makes it.
+fn isolated(out: &mut String, lib: &Library) {
+    let mut serve = String::from(
+        "static void serve(BxWire *in, BxWire *out) {\n    switch (bx_wire_get(in)) {\n",
+    );
+    let mut calls = String::new();
+    for (i, f) in lib.funcs.iter().enumerate() {
+        serve.push_str(&in_helper(i, f));
+        calls.push_str(&in_program(i, f));
+    }
+    serve.push_str("    }\n}\n\n");
+    out.push_str(&serve);
+    out.push_str(&format!(
+        "static BxCLib lib = {{.serve = serve, .parallel = {}, .lock = BX_LOCK_INIT}};\n",
+        i32::from(lib.settings.parallel)
+    ));
+    // C that may run on several cores has a helper for each of them.
+    out.push_str(if lib.settings.parallel {
+        "static _Thread_local int line = -1;\n"
+    } else {
+        "static int line = -1;\n"
+    });
+    out.push_str(
+        "__attribute__((constructor)) static void enter(void) { bx_c_register(&lib); }\n\n",
+    );
+    out.push_str(&calls);
+}
+
+fn is_data(k: Kind) -> bool {
+    matches!(k, Kind::String | Kind::Bytes)
+}
+
+/// One `case` of `serve`: reads the arguments, calls the package's function,
+/// and writes what it gave.
+fn in_helper(i: usize, f: &Func) -> String {
+    let mut out = format!("    case {i}: {{\n");
+    let mut args = Vec::new();
+    for (n, p) in f.params.iter().enumerate() {
+        let (k, opt) = kind(&p.ty).expect("checked");
+        if is_data(k) {
+            let (t, cast) = match k {
+                Kind::String => ("binx_text", ""),
+                _ => ("binx_bytes", "(const uint8_t *)"),
+            };
+            out.push_str(&format!(
+                "        size_t n{n};\n        const char *p{n} = bx_wire_get_data(in, &n{n});\n        {t} a{n} = {{{cast}p{n}, n{n}}};\n"
+            ));
+        } else {
+            if opt {
+                out.push_str(&format!("        bool h{n} = bx_wire_get(in) != 0;\n"));
+            }
+            let read = match k {
+                Kind::Float => "bx_as_double(bx_wire_get(in))",
+                Kind::Bool => "bx_wire_get(in) != 0",
+                _ => "bx_wire_get(in)",
+            };
+            out.push_str(&format!("        {} a{n} = {read};\n", number(k)));
+        }
+        args.push(if opt && !is_data(k) {
+            format!("h{n} ? &a{n} : NULL")
+        } else {
+            format!("a{n}")
+        });
+    }
+    let bits = |v: String, k: Kind| match k {
+        Kind::Float => format!("bx_from_double({v})"),
+        _ => v,
+    };
+    let ret = f.ret.as_ref().map(|t| kind(t).expect("checked"));
+    if let Some((k, true)) = ret.filter(|r| !is_data(r.0)) {
+        out.push_str(&format!("        {} there = 0;\n", number(k)));
+        args.push("&there".into());
+    }
+    let call = format!("{}({})", f.name, args.join(", "));
+    out.push_str(&match ret {
+        None => format!("        {call};\n"),
+        Some((k, _)) if is_data(k) => format!("        bx_wire_put_result(out, {call});\n"),
+        Some((k, true)) => format!(
+            "        bx_wire_put(out, {call});\n        bx_wire_put(out, {});\n",
+            bits("there".into(), k)
+        ),
+        Some((k, false)) => format!("        bx_wire_put(out, {});\n", bits(call, k)),
+    });
+    out.push_str("        break;\n    }\n");
+    out
+}
+
+/// What BinX code calls: sends the arguments, waits, reads the answer.
+fn in_program(i: usize, f: &Func) -> String {
+    let ret = f.ret.as_ref().map(|t| kind(t).expect("checked"));
+    let gives = match ret {
+        None => "void",
+        Some((k, opt)) if opt || is_data(k) => "void *",
+        Some(_) => "int64_t",
+    };
+    let mut params = Vec::new();
+    let mut puts = String::new();
+    for (n, p) in f.params.iter().enumerate() {
+        let (k, opt) = kind(&p.ty).expect("checked");
+        let (t, put) = if is_data(k) {
+            ("void *", "_str")
+        } else if opt {
+            ("void *", "_box")
+        } else {
+            ("int64_t ", "")
+        };
+        params.push(format!("{t}a{n}"));
+        puts.push_str(&format!("    bx_wire_put{put}(&w, a{n});\n"));
+    }
+    if params.is_empty() {
+        params.push("void".into());
+    }
+    let shown = crate::check::qualify(&f.module, &f.name).replace('$', ".");
+    let answer = match ret {
+        None => "    bx_wire_done(&w);\n".to_string(),
+        Some((k, opt)) if is_data(k) => format!(
+            "    binx_result r = bx_wire_get_result(&w);\n    bx_wire_done(&w);\n    return bx_{}_out(r, {}, \"{shown}\");\n",
+            if k == Kind::String { "text" } else { "bytes" },
+            i32::from(opt)
+        ),
+        Some((_, true)) => "    int64_t there = bx_wire_get(&w), v = bx_wire_get(&w);\n    bx_wire_done(&w);\n    return there ? bx_box(v) : NULL;\n".into(),
+        Some((_, false)) => "    int64_t v = bx_wire_get(&w);\n    bx_wire_done(&w);\n    return v;\n".into(),
+    };
+    let params = params.join(", ");
+    format!(
+        "{gives} glue_{i}({params}) __asm__(\"{}\");\n{gives} glue_{i}({params}) {{\n    BxWire w;\n    bx_wire_start(&w);\n    bx_wire_put(&w, {i});\n{puts}    if (!bx_c_ask(&lib, &line, &w)) bx_c_crashed(&w, \"{shown}\");\n{answer}}}\n\n",
+        label(&symbol(&f.module, &f.name))
+    )
 }

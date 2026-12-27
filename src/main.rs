@@ -1436,6 +1436,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             {
                 Some(l) => l.funcs.extend(funcs),
                 None => natives.push(native::Library {
+                    // (A sanitizer watches one program: there it runs inside.)
+                    isolated: owner.is_some()
+                        && project.as_ref().is_some_and(|p| p.c.isolated)
+                        && sanitize().is_empty(),
                     owner,
                     dir: at,
                     settings,

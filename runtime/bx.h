@@ -18,8 +18,10 @@
 int __llvm_profile_write_file(void);
 void __llvm_profile_set_filename(const char *name);
 #define bx_cov_flush() ((void)__llvm_profile_write_file())
+void bx_cov_file(void); // names this process's own file: at the start, and after a fork
 #else
 #define bx_cov_flush() ((void)0)
+#define bx_cov_file() ((void)0)
 #endif
 
 // ---------------------------------------------------------------- locks
