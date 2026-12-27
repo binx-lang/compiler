@@ -29,6 +29,9 @@ pub struct Program {
     pub aliases: HashMap<String, HashMap<String, String>>,
     /// Copied literal -> its original (see `Module::twins`).
     pub twins: HashMap<usize, usize>,
+    /// Check only the bodies of generic code, each `T` standing for a type
+    /// nothing is known about (generics.rs, `written`).
+    pub only_generic: bool,
     /// Generic types and functions, set aside (generics.rs).
     pub templates: std::rc::Rc<crate::generics::Templates>,
     /// Names a module imports by themselves (`import stats.{average}`): per

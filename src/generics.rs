@@ -117,16 +117,98 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
     Ok(())
 }
 
+/// The name of a type standing for a `T` that nothing is known about: what's
+/// between two of these isn't shown.
+pub const UNSHOWN: char = '\u{2}';
+
+/// Checks generic code as it's written, used or not: in a copy where each
+/// `T` is a type of its own, with nothing in it. So a mistake is said once,
+/// at its line, in terms of `T`, and not to whoever calls the function.
+/// Gives the warnings, and notes the imports it uses.
+fn written(prog: &mut Program, next_id: &mut usize) -> Result<Vec<check::Unused>, Diag> {
+    let templates = prog.templates.clone();
+    if templates.types.is_empty() && templates.funcs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut all = prog.clone();
+    all.only_generic = true;
+    let mut stand_ins = |module: &str, of: &str, params: &[TypeParam]| -> Vec<TypeExpr> {
+        let one = |p: &TypeParam| {
+            let name = format!("{}{UNSHOWN}{of}{UNSHOWN}", p.name);
+            all.types.push(TypeDecl {
+                module: module.to_string(),
+                name: name.clone(),
+                name_span: p.span,
+                fields: Vec::new(),
+                cases: None,
+                sensitive: false,
+                private: false,
+                is_mark: false,
+                marks: Vec::new(),
+                generics: Vec::new(),
+                of: None,
+            });
+            TypeExpr::Named(name, p.span)
+        };
+        params.iter().map(one).collect()
+    };
+    let mut asked = Asked::default();
+    let mut types: Vec<&String> = templates.types.keys().collect();
+    let mut funcs: Vec<&String> = templates.funcs.keys().collect();
+    types.sort();
+    funcs.sort();
+    for (keys, wanted, of_types) in [
+        (types, &mut asked.types, true),
+        (funcs, &mut asked.funcs, false),
+    ] {
+        for key in keys {
+            let (module, name, params) = match of_types {
+                true => {
+                    let t = &templates.types[key];
+                    (&t.module, &t.name, &t.generics)
+                }
+                false => {
+                    let f = &templates.funcs[key];
+                    (&f.module, &f.name, &f.generics)
+                }
+            };
+            let given = stand_ins(module, name, params);
+            let shown: Vec<String> = given
+                .iter()
+                .map(|g| qualify(module, &g.written()))
+                .collect();
+            wanted.push(Wanted {
+                of: key.clone(),
+                given,
+                name: copy_name(name, &shown),
+            });
+        }
+    }
+    make(&mut all, &asked, next_id);
+    let checked = check::check(&all, *next_id)?;
+    prog.used_by_marks.extend(checked.used_imports);
+    Ok(checked.unused)
+}
+
 /// Checks the program, making the copies its generic code needs.
 pub fn check(prog: &mut Program, next_id: &mut usize) -> Result<Checked, Diag> {
+    let mut warnings = written(prog, next_id)?;
     loop {
         let mut checked = check::check(prog, *next_id)?;
         let asked = std::mem::take(&mut checked.asked);
         if asked.types.is_empty() && asked.funcs.is_empty() && asked.calls.is_empty() {
+            checked.unused.append(&mut warnings);
             return Ok(checked);
         }
         call_copies(prog, &asked.calls);
-        let templates = prog.templates.clone();
+        make(prog, &asked, next_id);
+    }
+}
+
+/// Adds the copies asked for to the program.
+fn make(prog: &mut Program, asked: &Asked, next_id: &mut usize) {
+    let templates = prog.templates.clone();
+    {
         for w in &asked.types {
             let t = &templates.types[&w.of];
             let with = Types::new(&t.generics, &w.given);

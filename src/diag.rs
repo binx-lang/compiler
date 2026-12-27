@@ -47,7 +47,13 @@ impl Diag {
 /// `old.order` (or when `before`, the message this help follows, has it so).
 pub fn without_folders(text: String, before: &str) -> String {
     const IN_FOLDER: &str = "$$"; // imports::IN_FOLDER
-    let text = text.replace(crate::generics::DOT, ".");
+    let mut text = text.replace(crate::generics::DOT, ".");
+    // A `T` standing for a type nothing is known about (generics.rs).
+    const UNSHOWN: char = crate::generics::UNSHOWN;
+    while let Some((before, rest)) = text.split_once(UNSHOWN) {
+        let after = rest.split_once(UNSHOWN).map_or("", |(_, after)| after);
+        text = format!("{before}{after}");
+    }
     if !text.contains(IN_FOLDER) {
         return text;
     }

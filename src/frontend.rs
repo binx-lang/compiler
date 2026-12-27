@@ -44,6 +44,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         aliases: HashMap::new(),
         twins: HashMap::new(),
         templates: Default::default(),
+        only_generic: false,
         named: HashMap::new(),
         named_unused: Vec::new(),
         open_privates: std::collections::HashSet::new(),

@@ -1331,6 +1331,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         aliases: HashMap::new(),
         twins: HashMap::new(),
         templates: Default::default(),
+        only_generic: false,
         named: HashMap::new(),
         named_unused: Vec::new(),
         open_privates: HashSet::new(),

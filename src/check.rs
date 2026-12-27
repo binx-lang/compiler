@@ -1043,6 +1043,8 @@ pub fn is_time_struct(name: &str) -> bool {
 pub struct Checked {
     /// Copies of generic code to make before the next check.
     pub asked: Asked,
+    /// (module, import) pairs that the module uses.
+    pub used_imports: HashSet<(String, String)>,
     /// `x.m(...)` calls of `var fn`s, to become `x = x.m(...)`.
     pub var_calls: Vec<usize>,
     /// Lines that calculate something nobody uses: errors in the code as
@@ -2476,17 +2478,23 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
 
     for f in &prog.funcs {
-        if !f.is_extern {
+        let copy = f.name.contains('[');
+        if !f.is_extern && (copy || !prog.only_generic) {
+            let warned = c.unused.len();
             c.in_mark = f.method.as_ref().and_then(|m| m.mark);
             c.check_func(f).map_err(|d| match c.in_mark {
                 Some(i) => crate::marks::said_of(d, &prog.marked[i]),
                 None => d,
             })?;
+            // A copy's warnings are its generic function's, said once.
+            if copy && !prog.only_generic {
+                c.unused.truncate(warned);
+            }
         }
     }
     // Imports a module never uses.
     let used = c.used_imports.borrow().clone();
-    for (module, imps) in &prog.import_spans {
+    for (module, imps) in prog.import_spans.iter().filter(|_| !prog.only_generic) {
         for (m, span) in imps {
             if !used.contains(&(module.clone(), m.clone())) {
                 if prog.listed_spans.contains(span) {
@@ -2535,6 +2543,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
         asked: std::mem::take(&mut c.asked),
+        used_imports: used,
         var_calls: std::mem::take(&mut c.var_calls),
         nowhere: std::mem::take(&mut c.nowhere),
         const_uses: std::mem::take(&mut c.const_uses),
