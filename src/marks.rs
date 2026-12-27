@@ -28,7 +28,7 @@ use crate::ast::*;
 use crate::diag::{Diag, Span};
 
 /// What `Self.` offers beside the mark's own values.
-const KNOWN: [&str; 4] = ["name", "plural", "columns", "fields"];
+const KNOWN: [&str; 4] = ["type_name", "plural", "columns", "fields"];
 
 /// A type with a mark that adds functions, for messages about them.
 #[derive(Clone)]
@@ -44,8 +44,8 @@ pub struct Marked {
 /// A mark's identity: the module that declares it, and its name.
 type Id = (String, String);
 
-/// The values of one mark: `table` -> `"orders"`.
-type Values = HashMap<String, Expr>;
+/// The values of one mark: `table` -> `"orders"`, a String.
+type Values = HashMap<String, (Expr, TypeExpr)>;
 
 /// Copies the functions that marks add. Runs after `imports::named`.
 pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
@@ -97,6 +97,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     let mut marked = Vec::new();
     let mut aliases = Vec::new();
     let mut twins = Vec::new();
+    let mut holders = Vec::new();
     for (t, m, values, fields, blocks) in made {
         for (field, span) in t.fields.iter().map(|f| (&f.name, f.span)) {
             let clash = blocks.iter().any(|&b| {
@@ -147,6 +148,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                     wrong: None,
                     later: Vec::new(),
                     twins: &mut twins,
+                    holders: &mut holders,
                 };
                 funcs.push(copy.function(f, marked.len())?);
             }
@@ -161,6 +163,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     }
 
     prog.funcs.append(&mut funcs);
+    prog.funcs.append(&mut holders);
     prog.marked = marked;
     prog.used_by_marks = used;
     prog.twins.extend(twins);
@@ -368,7 +371,8 @@ fn values(m: &Mark, t: &TypeDecl) -> Result<Values, Diag> {
             return Err(Diag::new(msg, span).help(names()));
         };
         fits(&a.value, &field.ty, &field.name)?;
-        if out.insert(field.name.clone(), a.value.clone()).is_some() {
+        let value = (a.value.clone(), field.ty.clone());
+        if out.insert(field.name.clone(), value).is_some() {
             return Err(Diag::new(format!("`{}` is given twice", field.name), span)
                 .help("remove one of the two"));
         }
@@ -387,7 +391,7 @@ fn values(m: &Mark, t: &TypeDecl) -> Result<Values, Diag> {
                 )),
             );
         };
-        out.insert(f.name.clone(), d.clone());
+        out.insert(f.name.clone(), (d.clone(), f.ty.clone()));
     }
     Ok(out)
 }
@@ -472,6 +476,8 @@ struct Copy<'a> {
     /// Wrong unless it's in a branch that this type never takes.
     later: Vec<(usize, Diag)>,
     twins: &'a mut Vec<(usize, usize)>,
+    /// Hidden functions with the values that need their type said.
+    holders: &'a mut Vec<Func>,
 }
 
 impl Copy<'_> {
@@ -565,6 +571,15 @@ impl Copy<'_> {
     fn known(&mut self, e: &mut Expr) {
         let span = e.span;
         let at = Span::new(span.start, span.start);
+        if let ExprKind::Coalesce(l, other) = &e.kind {
+            if let ExprKind::Field { base, name, .. } = &l.kind {
+                if is_var(base, "Self") {
+                    if let Some(k) = Self::or_else(self.values, name, other) {
+                        e.kind = k;
+                    }
+                }
+            }
+        }
         match &mut e.kind {
             ExprKind::Field {
                 base,
@@ -624,12 +639,58 @@ impl Copy<'_> {
         }
     }
 
+    /// A mark's value where it's read. Text, a Bool and an Int say their
+    /// type by themselves. The others (`3` that is an `Int?`, `[]`, `10`
+    /// that is a Decimal) are the answer of a hidden function with that type.
+    fn typed(&mut self, (value, ty): &(Expr, TypeExpr), span: Span) -> ExprKind {
+        if matches!(ty, TypeExpr::Named(n, _) if matches!(n.as_str(), "String" | "Bool" | "Int")) {
+            return value.kind.clone();
+        }
+        let name = crate::defaults::hidden("mark", &self.id().to_string());
+        let mut body = vec![Stmt {
+            kind: StmtKind::Expr(value.clone()),
+            span: value.span,
+        }];
+        self.renumber(&mut body);
+        self.holders.push(Func {
+            module: self.module.to_string(),
+            is_extern: false,
+            name: name.clone(),
+            name_span: value.span,
+            params: Vec::new(),
+            ret: Some(ty.clone()),
+            body,
+            attrs: vec![Attr {
+                name: "inline".into(),
+                args: Vec::new(),
+                span: value.span,
+            }],
+            method: None,
+            private: false,
+        });
+        ExprKind::Call {
+            name,
+            name_span: span,
+            args: Vec::new(),
+        }
+    }
+
+    /// `Self.label ?? "x"`, `f.get(Label).text ?? "x"`: known already.
+    fn or_else(values: &Values, name: &str, other: &Expr) -> Option<ExprKind> {
+        let (value, ty) = values.get(name)?;
+        matches!(ty, TypeExpr::Opt(..)).then(|| match value.kind {
+            ExprKind::None => other.kind.clone(),
+            _ => value.kind.clone(),
+        })
+    }
+
     fn of_type(&mut self, name: &str, span: Span) -> Option<ExprKind> {
-        if let Some(v) = self.values.get(name) {
-            return Some(v.kind.clone());
+        let values = self.values;
+        if let Some(v) = values.get(name) {
+            return Some(self.typed(v, span));
         }
         match name {
-            "name" => return Some(ExprKind::Str(self.of.name.clone())),
+            "type_name" => return Some(ExprKind::Str(self.of.name.clone())),
             "plural" => return Some(ExprKind::Str(plural(&self.of.name))),
             "columns" => {
                 let all = self.fields.iter().filter(|f| f.column);
@@ -764,7 +825,7 @@ impl Copy<'_> {
                 };
                 match field.marks.iter().find(|(m, _)| *m == id) {
                     Some((_, values)) => match values.get(name) {
-                        Some(v) => v.kind.clone(),
+                        Some(v) => self.typed(v, span),
                         None => {
                             self.wrong.get_or_insert(
                                 Diag::new(format!("`#[{}]` has no `{name}`", id.1), span)

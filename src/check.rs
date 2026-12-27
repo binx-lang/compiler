@@ -1801,7 +1801,7 @@ struct Checker {
     /// The type that `req.validated()` reads, from where its value goes.
     fill_want: Option<Type>,
     /// The same for a database query: the call, and the type.
-    row_want: Option<(usize, Type)>,
+    row_want: HashMap<usize, Type>,
     /// The functions marked `@fills`, and those marked `@values`.
     /// (`@fills`: the method that gives the rows in blocks.)
     fills: HashMap<String, String>,
@@ -1903,13 +1903,27 @@ pub struct Filled {
     pub query: bool,
 }
 
-/// The call that `e` is, itself or under a `?` or a `catch`.
-fn call_in(e: &Expr) -> Option<usize> {
+/// The calls whose answer is what `e` gives: itself, under a `?` or a
+/// `catch`, or at the end of each branch of an `if` or a `match`.
+fn calls_in(e: &Expr, out: &mut Vec<usize>) {
+    let mut last = |b: &Block| {
+        if let Some(StmtKind::Expr(x)) = b.last().map(|s| &s.kind) {
+            calls_in(x, out);
+        }
+    };
     match &e.kind {
-        ExprKind::Try(x) => call_in(x),
-        ExprKind::Catch { value, .. } => call_in(value),
-        ExprKind::Method { .. } => Some(e.id),
-        _ => None,
+        ExprKind::Method { .. } => out.push(e.id),
+        ExprKind::Try(x) => calls_in(x, out),
+        ExprKind::Catch { value, body, .. } => {
+            last(body);
+            calls_in(value, out);
+        }
+        ExprKind::If { then, els, .. } => {
+            last(then);
+            els.iter().for_each(last);
+        }
+        ExprKind::Match { arms, .. } => arms.iter().for_each(|a| last(&a.body)),
+        _ => {}
     }
 }
 
@@ -1976,7 +1990,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         adapted: HashMap::new(),
         filled: HashMap::new(),
         fill_want: None,
-        row_want: None,
+        row_want: HashMap::new(),
         fills: HashMap::new(),
         fill_marks: Vec::new(),
         takes_values: HashMap::new(),
@@ -6093,8 +6107,14 @@ impl Checker {
 
     /// Remembers that `e`, if it's a call, goes where a `want` does.
     fn want_rows(&mut self, e: &Expr, want: &Type) {
-        if let (false, Some(id)) = (self.fills.is_empty(), call_in(e)) {
-            self.row_want = Some((id, self.result_of(want).unwrap_or(want).clone()));
+        if self.fills.is_empty() {
+            return;
+        }
+        let mut calls = Vec::new();
+        calls_in(e, &mut calls);
+        let want = self.result_of(want).unwrap_or(want).clone();
+        for id in calls {
+            self.row_want.insert(id, want.clone());
         }
     }
 
@@ -6214,10 +6234,7 @@ impl Checker {
     /// What a call gives where a type is wanted: that type, when the
     /// function's rows can fill it.
     fn rows_as_wanted(&mut self, e: &Expr, key: &str, ret: Type) -> R<Type> {
-        let want = match &self.row_want {
-            Some((id, _)) if *id == e.id => self.row_want.take().map(|(_, t)| t),
-            _ => None,
-        };
+        let want = self.row_want.remove(&e.id);
         let (Some(want), Some(blocks)) = (want, self.fills.get(key).cloned()) else {
             return Ok(ret);
         };
@@ -6564,7 +6581,9 @@ impl Checker {
             .iter()
             .filter_map(|(k, s)| {
                 let m = s.method.as_ref().filter(|m| m.on_type && !m.private)?;
-                let its = self.method_name(t, &m.name).as_ref() == Some(k);
+                let added = self.extended.get(&(t.clone(), m.name.clone()));
+                let its = self.method_name(t, &m.name).as_ref() == Some(k)
+                    || m.mark.is_some() && added.is_some_and(|a| a.contains(k));
                 its.then(|| (s.order, m.name.clone()))
             })
             .collect();
@@ -6587,7 +6606,7 @@ impl Checker {
                 let (module, method) = (&self.sigs[*k].module, &self.sigs[*k].method);
                 let private = method.as_ref().is_some_and(|m| m.private);
                 let marked = method.as_ref().is_some_and(|m| m.mark.is_some());
-                *module == self.module || !private && (marked || self.imports_as(module))
+                *module == self.module || marked || !private && self.imports_as(module)
             })
             .collect();
         if let [one, two, ..] = here[..] {

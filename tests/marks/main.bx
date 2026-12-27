@@ -1,0 +1,24 @@
+import framework
+import models.{Order, OrderLine}
+
+fn main() -> ! {
+  let db = framework.db()
+  db.run("create table old_orders (id integer primary key, city text not null, total text not null, note text, deleted integer not null)")
+  db.run("create table order_lines (id integer primary key, order_id integer not null, item text not null)")
+  db.run("insert into old_orders values (1, 'Montreal', '14.37', null, 0), (2, 'Laval', '5.00', 'gift', 1)")
+  db.run("insert into order_lines values (1, 1, 'latte'), (2, 1, 'croissant')")
+
+  let order = Order.find(1)
+  print(order.describe())
+  print(order.values().join(" | "))
+  print("{Order.all().len()} order, {OrderLine.all().len()} lines")
+  print(OrderLine.first().describe())
+
+  let get = OrderLine.find
+  print(get(2)?.item)
+  let first = Order.first() catch e {
+    print(e.message)
+    return
+  }
+  print(first.city)
+}

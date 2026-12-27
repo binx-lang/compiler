@@ -6303,6 +6303,889 @@ error: `==` cannot be used with List[unknown] and List[unknown]
   = help: both sides are empty, and nothing says what they would hold: compare with a list or a Map that has a type
 ```
 
+## marks
+
+### BinX has no attribute `#[Modle]`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Modle]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: BinX has no attribute `#[Modle]`
+ --> app.bx:6:1
+  |
+6 | #[Modle]
+  | ^^^^^^^^
+  = help: did you mean `#[Model]`?
+```
+
+### `Order` is a type, but not a mark
+
+```binx
+type Order {
+  id: Int
+}
+
+#[Order]
+type Line {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Order` is a type, but not a mark
+ --> app.bx:5:1
+  |
+5 | #[Order]
+  | ^^^^^^^^
+  = help: a type that can be written `#[Order]` has `#[Mark]` on the line above it
+```
+
+### `#[Model]` has no `tabel`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model(tabel: "orders")]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `#[Model]` has no `tabel`
+ --> app.bx:6:9
+  |
+6 | #[Model(tabel: "orders")]
+  |         ^^^^^
+  = help: `#[Model]` takes `table`
+```
+
+### `#[Model]` has too many values
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model("orders", "clients")]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `#[Model]` has too many values
+ --> app.bx:6:19
+  |
+6 | #[Model("orders", "clients")]
+  |                   ^^^^^^^^^
+  = help: `#[Model]` takes `table`
+```
+
+### `#[Model]` needs `table`
+
+```binx
+#[Mark]
+type Model {
+  table: String
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `#[Model]` needs `table`
+ --> app.bx:6:1
+  |
+6 | #[Model]
+  | ^^^^^^^^
+  = help: write it `#[Model(table: ...)]`: it's a String
+```
+
+### `table` needs a String written out here
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model(table: 5)]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `table` needs a String written out here
+ --> app.bx:6:16
+  |
+6 | #[Model(table: 5)]
+  |                ^
+  = help: a mark's values are fixed when the program compiles: text without `{...}`, numbers, true or false, `none`, or a list of them
+```
+
+### `table` is given twice
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model(table: "a", table: "b")]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `table` is given twice
+ --> app.bx:6:21
+  |
+6 | #[Model(table: "a", table: "b")]
+  |                     ^^^^^
+  = help: remove one of the two
+```
+
+### a value without a name comes after one with a name
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+  key: String = "id"
+}
+
+#[Model(table: "orders", "number")]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: a value without a name comes after one with a name
+ --> app.bx:7:26
+  |
+7 | #[Model(table: "orders", "number")]
+  |                          ^^^^^^^^
+  = help: name them all: `#[Model]` takes `table`, `key`
+```
+
+### `#[Model]` is written twice
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model]
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `#[Model]` is written twice
+ --> app.bx:7:1
+  |
+7 | #[Model]
+  | ^^^^^^^^
+  = help: once is enough: remove one
+```
+
+### `#[Mark]` takes no values
+
+```binx
+#[Mark(name: "x")]
+type Model {
+  table: String = ""
+}
+
+fn main() {
+}
+```
+
+```text
+error: `#[Mark]` takes no values
+ --> app.bx:1:1
+  |
+1 | #[Mark(name: "x")]
+  | ^^^^^^^^^^^^^^^^^^
+  = help: write it `#[Mark]`
+```
+
+### `#[Mark]` goes on a type, not a field
+
+```binx
+type Model {
+  #[Mark]
+  table: String
+}
+
+fn main() {
+}
+```
+
+```text
+error: `#[Mark]` goes on a type, not a field
+ --> app.bx:3:3
+  |
+3 |   table: String
+  |   ^^^^^
+  = help: it says that the type is a mark: `#[Mark]`, then `type Model { table: String = "" }`
+```
+
+### `#[Model]` goes on a type or a field, but this is `fn`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model]
+fn total() -> Int {
+  1
+}
+
+fn main() {
+}
+```
+
+```text
+error: `#[Model]` goes on a type or a field, but this is `fn`
+ --> app.bx:6:1
+  |
+6 | #[Model]
+  | ^^^^^^^^
+  = help: put it on the line above `type`, or above one field inside a type
+```
+
+### `#[Column]` goes on a field or a type, not a method
+
+```binx
+#[Mark]
+type Column {
+  name: String = ""
+}
+
+type Order {
+  id: Int
+
+  #[Column]
+  fn total(self) -> Int {
+    1
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `#[Column]` goes on a field or a type, not a method
+  --> app.bx:10:3
+   |
+10 |   fn total(self) -> Int {
+   |   ^^
+   = help: put it on the line above a field, or above the type
+```
+
+### a mark's value can't be called `columns`
+
+```binx
+#[Mark]
+type Model {
+  columns: String = ""
+}
+
+fn main() {
+}
+```
+
+```text
+error: a mark's value can't be called `columns`
+ --> app.bx:3:3
+  |
+3 |   columns: String = ""
+  |   ^^^^^^^
+  = help: `Self.columns` is already something of the marked type: pick another name
+```
+
+### a mark can't hold a Map[String, Int]
+
+```binx
+#[Mark]
+type Model {
+  sizes: Map[String, Int]
+}
+
+fn main() {
+}
+```
+
+```text
+error: a mark can't hold a Map[String, Int]
+ --> app.bx:3:10
+  |
+3 |   sizes: Map[String, Int]
+  |          ^^^^^^^^^^^^^^^^
+  = help: its values are fixed when the program compiles: String, Int, Float, Decimal, Bool, a List of them, or optional (`String?`)
+```
+
+### `Self` has no `tabel`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn where_from() -> String {
+    Self.tabel
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  print(Order.where_from())
+}
+```
+
+```text
+error: `Self` has no `tabel`
+ --> app.bx:8:10
+  |
+8 |     Self.tabel
+  |          ^^^^^
+  = help: did you mean `Self.table`? In `extend #[Model]` it has `table`, `type_name`, `plural`, `columns`, `fields`, and the type's functions, called like `Self.find(1)`
+```
+
+### `Self` is a type, not a value
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() -> String {
+    "{Self}"
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  print(Order.show())
+}
+```
+
+```text
+error: `Self` is a type, not a value
+ --> app.bx:8:7
+  |
+8 |     "{Self}"
+  |       ^^^^
+  = help: inside `extend #[...]`: `Self.columns`, `Self.find(1)`, `Self(...)` to build one, or `self`, the value a method is called on
+```
+
+### `Self.fields` is for a loop
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    print(Self.fields)
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+```
+
+```text
+error: `Self.fields` is for a loop
+ --> app.bx:8:16
+  |
+8 |     print(Self.fields)
+  |                ^^^^^^
+  = help: go through them one by one: `for f in Self.fields { print(f.name) }`
+```
+
+### a field has no `nam`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      print(f.nam)
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+```
+
+```text
+error: a field has no `nam`
+ --> app.bx:9:13
+  |
+9 |       print(f.nam)
+  |             ^^^^^
+  = help: it has `f.name`, `f.type`, `f.optional`, `f.column` (can a database column hold it?), `f.value` (this field of `self`), `f.has(BelongsTo)` and `f.get(BelongsTo).key`
+```
+
+### `f` is a field of a type, not a value
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      print(f)
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+```
+
+```text
+error: `f` is a field of a type, not a value
+ --> app.bx:9:13
+  |
+9 |       print(f)
+  |             ^
+  = help: read something of it: `f.name`, `f.type`, `f.optional`, `f.column` (can a database column hold it?), `f.value` (this field of `self`), `f.has(BelongsTo)` and `f.get(BelongsTo).key`
+```
+
+### the field `id` of `Order` has no `#[Column]`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Mark]
+type Column {
+  name: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      print(f.get(Column).name)
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+```
+
+```text
+error: the field `id` of `Order` has no `#[Column]`
+  --> app.bx:14:13
+   |
+14 |       print(f.get(Column).name)
+   |             ^^^^^^^^^^^^^^^^^^
+   = help: ask first: `if f.has(Column) { ... }`
+```
+
+### `#[Column]` has no `size`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Mark]
+type Column {
+  name: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      if f.has(Column) {
+        print(f.get(Column).size)
+      }
+    }
+  }
+}
+
+#[Model]
+type Order {
+  #[Column]
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+```
+
+```text
+error: `#[Column]` has no `size`
+  --> app.bx:15:15
+   |
+15 |         print(f.get(Column).size)
+   |               ^^^^^^^^^^^^^^^^^^
+   = help: read one of the values its `type` declares
+```
+
+### this needs the name of a mark
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show() {
+    for f in Self.fields {
+      print("{f.has("Column")}")
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.show()
+}
+```
+
+```text
+error: this needs the name of a mark
+ --> app.bx:9:15
+  |
+9 |       print("{f.has("Column")}")
+  |               ^^^^^^^^^^^^^^^
+  = help: like `f.has(BelongsTo)`
+```
+
+### a loop over `Self.fields` can't be left early
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn first() {
+    for f in Self.fields {
+      print(f.name)
+      break
+    }
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  Order.first()
+}
+```
+
+```text
+error: a loop over `Self.fields` can't be left early
+ --> app.bx:8:5
+  |
+8 |     for f in Self.fields {
+  |     ^^^^^^^^^^^^^^^^^^^^^^
+  = help: it's written out once per field when the program compiles: use an `if` inside it instead of `break` or `continue`
+```
+
+### `Order` has a field `total`, and `#[Model]` adds a function with that name
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn total() -> Int {
+    0
+  }
+}
+
+#[Model]
+type Order {
+  total: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Order` has a field `total`, and `#[Model]` adds a function with that name
+  --> app.bx:14:3
+   |
+14 |   total: Int
+   |   ^^^^^
+   = help: one name can't mean both: rename the field
+```
+
+### `Order` has no field `totl`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn show(self) {
+    print("{self.totl}")
+  }
+}
+
+#[Model]
+type Order {
+  total: Int
+}
+
+fn main() {
+  Order(5).show()
+}
+```
+
+```text
+error: `Order` has no field `totl`
+ --> app.bx:8:18
+  |
+8 |     print("{self.totl}")
+  |                  ^^^^
+  = help: its fields are: total. This is what `#[Model]` adds to `Order`
+```
+
+### this adds nothing to `#[Model]`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+}
+
+fn main() {
+}
+```
+
+```text
+error: this adds nothing to `#[Model]`
+ --> app.bx:6:8
+  |
+6 | extend #[Model] {
+  |        ^^^^^^^^
+  = help: write the functions between the braces: `fn name(self) { ... }`
+```
+
+### `extend` adds functions, but this is `total`
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  total: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `extend` adds functions, but this is `total`
+ --> app.bx:7:3
+  |
+7 |   total: Int
+  |   ^^^^^
+  = help: write `fn name(self) { ... }` for a method, or `fn name() { ... }` for a function of the type
+```
+
+### `extend #[Model]` is for every type with the mark, whatever its values
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model(table: "orders")] {
+  fn show(self) {
+    print("one")
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `extend #[Model]` is for every type with the mark, whatever its values
+ --> app.bx:6:8
+  |
+6 | extend #[Model(table: "orders")] {
+  |        ^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: write `extend #[Model] {`, and read the values inside: `Self.table`
+```
+
+### `framework` isn't imported here
+
+```binx
+#[framework.Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `framework` isn't imported here
+ --> app.bx:1:1
+  |
+1 | #[framework.Model]
+  | ^^^^^^^^^^^^^^^^^^
+  = help: add `import framework` at the top of the file
+```
+
+### the `(` of `#[Model(` is never closed
+
+```binx
+#[Model(table: "orders"
+type Order {
+  id: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: the `(` of `#[Model(` is never closed
+ --> app.bx:1:8
+  |
+1 | #[Model(table: "orders"
+  |        ^
+  = help: close it before the `]`: `#[Model(...)]`
+```
+
 ## methods
 
 ### `P` has a field named `timeout` already
@@ -9060,7 +9943,7 @@ error: BinX has no attribute `#[Validate]`
   |
 2 |   #[Validate]
   |   ^^^^^^^^^^^
-  = help: BinX knows `#[Sensitive]` (hides a value from logs and dumps), on a field or a type, and `#[Tag(name)]` (marks code for `binx tags`)
+  = help: BinX knows `#[Sensitive]` (hides a value from logs and dumps), on a field or a type, and `#[Tag(name)]` (marks code for `binx tags`). Others are marks that a file or a package declares: a `type` with `#[Mark]` above it
 ```
 
 ### BinX has no attribute `#[SensitiveParameter]`

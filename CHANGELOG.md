@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Marks: attributes that a package declares** ([docs](docs/attributes.md#marks-of-your-own-mark)): `#[Mark] type Model { table: String = "" }` makes `#[Model(table: "orders")]`, and `extend #[Model] { fn find(id: Int) -> Self! { ... } }` gives every type with it a function, `Order.find(1)`. Their SQL is checked for each type, with mistakes shown at your field.
+- **Every branch of an `if`, a `match` or a `catch` can fill a type from a database**: only a query by itself could.
 - **Files in folders** ([docs](docs/language.md#files-in-folders-import-modelsorder)): `import models.{Order, OrderLine}`, `import controllers.{orders, clients}`, `import controllers.admin.reports`. Nothing to declare, and a mistake says what the folder has. A crash names the file with its folder.
 - **Functions of a type** ([docs](docs/language.md#functions-of-a-type-orderfind1)): a function inside a type that doesn't take `self` is called on the type's name, `Order.find(1)`, like a static method in PHP. In enums and `extend` too.
 - **Better help for words from other languages, in every file**: `range(5)`, `strlen(x)` or `some(x)` said what to write only in a program's main file. And `Status.Paid` now says to write `Paid`.

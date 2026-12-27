@@ -907,6 +907,10 @@ impl Parser {
                     let private = self.private_word()?;
                     if !self.at(&Tok::Type) {
                         let name = &on.first;
+                        if name == "test" {
+                            return Err(Diag::new("BinX has no attribute `#[test]`", span)
+                                .help("a test is a function whose name starts with `test_`, in a file that ends in `_test.bx`: `fn test_total() {`"));
+                        }
                         let d = Diag::new(
                             format!(
                                 "`#[{name}]` goes on a type or a field, but this is {}",

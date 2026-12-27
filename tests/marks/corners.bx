@@ -1,0 +1,78 @@
+#[Mark]
+type Model {
+  table: String = ""
+  price: Decimal = 1.50
+  tags: List[String] = ["a", "b"]
+  limit: Int? = none
+  soft: Bool = false
+}
+
+#[Mark]
+type Skip {
+}
+
+extend #[Model] {
+  fn info() -> String {
+    "{Self.price + 1.00} {Self.tags.len()} {Self.limit ?? 9} {Self.soft}"
+  }
+
+  fn build(n: Int) -> Self {
+    let make = fn(x: Int) -> Self => Self.build_one(x + 1)
+    make(n)
+  }
+
+  fn count(self, others: List[Self]) -> Int {
+    var n = 0
+    for o in others {
+      if o == self {
+        n += 1
+      }
+    }
+    n
+  }
+
+  var fn clear(self) {
+    for f in Self.fields {
+      if f.type == "Int" and not f.has(Skip) {
+        f.value = 0
+      }
+    }
+  }
+
+  fn nested() -> String {
+    var out = ""
+    for a in Self.fields {
+      for b in Self.fields {
+        if a.name != b.name {
+          let pair = "{a.name}{b.name} "
+          out += pair
+        }
+      }
+    }
+    out
+  }
+}
+
+#[Model(price: 10, tags: [], limit: 3, soft: true)]
+private type Item {
+  id: Int
+
+  #[Skip]
+  size: Int
+  cost: Decimal
+
+  fn build_one(n: Int) -> Item {
+    Item(n, n * 2, 2.50)
+  }
+}
+
+fn main() {
+  print(Item.info())
+  var i = Item.build(4)
+  print("{i.id} {i.size} {i.cost}")
+  print("{i.count([i, Item(1, 1, 1.00), i])}")
+  i.clear()
+  print("{i.id} {i.size}")
+  print(Item.nested())
+  assert_eq(i.cost, 2.50)
+}
