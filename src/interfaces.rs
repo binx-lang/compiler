@@ -310,3 +310,19 @@ pub fn signature(f: &Func) -> String {
     let var = if m.var { "var " } else { "" };
     format!("{var}fn {}({}){ret}", m.name, params.join(", "))
 }
+
+/// `self` and the arms, in a function that `choose` wrote.
+pub fn arms(f: &Func) -> Option<(&Expr, &[Arm])> {
+    let [Stmt {
+        kind: StmtKind::Expr(e),
+        ..
+    }] = &f.body[..]
+    else {
+        return None;
+    };
+    let ExprKind::Match { scrut, arms } = &e.kind else {
+        return None;
+    };
+    let ours = |a: &Arm| matches!(&a.pat, Pattern::Case(_, n) if *n == ["$v"]);
+    arms.first().is_some_and(ours).then_some((scrut, arms))
+}

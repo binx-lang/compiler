@@ -204,6 +204,10 @@ pub struct StructInfo {
     pub fields: Vec<(String, Type)>,
     /// For the case of an enum: (enum index, the case's position in it).
     pub case_of: Option<(usize, usize)>,
+    /// For the case of an interface: the type it's for. In machine code the
+    /// value of such a case is that type's own object, with no box around it:
+    /// an object already says what it is (interfaces.rs).
+    pub same: Option<usize>,
 }
 
 /// An `enum`: its name and its cases, as indexes into `Checked::structs`
@@ -2148,6 +2152,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 module: t.module.clone(),
                 fields: Vec::new(),
                 case_of: None,
+                same: None,
             });
             continue;
         }
@@ -2166,6 +2171,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             module: t.module.clone(),
             fields: Vec::new(),
             case_of: None,
+            same: None,
         });
     }
     // Enum cases: each becomes a struct of its own, after all the types.
@@ -2192,6 +2198,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 module: t.module.clone(),
                 fields: Vec::new(),
                 case_of: Some((eid, tag)),
+                same: None,
             });
         }
     }
@@ -2214,6 +2221,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             module: String::new(),
             fields: Vec::new(),
             case_of: Some((c.failure_eid, tag)),
+            same: None,
         });
     }
     c.error_sid = c.structs.len();
@@ -2229,6 +2237,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             ),
         ],
         case_of: None,
+        same: None,
     });
     c.err_any = c.enums.len();
     c.err_sid = c.structs.len();
@@ -2237,6 +2246,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         module: String::new(),
         fields: vec![("error".into(), Type::Struct(c.error_sid))],
         case_of: Some((c.err_any, 1)),
+        same: None,
     });
     c.enums.push(EnumInfo {
         name: "an error".into(),
@@ -2274,6 +2284,14 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             fields.push((f.name.clone(), c.resolve(&f.ty)?));
         }
         c.structs[i].fields = fields;
+    }
+    for t in prog.types.iter().filter(|t| t.interface.is_some()) {
+        for case in t.cases.iter().flatten() {
+            let sid = c.case_ids[&case_key(t, &case.name)];
+            if let Some((_, Type::Struct(of))) = c.structs[sid].fields.first() {
+                c.structs[sid].same = Some(*of);
+            }
+        }
     }
     // `#[Sensitive]`: a field marked, every field of a marked type, and a
     // field holding a marked type (so `api_key: ApiKey` is hidden as a whole).
@@ -2689,6 +2707,7 @@ impl Checker {
             module: String::new(),
             fields,
             case_of: Some((eid, 0)),
+            same: None,
         });
         let name = if t == Type::Unit {
             "!".to_string()
@@ -2727,6 +2746,7 @@ impl Checker {
                 module: String::new(),
                 fields,
                 case_of: Some((eid, i)),
+                same: None,
             });
         }
         self.enums.push(EnumInfo {
@@ -3192,6 +3212,7 @@ impl Checker {
                     module: t.module.clone(),
                     fields: Vec::new(),
                     case_of: Some((eid, tag)),
+                    same: None,
                 });
             }
             self.hidden.resize(self.structs.len(), Vec::new());
@@ -3212,6 +3233,7 @@ impl Checker {
             module: t.module.clone(),
             fields: Vec::new(),
             case_of: None,
+            same: None,
         });
         self.hidden.resize(self.structs.len(), Vec::new());
         self.copy_of
