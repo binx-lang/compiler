@@ -3559,6 +3559,12 @@ impl Checker {
             self.learn(ty, &t, params, &mut found);
             self.prechecked.insert(a.value.id, t);
         }
+        // `[T, S: Store[T]]`: what `S` implements tells what `T` is.
+        for (i, p) in params.iter().enumerate() {
+            if let (Some(needs @ TypeExpr::App(..)), Some(t)) = (&p.needs, found[i].clone()) {
+                self.learn(needs, &t, params, &mut found);
+            }
+        }
         let mut given = Vec::new();
         for (p, t) in params.iter().zip(found) {
             let Some(t) = t else {
@@ -3775,7 +3781,17 @@ impl Checker {
             }
             (TypeExpr::App(name, given, _), Type::Struct(_) | Type::Enum(_)) => {
                 let same = |of: &str| generics::last(of) == generics::last(name);
-                if let Some((_, types)) = self.copy_of.get(t).filter(|(of, _)| same(of)) {
+                let mut types = self.copy_of.get(t).filter(|(of, _)| same(of));
+                // `Memory implements Store[Order]`, where a `Store[T]` goes:
+                // when it's the only `Store` it implements.
+                if types.is_none() {
+                    let its = self.implements.iter().filter(|(x, ..)| x == t);
+                    let mut its = its
+                        .filter_map(|(_, eid, _)| self.copy_of.get(&Type::Enum(*eid)))
+                        .filter(|(of, _)| same(of));
+                    types = its.next().filter(|_| its.next().is_none());
+                }
+                if let Some((_, types)) = types {
                     for (x, t) in given.iter().zip(types) {
                         self.learn(x, t, params, found);
                     }
@@ -5194,7 +5210,16 @@ impl Checker {
     }
 
     fn coerce(&mut self, e: &Expr, want: &Type, what: &str) -> R<()> {
-        if let Some(t) = self.prechecked.remove(&e.id) {
+        if let Some(mut t) = self.prechecked.remove(&e.id) {
+            // It told what `T` is: `once(Order())`, for a `Visit[T]`.
+            let into = if let Type::Opt(x) = want { x } else { want };
+            if let Type::Enum(eid) = into {
+                if self.interfaces.contains_key(eid) {
+                    self.into.insert(e.id, (*eid, false));
+                    t = self.in_interface(e, t);
+                    self.types[e.id] = t.clone();
+                }
+            }
             return self.fits(e, t, want, what);
         }
         self.want_copy(e, want);

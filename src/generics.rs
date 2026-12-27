@@ -313,6 +313,7 @@ fn stand_ins(all: &mut Program, key: &str, what: Of, asked: &mut Vec<Wanted>) {
     for round in 0..rounds {
         let mut given = Vec::new();
         let mut shown = Vec::new();
+        let mut made = Vec::new();
         for (p, allowed) in what.params().iter().zip(&allowed) {
             if let Some(types) = allowed {
                 let one = types[round % types.len()];
@@ -326,6 +327,7 @@ fn stand_ins(all: &mut Program, key: &str, what: Of, asked: &mut Vec<Wanted>) {
             if round > 0 {
                 continue;
             }
+            made.push(all.types.len());
             all.types.push(TypeDecl {
                 module: module.to_string(),
                 name,
@@ -342,6 +344,11 @@ fn stand_ins(all: &mut Program, key: &str, what: Of, asked: &mut Vec<Wanted>) {
                 implements: p.needs.iter().cloned().collect(),
                 interface: None,
             });
+        }
+        // `[T: Visit[T]]`, `[T, S: Store[T]]`: a condition may name them all.
+        let with = Types::new(what.params(), &given);
+        for i in made {
+            all.types[i].implements.iter_mut().for_each(|n| with.put(n));
         }
         asked.push(Wanted {
             of: key.to_string(),
