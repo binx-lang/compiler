@@ -1,0 +1,28 @@
+// Everything a terminal can do: tests/io.rs types.
+import io
+import os
+
+fn main() -> ! {
+  let size = io.terminal_size() ?? io.Size(0, 0)
+  print("{io.input_is_terminal()} {io.output_is_terminal()} {io.errors_are_terminal()} {size.columns}x{size.rows}")
+  let word = io.ask_secret("Password? ")
+  print("{word.len()} letters")
+  print("one key: {io.read_key() ?? ""}")
+  let _ = if os.args().len() > 0 { io.keys_on_with_ctrl_c() } else { io.keys_on() }
+  while true {
+    let k = io.read_key() ?? "q"
+    if k == "q" {
+      break
+    }
+    print("<{k}>")
+  }
+  io.keys_off()
+  print("line {io.ask("Again? ")}")
+  let _ = io.keys_on()
+  print("the end is near")
+  match io.read_key() ?? "" {
+    "x" -> os.exit(3)
+    "p" -> panic("on purpose")
+    _ -> {}
+  }
+}

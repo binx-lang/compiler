@@ -1,0 +1,21 @@
+// Bytes, and what isn't allowed.
+import io
+
+fn main() -> ! {
+  match io.read_bytes(0) {
+    ok(_) -> print("read nothing")
+    err(e) -> print(e.message)
+  }
+  var total = 0
+  var biggest = 0
+  while true {
+    match io.read_bytes(1000)? {
+      some(b) -> {
+        total += b.len()
+        biggest = if b.len() > biggest { b.len() } else { biggest }
+      }
+      none -> break
+    }
+  }
+  print("{total} {biggest}")
+}

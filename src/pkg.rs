@@ -996,18 +996,48 @@ enum Mode {
     FreshOnly(String),
 }
 
-/// Highest requirement of two for one package. Err if they can't both hold.
-fn merge(key: &str, a: &Req, b: &Req) -> Result<Req, String> {
-    match (a, b) {
-        (Req::Min(x), Req::Min(y)) if x.0 == y.0 => Ok(Req::Min(x.clone().max(y.clone()))),
-        (Req::Min(x), Req::Min(y)) => Err(format!(
-            "{key} is needed in two major versions ({} and {}), which can't be mixed in one program",
-            x.show(),
-            y.show()
-        )),
-        (Req::Exact(x), Req::Exact(y)) if x == y => Ok(a.clone()),
-        _ => Err(format!("{key} is needed at two different versions ({a:?} and {b:?})")),
-    }
+/// What a package needs, and who says so (`binx.json`, `package queue`).
+struct Need {
+    req: Req,
+    by: String,
+}
+
+/// Highest requirement of two for one package. Err if they can't both hold:
+/// it says who asks for what, and what to change.
+fn merge(key: &str, a: &Need, b: &Need) -> Result<Need, String> {
+    let same = |n: &Need| Need {
+        req: n.req.clone(),
+        by: n.by.clone(),
+    };
+    let why = match (&a.req, &b.req) {
+        (Req::Min(x), Req::Min(y)) if x.0 == y.0 => return Ok(same(if y > x { b } else { a })),
+        (Req::Exact(x), Req::Exact(y)) if x == y => return Ok(same(a)),
+        (Req::Min(_), Req::Min(_)) => "two major versions can't be mixed in one program",
+        _ => "one program has one version of a package",
+    };
+    let show = |n: &Need| match &n.req {
+        Req::Min(v) => format!("{} asks for {} or newer", n.by, v.show()),
+        Req::Exact(r) => format!("{} asks for `{r}`", n.by),
+    };
+    // Your own binx.json is what you can change.
+    let help = match (a.by == MANIFEST, b.by == MANIFEST) {
+        (true, true) => format!("keep one of the two in {MANIFEST}"),
+        (false, false) => format!(
+            "their authors must agree on one, or {MANIFEST} says which with \"replace\": {{\"{key}\": \"../a-copy-of-it\"}}"
+        ),
+        (mine, _) => {
+            let theirs = match if mine { &b.req } else { &a.req } {
+                Req::Min(v) => v.show(),
+                Req::Exact(r) => r.clone(),
+            };
+            format!("ask for the same in {MANIFEST}: \"{key}@{theirs}\"")
+        }
+    };
+    Err(format!(
+        "{key}: {}, and {}, but {why}. To fix it, {help}",
+        show(a),
+        show(b)
+    ))
 }
 
 /// Chooses a version of a git package for `req`, using `lock` if it fits.
@@ -1084,7 +1114,7 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
     // Repeat until the choice is stable: each round collects the
     // requirements of the project and of the packages chosen so far.
     for _round in 0..100 {
-        let mut reqs: BTreeMap<String, (Source, Option<Req>)> = BTreeMap::new();
+        let mut reqs: BTreeMap<String, (Source, Option<Need>)> = BTreeMap::new();
         let mut add = |spec: Spec, from: &str| -> Result<(), String> {
             let key = spec.src.key();
             if let Source::Git { .. } = &spec.src {
@@ -1094,12 +1124,19 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
             }
             match reqs.get_mut(&key) {
                 Some((_, Some(old))) => {
-                    let new = spec.req.expect("git sources have one");
+                    let new = Need {
+                        req: spec.req.expect("git sources have one"),
+                        by: from.to_string(),
+                    };
                     *old = merge(&key, old, &new)?;
                 }
                 Some((_, None)) => {}
                 None => {
-                    reqs.insert(key, (spec.src, spec.req));
+                    let need = spec.req.map(|req| Need {
+                        req,
+                        by: from.to_string(),
+                    });
+                    reqs.insert(key, (spec.src, need));
                 }
             }
             Ok(())
@@ -1124,7 +1161,7 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     lock: None,
                 },
                 Source::Git { url, .. } => {
-                    let req = req.as_ref().expect("checked above");
+                    let req = &req.as_ref().expect("checked above").req;
                     // What the last round chose, else binx.lock, if it still fits.
                     let old = chosen.get(key).and_then(|c| c.lock.clone());
                     let (version, commit) = choose(key, url, req, old.as_ref().or(lock.get(key)))?;
@@ -2149,11 +2186,45 @@ mod tests {
         assert_eq!(Ver::parse("v2.10.3"), Some(Ver(2, 10, 3)));
         assert_eq!(Ver::parse("main"), None);
         assert!(Ver(1, 10, 0) > Ver(1, 9, 9));
-        assert!(merge("x", &Req::Min(Ver(1, 0, 0)), &Req::Min(Ver(2, 0, 0))).is_err());
-        assert_eq!(
-            merge("x", &Req::Min(Ver(1, 2, 0)), &Req::Min(Ver(1, 4, 1))).unwrap(),
-            Req::Min(Ver(1, 4, 1))
-        );
+        let need = |by: &str, req: Req| Need { req, by: by.into() };
+        let min = |a, b, c| Req::Min(Ver(a, b, c));
+        let main = || Req::Exact("main".into());
+        let (mine, theirs) = ("binx.json", "package mail");
+        let both = |a: &Need, b: &Need| merge("x", a, b).map(|n| n.req);
+        let (old, new) = (need(mine, min(1, 2, 0)), need(theirs, min(1, 4, 1)));
+        assert_eq!(both(&old, &new), Ok(min(1, 4, 1)));
+        assert_eq!(both(&new, &old), Ok(min(1, 4, 1)));
+        assert_eq!(both(&need(mine, main()), &need(theirs, main())), Ok(main()));
+        for (a, b, want) in [
+            (
+                need(mine, min(1, 0, 0)),
+                need(theirs, min(2, 0, 0)),
+                "x: binx.json asks for 1.0.0 or newer, and package mail asks for 2.0.0 or newer, but two major versions can't be mixed in one program. To fix it, ask for the same in binx.json: \"x@2.0.0\"",
+            ),
+            (
+                need(theirs, min(0, 1, 0)),
+                need(mine, main()),
+                "x: package mail asks for 0.1.0 or newer, and binx.json asks for `main`, but one program has one version of a package. To fix it, ask for the same in binx.json: \"x@0.1.0\"",
+            ),
+            (
+                need(mine, min(0, 1, 0)),
+                need(theirs, main()),
+                "ask for the same in binx.json: \"x@main\"",
+            ),
+            (
+                need("package shop", min(1, 0, 0)),
+                need(theirs, main()),
+                "To fix it, their authors must agree on one, or binx.json says which with \"replace\": {\"x\": \"../a-copy-of-it\"}",
+            ),
+            (
+                need(mine, min(1, 0, 0)),
+                need(mine, main()),
+                "To fix it, keep one of the two in binx.json",
+            ),
+        ] {
+            let e = both(&a, &b).unwrap_err();
+            assert!(e.contains(want), "{e}");
+        }
     }
 }
 

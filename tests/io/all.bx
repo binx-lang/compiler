@@ -1,0 +1,13 @@
+// The whole input as text, and to both outputs in order.
+import io
+
+fn main() -> ! {
+  print("first")
+  io.write("no new line, ")
+  io.write_error("an error, ")
+  let text = io.read_all() catch e {
+    io.print_error(e.message)
+    return e
+  }
+  io.write_bytes("{text.len()} bytes\n".to_bytes())
+}

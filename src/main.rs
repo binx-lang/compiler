@@ -148,6 +148,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("websocket.c", include_str!("../runtime/websocket.c")),
     ("profile.c", include_str!("../runtime/profile.c")),
     ("command.c", include_str!("../runtime/command.c")),
+    ("io.c", include_str!("../runtime/io.c")),
 ];
 
 /// The runtime's files for this build's target.
@@ -485,6 +486,9 @@ struct Loaded {
     /// `@unchecked` settings in packages binx.json doesn't allow, ignored:
     /// (where it's written, the package).
     ignored: Vec<(diag::Span, String)>,
+    /// Where packages write `@inline`: how their author made them fast, and
+    /// nothing for you to know at each build.
+    their_inlines: Vec<diag::Span>,
     /// `@trusted` functions in packages: (where it's written, the package).
     vouched: Vec<(diag::Span, String)>,
     /// The packages each package uses, directly or not.
@@ -850,7 +854,10 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         };
         // (`@ignorable` and `@sql` change what's accepted, not what the
         // program does.)
-        for a in f.attrs.iter().filter(|a| !for_the_check(a)) {
+        let theirs = |a: &ast::Attr| {
+            a.name == "inline" && l.their_inlines.iter().any(|s| s.start == a.span.start)
+        };
+        for a in f.attrs.iter().filter(|a| !for_the_check(a) && !theirs(a)) {
             let args = if a.args.is_empty() {
                 String::new()
             } else {
@@ -1405,6 +1412,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // Modules of packages: their unused code isn't your build's problem.
     let mut pkg_modules: HashSet<String> = HashSet::new();
     let mut ignored: Vec<(diag::Span, String)> = Vec::new();
+    let mut their_inlines: Vec<diag::Span> = Vec::new();
     let mut vouched: Vec<(diag::Span, String)> = Vec::new();
     // (module name, path to show, source, is standard library, package or
     // None for your own code)
@@ -1516,6 +1524,13 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             for a in module.funcs.iter().filter_map(|f| f.attr("trusted")) {
                 vouched.push((a.span, pkg.clone()));
             }
+            their_inlines.extend(
+                module
+                    .funcs
+                    .iter()
+                    .filter_map(|f| f.attr("inline"))
+                    .map(|a| a.span),
+            );
             if !p.allow_unchecked.contains(pkg) {
                 for f in &mut module.funcs {
                     if let Some(a) = f.attr("unchecked") {
@@ -1876,6 +1891,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         checked,
         unused,
         ignored,
+        their_inlines,
         vouched,
         pkgs_used: project.as_ref().map(pkgs_used).unwrap_or_default(),
         failures: failure_report,

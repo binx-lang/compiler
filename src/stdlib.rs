@@ -14,6 +14,7 @@ pub const STD: &[(&str, &str)] = &[
     ("fs", include_str!("../std/fs.bx")),
     ("env", include_str!("../std/env.bx")),
     ("os", include_str!("../std/os.bx")),
+    ("io", include_str!("../std/io.bx")),
     ("process", include_str!("../std/process.bx")),
     ("sqlite", include_str!("../std/sqlite.bx")),
     ("command", include_str!("../std/command.bx")),

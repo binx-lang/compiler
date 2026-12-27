@@ -92,6 +92,10 @@ static void clear_err(void) {
     if (bx_err_get(p)) bx_err_put(p, NULL);
 }
 
+// For io.c.
+void bx_io_failed(const char *what, const char *path, int e) { set_errno(what, path, e); }
+void bx_io_no_error(void) { clear_err(); }
+
 void bx_trap_file(const char *path); // runtime/traps.c
 void bx_trap_env(const char *name);
 
@@ -1222,7 +1226,8 @@ static int sync_fd(int fd) {
 static void *sync_thread(void *arg) {
     Sync *s = arg;
     int why = sync_fd(s->fd);
-    // An answer nobody waits for any more is lost: its signal is blocked.
+    // An answer nobody waits for any more (its process was stopped) is lost,
+    // without a signal: see sync_start.
     ssize_t n = write(s->answer, &why, sizeof why);
     (void)n;
     close(s->fd);
@@ -1246,6 +1251,11 @@ static int64_t sync_start(int fd, const char *path) {
     fcntl(p[0], F_SETFD, FD_CLOEXEC);
     fcntl(p[1], F_SETFD, FD_CLOEXEC);
     fcntl(p[0], F_SETFL, O_NONBLOCK);
+#ifdef F_SETNOSIGPIPE
+    // Linux sends SIGPIPE to the thread that wrote, which has it blocked
+    // (below). macOS sends it to the whole program, and it would end.
+    fcntl(p[1], F_SETNOSIGPIPE, 1);
+#endif
     bx_fd_register(p[0]);
     sigset_t all, old;
     sigfillset(&all);
@@ -1693,6 +1703,7 @@ void bx_main_failed(BxStr *msg, int64_t code) {
 
 void bx_os_exit(int64_t code) {
     fflush(stdout);
+    bx_io_restore();
     bx_cov_flush();
     _exit((int)code);
 }

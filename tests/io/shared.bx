@@ -1,0 +1,30 @@
+// Several processes read the same input: each line goes to one, whole.
+import io
+
+fn read(done: Channel[List[String]]) {
+  var got: List[String] = []
+  while true {
+    match io.read_line() ?? none {
+      some(l) -> got.push(l)
+      none -> break
+    }
+  }
+  done.send(got)
+}
+
+fn main() {
+  let done: Channel[List[String]] = channel()
+  for _ in 0..4 {
+    spawn read(done)
+  }
+  var all: List[String] = []
+  for _ in 0..4 {
+    for l in done.receive() ?? [] {
+      all.push(l)
+    }
+  }
+  all.sort()
+  for l in all {
+    print(l)
+  }
+}
