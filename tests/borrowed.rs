@@ -108,3 +108,141 @@ fn main() {
     assert!(!sum.contains("$double"), "{sum}");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Changing a value through a function, and one inside a Map or a list, takes
+/// as long as the change, however big the value is. (Each of these copied all
+/// of it, every time: a minute and more.)
+#[test]
+fn a_change_does_not_copy_the_rest() {
+    let d = dir("changes");
+    let file = d.join("changes.bx");
+    std::fs::write(
+        &file,
+        r#"import time
+
+type Order {
+  id: Int
+  lines: List[Int] = []
+}
+
+type Shop {
+  by_city: Map[String, Map[Int, Int]] = {}
+
+  var fn add(self, city: String, id: Int) {
+    var inner = self.by_city[city] ?? {}
+    inner[id] = id
+    self.by_city[city] = inner
+  }
+}
+
+fn added(xs: List[Int], n: Int) -> List[Int] {
+  var out = xs
+  out.push(n)
+  out
+}
+
+fn put(m: Map[Int, Int], n: Int) -> Map[Int, Int] {
+  var out = m
+  out[n] = n
+  out
+}
+
+fn renamed(m: Map[Int, Int], n: Int) -> Map[Int, Int] {
+  var other = m
+  var out: Map[Int, Int] = {}
+  out = other
+  out[n] = n
+  out
+}
+
+fn main() {
+  let n = 100_000
+  let start = time.now()
+
+  var xs: List[Int] = []
+  var m: Map[Int, Int] = {}
+  var again: Map[Int, Int] = {}
+  for i in 0..n {
+    xs = added(xs, i)
+    m = put(m, i)
+    again = renamed(again, i)
+  }
+  print("{xs.len()} {m.len()} {again.len()}")
+
+  var groups: Map[Int, List[Int]] = {}
+  var shop = Shop()
+  var orders = [Order(1), Order(2)]
+  for i in 0..n {
+    var one = groups[7] ?? []
+    one.push(i)
+    groups[7] = one
+
+    shop.add("Montreal", i)
+
+    var o = orders[1]
+    o.lines.push(i)
+    orders[1] = o
+  }
+  let city = shop.by_city["Montreal"] ?? {}
+  print("{(groups[7] ?? []).len()} {city.len()} {orders[1].lines.len()}")
+  print(start.since().in_ms() < 5_000)
+}
+"#,
+    )
+    .unwrap();
+    for how in ["run", "interp"] {
+        let (out, _) = binx(&[how, file.to_str().unwrap()]);
+        assert_eq!(
+            out, "100000 100000 100000\n100000 100000 100000\ntrue\n",
+            "{how}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `names.CITIES.contains(...)` made the list again at each use, and nobody
+/// let go of it. The same constant of the file itself didn't.
+#[test]
+fn a_constant_of_another_file_is_made_once() {
+    let d = dir("constants");
+    std::fs::write(
+        d.join("names.bx"),
+        "let CITIES = [\"Montreal\", \"Laval\"]\nlet PRICES = {\"latte\": 525, \"croissant\": 725}\n",
+    )
+    .unwrap();
+    let file = d.join("main.bx");
+    std::fs::write(
+        &file,
+        r#"import names.{PRICES}
+import process
+
+fn uses(i: Int) -> Int {
+  var n = 0
+  if names.CITIES.contains("Laval") {
+    n += names.CITIES.len() + names.CITIES[i % 2].len()
+  }
+  for c in names.CITIES {
+    n += c.len()
+  }
+  n + (names.PRICES["latte"] ?? 0) + PRICES.keys().len() + (PRICES["latte"] ?? 0)
+}
+
+fn main() {
+  let first = uses(0)
+  let before = process.memory()
+  var same = 0
+  for i in 0..1000 {
+    if uses(i * 2) == first {
+      same++
+    }
+  }
+  // (Less than one use took.)
+  print("{first} {same} {process.memory() - before < 100}")
+}
+"#,
+    )
+    .unwrap();
+    let (out, _) = binx(&["run", file.to_str().unwrap()]);
+    assert_eq!(out, "1075 1000 true\n");
+    let _ = std::fs::remove_dir_all(&d);
+}

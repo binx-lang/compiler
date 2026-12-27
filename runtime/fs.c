@@ -888,17 +888,24 @@ static bx_lock_t file_locks[MAX_FILES]; // all zero bits: unlocked
 
 // Files come in and go out as handles (sched.c, "handles"): a closed one
 // finds nothing, even if its number now belongs to another file. The file
-// is given locked: `file_done` it.
+// is given locked: `file_done` it. `writing`: opened to write (1), to read (0)
+// or either (-1).
 static File *file_of(int64_t h, int writing) {
     int64_t fd = bx_fd_of(h);
     if (fd >= 0 && fd < MAX_FILES) {
         bx_lock(&file_locks[fd]);
         File *f = files[fd];
-        if (f && f->writing == writing && bx_fd_of(h) == fd) { // still the same file, now that it's locked
+        if (f && (writing < 0 || f->writing == writing) && bx_fd_of(h) == fd) { // still the same file, now that it's locked
             f->owner = proc_now();
             return f;
         }
+        int other = f && bx_fd_of(h) == fd; // open, but for the other thing
         bx_unlock(&file_locks[fd]);
+        if (other) {
+            const char *why = writing ? "the file was opened to read, not to write" : "the file was opened to write, not to read";
+            set_err_text(why, strlen(why));
+            return NULL;
+        }
     }
     set_err_text("the file is closed", 18);
     return NULL;
@@ -998,18 +1005,21 @@ static void flush_at_exit(void) { atexit(flush_all); }
 static void cleanup_on(void) { bx_fs_cleanup = close_owned; }
 static pthread_once_t cleanup_once = PTHREAD_ONCE_INIT;
 
-static int write_all(int fd, const char *p, size_t n) {
-    while (n) {
-        ssize_t w = write(fd, p, n);
+// Writes `n` bytes. How many it wrote: fewer than `n` when it failed (errno).
+static size_t write_some(int fd, const char *p, size_t n) {
+    size_t done = 0;
+    while (done < n) {
+        ssize_t w = write(fd, p + done, n - done);
         if (w < 0) {
             if (errno == EINTR) continue;
-            return -1;
+            break;
         }
-        p += w;
-        n -= (size_t)w;
+        done += (size_t)w;
     }
-    return 0;
+    return done;
 }
+
+static int write_all(int fd, const char *p, size_t n) { return write_some(fd, p, n) == n ? 0 : -1; }
 
 // Opens `path`: mode 0 to read, 1 to create (or empty) and write, 2 to
 // append, 3 to read a gzip file as it is, still packed. The file's number, or -1.
@@ -1163,8 +1173,12 @@ BxStr *bx_fs_read_chunk(int64_t fd, int64_t max) {
 }
 
 static int flush(File *f) {
-    if (f->len && write_all(f->fd, (char *)f->buf, f->len) < 0) {
+    size_t done = write_some(f->fd, (char *)f->buf, f->len);
+    if (done < f->len) {
         set_errno("write to", f->path, errno);
+        // A disk that got full took a part: another try writes only the rest.
+        f->len -= done;
+        memmove(f->buf, f->buf + done, f->len);
         return -1;
     }
     f->len = 0;
@@ -1201,6 +1215,33 @@ int64_t bx_fs_write_to(int64_t fd, const BxStr *data) {
     File *f = file_of(fd, 1);
     if (!f) return 0;
     int64_t r = write_to(f, data);
+    file_done(f);
+    return r;
+}
+
+// file.flush: what's buffered goes to the system.
+int64_t bx_fs_flush(int64_t h) {
+    clear_err();
+    File *f = file_of(h, 1);
+    if (!f) return 0;
+    int ok = flush(f) == 0;
+    file_done(f);
+    return ok;
+}
+
+// file.moved: 1 if the name it was opened by leads to another file, or to
+// none; 0 if it's still this one, -1 if it can't be told (the error is set).
+int64_t bx_fs_moved(int64_t h) {
+    clear_err();
+    File *f = file_of(h, -1);
+    if (!f) return -1;
+    struct stat here, there;
+    int64_t r = -1;
+    if (fstat(f->fd, &here) == 0) {
+        if (stat(f->path, &there) == 0) r = here.st_ino != there.st_ino || here.st_dev != there.st_dev;
+        else if (errno == ENOENT || errno == ENOTDIR) r = 1;
+    }
+    if (r < 0) set_errno("look at", f->path, errno);
     file_done(f);
     return r;
 }

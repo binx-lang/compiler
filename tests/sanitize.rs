@@ -262,13 +262,33 @@ fn check(name: &str) {
     assert_eq!(out(&o), "done\n", "alive, {name}");
 
     // Big values freed between turns, on several cores, under limits; and
-    // what's left of them when the program ends.
-    for (program, expected) in [
-        ("limit", "alone: finished\ntogether: finished, finished\n"),
-        ("many", "3000000\n"),
+    // what's left of them when the program ends. `shared_items` lets go of
+    // lists whose items it still uses, 100 at a time: two cores then change
+    // the same counts, if they can (4,096 at a time showed nothing).
+    for (program, at_once, expected) in [
+        (
+            "limit",
+            4096,
+            "alone: finished\ntogether: finished, finished\n",
+        ),
+        ("many", 4096, "3000000\n"),
+        ("shared_items", 100, "16000000\n"),
     ] {
-        let source =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/frees/{program}.bx"));
+        let project = d.join(program);
+        fs::create_dir_all(&project).unwrap();
+        let source = project.join(format!("{program}.bx"));
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/frees/{program}.bx")),
+            &source,
+        )
+        .unwrap();
+        fs::write(
+            project.join("binx.json"),
+            format!(
+                "{{\"name\": \"frees\", \"edition\": \"2027\", \"processes\": {{\"free_at_once\": {at_once}}}}}"
+            ),
+        )
+        .unwrap();
         let o = binx(&d, &["run", "--sanitize", name, source.to_str().unwrap()]);
         let e = err(&o);
         assert!(
@@ -358,7 +378,7 @@ fn sanitize_mistakes() {
     for (args, want) in [
         (
             &["run", "--sanitize", "leak", "hello.bx"][..],
-            "there is no sanitizer `leak`: the sanitizers are address (memory errors), thread (data races) and undefined (undefined behavior)",
+            "there is no sanitizer `leak`: the sanitizers are address (memory errors), owner (a value touched by the wrong process), thread (data races) and undefined (undefined behavior)",
         ),
         (
             &["run", "--sanitize=address,thread", "hello.bx"][..],
@@ -366,7 +386,7 @@ fn sanitize_mistakes() {
         ),
         (
             &["run", "--sanitize"][..],
-            "`--sanitize` needs a sanitizer: address, thread or undefined",
+            "`--sanitize` needs a sanitizer: address, owner, thread or undefined",
         ),
         (
             &["run", "--sanitize", "--strict", "hello.bx"][..],

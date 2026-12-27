@@ -17,7 +17,7 @@
 //! works), and `net`, which needs sockets, stops the program with a clear
 //! message.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -249,9 +249,13 @@ enum Op {
     Index(u32),
     StorePath(u32, Rc<[PStep]>),
     /// Lets go of a variable, or a field of one, whose value was just loaded
-    /// for a call that replaces it (check.rs's `handed_over`).
+    /// for a call that replaces it (check.rs's `handed_over`), or for the
+    /// last time (moves.rs).
     Give(u32),
     GivePath(u32, Rc<[PStep]>),
+    /// An entry of a Map or a list, which is empty until it's put back
+    /// (takes.rs). Its indexes are on the stack.
+    TakePath(u32, Rc<[PStep]>),
     PushPath(u32, Rc<[PStep]>),
     IncLocal(u32),
     ChanNew,
@@ -331,6 +335,10 @@ struct Comp<'a> {
     held: usize,
     /// For the call with this id: what to let go of just before it.
     giving: Option<(usize, Op)>,
+    /// The variables that are moved out where they're read (moves.rs).
+    given: HashSet<usize>,
+    /// The entries that are taken out, as they're put back (takes.rs).
+    taken: HashSet<usize>,
     /// In a `-> !` function: the `ok` case for finishing without a result.
     unit_ok: Option<usize>,
     /// `@unchecked(overflow)`: Int `+ - *` wrap around, as compiled code
@@ -742,6 +750,9 @@ impl<'a> Comp<'a> {
                 None => {
                     let s = self.slot(name);
                     self.emit(Op::Load(s));
+                    if self.given.contains(&e.id) {
+                        self.emit(Op::Give(s));
+                    }
                 }
             },
             ExprKind::Interp(parts) => {
@@ -1078,6 +1089,12 @@ impl<'a> Comp<'a> {
                     self.emit(Op::Field(fi as u32));
                 }
             },
+            ExprKind::Index { .. } if self.taken.contains(&e.id) => {
+                let p = as_place(e).expect("an entry is a place");
+                let root = self.slot(p.root);
+                let steps = self.place_steps(&p);
+                self.emit(Op::TakePath(root, steps));
+            }
             ExprKind::Index { base, index } => {
                 self.expr(base);
                 self.expr(index);
@@ -1215,7 +1232,7 @@ struct DumpSite {
 pub struct Program {
     funcs: Vec<FnCode>,
     dumps: Vec<DumpSite>,
-    structs: Vec<(String, Vec<(String, Type)>)>,
+    structs: Structs,
     /// Per type, its `#[Sensitive]` fields (empty when none).
     hidden: Vec<Vec<bool>>,
     /// Each enum's cases, as indexes into `structs`.
@@ -1275,6 +1292,8 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             loops: Vec::new(),
             held: 0,
             giving: None,
+            given: crate::moves::given_away(chk, f),
+            taken: crate::takes::taken(chk, f),
             unit_ok: chk.unit_ok_of(&f.ret),
             wrap: f.unchecked("overflow"),
         };
@@ -1311,6 +1330,10 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         .iter()
         .map(|s| (s.name.clone(), s.fields.clone()))
         .collect();
+    let structs = Structs {
+        all: structs,
+        texts: chk.enums.iter().map(|e| e.texts.clone()).collect(),
+    };
     let enums = chk.enums.iter().map(|e| e.cases.clone()).collect();
     let hidden = chk.hidden.clone();
     Some(Program {
@@ -2638,6 +2661,22 @@ impl Vm {
                     return Err(self.out_of_bounds(pos, i, n));
                 }
             }
+            Op::TakePath(slot, steps) => {
+                let nidx = steps
+                    .iter()
+                    .filter(|s| matches!(s, PStep::Index(_)))
+                    .count();
+                let idx = st.split_off(st.len() - nidx);
+                let root = &mut st[base + slot as usize];
+                let mut v = V::Unit;
+                if let Err((pos, i, n)) =
+                    write_path(root, &steps, &idx, |t| std::mem::swap(t, &mut v))
+                {
+                    return Err(self.out_of_bounds(pos, i, n));
+                }
+                // A cell the Map just added holds nothing yet.
+                st.push(if matches!(v, V::Unit) { V::None } else { v });
+            }
             Op::PushPath(slot, steps) => {
                 let v = st.pop().unwrap();
                 let nidx = steps
@@ -3399,7 +3438,19 @@ fn json_str(s: &str, out: &mut String) {
     out.push('"');
 }
 
-type Structs = [(String, Vec<(String, Type)>)];
+/// The program's types: their names and fields, by index, and the text of
+/// each case of the enums that have one (enums.rs).
+struct Structs {
+    all: Vec<(String, Vec<(String, Type)>)>,
+    texts: Vec<Vec<String>>,
+}
+
+impl std::ops::Deref for Structs {
+    type Target = [(String, Vec<(String, Type)>)];
+    fn deref(&self) -> &Self::Target {
+        &self.all
+    }
+}
 
 /// What `dd`/`dump` needs to show your own types.
 struct Tables<'a> {
@@ -3757,6 +3808,10 @@ fn json_encode<'a>(v: &'a V, t: &'a Type, structs: &'a Structs, hide: &Hide, out
             (Type::Map(_, vt), V::Map(m)) => {
                 out.push('{');
                 open.push((Open::Map(m, vt), 0));
+            }
+            (Type::Enum(eid), V::Struct(vals)) => {
+                let V::Int(tag) = vals[0] else { unreachable!() };
+                json_str(&structs.texts[*eid][tag as usize], out);
             }
             (Type::Struct(sid), V::Struct(fields)) if check::is_time_struct(&structs[*sid].0) => {
                 let (V::Int(ns), V::Int(off)) = (&fields[0], &fields[1]) else {
@@ -4297,6 +4352,12 @@ pub fn json_broken_at(b: &[u8]) -> i64 {
     r.i as i64
 }
 
+/// The text of a JSON string; "" when it isn't one.
+pub fn json_unquote(b: &[u8]) -> String {
+    let mut r = Rd { b, i: 0, depth: 0 };
+    r.string().unwrap_or_default()
+}
+
 /// Whether a JSON string is a moment a `time.Time` can be read from.
 pub fn json_is_time(b: &[u8]) -> bool {
     let mut r = Rd { b, i: 0, depth: 0 };
@@ -4325,6 +4386,11 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> 
             }
         }
         Type::Str => r.string().map(|s| V::Str(s.into())),
+        Type::Enum(eid) => {
+            let s = r.string()?;
+            let tag = structs.texts[*eid].iter().position(|t| *t == s)?;
+            Some(V::Struct(shared(vec![V::Int(tag as i64)])))
+        }
         Type::Struct(sid) if check::is_time_struct(&structs[*sid].0) => {
             let s = r.string()?;
             time_parse(&s)

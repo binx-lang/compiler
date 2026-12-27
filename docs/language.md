@@ -425,9 +425,59 @@ fn describe(p: Payment) -> String {
 - **An enum can contain itself**, like an expression tree: `Add(left: Expr, right: Expr)`. One of its cases must not, or no value could ever be created.
 - **An enum can have methods**, written after its cases, exactly as in a type: see [Methods](#methods).
 - **Compare them with `==`:** `status == Waiting`, or `payment == Card("4242", 1250)` (see [Comparing](#comparing-with-)).
-- **Not yet:** putting an enum in a string with `{...}`, and converting enums to or from JSON.
+- **An enum whose cases have no fields has a text**, for strings, JSON and databases: see [the next section](#an-enum-as-text).
 
 Enums cost little: a value is one pointer, the case is told apart by the value's own type descriptor (no extra tag field), and `match` checks the case with a single comparison. A full example is `examples/enums.bx`.
+
+### An enum as text
+
+When none of its cases has fields, an enum has a text for each case: the one you write after `=`, or the case's name.
+
+```binx
+import json
+
+enum Status {
+  Pending = "pending"
+  InTransit = "in_transit"
+  Lost                        // its text is "Lost"
+}
+
+type Order {
+  id: Int
+  status: Status = Pending
+}
+
+fn main() -> ! {
+  let order = Order(17, InTransit)
+  print("order {order.id} is {order.status}")   // order 17 is in_transit
+  print(json.encode(order))                     // {"id":17,"status":"in_transit"}
+
+  let back: Order = json.decode("\{\"id\": 18, \"status\": \"Lost\"}")
+  print(back.status)                            // Lost
+
+  let asked = Status.from("in_transit")         // InTransit, or an Invalid
+  for s in Status.all() {
+    print("{s.text()} {s == asked}")
+  }
+}
+```
+
+| Write | It gives |
+|---|---|
+| `"{status}"`, `print(status)` | its text |
+| `status.text()` | its text, as a `String` |
+| `Status.from(text)` | a `Status!`: the case with exactly that text, or an `Invalid` that says what it can be (`Status must be one of pending, in_transit, Lost`) |
+| `Status.all()` | a `List[Status]` of every case, in the order written |
+
+The text is what the enum is everywhere outside the program: in [JSON](stdlib.md#json), in [forms and addresses](web.md#filling-a-type), in [SQL and database rows](databases.md#enums), and in [settings from variables](stdlib.md#env-environment-variables-and-the-programs-arguments). A text that isn't one of its own never gets in.
+
+- **Rename a case freely.** With `= "paid"` written, what's in your database and in other people's JSON stays the same. Without it, the name is the text, and renaming the case changes it.
+- **Two cases can't have the same text**, and it must be a plain text in quotes: a number is written `High = "2"`.
+- **Your own functions win.** An enum that has its own `text`, `from` or `all` (or gets one from an `extend`) keeps it, and nothing else changes: `"{status}"` and JSON still use the text after the `=`.
+- **As a Map's key, use the text:** `counts[status.text()]`, in a `Map[String, Int]`.
+- **An enum with a case that has fields has no text**, since the fields would be lost: write a `match` that says what each case is. `dump` shows any enum.
+
+It costs nothing in a program that doesn't use it. Where it's used, reading the text of a case is one step, and JSON with an enum is a little faster than with a `String`: nothing is escaped or copied.
 
 ## Types and functions for any type: `[T]`
 

@@ -1093,8 +1093,10 @@ type Dial {
     d
   }
 
-  // A ping when the connection is quiet for `every_ms`; it's lost when
-  // the answer doesn't come within `timeout_ms`.
+  // A ping when the connection is quiet for `every_ms` (0: never); it's
+  // lost when the answer doesn't come within `timeout_ms`, or when the other
+  // side takes nothing of what's sent to it for that long (20 seconds, also
+  // without pings; 0: no limit).
   fn keepalive(self, every_ms: Int, timeout_ms: Int) -> Dial {
     var d = self
     d.ping_every = every_ms
@@ -1348,7 +1350,7 @@ private fn open_link(d: Dial, i: Int) -> h2.Link! {
   let address = "{host}:{port}"
   if not d.use_tls {
     return match net.connect_within(host, port, d.connect_limit) {
-      ok(c) -> h2.Link(plain: c)
+      ok(c) -> h2.Link(plain: c, patience: d.ping_limit)
       err(e) -> return Unavailable("can't connect to {address}: {e.message}", error_fields(UNAVAILABLE, ""))
     }
   }
@@ -1367,7 +1369,7 @@ private fn open_link(d: Dial, i: Int) -> h2.Link! {
     speak it ends the handshake (RFC 7301), and one that picks something
     else is refused by the TLS layer: either fails above.
   */
-  h2.Link(secure: conn)
+  h2.Link(secure: conn, patience: d.ping_limit)
 }
 
 /*
@@ -3395,8 +3397,10 @@ type Server {
     s
   }
 
-  // A ping when a connection is quiet for `every_ms`; it's closed when
-  // the answer doesn't come within `timeout_ms`.
+  // A ping when a connection is quiet for `every_ms` (0: never); it's
+  // closed when the answer doesn't come within `timeout_ms`, or when the
+  // client takes nothing of what's sent to it for that long (20 seconds,
+  // also without pings; 0: no limit).
   fn keepalive(self, every_ms: Int, timeout_ms: Int) -> Server {
     var s = self
     s.ping_every = every_ms
@@ -3809,7 +3813,7 @@ private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Chan
               let arrivals: Channel[h2.Arrival] = channel()
               let conn: Channel[h2.Event] = channel()
               conns[gen] = conn
-              spawn serve_conn(s, link, conn, inbox, gen, arrivals)
+              spawn serve_conn(s, link.patient(s.ping_limit), conn, inbox, gen, arrivals)
               spawn dispatch(s, arrivals)
             }
           }

@@ -366,6 +366,84 @@ fn private_and_crashes_name_the_file() {
     assert!(said.contains("--> models/order.bx:21"), "{said}");
 }
 
+/// Listed names work in a field's default as everywhere else in the file: it
+/// said "a field's default must be a fixed value, and calling `Stats` isn't".
+#[test]
+fn a_default_uses_names_from_another_file() {
+    let d = Dir::new(&[
+        (
+            "kinds.bx",
+            "let ORDERS = \"orders\"
+
+enum Kind {
+  Fast
+  Slow
+}
+
+type Stats {
+  lines: Int = 0
+}
+
+fn now() -> Int {
+  5
+}
+",
+        ),
+        (
+            "main.bx",
+            "import kinds.{Kind, ORDERS, Stats}
+
+type Order {
+  kind: Kind = kinds.Fast
+  stats: Stats = Stats(lines: 3)
+  all: List[Stats] = [Stats()]
+  table: String = ORDERS
+}
+
+fn main() {
+  let o = Order()
+  print(\"{o.stats.lines} {o.all.len()} {o.table} {o.kind == kinds.Fast}\")
+}
+",
+        ),
+        // Only a default uses them: they count as used.
+        (
+            "only.bx",
+            "import kinds.{ORDERS}
+
+type Order {
+  table: String = ORDERS
+}
+
+fn main() {
+  print(Order().table)
+}
+",
+        ),
+        (
+            "wrong.bx",
+            "import kinds.{now}
+
+type Order {
+  at: Int = now()
+}
+
+fn main() {
+  print(\"{Order().at}\")
+}
+",
+        ),
+    ]);
+    assert_eq!(d.ok(&["run", "main.bx"]), "3 1 orders true\n");
+    assert_eq!(d.ok(&["run", "only.bx"]), "orders\n");
+    let (ok, said) = d.binx_in(".", &["check", "wrong.bx"]);
+    assert!(!ok);
+    assert!(
+        said.contains("a field's default must be a fixed value"),
+        "{said}"
+    );
+}
+
 #[test]
 fn a_package_cant_hide_what_it_uses_in_a_folder() {
     let d = Dir::new(&[

@@ -1,0 +1,58 @@
+// native
+// Typed settings (`env.settings`) with enums.
+import env
+
+enum Mode {
+  Test = "test"
+  Live = "live"
+}
+
+enum Kind {
+  Nothing = ""
+  Some = "some \{of\} \"them\""
+}
+
+enum Digit {
+  D0
+  D1
+  D2
+  D3
+  D4
+  D5
+  D6
+  D7
+  D8
+  D9
+  Ten
+  Eleven
+}
+
+type Config {
+  mode: Mode
+  kind: Kind
+  digit: Digit?
+  port: Int
+}
+
+fn show() {
+  let c = env.settings(Config) catch e {
+    print(e.message)
+    return
+  }
+  print("{c.mode} [{c.kind}] {c.digit ?? D0} {c.port}")
+}
+
+fn main() -> ! {
+  show()
+  env.set("PORT", "8080")
+  env.set("KIND", "")
+  env.set("MODE", " live ")
+  show()
+  env.set("KIND", "some \{of\} \"them\"")
+  env.set("DIGIT", "Eleven")
+  show()
+  env.set("MODE", "Live")
+  env.set("DIGIT", "Twelve")
+  env.set("KIND", "some")
+  show()
+}

@@ -752,7 +752,7 @@ TypeDecl  = { Attribute } [ "private" ] "type" IDENT [ TypeParams ] [ Implements
 Attribute = ATTR NL { NL } ;           (* `#[Sensitive]`, `#[Mark]`, or a mark: `#[Model(table: "orders")]` *)
 Field     = IDENT ":" Type ;
 EnumDecl  = [ "private" ] "enum" IDENT [ TypeParams ] [ Implements ] Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
-Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
+Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" | "=" STRING ] ;
 TypeParams = "[" IDENT [ ":" TypeName ] { "," IDENT [ ":" TypeName ] } [ "," ] "]" ;
 Implements = "implements" Type { "," Type } ;
 Interface = [ "private" ] "interface" IDENT [ TypeParams ] Open { { NL } ( Method | Needed ) } { NL } "}" Term ;
@@ -979,7 +979,8 @@ type Login {
 A case is a name, with fields in parentheses if it has any. Cases are one
 per line, or separated by commas (a trailing comma is allowed); `binx fmt`
 writes them one per line. An enum needs at least one case ("`Z` has no
-cases").
+cases"). A case without fields may have its text after `=`, a string with no
+`{...}` in it (2.13 of the semantics).
 
 ```binx
 enum Payment {

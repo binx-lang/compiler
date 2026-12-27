@@ -325,7 +325,7 @@ fn main() {
 | `Process` | a shared process handle | no | no | no | no | no |
 | `fn(A, B) -> R` | functions and closures | no | no | no | no | no |
 | record `type` | records with named fields | if every field is | no | no | no | if every field is |
-| `enum` | one of several cases | if every field is | no | no | no | no |
+| `enum` | one of several cases | if every field is | no | no | no | if it has texts (2.13) |
 | `Error`, `Failure` | built-in record and enum (2.11) | no | no | no | no | no |
 | `Json` | only as a parameter type (2.13) | | | | | |
 
@@ -950,7 +950,38 @@ fn main() {
 }
 ```
 
-Two values of an enum are equal if they are the same case with equal fields. Enums cannot be interpolated or encoded to JSON; use `match`.
+Two values of an enum are equal if they are the same case with equal fields. 
+**The text of a case.** An enum has texts when none of its cases has fields, it has no type parameters and it is not an interface. The text of a case is the one written after its `=`, or else its name; two cases of one enum with the same text are an error. In such an enum `E`:
+
+- in an interpolated string, and as an argument of `print`, a value is its text;
+- `e.text()` is that text, a `String`; `E.from(text)` is an `E!`, the case whose text is exactly `text`, or an error of the kind `Invalid`; `E.all()` is a `List[E]` of its cases in the order they are written. A function `text`, `from` or `all` that the enum declares, or that an `extend` adds where it is seen, is used in place of these;
+- `text` is there for an interface that needs `fn text(self) -> String`;
+- it is encodable: in JSON a value is its text, and any other JSON value is refused.
+
+Any other enum cannot be interpolated, printed or encoded to JSON; use `match`.
+
+```binx
+enum Status {
+  Paid = "paid"
+  Lost
+}
+
+fn main() -> ! {
+  print("{Paid} {Lost}")             // paid Lost
+  print("{Status.from("paid")}")     // paid
+}
+```
+
+```binx-error
+// error: `Paid` and `Done` have the same text
+enum Status {
+  Paid = "paid"
+  Done = "paid"
+}
+
+fn main() {
+}
+```
 
 **`Json`.** `Json` may only be the type of a function parameter. Such a parameter accepts any value of an encodable type (`Int`, `Float`, `Decimal`, `Bool`, `String`, lists, maps and optionals of those, and records made only of those); the caller converts the argument to JSON text, and inside the function the parameter is a `String`. `json.decode(text)` reads the type expected where its value goes, which must be an optional (`let u: User? = json.decode(text)`); it gives `none` for text that does not fit.
 

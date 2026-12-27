@@ -1,0 +1,107 @@
+type Order {
+  city: String
+  tags: List[String]
+  note: String? = none
+}
+
+// A ring of processes: each sends to the next one.
+type Wires {
+  texts: Channel[List[String]]
+  next_texts: Channel[List[String]]
+  orders: Channel[List[Order]]
+  next_orders: Channel[List[Order]]
+  done: Channel[Int]
+}
+
+fn mix(h: Int, s: String) -> Int {
+  let n = s.len()
+  let ends = if n > 0 { s.byte(0) * 3 + s.byte(n / 2) * 5 + s.byte(n - 1) } else { 1 }
+  (h * 31 + n * 7 + ends) % 1_000_000_007
+}
+
+fn sum(h: Int, list: List[String]) -> Int {
+  var x = h
+  for s in list {
+    x = mix(x, s)
+  }
+  x
+}
+
+fn sum_orders(h: Int, list: List[Order]) -> Int {
+  var x = h
+  for o in list {
+    x = mix(sum(mix(x, o.city), few(o.tags)), o.note ?? "none")
+  }
+  x
+}
+
+fn at(list: List[String], i: Int) -> String {
+  if list.len() == 0 {
+    return "nothing"
+  }
+  list[i % list.len()]
+}
+
+fn city_of(list: List[Order], i: Int) -> String {
+  if list.len() == 0 {
+    return "nowhere"
+  }
+  list[i % list.len()].city
+}
+
+fn few(list: List[String]) -> List[String] {
+  list.len() > 6 ? list.slice(0, 6) : list
+}
+
+fn cut(s: String) -> String {
+  s.len() > 24 ? s.slice(3, 20) : s
+}
+
+fn doubled(list: List[String]) -> List[String] {
+  var out: List[String] = []
+  for s in list {
+    out.push(s)
+    out.push(s)
+  }
+  out
+}
+
+fn every(list: List[String], step: Int) -> List[String] {
+  var out: List[String] = []
+  for i in 0..list.len() {
+    if i % step == 0 {
+      out.push(list[i])
+    }
+  }
+  out
+}
+
+fn renamed(list: List[Order], city: String) -> List[Order] {
+  var out: List[Order] = []
+  for o in list {
+    out.push(Order(o.city, o.tags, city))
+  }
+  out
+}
+
+fn grown(list: List[String], s: String) -> List[String] {
+  var out = list
+  out.push(s)
+  out
+}
+
+fn half(list: List[String], n: Int) -> List[String]! {
+  if n % 3 == 0 {
+    return Invalid("not {n % 10}")
+  }
+  list.slice(0, list.len() / 2)
+}
+
+fn capped(list: List[String]) -> List[String] {
+  list.len() > 9_000 ? list.slice(0, 3_000) : list
+}
+
+fn capped_orders(list: List[Order]) -> List[Order] {
+  list.len() > 1_500 ? list.slice(0, 500) : list
+}
+

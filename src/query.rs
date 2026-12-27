@@ -1107,11 +1107,20 @@ impl<'a> Parser<'a> {
             };
             self.wrong(t.start, t.end, msg, help.into());
         } else if stored && maybe && !c.null {
+            // (dbcheck.rs names a case, for an enum.)
+            let other = match holds {
+                Holds::Int => "0",
+                Holds::Float => "0.0",
+                Holds::Decimal => "0.00",
+                Holds::Bool => "false",
+                Holds::Text => "\"\"",
+                _ => "...",
+            };
             self.wrong(
                 t.start,
                 t.end,
                 format!("`{name}` can't be empty (NULL), and this value may be none"),
-                "give it a value for that case: `{value ?? \"\"}`".into(),
+                format!("give it a value for that case: `{{value ?? {other}}}`"),
             );
         }
     }
@@ -1800,6 +1809,7 @@ mod tests {
                total numeric(12, 2) not null, note text, tags text[]);
              create table billing.invoices (id bigint not null, order_id bigint);
              create table audit (id int not null); create trigger t before insert on audit for each row execute function f();
+             create table jobs (done boolean not null, at timestamptz not null);
              create view recent as select 1;"
         );
         Schema::from_files(&[("m/1.sql".into(), text)], "m/")
@@ -2051,6 +2061,19 @@ mod tests {
             wrong("update users set name = {}", pg, &[MAYBE]),
             "`name` can't be empty (NULL), and this value may be none [{}] give it a value for that case: `{value ?? \"\"}`"
         );
+        for (sql, hole, other) in [
+            ("update orders set total = {}", Int, "0"),
+            ("update orders set total = {}", Float, "0.0"),
+            ("update orders set total = {}", Decimal, "0.00"),
+            ("update jobs set done = {}", Bool, "false"),
+            ("update jobs set at = {}", Time, "..."),
+        ] {
+            assert!(
+                wrong(sql, Dialect::Postgres, &[Some((hole, true))])
+                    .contains(&format!("`{{value ?? {other}}}`")),
+                "{other}"
+            );
+        }
         assert!(run("update users set city = {}", pg, &[MAYBE])
             .unwrap()
             .is_ok());

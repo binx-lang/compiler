@@ -80,6 +80,7 @@ pub fn generate(
     compute: &HashSet<String>,
     outlined: &crate::outline::Outlines,
     no_preempt: bool,
+    owner_checks: bool,
     like_c: bool,
     top: bool,
     proc_memory: i64,
@@ -100,6 +101,7 @@ pub fn generate(
         cov_here: false,
         chk,
         no_preempt,
+        owner_checks,
         like_c,
         compute: compute.clone(),
         outlined: outlined
@@ -143,6 +145,7 @@ pub fn generate(
         no_frameless: false,
         giving: None,
         ends: HashSet::new(),
+        taken: HashSet::new(),
         settled: Vec::new(),
         unique: Vec::new(),
         len_regs: Vec::new(),
@@ -157,6 +160,8 @@ pub fn generate(
         depth: 0,
         max_depth: 0,
         json_descs: HashMap::new(),
+        case_objs: std::collections::BTreeSet::new(),
+        case_texts: false,
         dump_descs: HashMap::new(),
         json_data: String::new(),
         fn_objs: Vec::new(),
@@ -196,6 +201,20 @@ pub fn generate(
         "Lmsg_decoverflow",
         "Decimal overflow: the result needs more than 38 digits",
     );
+    // An enum's cases, each one object: its text, where the program asks for
+    // one, and its place among them, which runtime/json.c goes by.
+    let mut cases = String::new();
+    for sid in std::mem::take(&mut g.case_objs) {
+        let text = match (g.case_texts, chk.case_text(sid)) {
+            (true, Some(text)) => g.string_label(text),
+            _ => "0".to_string(),
+        };
+        let _ = writeln!(
+            cases,
+            ".p2align 3\nLcase{sid}:\n    .quad -1, Ldesc{sid}, {text}, {}",
+            chk.text_case(sid).expect("an enum with texts")
+        );
+    }
     // JSON descriptors may add strings (field keys), so they go first.
     let json_data = std::mem::take(&mut g.json_data);
     for (i, s) in g.strings.iter().enumerate() {
@@ -243,6 +262,8 @@ pub fn generate(
     for (i, sym) in g.fn_objs.iter().enumerate() {
         let _ = writeln!(data, ".p2align 3\nLfnobj{i}:\n    .quad -1, 0, {sym}");
     }
+    // A case of an enum with a text is one object, as a text in the code is.
+    data.push_str(&cases);
     // Frame table: lets the runtime release a crashed process's references
     // (runtime/runtime.c, crash_process): {start, end, ref slots, name}.
     let _ = writeln!(
@@ -350,7 +371,7 @@ pub fn generate(
     let mut kept: Vec<&usize> = g.kept.values().collect();
     kept.sort_unstable();
     for nth in kept {
-        let _ = writeln!(data, "Lkept{nth}:\n    .quad 0");
+        let _ = writeln!(data, "Lconst{nth}:\n    .quad 0");
     }
     text + "\n" + &data
 }
@@ -386,7 +407,7 @@ struct Gen<'a> {
     strings: Vec<String>,
     /// Where each text is in `strings`: a big program has tens of thousands.
     string_ids: HashMap<String, usize>,
-    /// Constants read from their place in the binary (`Lkept{i}`), by their
+    /// Constants read from their place in the binary (`Lconst{i}`), by their
     /// hidden function.
     kept: HashMap<String, usize>,
     /// Decimal literals: immortal objects in the binary (`Ldec{i}`).
@@ -450,6 +471,9 @@ struct Gen<'a> {
     /// What this function gives back when it ends here: a variable among
     /// these is moved out, not copied, as nothing reads it afterwards.
     ends: HashSet<usize>,
+    /// Entries read to be changed and put back: taken out meanwhile, not
+    /// copied (takes.rs).
+    taken: HashSet<usize>,
     /// Index expressions of a place already evaluated, into a slot
     /// (see `settle_indexes`): (expression id, slot, is a reference).
     settled: Vec<(usize, usize, bool)>,
@@ -479,6 +503,9 @@ struct Gen<'a> {
     in_bounds: Vec<(usize, usize)>,
     /// `--no-preempt`: loops don't check for the end of the time slice.
     no_preempt: bool,
+    /// `--sanitize owner`: the runtime looks at every count that changes, so
+    /// none changes here.
+    owner_checks: bool,
     /// `--like-c`: fixed stacks, so functions don't check theirs.
     like_c: bool,
     /// Functions compiled by LLVM (src/llvm.rs), by symbol.
@@ -508,6 +535,10 @@ struct Gen<'a> {
     nframes: usize,
     /// JSON shape descriptor label of each encoded type (see runtime/json.c).
     json_descs: HashMap<Type, String>,
+    /// Cases of enums with a text that the program makes: `Lcase{sid}`.
+    case_objs: std::collections::BTreeSet<usize>,
+    /// Does the code read their texts?
+    case_texts: bool,
     /// `dd`/`dump` shape descriptors, one per type (see `dump_desc`).
     dump_descs: HashMap<Type, String>,
     json_data: String,
@@ -884,11 +915,15 @@ impl<'a> Gen<'a> {
         let slow = self.label("retslow");
         self.emit(format!("cbz x0, {skip}"));
         self.emit(format!("tbnz x0, #0, {skip}"));
-        self.emit("ldr x16, [x0]");
-        self.emit("cmp x16, #0");
-        self.emit(format!("b.le {slow}"));
-        self.emit("add x16, x16, #1");
-        self.emit("str x16, [x0]");
+        if self.owner_checks {
+            self.emit(format!("b {slow}"));
+        } else {
+            self.emit("ldr x16, [x0]");
+            self.emit("cmp x16, #0");
+            self.emit(format!("b.le {slow}"));
+            self.emit("add x16, x16, #1");
+            self.emit("str x16, [x0]");
+        }
         self.place(&skip);
         let site = self.call_site();
         self.slow_paths.push(format!(
@@ -1382,7 +1417,8 @@ impl<'a> Gen<'a> {
     /// Can `e` be evaluated without calling anything (so caller-saved
     /// registers survive it)? Conservative: Int/Bool arithmetic on constants
     /// and variables only. (A failed overflow check calls panic, which never
-    /// returns.)
+    /// returns.) A list is only looked into without a call where it can be
+    /// borrowed: otherwise its count goes up and down around it.
     fn call_free(&self, e: &Expr) -> bool {
         if self.converted(e) {
             return false;
@@ -1401,6 +1437,7 @@ impl<'a> Gen<'a> {
             // Reading an Int or Bool out of a list variable: a bounds check.
             ExprKind::Index { base, index } => {
                 matches!(base.kind, ExprKind::Var(_))
+                    && self.can_borrow(base)
                     && !self.chk.wrap[base.id]
                     && matches!(self.ty(e), Type::Int | Type::Bool)
                     && self.call_free(index)
@@ -1411,6 +1448,7 @@ impl<'a> Gen<'a> {
                         (&recv.kind, self.ty(recv)),
                         (ExprKind::Var(_), Type::List(_))
                     )
+                    && self.can_borrow(recv)
                     && args.is_empty()
             }
             _ => false,
@@ -1641,6 +1679,18 @@ impl<'a> Gen<'a> {
         !self.is_kept(e)
     }
 
+    /// The text of `e`, a case of an enum that has them: it's in the case
+    /// itself, and neither is ever freed.
+    fn case_text(&mut self, e: &Expr) {
+        self.case_texts = true;
+        match &self.chk.callees[e.id] {
+            // `Paid`: a name too, but not a variable's.
+            Some(_) => self.expr(e, true),
+            None => drop(self.base(e)),
+        }
+        self.emit("ldr x0, [x0, #16]");
+    }
+
     /// Is `e` a constant that kept_constant reads? It's never freed, so never
     /// counted either.
     fn is_kept(&self, e: &Expr) -> bool {
@@ -1806,6 +1856,7 @@ impl<'a> Gen<'a> {
         self.settled.clear();
         self.restless = restless_names(self.chk, &f.body);
         self.given = crate::moves::given_away(self.chk, f);
+        self.taken = crate::takes::taken(self.chk, f);
         self.depth = 0;
         self.max_depth = 0;
         self.ret_label = self.label("ret");
@@ -2875,9 +2926,13 @@ impl<'a> Gen<'a> {
         let back = self.label("uniq");
         self.emit("mov x1, x0");
         self.emit("ldr x0, [x1]");
-        self.emit("ldr x16, [x0]");
-        self.emit("cmp x16, #1");
-        self.emit(format!("b.ne {slow}"));
+        if self.owner_checks {
+            self.emit(format!("b {slow}"));
+        } else {
+            self.emit("ldr x16, [x0]");
+            self.emit("cmp x16, #1");
+            self.emit(format!("b.ne {slow}"));
+        }
         self.place(&back);
         self.max_depth = self.max_depth.max(self.depth + 1);
         let mut p = format!("{slow}:\n    str x1, [sp, #-16]!\n");
@@ -3244,6 +3299,19 @@ impl<'a> Gen<'a> {
                 let kind = if needs_box(x) { 6 } else { 5 };
                 format!(".quad {kind}, {}", self.json_desc(x))
             }
+            // An enum is the text of its case: for each, the text as JSON,
+            // the text, and the value.
+            Type::Enum(eid) => {
+                let e = &self.chk.enums[*eid];
+                let mut b = format!(".quad 16, {}", e.cases.len());
+                for (sid, text) in e.cases.iter().zip(&e.texts) {
+                    let quoted = self.string_label(&crate::enums::in_json(text));
+                    let text = self.string_label(text);
+                    self.case_objs.insert(*sid);
+                    let _ = write!(b, "\n    .quad {quoted}, {text}, Lcase{sid}");
+                }
+                b
+            }
             // time.Time is ISO 8601 text, as in Go and JavaScript (runtime/json.c).
             Type::Struct(sid) if self.chk.is_time(*sid) => format!(".quad 14, Ldesc{sid}"),
             Type::Struct(sid) => {
@@ -3452,7 +3520,7 @@ impl<'a> Gen<'a> {
             ExprKind::Var(name) => {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
-                if self.slots[slot] && self.ends.contains(&e.id) {
+                if self.slots[slot] && (self.ends.contains(&e.id) || self.given.contains(&e.id)) {
                     self.slot_op("str", "xzr", slot);
                 } else if is_ref(self.ty(e)) {
                     self.retain_x0();
@@ -3945,6 +4013,16 @@ impl<'a> Gen<'a> {
                     }
                 }
                 Callee::Ctor(sid) => self.construct(sid, args),
+                // `names.CITIES`: another file's constant, as one of this file.
+                Callee::Func { sym, .. }
+                    if crate::consts::is_hidden(&sym) && is_ref(&self.chk.types[e.id]) =>
+                {
+                    self.kept_constant(&sym);
+                }
+                Callee::Func { sym, ufcs, .. } if crate::enums::is_text(&sym) => {
+                    // (Without `ufcs`, what's before the dot is a module.)
+                    self.case_text(if ufcs { recv } else { &args[0].value })
+                }
                 Callee::Func { sym, ext, ufcs } => {
                     let mut all: Vec<&Expr> = Vec::new();
                     if ufcs {
@@ -4104,6 +4182,12 @@ impl<'a> Gen<'a> {
                     self.retain_x0();
                 }
                 self.drop_base(owned);
+            }
+            ExprKind::Index { .. } if self.taken.contains(&e.id) => {
+                self.place_addr(e);
+                self.emit("ldr x1, [x0]");
+                self.emit("str xzr, [x0]");
+                self.emit("mov x0, x1");
             }
             ExprKind::Index { base, index }
                 if !self.chk.wrap[base.id] && self.items_regs_expr(base).is_some() =>
@@ -4496,6 +4580,9 @@ impl<'a> Gen<'a> {
             {
                 self.kept_constant(&sym);
             }
+            Callee::Func { sym, .. } if crate::enums::is_text(&sym) => {
+                self.case_text(&args[0].value)
+            }
             Callee::Func { sym, ext, .. } => {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.call_fn(&sym, ext, &all, &[]);
@@ -4540,7 +4627,7 @@ impl<'a> Gen<'a> {
     fn kept_constant(&mut self, sym: &str) {
         let next = self.kept.len();
         let nth = *self.kept.entry(sym.to_string()).or_insert(next);
-        let place = format!("Lkept{nth}");
+        let place = format!("Lconst{nth}");
         let there = self.label("there");
         self.load_addr("x0", &place);
         self.emit("ldr x0, [x0]");
@@ -4870,8 +4957,21 @@ impl<'a> Gen<'a> {
         self.emit("ldr x17, [x16]");
         self.emit("cmp x17, #1");
         self.emit(format!("b.le {keep}"));
-        self.emit("sub x17, x17, #1");
-        self.emit("str x17, [x16]");
+        if self.owner_checks {
+            // The arguments wait in x0..x7, or x0 is where the value was.
+            self.max_depth = self.max_depth.max(self.depth + 4);
+            for r in [0, 2, 4, 6] {
+                self.emit(format!("stp x{r}, x{}, [sp, #-16]!", r + 1));
+            }
+            self.emit("mov x0, x16");
+            self.emit(ccall_text("_bx_release").trim());
+            for r in [6, 4, 2, 0] {
+                self.emit(format!("ldp x{r}, x{}, [sp], #16", r + 1));
+            }
+        } else {
+            self.emit("sub x17, x17, #1");
+            self.emit("str x17, [x16]");
+        }
         match slot {
             Some(slot) => self.slot_op("str", "xzr", slot),
             None => self.emit("str xzr, [x0]"),
@@ -4987,6 +5087,10 @@ impl<'a> Gen<'a> {
     fn construct(&mut self, sid: usize, args: &[Arg]) {
         if self.chk.structs[sid].same.is_some() {
             return self.expr(&args[0].value, true);
+        }
+        if self.chk.text_case(sid).is_some() {
+            self.case_objs.insert(sid);
+            return self.load_addr("x0", &format!("Lcase{sid}"));
         }
         let fields = &self.chk.structs[sid].fields;
         let order: Vec<usize> = args
@@ -5691,7 +5795,7 @@ fn looking(sym: &str) -> String {
 }
 
 /// The names in `f` whose values it wants for itself: given back as they are
-/// (then moved out, not copied), sent away, or changed.
+/// or to another variable (then moved out, not copied), sent away, or changed.
 fn wanted_names(chk: &Checked, f: &Func) -> HashSet<String> {
     let mut ends = HashSet::new();
     crate::check::tails(&f.body, &mut ends);
@@ -5703,7 +5807,7 @@ fn wanted_names(chk: &Checked, f: &Func) -> HashSet<String> {
         wanted.insert("self".to_string());
     }
     each_expr(&f.body, &mut |e| match &e.kind {
-        ExprKind::Var(n) if ends.contains(&e.id) => {
+        ExprKind::Var(n) if ends.contains(&e.id) || given.contains(&e.id) => {
             wanted.insert(n.clone());
         }
         ExprKind::Method { args, .. } if given.contains(&e.id) => {

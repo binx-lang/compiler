@@ -29,6 +29,7 @@ use std::collections::HashMap;
 
 use crate::ast::{Arg, Expr, ExprKind, Program, TypeExpr};
 use crate::diag::{Diag, Span};
+use crate::enums::must_be;
 
 /// The name the hidden functions use for `json` (`$` can't be written in
 /// BinX, so it can't meet a name of the program).
@@ -190,14 +191,15 @@ fn settings_type(
     }
 }
 
-/// The fields of the settings type: (name, variable, kind).
+/// The fields of the settings type: (name, variable, kind), the kind as
+/// `env.settings_json` reads it.
 fn fields_of(
     prog: &Program,
     module: &str,
     name: &str,
     written: &str,
     span: Span,
-) -> Result<Vec<(String, String, String)>, Diag> {
+) -> Result<Vec<(String, String, Vec<String>)>, Diag> {
     let Some(t) = prog
         .types
         .iter()
@@ -212,17 +214,27 @@ fn fields_of(
     }
     let mut out = Vec::new();
     for f in &t.fields {
-        let kind = match &f.ty {
-            TypeExpr::Named(k, _) if simple(k) => k.clone(),
-            TypeExpr::Opt(x, _) if matches!(&**x, TypeExpr::Named(k, _) if simple(k)) => {
-                format!("{}?", x.written())
+        let (ty, may) = match &f.ty {
+            TypeExpr::Opt(x, _) => (&**x, "?"),
+            ty => (ty, ""),
+        };
+        let may = if f.default.is_some() { "=" } else { may };
+        let texts = texts_of(prog, module, ty);
+        let kind = match (ty, texts) {
+            (TypeExpr::Named(k, _), _) if simple(k) => vec![format!("{k}{may}")],
+            // `one of 3`, what to say of another text, then the three.
+            (_, Some(texts)) => {
+                let mut kind = vec![format!("one of {}{may}", texts.len()), must_be(&texts)];
+                kind.extend(texts);
+                kind
             }
-            other => {
+            _ => {
+                let other = &f.ty;
                 return Err(Diag::new(
                     format!("`{written}.{}` is a {}, which an environment variable can't hold", f.name, other.written()),
                     span,
                 )
-                .help("settings are String, Int, Float, Decimal or Bool, or optional (`Int?`) when they may be missing"))
+                .help("settings are String, Int, Float, Decimal, Bool or an enum whose cases have no fields, or optional (`Int?`) when they may be missing"));
             }
         };
         out.push((f.name.clone(), f.name.to_uppercase(), kind));
@@ -230,15 +242,34 @@ fn fields_of(
     Ok(out)
 }
 
+/// The texts of the enum that `ty`, written in `module`, names (enums.rs).
+fn texts_of(prog: &Program, module: &str, ty: &TypeExpr) -> Option<Vec<String>> {
+    let TypeExpr::Named(name, _) = ty else {
+        return None;
+    };
+    let (home, name) = match name.rsplit_once('.') {
+        Some((m, n)) => {
+            let global = prog.aliases.get(module).and_then(|a| a.get(m));
+            (global.map_or(m, |g| g.as_str()), n)
+        }
+        None => (module, name.as_str()),
+    };
+    let its = |t: &&crate::ast::TypeDecl| t.module == home && t.name == name;
+    prog.types.iter().find(its)?.texts()
+}
+
 fn simple(k: &str) -> bool {
     matches!(k, "String" | "Int" | "Float" | "Decimal" | "Bool")
 }
 
 /// The hidden function, as BinX code.
-fn source(env: &str, ty: &str, fields: &[(String, String, String)]) -> String {
+fn source(env: &str, ty: &str, fields: &[(String, String, Vec<String>)]) -> String {
     let list: Vec<String> = fields
         .iter()
-        .map(|(n, v, k)| format!("\"{n}\", \"{v}\", \"{k}\""))
+        .map(|(n, v, k)| {
+            let kind: Vec<String> = k.iter().map(|t| crate::rows::literal(t)).collect();
+            format!("\"{n}\", \"{v}\", {}", kind.join(", "))
+        })
         .collect();
     format!(
         "fn settings(prefix: String) -> {ty}! {{\n  \

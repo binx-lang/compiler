@@ -13,8 +13,11 @@
 //   kind 6 optional:  { 6, inner_desc }   (Int/Float/Bool in a box; NULL = none)
 //   kind 15 hidden:   { 15, real_desc }    (a `#[Sensitive]` field: written as
 //                     "[hidden]", except by json.encode_with_secrets; read as usual)
+//   kind 16 enum:     { 16, ncases, quoted0, text0, value0, quoted1, ... }
+//                     quoted = the String `"paid"`, value = the case (never freed):
+//                     { -1, descriptor, text, which one it is }, from codegen.rs
 //
-// Kinds 2 to 7 hold references; 0, 1 and 8 are plain values.
+// Kinds 2 to 7 and 16 hold references; 0, 1 and 8 are plain values.
 
 #include "bx.h"
 #include <math.h>
@@ -212,6 +215,11 @@ static void encode(Buf *b, int64_t v, const int64_t *d, int depth) {
     }
     case 2: put_str(b, (const BxStr *)v); return;
     case 14: put_time(b, ((const int64_t *)v)[2], ((const int64_t *)v)[3]); return; // a time.Time
+    case 16: {
+        const BxStr *quoted = (const BxStr *)d[2 + 3 * ((const int64_t *)v)[3]];
+        put(b, quoted->data, quoted->len);
+        return;
+    }
     case 9: { // exact: 19.90 stays 19.90
         char buf[48];
         put(b, buf, bx_dec_fmt(buf, (const void *)v));
@@ -373,7 +381,7 @@ enum { MAX_DEPTH = 200 };
 // Whether a value of shape `d` is a reference.
 static int holds_ref(const int64_t *d) {
     if (d[0] == 15) d = (const int64_t *)d[1]; // a hidden field: its real shape
-    return (d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10 || d[0] == 14;
+    return (d[0] >= 2 && d[0] <= 7) || d[0] == 9 || d[0] == 10 || d[0] == 14 || d[0] == 16;
 }
 
 static void ws(Rd *r) {
@@ -678,6 +686,29 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
         *out = (int64_t)s;
         return 1;
     }
+    case 16: { // an enum, from the text of a case
+        const int64_t *cases = d + 2, n = d[1];
+        for (int64_t i = 0; i < n; i++) {
+            const BxStr *quoted = (const BxStr *)cases[3 * i];
+            if (r->end - r->p < quoted->len || !bx_same(r->p, quoted->data, quoted->len)) continue;
+            r->p += quoted->len;
+            *out = cases[3 * i + 2];
+            return 1;
+        }
+        // Written another way (`"\u0070aid"`), or none of them.
+        Buf b;
+        buf_init(&b);
+        int ok = 0;
+        if (read_str(r, &b))
+            for (int64_t i = 0; i < n && !ok; i++) {
+                const BxStr *text = (const BxStr *)cases[3 * i + 1];
+                if (b.len != text->len || memcmp(b.p, text->data, (size_t)b.len) != 0) continue;
+                *out = cases[3 * i + 2];
+                ok = 1;
+            }
+        buf_free(&b);
+        return ok;
+    }
     case 5:
     case 6:
     case 7:
@@ -803,6 +834,18 @@ int64_t bx_json_broken_at(const BxStr *text) {
         if (r.p == r.end) return -1;
     }
     return r.p - p;
+}
+
+// The text of a JSON string; "" when it isn't one.
+BxStr *bx_json_unquote(const BxStr *text) {
+    const unsigned char *p = (const unsigned char *)text->data;
+    Rd r = {p, p + text->len, 0, {0, 0}};
+    Buf b;
+    buf_init(&b);
+    int ok = read_str(&r, &b);
+    BxStr *s = bx_str_from(b.p, ok ? b.len : 0);
+    buf_free(&b);
+    return s;
 }
 
 // Whether a JSON string is a moment a `time.Time` can be read from.

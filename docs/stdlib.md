@@ -58,6 +58,7 @@ type Config {
   port: Int                // from PORT: must be a whole number
   tax_rate: Decimal        // TAX_RATE=14.975, exactly
   debug: Bool?             // may be missing: none
+  city: String = "Laval"   // may be missing: Laval
 }
 
 fn main() -> ! {
@@ -68,7 +69,7 @@ fn main() -> ! {
 ```
 
 - Each field reads the variable with its name in capitals: `database_url` reads `DATABASE_URL`. `env.settings(Config, "APP_")` reads `APP_DATABASE_URL`, `APP_PORT`, ...
-- Fields can be `String`, `Int`, `Float`, `Decimal` or `Bool` (`true`/`false`, also `1`/`0`, `yes`/`no`, `on`/`off`), or optional (`Int?`) when they may be missing. Anything else is a compile error that names the field.
+- Fields can be `String`, `Int`, `Float`, `Decimal`, `Bool` (`true`/`false`, also `1`/`0`, `yes`/`no`, `on`/`off`) or an enum whose cases have no fields ([its text](language.md#an-enum-as-text): `MODE must be one of test, live`), or optional (`Int?`) when they may be missing. A field with a default (`port: Int = 8080`) keeps it when its variable is missing. Anything else is a compile error that names the field.
 - **Every problem at once.** A missing or unreadable variable fails the call (an `Invalid` error) with all of them listed: `settings: DATABASE_URL is missing; PORT must be a whole number`. With `?` in `main`, the program stops at start with that message, instead of failing hours later when the code first reads a setting.
 - **Values are never repeated in messages**, since a setting can be a password: the message says `PORT must be a whole number`, not what it was.
 - An empty variable (`PORT=`) counts as missing, except for a `String`, where it's the empty text.
@@ -128,6 +129,8 @@ fn main() {
 | `file.write_block(data) -> !` | Writes Bytes (buffered) |
 | `file.seek(pos) -> !` | The next read starts `pos` bytes from the file's start. To split a big file across processes, each reading its own part (see `os.cores`). Not for gzip files, which can only be read from their start. |
 | `file.write_line(line) -> !` | Writes `line` and `\n` |
+| `file.flush() -> !` | Hands what's buffered to the system: other programs see it, and it stays if this one is killed. When it fails halfway (a full disk), the next try writes only what's left |
+| `file.moved() -> Bool!` | Whether the name it was opened by now leads to another file, or to none: a log that `logrotate` renamed. Writing goes on in the file that's open |
 | `file.sync() -> !` | Waits until everything written so far is [really on the disk](#safe-from-a-power-cut-sync) |
 | `file.close() -> !` | Writes what's left and closes. A written file is only complete after `close`. |
 
@@ -975,10 +978,11 @@ let user: User? = json.decode('{"name": "Ana", "age": 31}')
 | `List[T]` | array |
 | `Map[String, T]`, `Map[Int, T]` | object |
 | `time.Time` | ISO 8601 text (`"2026-12-17T00:00:00Z"`) |
+| An `enum` whose cases have no fields | [its text](language.md#an-enum-as-text) (`"in_transit"`) |
 | `T?` | the value, or `null` for `none` |
 | Your own `type` | object with the fields in declaration order |
 
-Enums and `Bytes` can't be converted yet: the compiler says so.
+`Bytes`, and an enum with a case that has fields, can't be converted: the compiler says so.
 
 The compiler generates the encoder and decoder for each type while it compiles your program. Nothing is looked up at run time, which makes it fast and keeps it type-safe.
 

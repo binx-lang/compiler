@@ -1,0 +1,84 @@
+// Enums of another file, and enums that have functions of their own.
+import env
+import json
+import places.{city}
+import shop.status as state
+
+interface Labeled {
+  fn text(self) -> String
+
+  fn shout(self) -> String {
+    self.text().upper()
+  }
+}
+
+// Its `text` is the one every such enum has.
+enum Size implements Labeled {
+  Small = "s"
+  Large = "l"
+}
+
+enum Level implements Labeled {
+  Low
+  High
+
+  fn text(self) -> String {
+    match self {
+      Low -> "the low one"
+      High -> "the high one"
+    }
+  }
+
+  private fn all() -> List[Level] {
+    [High]
+  }
+
+  fn first() -> Level {
+    Level.all()[0]
+  }
+}
+
+extend city.City {
+  fn text(self) -> String {
+    "the city {self}"
+  }
+}
+
+type Config {
+  status: state.Status
+  city: city.City?
+}
+
+type Trip {
+  from: city.City = city.Montreal
+  to: List[city.City]
+}
+
+fn shout(l: Labeled) -> String {
+  l.shout()
+}
+
+fn give(to: Channel[city.City]) {
+  to.send(city.Quebec)
+}
+
+fn main() -> ! {
+  print("{shout(Small)}, {shout(High)}, {Size.all().len()}")
+  print("{High} is {High.text()}, {Level.first()}, {Level.from("Low")}")
+  print("{city.Montreal} is {city.Montreal.text()}, {city.City.from("qc")}, {city.City.all().len()}")
+
+  let cities: Channel[city.City] = channel()
+  spawn give(cities)
+  let there = cities.receive() ?? city.Montreal
+  print(json.encode(Trip(to: [there])))
+
+  let bad: Trip = json.decode("\{\"to\": [\"qc\", \"Laval\"]}") catch e {
+    print(e.message)
+    Trip(to: [])
+  }
+  print("{bad.from} {bad.to.len()}")
+
+  env.set("STATUS", "paid")
+  let c = env.settings(Config)
+  print("{c.status} {c.city ?? city.Quebec} {state.Status.from("paid") == state.Paid}")
+}

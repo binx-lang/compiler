@@ -81,7 +81,7 @@ fn main() {
 ```
 
 - A PHP object is shared by reference; a BinX value is copied. A `var fn` changes the variable it's called on, and only that one; a function that receives a value and should change it **returns the changed value** instead.
-- PHP enums (`enum Status: string`) become BinX enums, written one case per line, and a case can carry data: `Card(last4: String)`.
+- PHP enums (`enum Status: string`) become BinX enums, one case per line, with the same text: `Paid = "paid"`. `->value` is `status.text()` (or `"{status}"`), `::from` is `Status.from(x)`, `::tryFrom($x) ?? y` is `Status.from(x) ?? y`, `::cases()` is `Status.all()`. Laravel's enum casts and `Rule::enum` need nothing: a field of the type `Status` does it, in rows, JSON and forms. A case can carry data too: `Card(last4: String)`.
 
 ## Exceptions become results
 

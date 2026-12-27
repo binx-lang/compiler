@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::check::{Checked, Type};
 use crate::diag::{Diag, SourceMap, Span};
+use crate::enums::must_be;
 use crate::jsonv::J;
 use crate::marks::Marked;
 use crate::query::{check, creates, Given, HoleType};
@@ -217,8 +218,7 @@ fn mistake(
     schemas: &[Schema],
     settings: &Settings,
 ) -> Option<Diag> {
-    let is_time = |sid: usize| crate::check::is_time_struct(&checked.structs[sid].name);
-    let holes: Vec<HoleType> = q.holes.iter().map(|(_, t)| holds_of(t, &is_time)).collect();
+    let holes: Vec<HoleType> = q.holes.iter().map(|(_, t)| holds_of(t, checked)).collect();
     let at = |start: usize, end: usize| place(q, sm, start, end);
     let mut first = None;
     for schema in schemas {
@@ -229,7 +229,24 @@ fn mistake(
                 if p.msg.starts_with("there is no table") && settings.ignores(table) {
                     return None;
                 }
-                Some(Diag::new(p.msg, at(p.start, p.end)).help(p.help))
+                // (`value.to_int()` isn't for an enum.)
+                let hole = q.text[..p.start].matches(HOLE).count();
+                let value = q.holes.get(hole).filter(|_| table.contains(HOLE));
+                let its_enum = value.and_then(|(_, t)| match t {
+                    Type::Opt(x) | Type::List(x) => checked.texts(x).and(Some(&**x)),
+                    t => checked.texts(t).and(Some(t)),
+                });
+                let help = match its_enum {
+                    Some(_) if p.msg.contains("number") => IN_NUMBERS.to_string(),
+                    Some(Type::Enum(eid)) => {
+                        let case = checked.enums[*eid].cases[0];
+                        let name = &checked.structs[case].name;
+                        let short = name.rsplit('.').next().unwrap_or(name);
+                        p.help.replace("?? \"\"", &format!("?? {short}"))
+                    }
+                    _ => p.help,
+                };
+                Some(Diag::new(p.msg, at(p.start, p.end)).help(help))
             }
             Some(Ok(None)) => None,
             Some(Ok(Some(gives))) => {
@@ -259,10 +276,9 @@ fn fits(
     checked: &Checked,
     at: &dyn Fn(usize, usize) -> Span,
 ) -> Option<Diag> {
-    let is_time = |sid: usize| crate::check::is_time_struct(&checked.structs[sid].name);
     let (start, end) = (gives.first()?.start, gives.last()?.end);
     let sid = match item {
-        Type::Struct(sid) if !is_time(*sid) => *sid,
+        Type::Struct(sid) if !checked.is_time(*sid) => *sid,
         t => {
             // One value: the only column.
             let [one] = gives else {
@@ -277,7 +293,7 @@ fn fits(
                     .help("ask for one column, or for a type of yours with a field for each"),
                 );
             };
-            return column_fits(q, one, t, None, &is_time, at);
+            return column_fits(q, one, t, None, checked, at);
         }
     };
     let ty = &checked.structs[sid];
@@ -293,7 +309,7 @@ fn fits(
         match named(name)[..] {
             [first, ..] => {
                 let field = format!("{short}.{name}");
-                let fits = |g: &Given| column_fits(q, g, t, Some(&field), &is_time, at);
+                let fits = |g: &Given| column_fits(q, g, t, Some(&field), checked, at);
                 if named(name).into_iter().all(|g| fits(g).is_some()) {
                     return fits(first);
                 }
@@ -323,13 +339,16 @@ fn fits(
     None
 }
 
+/// Help for an enum that meets a column of numbers.
+const IN_NUMBERS: &str = "an enum is a text in the database: make it a column of text, or write the number each case has there, like `High = \"2\"`";
+
 /// Can the column `g` be read as a `t`?
 fn column_fits(
     q: &Query,
     g: &Given,
     t: &Type,
     field: Option<&str>,
-    is_time: &dyn Fn(usize) -> bool,
+    checked: &Checked,
     at: &dyn Fn(usize, usize) -> Span,
 ) -> Option<Diag> {
     let (inner, optional) = match t {
@@ -344,7 +363,19 @@ fn column_fits(
         _ => written_sql.to_string(),
     };
     let goes = field.map_or("the value wanted here".to_string(), |f| format!("`{f}`"));
-    let holds = holds_of(inner, is_time);
+    // An enum in a column of numbers, where none of its texts is one.
+    let number = matches!(g.holds, Some(Holds::Int | Holds::Float | Holds::Decimal));
+    let texts = checked.texts(inner).unwrap_or(&[]);
+    if number && !texts.is_empty() && !texts.iter().any(|t| is_number(t)) {
+        return Some(
+            Diag::new(
+                format!("`{name}` holds a number, and {goes} {}", must_be(texts)),
+                at(g.start, g.end),
+            )
+            .help(IN_NUMBERS),
+        );
+    }
+    let holds = holds_of(inner, checked);
     if let (Some(has), Some((want, _))) = (g.holds, holds) {
         if !reads(q.dialect, has, want) {
             return Some(
@@ -363,7 +394,7 @@ fn column_fits(
     if g.null == Some(true) && !optional {
         let f = field.and_then(|f| f.split('.').next_back());
         let help = match f {
-            Some(f) => format!("make the field optional (`{f}: {}?`), or never let it be empty in the query: `coalesce({name}, ...) as {f}`", written(inner)),
+            Some(f) => format!("make the field optional (`{f}: {}?`), or never let it be empty in the query: `coalesce({name}, ...) as {f}`", written(inner, checked)),
             None => "ask for an optional, like `String?`, or never let it be empty in the query with `coalesce`".into(),
         };
         return Some(
@@ -377,8 +408,9 @@ fn column_fits(
     None
 }
 
-fn written(t: &Type) -> &'static str {
+fn written<'a>(t: &Type, checked: &'a Checked) -> &'a str {
     match t {
+        Type::Enum(eid) => &checked.enums[*eid].name,
         Type::Str => "String",
         Type::Int => "Int",
         Type::Float => "Float",
@@ -412,18 +444,27 @@ fn reads(dialect: Dialect, has: Holds, want: Holds) -> bool {
     }
 }
 
+fn is_number(text: &str) -> bool {
+    text.trim().parse::<f64>().is_ok()
+}
+
 /// What a BinX type holds, and whether it may be none.
-fn holds_of(t: &Type, is_time: &dyn Fn(usize) -> bool) -> HoleType {
+fn holds_of(t: &Type, checked: &Checked) -> HoleType {
     Some((
         match t {
-            Type::Opt(x) => return holds_of(x, is_time).map(|(h, _)| (h, true)),
+            Type::Opt(x) => return holds_of(x, checked).map(|(h, _)| (h, true)),
             Type::Str => Holds::Text,
+            // Its text (enums.rs): `High = "2"` goes in a column of numbers.
+            Type::Enum(_) => match checked.texts(t) {
+                Some(texts) if !texts.iter().all(|t| is_number(t)) => Holds::Text,
+                _ => return None,
+            },
             Type::Int => Holds::Int,
             Type::Float => Holds::Float,
             Type::Decimal => Holds::Decimal,
             Type::Bool => Holds::Bool,
             Type::Bytes => Holds::Bytes,
-            Type::Struct(sid) if is_time(*sid) => Holds::Time,
+            Type::Struct(sid) if checked.is_time(*sid) => Holds::Time,
             Type::List(_) | Type::Map(..) | Type::Struct(_) => Holds::Json,
             _ => return None,
         },

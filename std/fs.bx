@@ -32,6 +32,8 @@ extern fn bx_fs_read_line(fd: Int) -> String?
 extern fn bx_fs_read_chunk(fd: Int, max: Int) -> String?
 extern fn bx_fs_write_to(fd: Int, data: String) -> Bool
 extern fn bx_fs_close(fd: Int) -> Bool
+extern fn bx_fs_flush(fd: Int) -> Bool
+extern fn bx_fs_moved(fd: Int) -> Int
 extern fn bx_fs_sync_file(fd: Int) -> Int
 extern fn bx_fs_sync_path(path: String) -> Int
 extern fn bx_fs_sync_end(from: Int, fd: Int, path: String) -> Int
@@ -123,6 +125,25 @@ type File {
     if not bx_fs_seek(self.fd, pos) {
       return error(bx_os_take_error())
     }
+  }
+
+  // Hands everything written so far to the system: other programs see it,
+  // and it stays if this one is killed. (`sync` also waits for the disk.)
+  fn flush(self) -> ! {
+    if not bx_fs_flush(self.fd) {
+      return error(bx_os_take_error())
+    }
+  }
+
+  // Whether the name it was opened by now leads to another file, or to none:
+  // somebody renamed or removed it, as `logrotate` does with a log. What's
+  // written still goes to the file that's open.
+  fn moved(self) -> Bool! {
+    let moved = bx_fs_moved(self.fd)
+    if moved < 0 {
+      return error(bx_os_take_error())
+    }
+    moved == 1
   }
 
   // Waits until everything written so far is really on the disk. Without

@@ -215,17 +215,24 @@ static inline void grew(SmallCache *k, int64_t n) {
     if (__builtin_expect(k->bytes - k->start > k->budget, 0)) over_budget(k);
 }
 
+#ifdef BX_OWNER
+enum { BIG_HEAD = 16 }; // before a big block: its owner (see "owners")
+#else
+enum { BIG_HEAD = 0 };
+#endif
+
 static size_t block_size(void *p) {
 #ifdef __APPLE__
-    return malloc_size(p);
+    return malloc_size((char *)p - BIG_HEAD);
 #else
-    return malloc_usable_size(p);
+    return malloc_usable_size((char *)p - BIG_HEAD);
 #endif
 }
 
 static void *big_alloc(size_t size) {
-    void *p = malloc(size);
+    char *p = malloc(size + BIG_HEAD);
     if (!p) bx_fatal("out of memory");
+    p += BIG_HEAD;
     SmallCache *k = cache_get();
     if (k) grew(k, (int64_t)block_size(p));
     return p;
@@ -290,7 +297,21 @@ enum { PROF_EVERY = 64 << 10 };
 static _Thread_local int64_t prof_left = PROF_EVERY;
 #endif
 
+#ifdef BX_OWNER
+static void *alloc_block(size_t size);
+static void own_new(void *p);
+static void own_freed(void *p);
+
 void *bx_alloc(size_t size) {
+    void *p = alloc_block(size);
+    own_new(p);
+    return p;
+}
+
+static void *alloc_block(size_t size) {
+#else
+void *bx_alloc(size_t size) {
+#endif
 #ifdef BX_PROFILING
     if (bx_prof_on && (prof_left -= (int64_t)size) < 0) {
         int64_t bytes = PROF_EVERY - prof_left;
@@ -328,6 +349,9 @@ void *bx_alloc(size_t size) {
 static inline int is_small(const void *p) { return (const char *)p >= arena_lo && (const char *)p < arena_hi; }
 
 void bx_free(void *p) {
+#ifdef BX_OWNER
+    own_freed(p);
+#endif
     if (is_small(p)) {
         unsigned c = span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] - 1u;
         SmallCache *k = cache_get();
@@ -341,6 +365,7 @@ void bx_free(void *p) {
     if (p) {
         SmallCache *k = cache_get();
         if (k) k->bytes -= (int64_t)block_size(p);
+        p = (char *)p - BIG_HEAD;
     }
     free(p);
 }
@@ -357,19 +382,169 @@ void *bx_realloc(void *p, size_t size) {
     }
     SmallCache *k = cache_get();
     int64_t had = k ? (int64_t)block_size(p) : 0;
-    void *n = realloc(p, size);
+    char *n = realloc((char *)p - BIG_HEAD, size + BIG_HEAD);
     if (!n) bx_fatal("out of memory");
+    n += BIG_HEAD;
     if (k) grew(k, (int64_t)block_size(n) - had);
     return n;
 }
+
+// ---------------------------------------------------------------- owners
+//
+// `--sanitize owner`, for tests. The counts of a process's values are plain
+// numbers, so only one core at a time may touch them: the one running the
+// process, or one freeing what it let go of. When that goes wrong, a count is
+// one off, and the program crashes much later, somewhere else, sometimes.
+//
+// Here every value knows whose it is, and every process whose hands it's in,
+// so the first wrong touch stops the program, also when no other core was
+// there at that very moment. A value in a message is nobody's, until the
+// first process that touches it. It's checked where values are used, apart
+// from the locks that should make it so (sched.c, `held`): it must notice
+// when those are wrong.
+//
+// Not seen: what compiled code writes into a list or a type it holds alone.
+//
+// Compiled code calls these functions only for some values, so when it leaves
+// something in a register that they may use, it works by luck. Here they are
+// called every time, and leave nothing in those registers (`rough`).
+#ifdef BX_OWNER
+#if __has_include(<execinfo.h>)
+#include <execinfo.h>
+#endif
+
+enum { NOBODYS = 0 };
+#define FREED UINT32_MAX
+#define PROCS ((size_t)1 << 30) // address space: pages are used as touched
+static _Atomic uint32_t *own_small; // whose, for every 16 bytes of the arena
+static _Atomic uint32_t *own_hands; // the thread that has each process's values
+static pthread_once_t own_once = PTHREAD_ONCE_INIT;
+static _Atomic uint32_t own_threads;
+static _Thread_local uint32_t own_now, own_me;
+static void own_prove(uint32_t who);
+
+static void *own_table(size_t n) {
+    void *p = mmap(NULL, n * sizeof(uint32_t), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) bx_fatal("no address space for `--sanitize owner`");
+    return p;
+}
+
+static void own_init(void) {
+    own_small = own_table(ARENA_SIZE >> 4);
+    own_hands = own_table(PROCS);
+}
+
+static _Atomic uint32_t *own_slot(void *p) {
+    pthread_once(&own_once, own_init);
+    if (is_small(p)) return &own_small[((char *)p - arena_lo) >> 4];
+    return (_Atomic uint32_t *)((char *)p - BIG_HEAD);
+}
+
+static void own_new(void *p) { atomic_store_explicit(own_slot(p), own_now, memory_order_relaxed); }
+
+static void own_freed(void *p) {
+    if (!p) return;
+    if (atomic_exchange_explicit(own_slot(p), FREED, memory_order_relaxed) == FREED)
+        bx_fatal("BinX's runtime freed a value twice (found by --sanitize owner)");
+}
+
+static _Noreturn void own_stop(const char *what) {
+    fflush(stdout);
+    fprintf(stderr,
+            "owner: %s\n"
+            "  This is a mistake in BinX's runtime, not in your program. Please report it:\n"
+            "  https://github.com/binx-lang/compiler/issues\n",
+            what);
+#if __has_include(<execinfo.h>)
+    void *at[32];
+    backtrace_symbols_fd(at, backtrace(at, 32), 2);
+#endif
+    bx_exit_panic();
+}
+
+// This thread has the values of the process with this number in its hands from
+// here on. The answer is for bx_own_leave.
+uint32_t bx_own_enter(uint64_t serial) {
+    pthread_once(&own_once, own_init);
+    if (!own_me) own_me = atomic_fetch_add(&own_threads, 1) + 1;
+    uint32_t before = own_now, who = (uint32_t)(serial % (PROCS - 1)) + 1, none = 0;
+    if (who == before) return before;
+    if (!atomic_compare_exchange_strong(&own_hands[who], &none, own_me)) {
+        char m[160];
+        snprintf(m, sizeof m, "two cores have the values of process %u in their hands (threads %u and %u)", who, none, own_me);
+        own_stop(m);
+    }
+    own_now = who;
+    static _Atomic int proved;
+    if (!atomic_exchange(&proved, 1)) own_prove(who);
+    return before;
+}
+
+void bx_own_leave(uint32_t before) {
+    if (own_now == before) return;
+    if (own_now) atomic_store(&own_hands[own_now], 0);
+    own_now = before;
+}
+
+static inline void rough(void) {
+#ifdef __aarch64__
+    // Large, as an address is: small numbers can be right by chance.
+    __asm__ volatile("mov x1, #0x7fff0000\n mov x2, x1\n mov x3, x1\n mov x4, x1\n mov x5, x1\n mov x6, x1\n mov x7, x1\n"
+                     "mov x9, x1\n mov x10, x1\n mov x11, x1\n mov x12, x1\n mov x13, x1\n mov x14, x1\n mov x15, x1"
+                     ::: "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x9", "x10", "x11", "x12", "x13", "x14", "x15");
+#endif
+}
+
+// BINX_OWNER_PROVE: makes one of the mistakes, for the test that they're seen.
+static void own_prove(uint32_t who) {
+    const char *how = getenv("BINX_OWNER_PROVE");
+    if (!how) return;
+    BxStr *s = bx_str_from("latte", 5);
+    if (!strcmp(how, "touch")) own_now = who + 1;
+    if (!strcmp(how, "used")) bx_free(s);
+    if (!strcmp(how, "hands")) {
+        atomic_store(&own_hands[who + 1], own_me + 1);
+        bx_own_enter(who); // the next process's number
+    }
+    bx_retain(s);
+    bx_free(s);
+    bx_free(s);
+}
+
+// `o`'s count is about to be read or changed: may this thread do that?
+void bx_own(void *o) {
+    BxHdr *h = o;
+    if (!h || ((uintptr_t)o & 1)) return;
+    int small = is_small(o);
+    if (!small && h->rc <= 0) return; // a literal, or shared: anybody's
+    _Atomic uint32_t *slot = own_slot(o);
+    uint32_t whose = atomic_load_explicit(slot, memory_order_relaxed);
+    if (whose != FREED && (h->rc <= 0 || whose == own_now)) return;
+    if (whose == NOBODYS && (!own_now || atomic_compare_exchange_strong(slot, &whose, own_now))) return;
+    char m[200];
+    if (whose == FREED) {
+        snprintf(m, sizeof m, "process %u used a value that was freed", own_now);
+    } else {
+        static const char *const KINDS[] = {[K_STR] = "text", [K_BOX] = "number", [K_DEC] = "Decimal", [K_MAP] = "Map", [K_STRUCT] = "type", [K_LIST] = "list"};
+        unsigned k = (unsigned)h->desc->kind;
+        const char *kind = k < sizeof KINDS / sizeof *KINDS && KINDS[k] ? KINDS[k] : "value";
+        snprintf(m, sizeof m, "process %u touched a %s that belongs to process %u", own_now, kind, whose);
+    }
+    own_stop(m);
+}
+#endif
 
 // ---------------------------------------------------------------- refcounts
 
 void *bx_retain(void *o) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return o; // none, or an inline Decimal
+    bx_own(o);
     if (h->rc > 0) h->rc++;
     else if (h->rc == RC_SHARED) atomic_fetch_add(&((BxShared *)h)->refs, 1);
+#ifdef BX_OWNER
+    rough();
+#endif
     return o;
 }
 
@@ -423,15 +598,20 @@ __attribute__((noinline)) static void release_last(BxHdr *h) {
 void bx_release(void *o) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return; // none, or an inline Decimal
+    bx_own(o);
     int64_t rc = h->rc;
     if (__builtin_expect(rc > 1, 1)) h->rc = rc - 1;
     else if (rc == 1 || rc == RC_SHARED) release_last(h);
+#ifdef BX_OWNER
+    rough();
+#endif
 }
 
 // bx_release, for what a value being freed `depth` deep holds.
 void bx_release_in(void *o, int depth, BxDying *later) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return;
+    bx_own(o);
     if (h->rc > 0) {
         if (--h->rc) return;
     } else if (h->rc != RC_SHARED) {
@@ -541,11 +721,7 @@ typedef struct {
     int64_t n, cap;
 } Keeping;
 
-static void keep_value(int64_t v, Keeping *k) {
-    BxHdr *h = (BxHdr *)v;
-    // None, an inline Decimal, a literal, a channel, or one seen already.
-    if (!h || (v & 1) || h->rc < 0) return;
-    h->rc = RC_IMMORTAL;
+static void keep_later(BxHdr *h, Keeping *k) {
     if (k->n == k->cap) {
         k->cap = k->cap ? k->cap * 2 : 64;
         k->at = realloc(k->at, sizeof *k->at * (size_t)k->cap);
@@ -554,35 +730,64 @@ static void keep_value(int64_t v, Keeping *k) {
     k->at[k->n++] = h;
 }
 
+static void keep_value(int64_t v, Keeping *k) {
+    BxHdr *h = (BxHdr *)v;
+    // None, an inline Decimal, a literal, a channel, or one seen already.
+    if (!h || (v & 1) || h->rc < 0) return;
+    h->rc = RC_IMMORTAL;
+    keep_later(h, k);
+}
+
+// `each` for every value that one of these holds.
+static void keep_inside(Keeping *k, void (*each)(int64_t, Keeping *)) {
+    while (k->n > 0) {
+        BxHdr *h = k->at[--k->n];
+        switch (h->desc->kind) {
+        case K_STRUCT:
+            for (int64_t i = 0; i < h->desc->nfields; i++)
+                if (bx_field_ref(h->desc, i)) each((int64_t)((BxStruct *)h)->f[i], k);
+            break;
+        case K_LIST: {
+            BxList *l = (BxList *)h;
+            for (int64_t i = 0; h->desc->refmask == LIST_REFS && i < l->len; i++) each((int64_t)l->items[i], k);
+            break;
+        }
+        case K_MAP: {
+            int64_t pos = 0, key, val;
+            while (bx_map_next(h, &pos, &key, &val)) {
+                if (h->desc->refmask & 1) each(key, k);
+                if (h->desc->refmask & 2) each(val, k);
+            }
+            break;
+        }
+        }
+    }
+    free(k->at);
+}
+
+#ifdef BX_OWNER
+static void own_nobodys(int64_t v, Keeping *k) {
+    BxHdr *h = (BxHdr *)v;
+    if (!h || (v & 1) || h->rc <= 0) return;
+    atomic_store(own_slot(h), NOBODYS);
+    keep_later(h, k);
+}
+
+// `o`, which nothing else refers to, leaves its process.
+void bx_own_give(void *o) {
+    Keeping k = {0};
+    own_nobodys((int64_t)o, &k);
+    keep_inside(&k, own_nobodys);
+}
+#endif
+
 // Makes `c`, which nobody else holds, a value that is never freed, so every
 // process can use the same one with no copy and no count, like a literal's.
 // Changing it changes a copy, as for any value that isn't one's own.
 static void *keep_all(void *c) {
     Keeping k = {0};
     keep_value((int64_t)c, &k);
-    while (k.n > 0) {
-        BxHdr *h = k.at[--k.n];
-        switch (h->desc->kind) {
-        case K_STRUCT:
-            for (int64_t i = 0; i < h->desc->nfields; i++)
-                if (bx_field_ref(h->desc, i)) keep_value((int64_t)((BxStruct *)h)->f[i], &k);
-            break;
-        case K_LIST: {
-            BxList *l = (BxList *)h;
-            for (int64_t i = 0; h->desc->refmask == LIST_REFS && i < l->len; i++) keep_value((int64_t)l->items[i], &k);
-            break;
-        }
-        case K_MAP: {
-            int64_t pos = 0, key, val;
-            while (bx_map_next(h, &pos, &key, &val)) {
-                if (h->desc->refmask & 1) keep_value(key, &k);
-                if (h->desc->refmask & 2) keep_value(val, &k);
-            }
-            break;
-        }
-        }
-    }
-    free(k.at);
+    keep_inside(&k, keep_value);
     return c;
 }
 
@@ -706,6 +911,7 @@ static void bx_drop(BxHdr *h, int depth, BxDying *later) {
 // caller its own copy (copy-on-write). Returns the object to modify.
 void *bx_make_unique(void *o) {
     BxHdr *h = o;
+    bx_own(o);
     if (h->rc == 1) return o;
     void *copy;
     if (h->desc->kind == K_MAP) {
@@ -757,6 +963,7 @@ void *bx_struct_new(const BxDesc *desc) {
 void *bx_take_ok(void *o, int64_t is_ref) {
     BxStruct *s = o;
     void *v = s->f[0];
+    bx_own(o);
     if (s->h.rc == 1) {
         bx_free(s);
         return v;

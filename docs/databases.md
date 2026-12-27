@@ -62,9 +62,39 @@ The type can also come from the function's result, as in `in_city` above.
 | The query doesn't give the column | It's an error, unless the field has a default value: then it takes that. | The same. |
 | The query gives more columns than the type has | They're left out, so `select *` works. | The same. |
 
-**What a field can be:** `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `time.Time`, any of them with `?`, and a list, a Map or a type of yours, read from JSON.
+**What a field can be:** `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `time.Time`, [an enum](#enums) whose cases have no fields, any of them with `?`, and a list, a Map or a type of yours, read from JSON.
 
 Money goes in a `Decimal`, from a `numeric` or `decimal` column: it's exact.
+
+### Enums
+
+A column that holds one of a few texts goes in an enum, by [the text of its cases](language.md#an-enum-as-text). It's a value in the SQL too:
+
+```binx
+import sqlite
+
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+type Order {
+  id: Int
+  status: Status
+}
+
+fn paid(db: sqlite.Conn) -> List[Order]! {
+  db.query("select id, status from orders where status = {Paid}")
+}
+
+fn open_or_paid(db: sqlite.Conn) -> List[Order]! {
+  db.query("select id, status from orders where status in ({[Pending, Paid]})")
+}
+```
+
+- **A text that isn't one of them is a failure** that names the column and what it can be, never a wrong case.
+- **A column of numbers** works with a number in quotes for each case: `High = "2"`.
+- **An `enum` column** of PostgreSQL or MySQL is read the same way.
 
 
 ## Values inside the SQL
@@ -105,7 +135,7 @@ error: the table `users` has no column `nmae`
 It checks that:
 
 - the tables and the columns exist;
-- each field of your type has its column, and can hold it: a text column can't fill an `Int`;
+- each field of your type has its column, and can hold it: a text column can't fill an `Int`, nor a column of numbers an enum with other texts;
 - a column that may be empty goes in a field with a `?`;
 - a value has its column's type: no text where a number goes.
 

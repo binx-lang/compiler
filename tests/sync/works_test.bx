@@ -48,7 +48,7 @@ fn test_what_cant_be_synced() -> ! {
   f.close()
   assert_eq(message(sync_file(f)), "the file is closed")
   let reading = fs.open(path)
-  assert_eq(message(sync_file(reading)), "the file is closed")
+  assert_eq(message(sync_file(reading)), "the file was opened to read, not to write")
   reading.close()
   assert_eq(message(sync_path("")), "the path is empty")
   assert_eq(message(sync_path("{dir}/none")), "could not sync \"{dir}/none\": no such file or folder")

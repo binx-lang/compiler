@@ -1,0 +1,48 @@
+// native
+// `env.settings` with fields that have a default: a variable that's missing
+// leaves it, where it said "PORT is missing".
+import env
+
+enum Mode {
+  Test = "test"
+  Live = "live"
+}
+
+type Config {
+  city: String
+  port: Int = 8080
+  rate: Decimal = 14.975
+  mode: Mode = Test
+  debug: Bool = true
+  region: String? = "Quebec"
+  note: String?
+}
+
+fn show(prefix: String) {
+  let c = env.settings(Config, prefix) catch e {
+    print(e.message)
+    return
+  }
+  print("{c.city} {c.port} {c.rate} {c.mode} {c.debug} {c.region ?? "none"} {c.note ?? "none"}")
+}
+
+fn main() -> ! {
+  // All left out, but the one that's needed.
+  env.set("A_CITY", "Laval")
+  show("A_")
+
+  // All given.
+  env.set("B_CITY", "Gatineau")
+  env.set("B_PORT", "9000")
+  env.set("B_RATE", "5")
+  env.set("B_MODE", "live")
+  env.set("B_DEBUG", "no")
+  env.set("B_REGION", "Outaouais")
+  env.set("B_NOTE", "by the river")
+  show("B_")
+
+  // One that can't be read is still told, and so is the one without a default.
+  env.set("C_PORT", "ninety")
+  env.set("C_RATE", "")
+  show("C_")
+}

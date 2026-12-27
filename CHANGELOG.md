@@ -6,13 +6,21 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Changing a value inside a Map or a list no longer copies it**: `var lines = by_city[city] ?? []`, `lines.push(order)`, `by_city[city] = lines` takes the list out and puts it back. Grouping 40,000 values took 17 seconds, and takes 1 ms. The same for a function that starts with `var out = xs`: 40,000 calls of `m = put(m, k)` went from 15 seconds to 1 ms. ([how it works](docs/memory.md))
+- **A constant of another file** that is a list or a Map (`names.CITIES.contains(x)`) was made again at each use and never freed. It's made once, as one of the file itself.
+- **A field's default can use names listed in an import**: with `import kinds.{Stats}`, `stats: Stats = Stats()` works. It said "calling `Stats` isn't" a fixed value.
+- A program with about ten or more constants that are lists, which also sends values it made between processes, could fail to build ("symbol 'Lkept8' is already defined").
+- **`env.settings` keeps the defaults of the type** ([docs](docs/stdlib.md#settings-checked-at-start-envsettingsconfig)): with `port: Int = 8080`, a missing `PORT` gives 8080. It said "PORT is missing".
+- **Enums as text** ([docs](docs/language.md#an-enum-as-text)), like PHP's backed enums and Laravel's casts: with `enum Status { Paid = "paid" }` (or just `Paid`), `"{status}"` is `paid`, and so it is in JSON, forms, SQL, database rows and `env.settings`, where any other text is refused with the ones it can be. `status.text()`, `Status.from(text)` and `Status.all()` come with it.
 - **A constant that is a list or a map is made once**, at its first use, and every process reads the same one: `let DAYS = ["mon", ...]` was built again at each use. Reading an item of a list of 16 went from 22 to 1 ns, and the size no longer matters.
 - **base64 is 10 to 80 times faster** (write 17.8 GB/s, read 5.7 GB/s on an M1), and `base64.url_decode` is strict: spaces, line ends and leftover bits give `none`, so a token has one spelling.
 - A file that declares a mark (`#[Mark]`) no type has yet no longer has its imports called unused, and `binx test --coverage` no longer counts a mark's default values as lines that never ran.
 - `xs.sort_with(fn(a, b) => a.city < b.city or (a.city == b.city and a.cents < b.cents))`, the way of C and PHP, is as fast as the other ways to say it: three times faster than before.
 - **An interface can give back the type that implements it** ([docs](docs/generics-and-interfaces.md#giving-back-the-same-type)): `fn numbered[T: Named[T]](items: List[T]) -> List[T]`. And what a type implements now tells what `T` is: `fn first[T, S: Store[T]](from: S) -> T`, or an `Order` given where a `Named[T]` goes. Both were refused.
-- **Fixed: a program that lets go of a big list whose items it still uses could crash**, or read wrong values. Such lists are freed little by little (since 24 December), and two cores could then change the count of the same item at once. Only one core at a time touches a process's values now.
+- **Fixed: a program that lets go of a big list whose items it still uses could crash**, or read wrong values. Such lists are freed little by little (since 27 December), and two cores could then change the count of the same item at once. Only one core at a time touches a process's values now.
 - **Fixed: `err(_) -> {}` beside `ok(_) -> save()` at the end of a function that can fail** gave back the failure it had just handled, or crashed: also in an `if`, and for a branch that ends with an assignment or a loop.
+- **`binx test --sanitize owner`** ([docs](docs/testing.md#sanitizers-checking-the-c-runtime)): every value knows which process it belongs to, and the first touch by another one stops the program. It would have found the crash above at once. The examples and random programs run under it at each change of the compiler.
+- **Fixed: `at + 1 < list.len()` was right only by luck**, for a list that a calculation changes elsewhere (`list.pop() ?? ""`): `at + 1` waited in a register that a call to the runtime may use. No program is known to have gone wrong. `--sanitize owner` found it.
 - **Any function can be called where it is** ([docs](docs/language.md#closures)): `rule.test(5)`, `test` being a field that holds a function, `checks[0](5)`, `maker()(5)`, and `spawn f(5)` with `f` in a variable. They needed a `let` first.
 - **A function that may be missing** ([docs](docs/language.md#closures)): `key: (fn(String) -> String)? = none` in a type, a parameter, a list or a result. It couldn't be written before.
 - **A number too big for an `Int` is told so**: `boxes is too big` (or `too small`) in JSON, forms, addresses and `env.settings`, where it was "must be a whole number", which it is.
@@ -353,6 +361,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **`file.flush()` and `file.moved()`** ([docs](docs/stdlib.md#files-and-folders-import-fs)): hand what's written to the system without closing the file, and notice that somebody renamed it (`logrotate`). A write that a full disk stopped halfway goes on where it stopped, where another try wrote the first half twice.
 - **`file.sync()` and `fs.sync(path)`** ([docs](docs/stdlib.md#safe-from-a-power-cut-sync)) wait until what was written is really on the disk, safe from a power cut. Other processes run meanwhile, also on one core. Under a seed they don't wait for the real disk, so tests of programs that sync a lot stay fast.
 - **`crypto.sha1` and `crypto.rsa_encrypt`**, for the MySQL driver's logins: SHA-1 for `mysql_native_password`, RSA with OAEP padding to send a password to a server without TLS (`caching_sha2_password`), both from mbedTLS like the rest of `crypto`. Checked against FIPS 180-1's vectors and by OpenSSL decrypting what BinX encrypts. See [crypto](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes).
 

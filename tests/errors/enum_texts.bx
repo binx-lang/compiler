@@ -1,0 +1,254 @@
+// Mistakes with the texts of enums (enums.rs).
+
+// case: `Paid` and `Done` have the same text, "paid"
+enum Status {
+  Paid = "paid"
+  Done = "paid"
+}
+
+fn main() {
+}
+
+// case: `Paid` and `Done` have the same text, "Done"
+enum Status {
+  Paid = "Done"
+  Done
+}
+
+fn main() {
+}
+
+// case: `Visa` has fields, so it can't have a text
+enum Card {
+  Visa(last: String) = "visa"
+  Cash
+}
+
+fn main() {
+}
+
+// case: write the number in quotes, `High = "2"`
+enum Level {
+  Low = "1"
+  High = 2
+}
+
+fn main() {
+}
+
+// case: the text of `High` must be a plain text
+enum Level {
+  Low = "1"
+  High = "2" + "3"
+}
+
+fn main() {
+}
+
+// case: the text of `Low` must be a plain text
+let ONE = "1"
+
+enum Level {
+  Low = ONE
+  High
+}
+
+fn main() {
+}
+
+// case: the text of `Low` must be a plain text
+enum Level {
+  Low = "{1}"
+  High
+}
+
+fn main() {
+}
+
+// case: only an enum whose cases all have no fields has a text, and `Visa` of `Card` has some
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print("{Cash}")
+}
+
+// case: write a `match` that says what each case is; to look at it while debugging: `dump(Cash)`
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print(Cash)
+}
+
+// case: write a `match` that says what each case is
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print(Cash.text())
+}
+
+// case: only an enum whose cases all have no fields has `from` and `all`
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print("{Card.all().len()}")
+}
+
+// case: only an enum whose cases all have no fields has `from` and `all`
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() -> ! {
+  let card = Card.from("cash")
+  dump(card)
+}
+
+// case: its text is `status.text()`
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn show(text: String) {
+  print(text)
+}
+
+fn main() {
+  let status = Paid
+  show(status)
+}
+
+// case: read it from the text: `Status.from(text)`
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn show(status: Status) {
+  print(status)
+}
+
+fn main() {
+  let text = "paid"
+  show(text)
+}
+
+// case: write the case itself: `Paid`
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn show(status: Status) {
+  print(status)
+}
+
+fn main() {
+  show("paid")
+}
+
+// case: write the case itself: `Paid`
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  print("{Paid == "paid"}")
+}
+
+// case: compare its text: `status.text()`
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  let status = Paid
+  let text = "paid"
+  print("{text == status}")
+}
+
+// case: an enum is compared with one of its cases, or read with `match`
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print("{Cash == "cash"}")
+}
+
+// case: use the enum's text, `Map[String, Int]`
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  let counts: Map[Status, Int] = {}
+  print("{counts.len()}")
+}
+
+// case: use the enum's text, like `Paid.text()`
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  let counts = {Paid: 1}
+  print("{counts.len()}")
+}
+
+// case: did you mean `text`?
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  print(Paid.txt())
+}
+
+// case: did you mean `Status.from`?
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() -> ! {
+  let status = Status.form("paid")
+  print(status)
+}
+
+// case: `Level.all` is private to `Level`
+enum Level {
+  Low
+  High
+
+  private fn all() -> List[Level] {
+    [High]
+  }
+
+  fn first() -> Level {
+    Level.all()[0]
+  }
+}
+
+fn main() {
+  print("{Level.first()} {Level.all().len()}")
+}
