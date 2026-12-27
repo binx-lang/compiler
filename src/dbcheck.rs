@@ -232,13 +232,19 @@ fn mistake(
                 // (`value.to_int()` isn't for an enum.)
                 let hole = q.text[..p.start].matches(HOLE).count();
                 let value = q.holes.get(hole).filter(|_| table.contains(HOLE));
-                let an_enum = value.is_some_and(|(_, t)| match t {
-                    Type::Opt(x) | Type::List(x) => checked.texts(x).is_some(),
-                    t => checked.texts(t).is_some(),
+                let its_enum = value.and_then(|(_, t)| match t {
+                    Type::Opt(x) | Type::List(x) => checked.texts(x).and(Some(&**x)),
+                    t => checked.texts(t).and(Some(t)),
                 });
-                let help = match an_enum && p.msg.contains("number") {
-                    true => IN_NUMBERS.to_string(),
-                    false => p.help,
+                let help = match its_enum {
+                    Some(_) if p.msg.contains("number") => IN_NUMBERS.to_string(),
+                    Some(Type::Enum(eid)) => {
+                        let case = checked.enums[*eid].cases[0];
+                        let name = &checked.structs[case].name;
+                        let short = name.rsplit('.').next().unwrap_or(name);
+                        p.help.replace("?? \"\"", &format!("?? {short}"))
+                    }
+                    _ => p.help,
                 };
                 Some(Diag::new(p.msg, at(p.start, p.end)).help(help))
             }

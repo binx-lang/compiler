@@ -115,7 +115,7 @@ fn the_sql_is_checked_with_enums() {
         ("", "let _ = db.exec(\"update orders set level = {Paid}\")", format!("{value}{numbers}")),
         ("", "let _ = db.exec(\"update orders set level = {maybe}\")", format!("{value}{numbers}")),
         ("", "let _ = db.exec(\"update orders set level = {\"a\"}\")", format!("{value}| turn it into one first: `value.to_int()` gives an `Int?`")),
-        ("", "let _ = db.exec(\"update orders set status = {maybe}\")", "`status` can't be empty (NULL), and this value may be none | give it a value for that case: `{value ?? \"\"}`".into()),
+        ("", "let _ = db.exec(\"update orders set status = {maybe}\")", "`status` can't be empty (NULL), and this value may be none | give it a value for that case: `{value ?? Pending}`".into()),
         ("card: Card", all, "`Order.card` can't be read from a column: it's Card | a field can be text, a number, Bool, Bytes, time.Time, an enum whose cases have no fields, or an optional of those (`String?`); a list, a Map or another type of yours is read from a JSON column".into()),
     ] {
         let body = body.to_string();

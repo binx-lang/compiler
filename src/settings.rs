@@ -218,6 +218,7 @@ fn fields_of(
             TypeExpr::Opt(x, _) => (&**x, "?"),
             ty => (ty, ""),
         };
+        let may = if f.default.is_some() { "=" } else { may };
         let texts = texts_of(prog, module, ty);
         let kind = match (ty, texts) {
             (TypeExpr::Named(k, _), _) if simple(k) => vec![format!("{k}{may}")],

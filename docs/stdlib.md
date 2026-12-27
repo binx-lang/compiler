@@ -58,6 +58,7 @@ type Config {
   port: Int                // from PORT: must be a whole number
   tax_rate: Decimal        // TAX_RATE=14.975, exactly
   debug: Bool?             // may be missing: none
+  city: String = "Laval"   // may be missing: Laval
 }
 
 fn main() -> ! {
@@ -68,7 +69,7 @@ fn main() -> ! {
 ```
 
 - Each field reads the variable with its name in capitals: `database_url` reads `DATABASE_URL`. `env.settings(Config, "APP_")` reads `APP_DATABASE_URL`, `APP_PORT`, ...
-- Fields can be `String`, `Int`, `Float`, `Decimal`, `Bool` (`true`/`false`, also `1`/`0`, `yes`/`no`, `on`/`off`) or an enum whose cases have no fields ([its text](language.md#an-enum-as-text): `MODE must be one of test, live`), or optional (`Int?`) when they may be missing. Anything else is a compile error that names the field.
+- Fields can be `String`, `Int`, `Float`, `Decimal`, `Bool` (`true`/`false`, also `1`/`0`, `yes`/`no`, `on`/`off`) or an enum whose cases have no fields ([its text](language.md#an-enum-as-text): `MODE must be one of test, live`), or optional (`Int?`) when they may be missing. A field with a default (`port: Int = 8080`) keeps it when its variable is missing. Anything else is a compile error that names the field.
 - **Every problem at once.** A missing or unreadable variable fails the call (an `Invalid` error) with all of them listed: `settings: DATABASE_URL is missing; PORT must be a whole number`. With `?` in `main`, the program stops at start with that message, instead of failing hours later when the code first reads a setting.
 - **Values are never repeated in messages**, since a setting can be a password: the message says `PORT must be a whole number`, not what it was.
 - An empty variable (`PORT=`) counts as missing, except for a `String`, where it's the empty text.
