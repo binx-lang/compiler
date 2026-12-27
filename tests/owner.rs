@@ -47,6 +47,17 @@ fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
+/// The modules in a folder of the programs' own (`import own_types.{shop}`).
+fn copy_modules(from: &Path, to: &Path) {
+    for f in std::fs::read_dir(from).unwrap() {
+        let f = f.unwrap().path();
+        if f.extension().is_some_and(|e| e == "bx") {
+            std::fs::create_dir_all(to).unwrap();
+            std::fs::copy(&f, to.join(f.file_name().unwrap())).unwrap();
+        }
+    }
+}
+
 /// Every program of a folder that has a NAME.out must still print it.
 fn all_of(folder: &str) {
     let d = dir(folder);
@@ -57,7 +68,8 @@ fn all_of(folder: &str) {
         .unwrap()
     {
         let from = f.unwrap().path();
-        if !from.is_file() {
+        if from.is_dir() {
+            copy_modules(&from, &d.join(from.file_name().unwrap()));
             continue;
         }
         std::fs::copy(&from, d.join(from.file_name().unwrap())).unwrap();

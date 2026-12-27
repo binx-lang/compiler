@@ -1872,7 +1872,7 @@ fn main() {
 ```
 
 ```binx-error
-// error: expected `->` after the pattern, found `|`
+// error: several patterns are separated by commas
 fn main() {
   match 1 {
     1 | 2 -> print("small")
