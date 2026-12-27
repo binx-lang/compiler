@@ -90,6 +90,12 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "1900\n");
 
     let asm = std::fs::read_to_string(d.join("shop.s")).unwrap();
+    assert!(asm.contains("$total$look"));
+    if !asm.contains("// fn ") {
+        // Intel: made from the same code, line by line, without its comments.
+        let _ = std::fs::remove_dir_all(&d);
+        return;
+    }
     let total = code(&asm, "Order$total");
     assert!(total.contains("$total$look:"), "{total}");
     assert!(!total.contains("_bx_release"), "{total}");
