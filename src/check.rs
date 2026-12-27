@@ -5331,11 +5331,12 @@ impl Checker {
         .then_some(args.as_slice())
     }
 
-    /// Is `e` `json.decode(text)`, itself or under a `?` or a `catch`?
+    /// Is `e` `json.decode(text)`, itself or under a `?`, `??` or `catch`?
     fn decodes_json(&self, e: &Expr) -> bool {
         match &e.kind {
             ExprKind::Try(x) => self.decodes_json(x),
             ExprKind::Catch { value, .. } => self.decodes_json(value),
+            ExprKind::Coalesce(value, _) => self.decodes_json(value),
             _ => self.json_decode_call(e).is_some(),
         }
     }

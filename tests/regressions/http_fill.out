@@ -9,7 +9,7 @@
 422 {"error":"the body isn't valid JSON","fields":{}}
 422 {"error":"the body must be a JSON object, like {\"city\": \"Laval\"}","fields":{}}
 422 {"error":"some values are missing or wrong","fields":{"city":"required","pallets":"required"}}
-422 {"error":"the body must be a JSON object, like {\"city\": \"Laval\"}","fields":{}}
+422 {"error":"the body isn't valid JSON","fields":{}}
 422 {"error":"the body isn't valid JSON","fields":{}}
 422 {"error":"send a form or JSON, and say which in the Content-Type header","fields":{}}
 200 {"city":"Montreal","page":1}

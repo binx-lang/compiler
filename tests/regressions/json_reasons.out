@@ -15,4 +15,5 @@ generic: city must be text {"city":"must be text"}
 the JSON must be a whole number
 1 must be a whole number {"1":"must be a whole number"}
 none
+Gatineau
 Laval

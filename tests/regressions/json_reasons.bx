@@ -73,6 +73,8 @@ fn main() -> ! {
     some(v) -> print(v.city)
     none -> print("none")
   }
+  let other: Order = json.decode('{"city": 5}') ?? Order(city: "Gatineau", price: none, day: none, lines: [])
+  print(other.city)
   let last: Order = json.decode('{"city": "Laval", "lines": []}')
   print(last.city)
 }

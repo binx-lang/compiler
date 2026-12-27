@@ -989,7 +989,7 @@ The compiler generates the encoder and decoder for each type while it compiles y
 let user: User = json.decode(body)
 
 // none, with no reason.
-let user: User? = json.decode(body)
+let maybe: User? = json.decode(body)
 ```
 
 The error is an `Invalid` that names every wrong field at once, also inside lists and other types, and `e.fields` has them one by one:
@@ -1010,7 +1010,7 @@ match read('{"port": "eighty", "hosts": ["a", 5]}') {
 }
 ```
 
-A text that isn't JSON says where it goes wrong: `the text isn't valid JSON: line 2, column 11`. If you know Laravel, `e.fields` is like `$validator->errors()`. Asking for the reasons costs nothing when the text is right: they are looked for only after it failed.
+A text that isn't JSON says where it goes wrong: `the text isn't valid JSON: line 2, column 11`. If you know Laravel, `e.fields` is like `$validator->errors()`. With a default, `let s: Server = json.decode(text) ?? Server(80, [])` works in any function. Asking for the reasons costs nothing when the text is right: they are looked for only after it failed.
 
 It doesn't fit when:
 
