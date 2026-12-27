@@ -75,6 +75,9 @@ pub struct Project {
     pub behaviour: Option<(crate::behaviour::Behaviour, crate::behaviour::Mode)>,
     /// `"processes": {"channels": "sized"}`: every channel needs a size.
     pub sized_channels: bool,
+    /// `"c"`: how the project's own C is built, and whether packages may
+    /// bring some (src/native.rs).
+    pub c: crate::native::Settings,
     /// `"database"`: what the SQL is checked against (src/dbcheck.rs).
     pub database: crate::dbcheck::Settings,
 }
@@ -154,6 +157,8 @@ pub struct Pkg {
     pub deps: HashMap<String, usize>,
     /// The edition its code is read in: its own binx.json's.
     pub edition: &'static str,
+    /// Its binx.json's `"c"`: how its C code is built (src/native.rs).
+    pub c: crate::native::Settings,
 }
 
 // ---------------------------------------------------------------- sources and versions
@@ -763,9 +768,18 @@ fn whole_commit(url: &str, start: &str) -> Result<String, String> {
     found.map(|c| c.trim().to_string())
 }
 
+/// binx.json's `"c"` in the folder `dir`.
+fn c_settings(m: &Manifest, dir: &Path) -> Result<crate::native::Settings, String> {
+    match m.json.get("c") {
+        None => Ok(Default::default()),
+        Some(v) => crate::native::settings(v, &dir.join(MANIFEST)),
+    }
+}
+
 /// SHA-256 of the package files the compiler reads: binx.json and the .bx
-/// files in the package's folder, by name, then those of the folders inside
-/// it that it uses as packages of its own (`"parser": "./parser"`).
+/// files in the package's folder, by name, then everything in its folder
+/// `c/` (its C code), then those of the folders inside it that it uses as
+/// packages of its own (`"parser": "./parser"`).
 fn checksum(key: &str, dir: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
     hash_folder(&mut h, dir, "")?;
@@ -792,13 +806,20 @@ fn hash_folder(h: &mut Sha256, dir: &Path, prefix: &str) -> Result<(), String> {
                 dir.join(&n).display()
             ));
         }
-        let data = fs::read(dir.join(&n)).map_err(|e| format!("cannot read {n}: {e}"))?;
-        h.update(prefix.as_bytes());
-        h.update(n.as_bytes());
-        h.update(&[0]);
-        h.update(&(data.len() as u64).to_be_bytes());
-        h.update(&data);
+        hash_file(h, &format!("{prefix}{n}"), &dir.join(&n))?;
     }
+    for (n, path) in crate::native::files(dir)? {
+        hash_file(h, &format!("{prefix}{n}"), &path)?;
+    }
+    Ok(())
+}
+
+fn hash_file(h: &mut Sha256, name: &str, path: &Path) -> Result<(), String> {
+    let data = fs::read(path).map_err(|e| format!("cannot read {name}: {e}"))?;
+    h.update(name.as_bytes());
+    h.update(&[0]);
+    h.update(&(data.len() as u64).to_be_bytes());
+    h.update(&data);
     Ok(())
 }
 
@@ -1282,6 +1303,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
             dir: c.dir.clone(),
             deps,
             edition: c.manifest.edition,
+            c: c_settings(&c.manifest, &c.dir)?,
         });
     }
     let mut deps = HashMap::new();
@@ -1454,12 +1476,14 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         None => None,
         Some(v) => Some(traps(v, &root.join(MANIFEST))?),
     };
+    let c = c_settings(&manifest, root)?;
     let database = match manifest.json.get("database") {
         None => crate::dbcheck::Settings::by_default(root),
         Some(v) => crate::dbcheck::Settings::read(v, root, &root.join(MANIFEST))?,
     };
     Ok(Some(Project {
         dir: root.to_path_buf(),
+        c,
         database,
         sandbox,
         hosts,
@@ -1910,6 +1934,9 @@ fn missing(root: &Path, m: &Manifest, only: Option<&str>) -> Result<Wants, Strin
         else {
             continue;
         };
+        if parsed.funcs.iter().any(|f| f.is_extern) {
+            uses.entry(pkg.name.clone()).or_default().insert("c");
+        }
         let here = file.parent().unwrap_or(&pkg.dir).to_path_buf();
         let mut waiting = parsed.imports;
         while let Some(import) = waiting.pop() {

@@ -55,6 +55,8 @@ mod records;
 mod rows;
 #[path = "../../src/sql.rs"]
 mod sql;
+#[path = "../../src/native.rs"]
+mod native;
 #[path = "../../src/settings.rs"]
 mod settings;
 #[path = "../../src/defaults.rs"]

@@ -943,11 +943,6 @@ impl Parser {
                     self.end_of_statement()?;
                 }
                 Tok::Extern => {
-                    let span = self.span();
-                    if !self.is_std {
-                        return Err(Diag::new("`extern` functions can only be declared in the standard library", span)
-                            .help("BinX code calls the system through safe standard-library modules, like `import net`"));
-                    }
                     self.advance();
                     funcs.push(self.func_sig(true)?);
                     self.end_of_statement()?;

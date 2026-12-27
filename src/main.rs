@@ -38,6 +38,7 @@ mod lsp;
 mod marks;
 mod mcp;
 mod moves;
+mod native;
 mod new;
 mod outline;
 mod owntext;
@@ -117,6 +118,9 @@ const SQLITE: &[(&str, &str)] = &[
 
 const RUNTIME: &[(&str, &str)] = &[
     ("bx.h", include_str!("../runtime/bx.h")),
+    ("binx.h", include_str!("../runtime/binx.h")),
+    ("native_glue.h", include_str!("../runtime/native_glue.h")),
+    ("native.c", include_str!("../runtime/native.c")),
     ("runtime.c", include_str!("../runtime/runtime.c")),
     ("sched.c", include_str!("../runtime/sched.c")),
     ("json.c", include_str!("../runtime/json.c")),
@@ -450,6 +454,8 @@ struct Compiled {
     /// Your functions' symbols and their BinX names (`bx_money__split`,
     /// `money.split`), for `binx profile`.
     names: Vec<(String, String)>,
+    /// The C code that comes with it (src/native.rs).
+    natives: Vec<native::Library>,
 }
 
 impl Compiled {
@@ -489,6 +495,10 @@ struct Loaded {
     top: Option<bool>,
     /// What your code and each package reach (src/permissions.rs).
     uses: Vec<permissions::Use>,
+    /// The C code that comes with it (src/native.rs).
+    natives: Vec<native::Library>,
+    /// binx.json's `"c": "forbidden"`.
+    no_c: bool,
     /// binx.json's `"permissions"`: what each package may reach.
     allowed: Option<HashMap<String, Vec<String>>>,
     /// binx.json's `"processes": {"channels": "sized"}`.
@@ -555,13 +565,25 @@ fn enforce_rules(l: &Loaded) {
             };
             let d = diag::Diag::new(
                 format!(
-                    "the package {owner} uses {} (`import {}`), which binx.json doesn't allow it",
+                    "the package {owner} uses {} (`{}`), which binx.json doesn't allow it",
                     permissions::meaning(u.kind),
                     u.import
                 ),
                 u.span,
             )
             .help(help);
+            eprint!("{}", l.sm.render(&d, color));
+            errors += 1;
+        }
+    }
+    if l.no_c {
+        for u in l.uses.iter().filter(|u| u.kind == "c") {
+            let Some(owner) = &u.owner else { continue };
+            let d = diag::Diag::new(
+                format!("the package {owner} brings C code (`{}`), and binx.json forbids that", u.import),
+                u.span,
+            )
+            .help("this project allows no C from packages (binx.json: \"c\": \"forbidden\"): use a package written in BinX, or take that setting out");
             eprint!("{}", l.sm.render(&d, color));
             errors += 1;
         }
@@ -678,7 +700,7 @@ fn permissions_report(l: &Loaded) {
         .map(|u| u.import.len())
         .max()
         .unwrap_or(0)
-        .max(5);
+        .max("import ".len() + 5);
     for owner in &owners {
         let who = owner
             .as_deref()
@@ -696,7 +718,7 @@ fn permissions_report(l: &Loaded) {
                 let (file, line) = l.sm.file_line(u.span.start);
                 let at = format!("{file}:{line}");
                 if !seen.contains(&at) {
-                    println!("  {k:<12} import {:<width$} {at}", u.import);
+                    println!("  {k:<12} {:<width$} {at}", u.import);
                     seen.push(at);
                 }
             }
@@ -1039,6 +1061,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         traps,
         packages,
         behaviour,
+        natives,
         ..
     } = l;
     // Coverage counts every statement of your code, called or not, and a
@@ -1174,6 +1197,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         flags: flags.join(", "),
         profiling: opts.profiling,
         names,
+        natives,
     }
 }
 
@@ -1337,6 +1361,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // What your code and each package reach outside the program, from
     // their imports (src/permissions.rs).
     let mut uses: Vec<permissions::Use> = Vec::new();
+    let mut natives: Vec<native::Library> = Vec::new();
 
     sm.top = project.as_ref().map(|p| as_written(&p.dir, path));
     while let Some((name, file, text, is_std, ctx)) = queue.pop() {
@@ -1367,6 +1392,50 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         next_id = n;
         split.extend(calc::split(&module, &name));
         sm.add_spans(&module.spans);
+        // C functions it declares: their C is in the folder `c/` of its
+        // package, or of your project.
+        if !is_std && module.funcs.iter().any(|f| f.is_extern) {
+            let (owner, at, settings) = match (ctx, &project) {
+                (Some(i), Some(p)) => {
+                    let pkg = &p.pkgs[i];
+                    (Some(pkg.name.clone()), pkg.dir.clone(), pkg.c.clone())
+                }
+                (None, Some(p)) => (None, p.dir.clone(), p.c.clone()),
+                _ => (None, dir.clone(), native::Settings::default()),
+            };
+            for f in module.funcs.iter().filter(|f| f.is_extern) {
+                if let Err(d) = native::check(f) {
+                    return Err(LoadError::Diag(sm, d));
+                }
+                if !at.join(native::FOLDER).is_dir() {
+                    let d = diag::Diag::new(
+                        format!("there is no C code for `{}`", f.name),
+                        f.name_span,
+                    )
+                    .help(format!(
+                        "put the C file that has it in the folder `c`, next to {}",
+                        if project.is_some() { pkg::MANIFEST } else { "this file" }
+                    ));
+                    return Err(LoadError::Diag(sm, d));
+                }
+                uses.push(permissions::Use {
+                    owner: owner.clone(),
+                    kind: "c",
+                    import: format!("extern fn {}", f.name),
+                    span: f.name_span,
+                });
+            }
+            let funcs = module.funcs.iter().filter(|f| f.is_extern).cloned();
+            match natives.iter_mut().find(|l: &&mut native::Library| l.dir == at) {
+                Some(l) => l.funcs.extend(funcs),
+                None => natives.push(native::Library {
+                    owner,
+                    dir: at,
+                    settings,
+                    funcs: funcs.collect(),
+                }),
+            }
+        }
         // A package's `@unchecked` applies only if binx.json allows it: a
         // dependency can't quietly turn off your program's checks.
         if let (Some(i), Some(p)) = (ctx, &project) {
@@ -1448,7 +1517,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                     uses.push(permissions::Use {
                         owner,
                         kind,
-                        import: imp.clone(),
+                        import: format!("import {imp}"),
                         span,
                     });
                 }
@@ -1692,6 +1761,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         profile: project.as_ref().and_then(|p| p.profile),
         top: project.as_ref().and_then(|p| p.top),
         uses,
+        no_c: project.as_ref().is_some_and(|p| p.c.forbidden),
+        natives,
         allowed: project.as_ref().and_then(|p| p.permissions.clone()),
         sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
         sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
@@ -2492,6 +2563,124 @@ fn tls_objects(scratch: &Path) -> Vec<PathBuf> {
     cached_objects("tls", &files, &flags, scratch)
 }
 
+/// The objects of a package's C code and of the glue between it and BinX
+/// (src/native.rs). Everything is compiled from a copy of the folder `c/`:
+/// the files binx.lock's checksum covers, and no others next to them.
+fn native_objects(lib: &native::Library, scratch: &Path) -> Vec<PathBuf> {
+    let who = lib.shown();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for (name, path) in native::files(&lib.dir).unwrap_or_else(|e| fail(e)) {
+        let data = fs::read(&path)
+            .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", path.display())));
+        files.push((name, data));
+    }
+    if !files.iter().any(|(n, _)| n.ends_with(".c")) {
+        fail(format!(
+            "there is no .c file in {}",
+            lib.dir.join(native::FOLDER).display()
+        ));
+    }
+    let bx = |n: &str| {
+        let text = RUNTIME.iter().find(|(f, _)| *f == n).expect("in RUNTIME").1;
+        (format!("binx/{n}"), text.as_bytes().to_vec())
+    };
+    files.push(("binx/binx.h".into(), native::header(lib).into_bytes()));
+    files.push(bx("bx.h"));
+    files.push(bx("native_glue.h"));
+    files.push(("binx/glue.c".into(), native::glue(lib).into_bytes()));
+
+    let mut flags: Vec<String> = runtime_cflags().iter().map(|f| f.to_string()).collect();
+    flags.extend(["-Ic", "-Ibinx", "-fstack-protector-strong"].map(String::from));
+    flags.extend(lib.settings.defines.iter().map(|d| format!("-D{d}")));
+    if !sanitize().is_empty() {
+        flags.push(format!("-fsanitize={}", sanitize()));
+        flags.extend(["-fno-omit-frame-pointer", "-g"].map(String::from));
+    }
+
+    let mut h = sha256::Sha256::new();
+    for (name, data) in &files {
+        h.update(name.as_bytes());
+        h.update(&[0]);
+        h.update(&(data.len() as u64).to_be_bytes());
+        h.update(data);
+    }
+    h.update(flags.join(" ").as_bytes());
+    h.update(&c_compiler_id());
+    let label = format!("c-{}", &h.hex()[..24]);
+    let sources: Vec<&str> = files
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| n.ends_with(".c"))
+        .collect();
+    let objects = |dir: &Path| -> Vec<PathBuf> {
+        sources.iter().map(|n| dir.join(format!("{n}.o"))).collect()
+    };
+    let cache = pkg::home().join("cache").join(&label);
+    if objects(&cache).iter().all(|o| o.is_file()) {
+        return objects(&cache);
+    }
+
+    let _w = waiting::on("compiling a package's C code (once per version)");
+    let fresh = pkg::home().join("cache").join(format!(
+        "tmp-{label}-{}-{}",
+        std::process::id(),
+        scratch.file_name().and_then(|n| n.to_str()).unwrap_or("x")
+    ));
+    let dir = if fs::create_dir_all(&fresh).is_ok() {
+        fresh.clone()
+    } else {
+        scratch.join(&label)
+    };
+    for (name, data) in &files {
+        let p = dir.join(name);
+        let _ = fs::create_dir_all(p.parent().expect("in a folder"));
+        fs::write(&p, data).unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));
+    }
+    let width = std::thread::available_parallelism().map_or(4, |n| n.get());
+    for batch in sources.chunks(width) {
+        let jobs: Vec<_> = batch
+            .iter()
+            .map(|n| {
+                let mut cmd = c_compiler();
+                cmd.current_dir(&dir)
+                    .args(&flags)
+                    .arg("-c")
+                    .arg("-o")
+                    .arg(format!("{n}.o"))
+                    .arg(n)
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap_or_else(|e| fail(cannot_run_cc(&cmd, &e)))
+            })
+            .collect();
+        for j in jobs {
+            let out = j.wait_with_output();
+            // Its warnings are its author's to read; an error is said whole.
+            if let Some(said) = out
+                .as_ref()
+                .map_or(Some(String::new()), |o| {
+                    (!o.status.success()).then(|| String::from_utf8_lossy(&o.stderr).into_owned())
+                })
+            {
+                let _ = fs::remove_dir_all(&fresh);
+                eprint!("{said}");
+                fail(format!("the C code of {who} doesn't compile (above). If it's about `binx.h`, a function in C and its `extern fn` don't agree"));
+            }
+        }
+    }
+    if dir == fresh {
+        match fs::rename(&fresh, &cache) {
+            Ok(()) => return objects(&cache),
+            Err(_) if objects(&cache).iter().all(|o| o.is_file()) => {
+                let _ = fs::remove_dir_all(&fresh);
+                return objects(&cache);
+            }
+            Err(_) => {}
+        }
+    }
+    objects(&dir)
+}
+
 /// SQLite's objects, for programs that use the `sqlite` module.
 fn sqlite_objects(scratch: &Path) -> Vec<PathBuf> {
     let mut flags: Vec<&str> = runtime_cflags().to_vec();
@@ -2829,6 +3018,25 @@ fn link(prog: &Compiled, out: &Path) {
     if prog.asm.contains("bx_sqlite_") {
         cmd.args(sqlite_objects(&dir));
     }
+    // A package's C, when the program calls some of it.
+    let natives: Vec<&native::Library> = prog
+        .natives
+        .iter()
+        .filter(|l| {
+            l.funcs
+                .iter()
+                .any(|f| prog.asm.contains(&native::symbol(&f.module, &f.name)))
+        })
+        .collect();
+    for l in &natives {
+        cmd.args(native_objects(l, &dir));
+    }
+    for name in natives.iter().flat_map(|l| &l.settings.libraries) {
+        if kit.is_some() {
+            fail(format!("the C code of this program uses the library {name} of the system it runs on, so it can only be built there: build it on that system, without `--target`"));
+        }
+        cmd.arg(format!("-l{name}"));
+    }
     if let Some(k) = kit {
         let lib = k.sysroot.join("lib");
         cmd.arg("--start-group")
@@ -2851,6 +3059,13 @@ fn link(prog: &Compiled, out: &Path) {
         ))
     });
     let _ = fs::remove_dir_all(&dir);
+    if !status.success() && !natives.is_empty() {
+        let list: Vec<String> = natives.iter().map(|l| l.shown()).collect();
+        fail(format!(
+            "linking the C code of {} failed\n  help: every `extern fn` needs a C function of the same name in the folder `c`, in a file with `#include \"binx.h\"`; two packages can't bring the same C library; a library of the system goes in binx.json: \"c\": {{\"libraries\": [\"z\"]}}",
+            list.join(" and ")
+        ));
+    }
     if !status.success() {
         fail(
             "assembling/linking failed (this is a compiler bug; please report it with the program)",

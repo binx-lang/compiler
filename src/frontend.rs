@@ -79,6 +79,14 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
             Err(d) => return Err((sm, d)),
         };
         next_id = n;
+        if let Some(f) = m.funcs.iter().find(|f| f.is_extern && !is_std) {
+            let d = Diag::new(
+                format!("`{}` is a C function, and there is no C code here", f.name),
+                f.name_span,
+            )
+            .help("C code comes with a package or a project, in its folder `c`, and needs `binx build` or `binx run`");
+            return Err((sm, d));
+        }
         split.extend(calc::split(&m, &module));
         let mut imports = Vec::new();
         let mut spans = Vec::new();
