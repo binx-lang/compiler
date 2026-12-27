@@ -93,7 +93,7 @@ static uint64_t hash_key(const BxMap *m, int64_t key) {
 static int same_key(const BxMap *m, int64_t a, int64_t b) {
     if (!key_ref(m)) return a == b;
     const BxStr *x = (const BxStr *)a, *y = (const BxStr *)b;
-    return x == y || (x->len == y->len && memcmp(x->data, y->data, (size_t)x->len) == 0);
+    return x == y || (x->len == y->len && bx_same(x->data, y->data, x->len));
 }
 
 void *bx_map_new(int64_t kind) {

@@ -829,7 +829,7 @@ BxStr *bx_str_alloc(int64_t len) {
 }
 
 int64_t bx_str_eq(const BxStr *a, const BxStr *b) {
-    return a->len == b->len && memcmp(a->data, b->data, (size_t)a->len) == 0;
+    return a->len == b->len && bx_same(a->data, b->data, a->len);
 }
 
 BxStr *bx_str_concat(const BxStr *a, const BxStr *b) {
@@ -906,17 +906,17 @@ static int64_t str_index(const BxStr *s, const BxStr *needle, int64_t from) {
         const char *p = memchr(s->data + i, needle->data[0], (size_t)(s->len - needle->len - i + 1));
         if (!p) return -1;
         i = p - s->data;
-        if (memcmp(p + 1, needle->data + 1, (size_t)needle->len - 1) == 0) return i;
+        if (bx_same(p + 1, needle->data + 1, needle->len - 1)) return i;
     }
     return -1;
 }
 
 int64_t bx_str_starts_with(const BxStr *s, const BxStr *p) {
-    return p->len <= s->len && memcmp(s->data, p->data, (size_t)p->len) == 0;
+    return p->len <= s->len && bx_same(s->data, p->data, p->len);
 }
 
 int64_t bx_str_ends_with(const BxStr *s, const BxStr *p) {
-    return p->len <= s->len && memcmp(s->data + s->len - p->len, p->data, (size_t)p->len) == 0;
+    return p->len <= s->len && bx_same(s->data + s->len - p->len, p->data, p->len);
 }
 
 int64_t bx_str_contains(const BxStr *s, const BxStr *p) { return str_index(s, p, 0) >= 0; }

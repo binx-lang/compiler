@@ -4434,6 +4434,11 @@ impl<'a> Gen<'a> {
             names.insert(format!("{}={me}", p.name), slot);
         }
         let mut body = f.body.clone();
+        for s in &mut body {
+            if let StmtKind::Let { name, .. } = &mut s.kind {
+                *name = format!("{name}={me}");
+            }
+        }
         crate::ast::each_expr_in_mut(&mut body, &mut |e| {
             if let ExprKind::Var(name) = &mut e.kind {
                 *name = format!("{name}={me}");
@@ -5042,7 +5047,8 @@ fn load_item(dst: &str, items: &str, idx: &str, byte: bool) -> String {
 
 /// Whether a parameter of this declared type is reference counted.
 /// The `@inline` functions that `open_call` can write out: one calculation
-/// over the parameters, with nothing that changes or waits for anything.
+/// over the parameters, after a few `let`s if need be, with nothing that
+/// changes or waits for anything.
 fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a Func> {
     fn one(b: &Block) -> Option<&Expr> {
         match b.as_slice() {
@@ -5052,6 +5058,33 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
             }] => Some(e),
             _ => None,
         }
+    }
+    /// The size of a whole function: its `let`s and its last expression.
+    fn whole(chk: &Checked, all: &HashMap<String, &Func>, f: &Func) -> Option<usize> {
+        let (last, lets) = f.body.split_last()?;
+        let mut n = 0;
+        for s in lets {
+            let StmtKind::Let {
+                mutable: false,
+                value,
+                ..
+            } = &s.kind
+            else {
+                return None;
+            };
+            n += size(chk, all, f, value)?;
+        }
+        let StmtKind::Expr(e) = &last.kind else {
+            return None;
+        };
+        Some(n + size(chk, all, f, e)?)
+    }
+    /// Is `name` a parameter or a `let` of `f`?
+    fn known(f: &Func, name: &str) -> bool {
+        f.params.iter().any(|p| p.name == name)
+            || f.body
+                .iter()
+                .any(|s| matches!(&s.kind, StmtKind::Let { name: n, .. } if n == name))
     }
     /// How many expressions `e` is made of, or nothing when it isn't one of
     /// these. Its own `@inline` calls are written out too, so they count.
@@ -5065,7 +5098,7 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
             }) => {
                 let g = all.get(sym)?;
                 // One level: a function that calls itself would never end.
-                let inner = size(chk, &HashMap::new(), g, one(&g.body)?)?;
+                let inner = whole(chk, &HashMap::new(), g)?;
                 args.iter()
                     .try_fold(inner, |n, a| Some(n + size(chk, all, f, a)?))
             }
@@ -5082,7 +5115,7 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
         Some(match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => 1,
             ExprKind::None => 1,
-            ExprKind::Var(n) if f.params.iter().any(|p| p.name == *n) => 1,
+            ExprKind::Var(n) if known(f, n) => 1,
             ExprKind::Field { base, .. } if matches!(chk.types[base.id], Type::Struct(_)) => {
                 1 + size(chk, all, f, base)?
             }
@@ -5127,11 +5160,7 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
         .map(|f| (symbol(&f.module, &f.name, false), f))
         .collect();
     all.iter()
-        .filter(|(_, f)| {
-            one(&f.body)
-                .and_then(|e| size(chk, &all, f, e))
-                .is_some_and(|n| n <= MOST)
-        })
+        .filter(|(_, f)| whole(chk, &all, f).is_some_and(|n| n <= MOST))
         .map(|(s, f)| (s.clone(), *f))
         .collect()
 }
