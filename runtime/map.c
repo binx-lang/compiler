@@ -282,16 +282,25 @@ void *bx_map_values(const BxMap *m, int64_t kind) { return column(m, 1, kind); }
 
 // ---------------------------------------------------------------- memory (runtime.c)
 
-void bx_map_drop(void *o, int depth, BxHdr **later) {
+// 0: stopped halfway, with entries left for later.
+int bx_map_drop(void *o, int depth, BxDying *later) {
     BxMap *m = o;
-    for (int64_t i = 0; i < m->used; i++) {
+    // From the end: stopped halfway, it holds the entries not freed yet.
+    if (!key_ref(m) && !val_ref(m)) m->used = 0;
+    while (m->used > 0) {
+        int64_t i = --m->used;
         if (m->e[i].hash & REMOVED) continue;
-        if (key_ref(m)) bx_release((void *)m->e[i].key); // a String
+        if (key_ref(m)) {
+            later->left--;
+            bx_release((void *)m->e[i].key); // a String
+        }
         if (val_ref(m)) bx_release_in((void *)m->e[i].val, depth, later);
+        if (later->left <= 0 && m->used > 0) return 0;
     }
     bx_free(m->e);
     bx_free(m->index);
     bx_free(m->tags);
+    return 1;
 }
 
 // A copy of `o` for copy-on-write: the keys and values are shared (retained).

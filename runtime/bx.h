@@ -259,7 +259,16 @@ void *bx_take_ok(void *o, int64_t is_ref);
 // Maps (runtime/map.c).
 void *bx_map_new(int64_t kind);
 void bx_map_put(void *m, int64_t key, int64_t val);
-void bx_map_drop(void *m, int depth, BxHdr **later);
+// Values being freed: those still to free, linked through their counts, and
+// how many more to free before letting others run (bx_drop_all).
+typedef struct {
+    BxHdr *list;
+    int64_t left;
+} BxDying;
+int bx_map_drop(void *m, int depth, BxDying *later);
+void bx_free_some(BxDying *d);
+int bx_free_later(BxHdr *list);
+extern const int64_t bx_opt_free_at_once;
 struct BxLater;
 void *bx_map_copy(const void *m);
 void *bx_map_copy_deep(const void *m, int depth, struct BxLater *later);
@@ -270,10 +279,10 @@ int bx_dec_fmt(char *out, const void *d);         // needs 48 bytes
 void *bx_dec_parse(const char *p, int64_t n);    // NULL if it doesn't fit
 void *bx_deep_copy(void *o);
 void *bx_deep_copy_inside(void *o, int64_t *links);
-void bx_chan_free(void *o, int depth, BxHdr **later);
+void bx_chan_free(void *o, int depth, BxDying *later);
 // Freeing and copying what a value holds (runtime.c, NEST).
 void bx_drop_all(void *o);
-void bx_release_in(void *o, int depth, BxHdr **later);
+void bx_release_in(void *o, int depth, BxDying *later);
 void bx_copy_in(void **at, int depth, struct BxLater *later);
 // A panic stops the running process (and releases what it held); the rest
 // of the program goes on. In main, or outside any process, it ends the

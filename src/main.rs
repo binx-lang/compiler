@@ -468,6 +468,10 @@ impl Compiled {
     }
 }
 
+/// How many values are freed before the other processes get their turn, when
+/// binx.json doesn't say (`"processes": {"free_at_once": ...}`): about 60 us.
+const FREE_AT_ONCE: i64 = 4096;
+
 /// A program loaded and type-checked, with what it declares but never uses.
 struct Loaded {
     sm: diag::SourceMap,
@@ -492,6 +496,7 @@ struct Loaded {
     /// binx.json's `"memory": {"together": ...}`: (bytes, as written).
     proc_together: Option<(i64, String)>,
     proc_cores: Option<i64>,
+    free_at_once: Option<i64>,
     /// binx.json's `"build": {"profile": ...}`.
     profile: Option<&'static str>,
     /// binx.json's `"build": {"top": ...}`.
@@ -882,6 +887,11 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             "  the processes{but} share a memory limit of {text}, together (binx.json \"processes\")"
         ));
     }
+    if let Some(n) = l.free_at_once {
+        lines.push(format!(
+            "  a big value is freed {n} at a time (binx.json \"processes\")"
+        ));
+    }
     if let Some(n) = l.proc_cores {
         lines.push(format!(
             "  the program uses at most {n} core{} (binx.json \"processes\")",
@@ -1100,6 +1110,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_memory,
         proc_together,
         proc_cores,
+        free_at_once,
         sandbox,
         hosts,
         traps,
@@ -1160,6 +1171,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_memory.map_or(0, |(b, _)| b),
         proc_together.map_or(0, |(b, _)| b),
         proc_cores.unwrap_or(0),
+        free_at_once.unwrap_or(FREE_AT_ONCE),
         main_limited,
         &sandbox.as_ref().map_or(String::new(), |s| s.encode()),
         &hosts
@@ -1864,6 +1876,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         proc_memory: project.as_ref().and_then(|p| p.proc_memory.clone()),
         proc_together: project.as_ref().and_then(|p| p.proc_together.clone()),
         proc_cores: project.as_ref().and_then(|p| p.proc_cores),
+        free_at_once: project.as_ref().and_then(|p| p.free_at_once),
         profile: project.as_ref().and_then(|p| p.profile),
         top: project.as_ref().and_then(|p| p.top),
         uses,
