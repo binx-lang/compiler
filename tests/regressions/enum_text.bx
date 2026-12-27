@@ -13,7 +13,7 @@ enum Status {
 // Names that the compiler's own code could trip on, and texts to escape.
 enum Odd {
   Invalid = "a \"quoted\" \\ text"
-  Failed = "two\nlines\tand a tab"
+  Failed = "two\r\nlines\tand a tab"
   text = "été, 50% \{of\} [it]"
   Empty = ""
 }
@@ -43,6 +43,17 @@ type Order {
   by_city: Map[String, Status] = {}
   #[Sensitive]
   secret: Status = Lost
+}
+
+type Inside {
+  odd: Odd
+  many: List[Odd] = []
+}
+
+type Around {
+  inside: Inside?
+  others: List[Inside] = []
+  after: Int
 }
 
 fn status_of(id: Int) -> Status! {
@@ -117,6 +128,7 @@ fn main() -> ! {
     "\{\"id\": 1, \"status\": \"Paid\"}",
     "\{\"id\": \"x\", \"status\": \"\\u0070aid\", \"before\": \"p\", \"steps\": [\"paid\", 3, null], \"by_city\": \{\"Laval\": \"pai\"}}",
     "\{\"id\": 1, \"status\": null}",
+    "\{\"id\": 1, \"status\": \"must be one of pending, paid, in_transit, Lost\"}",
     "\{\"id\": 1, \"status\": \{\"a\": 1}, \"before\": null, \"secret\": [\"paid\"]}",
     "\{\"status\": \"paid",
   ] {
@@ -134,4 +146,17 @@ fn main() -> ! {
   print("{one} {maybe ?? Paid}")
   let list: List[Status] = json.decode("[\"paid\",\"Lost\"]")
   print("{list.len()} {list[1]}")
+
+  // Types inside types: what's wrong comes after what is skipped.
+  for wrong in [
+    "\{\"after\": \"x\"}",
+    "\{\"inside\": null, \"others\": 5, \"after\": \"x\"}",
+    "\{\"inside\": \{\"odd\": \"\", \"many\": [\"no\"]}, \"others\": [\{\"odd\": 1}], \"after\": true}",
+  ] {
+    let bad: Around = json.decode(wrong) catch e {
+      print(e.message)
+      continue
+    }
+    print("read {bad.after}")
+  }
 }

@@ -15,10 +15,16 @@
 200 {"status":"paid","level":"Failed","city":"Laval"}
 200 {"status":"paid","level":null,"city":"Laval"}
 422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
+422 {"error":"some values are missing or wrong","fields":{"level":"must be one of 1, 2, Failed"}}
 422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
 422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
 200 {"status":"do}ne \"x\" ] [ \\","level":null,"city":"Laval"}
 422 {"error":"some values are missing or wrong","fields":{"status":"required"}}
+200 {"place":null,"places":[],"n":1}
+422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+200 {"place":{"status":"paid","city":"Laval"},"places":[],"n":1}
+422 {"error":"some values are missing or wrong","fields":{"place.status":"must be one of pending, paid, do}ne \"x\" ] [ \\","n":"must be a whole number"}}
+422 {"error":"some values are missing or wrong","fields":{"places.0.status":"must be one of pending, paid, do}ne \"x\" ] [ \\"}}
 422 {"error":"some values are missing or wrong","fields":{"status":"must be one of pending, paid, do}ne \"x\" ] [ \\","levels.1":"must be one of 1, 2, Failed"}}
 200 paid
 422 {"error":"Status must be one of pending, paid, do}ne \"x\" ] [ \\","fields":{}}

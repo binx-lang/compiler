@@ -1083,6 +1083,9 @@ enum Level {
   }
 }
 
+fn nothing_yet(state: Status) {
+}
+
 fn main() -> ! {
   let status = Status.from("Paid")
   print(status.text())
@@ -1134,7 +1137,25 @@ fn main() -> ! {
     let h = ask("hover", "print(\"{Pending}", "Pending");
     assert!(h.contains("Status.Pending = \\\"pending\\\""), "{h}");
     let g = ask("definition", "print(status.text", "text");
-    assert!(g.contains("\"line\": 0") || g.contains("\"line\":0"), "{g}");
+    assert!(g.contains("\"line\": 0"), "{g}");
+
+    // As it's typed, on a value nothing has used yet.
+    let typed = SRC.replace("(state: Status) {\n", "(state: Status) {\n  state.\n");
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+            json(&typed)
+        ),
+    );
+    let at = pos(&typed, "  state.", "state");
+    let after = at.replace("\"character\":3", "\"character\":8");
+    assert_ne!(at, after);
+    let c = lsp.request(
+        "textDocument/completion",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{after}}}"#),
+    );
+    assert!(c.contains("fn Status.text(self) -> String"), "{c}");
 }
 
 /// What a mark adds is offered on the type and on its values, with the

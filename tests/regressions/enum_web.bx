@@ -28,6 +28,22 @@ type Flat {
   city: String
 }
 
+type Place {
+  status: Status
+  city: String = "Laval"
+}
+
+type Deep {
+  place: Place?
+  places: List[Place] = []
+  n: Int
+}
+
+fn deep(req: http.Request) -> http.Response! {
+  let d: Deep = req.query_values()
+  http.json(d)
+}
+
 fn list(req: http.Request) -> http.Response! {
   let f: Filters = req.query_values()
   http.json(f)
@@ -53,7 +69,7 @@ fn show(a: http.Response) {
 }
 
 fn main() {
-  let app = http.routes().get("/orders", list).post("/orders", store).get("/flat", flat).get('/by/{status}', one)
+  let app = http.routes().get("/orders", list).post("/orders", store).get("/flat", flat).get("/deep", deep).get('/by/{status}', one)
   for q in [
     "status=paid&page=2",
     "status=Paid",
@@ -71,12 +87,17 @@ fn main() {
     "status=paid&level=Failed&city=Laval",
     "status=p%61id&city=Laval",
     "status=pai&level=1&city=Laval",
+    "status=paid&level=must+be+one+of+1%2C+2%2C+Failed&city=Laval",
     "status=paid%22&city=Laval",
     "status=paid%5C&city=Laval",
     "status=do%7Dne+%22x%22+%5D+%5B+%5C&city=Laval",
     "city=Laval",
   ] {
     show(app.answer(http.incoming("GET", "/flat?{q}")))
+  }
+
+  for q in ["n=1", "n=x", "place[status]=paid&n=1", "place[status]=no&n=x", "places[0][status]=no&n=2"] {
+    show(app.answer(http.incoming("GET", "/deep?{q}")))
   }
 
   let body = "\{\"status\": \"nope\", \"levels\": [\"1\", \"\"]}"

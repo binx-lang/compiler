@@ -3081,10 +3081,12 @@ impl Checker {
     /// Help for `x.name()` when x's type has no such method: what it has.
     fn no_method_help(&self, t: &Type, name: &str) -> String {
         let methods = self.methods_of(t);
-        if let (Type::Enum(eid), "text") = (t, name) {
-            if let Some(why) = self.no_text_help(*eid) {
-                return why;
-            }
+        let no_text = match (t, name) {
+            (Type::Enum(eid), "text") => self.no_text_help(*eid),
+            _ => None,
+        };
+        if let Some(why) = no_text {
+            return why;
         }
         let fields: Vec<String> = match t {
             Type::Struct(sid) => self.structs[*sid]
@@ -5564,7 +5566,7 @@ impl Checker {
     /// The type `t` in the short form that `Filler` (std/http.bx) reads:
     /// `{!city s~page i!tags [s!note ?s}`. One letter per kind; a field has
     /// `~` before its name when it has a default value, `!` when not. An enum
-    /// is `e["must be one of a, b","a","b"]` (enums.rs).
+    /// is `e32["a","b","must be one of a, b"]` (enums.rs).
     /// `inside`: the types around it; one of them again is `x`.
     fn shape(&self, t: &Type, inside: &mut Vec<usize>) -> String {
         match t {
@@ -7987,10 +7989,12 @@ impl Checker {
         }
         let has = self.type_fns(t);
         let d = Diag::new(format!("the type `{shown}` has no function `{name}`"), span);
-        if let (Type::Enum(eid), "from" | "all") = (t, name) {
-            if let Some(why) = self.no_text_help(*eid) {
-                return Err(d.help(why.replace("has a text", "has `from` and `all`")));
-            }
+        let no_text = match (t, name) {
+            (Type::Enum(eid), "from" | "all") => self.no_text_help(*eid),
+            _ => None,
+        };
+        if let Some(why) = no_text {
+            return Err(d.help(why.replace("has a text", "has `from` and `all`")));
         }
         Err(
             if let Some(close) = did_you_mean(name, has.iter().map(String::as_str)) {

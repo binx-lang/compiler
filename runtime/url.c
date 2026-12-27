@@ -248,27 +248,18 @@ static char *flat_value(char *out, char kind, const Sent *s) {
     return out + n;
 }
 
-// An enum's type: `e["must be one of a, b","a","b"]`, `t` at the `[`.
-static const char *past_quotes(const char *t) {
-    for (t++; *t != '"'; t++) t += *t == '\\';
-    return t + 1;
-}
-
-static const char *past_texts(const char *t) {
-    while (*t++ != ']') t = past_quotes(t);
-    return t;
-}
-
-// Is `s` one of the texts at `t`? (One with a code in it, like \", isn't found:
-// Filler reads those.)
+// An enum's type is `e32["a","b","must be one of a, b"]`, 32 being the length
+// of the list. Is `s` one of its texts, `t` being at the `[`? (One written with
+// a code, like \", isn't found: Filler reads those.)
 static int is_text_of(const char *t, const Sent *s) {
     if (memchr(s->value, '"', (size_t)s->value_len) || memchr(s->value, '\\', (size_t)s->value_len)) return 0;
-    for (t = past_quotes(t + 1); *t != ']';) {
+    for (;;) {
         const char *text = t + 2;
-        t = past_quotes(t + 1);
+        for (t = text; *t != '"'; t++) t += *t == '\\';
+        // (The last one says what's wrong.)
+        if (*++t == ']') return 0;
         if (t - 1 - text == s->value_len && memcmp(text, s->value, (size_t)s->value_len) == 0) return 1;
     }
-    return 0;
 }
 
 BxStr *bx_url_flat(const BxStr *pairs, const BxStr *shape) {
@@ -313,8 +304,12 @@ BxStr *bx_url_flat(const BxStr *pairs, const BxStr *shape) {
         t += optional;
         char kind = t < shape_end ? *t++ : 0;
         const char *texts = t;
-        if (kind == 'e') t = past_texts(t);
-        else if (kind != 's' && kind != 'b' && kind != 'i' && kind != 'd' && kind != 'f') goto other;
+        if (kind == 'e') {
+            int64_t length = 0;
+            for (; *t != '['; t++) length = length * 10 + (*t - '0');
+            texts = t;
+            t += length;
+        } else if (kind != 's' && kind != 'b' && kind != 'i' && kind != 'd' && kind != 'f') goto other;
         const Sent *s = NULL;
         for (int64_t i = count - 1; i >= 0 && !s; i--)
             if (sent[i].name_len == name_len && memcmp(sent[i].name, name, (size_t)name_len) == 0) s = &sent[i];

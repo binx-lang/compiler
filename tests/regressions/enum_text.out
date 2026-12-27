@@ -14,7 +14,7 @@ in_transit in_transit
 <a "quoted" \ text><two
 lines	and a tab><été, 50% {of} [it]><>
 "a \"quoted\" \\ text"
-"two\nlines\tand a tab"
+"two\r\nlines\tand a tab"
 "été, 50% {of} [it]"
 ""
 s l the small one l 2
@@ -27,8 +27,14 @@ pending
 status must be one of pending, paid, in_transit, Lost
 id must be a whole number, before must be one of pending, paid, in_transit, Lost, steps.1 must be one of pending, paid, in_transit, Lost, steps.2 is required, by_city.Laval must be one of pending, paid, in_transit, Lost
 status is required
+status must be one of pending, paid, in_transit, Lost
 status must be one of pending, paid, in_transit, Lost, secret must be one of pending, paid, in_transit, Lost
 the text isn't valid JSON: line 1, column 17
 the JSON must be one of pending, paid, in_transit, Lost
 Lost paid
 2 Lost
+after must be a whole number
+others must be a list, after must be a whole number
+inside.many.0 must be one of a "quoted" \ text, two
+lines	and a tab, été, 50% {of} [it], "", others.0.odd must be one of a "quoted" \ text, two
+lines	and a tab, été, 50% {of} [it], "", after must be a whole number

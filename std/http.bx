@@ -920,12 +920,13 @@ private type Filler {
   private var fn one(self, from: Int, name: String, text: String) {
     let kind = self.shape.byte(from)
     if kind == 101 {
-      let written = piece(self.shape, from + 1, past_type(self.shape, from))
+      let written = piece(self.shape, texts_from(self.shape, from), past_type(self.shape, from))
       let all: List[String] = json.decode(written) ?? []
-      if all.slice(1, all.len()).contains(text) {
+      let last = all.len() - 1
+      if all.slice(0, last).contains(text) {
         self.out.push(json.encode(text))
       } else {
-        self.wrong[dotted(name)] = all[0]
+        self.wrong[dotted(name)] = all[last]
       }
       return
     }
@@ -1024,12 +1025,10 @@ private fn past_type(shape: Bytes, from: Int) -> Int {
   while shape.byte(at) == 91 or shape.byte(at) == 109 or shape.byte(at) == 63 {
     at += 1
   }
-  // An enum: `e["must be one of a, b","a","b"]`.
+  // An enum: `e32["a","b","must be one of a, b"]`, with the list's length.
   if shape.byte(at) == 101 {
-    at += 1
-    while shape.byte(at) != 93 {
-      at = past_quotes(shape, at + 1)
-    }
+    let list = texts_from(shape, at)
+    return list + (piece(shape, at + 1, list).to_int() ?? 0)
   }
   if shape.byte(at) != 123 {
     return at + 1
@@ -1048,6 +1047,15 @@ private fn past_type(shape: Bytes, from: Int) -> Int {
         return at
       }
     }
+  }
+  at
+}
+
+// Where the list of an enum's type starts, the type being at `from`.
+private fn texts_from(shape: Bytes, from: Int) -> Int {
+  var at = from + 1
+  while shape.byte(at) != 91 {
+    at += 1
   }
   at
 }

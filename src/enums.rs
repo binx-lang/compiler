@@ -85,12 +85,14 @@ pub fn listed(texts: &[String]) -> String {
     }
 }
 
-/// The type in the short form of `Checker::shape`: `e["must be one of
-/// pending, paid","pending","paid"]`, what to say of another text first.
+/// The type in the short form of `Checker::shape`: `e38["pending","paid","must
+/// be one of pending, paid"]`: how many bytes the list has, its texts, and
+/// what to say of any other.
 pub fn shape(texts: &[String]) -> String {
-    let all = std::iter::once(must_be(texts)).chain(texts.iter().cloned());
-    let all: Vec<String> = all.map(|t| in_json(&t)).collect();
-    format!("e[{}]", all.join(","))
+    let wrong = must_be(texts);
+    let all: Vec<String> = texts.iter().chain([&wrong]).map(|t| in_json(t)).collect();
+    let list = format!("[{}]", all.join(","));
+    format!("e{}{list}", list.len())
 }
 
 /// A text in JSON, as runtime/json.c writes it.
