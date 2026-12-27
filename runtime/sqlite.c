@@ -47,6 +47,7 @@ typedef struct Obj {
     _Atomic int64_t refs;
     _Atomic int64_t deadline; // a connection's: ms on the monotonic clock, 0 for none
     _Atomic int timed_out;
+    int asked; // a connection's, under its mutex: SQLite would have waited for a lock
     int64_t tail; // a statement's: bytes of the SQL it used
     int64_t total; // a statement's: the connection's total changes when it began
     _Atomic int64_t changed; // a connection's: rows the last statement changed
@@ -199,6 +200,38 @@ static char *c_string(const BxStr *s) {
 }
 
 
+/*
+  Waiting for a lock that another connection holds.
+
+  SQLite would sleep here, on the worker's thread. With as many processes
+  waiting as there are workers nothing else ran, not even the one that had
+  the lock. So it never waits: what it was doing ends with SQLITE_BUSY, and
+  the process waits in BinX (std/sqlite.bx, `busy`) and tries again.
+
+  SQLite calls this only when waiting can help. For two transactions that
+  wait for each other it doesn't, and that SQLITE_BUSY goes to the program.
+*/
+static int would_wait(void *arg, int times) {
+    (void)times;
+    ((Obj *)arg)->asked = 1;
+    return 0;
+}
+
+// Added to a result code: nothing was done, and the lock may come free.
+#define WAIT ((int64_t)1 << 30)
+
+// Before something that may need a lock: is there no transaction open?
+static int before_lock(Obj *o) {
+    o->asked = 0;
+    return sqlite3_get_autocommit(o->db);
+}
+
+// After it gave `rc`: WAIT when it can be tried again as it was. (Not when
+// SQLite undid the whole transaction it was in.)
+static int64_t wait_or_not(Obj *o, int rc, int alone) {
+    return (rc & 255) == SQLITE_BUSY && o->asked && (alone || !sqlite3_get_autocommit(o->db)) ? WAIT : 0;
+}
+
 // ---------------------------------------------------------------- connections
 
 // SQLite asks for the working directory to make a path whole (a database's,
@@ -288,6 +321,7 @@ int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     o->db = db;
     o->refs = 1;
     sqlite3_progress_handler(db, 1000, past_deadline, o);
+    sqlite3_busy_handler(db, would_wait, o);
     sqlite3_extended_result_codes(db, 1);
     return slot_add(o);
 }
@@ -327,34 +361,38 @@ static int64_t changed_since(sqlite3 *db, int64_t before) {
     return sqlite3_total_changes64(db) == before ? 0 : sqlite3_changes64(db);
 }
 
-// Runs `sql` (any number of statements, no values), up to the first that
-// fails.
-int64_t bx_sqlite_exec(int64_t h, const BxStr *sql) {
+// Runs `sql` from the byte `from` on (any number of statements, no values),
+// up to the first that fails. With WAIT, the upper 32 bits say where that
+// one starts: those before it are done.
+int64_t bx_sqlite_exec(int64_t h, const BxStr *sql, int64_t from) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return SQLITE_MISUSE;
     char *p = c_string(sql);
     int rc = SQLITE_OK;
+    int64_t wait = 0;
+    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
     o->changed = 0;
-    for (const char *at = p; rc == SQLITE_OK && *at;) {
+    for (const char *at = p + from; rc == SQLITE_OK && *at;) {
         sqlite3_stmt *st = NULL;
+        const char *start = at;
+        int alone = before_lock(o);
         rc = sqlite3_prepare_v2(o->db, at, -1, &st, &at);
-        if (rc != SQLITE_OK || !st) continue; // only a comment, or nothing
-        int64_t before = sqlite3_total_changes64(o->db);
-        while (sqlite3_step(st) == SQLITE_ROW) {}
-        o->changed = changed_since(o->db, before);
-        rc = sqlite3_finalize(st);
+        if (rc == SQLITE_OK) {
+            if (!st) continue; // only a comment, or nothing
+            int64_t before = sqlite3_total_changes64(o->db);
+            int rows = 0;
+            while (sqlite3_step(st) == SQLITE_ROW) rows = 1;
+            o->changed = changed_since(o->db, before);
+            rc = sqlite3_finalize(st);
+            if (rows) continue;
+        }
+        wait = wait_or_not(o, rc, alone);
+        if (wait) wait |= (int64_t)(start - p) << 32;
     }
+    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
     free(p);
     obj_put(o);
-    return rc;
-}
-
-int64_t bx_sqlite_busy_timeout(int64_t h, int64_t ms) {
-    Obj *o = obj_get(h, 1, 0);
-    if (!o) return SQLITE_MISUSE;
-    int rc = sqlite3_busy_timeout(o->db, (int)ms);
-    obj_put(o);
-    return rc;
+    return rc | wait;
 }
 
 // The time limit for what runs next: `ms` from now (0: none). Whether the
@@ -460,7 +498,8 @@ static int take_kept(Obj *o, Obj *s, const BxStr *sql) {
 }
 
 // A statement handle, or 0 when the SQL is wrong (the connection's error
-// says why) or holds no statement (then its error code is SQLITE_OK).
+// says why) or holds no statement (then its error code is SQLITE_OK). WAIT:
+// reading what tables there are needs a lock another connection has.
 int64_t bx_sqlite_prepare(int64_t h, const BxStr *sql) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return 0;
@@ -468,11 +507,15 @@ int64_t bx_sqlite_prepare(int64_t h, const BxStr *sql) {
     if (!s) bx_fatal("out of memory");
     if (!take_kept(o, s, sql)) {
         const char *tail = NULL;
+        sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+        int alone = before_lock(o);
         int rc = sqlite3_prepare_v3(o->db, sql->data, (int)sql->len, o->keep ? SQLITE_PREPARE_PERSISTENT : 0, &s->stmt, &tail);
+        int64_t wait = wait_or_not(o, rc, alone);
+        sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
         if (rc != SQLITE_OK || !s->stmt) {
             free(s);
             obj_put(o);
-            return 0;
+            return wait;
         }
         s->tail = tail ? (int64_t)(tail - sql->data) : sql->len;
         if (o->keep) {
@@ -569,7 +612,8 @@ static void put64(char *p, int64_t v) {
   All numbers have 64 bits, the lowest byte first:
 
     0  SQLITE_ROW (100) when there may be more rows, SQLITE_DONE (101)
-       after the last one, or an error
+       after the last one, or an error (with WAIT, the statement is as it
+       was before, its values too: it can be run again)
     8  how many columns
     16 how many rows
     24 where the texts start
@@ -602,7 +646,8 @@ void *bx_sqlite_fetch(int64_t h) {
     sqlite3 *db = s->owner->db;
     sqlite3_stmt *st = s->stmt;
     sqlite3_mutex_enter(sqlite3_db_mutex(db));
-    if (!sqlite3_stmt_busy(st)) {
+    int fresh = !sqlite3_stmt_busy(st), alone = before_lock(s->owner);
+    if (fresh) {
         s->total = sqlite3_total_changes64(db);
         s->owner->timed_out = 0;
     }
@@ -659,14 +704,16 @@ void *bx_sqlite_fetch(int64_t h) {
         if (rows == ROWS || texts.len >= TEXTS) break;
     }
 
-    int64_t changed = 0;
+    int64_t changed = 0, wait = 0;
     if (rc == SQLITE_DONE) {
         changed = changed_since(db, s->total);
         s->owner->changed = changed;
     } else if (rc != SQLITE_ROW) {
         rc = sqlite3_extended_errcode(db);
+        if (fresh && rows == 0) wait = wait_or_not(s->owner, rc, alone);
+        if (wait) sqlite3_reset(st);
     }
-    int64_t nums[7] = {rc, count, rows, head.len + cells.len, head.len, changed, sqlite3_last_insert_rowid(db)};
+    int64_t nums[7] = {rc | wait, count, rows, head.len + cells.len, head.len, changed, sqlite3_last_insert_rowid(db)};
     for (int i = 0; i < 7; i++) put64(head.data + i * 8, nums[i]);
     if (rc == SQLITE_DONE) {
         sqlite3_reset(st);
