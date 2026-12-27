@@ -43,7 +43,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
    | `Float` | `abs`, `ceil`, `floor`, `round`, `trunc`, `sqrt`, `min`, `max`, `fixed`, `is_nan`, `to_int`, `to_decimal` |
    | `Decimal` | `round(n)`, `round_even(n)`, `trunc(n)`, `floor(n)`, `ceil(n)`, `abs`, `places`, `to_float`, `to_int` |
    | `Bytes` | `len`, `byte`, `slice`, `records`, `find`, `to_string` (gives `String?`), `to_list`, `hex`, `int16_be`/`int32_be`/`int64_be`, `uint16_be`/`uint32_be`, and the same ending in `_le` |
-   | `Channel[T]` | `send`, `receive`, `receive_within(ms)`, `close` |
+   | `Channel[T]` | `send`, `send_within(x, ms)` (gives `Bool`), `receive`, `receive_within(ms)`, `close` |
 6. **Strings interpolate with `"{expr}"`;** `"a" + 5` and `5.to_string()` are errors: write `"{n}"`.
 7. **Check before you answer:** `binx check file.bx`. Every error has a `help:` line saying exactly what to write.
 
@@ -463,6 +463,7 @@ fn main() {
 }
 ```
 
+- `ch.send_within(x, ms)` waits at most that long for room in a full `channel(n)`: `if not ch.send_within(x, 0) { ... }`. `false`: nothing was sent.
 - `ch.receive()` gives `T?`: `none` once the channel is closed and empty. `for x in ch` reads until then. `ch.receive_within(ms)` waits at most that long and answers three cases: `match ch.receive_within(200) { Message(x) -> ..., TimedOut -> ..., Closed -> ... }`; when the reason doesn't matter, `ch.receive_within(200).value() ?? fallback`. No time limit: `receive()` or `for`.
 - `Channel[T?]` is an error (`none` means closed): send an enum with a case like `Failed`, a type with an optional field, or `Channel[T!]` with a failure.
 - With `import process`: `p.wait()`, `p.stop()`, `process.link(p)`, `process.supervise([spawn a(), spawn b()])` restarts what crashes or goes over its memory limit, `process.limit_memory("256 MB")`, `process.share_memory("2 GB")`, `process.share_cores(4)` (it and the processes it starts use at most 4 cores).

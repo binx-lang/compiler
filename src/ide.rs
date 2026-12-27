@@ -1367,6 +1367,11 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         }
         Type::Chan(x) => {
             method(out, "send", format!("send(value: {})", type_name(c, x)));
+            method(
+                out,
+                "send_within",
+                format!("send_within(value: {}, ms: Int) -> Bool", type_name(c, x)),
+            );
             method(out, "receive", format!("receive() -> {}?", type_name(c, x)));
             method(
                 out,

@@ -53,6 +53,7 @@ fn main() {
 | `ch.receive() -> T?` | Waits for the next message. `none` once the channel is closed and empty. |
 | `let ch: Channel[T] = channel_named("mailer")` | The channel with that name, shared by the whole program: made by the first call, the same one after. See [names](#names-find-a-service-after-it-restarts). |
 | `ch.receive_within(ms)` | The same, but waits at most `ms` milliseconds, and answers `Message(x)`, `TimedOut` or `Closed`. See [time limits](#time-limits-dont-wait-forever). |
+| `ch.send_within(x, ms) -> Bool` | The same as `send`, but waits at most `ms` milliseconds for room: `false` when the channel stayed full, and then nothing was sent. See [channels with a size](#channels-with-a-size-a-slow-reader-slows-the-writer). |
 | `for x in ch` | Receives until the channel is closed and empty |
 | `ch.close()` | No more messages. Waiting receivers wake up with `none`. |
 
@@ -110,6 +111,7 @@ A process waiting for something that never comes is stuck, and nobody notices. T
 | Wait | With a time limit |
 |---|---|
 | `ch.receive()` | `ch.receive_within(5000)`: `Message(x)`, `TimedOut` or `Closed` |
+| `ch.send(x)`, on a full channel | `ch.send_within(x, 50)`: `true` when it went in, `false` when there was no room in time |
 | `p.wait()` (a process) | `p.wait_within(5000)`: `none` if it's still running (it keeps running; `stop` it if it should end) |
 | `conn.read()` (`net`, `tls`) | `conn.read_within(5000)`: `none` if nothing arrived; the connection stays open |
 
@@ -151,6 +153,18 @@ for order in jobs {
 ```
 
 - A sender waits only while the channel is full, and goes on as soon as a reader takes a message. Waiting senders are woken in the order they began to wait, and one that finds its room already taken by another process keeps its place in the line.
+- **When waiting isn't an option**, `ch.send_within(x, ms)` gives up after `ms` milliseconds, and says so. With `0` it doesn't wait at all. So one visitor with a slow connection can't hold up a whole chat room:
+
+  ```
+  // Everybody in the room gets the message. Who can't keep up has to leave.
+  for visitor in room {
+    if not visitor.messages.send_within(message, 0) {
+      visitor.connection.stop()
+    }
+  }
+  ```
+
+  The answer must be used, as any answer: a message that didn't go in is never lost in silence. On a closed channel it fails, like `send`.
 - Closing the channel wakes waiting senders: their `send` fails, as any send on a closed channel does. A waiting sender can be stopped (`p.stop()`) like any waiting process.
 - A channel that's full while nobody will ever read it is a [deadlock](#deadlock-detection), reported as such.
 - `channel(0)` or a negative size stops the program: `a channel's size must be at least 1`.

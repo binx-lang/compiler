@@ -4475,7 +4475,9 @@ static void room_made(BxChan *c) {
         BxProc *w = swait_first(c);
         if (!stop_asked(w)) {
             w->in_swait = SWAIT_WOKEN;
-            bx_wake(w);
+            // (Not one whose time just ran out: that woke it, and it tries
+            // once more before it leaves.)
+            if (claim_wake(w)) bx_wake(w);
             return;
         }
     }
@@ -4737,6 +4739,15 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
     if (first) cr->t_at = ms_from_now(ms);
     if (bx_time_now_ms() >= cr->t_at) {
         chan_lock(c);
+        if (!cur->in_rwait) {
+            // Woken in this very moment, by a message (or by close). Leaving
+            // now would let that message lie there, with another process
+            // still waiting for it, and the wake-up would end this process's
+            // next wait at once. So: the park returns at once, and it looks
+            // again.
+            bx_unlock(&c->lock);
+            return r;
+        }
         unwait(c, cur);
         bx_unlock(&c->lock);
         SET(cur->chan_wait, 0);
@@ -4744,6 +4755,44 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         r.status = 3;
         r.value = 0;
         return r;
+    }
+    deadline_set(cur, cr->t_at, -1, 0);
+    return r;
+}
+
+// ch.send_within(v, ms): as bx_chan_send, but 3 if the channel stayed full
+// for `ms` milliseconds: then nothing was sent, and `v` is still the
+// sender's. Called again after each park; its place among those waiting
+// stays.
+int64_t bx_chan_send_within(BxChan *c, int64_t v, int64_t refs, int64_t ms) {
+    BxProc *cur = bx_current();
+    int first = 0;
+    BxCRefs *cr = crefs_of(cur);
+    if (cr->t_active) { // back from parking
+        deadline_end(cur);
+    } else {
+        cr->t_active = 1;
+        // The clock is read only if it has to wait, as for a receiver.
+        if (sim_on) cr->t_at = ms_from_now(ms);
+        else first = 1;
+    }
+    int64_t r = bx_chan_send(c, v, refs);
+    if (r != 1) {
+        cr->t_active = 0;
+        return r;
+    }
+    if (first) cr->t_at = ms_from_now(ms);
+    if (bx_time_now_ms() >= cr->t_at) {
+        chan_lock(c);
+        if (cur->in_swait != SWAIT_IN) { // woken in this very moment, as above
+            bx_unlock(&c->lock);
+            return r;
+        }
+        unwait_sender(c, cur);
+        bx_unlock(&c->lock);
+        SET(cur->chan_wait, 0);
+        cr->t_active = 0;
+        return 3;
     }
     deadline_set(cur, cr->t_at, -1, 0);
     return r;
@@ -4811,7 +4860,7 @@ void bx_chan_close(BxChan *c) {
     // send on a closed channel does).
     while (c->nswait > 0) {
         BxProc *w = swait_first(c);
-        if (!stop_asked(w)) bx_wake(w);
+        if (!stop_asked(w) && claim_wake(w)) bx_wake(w);
     }
     // Woken before the lock is let go: a waiter that process.stop woke early
     // takes this lock before it can end (bx_chan_recv), so it's still there.

@@ -71,7 +71,7 @@ What follows a `.` depends on what's before it:
 | A number | Its methods | `n.` → `to_float() -> Float`, `to_decimal() -> Decimal` |
 | A list | Its methods, with their types (`join` for a list of text, `to_bytes` for a `List[Byte]`) | `names.` → `sort()`, `contains(String) -> Bool`, `pop() -> String?`... |
 | A map | `len`, `has`, `remove`, `keys`, `values` | `ages.` → `keys() -> List[String]` |
-| A channel | `send`, `receive`, `receive_within`, `close` | |
+| A channel | `send`, `send_within`, `receive`, `receive_within`, `close` | |
 | One of your types | Its fields and its methods; after a field, that field's own | `f.` → `code: String`, `seats: Int`, `describe`; `f.code.` → `upper`... |
 | A standard-library type | Its fields and its methods | `t.` (a `time.Time`) → `in_zone`, `add_days`, `is_weekend`, `format`... |
 

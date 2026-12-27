@@ -4031,7 +4031,7 @@ impl<'a> Gen<'a> {
                     all.extend(args.iter().map(|a| &a.value));
                     self.call_fn(&sym, ext, &all, &[]);
                 }
-                Callee::ChanSend => {
+                callee @ (Callee::ChanSend | Callee::ChanSendWithin) => {
                     let Type::Chan(item) = self.ty(recv) else {
                         unreachable!()
                     };
@@ -4044,6 +4044,14 @@ impl<'a> Gen<'a> {
                     let ov = self.base(value);
                     let ov = ov && self.val_ref(value);
                     self.push_owned(ov);
+                    let limit = if matches!(callee, Callee::ChanSendWithin) {
+                        self.expr(&args[1].value, true);
+                        let slot = self.new_slot(false);
+                        self.store_slot(slot);
+                        Some(slot)
+                    } else {
+                        None
+                    };
                     let top = self.label("send");
                     let sent = self.label("sent");
                     self.place(&top);
@@ -4062,8 +4070,15 @@ impl<'a> Gen<'a> {
                     let gives = refs == 1 && (ov || from.is_some());
                     let open = refs == 1 && self.chk.holds_open(item);
                     self.load_imm("x2", refs | (gives as i64) << 1 | (open as i64) << 2);
+                    if let Some(slot) = limit {
+                        self.slot_op("ldr", "x3", slot);
+                    }
                     let site = self.call_site();
-                    self.body.push_str(&ccall_text_at("_bx_chan_send", &site));
+                    let call = match limit {
+                        Some(_) => "_bx_chan_send_within",
+                        None => "_bx_chan_send",
+                    };
+                    self.body.push_str(&ccall_text_at(call, &site));
                     self.emit("cmp x0, #1");
                     self.emit(format!("b.ne {sent}"));
                     self.emit("bl _bx_park");
@@ -4079,6 +4094,11 @@ impl<'a> Gen<'a> {
                             None => self.emit("str xzr, [sp]"),
                         }
                         self.place(&kept);
+                    }
+                    if limit.is_some() {
+                        // 3: the time was up, and it's still the sender's.
+                        self.emit("cmp x0, #3");
+                        self.emit("cset x0, ne");
                     }
                     self.drop_base(ov);
                     self.drop_base(oc);
@@ -6258,7 +6278,12 @@ fn restless_names(chk: &Checked, b: &Block) -> HashSet<String> {
     type Out = std::cell::RefCell<HashSet<String>>;
     /// `waiting`: an operand of an outer expression can be waiting.
     fn expr(chk: &Checked, e: &Expr, waiting: bool, out: &Out) {
-        if waiting && matches!(chk.callees[e.id], Some(Callee::ChanSend)) {
+        if waiting
+            && matches!(
+                chk.callees[e.id],
+                Some(Callee::ChanSend | Callee::ChanSendWithin)
+            )
+        {
             // A send can take the variable's value (see moves.rs).
             if let ExprKind::Method { args, .. } = &e.kind {
                 if let ExprKind::Var(n) = &args[0].value.kind {
