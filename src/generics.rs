@@ -215,6 +215,31 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
     Ok(())
 }
 
+/// What a `T` can be asked to be, besides an interface: `fn sum[T: Number]`.
+/// Generic code that asks for one is checked with each of its types.
+pub const ABILITIES: &[(&str, &[&str], &str)] = &[
+    ("Number", &["Int", "Float", "Decimal"], "calculate with it"),
+    (
+        "Ordered",
+        &["Int", "Float", "Decimal", "String"],
+        "compare it with `<`",
+    ),
+    ("Key", &["Int", "String"], "use it as a Map key"),
+];
+
+/// The types that `needs` allows, when it's one of `ABILITIES` and the file
+/// has no type of that name.
+pub fn ability(
+    needs: &Option<TypeExpr>,
+    own: impl Fn(&str) -> bool,
+) -> Option<(&'static str, &'static [&'static str])> {
+    let Some(TypeExpr::Named(n, _)) = needs else {
+        return None;
+    };
+    let found = ABILITIES.iter().find(|(name, ..)| name == n)?;
+    (!own(n)).then_some((found.0, found.1))
+}
+
 /// The name of a type standing for a `T` that nothing is known about: what's
 /// between two of these isn't shown.
 pub const UNSHOWN: char = '\u{2}';
@@ -235,8 +260,7 @@ fn written(prog: &mut Program, next_id: &mut usize) -> Result<Vec<check::Unused>
     types.sort();
     for key in types {
         let what = Of::Type(&templates.types[key]);
-        let one = stand_ins(&mut all, key, what);
-        asked.types.push(one);
+        stand_ins(&mut all, key, what, &mut asked.types);
     }
     make(&mut all, &asked, next_id);
     // Methods with types of their own came with the types above.
@@ -246,51 +270,121 @@ fn written(prog: &mut Program, next_id: &mut usize) -> Result<Vec<check::Unused>
     funcs.sort();
     for key in funcs {
         let what = Of::Func(&templates.funcs[key]);
-        let one = stand_ins(&mut all, key, what);
-        asked.funcs.push(one);
+        stand_ins(&mut all, key, what, &mut asked.funcs);
     }
     make(&mut all, &asked, next_id);
-    let checked = check::check(&all, *next_id)?;
+    let checked = check::check(&all, *next_id).map_err(|d| hint(d, prog))?;
     prog.used_by_marks.extend(checked.used_imports);
     Ok(checked.unused)
 }
 
-/// The copy of `what` for types that nothing is known about, which are added
-/// to the program.
-fn stand_ins(all: &mut Program, key: &str, what: Of) -> Wanted {
+/// Adds the copy of `what` for types that nothing is known about, which are
+/// added to the program; or, for a `T: Number`, one for each number.
+fn stand_ins(all: &mut Program, key: &str, what: Of, asked: &mut Vec<Wanted>) {
     let module = what.module();
-    let mut given = Vec::new();
-    let mut shown = Vec::new();
-    for p in what.params() {
-        let name = format!("{}{UNSHOWN}{}{UNSHOWN}", p.name, last(key));
-        shown.push(qualify(module, &name));
-        given.push(TypeExpr::Named(name.clone(), p.span));
-        all.types.push(TypeDecl {
-            module: module.to_string(),
-            name,
-            name_span: p.span,
-            fields: Vec::new(),
-            cases: None,
-            sensitive: false,
-            private: false,
-            is_mark: false,
-            marks: Vec::new(),
-            generics: Vec::new(),
-            of: None,
-            // It has what its type must have.
-            implements: p.needs.iter().cloned().collect(),
-            interface: None,
-        });
-    }
+    let same = |m: &str, n: &str, name: &str| m == module && n == name;
+    let own = |name: &str| {
+        all.types.iter().any(|t| same(&t.module, &t.name, name))
+            || all.templates.types.contains_key(&qualify(module, name))
+    };
+    let allowed = |p: &TypeParam| ability(&p.needs, own).map(|(_, types)| types);
+    let allowed: Vec<_> = what.params().iter().map(allowed).collect();
+    let rounds = allowed.iter().flatten().map(|a| a.len()).max().unwrap_or(1);
     let name = match what {
         Of::Func(f) => &f.name,
         _ => last(key),
     };
-    Wanted {
-        of: key.to_string(),
-        given,
-        name: copy_name(name, &shown),
+    for round in 0..rounds {
+        let mut given = Vec::new();
+        let mut shown = Vec::new();
+        for (p, allowed) in what.params().iter().zip(&allowed) {
+            if let Some(types) = allowed {
+                let one = types[round % types.len()];
+                shown.push(one.to_string());
+                given.push(TypeExpr::Named(one.into(), p.span));
+                continue;
+            }
+            let name = format!("{}{UNSHOWN}{}{UNSHOWN}", p.name, last(key));
+            shown.push(qualify(module, &name));
+            given.push(TypeExpr::Named(name.clone(), p.span));
+            if round > 0 {
+                continue;
+            }
+            all.types.push(TypeDecl {
+                module: module.to_string(),
+                name,
+                name_span: p.span,
+                fields: Vec::new(),
+                cases: None,
+                sensitive: false,
+                private: false,
+                is_mark: false,
+                marks: Vec::new(),
+                generics: Vec::new(),
+                of: None,
+                // It has what its type must have.
+                implements: p.needs.iter().cloned().collect(),
+                interface: None,
+            });
+        }
+        asked.push(Wanted {
+            of: key.to_string(),
+            given,
+            name: copy_name(name, &shown),
+        });
     }
+}
+
+/// A mistake in generic code about a `T` that nothing is asked of: says what
+/// to ask.
+fn hint(d: Diag, prog: &Program) -> Diag {
+    let t = &prog.templates;
+    let params = t.types.values().flat_map(|t| &t.generics);
+    let methods = t.methods.values().flatten().chain(t.funcs.values());
+    let params = params.chain(methods.flat_map(|f| &f.generics));
+    let mut free: Vec<&str> = params
+        .filter(|p| p.needs.is_none())
+        .map(|p| p.name.as_str())
+        .collect();
+    free.sort();
+    free.dedup();
+    for p in free {
+        let any = |name: &str| {
+            let (_, types, what) = ABILITIES.iter().find(|a| a.0 == name).expect("one of them");
+            format!(
+                "`{p}` can be any type here: to {what}, write `[{p}: {name}]` ({})",
+                types.join(", ")
+            )
+        };
+        let has = |text: String| d.msg.contains(&text);
+        if has(format!("a Map key can't be {p}")) {
+            return d.help(any("Key"));
+        }
+        if has(format!("cannot be used with {p} and")) || has(format!("and {p}")) {
+            let compares = ["`<`", "`<=`", "`>`", "`>=`"];
+            let compares = compares.iter().any(|o| d.msg.starts_with(o));
+            return d.help(any(if compares { "Ordered" } else { "Number" }));
+        }
+        if let Some(name) = d.msg.strip_prefix(&format!("{p} has no method `")) {
+            let name = name.trim_end_matches('`').to_string();
+            let named = |f: &&Func| f.method.as_ref().is_some_and(|m| m.name == name);
+            let of = |t: &&TypeDecl| {
+                let mine = |f: &&Func| {
+                    f.module == t.module && f.method.as_ref().is_some_and(|m| m.owner == t.name)
+                };
+                t.interface.is_some() && prog.funcs.iter().filter(mine).any(|f| named(&f))
+            };
+            let help = match prog.types.iter().find(of) {
+                Some(i) => format!("`{p}` can be any type here: ask for one that has it, `[{p}: {}]`", i.name),
+                None => format!("`{p}` can be any type here: say what it must have, `interface Named {{ fn {name}(self) -> String }}`, then ask for one that does, `[{p}: Named]`"),
+            };
+            return d.help(help);
+        }
+        if has(format!("cannot put {p} into")) {
+            return d.help(format!("`{p}` can be any type here: `[{p}: Ordered]` has only numbers and text; or ask for an interface with a function that gives the text"));
+        }
+    }
+    d
 }
 
 /// Checks the program, making the copies its generic code needs.

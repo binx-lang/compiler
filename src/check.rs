@@ -2533,6 +2533,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             c.in_mark = f.method.as_ref().and_then(|m| m.mark);
             c.check_func(f).map_err(|d| match c.in_mark {
                 Some(i) => crate::marks::said_of(d, &prog.marked[i]),
+                // Said once for any `T`, or for the types that don't do.
+                None if copy && !f.name.contains(generics::UNSHOWN) => {
+                    let msg = format!("{} (in `{}`)", d.msg, f.shown());
+                    Diag { msg, ..d }
+                }
                 None => d,
             })?;
             // A copy's warnings are its generic function's, said once.
@@ -3134,6 +3139,9 @@ impl Checker {
     fn copied_type(&mut self, key: &str, given: Vec<Type>, span: Span) -> R<Type> {
         let templates = self.templates.clone();
         let t = &templates.types[key];
+        if given.len() == t.generics.len() {
+            self.allowed(Of::Type(t), &given, span)?;
+        }
         if given.len() != t.generics.len() {
             let names: Vec<&str> = t.generics.iter().map(|p| p.name.as_str()).collect();
             return Err(Diag::new(
@@ -3378,6 +3386,12 @@ impl Checker {
                         }
                     }
                 }
+                // `MemoryStore()` where a `Store[Order]` goes.
+                if let Of::Type(t) = what {
+                    for i in &t.implements {
+                        self.learn(i, want, params, &mut found);
+                    }
+                }
             }
         }
         let mut given = Vec::new();
@@ -3406,6 +3420,7 @@ impl Checker {
             };
             given.push(t);
         }
+        self.allowed(what, &given, name_span)?;
         if let Of::Func(f) = what {
             let types: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
             let name = generics::copy_name(&f.name, &types);
@@ -3463,6 +3478,61 @@ impl Checker {
                 copy
             }
         })
+    }
+
+    /// Whether the types `given` have what `what` asks of each: `T: Priced`.
+    fn allowed(&mut self, what: Of, given: &[Type], span: Span) -> R<()> {
+        for (p, t) in what.params().iter().zip(given) {
+            let (Some(needs), module) = (&p.needs, what.module()) else {
+                continue;
+            };
+            let own = |name: &str| {
+                let key = qualify(module, name);
+                self.struct_ids.contains_key(&key)
+                    || self.enum_ids.contains_key(&key)
+                    || self.templates.types.contains_key(&key)
+            };
+            let of = what.name();
+            let shown = self.tn(t);
+            if let Some((name, types)) = generics::ability(&p.needs, own) {
+                if !types.contains(&shown.as_str()) {
+                    return Err(Diag::new(
+                        format!("`{of}` needs a {name}, but this is {shown}"),
+                        span,
+                    )
+                    .help(format!("a {name} is one of {}", types.join(", "))));
+                }
+                continue;
+            }
+            let Type::Enum(eid) =
+                self.in_template(module, what.params(), given, |c| c.resolve(needs))?
+            else {
+                continue; // said where it's declared
+            };
+            if *t != Type::Enum(eid) && !self.has_interface(t, eid) {
+                let i = bare(&self.enums[eid].name).to_string();
+                return Err(Diag::new(
+                    format!("`{of}` needs a type that implements `{i}`, but {shown} doesn't"),
+                    span,
+                )
+                .help(self.say_implements(t, &i)));
+            }
+        }
+        Ok(())
+    }
+
+    /// How to say that `t` implements `interface`.
+    fn say_implements(&self, t: &Type, interface: &str) -> String {
+        let shown = self.tn(t);
+        match t {
+            Type::Struct(sid) if self.structs[*sid].module == self.module => format!(
+                "say that it does, and give it the functions of `{interface}`: `type {} implements {interface} {{`",
+                bare(&shown)
+            ),
+            _ => format!(
+                "from here, give it the functions of `{interface}`: `extend {shown} implements {interface} {{ ... }}`"
+            ),
+        }
     }
 
     /// An argument that says nothing about a `T`, but takes it from the
@@ -3545,8 +3615,9 @@ impl Checker {
                     self.learn(x, t, params, found);
                 }
             }
-            (TypeExpr::App(_, given, _), Type::Struct(_) | Type::Enum(_)) => {
-                if let Some((_, types)) = self.copy_of.get(t) {
+            (TypeExpr::App(name, given, _), Type::Struct(_) | Type::Enum(_)) => {
+                let same = |of: &str| generics::last(of) == generics::last(name);
+                if let Some((_, types)) = self.copy_of.get(t).filter(|(of, _)| same(of)) {
                     for (x, t) in given.iter().zip(types) {
                         self.learn(x, t, params, found);
                     }
@@ -5013,6 +5084,7 @@ impl Checker {
                     (Type::Float, Type::Int) => format!("`{x}.to_int() ?? 0` (it drops the decimals), or declare it as Float"),
                     (Type::Int, Type::Float) => format!("`{x}.to_float()`"),
                     (Type::Int, Type::Decimal) => format!("`{x}.to_decimal()`"),
+                    (_, Type::Enum(eid)) if self.interfaces.contains_key(eid) => self.say_implements(&t, bare(&self.enums[*eid].name)),
                     _ => format!("BinX never converts types on its own: convert the value, or change the declared type to {}", self.tn(&t)),
                 };
                 Err(d.help(help))
@@ -8272,6 +8344,19 @@ impl Checker {
             return Err(Diag::new("this value is always none", scrut.span).help(
                 "`match` on a value that can hold something, like a variable of type `Int?`",
             ));
+        }
+        if let Type::Enum(eid) = &st {
+            let hidden = arms
+                .iter()
+                .any(|a| matches!(&a.pat, Pattern::Case(_, n) if n.iter().any(|n| n == "$v")));
+            if self.interfaces.contains_key(eid) && !hidden {
+                let i = bare(&self.enums[*eid].name);
+                return Err(Diag::new(
+                    format!("a `{i}` can be any type that implements it, so `match` can't list them"),
+                    scrut.span,
+                )
+                .help(format!("add a function to `{i}`, and let each type give its own answer; or use an `enum`, whose cases are all known")));
+            }
         }
         let mut branches = Vec::new();
         for (i, arm) in arms.iter().enumerate() {

@@ -213,9 +213,18 @@ pub fn put(prog: &mut Program, all: &HashMap<usize, Put>, next_id: &mut usize) {
     if all.is_empty() {
         return;
     }
+    // A copy of a generic interface has its cases one check later: a value
+    // for one of them waits for it.
+    let mut known = std::collections::HashSet::new();
+    for t in prog.types.iter().filter(|t| t.interface.is_some()) {
+        for c in t.cases.iter().flatten() {
+            known.insert(qualify(&t.module, &format!("{}#{}", t.name, c.name)));
+        }
+    }
     let mut done = std::collections::HashSet::new();
     each_expr_mut(prog, &mut |e| {
-        let Some(put) = all.get(&e.id).filter(|_| done.insert(e.id)) else {
+        let put = all.get(&e.id).filter(|p| known.contains(&p.case));
+        let Some(put) = put.filter(|_| done.insert(e.id)) else {
             return;
         };
         let span = e.span;
