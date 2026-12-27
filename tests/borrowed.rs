@@ -99,6 +99,9 @@ fn main() {
     let total = code(&asm, "Order$total");
     assert!(total.contains("$total$look:"), "{total}");
     assert!(!total.contains("_bx_release"), "{total}");
+    // It calls nothing: no look at the stack's room, no frame.
+    assert!(!total.contains("_bx_morestack"), "{total}");
+    assert!(!total.contains("ldp x29"), "{total}");
     let sum = code(&asm, "add_up");
     assert!(sum.contains("$total$look\n"), "{sum}");
     assert!(sum.contains("$triple$look\n"), "{sum}");

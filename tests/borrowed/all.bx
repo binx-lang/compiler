@@ -189,6 +189,26 @@ fn fails(depth: Int, held: List[String], at: Int) -> Int {
   fails(depth - 1, fresh(depth + 3), at) + held.len()
 }
 
+// Calls nothing, so it has no frame of its own; its callers do.
+fn pick(sizes: List[Int], at: Int, a: Int, b: Int, c: Int, d: Int) -> Int {
+  var n = sizes[at] + a * b
+  if n > c {
+    n -= d
+  }
+  n
+}
+
+fn picks(depth: Int, held: List[String]) -> Int {
+  if depth == 0 {
+    return pick([1, 2, held.len()], held.len(), 1, 2, 3, 4)
+  }
+  picks(depth - 1, fresh(depth + 3)) + held.len()
+}
+
+fn crashes_deep(out: Channel[Int]) {
+  out.send(picks(20, fresh(5)))
+}
+
 fn crashes(out: Channel[Int]) {
   out.send(fails(20, fresh(5), 100))
 }
@@ -256,7 +276,12 @@ fn main() {
   // What waits when a function crashes comes back too.
   let numbers: Channel[Int] = channel(1)
   let start = process.memory()
+  print(pick([10, 20], 1, 2, 3, 25, 6))
   for _i in 0..50 {
+    match (spawn crashes_deep(numbers)).wait() {
+      Crashed(why) -> assert(why.contains("the list has 3 items"), why)
+      _ -> print("it should crash")
+    }
     match (spawn crashes(numbers)).wait() {
       Crashed(why) -> assert(why.contains("out of bounds"), why)
       _ -> print("it should crash")

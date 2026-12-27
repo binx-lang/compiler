@@ -138,6 +138,8 @@ pub fn generate(
         small: small_functions(prog, chk),
         opened: 0,
         looks: HashMap::new(),
+        frameless: false,
+        no_frameless: false,
         giving: None,
         ends: HashSet::new(),
         settled: Vec::new(),
@@ -427,6 +429,11 @@ struct Gen<'a> {
     /// Functions that only look at some of their arguments (bit i: argument
     /// i), by symbol: see `lookers`.
     looks: HashMap<String, u32>,
+    /// The function being generated calls nothing and needs no frame: its
+    /// values live in registers a call could overwrite (see `entrance`).
+    frameless: bool,
+    /// Every function gets a frame.
+    no_frameless: bool,
     /// `x = f(x, ...)`: the place and the argument to hand over (see `give`).
     giving: Option<(Expr, *const Expr)>,
     /// What this function gives back when it ends here: a variable among
@@ -1040,7 +1047,8 @@ impl<'a> Gen<'a> {
         } else {
             &[]
         };
-        (19..=26u8)
+        let saved = if self.frameless { 0..0 } else { 19..27u8 };
+        saved
             .chain(leaf.iter().copied())
             .find(|r| busy & (1 << r) == 0)
     }
@@ -1640,6 +1648,18 @@ impl<'a> Gen<'a> {
         self.borrow_into("x0", e);
     }
 
+    /// The same, for looking into it: the register it's in now (the
+    /// variable's own, or x0).
+    fn borrowed_reg(&mut self, e: &Expr) -> String {
+        if let ExprKind::Var(name) = &e.kind {
+            if let Some(r) = self.regs[self.lookup(name)] {
+                return format!("x{r}");
+            }
+        }
+        self.borrow(e);
+        "x0".to_string()
+    }
+
     /// The same, in `reg`, touching no other register.
     fn borrow_into(&mut self, reg: &str, e: &Expr) {
         match &e.kind {
@@ -1704,7 +1724,46 @@ impl<'a> Gen<'a> {
     /// The code of `f`, whose caller keeps the arguments in `looks`. Or
     /// (`pass_on`) the one that owns them all, and calls that code: it keeps
     /// those in `looks` meanwhile, and hands over the others.
+    ///
+    /// One that turns out to call nothing, and to hold nothing it has to let
+    /// go of, is written a second time without a frame: no look at the
+    /// stack's room, no registers to save. Only an error in it makes one
+    /// (in the red zone every stack has), so the crash finds its caller.
     fn entrance(&mut self, f: &Func, looks: u32, pass_on: bool) -> String {
+        let label_n = self.label_n;
+        match self.entrance_as(f, looks, pass_on, false) {
+            Ok(code) => code,
+            Err(()) => {
+                self.label_n = label_n;
+                (self.leaf, self.frameless) = (true, true);
+                let code = self.entrance_as(f, looks, pass_on, true);
+                (self.leaf, self.frameless) = (false, false);
+                match code {
+                    Ok(code) => code,
+                    Err(()) => self.framed(f, looks, pass_on),
+                }
+            }
+        }
+    }
+
+    /// `entrance`, for a function that needs its frame after all: more values
+    /// than there are registers.
+    fn framed(&mut self, f: &Func, looks: u32, pass_on: bool) -> String {
+        let cov = self.no_frameless;
+        self.no_frameless = true;
+        let code = self.entrance_as(f, looks, pass_on, false);
+        self.no_frameless = cov;
+        code.expect("with a frame, any function can be written")
+    }
+
+    /// `Err`: it should be written the other way, with a frame or without.
+    fn entrance_as(
+        &mut self,
+        f: &Func,
+        looks: u32,
+        pass_on: bool,
+        frameless: bool,
+    ) -> Result<String, ()> {
         self.reserve = crate::regprio::reserve(&f.body);
         let std = self.std_modules.iter().any(|m| *m == f.module);
         // `@unchecked(overflow)` / `@unchecked(bounds)`: one kind of check
@@ -1793,6 +1852,16 @@ impl<'a> Gen<'a> {
             }
         }
 
+        let calls_nothing = self.max_depth == 0
+            && self.slow_paths.is_empty()
+            && !self.slots.contains(&true)
+            && !self.body.contains("    bl");
+        // (`--coverage` numbers each line as it's written: once.)
+        let can = calls_nothing && !self.no_frameless && self.cov.is_none() && f.name != "main";
+        if frameless && !(can && self.regs.iter().all(|r| r.is_some())) || !frameless && can {
+            return Err(());
+        }
+
         // Callee-saved registers used for slots are saved after the slots.
         let save_off = 16 + 8 * self.slots.len();
         let saved: Vec<usize> = (19..=26usize)
@@ -1845,14 +1914,14 @@ impl<'a> Gen<'a> {
         }
         let _ = writeln!(out, ".p2align 2\n{sym}:");
         if self.choose(f, look, &mut out) {
-            return out;
+            return Ok(out);
         }
         // Stack check: frame + temporaries (+ the exit sequence's one push).
         // `--like-c` stacks are fixed, so there is nothing to check.
         let need = frame + 16 * (self.max_depth + 2);
         let ok = self.label("stk");
         let more = self.label("more");
-        let check = !self.like_c;
+        let check = !self.like_c && !frameless;
         if check {
             out.push_str("    ldr x9, [x28]\n");
             if need <= 4095 {
@@ -1870,7 +1939,8 @@ impl<'a> Gen<'a> {
         } else {
             let _ = writeln!(out, "{ok}:");
         }
-        if frame <= 504 {
+        if frameless {
+        } else if frame <= 504 {
             let _ = writeln!(out, "    stp x29, x30, [sp, #-{frame}]!");
         } else {
             if frame <= 4095 {
@@ -1885,7 +1955,9 @@ impl<'a> Gen<'a> {
             }
             out.push_str("    stp x29, x30, [sp]\n");
         }
-        out.push_str("    mov x29, sp\n");
+        if !frameless {
+            out.push_str("    mov x29, sp\n");
+        }
         out.push_str(&save_regs("stp"));
         // Reference slots start empty so overwriting/releasing them is always safe.
         for (k, &r) in self.slots.iter().enumerate().skip(f.params.len()) {
@@ -1927,7 +1999,8 @@ impl<'a> Gen<'a> {
         if self.max_depth > 0 || !refs.is_empty() {
             epi.push_str("    mov sp, x29\n");
         }
-        if frame <= 504 {
+        if frameless {
+        } else if frame <= 504 {
             let _ = writeln!(epi, "    ldp x29, x30, [sp], #{frame}");
         } else {
             epi.push_str("    ldp x29, x30, [sp]\n");
@@ -2008,6 +2081,9 @@ impl<'a> Gen<'a> {
                 Trap::Byte => "Lmsg_bounds",
             };
             let _ = writeln!(out, "{label}:");
+            if frameless {
+                out.push_str("    stp x29, x30, [sp, #-16]!\n    mov x29, sp\n");
+            }
             if let Trap::ReadBounds(at, len, w) = kind {
                 let _ = writeln!(
                     out,
@@ -2094,7 +2170,7 @@ impl<'a> Gen<'a> {
         if (need > 4095 || self.big_types) && !crate::target::x86_64() {
             out = far_offsets(&out);
         }
-        self.long_branches(out)
+        Ok(self.long_branches(out))
     }
 
     /// Conditional branches reach ±1 MB (`tbz`/`tbnz`: ±32 KB), and error and
@@ -3599,10 +3675,15 @@ impl<'a> Gen<'a> {
                     self.emit(format!("mov x0, x{r}"));
                 }
                 Callee::Len => {
-                    let owned = self.base(recv);
-                    self.push_owned(owned);
-                    self.emit("ldr x0, [x0, #16]");
-                    self.drop_base(owned);
+                    if self.can_borrow(recv) {
+                        let at = self.borrowed_reg(recv);
+                        self.emit(format!("ldr x0, [{at}, #16]"));
+                    } else {
+                        let owned = self.base(recv);
+                        self.push_owned(owned);
+                        self.emit("ldr x0, [x0, #16]");
+                        self.drop_base(owned);
+                    }
                 }
                 Callee::Push => {
                     let Type::List(item) = self.ty(recv) else {
@@ -3984,9 +4065,9 @@ impl<'a> Gen<'a> {
                 }
             },
             ExprKind::Field { base, name, .. } if self.can_borrow(base) => {
-                self.borrow(base);
+                let at = self.borrowed_reg(base);
                 let (fi, fref) = self.field_index(self.ty(base), name);
-                self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * fi));
+                self.emit(format!("ldr x0, [{at}, #{}]", 16 + 8 * fi));
                 if fref {
                     self.retain_x0();
                 }
