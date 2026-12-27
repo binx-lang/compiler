@@ -401,7 +401,7 @@ fn main() {
   print(json.encode(nothing()))
 }
 
-// case: use either all named arguments or none
+// case: the values with a name come last
 type User {
   name: String
   age: Int
@@ -1014,4 +1014,63 @@ type Truck {
 fn main() {
   let t = Truck(stops: 3)
   t.drive()
+}
+
+// case: field `id` is given twice
+type Order {
+  id: Int
+  city: String = "Montreal"
+}
+
+fn main() {
+  let o = Order(5, id: 6)
+  print(o.city)
+}
+
+// case: `Order` has no field `town`
+type Order {
+  id: Int
+  city: String = "Montreal"
+}
+
+fn main() {
+  let o = Order(5, "Laval", town: "Longueuil")
+  print(o.city)
+}
+
+// case: `Invalid` is a kind of failure: look at it with `match`
+fn read(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("below zero")
+  }
+  n
+}
+
+fn main() {
+  let n = read(-1) catch e {
+    if e.kind == Invalid {
+      print("no")
+    }
+    0
+  }
+  print("{n}")
+}
+
+// case: `unix` is a method of `Time`, not a function
+import time
+
+fn main() {
+  let t = time.unix(5)
+  print("{t.unix()}")
+}
+
+// case: unknown type `process.Process`
+import process
+
+fn wait(p: process.Process) {
+  let _ = p.wait()
+}
+
+fn main() {
+  wait(process.self())
 }

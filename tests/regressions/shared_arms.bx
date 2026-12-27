@@ -1,0 +1,126 @@
+/*
+  Several patterns with one answer, `"sat", "sun" -> ...`, and values in
+  order followed by named ones, `Order(5, city: "Laval")`. As in PHP.
+*/
+
+enum Shape {
+  Circle(r: Int)
+  Square(side: Int, color: String)
+  Empty
+  Nothing
+}
+
+type Order {
+  id: Int
+  city: String = "Montreal"
+  cents: Int = 0
+  notes: List[String] = []
+}
+
+type Point {
+  x: Int
+  y: Int
+}
+
+fn day(name: String) -> String {
+  match name {
+    "sat", "sun" -> "weekend"
+    "mon",
+    "tue" -> {
+      let word = "early"
+      "{word} in the week"
+    }
+    _ -> "a day"
+  }
+}
+
+fn size(n: Int) -> String {
+  match n {
+    0, 1, -1 -> "small"
+    2 -> "two"
+    _ -> "big"
+  }
+}
+
+fn round(s: Shape) -> Bool {
+  match s {
+    Circle(_) -> true
+    Square(_, _), Empty, Nothing -> false
+  }
+}
+
+fn known(text: String?) -> String {
+  match text {
+    some(t) -> match t {
+      "a", "b" -> "a or b"
+      _ -> t
+    }
+    none -> "none"
+  }
+}
+
+fn both(b: Bool) -> Int {
+  match b {
+    true, false -> 7
+  }
+}
+
+fn order(id: Int) -> Int! {
+  match id {
+    0 -> return NotFound("no order")
+    1 -> return Invalid("not that one")
+    2 -> return Conflict("busy")
+    _ -> id
+  }
+}
+
+fn whose(id: Int) -> String {
+  let n = order(id) catch e {
+    return match e.kind {
+      NotFound, Invalid -> "yours"
+      _ -> "ours"
+    }
+  }
+  "{n}"
+}
+
+// The shared body has everything of its own: closures, loops, lists.
+fn busy(name: String) -> Int {
+  var total = 0
+  match name {
+    "x", "y", "z" -> {
+      let add = fn(n: Int) -> Int => n + name.len()
+      for i in 0..3 {
+        total += add(i)
+      }
+      assert_eq(total, 6)
+      var seen: List[String] = []
+      seen.push(name)
+      total += seen.len()
+    }
+    _ -> total = -1
+  }
+  total
+}
+
+fn main() {
+  print("{day("sat")}, {day("sun")}, {day("mon")}, {day("tue")}, {day("wed")}")
+  print("{size(0)} {size(1)} {size(-1)} {size(2)} {size(3)}")
+  print("{round(Circle(2))} {round(Square(2, "red"))} {round(Empty)} {round(Nothing)}")
+  print("{known("a")}, {known("b")}, {known("c")}, {known(none)}")
+  print("{both(true)} {both(false)}")
+  print("{whose(0)} {whose(1)} {whose(2)} {whose(3)}")
+  print("{busy("x")} {busy("y")} {busy("z")} {busy("w")}")
+
+  let a = Order(5, city: "Laval")
+  let b = Order(6, "Gatineau", notes: ["fragile"])
+  let c = Order(7, notes: ["late"], cents: 525)
+  print("{a.id} {a.city} {a.cents} {a.notes.len()}")
+  print("{b.id} {b.city} {b.cents} {b.notes[0]}")
+  print("{c.id} {c.city} {c.cents} {c.notes[0]}")
+  let p = Point(1, y: 2)
+  match Square(3, color: "blue") {
+    Square(side, color) -> print("{p.x} {p.y} {side} {color}")
+    Circle(_), Empty, Nothing -> print("no")
+  }
+}

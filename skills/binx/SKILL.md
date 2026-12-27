@@ -111,6 +111,14 @@ fn describe(p: Payment) -> String {
   }
 }
 
+// Several patterns with one answer: commas, and no names in them.
+fn hours(day: String) -> String {
+  match day {
+    "sat", "sun" -> "10 to 4"
+    _ -> "9 to 6"
+  }
+}
+
 // `T?` is a value or `none`; read it with `??` or `match`.
 fn city_of(cities: Map[Int, String], id: Int) -> String {
   cities[id] ?? "unknown"

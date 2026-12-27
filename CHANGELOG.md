@@ -6,6 +6,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Several patterns with one answer** ([docs](docs/language.md#match)): `"sat", "sun" -> "weekend"`, as in PHP's `match`. Each needed an arm of its own, with the same code.
+- **Values in order, then by name** ([docs](docs/language.md#your-own-types)): `Order(5, city: "Laval")`, as in PHP. It was all with names, or none.
+- **`binx check --fix` takes unused names out of `import models.{Order, Line}`**, and the line when none is left.
+- **Clearer errors** where people coming from other languages trip: `time.unix(5)` says `time.from_unix(...)`; `if e.kind == Invalid` says to use `match`; `v -> ...` for "everything else" says `_`; `shop.Cash ->` says `Cash`; `process.Process` says `Process`; `db.execute("... {id}")` says which functions take the values like that.
 - **Changing a value inside a Map or a list no longer copies it**: `var lines = by_city[city] ?? []`, `lines.push(order)`, `by_city[city] = lines` takes the list out and puts it back. Grouping 40,000 values took 17 seconds, and takes 1 ms. The same for a function that starts with `var out = xs`: 40,000 calls of `m = put(m, k)` went from 15 seconds to 1 ms. ([how it works](docs/memory.md))
 - **`let id = db.transaction(fn(tx) -> Int! { ... })`** ([docs](docs/sqlite.md#transactions)): a transaction gives what its function gives, like Laravel's `DB::transaction`. One that gives nothing is written as before.
 - **Fixed: a statement that failed on `sqlite.pool` kept its connection** until its process ended. After as many failures as the pool has connections (32 duplicate inserts on one kept-alive web connection), every call to the database waited for ever.

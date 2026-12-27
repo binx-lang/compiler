@@ -2032,6 +2032,8 @@ fn failures_at(file: &Path, rev: &str) -> Vec<failures::FnReport> {
 /// in file offsets. Fixes that can't be applied safely are skipped.
 fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
     let mut out: HashMap<PathBuf, Vec<(usize, usize, String)>> = HashMap::new();
+    // The names to take out of each `{...}` of an import, by where it opens.
+    let mut names: HashMap<(PathBuf, usize), Vec<usize>> = HashMap::new();
     for u in &l.unused {
         let f = l.sm.file_at(u.diag.span.start);
         let text = &f.text;
@@ -2042,6 +2044,14 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
                 .map(|s| whole_lines(text, local(*s), ""))
                 .collect(),
             check::Fix::DeleteImport(s) => whole_lines(text, local(*s), "import").map(|e| vec![e]),
+            check::Fix::DeleteName(s) => {
+                let at = local(*s).0;
+                if let Some(open) = text[..at].rfind('{') {
+                    let key = (PathBuf::from(&f.path), open);
+                    names.entry(key).or_default().push(at);
+                }
+                None
+            }
             check::Fix::Rename { span, to } => {
                 let (a, b) = local(*span);
                 Some(vec![(a, b, to.clone())])
@@ -2053,7 +2063,44 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
             out.entry(PathBuf::from(&f.path)).or_default().extend(e);
         }
     }
+    for ((path, open), gone) in names {
+        let file = l.sm.files.iter().find(|f| Path::new(&f.path) == path);
+        if let Some(e) = file.and_then(|f| without_names(&f.text, open, &gone)) {
+            out.entry(path).or_default().push(e);
+        }
+    }
     out
+}
+
+/// `import models.{Order, Line}` without the names that start at `gone`; the
+/// whole line goes when no name is left. A list with comments is left to the
+/// person: whose comment is it?
+fn without_names(text: &str, open: usize, gone: &[usize]) -> Option<(usize, usize, String)> {
+    let close = open + text[open..].find('}')?;
+    let inside = &text[open + 1..close];
+    if inside.contains("//") || inside.contains("/*") {
+        return None;
+    }
+    let mut at = open + 1;
+    let mut kept = Vec::new();
+    for part in inside.split(',') {
+        if !gone.iter().any(|g| (at..at + part.len()).contains(g)) {
+            kept.push(part);
+        }
+        at += part.len() + 1;
+    }
+    if kept.iter().all(|p| p.trim().is_empty()) {
+        let line = text[..open].rfind('\n').map_or(0, |p| p + 1);
+        return whole_lines(text, (line, close + 1), "");
+    }
+    // One name per line keeps its lines.
+    let list = if inside.contains('\n') {
+        kept.join(",")
+    } else {
+        let names: Vec<&str> = kept.iter().map(|p| p.trim()).collect();
+        names.join(", ")
+    };
+    Some((open + 1, close, list))
 }
 
 /// Parentheses around a calculation written over several lines, each on a line

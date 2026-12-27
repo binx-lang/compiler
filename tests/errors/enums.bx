@@ -198,3 +198,68 @@ fn main() {
     _ -> print("elsewhere")
   }
 }
+
+// case: `other` is not a pattern
+enum Pay {
+  Cash
+  Card(last: String)
+}
+
+fn main() {
+  let p = Cash
+  match p {
+    Cash -> print("cash")
+    other -> print("{other}")
+  }
+}
+
+// case: `n` is not a pattern
+fn main() {
+  match 2 + 3 {
+    1 -> print("one")
+    n -> print("{n}")
+  }
+}
+
+// case: a `match` names a case without `shop.`
+import shop
+
+fn name(p: shop.Pay) -> String {
+  match p {
+    shop.Cash -> "cash"
+    _ -> "card"
+  }
+}
+
+fn main() {
+  print(name(shop.Cash))
+}
+
+// case: several patterns are separated by commas
+fn main() {
+  match "sat" {
+    "sat" | "sun" -> print("weekend")
+    _ -> print("a day")
+  }
+}
+
+// case: `last` would have a value only for one of these patterns
+enum Pay {
+  Cash
+  Card(last: String)
+}
+
+fn main() {
+  let p = Cash
+  match p {
+    Card(last), Cash -> print(last)
+  }
+}
+
+// case: `x` would have a value only for one of these patterns
+fn main() {
+  let n = [5].first()
+  match n {
+    some(x), none -> print("{x}")
+  }
+}

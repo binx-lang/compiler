@@ -1343,7 +1343,7 @@ MapLit     = "{" { NL } [ Entry { { NL } "," { NL } Entry } [ { NL } "," ] ] { N
 Entry      = Expr ":" Expr ;
 IfExpr     = "if" CondExpr Block [ { NL } "else" ( IfExpr | Block ) ] ;
 MatchExpr  = "match" CondExpr Open { { NL } Arm } { NL } "}" ;  (* at least one Arm *)
-Arm        = Pattern "->" ( Block | ArmStatement ) [ "," ] ;
+Arm        = Patterns "->" ( Block | ArmStatement ) [ "," ] ;
 Closure    = "fn" "(" [ CParam { "," CParam } [ "," ] ] ")" [ "->" Type ]
              ( "=>" { NL } Expr | Block ) ;
 CParam     = IDENT [ ":" Type ] ;
@@ -1634,7 +1634,7 @@ method calls on values from calls to another module's function
 
 ```
 MatchExpr = "match" CondExpr Open { { NL } Arm } { NL } "}" ;
-Arm       = Pattern "->" ( Block | ArmStatement ) [ "," ] ;
+Arm       = Patterns "->" ( Block | ArmStatement ) [ "," ] ;
 ```
 
 - The scrutinee is parsed in condition mode.
@@ -1821,6 +1821,7 @@ browser's smaller stack, the limits are 50 levels and 200 steps.
 ## 10. Patterns
 
 ```
+Patterns = Pattern { "," { NL } Pattern } ;
 Pattern = "_"
         | "none"
         | "true" | "false"
@@ -1841,8 +1842,12 @@ Pattern = "_"
   `Name(a, b)` binds its fields in order; `_` skips one. The bindings are
   identifiers only. The names `ok` and `err` used to match results are case
   patterns to the grammar.
-- There are no alternatives (`1 | 2`), ranges, guards, or nested patterns,
-  and no qualified case names (`m.Case`).
+- **Several patterns**, separated by commas, share one arm: `"sat", "sun" ->`.
+  The arm means the same as one arm per pattern, in that order, each with the
+  same body. When there are several, none of them may bind a name (`_` is
+  allowed). A comma after the last one is an error.
+- There are no ranges, guards, or nested patterns, no `1 | 2`, and no
+  qualified case names (`m.Case`).
 
 ```binx
 fn main() {

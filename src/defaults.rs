@@ -3,7 +3,8 @@
 //! A type built by name can leave out the fields that have a default:
 //! `Order(total: 1200)` gives `city` its default. Built in order (without
 //! names), the fields at the end can be left out when all of them have a
-//! default: `Response(200, "saved")`. So a type can get a new field, with a
+//! default: `Response(200, "saved")`. The first in order and others by name
+//! works too: `Order(5, city: "Laval")`. So a type can get a new field, with a
 //! default and at the end, without breaking the code that builds it.
 //!
 //! A default is a fixed value, the same every time: literals, constants,
@@ -41,8 +42,11 @@ pub fn is_hidden(name: &str) -> bool {
 pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     // (module, type) -> its fields in order, with whether each has a default.
     let mut types: HashMap<(String, String), Vec<(String, bool)>> = HashMap::new();
-    let mut any = false;
     for t in &prog.types {
+        for c in t.cases.iter().flatten() {
+            let fields = c.fields.iter().map(|f| (f.name.clone(), false));
+            types.insert((t.module.clone(), c.name.clone()), fields.collect());
+        }
         if t.cases.is_some() {
             continue;
         }
@@ -51,11 +55,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
             .iter()
             .map(|f| (f.name.clone(), f.default.is_some()))
             .collect();
-        any |= fields.iter().any(|(_, d)| *d);
         types.insert((t.module.clone(), t.name.clone()), fields);
-    }
-    if !any {
-        return Ok(());
     }
 
     // What a default may name: the module's constants, types and enum cases.
@@ -195,6 +195,15 @@ fn fill(
     next_id: &mut usize,
     make: impl Fn(usize, String) -> Expr,
 ) {
+    // Some in order, then others by name, `Order(5, city: "Laval")`, as PHP
+    // has it: the first ones get their names here.
+    if let Some(k) = args.iter().position(|a| a.name.is_some()) {
+        if k <= fields.len() && args[k..].iter().all(|a| a.name.is_some()) {
+            for (a, (field, _)) in args[..k].iter_mut().zip(fields) {
+                a.name = Some((field.clone(), a.value.span));
+            }
+        }
+    }
     if !fields.iter().any(|(_, d)| *d) {
         return;
     }
