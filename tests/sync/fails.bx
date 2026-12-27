@@ -1,0 +1,16 @@
+/*
+  fails.bx: its output is a pipe, which no disk can keep: the sync fails,
+  and goes on failing.
+*/
+
+import fs
+
+fn main() -> ! {
+  let f = fs.create("/dev/stdout")
+  for i in 0..3 {
+    f.write_line("line {i}")
+    f.sync() catch e {
+      print(e.message)
+    }
+  }
+}

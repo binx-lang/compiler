@@ -1,0 +1,17 @@
+/*
+  sandboxed.bx: may only write to `data`.
+*/
+
+import fs
+
+fn main() -> ! {
+  let f = fs.create("data/orders.txt")
+  f.write_line("latte")
+  f.sync()
+  f.close()
+  fs.sync("data")
+  print("synced")
+  fs.sync("private/a.txt") catch e {
+    print(e.message)
+  }
+}

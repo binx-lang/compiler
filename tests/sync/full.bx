@@ -1,0 +1,40 @@
+/*
+  full.bx: with no free file number left, a sync says so, and works again
+  once there are some.
+*/
+
+import fs
+
+fn open_all() -> List[fs.File]! {
+  var all: List[fs.File] = []
+  while true {
+    let f = fs.open("/dev/null") catch _ {
+      return all
+    }
+    all.push(f)
+  }
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  let f = fs.create("{dir}/a.txt")
+  f.write_line("an order")
+  var all = open_all()
+
+  // None for the copy of the file, then one but none for the answer.
+  for _ in 0..3 {
+    f.sync() catch e {
+      print(e.message.replace(dir, ""))
+    }
+    let one = all.pop()
+    match one {
+      some(o) -> o.close()
+      none -> {}
+    }
+  }
+  for o in all {
+    o.close()
+  }
+  f.sync()
+  print("synced")
+}

@@ -32,6 +32,13 @@ extern fn bx_fs_read_line(fd: Int) -> String?
 extern fn bx_fs_read_chunk(fd: Int, max: Int) -> String?
 extern fn bx_fs_write_to(fd: Int, data: String) -> Bool
 extern fn bx_fs_close(fd: Int) -> Bool
+extern fn bx_fs_sync_file(fd: Int) -> Int
+extern fn bx_fs_sync_path(path: String) -> Int
+extern fn bx_fs_sync_end(from: Int, fd: Int, path: String) -> Int
+extern fn bx_fs_sync_simulated() -> Bool
+extern fn bx_time_sleep_register(ms: Int)
+extern fn bx_time_sleep_done()
+extern fn bx_park()
 extern fn bx_fs_read_bytes_all(path: String) -> Bytes?
 extern fn bx_fs_read_raw(path: String) -> Bytes?
 extern fn bx_fs_read_bytes(fd: Int, max: Int) -> Bytes?
@@ -109,7 +116,6 @@ type File {
     self.write_text(line + "\n")
   }
 
-  // Writes what is left and closes the file.
   // Moves to `pos` bytes from the file's start: the next read starts there.
   // For reading one part of a big file, in a process of its own for each
   // part. Not for gzip files, which can only be read from their start.
@@ -119,6 +125,17 @@ type File {
     }
   }
 
+  // Waits until everything written so far is really on the disk. Without
+  // it the system keeps it in memory for some seconds, and a power cut
+  // loses it (a crash of the program doesn't). It takes the disk some
+  // milliseconds, during which other processes run: once for many lines,
+  // not once per line. When it fails, treat the file as lost: the disk
+  // doesn't say which part it has.
+  fn sync(self) -> ! {
+    synced(bx_fs_sync_file(self.fd), self.fd, self.path)
+  }
+
+  // Writes what is left and closes the file.
   fn close(self) -> ! {
     if not bx_fs_close(self.fd) {
       return error(bx_os_take_error())
@@ -211,6 +228,32 @@ fn size(path: String) -> Int! {
 // rename, and nobody ever reads half a file.
 fn rename(from: String, to: String) -> ! {
   if not bx_fs_rename(from, to) {
+    return error(bx_os_take_error())
+  }
+}
+
+// Waits until the file at `path` is really on the disk, as `file.sync`. For
+// a folder: the names in it. A new name (from `create` or `rename`) is only
+// safe from a power cut once its folder is synced.
+fn sync(path: String) -> ! {
+  synced(bx_fs_sync_path(path), -1, path)
+}
+
+// Waits for the disk's answer, which comes from `from`.
+private fn synced(from: Int, fd: Int, path: String) -> ! {
+  if from >= 0 and bx_fs_sync_simulated() {
+    bx_time_sleep_register(1)
+    bx_park()
+    bx_time_sleep_done()
+  }
+  var done = from < 0 ? 0 : -1
+  while done < 0 {
+    done = bx_fs_sync_end(from, fd, path)
+    if done < 0 {
+      bx_park()
+    }
+  }
+  if done == 0 {
     return error(bx_os_take_error())
   }
 }
