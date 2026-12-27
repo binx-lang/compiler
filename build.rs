@@ -31,7 +31,10 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
 }
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+    // Asked when it runs, not when it was compiled: a build kept from another
+    // copy of the repository would look for that one.
+    let here = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    let root = Path::new(&here).join("runtime");
     let mut files = Vec::new();
     walk(&root.join("mbedtls"), &root, &mut files);
     walk(&root.join("monocypher"), &root, &mut files);
@@ -55,7 +58,7 @@ fn main() {
     let git = |args: &[&str]| {
         std::process::Command::new("git")
             .args(args)
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .current_dir(&here)
             .output()
             .ok()
             .filter(|o| o.status.success())
@@ -73,7 +76,7 @@ fn main() {
     );
     // Also on edits, for "+changes" (git status is quick).
     for f in [".git/HEAD", ".git/index", "src", "runtime", "std"] {
-        if Path::new(env!("CARGO_MANIFEST_DIR")).join(f).exists() {
+        if Path::new(&here).join(f).exists() {
             println!("cargo:rerun-if-changed={f}");
         }
     }
