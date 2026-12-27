@@ -1837,6 +1837,8 @@ struct Checker {
     /// body's last one, through `if` and `match`): a result there is
     /// returned as it is, not unwrapped and rebuilt.
     fn_tails: HashSet<usize>,
+    /// The branches just joined give a `!`, and one ends with nothing.
+    ends_missing: bool,
     /// `catch` expressions, and whether the value they handle is `!`.
     catches: Vec<(usize, bool)>,
     /// The pseudo-enum `error(...)` has before it meets a result type.
@@ -2064,6 +2066,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         drop_tails: Vec::new(),
         reserved_calls: Vec::new(),
         fn_tails: HashSet::new(),
+        ends_missing: false,
         catches: Vec::new(),
         err_any: 0,
         results: HashMap::new(),
@@ -5590,6 +5593,11 @@ impl Checker {
                 }
             };
             for (t, tail) in branches {
+                // `err(_) -> {}` beside `ok(_) -> save()`: it went well.
+                if tail.is_none() && *t == Type::Unit && self.result_of(&r) == Some(&Type::Unit) {
+                    self.ends_missing = true;
+                    continue;
+                }
                 if !self.fit_result(t, &r, *tail) {
                     return Err(Diag::new(
                         format!(
@@ -5750,6 +5758,9 @@ impl Checker {
             _ => self.num_want.take(),
         };
         let mut t = self.expr_inner(e, need_value)?;
+        if std::mem::take(&mut self.ends_missing) {
+            self.asked.ends.insert(e.id);
+        }
         if let Some(num) = num {
             self.types[e.id] = t.clone();
             let read = match num {

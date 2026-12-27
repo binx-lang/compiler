@@ -1,0 +1,176 @@
+// A branch that ends with nothing beside one that ends with a call that may
+// fail: `ok(_) -> inner()` and `err(_) -> {}`. The function then gave back
+// the failure it had just handled, or crashed.
+
+fn fail(n: Int) -> Int! {
+  if n > 0 {
+    return Invalid("no {n}")
+  }
+  n
+}
+
+fn inner() -> ! {
+  print("inner")
+}
+
+fn go(n: Int) -> ! {
+  match fail(n) {
+    ok(_) -> inner()
+    err(_) -> {}
+  }
+}
+
+fn print_it(n: Int) -> ! {
+  match fail(n) {
+    ok(_) -> inner()
+    err(e) -> print("handled {e.message}")
+  }
+}
+
+fn other_order(n: Int) -> ! {
+  match fail(n) {
+    err(_) -> {}
+    ok(_) -> inner()
+  }
+}
+
+fn an_if(n: Int) -> ! {
+  if n > 0 {
+    let _ = n
+  } else {
+    inner()
+  }
+}
+
+fn an_empty_if(n: Int) -> ! {
+  if n > 0 {
+  } else {
+    inner()
+  }
+}
+
+fn optional(n: Int?) -> ! {
+  match n {
+    some(_) -> inner()
+    none -> {}
+  }
+}
+
+fn show(name: String, r: !) {
+  match r {
+    ok -> print("{name}: fine")
+    err(e) -> print("{name}: failed, {e.message}")
+  }
+}
+
+fn caught(n: Int) -> ! {
+  let _ = fail(n) catch e {
+    inner()
+    0
+  }
+}
+
+fn stop(n: Int) -> ! {
+  if n > 0 {
+    return Invalid("stop {n}")
+  }
+}
+
+fn caught_unit(n: Int) -> ! {
+  stop(n) catch e {
+    inner()
+  }
+}
+
+fn counts(n: Int) -> ! {
+  var c = 0
+  match fail(n) {
+    ok(_) -> inner()
+    err(_) -> {
+      c += 1
+    }
+  }
+}
+
+fn loops(n: Int) -> ! {
+  match fail(n) {
+    ok(_) -> inner()
+    err(_) -> {
+      for i in 0..2 {
+        print("{i}")
+      }
+    }
+  }
+}
+
+fn middle(n: Int) -> ! {
+  match fail(n) {
+    ok(_) -> stop(1)
+    err(_) -> {}
+  }
+  print("after")
+}
+
+fn fine() -> ! {
+  print("fine")
+}
+
+fn work(n: Int) -> ! {
+  if n == 1 {
+    return Invalid("one")
+  }
+}
+
+fn main() {
+  for n in 0..2 {
+    show("go", go(n))
+    show("print_it", print_it(n))
+    show("other_order", other_order(n))
+    show("an_if", an_if(n))
+    show("an_empty_if", an_empty_if(n))
+  }
+  show("optional", optional(none))
+  show("optional", optional(3))
+  for n in 0..2 {
+    show("caught_unit", caught_unit(n))
+    show("caught", caught(n))
+    show("counts", counts(n))
+    show("loops", loops(n))
+    show("middle", middle(n))
+  }
+  work(1) catch e {
+    stop(2) catch f {
+      print("both: {e.message}, {f.message}")
+    }
+  }
+  let a: ! = if 1 > 2 { stop(1) } else {}
+  let b: ! = if 1 < 2 { stop(1) } else {}
+  let c: ! = if 1 < 2 { fine() } else {}
+  for r in [a, b, c] {
+    match r {
+      ok -> print("ok")
+      err(e) -> print(e.message)
+    }
+  }
+  let nested: ! = match 3 {
+    1 -> stop(3)
+    2 -> return
+    3 -> if 1 > 2 { stop(1) } else {}
+    _ -> {}
+  }
+  nested catch e {
+    print("not here {e.message}")
+  }
+  let f = fn(n: Int) -> ! {
+    match n {
+      1 -> stop(3)
+      _ -> {}
+    }
+  }
+  f(0) catch e {
+    print("not here {e.message}")
+  }
+  f(1) catch e {
+    print("closure: {e.message}")
+  }
+}

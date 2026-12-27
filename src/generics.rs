@@ -123,6 +123,9 @@ pub struct Asked {
     /// `a ?? b` whose `a` can be missing and can have failed, for a `b` that
     /// is neither.
     pub defaults: HashSet<usize>,
+    /// An `if` or a `match` that gives a `!`, with a branch that ends with
+    /// nothing.
+    pub ends: HashSet<usize>,
     /// Calls of a function that isn't in a variable, and its type (held.rs).
     pub held: HashMap<usize, check::Type>,
     /// Every type that implements an interface.
@@ -421,12 +424,20 @@ pub fn check(prog: &mut Program, next_id: &mut usize) -> Result<Checked, Diag> {
         let asked = std::mem::take(&mut checked.asked);
         let more = interfaces::fill(prog, &asked.cases, next_id);
         let copies = asked.types.len() + asked.funcs.len() + asked.calls.len();
-        if !more && copies + asked.puts.len() + asked.defaults.len() + asked.held.len() == 0 {
+        if !more
+            && copies
+                + asked.puts.len()
+                + asked.defaults.len()
+                + asked.held.len()
+                + asked.ends.len()
+                == 0
+        {
             checked.unused.append(&mut warnings);
             return Ok(checked);
         }
         call_copies(prog, &asked.calls);
         both_missing(prog, &asked.defaults, next_id);
+        write_ends(prog, &asked.ends, next_id);
         held::call(prog, &checked, &asked.held, next_id);
         interfaces::put(prog, &asked.puts, next_id);
         make(prog, &asked, next_id);
@@ -485,6 +496,50 @@ fn call_copies(prog: &mut Program, calls: &HashMap<usize, String>) {
             | ExprKind::Field { name, .. }
             | ExprKind::Var(name) => *name = to.clone(),
             _ => {} // can't happen: only names are noted
+        }
+    });
+}
+
+/// Gives a last value to the branches that have none, in the `if`s and the
+/// `match`es of `all`: `if true {}`, which does nothing and went well.
+/// Without it, nothing would say what `err(_) -> {}` gives, beside
+/// `ok(_) -> save()`.
+fn write_ends(prog: &mut Program, all: &HashSet<usize>, next_id: &mut usize) {
+    if all.is_empty() {
+        return;
+    }
+    each_expr_mut(prog, &mut |e| {
+        if !all.contains(&e.id) {
+            return;
+        }
+        // No width: not a line that never runs, after a `return`.
+        let span = Span::new(e.span.end, e.span.end);
+        let branches: Vec<&mut Block> = match &mut e.kind {
+            ExprKind::If { then, els, .. } => std::iter::once(then).chain(els).collect(),
+            ExprKind::Match { arms, .. } => arms.iter_mut().map(|a| &mut a.body).collect(),
+            _ => return,
+        };
+        for b in branches {
+            if check::tail_id(b).is_some() {
+                continue;
+            }
+            let mut node = |kind: ExprKind| {
+                *next_id += 1;
+                Expr {
+                    id: *next_id - 1,
+                    kind,
+                    span,
+                }
+            };
+            let kind = ExprKind::If {
+                cond: Box::new(node(ExprKind::Bool(true))),
+                then: Vec::new(),
+                els: None,
+            };
+            b.push(Stmt {
+                kind: StmtKind::Expr(node(kind)),
+                span,
+            });
         }
     });
 }
