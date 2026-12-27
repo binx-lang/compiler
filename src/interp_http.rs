@@ -21,6 +21,16 @@ fn int(v: &V) -> i64 {
     }
 }
 
+/// Bytes that aren't UTF-8 become U+FFFD, one each, as in runtime/url.c.
+fn text(b: &[u8]) -> V {
+    let mut out = String::new();
+    for part in b.utf8_chunks() {
+        out.push_str(part.valid());
+        out.extend(part.invalid().iter().map(|_| '\u{fffd}'));
+    }
+    string(out.as_bytes())
+}
+
 fn string(b: &[u8]) -> V {
     V::Str(Rc::from(String::from_utf8_lossy(b).as_ref()))
 }
@@ -119,8 +129,8 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 };
                 Some(V::List(shared(vec![
                     string(&line[..sp1]),
-                    string(path),
-                    string(query),
+                    text(path),
+                    text(query),
                     string(ver),
                 ])))
             })();
@@ -199,13 +209,18 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
             });
             V::Int(size * 2048 + le as i64 + 2)
         }
-        "bx_http_bytes" => {
+        "bx_http_bytes" | "bx_http_text" => {
             let b = bytes(&args[0]);
             let from = int(&args[1]).max(0) as usize;
             let to = (int(&args[2]).max(0) as usize)
                 .min(b.len())
                 .max(from.min(b.len()));
-            string(&b[from.min(b.len())..to])
+            let part = &b[from.min(b.len())..to];
+            if name == "bx_http_text" {
+                text(part)
+            } else {
+                string(part)
+            }
         }
         "bx_http_header" => {
             let b = bytes(&args[0]);
