@@ -554,11 +554,10 @@ static void keep_value(int64_t v, Keeping *k) {
     k->at[k->n++] = h;
 }
 
-// A copy of `o` that is never freed, so every process can use the same one
-// with no copy and no count, like a literal's. Changing it changes a copy, as
-// for any value that isn't one's own. For what a server's processes all use.
-void *bx_http_keep(void *o) {
-    void *c = bx_deep_copy(o);
+// Makes `c`, which nobody else holds, a value that is never freed, so every
+// process can use the same one with no copy and no count, like a literal's.
+// Changing it changes a copy, as for any value that isn't one's own.
+static void *keep_all(void *c) {
     Keeping k = {0};
     keep_value((int64_t)c, &k);
     while (k.n > 0) {
@@ -585,6 +584,24 @@ void *bx_http_keep(void *o) {
     }
     free(k.at);
     return c;
+}
+
+// A copy of `o`, kept: what a server's processes all use.
+void *bx_http_keep(void *o) { return keep_all(bx_deep_copy(o)); }
+
+// The first use of a constant that is a list, a map or a text with parts
+// (`let DAYS = ["mon", "tue"]`) made its value `v`: it goes in its place in
+// the program, and every later use reads it there (src/codegen.rs, constant).
+// Two processes may be first at once: the second takes the first one's.
+void *bx_const_keep(void *v, _Atomic(void *) *place) {
+    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&one);
+    void *was = atomic_load(place);
+    if (!was) atomic_store(place, keep_all(v));
+    pthread_mutex_unlock(&one);
+    if (!was) return v;
+    bx_release(v);
+    return was;
 }
 
 static void *copy_value(void *o, int depth, struct BxLater *later) {
@@ -1808,8 +1825,7 @@ BxStr *bx_list_join(const BxList *xs, const BxStr *sep) {
 
 /* Whether p[0..n) is valid UTF-8: no overlong forms, no surrogates
  * (U+D800..U+DFFF), nothing above U+10FFFF. */
-int bx_utf8_valid(const unsigned char *p, int64_t n);
-int bx_utf8_valid(const unsigned char *p, int64_t n) {
+static int utf8_valid_plain(const unsigned char *p, int64_t n) {
     int64_t i = 0;
     while (i < n) {
         uint64_t w; // plain letters, eight at a time
@@ -1839,6 +1855,128 @@ int bx_utf8_valid(const unsigned char *p, int64_t n) {
         i += len;
     }
     return 1;
+}
+
+/*
+ * The same, 16 bytes at a time (Keiser and Lemire, "Validating UTF-8 In Less
+ * Than One Instruction Per Byte"). Each byte is judged with the one before
+ * it: three small tables, read by the halves of both, give the mistakes each
+ * half allows, and what all three agree on is a mistake. Then the third and
+ * fourth bytes of a letter must be where its first one asks for them.
+ */
+enum {
+    SHORT = 1 << 0,      // a letter that needs more bytes than came
+    LONG = 1 << 1,       // a byte inside a letter, after a plain one
+    OVER3 = 1 << 2,      // 3 bytes for what fits in 2
+    BIG = 1 << 3,        // above U+10FFFF
+    SURROGATE = 1 << 4,  // U+D800 to U+DFFF
+    OVER2 = 1 << 5,      // 2 bytes for what fits in 1
+    BIGGER = 1 << 6,     // above U+10FFFF too, and 4 bytes for what fits in 3
+    TWO = 1 << 7,        // two bytes inside a letter: right only in long ones
+    ANY = SHORT | LONG | TWO,
+    HIGH = BIG | BIGGER,
+};
+
+static const uint8_t U_FIRST_HIGH[16] = {LONG, LONG, LONG, LONG, LONG, LONG, LONG, LONG, TWO, TWO, TWO, TWO,
+    SHORT | OVER2, SHORT, SHORT | OVER3 | SURROGATE, SHORT | BIG | BIGGER};
+static const uint8_t U_FIRST_LOW[16] = {ANY | OVER3 | OVER2 | BIGGER, ANY | OVER2, ANY, ANY, ANY | BIG, ANY | HIGH,
+    ANY | HIGH, ANY | HIGH, ANY | HIGH, ANY | HIGH, ANY | HIGH, ANY | HIGH, ANY | HIGH, ANY | HIGH | SURROGATE,
+    ANY | HIGH, ANY | HIGH};
+static const uint8_t U_SECOND_HIGH[16] = {SHORT, SHORT, SHORT, SHORT, SHORT, SHORT, SHORT, SHORT,
+    LONG | OVER2 | TWO | OVER3 | BIGGER, LONG | OVER2 | TWO | OVER3 | BIG, LONG | OVER2 | TWO | SURROGATE | BIG,
+    LONG | OVER2 | TWO | SURROGATE | BIG, SHORT, SHORT, SHORT, SHORT};
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+static uint8x16_t utf8_wrong(uint8x16_t now, uint8x16_t before) {
+    uint8x16_t one = vextq_u8(before, now, 15), low = vdupq_n_u8(15);
+    uint8x16_t mistakes = vandq_u8(vandq_u8(vqtbl1q_u8(vld1q_u8(U_FIRST_HIGH), vshrq_n_u8(one, 4)),
+                                       vqtbl1q_u8(vld1q_u8(U_FIRST_LOW), vandq_u8(one, low))),
+        vqtbl1q_u8(vld1q_u8(U_SECOND_HIGH), vshrq_n_u8(now, 4)));
+    uint8x16_t third = vcgeq_u8(vextq_u8(before, now, 14), vdupq_n_u8(0xE0));
+    uint8x16_t fourth = vcgeq_u8(vextq_u8(before, now, 13), vdupq_n_u8(0xF0));
+    return veorq_u8(vandq_u8(vorrq_u8(third, fourth), vdupq_n_u8(0x80)), mistakes);
+}
+
+static int utf8_valid_wide(const unsigned char *p, int64_t n) {
+    uint8x16_t before = vdupq_n_u8(0), wrong = before;
+    int64_t i = 0;
+    while (i + 64 <= n) {
+        uint8x16_t a = vld1q_u8(p + i), b = vld1q_u8(p + i + 16), c = vld1q_u8(p + i + 32), d = vld1q_u8(p + i + 48);
+        wrong = vorrq_u8(wrong, utf8_wrong(a, before));
+        if (vmaxvq_u8(vorrq_u8(vorrq_u8(a, b), vorrq_u8(c, d))) >= 0x80) {
+            wrong = vorrq_u8(wrong, utf8_wrong(b, a));
+            wrong = vorrq_u8(wrong, utf8_wrong(c, b));
+            wrong = vorrq_u8(wrong, utf8_wrong(d, c));
+            if (vmaxvq_u8(wrong)) return 0;
+        }
+        before = d;
+        i += 64;
+    }
+    // The rest, with zeros after it: they show a letter that was cut.
+    unsigned char rest[80] = {0};
+    memcpy(rest, p + i, (size_t)(n - i));
+    for (int k = 0; k <= n - i; k += 16) {
+        uint8x16_t now = vld1q_u8(rest + k);
+        wrong = vorrq_u8(wrong, utf8_wrong(now, before));
+        before = now;
+    }
+    return vmaxvq_u8(wrong) == 0;
+}
+#define UTF8_WIDE 1
+#elif defined(__x86_64__)
+#include <tmmintrin.h>
+#define SSSE3 __attribute__((target("ssse3")))
+SSSE3 static inline __m128i utf8_wrong(__m128i now, __m128i before) {
+    __m128i one = _mm_alignr_epi8(now, before, 15), low = _mm_set1_epi8(15);
+#define HALF(v) _mm_and_si128(_mm_srli_epi16(v, 4), low)
+#define TABLE(t) _mm_loadu_si128((const __m128i *)(t))
+    __m128i mistakes = _mm_and_si128(_mm_and_si128(_mm_shuffle_epi8(TABLE(U_FIRST_HIGH), HALF(one)),
+                                         _mm_shuffle_epi8(TABLE(U_FIRST_LOW), _mm_and_si128(one, low))),
+        _mm_shuffle_epi8(TABLE(U_SECOND_HIGH), HALF(now)));
+    // Above 0x7F only for a byte of 0xE0 or more, two back, or 0xF0, three back.
+    __m128i third = _mm_subs_epu8(_mm_alignr_epi8(now, before, 14), _mm_set1_epi8(0xE0 - 0x80));
+    __m128i fourth = _mm_subs_epu8(_mm_alignr_epi8(now, before, 13), _mm_set1_epi8(0xF0 - 0x80));
+    return _mm_xor_si128(_mm_and_si128(_mm_or_si128(third, fourth), _mm_set1_epi8((char)0x80)), mistakes);
+}
+
+SSSE3 static int utf8_valid_wide(const unsigned char *p, int64_t n) {
+#define NONE(v) (_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) == 0xFFFF)
+    __m128i before = _mm_setzero_si128(), wrong = before;
+    int64_t i = 0;
+    while (i + 64 <= n) {
+        __m128i a = TABLE(p + i), b = TABLE(p + i + 16), c = TABLE(p + i + 32), d = TABLE(p + i + 48);
+        wrong = _mm_or_si128(wrong, utf8_wrong(a, before));
+        if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d)))) {
+            wrong = _mm_or_si128(wrong, utf8_wrong(b, a));
+            wrong = _mm_or_si128(wrong, utf8_wrong(c, b));
+            wrong = _mm_or_si128(wrong, utf8_wrong(d, c));
+            if (!NONE(wrong)) return 0;
+        }
+        before = d;
+        i += 64;
+    }
+    // The rest, with zeros after it: they show a letter that was cut.
+    unsigned char rest[80] = {0};
+    memcpy(rest, p + i, (size_t)(n - i));
+    for (int k = 0; k <= n - i; k += 16) {
+        __m128i now = TABLE(rest + k);
+        wrong = _mm_or_si128(wrong, utf8_wrong(now, before));
+        before = now;
+    }
+    return NONE(wrong);
+}
+#define UTF8_WIDE __builtin_cpu_supports("ssse3")
+#endif
+
+int bx_utf8_valid(const unsigned char *p, int64_t n);
+int bx_utf8_valid(const unsigned char *p, int64_t n) {
+    // Most lines and names are short and plain: those need nothing more.
+    int64_t i = 0;
+    uint64_t w;
+    while (i + 8 <= n && i < 256 && (memcpy(&w, p + i, 8), (w & 0x8080808080808080ULL) == 0)) i += 8;
+    if (n - i >= 32 && UTF8_WIDE) return utf8_valid_wide(p + i, n - i);
+    return utf8_valid_plain(p + i, n - i);
 }
 
 /* `String.from_bytes(xs)`: a new string, or NULL (`none`) if an item

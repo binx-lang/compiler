@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use crate::interp::{shared, V};
+use crate::interp::{self, shared, V};
 
 fn bytes(v: &V) -> &[u8] {
     match v {
@@ -19,6 +19,16 @@ fn int(v: &V) -> i64 {
         V::Int(n) => *n,
         _ => 0,
     }
+}
+
+/// Bytes that aren't UTF-8 become U+FFFD, one each, as in runtime/url.c.
+fn text(b: &[u8]) -> V {
+    let mut out = String::new();
+    for part in b.utf8_chunks() {
+        out.push_str(part.valid());
+        out.extend(part.invalid().iter().map(|_| '\u{fffd}'));
+    }
+    string(out.as_bytes())
 }
 
 fn string(b: &[u8]) -> V {
@@ -119,8 +129,8 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 };
                 Some(V::List(shared(vec![
                     string(&line[..sp1]),
-                    string(path),
-                    string(query),
+                    text(path),
+                    text(query),
                     string(ver),
                 ])))
             })();
@@ -199,13 +209,18 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
             });
             V::Int(size * 2048 + le as i64 + 2)
         }
-        "bx_http_bytes" => {
+        "bx_http_bytes" | "bx_http_text" => {
             let b = bytes(&args[0]);
             let from = int(&args[1]).max(0) as usize;
             let to = (int(&args[2]).max(0) as usize)
                 .min(b.len())
                 .max(from.min(b.len()));
-            string(&b[from.min(b.len())..to])
+            let part = &b[from.min(b.len())..to];
+            if name == "bx_http_text" {
+                text(part)
+            } else {
+                string(part)
+            }
         }
         "bx_http_header" => {
             let b = bytes(&args[0]);
@@ -247,6 +262,8 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
         // No slow clients where there's no network.
         "bx_http_limit" => V::Int(0),
         "bx_http_most" => V::Int(if int(&args[0]) == 0 { 16 << 20 } else { 1000 }),
+        "bx_json_broken_at" => V::Int(interp::json_broken_at(bytes(&args[0]))),
+        "bx_json_is_time" => V::Bool(interp::json_is_time(bytes(&args[0]))),
         "bx_url_text" => V::Str(url::readable(bytes(&args[0])).into()),
         "bx_url_decode" => V::Str(url::decoded(bytes(&args[0]), false).into()),
         "bx_url_pair" => {

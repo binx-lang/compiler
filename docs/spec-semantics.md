@@ -556,6 +556,8 @@ fn main() {
 
 A `String` is an immutable sequence of bytes that is always valid UTF-8. Every operation that could produce invalid UTF-8 either returns an optional (`String.from_bytes(list)`, `b.to_string()`) or panics (`slice`).
 
+Bytes from outside follow the same rule. Reading a file, a line or a piece of one as text fails when it isn't UTF-8 (`fs`, `io`). In the program's arguments, environment variables, names in a folder, what a command wrote, and the address, headers and cookies of a web request, each byte that isn't UTF-8 becomes U+FFFD. Two places hand over the bytes exactly as they came, in a `String` that may not be UTF-8: the `body` of an `http.Request` or `http.Response` (an upload travels in it), and `read` of a `net.Conn` or `tls.Conn`. For data that may not be text, use `req.body_bytes()` and `conn.read_bytes()`.
+
 - `s.len()` is the length in **bytes**. `s.byte(i)` is the byte at byte index `i` (0 to 255); an index outside `0 .. len()-1` panics.
 - `s.slice(a, b)` is bytes `a` up to (not including) `b`. It panics with `string slice out of range` when not `0 <= a <= b <= len()`, and with `string slice would cut a character in half` when `a` or `b` is not at a character boundary. These checks are never turned off.
 - `s.find(t)` gives `Int?`, a byte position.

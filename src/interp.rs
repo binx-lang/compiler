@@ -1249,7 +1249,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             Some(Native::TimeIso)
         } else if f.is_extern && f.module == "time" && f.name == "bx_time_format" {
             Some(Native::TimeFormat)
-        } else if f.is_extern && (f.module == "http" || f.module == "url") {
+        } else if f.is_extern && matches!(f.module.as_str(), "http" | "url" | "json") {
             Some(Native::Http(f.name.clone()))
         } else if f.is_extern && f.module == "math" {
             Some(Native::Math(f.name.clone()))
@@ -4283,6 +4283,24 @@ fn time_parse(s: &str) -> Option<(i64, i64)> {
     }
     let secs = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
     Some((secs.checked_mul(1_000_000_000)?.checked_add(frac)?, off))
+}
+
+/// Where `b` stops being JSON (or goes over 200 levels), -1 when it's fine.
+pub fn json_broken_at(b: &[u8]) -> i64 {
+    let mut r = Rd { b, i: 0, depth: 0 };
+    if r.skip() {
+        r.ws();
+        if r.i == b.len() {
+            return -1;
+        }
+    }
+    r.i as i64
+}
+
+/// Whether a JSON string is a moment a `time.Time` can be read from.
+pub fn json_is_time(b: &[u8]) -> bool {
+    let mut r = Rd { b, i: 0, depth: 0 };
+    r.string().is_some_and(|s| time_parse(&s).is_some())
 }
 
 /// The default values of fields, by type and position, for the fields a text

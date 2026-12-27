@@ -93,6 +93,13 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
         for f in &t.fields {
             let Some(value) = &f.default else { continue };
             scope.check(value, &t.module)?;
+            // A mark's values are read when the program compiles (marks.rs):
+            // this line hardly ever runs, so `--coverage` doesn't count it
+            // (it counts what has a place in the file).
+            let mut span = value.span;
+            if t.is_mark {
+                span.end = span.start;
+            }
             funcs.push(Func {
                 module: t.module.clone(),
                 is_extern: false,
@@ -102,7 +109,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                 ret: Some(f.ty.clone()),
                 body: vec![Stmt {
                     kind: StmtKind::Expr(value.clone()),
-                    span: value.span,
+                    span,
                 }],
                 attrs: vec![Attr {
                     name: "inline".into(),

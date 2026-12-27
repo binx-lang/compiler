@@ -457,20 +457,225 @@ int64_t bx_crypto_equal(const BxStr *a, const BxStr *b) {
     return diff == 0;
 }
 
-void *bx_crypto_base64(const BxStr *data) {
-    size_t need = 0;
-    mbedtls_base64_encode(NULL, 0, &need, (const unsigned char *)data->data, (size_t)data->len);
-    unsigned char *buf = malloc(need + 1);
-    if (!buf) bx_fatal("out of memory");
-    size_t n = 0;
-    mbedtls_base64_encode(buf, need + 1, &n, (const unsigned char *)data->data, (size_t)data->len);
-    void *s = bx_str_from((const char *)buf, (int64_t)n);
-    free(buf);
+// Every step is arithmetic, with no table in memory and no branch that depends
+// on the data: it's often a key or a password. `url`: with - and _ (RFC 4648, 5) and no padding.
+static inline unsigned char b64_char(unsigned v, int url) {
+    unsigned c = 'A' + v;
+    c += (v > 25) * 6;  // 'a'
+    c -= (v > 51) * 75; // '0'
+    c -= (v > 61) * (url ? 13u : 15u);
+    c += (v > 62) * (url ? 49u : 3u);
+    return (unsigned char)c;
+}
+
+// Many characters at a time, with the processor's vector instructions: how
+// many groups were done. The table they look in is inside a register, so the
+// time doesn't depend on the data here either.
+#if defined(__aarch64__)
+#include <arm_neon.h>
+static inline size_t b64_write_fast(unsigned char *restrict to, const unsigned char *restrict from, size_t threes, int url) {
+    unsigned char abc[64];
+    for (unsigned v = 0; v < 64; v++) abc[v] = b64_char(v, url);
+    uint8x16x4_t table = vld1q_u8_x4(abc);
+    uint8x16_t six = vdupq_n_u8(63);
+    size_t i = 0;
+    for (; i + 16 <= threes; i += 16) {
+        uint8x16x3_t in = vld3q_u8(from + 3 * i);
+        uint8x16x4_t out;
+        out.val[0] = vqtbl4q_u8(table, vshrq_n_u8(in.val[0], 2));
+        out.val[1] = vqtbl4q_u8(table, vandq_u8(vsliq_n_u8(vshrq_n_u8(in.val[1], 4), in.val[0], 4), six));
+        out.val[2] = vqtbl4q_u8(table, vandq_u8(vsliq_n_u8(vshrq_n_u8(in.val[2], 6), in.val[1], 2), six));
+        out.val[3] = vqtbl4q_u8(table, vandq_u8(in.val[2], six));
+        vst4q_u8(to + 4 * i, out);
+    }
+    return i;
+}
+
+static inline uint8x16_t b64_bits_fast(uint8x16_t c, uint8x16_t *good, int url) {
+    uint8x16_t up = vsubq_u8(c, vdupq_n_u8('A')), low = vsubq_u8(c, vdupq_n_u8('a')), digit = vsubq_u8(c, vdupq_n_u8('0'));
+    uint8x16_t is_up = vcltq_u8(up, vdupq_n_u8(26)), is_low = vcltq_u8(low, vdupq_n_u8(26));
+    uint8x16_t is_digit = vcltq_u8(digit, vdupq_n_u8(10));
+    uint8x16_t p = vceqq_u8(c, vdupq_n_u8(url ? '-' : '+')), q = vceqq_u8(c, vdupq_n_u8(url ? '_' : '/'));
+    uint8x16_t v = vandq_u8(up, is_up);
+    v = vbslq_u8(is_low, vaddq_u8(low, vdupq_n_u8(26)), v);
+    v = vbslq_u8(is_digit, vaddq_u8(digit, vdupq_n_u8(52)), v);
+    v = vbslq_u8(p, vdupq_n_u8(62), v);
+    v = vbslq_u8(q, vdupq_n_u8(63), v);
+    *good = vandq_u8(*good, vorrq_u8(vorrq_u8(vorrq_u8(is_up, is_low), is_digit), vorrq_u8(p, q)));
+    return v;
+}
+
+static inline size_t b64_read_fast(unsigned char *restrict to, const unsigned char *restrict from, size_t fours, int url, unsigned char *bad) {
+    uint8x16_t good = vdupq_n_u8(255);
+    size_t i = 0;
+    for (; i + 16 <= fours; i += 16) {
+        uint8x16x4_t in = vld4q_u8(from + 4 * i);
+        for (int k = 0; k < 4; k++) in.val[k] = b64_bits_fast(in.val[k], &good, url);
+        uint8x16x3_t out;
+        out.val[0] = vsliq_n_u8(vshrq_n_u8(in.val[1], 4), in.val[0], 2);
+        out.val[1] = vsliq_n_u8(vshrq_n_u8(in.val[2], 2), in.val[1], 4);
+        out.val[2] = vsliq_n_u8(in.val[3], in.val[2], 6);
+        vst3q_u8(to + 3 * i, out);
+    }
+    *bad |= (unsigned char)~vminvq_u8(good);
+    return i;
+}
+#elif defined(__x86_64__)
+#include <tmmintrin.h>
+// (SSSE3 came in 2006: a processor without it takes the loops below.)
+__attribute__((target("ssse3")))
+static size_t b64_write_fast(unsigned char *restrict to, const unsigned char *restrict from, size_t threes, int url) {
+    if (!__builtin_cpu_supports("ssse3")) return 0;
+    const __m128i spread = _mm_setr_epi8(1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10);
+    // What to add to a value, by which part of the alphabet it's in.
+    const __m128i add = _mm_setr_epi8('a' - 26, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, (char)((url ? '-' : '+') - 62),
+                                      (char)((url ? '_' : '/') - 63), 'A', 0, 0);
+    size_t i = 0;
+    for (; i + 6 <= threes; i += 4) { // it reads 16 bytes and takes 12
+        __m128i in = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(from + 3 * i)), spread);
+        __m128i high = _mm_mulhi_epu16(_mm_and_si128(in, _mm_set1_epi32(0x0fc0fc00)), _mm_set1_epi32(0x04000040));
+        __m128i low = _mm_mullo_epi16(_mm_and_si128(in, _mm_set1_epi32(0x003f03f0)), _mm_set1_epi32(0x01000010));
+        __m128i v = _mm_or_si128(high, low);
+        __m128i part = _mm_subs_epu8(v, _mm_set1_epi8(51));
+        part = _mm_or_si128(part, _mm_and_si128(_mm_cmpgt_epi8(_mm_set1_epi8(26), v), _mm_set1_epi8(13)));
+        _mm_storeu_si128((__m128i *)(to + 4 * i), _mm_add_epi8(v, _mm_shuffle_epi8(add, part)));
+    }
+    return i;
+}
+
+__attribute__((target("ssse3")))
+static size_t b64_read_fast(unsigned char *restrict to, const unsigned char *restrict from, size_t fours, int url, unsigned char *bad) {
+    if (!__builtin_cpu_supports("ssse3")) return 0;
+    const __m128i pack = _mm_setr_epi8(2, 1, 0, 6, 5, 4, 10, 9, 8, 14, 13, 12, -1, -1, -1, -1);
+    __m128i good = _mm_set1_epi8(-1);
+    size_t i = 0;
+#define BETWEEN(c, a, z) _mm_and_si128(_mm_cmpgt_epi8(c, _mm_set1_epi8((a) - 1)), _mm_cmpgt_epi8(_mm_set1_epi8((z) + 1), c))
+    for (; i + 6 <= fours; i += 4) { // it writes 16 bytes, of which 12 count
+        __m128i c = _mm_loadu_si128((const __m128i *)(from + 4 * i));
+        __m128i up = BETWEEN(c, 'A', 'Z'), low = BETWEEN(c, 'a', 'z'), digit = BETWEEN(c, '0', '9');
+        __m128i p = _mm_cmpeq_epi8(c, _mm_set1_epi8(url ? '-' : '+')), q = _mm_cmpeq_epi8(c, _mm_set1_epi8(url ? '_' : '/'));
+        __m128i v = _mm_and_si128(up, _mm_sub_epi8(c, _mm_set1_epi8('A')));
+        v = _mm_or_si128(v, _mm_and_si128(low, _mm_sub_epi8(c, _mm_set1_epi8('a' - 26))));
+        v = _mm_or_si128(v, _mm_and_si128(digit, _mm_add_epi8(c, _mm_set1_epi8(4))));
+        v = _mm_or_si128(v, _mm_or_si128(_mm_and_si128(p, _mm_set1_epi8(62)), _mm_and_si128(q, _mm_set1_epi8(63))));
+        good = _mm_and_si128(good, _mm_or_si128(_mm_or_si128(_mm_or_si128(up, low), digit), _mm_or_si128(p, q)));
+        __m128i pairs = _mm_maddubs_epi16(v, _mm_set1_epi32(0x01400140));
+        __m128i all = _mm_madd_epi16(pairs, _mm_set1_epi32(0x00011000));
+        _mm_storeu_si128((__m128i *)(to + 3 * i), _mm_shuffle_epi8(all, pack));
+    }
+#undef BETWEEN
+    if (_mm_movemask_epi8(good) != 0xffff) *bad = 1;
+    return i;
+}
+#else
+static size_t b64_write_fast(unsigned char *to, const unsigned char *from, size_t threes, int url) { return 0; }
+static size_t b64_read_fast(unsigned char *to, const unsigned char *from, size_t fours, int url, unsigned char *bad) { return 0; }
+#endif
+
+static inline void b64_write(unsigned char *restrict to, const unsigned char *restrict from, size_t threes, int url) {
+    size_t i = b64_write_fast(to, from, threes, url), left = threes - i;
+    if (left > 2 && left <= 16) {
+        // The last ones together, from a copy long enough.
+        unsigned char in[60] = {0}, out[80];
+        memcpy(in, from + 3 * i, 3 * left);
+        if (b64_write_fast(out, in, 20, url) >= 16) {
+            memcpy(to + 4 * i, out, 4 * left);
+            i = threes;
+        }
+    }
+    for (; i < threes; i++) {
+        unsigned a = from[3 * i], b = from[3 * i + 1], c = from[3 * i + 2];
+        to[4 * i] = b64_char(a >> 2, url);
+        to[4 * i + 1] = b64_char((a & 3) << 4 | b >> 4, url);
+        to[4 * i + 2] = b64_char((b & 15) << 2 | c >> 6, url);
+        to[4 * i + 3] = b64_char(c & 63, url);
+    }
+}
+
+void *bx_crypto_base64(const BxStr *data, int64_t url) {
+    size_t n = (size_t)data->len, threes = n / 3, rest = n % 3;
+    const unsigned char *from = (const unsigned char *)data->data;
+    BxStr *s = bx_str_alloc((int64_t)(4 * threes + (rest == 0 ? 0 : url ? rest + 1 : 4)));
+    unsigned char *to = (unsigned char *)s->data;
+    // (Two loops: each knows its alphabet.)
+    if (url) b64_write(to, from, threes, 1);
+    else b64_write(to, from, threes, 0);
+    if (rest) {
+        unsigned char last[3] = {0}, four[4];
+        memcpy(last, from + 3 * threes, rest);
+        b64_write(four, last, 1, url != 0);
+        if (!url) memset(four + rest + 1, '=', 3 - rest);
+        memcpy(to + 4 * threes, four, url ? rest + 1 : 4);
+    }
     return s;
 }
 
-// NULL (none) if `text` isn't valid base64.
+// The six bits of a character, or 0 and a bit in *bad.
+static inline unsigned char b64_bits(unsigned char c, unsigned char *bad, int url) {
+    unsigned char up = -((unsigned char)(c - 'A') < 26), low = -((unsigned char)(c - 'a') < 26);
+    unsigned char digit = -((unsigned char)(c - '0') < 10);
+    unsigned char p = -(c == (url ? '-' : '+')), q = -(c == (url ? '_' : '/'));
+    *bad |= (unsigned char)~(up | low | digit | p | q);
+    return (unsigned char)((up & (c - 65)) | (low & (c - 71)) | (digit & (c + 4)) | (p & 62) | (q & 63));
+}
+
+static inline unsigned char b64_read(unsigned char *restrict to, const unsigned char *restrict from, size_t fours, int url) {
+    unsigned char bad = 0;
+    size_t i = b64_read_fast(to, from, fours, url, &bad), left = fours - i;
+    if (left > 2 && left <= 16) {
+        unsigned char in[80], out[64];
+        memset(in, 'A', sizeof in);
+        memcpy(in, from + 4 * i, 4 * left);
+        if (b64_read_fast(out, in, 20, url, &bad) >= 16) {
+            memcpy(to + 3 * i, out, 3 * left);
+            i = fours;
+        }
+    }
+    for (; i < fours; i++) {
+        unsigned char a = b64_bits(from[4 * i], &bad, url), b = b64_bits(from[4 * i + 1], &bad, url);
+        unsigned char c = b64_bits(from[4 * i + 2], &bad, url), d = b64_bits(from[4 * i + 3], &bad, url);
+        to[3 * i] = (unsigned char)(a << 2 | b >> 4);
+        to[3 * i + 1] = (unsigned char)(b << 4 | c >> 2);
+        to[3 * i + 2] = (unsigned char)(c << 6 | d);
+    }
+    return bad;
+}
+
+// The bytes of `text`, written the one right way; else NULL. `url`: the
+// padding may be left out.
+static BxStr *b64_strict(const BxStr *text, int url) {
+    const unsigned char *from = (const unsigned char *)text->data;
+    size_t n = (size_t)text->len, pads = 0;
+    if (n % 4 == 0)
+        while (pads < 2 && pads < n && from[n - 1 - pads] == '=') pads++;
+    else if (!url) return NULL;
+    n -= pads;
+    size_t fours = n / 4, rest = n % 4;
+    if (rest == 1) return NULL;
+    BxStr *s = bx_str_alloc((int64_t)(3 * fours + (rest ? rest - 1 : 0)));
+    unsigned char *to = (unsigned char *)s->data;
+    unsigned char bad = url ? b64_read(to, from, fours, 1) : b64_read(to, from, fours, 0);
+    if (rest) {
+        unsigned char four[4] = {'A', 'A', 'A', 'A'}, three[3];
+        memcpy(four, from + 4 * fours, rest);
+        bad |= b64_read(three, four, 1, url);
+        // The bits its last character has too many must be zeros: else one
+        // value would have several texts.
+        for (size_t i = rest - 1; i < 3; i++) bad |= three[i];
+        memcpy(to + 3 * fours, three, rest - 1);
+    }
+    if (!bad) return s;
+    bx_release(s);
+    return NULL;
+}
+
+void *bx_crypto_from_base64url(const BxStr *text) { return b64_strict(text, 1); }
+
+// NULL (none) if `text` isn't base64. Line ends inside are fine, as emails
+// and key files have them.
 void *bx_crypto_from_base64(const BxStr *text) {
+    BxStr *s = b64_strict(text, 0);
+    if (s) return s;
     size_t need = 0;
     int r = mbedtls_base64_decode(NULL, 0, &need, (const unsigned char *)text->data, (size_t)text->len);
     if (r == MBEDTLS_ERR_BASE64_INVALID_CHARACTER) return NULL;
@@ -478,7 +683,7 @@ void *bx_crypto_from_base64(const BxStr *text) {
     if (!buf) bx_fatal("out of memory");
     size_t n = 0;
     r = mbedtls_base64_decode(buf, need + 1, &n, (const unsigned char *)text->data, (size_t)text->len);
-    void *s = r == 0 ? bx_str_from((const char *)buf, (int64_t)n) : NULL;
+    if (r == 0) s = bx_str_from((const char *)buf, (int64_t)n);
     free(buf);
     return s;
 }

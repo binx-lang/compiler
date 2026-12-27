@@ -19,6 +19,7 @@ extern fn bx_io_line() -> String?
 extern fn bx_io_block(max: Int) -> Bytes?
 extern fn bx_io_key() -> Bytes?
 extern fn bx_io_not_yet() -> Bool
+extern fn bx_io_not_text() -> Bool
 extern fn bx_io_asks_again() -> Bool
 extern fn bx_io_write(to: Int, data: Bytes)
 extern fn bx_io_is_terminal(fd: Int) -> Bool
@@ -33,6 +34,8 @@ extern fn bx_park()
 // ---------------------------------------------------------------- reading
 
 // The next line of the input, without its line ending; none at the end.
+// `Invalid` when the line isn't text (UTF-8): the next call gives the line
+// after it.
 //
 //   while true {
 //     match io.read_line()? {
@@ -51,6 +54,9 @@ fn read_line() -> String?! {
     match bx_io_line() {
       some(line) -> return line
       none -> {}
+    }
+    if bx_io_not_text() {
+      return Invalid("a line of the input isn't text (UTF-8): io.read_bytes gives any bytes")
     }
     if not bx_io_not_yet() {
       return ended()

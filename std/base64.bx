@@ -3,21 +3,23 @@
 //
 //   import base64
 //
-//   let text = base64.encode("Montréal".to_bytes())     # "TW9udHLDqWFs"
+//   let text = base64.encode("Montréal".to_bytes())     // "TW9udHLDqWFs"
 //   match base64.decode(text) {
 //     some(b) -> print(b.to_string() ?? "")
 //     none -> print("not base64")
 //   }
 
-extern fn bx_crypto_base64(data: Bytes) -> String
+extern fn bx_crypto_base64(data: Bytes, url: Bool) -> String
 extern fn bx_crypto_from_base64(text: String) -> Bytes?
+extern fn bx_crypto_from_base64url(text: String) -> Bytes?
 
 // `data` as base64 text, with `=` padding.
 fn encode(data: Bytes) -> String {
-  bx_crypto_base64(data)
+  bx_crypto_base64(data, false)
 }
 
-// The bytes in base64 `text`; none if it isn't valid base64.
+// The bytes in base64 `text`; none if it isn't valid base64. Line ends inside
+// are fine, as in emails and key files.
 fn decode(text: String) -> Bytes? {
   bx_crypto_from_base64(text)
 }
@@ -25,18 +27,12 @@ fn decode(text: String) -> Bytes? {
 // `data` as base64url (RFC 4648 §5): `-` and `_` instead of `+` and `/`,
 // without padding. What JWT, JWK, WebAuthn and URLs use.
 fn url_encode(data: Bytes) -> String {
-  bx_crypto_base64(data).replace("+", "-").replace("/", "_").replace("=", "")
+  bx_crypto_base64(data, true)
 }
 
 // The bytes in base64url `text`, padded or not; none if it isn't base64url
-// (`+` and `/` belong to standard base64: use decode for that).
+// (`+` and `/` belong to standard base64: use decode for that). Strict: each
+// value has one text, so a token can't be written in a second way.
 fn url_decode(text: String) -> Bytes? {
-  if text.contains("+") or text.contains("/") {
-    return none
-  }
-  var padded = text.replace("-", "+").replace("_", "/")
-  while padded.len() % 4 != 0 {
-    padded = padded + "="
-  }
-  bx_crypto_from_base64(padded)
+  bx_crypto_from_base64url(text)
 }

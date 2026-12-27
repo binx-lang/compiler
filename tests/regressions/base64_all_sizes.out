@@ -1,0 +1,21 @@
+0 wrong, 64 characters are allowed
+: url , standard 
+QUJD    : url none, standard 414243
+QR: url none, standard none
+QQ: url 41, standard none
+QUJD\n: url none, standard 414243
+QUI=: url 4142, standard 4142
+QUI: url 4142, standard none
+QUI==: url none, standard none
+Q: url none, standard none
+QUJD=: url none, standard none
+QQ==: url 41, standard 41
+QQ=: url none, standard none
+====: url none, standard none
+=: url none, standard none
+Q===: url none, standard none
++/+/: url none, standard fbffbf
+-_-_: url fbffbf, standard none
+QUJDQUJD\r\nQUJD: url none, standard 414243414243414243
+QUJ: url none, standard none
+QU.D: url none, standard none

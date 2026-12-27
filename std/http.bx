@@ -43,6 +43,7 @@ extern fn bx_http_head_end(data: String) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
 extern fn bx_http_bytes(data: String, from: Int, to: Int) -> String
 extern fn bx_http_raw(data: Bytes) -> String
+extern fn bx_http_text(data: String, from: Int, to: Int) -> String
 extern fn bx_list_join(parts: List[Bytes], between: Bytes) -> Bytes
 extern fn bx_http_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
@@ -229,19 +230,6 @@ type Request {
       return self.body
     }
     Invalid("send a form or JSON, and say which in the Content-Type header")
-  }
-
-  // Why a body of JSON didn't fill the type.
-  private fn refused(self, shape: String) -> ! {
-    var r = JsonCheck(self.body.to_bytes(), shape.to_bytes())
-    r.check("")
-    if r.broken or r.wrong.len() == 0 {
-      return Invalid("the body isn't valid JSON")
-    }
-    if r.wrong.has("") {
-      return Invalid("the body must be a JSON object, like \{\"city\": \"Laval\"}")
-    }
-    Invalid("some values are missing or wrong", r.wrong)
   }
 
   // ---- files
@@ -1084,13 +1072,6 @@ private fn scalar(kind: Int, text: String) -> String? {
   }
 }
 
-private fn is_date(text: String) -> Bool {
-  match url.value("", text).date() {
-    some(_) -> true
-    none -> false
-  }
-}
-
 private fn must_be(kind: Int) -> String {
   match kind {
     115 -> "must be text"
@@ -1101,189 +1082,6 @@ private fn must_be(kind: Int) -> String {
     116 -> "must be a date"
     91 -> "must be a list"
     _ -> "must have fields of its own"
-  }
-}
-
-// Finds what is wrong in JSON that didn't fill a type: only used once it
-// failed, so it can take its time.
-private type JsonCheck {
-  text: Bytes
-  shape: Bytes
-  at: Int = 0
-  in_shape: Int = 0
-  broken: Bool = false
-  wrong: Map[String, String] = {}
-
-  // The next byte that isn't a space; 0 at the end.
-  fn next(self) -> Int {
-    let i = past_spaces(self.text, self.at)
-    if i < self.text.len() { self.text.byte(i) } else { 0 }
-  }
-
-  // Checks the value at `at` against the type at `in_shape`, past both.
-  var fn check(self, path: String) {
-    self.at = past_spaces(self.text, self.at)
-    let from = self.in_shape
-    let kind = self.shape.byte(from)
-    let c = self.next()
-    let nothing = c == 110
-    if kind == 63 and not nothing {
-      self.in_shape += 1
-      self.check(path)
-      return
-    }
-
-    if kind == 91 and c == 91 {
-      self.check_list(path)
-    } else if (kind == 123 or kind == 109) and c == 123 {
-      self.check_object(path, kind == 109)
-    } else {
-      let end = past_value(self.text, self.at)
-      let value = piece(self.text, self.at, end)
-      if end == self.at {
-        self.broken = true
-      } else if nothing and kind != 63 {
-        self.wrong[path] = "required"
-      } else if not nothing and not fits_kind(kind, c, value) {
-        self.wrong[path] = must_be(kind)
-      }
-      self.at = end
-    }
-    self.in_shape = past_type(self.shape, from)
-  }
-
-  private var fn check_list(self, path: String) {
-    let item = self.in_shape + 1
-    var i = 0
-    self.at += 1
-    while self.next() != 93 and not self.broken {
-      self.in_shape = item
-      self.check(path == "" ? "{i}" : "{path}.{i}")
-      i += 1
-      self.comma(93)
-    }
-    self.at = past_spaces(self.text, self.at) + 1
-  }
-
-  private var fn check_object(self, path: String, any_name: Bool) {
-    let start = self.in_shape
-    let before = if path == "" { "" } else { "{path}." }
-    var seen: Map[String, Bool] = {}
-    self.at += 1
-    while self.next() != 125 and not self.broken {
-      self.at = past_spaces(self.text, self.at)
-      let end = past_value(self.text, self.at)
-      let name = piece(self.text, self.at + 1, end - 1)
-      let quoted = self.next() == 34
-      self.at = end
-      if not quoted or self.next() != 58 {
-        self.broken = true
-        return
-      }
-      self.at = past_spaces(self.text, self.at) + 1
-      seen[name] = true
-      let place = if any_name { start + 1 } else { place_of(self.shape, start, name) }
-      if place < 0 {
-        self.at = past_value(self.text, past_spaces(self.text, self.at))
-      } else {
-        self.in_shape = place
-        self.check(before + name)
-      }
-      self.comma(125)
-    }
-    self.at = past_spaces(self.text, self.at) + 1
-
-    var at = start + 1
-    while not any_name and self.shape.byte(at) != 125 {
-      let space = space_after(self.shape, at)
-      let name = piece(self.shape, at + 1, space)
-      if self.shape.byte(at) == 33 and self.shape.byte(space + 1) != 63 and not seen.has(name) {
-        self.wrong[before + name] = "required"
-      }
-      at = past_type(self.shape, space + 1)
-    }
-  }
-
-  // Past a `,`, or at the byte that ends the list or object.
-  private var fn comma(self, end: Int) {
-    let c = self.next()
-    if c == 44 {
-      self.at = past_spaces(self.text, self.at) + 1
-    } else if c != end {
-      self.broken = true
-    }
-  }
-}
-
-private fn past_spaces(text: Bytes, from: Int) -> Int {
-  var i = from
-  while i < text.len() and (text.byte(i) == 32 or text.byte(i) == 10 or text.byte(i) == 13 or text.byte(i) == 9) {
-    i += 1
-  }
-  i
-}
-
-// The byte after the JSON value that starts at `from`.
-private fn past_value(text: Bytes, from: Int) -> Int {
-  var i = from
-  var depth = 0
-  var quoted = false
-  while i < text.len() {
-    let c = text.byte(i)
-    if quoted {
-      if c == 92 {
-        i += 1
-      } else if c == 34 {
-        quoted = false
-        if depth == 0 {
-          return i + 1
-        }
-      }
-    } else if c == 34 {
-      quoted = true
-    } else if c == 123 or c == 91 {
-      depth += 1
-    } else if c == 125 or c == 93 {
-      if depth == 0 {
-        return i
-      }
-      depth -= 1
-      if depth == 0 {
-        return i + 1
-      }
-    } else if depth == 0 and (c == 44 or c == 58 or c == 32 or c == 10 or c == 13 or c == 9) {
-      return i
-    }
-    i += 1
-  }
-  text.len()
-}
-
-// Where the type of field `name` starts, in the fields that start at `from`.
-private fn place_of(shape: Bytes, from: Int, name: String) -> Int {
-  var at = from + 1
-  while shape.byte(at) != 125 {
-    let space = space_after(shape, at)
-    if piece(shape, at + 1, space) == name {
-      return space + 1
-    }
-    at = past_type(shape, space + 1)
-  }
-  -1
-}
-
-// Whether a JSON value, which starts with the byte `c`, is of a kind.
-private fn fits_kind(kind: Int, c: Int, value: String) -> Bool {
-  let number = c == 45 or c >= 48 and c <= 57
-  match kind {
-    115 -> c == 34
-    105 -> number and not value.contains(".") and not value.lower().contains("e")
-    102 -> number
-    100 -> number
-    98 -> c == 116 or c == 102
-    116 -> c == 34 and is_date(value.slice(1, value.len() - 1))
-    120 -> true
-    _ -> false
   }
 }
 
@@ -1947,7 +1745,7 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
       }
       match read_body(raw, head_end, meta, 0, 0, nothing_more) {
         Whole(body, _) -> {
-          let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), body, false, "127.0.0.1")
+          let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_text(raw, 0, head_end), body, false, "127.0.0.1")
           handler(req).encode_for(req.method, stays_open(meta))
         }
         TooBig -> error_response(413)
@@ -2370,7 +2168,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
           }
           out = ""
         }
-        let head = bx_http_bytes(buf, 0, head_end)
+        let head = bx_http_text(buf, 0, head_end)
         var body = ""
         if meta >= 0 and buf.len() >= head_end + meta / 2 {
           // All here already, as most requests are.
@@ -3109,7 +2907,7 @@ type Pending {
       link.link_close()
       return Unavailable("{u.host}:{u.port} closed the connection without answering")
     }
-    let text = bx_http_bytes(bx_http_raw(buf), 0, end)
+    let text = bx_http_text(bx_http_raw(buf), 0, end)
     let answer = Answer(status_of_head(text), text, "".to_bytes(), false).response()
     if answer.code != 101 {
       link.link_close()
@@ -3861,7 +3659,7 @@ type Link {
       }
       match data.find("\r\n\r\n".to_bytes()) {
         some(i) -> {
-          let head = data.slice(0, i).to_string() ?? ""
+          let head = bx_http_text(bx_http_raw(data), 0, i)
           let code = status_of_head(head)
           if code >= 100 and code < 200 and code != 101 {
             data = data.slice(i + 4, data.len())
@@ -3876,7 +3674,7 @@ type Link {
         }
       }
     }
-    let head = data.slice(0, split).to_string() ?? ""
+    let head = bx_http_text(bx_http_raw(data), 0, split)
     let code = status_of_head(head)
     if code == 0 {
       return Invalid("the server's answer isn't HTTP")

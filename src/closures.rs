@@ -133,9 +133,12 @@ fn adapt(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
 ///       let $value: NewOrder? = json.decode($text)
 ///       match $value {
 ///         some($v) -> $v
-///         none -> { $req.refused("{!city s!pallets i}")?  panic(...) }
+///         none -> { json.refused($text, "{!city s!pallets i}", true)?  panic(...) }
 ///       }
 ///     }
+///
+/// `let c: Config = json.decode(text)`, where a failure can go up, becomes
+/// the same with `$text` as what it takes.
 fn fill(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
     let mut funcs = Vec::new();
     for f in &mut prog.funcs {
@@ -144,9 +147,14 @@ fn fill(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
             let Some(info) = chk.filled.get(&e.id) else {
                 return;
             };
-            let ExprKind::Method { recv, .. } = std::mem::replace(&mut e.kind, ExprKind::None)
+            let ExprKind::Method { recv, args, .. } =
+                std::mem::replace(&mut e.kind, ExprKind::None)
             else {
                 return;
+            };
+            let from = match (&info.request, args.into_iter().next()) {
+                (None, Some(text)) => text.value,
+                _ => *recv,
             };
             let name = format!("{host}$filled{}", funcs.len() + 1);
             funcs.push(filler(&name, info, e.span, next_id, chk));
@@ -155,7 +163,7 @@ fn fill(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
                 name_span: e.span,
                 args: vec![Arg {
                     name: None,
-                    value: *recv,
+                    value: from,
                 }],
             };
         });
@@ -195,7 +203,16 @@ fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Chec
         vec![shape(), ExprKind::Bool(info.query)],
     );
     let value = call("$json", "decode", vec![ExprKind::Var("$text".into())]);
-    let refused = call("$req", "refused", vec![shape()]);
+    let request = info.request.is_some();
+    let refused = call(
+        "$json",
+        "refused",
+        vec![
+            ExprKind::Var("$text".into()),
+            shape(),
+            ExprKind::Bool(request),
+        ],
+    );
 
     let stmt = |kind: StmtKind| Stmt { kind, span };
     let keep = |name: &str, ty: Option<TypeExpr>, value: Expr| {
@@ -236,7 +253,7 @@ fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Chec
         ),
     ];
     let scrut = Box::new(fresh(ExprKind::Var("$value".into())));
-    let body = vec![
+    let mut body = vec![
         keep("$text", None, fresh(ExprKind::Try(Box::new(text)))),
         keep(
             "$value",
@@ -245,15 +262,18 @@ fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Chec
         ),
         stmt(StmtKind::Expr(fresh(ExprKind::Match { scrut, arms }))),
     ];
+    if !request {
+        body.remove(0);
+    }
     Func {
         module: info.module.clone(),
         is_extern: false,
         name: name.to_string(),
         name_span: span,
         params: vec![Param {
-            name: "$req".into(),
+            name: if request { "$req" } else { "$text" }.into(),
             span,
-            ty: rewritten(&info.request, chk, span),
+            ty: rewritten(info.request.as_ref().unwrap_or(&Type::Str), chk, span),
         }],
         ret: Some(TypeExpr::Res(Some(Box::new(ty)), span)),
         body,
@@ -542,6 +562,10 @@ fn build(
             value: fresh(ExprKind::CodeAddr(name.to_string())),
         }];
         for (v, t) in &info.captures {
+            // A `Json` parameter's text is JSON already, in here too: the
+            // `let` says so, and check.rs reads it.
+            let is_json = *t == Type::Json;
+            let t = if is_json { &Type::Str } else { t };
             fields.push(FieldDecl {
                 name: v.clone(),
                 span,
@@ -566,7 +590,7 @@ fn build(
                     name: v.clone(),
                     name_span: span,
                     mutable: false,
-                    ty: None,
+                    ty: is_json.then(|| TypeExpr::Named("Json".into(), span)),
                     value: read,
                 },
                 span,

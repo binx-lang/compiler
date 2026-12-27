@@ -1,0 +1,33 @@
+// A `Json` parameter given on to another one: it's JSON already.
+import json
+
+fn inner(v: Json) -> String {
+  v
+}
+
+fn outer(v: Json) -> String {
+  inner(v)
+}
+
+fn twice(v: Json) -> String {
+  "{outer(v)} {json.encode(v)}"
+}
+
+// A text made from it is a text, and is written as one.
+fn as_text(v: Json) -> String {
+  let v2 = v + ""
+  inner(v2)
+}
+
+fn from_inside(v: Json) -> String {
+  let f = fn() => inner(v)
+  f()
+}
+
+fn main() {
+  print(outer({"a": 1}))
+  print(twice(["x", "y"]))
+  print(outer("Laval"))
+  print(as_text({"a": 1}))
+  print(from_inside([1, 2]))
+}

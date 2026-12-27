@@ -127,6 +127,10 @@ static BxStr *take(size_t n) {
 // (std/io.bx asks right after, before anything that could move the process
 // to another thread.)
 static _Thread_local int in_waiting;
+// The line there was isn't text: it's passed, and the next one can be read.
+static _Thread_local int in_not_text;
+int64_t bx_io_not_text(void) { return in_not_text; }
+int bx_utf8_valid(const unsigned char *p, int64_t n); // runtime.c
 int64_t bx_io_not_yet(void) { return in_waiting; }
 
 static BxStr *line(void) {
@@ -142,7 +146,9 @@ static BxStr *line(void) {
             if (r != END || n == 0) return NULL;
         }
         int cr = n > 0 && in[in_pos + n - 1] == '\r';
-        BxStr *s = bx_str_from((char *)in + in_pos, (int64_t)(n - (size_t)cr));
+        int64_t size = (int64_t)(n - (size_t)cr);
+        in_not_text = !bx_utf8_valid(in + in_pos, size);
+        BxStr *s = in_not_text ? NULL : bx_str_from((char *)in + in_pos, size);
         in_pos += n + (nl != NULL);
         return s;
     }
@@ -150,7 +156,7 @@ static BxStr *line(void) {
 
 BxStr *bx_io_line(void) {
     bx_io_no_error();
-    in_waiting = 0;
+    in_waiting = in_not_text = 0;
     bx_lock(&in_lock);
     BxStr *s = line();
     bx_unlock(&in_lock);

@@ -1,0 +1,80 @@
+// json.decode in a function that can fail: the error names every wrong field.
+import json
+import time
+
+type Line {
+  sku: String
+  boxes: Int = 1
+}
+
+type Order {
+  city: String
+  price: Decimal?
+  day: time.Time?
+  lines: List[Line]
+  extra: Map[String, Int] = {}
+}
+
+fn read(text: String) -> Order! {
+  json.decode(text)
+}
+
+fn any[T](text: String) -> T! {
+  let v: T = json.decode(text)
+  v
+}
+
+fn by_hand(text: String) -> Order! {
+  let o: Order = json.decode(text)?
+  o
+}
+
+fn never_fails(text: String) -> String {
+  let o: Order = json.decode(text) catch e {
+    return "caught: {e.message}"
+  }
+  o.city
+}
+
+fn show(name: String, o: Order!) {
+  match o {
+    ok(v) -> print("{name}: {json.encode(v)}")
+    err(e) -> print("{name}: {e.message} {json.encode(e.fields)}")
+  }
+}
+
+fn main() -> ! {
+  show("good", read('{"city": "Laval", "lines": [{"sku": "a"}], "extra": {"x": 2}}'))
+  show("missing", read('{"lines": [{"boxes": 2}]}'))
+  show("wrong", read('{"city": 5, "price": "x", "day": "soon", "lines": [{"sku": "a", "boxes": 1.5}, 4], "extra": {"x": "y"}}'))
+  show("list", read('[1]'))
+  show("null", read('null'))
+  show("broken", read("\{\n  \"cité\": é\n}"))
+  show("after", read('{"city": "Laval", "lines": []} x'))
+  show("empty", read(''))
+  show("too big", read('{"city": "Laval", "lines": [{"sku": "a", "boxes": 99999999999999999999}]}'))
+  show("deep", read("[".repeat(300)))
+  show("by hand", by_hand('{"city": "Laval"}'))
+  print(never_fails('{"city": "Laval"}'))
+  print(never_fails('{"city": "Laval", "lines": []}'))
+  show("generic", any('{"city": 1, "lines": []}'))
+  let n: Int! = any("[1]")
+  match n {
+    ok(v) -> print("{v}")
+    err(e) -> print(e.message)
+  }
+  let xs: List[Int]! = json.decode('[1, "a", 3]')
+  match xs {
+    ok(v) -> print("{v.len()}")
+    err(e) -> print("{e.message} {json.encode(e.fields)}")
+  }
+  let o: Order? = json.decode('{"city": 1}')
+  match o {
+    some(v) -> print(v.city)
+    none -> print("none")
+  }
+  let other: Order = json.decode('{"city": 5}') ?? Order(city: "Gatineau", price: none, day: none, lines: [])
+  print(other.city)
+  let last: Order = json.decode('{"city": "Laval", "lines": []}')
+  print(last.city)
+}

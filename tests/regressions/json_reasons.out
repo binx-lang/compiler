@@ -1,0 +1,19 @@
+good: {"city":"Laval","price":null,"day":null,"lines":[{"sku":"a","boxes":1}],"extra":{"x":2}}
+missing: lines.0.sku is required, city is required {"lines.0.sku":"required","city":"required"}
+wrong: city must be text, price must be a number, day must be a date, lines.0.boxes must be a whole number, lines.1 must have fields of its own, and 1 more {"city":"must be text","price":"must be a number","day":"must be a date","lines.0.boxes":"must be a whole number","lines.1":"must have fields of its own","extra.x":"must be a whole number"}
+list: the JSON must be an object, like {"city": "Laval"} {}
+null: the JSON must be an object, like {"city": "Laval"} {}
+broken: the text isn't valid JSON: line 2, column 11 {}
+after: the text isn't valid JSON: line 1, column 32 {}
+empty: the text isn't valid JSON: line 1, column 1 {}
+too big: lines.0.boxes must be a whole number {"lines.0.boxes":"must be a whole number"}
+deep: the text isn't valid JSON: line 1, column 201 {}
+by hand: lines is required {"lines":"required"}
+caught: lines is required
+Laval
+generic: city must be text {"city":"must be text"}
+the JSON must be a whole number
+1 must be a whole number {"1":"must be a whole number"}
+none
+Gatineau
+Laval

@@ -12,7 +12,7 @@ fn main() {
   print(u == none)
 }
 
-// case: the value of `u` must be User, but `json.decode` gives an optional
+// case: the value of `u` must be User, but this is User!, which can be an error
 import json
 
 type User {

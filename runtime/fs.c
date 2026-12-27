@@ -70,6 +70,25 @@ static void set_err(const char *what, const char *path, const char *why) {
 
 static void set_errno(const char *what, const char *path, int e) { set_err(what, path, reason(e)); }
 
+int bx_utf8_valid(const unsigned char *p, int64_t n);
+BxStr *bx_text_from(const char *p, int64_t n);
+int64_t bx_text_whole(const char *p, int64_t n);
+
+// Whether n bytes of the file `path` are text. A String is always UTF-8:
+// other bytes are an error, never changed, or a file read and saved again
+// would lose them.
+static int is_text(const char *path, const unsigned char *p, size_t n, const char *instead) {
+    if (bx_utf8_valid(p, (int64_t)n)) return 1;
+    char why[160];
+    snprintf(why, sizeof why, "it holds bytes that aren't text (UTF-8): %s", instead);
+    set_err("read", path, why);
+    return 0;
+}
+
+static BxStr *text_of(const char *path, const unsigned char *p, size_t n, const char *instead) {
+    return is_text(path, p, n, instead) ? bx_str_from((const char *)p, (int64_t)n) : NULL;
+}
+
 int64_t bx_os_failed(void) {
     BxProc *p = bx_tls_worker->current;
     return bx_err_get(p) != NULL;
@@ -1059,6 +1078,8 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     return bx_fd_handle(fd);
 }
 
+#define LINES "read_block gives any bytes"
+
 // The next line, without its "\n" (or "\r\n"). NULL at the end (no error
 // set) or on an error (set). The error is cleared only on the way out with
 // NULL: a line read touches no thread-local state (a call on macOS).
@@ -1070,7 +1091,7 @@ static BxStr *read_line(File *f) {
             size_t end = (size_t)(nl - f->buf), start = f->pos;
             f->pos = end + 1;
             if (end > start && f->buf[end - 1] == '\r') end--;
-            return bx_str_from((char *)f->buf + start, (int64_t)(end - start));
+            return text_of(f->path, f->buf + start, end - start, LINES);
         }
         size_t seen = f->len - f->pos;
         int r = fill(f);
@@ -1084,7 +1105,7 @@ static BxStr *read_line(File *f) {
             size_t start = f->pos, end = f->len;
             f->pos = f->len;
             if (end > start && f->buf[end - 1] == '\r') end--;
-            return bx_str_from((char *)f->buf + start, (int64_t)(end - start));
+            return text_of(f->path, f->buf + start, end - start, LINES);
         }
     }
 }
@@ -1108,9 +1129,26 @@ static BxStr *read_chunk(File *f, int64_t max) {
         if (r < 0) return NULL;
         if (r == 0) return NULL;
     }
-    size_t n = f->len - f->pos;
-    if ((size_t)max < n) n = (size_t)max;
-    BxStr *s = bx_str_from((char *)f->buf + f->pos, (int64_t)n);
+    // Whole letters: one that is cut at the end comes with the next chunk.
+    size_t n;
+    for (;;) {
+        size_t have = f->len - f->pos;
+        const char *p = (const char *)f->buf + f->pos;
+        n = (size_t)max < have ? (size_t)max : have;
+        size_t whole = (size_t)bx_text_whole(p, (int64_t)n);
+        if (whole) {
+            n = whole;
+            break;
+        }
+        // Less than one letter: it comes whole, even if that's over `max`.
+        while (n < have && (p[n] & 0xC0) == 0x80 && !bx_text_whole(p, (int64_t)n)) n++;
+        if (bx_text_whole(p, (int64_t)n)) break;
+        if (n < have) break; // what follows isn't the rest of it: not text
+        int r = fill(f);
+        if (r < 0) return NULL;
+        if (r == 0) break;
+    }
+    BxStr *s = text_of(f->path, f->buf + f->pos, n, LINES);
     f->pos += n;
     return s;
 }
@@ -1311,14 +1349,42 @@ int64_t bx_fs_sync_end(int64_t from, int64_t h, const BxStr *path) {
     return 0;
 }
 
+// A plain file straight into the string that will hold it, when its size is
+// known. NULL when that doesn't work out (it's changing, or it's no plain
+// file): then the usual way reads it, from where this started.
+static BxStr *read_at_once(File *f) {
+    struct stat st;
+    if (f->gz || f->eof || fstat(f->fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= (off_t)f->len) return NULL;
+    size_t had = f->len, size = (size_t)st.st_size, at = had;
+    BxStr *s = bx_str_alloc((int64_t)size);
+    memcpy(s->data, f->buf, had);
+    ssize_t n = 1;
+    while (n > 0 && at < size) {
+        n = fill_raw(f, (unsigned char *)s->data + at, size - at);
+        if (n > 0) at += (size_t)n;
+    }
+    char more;
+    if (at == size && fill_raw(f, (unsigned char *)&more, 1) == 0) return s;
+    bx_release(s);
+    lseek(f->fd, (off_t)had, SEEK_SET);
+    return NULL;
+}
+
 // The whole file. NULL on an error.
-static BxStr *read_whole(const BxStr *path, int64_t mode) {
+static BxStr *read_whole(const BxStr *path, int64_t mode, int text) {
     int64_t fd = bx_fd_take(bx_fs_open(path, mode));
     if (fd < 0) return NULL;
     File *f = files[fd];
-    int r;
-    while ((r = fill(f)) > 0) {}
-    BxStr *s = r < 0 ? NULL : bx_str_from((char *)f->buf + f->pos, (int64_t)(f->len - f->pos));
+    BxStr *s = read_at_once(f);
+    if (!s) {
+        int r;
+        while ((r = fill(f)) > 0) {}
+        if (r == 0) s = bx_str_from((char *)f->buf + f->pos, (int64_t)(f->len - f->pos));
+    }
+    if (s && text && !is_text(f->path, (const unsigned char *)s->data, (size_t)s->len, "fs.read_bytes reads any file")) {
+        bx_release(s);
+        s = NULL;
+    }
     files[fd] = NULL;
     close(f->fd);
     file_free(f);
@@ -1326,8 +1392,8 @@ static BxStr *read_whole(const BxStr *path, int64_t mode) {
 }
 
 // Decompressed if it is gzip; and as it is on the disk.
-BxStr *bx_fs_read(const BxStr *path) { return read_whole(path, 0); }
-BxStr *bx_fs_read_raw(const BxStr *path) { return read_whole(path, 3); }
+BxStr *bx_fs_read(const BxStr *path) { return read_whole(path, 0, 1); }
+BxStr *bx_fs_read_raw(const BxStr *path) { return read_whole(path, 3, 0); }
 
 // fs.write_bytes(path, b) and file.write_bytes(b): Bytes are Strings inside.
 int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append);
@@ -1336,7 +1402,7 @@ int64_t bx_fs_write_bytes(const BxStr *path, const BxStr *data) { return bx_fs_w
 int64_t bx_fs_write_bytes_to(int64_t fd, const BxStr *data) { return bx_fs_write_to(fd, data); }
 
 // fs.read_bytes(path): the whole file as Bytes (gzip decompressed, as fs.read).
-BxStr *bx_fs_read_bytes_all(const BxStr *path) { return bx_fs_read(path); }
+BxStr *bx_fs_read_bytes_all(const BxStr *path) { return read_whole(path, 0, 0); }
 
 // file.read_bytes(max): exactly `max` bytes, fewer only at the end of the
 // file; NULL at the end (no error) or on an error.
@@ -1612,7 +1678,7 @@ void *bx_fs_list(const BxStr *path) {
     struct dirent *e;
     while ((e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        bx_list_push(l, bx_str_from(e->d_name, (int64_t)strlen(e->d_name)), LIST_REFS);
+        bx_list_push(l, bx_text_from(e->d_name, (int64_t)strlen(e->d_name)), LIST_REFS);
     }
     closedir(d);
     if (l->len > 1) qsort(l->items, (size_t)l->len, sizeof(void *), by_name);
@@ -1640,7 +1706,7 @@ BxStr *bx_env_get(const BxStr *name) {
     if (!bx_act(ACT_ENV, n)) return NULL;
     bx_lock(&bx_env_lock);
     const char *v = getenv(n);
-    BxStr *value = v ? bx_str_from(v, (int64_t)strlen(v)) : NULL;
+    BxStr *value = v ? bx_text_from(v, (int64_t)strlen(v)) : NULL;
     bx_unlock(&bx_env_lock);
     bx_trap_env(n);
     return value;
@@ -1683,7 +1749,7 @@ void bx_os_set_args(int argc, char **argv) {
 // The program's arguments, without the program's own name.
 void *bx_os_args(void) {
     BxList *l = bx_list_new(1, 0);
-    for (int i = 1; i < g_argc; i++) bx_list_push(l, bx_str_from(g_argv[i], (int64_t)strlen(g_argv[i])), LIST_REFS);
+    for (int i = 1; i < g_argc; i++) bx_list_push(l, bx_text_from(g_argv[i], (int64_t)strlen(g_argv[i])), LIST_REFS);
     return l;
 }
 
@@ -1730,7 +1796,7 @@ BxStr *bx_os_hostname(void) {
     char name[256];
     if (gethostname(name, sizeof name) != 0) return bx_str_from("", 0);
     name[sizeof name - 1] = 0;
-    return bx_str_from(name, (int64_t)strlen(name));
+    return bx_text_from(name, (int64_t)strlen(name));
 }
 
 int64_t bx_os_pid(void) { return (int64_t)getpid(); }
@@ -1762,11 +1828,11 @@ BxStr *bx_os_executable(void) {
     if (_NSGetExecutablePath(path, &n) != 0) return bx_str_from("", 0);
     char real[PATH_MAX];
     const char *p = realpath(path, real) ? real : path;
-    return bx_str_from(p, (int64_t)strlen(p));
+    return bx_text_from(p, (int64_t)strlen(p));
 #else
     ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
     if (n <= 0) return bx_str_from("", 0);
-    return bx_str_from(path, (int64_t)n);
+    return bx_text_from(path, (int64_t)n);
 #endif
 }
 
