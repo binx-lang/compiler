@@ -20,6 +20,12 @@
 #include "bx.h"
 #include "native_glue.h"
 
+#ifdef __APPLE__
+#include <mach/mach_init.h>
+#include <mach/mach_time.h>
+#include <mach/thread_act.h>
+#include <mach/thread_policy.h>
+#endif
 #include <errno.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -270,7 +276,10 @@ void bx_simnet_crashed(uint64_t p);
 // its process directly.
 
 static int socket_ready(int64_t fd, int dir);
-static int fd_bits(int fd);
+static int fd_bits(int q, int fd);
+// What urgent processes wait for has a queue of its own, once there are any,
+// and a thread that does nothing but wait for it ("the lookout"). -1: none.
+static int uq = -1, uwake;
 static void add_io(int64_t d);
 static int64_t nfds; // size of the socket table (sched.c, "sockets")
 
@@ -347,7 +356,10 @@ static void q_deadline(int q, int64_t ms) {
     if (sim_on) return; // sim_fire reads the deadline heap itself
     struct kevent ev;
     if (ms > LONGEST_TIMER_MS) ms = LONGEST_TIMER_MS;
-    EV_SET(&ev, DEADLINE_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT, 0, ms < 0 ? 0 : ms, (void *)DEADLINE_IDENT);
+    // macOS lets timers go off together, a little late, to save power. Not
+    // in a program with urgent work.
+    EV_SET(&ev, DEADLINE_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT, uq >= 0 ? NOTE_CRITICAL : 0, ms < 0 ? 0 : ms,
+           (void *)DEADLINE_IDENT);
     if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot start a timer (kevent failed)");
 }
 
@@ -391,23 +403,24 @@ static int q_handle(int q, QEvent *evs, int n) {
 // queue's eventfd, or a OneShot (a one-shot wait or a timer).
 #define WAKE_TAG UINT64_MAX
 #define DEADLINE_TAG (UINT64_MAX - 1)
-static int deadline_fd = -1;
+static int deadline_fds[2] = {-1, -1}; // for the shared queue, and for the urgent one
 static int deadlines_fire(void);
 
 // The one timer behind every time-limited wait (bx_chan_recv_within): a
 // timerfd set to the earliest deadline.
 static void q_deadline(int q, int64_t ms) {
     if (sim_on) return; // sim_fire reads the deadline heap itself
-    if (deadline_fd < 0) {
-        deadline_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-        if (deadline_fd < 0) bx_fatal("cannot start a timer (timerfd_create failed)");
+    int *fd = &deadline_fds[q == uq];
+    if (*fd < 0) {
+        *fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+        if (*fd < 0) bx_fatal("cannot start a timer (timerfd_create failed)");
         struct epoll_event ev = {.events = EPOLLIN, .data.u64 = DEADLINE_TAG};
-        if (epoll_ctl(q, EPOLL_CTL_ADD, deadline_fd, &ev) < 0) bx_fatal("cannot start a timer (epoll_ctl failed)");
+        if (epoll_ctl(q, EPOLL_CTL_ADD, *fd, &ev) < 0) bx_fatal("cannot start a timer (epoll_ctl failed)");
     }
     if (ms < 0) ms = 0;
     if (ms > LONGEST_TIMER_MS) ms = LONGEST_TIMER_MS;
     struct itimerspec its = {.it_value = {ms / 1000, ms % 1000 * 1000000 + (ms == 0)}};
-    timerfd_settime(deadline_fd, 0, &its, NULL);
+    timerfd_settime(*fd, 0, &its, NULL);
 }
 typedef struct {
     int fd;    // the descriptor waited on, or the timerfd
@@ -475,7 +488,7 @@ static int q_watch(int q, int fd, int dir, int bits) {
         if (errno == ENOENT) op = EPOLL_CTL_ADD;
         else if (errno == EEXIST) op = EPOLL_CTL_MOD;
         else break;
-        bits = fd_bits(fd); // the other process may have added its direction
+        bits = fd_bits(q, fd); // the other process may have added its direction
     }
     bx_fatal("cannot wait for I/O (epoll_ctl failed)");
 }
@@ -522,7 +535,7 @@ static int q_handle(int q, QEvent *evs, int n) {
         if (d == WAKE_TAG) continue;
         if (d == DEADLINE_TAG) {
             uint64_t x;
-            ssize_t r = read(deadline_fd, &x, sizeof x); // clears it (level-triggered)
+            ssize_t r = read(deadline_fds[q == uq], &x, sizeof x); // clears it (level-triggered)
             (void)r;
             woke += deadlines_fire();
             continue;
@@ -553,6 +566,9 @@ static int q_handle(int q, QEvent *evs, int n) {
 // (which only ever holds their wake-up event) instead of each waking up for
 // every event on "its" sockets.
 static int gkq, gwake;
+static _Atomic int has_lookout;
+static inline int lookout_on(void) { return atomic_load_explicit(&has_lookout, memory_order_acquire); }
+static _Atomic uint64_t looked_at; // when a worker last looked at gkq (kept only for the lookout)
 static _Atomic int poll_role; // 1 = a worker is polling gkq
 enum { AWAKE = 0, SLEEPING = 1, POLLING = 2 }; // BxWorker.sleeping
 
@@ -667,6 +683,7 @@ static void push(BxWorker *w, BxProc *p) {
     bx_unlock(&w->lock);
     // Urgent work behind a less urgent process: ask that one to yield.
     if (high) {
+        atomic_thread_fence(memory_order_seq_cst); // see worker_loop
         BxProc *cur = PEEK(w->current);
         if (cur && cur != p && PEEK(w->current_prio) != PRIO_HIGH) {
             atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
@@ -875,8 +892,12 @@ typedef struct {
 static FdSlot *fds;
 static _Atomic int64_t quiet_waits; // processes waiting on a quiet descriptor
 
-// The directions registered for `fd` (epoll needs both in one call).
-__attribute__((unused)) static int fd_bits(int fd) { return atomic_load(&fds[fd].reg); }
+// The directions registered for `fd` (epoll needs both in one call), in the
+// shared queue (bits 0 and 1) or in the urgent one (2 and 3).
+#define URGENT_BITS 2
+__attribute__((unused)) static int fd_bits(int q, int fd) {
+    return atomic_load(&fds[fd].reg) >> (q == uq ? URGENT_BITS : 0) & 3;
+}
 static _Atomic int64_t fd_hi; // highest descriptor ever registered
 
 uint64_t bx_proc_now_serial(void) {
@@ -1274,20 +1295,27 @@ void bx_fd_after_read(int64_t fd, int64_t drained) {
 // socket became ready meanwhile and it should simply try again.
 static void io_limit_arm(BxProc *p, int64_t fd, int64_t dir);
 
+// `bit` of `reg`: the queue and the direction. 0: the socket was closed
+// meanwhile, and there's nothing to wait for: try again now, and find that.
+static inline int watch_in(int q, FdSlot *s, int64_t fd, int bit) {
+    int old = atomic_fetch_or(&s->reg, bit);
+    if (old & bit) return 1;
+    int dir = (bit & 10) != 0, shift = bit > 3 ? URGENT_BITS : 0;
+    if (q_watch(q, (int)fd, dir, (old | bit) >> shift & 3) == 0) return 1;
+    atomic_fetch_and(&s->reg, ~bit);
+    return 0;
+}
+
 int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     if (fd < 0 || fd >= nfds) { // not in the table: one-shot wait
         bx_io_register((int)fd, (int)dir);
         return 1;
     }
     FdSlot *s = &fds[fd];
-    int bit = 1 << dir;
-    int old = atomic_fetch_or(&s->reg, bit);
-    if (!(old & bit) && q_watch(gkq, (int)fd, (int)dir, old | bit) < 0) {
-        // Closed meanwhile: nothing to wait for. Try again now, and find it closed.
-        atomic_fetch_and(&s->reg, ~bit);
-        return 0;
-    }
     BxProc *p = bx_current();
+    int bit = 1 << dir;
+    if (__builtin_expect(p->prio == PRIO_HIGH, 0) && lookout_on() && !watch_in(uq, s, fd, bit << URGENT_BITS)) return 0;
+    if (!watch_in(gkq, s, fd, bit)) return 0;
     add_io(1);
     if (PEEK(s->quiet)) atomic_fetch_add(&quiet_waits, 1);
     BxProc *none = NULL;
@@ -1404,6 +1432,7 @@ static int poll_io(BxWorker *w, const struct timespec *timeout) {
     int n = q_wait(gkq, evs, 1024, timeout);
     if (blocking) roused = atomic_exchange(&w->sleeping, AWAKE) == AWAKE;
     atomic_store(&poll_role, 0); // another worker can poll while these are handled
+    if (__builtin_expect(lookout_on(), 0)) atomic_store_explicit(&looked_at, ticks(), memory_order_relaxed);
     return q_handle(gkq, evs, n);
 }
 
@@ -2926,9 +2955,11 @@ void bx_proc_share_memory(BxStr *text) {
 // process.set_priority / process.priority: 0 normal, 1 high, 2 low (the
 // order of `enum Priority` in std/process.bx is Low, Normal, High; the
 // BinX side translates).
+static void lookout_start(void);
 void bx_proc_set_priority(int64_t prio) {
     BxProc *p = bx_current();
     p->prio = (uint8_t)(prio == PRIO_HIGH || prio == PRIO_LOW ? prio : PRIO_NORMAL);
+    if (prio == PRIO_HIGH) lookout_start();
 }
 int64_t bx_proc_priority(void) { return bx_current()->prio; }
 
@@ -3243,9 +3274,11 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
 
 static void proc_ended(BxProc *p);
 
+static void run_at_once(pthread_t t, int yes);
 static void *worker_loop(void *arg) {
     BxWorker *w = arg;
     bx_tls_worker = w;
+    w->thread = pthread_self();
     bx_alt_stack();
     bx_profile_thread();
     // Its memory counts exist from the start: it may free what others let go
@@ -3285,6 +3318,12 @@ static void *worker_loop(void *arg) {
         atomic_store_explicit(&w->turns, w->turns + 1, memory_order_relaxed);
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
         __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
+        // Something urgent came since this one was taken from the queue: its
+        // turn ends at its first check.
+        if (__builtin_expect(lookout_on(), 0) && p->prio != PRIO_HIGH) {
+            atomic_thread_fence(memory_order_seq_cst); // `current` is seen, or `hi_head` is
+            if (PEEK(w->hi_head)) __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+        }
         SET(p->chan_wait, 0);
         SET(p->waiting_on, 0);
         bx_turn_begin(run_budget(p));
@@ -3302,6 +3341,10 @@ static void *worker_loop(void *arg) {
         w->in_turn = 1;
         bx_run_proc(w, p);
         w->in_turn = 0;
+        if (__builtin_expect(atomic_load_explicit(&w->on_time, memory_order_relaxed), 0) && !PEEK(w->hi_head) &&
+            atomic_exchange(&w->on_time, 0)) {
+            run_at_once(w->thread, 0);
+        }
         uint64_t now = ticks() - w->in_system;
         int64_t len = w->turn_len + ((int64_t)(now - w->turn_at) - w->turn_len) / 8;
         if (len < 0) len = 0; // Intel: another core's clock can be a little behind
@@ -4048,6 +4091,7 @@ static void deadline_arm(int64_t now) {
     if (!dlen || armed_at <= dheap[0].at) return;
     armed_at = dheap[0].at;
     q_deadline(gkq, armed_at - now);
+    if (__builtin_expect(lookout_on(), 0)) q_deadline(uq, armed_at - now);
 }
 
 // The time `ms` from now. Beyond what an Int holds it's the last one there is:
@@ -5445,6 +5489,202 @@ static void top_start(void) {
     }
     pthread_sigmask(SIG_SETMASK, &old, NULL);
     pthread_attr_destroy(&attr);
+}
+
+/*
+  The lookout: sees to it that urgent processes wake in time.
+
+  A worker looks at the shared queue between two processes. When every worker
+  computes, that's once in a time slice, and an urgent process that sleeps
+  for a millisecond would wake after eleven. So what urgent processes wait for
+  also rings a bell: a queue of its own (uq), on which this thread sleeps.
+
+  When it rings, a worker usually looks at the shared queue at that moment:
+  one with nothing to do sleeps on it. Then there's nothing to do here, and
+  the lookout rests a little before it listens again: a server with much
+  urgent work is served by its workers, as always. When nobody has looked
+  for LOOK_US, the lookout does. It gives each process that wakes to a worker
+  with nothing to do, or to one whose process is less urgent, which then
+  stops at its next check (see push).
+
+  It starts with the first urgent process: a program without any has no such
+  thread, and pays nothing.
+*/
+#define LOOK_US 100   // a worker that looked this short ago will look again
+#define REST_BELL_US 200 // how long the bell isn't heard after a worker saw to it
+#define TAKEN_US 200 // how long an urgent process waits for the worker it was given to
+
+/*
+  A busy system lets a thread that woke wait for its turn: ten milliseconds,
+  often. These two ask it to run one at once, as players of music do: the
+  lookout always, and a worker while it has urgent work.
+
+  macOS allows it to every program, and takes it back from a thread that
+  computes for too long. Linux allows it to those with the right to
+  (CAP_SYS_NICE, or an "rtprio" limit); without it nothing changes.
+*/
+static void run_at_once(pthread_t t, int yes) {
+#ifdef __APPLE__
+    thread_act_t port = pthread_mach_thread_np(t);
+    if (!yes) {
+        thread_standard_policy_data_t usual;
+        thread_policy_set(port, THREAD_STANDARD_POLICY, (thread_policy_t)&usual, THREAD_STANDARD_POLICY_COUNT);
+        return;
+    }
+    mach_timebase_info_data_t base;
+    mach_timebase_info(&base);
+    uint32_t ms = (uint32_t)(1000000ull * base.denom / base.numer);
+    thread_time_constraint_policy_data_t p = {0, ms / 2, ms, 1}; // half a millisecond of work, done within one
+    thread_policy_set(port, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+#else
+    static _Atomic int refused;
+    if (atomic_load_explicit(&refused, memory_order_relaxed)) return;
+    struct sched_param one = {.sched_priority = yes ? 1 : 0};
+    if (pthread_setschedparam(t, yes ? SCHED_FIFO : SCHED_OTHER, &one) == 0) return;
+    atomic_store(&refused, 1);
+    // Everyone may ask for short turns (Linux 6.12): a thread that wants
+    // little gets it sooner. The lookout is the first to ask.
+#ifdef SYS_sched_setattr
+    struct {
+        uint32_t size, policy;
+        uint64_t flags;
+        int32_t nice;
+        uint32_t priority;
+        uint64_t runtime, deadline, period;
+    } turns = {.size = 48, .policy = SCHED_OTHER, .runtime = 100000}; // ns, the shortest there is
+    syscall(SYS_sched_setattr, 0, &turns, 0);
+#endif
+#endif
+}
+
+// Until the end of a turn that leaves nothing urgent (worker_loop).
+static void work_at_once(BxWorker *w) {
+    if (!atomic_exchange(&w->on_time, 1)) run_at_once(w->thread, 1);
+}
+
+static BxWorker *best_for(int prio, BxWorker *but) {
+    static unsigned turn; // the lookout's own
+    BxWorker *less = NULL;
+    for (int i = 0; i < nworkers; i++) {
+        BxWorker *w = &workers[(turn + (unsigned)i) % (unsigned)nworkers];
+        if (w == but) continue;
+        if (atomic_load(&w->sleeping) && !has_queued(w)) return w;
+        if (!less && (prio != PRIO_HIGH || (PEEK(w->current_prio) != PRIO_HIGH && !PEEK(w->hi_head)))) {
+            less = w;
+        }
+    }
+    if (!less) less = but ? but : &workers[turn % (unsigned)nworkers];
+    turn = (unsigned)less->id + 1; // another one next time
+    return less;
+}
+
+// An urgent process still waits for the worker it was given to: the system
+// gave that one's core to another program, or it's in a long call to C code.
+// Another worker gets it. 1: there's still one that waits.
+static int still_waiting(int move) {
+    int waits = 0;
+    for (int i = 0; i < nworkers; i++) {
+        BxWorker *w = &workers[i];
+        if (!PEEK(w->hi_head)) continue;
+        waits = 1;
+        if (!move) continue;
+        BxWorker *other = best_for(PRIO_HIGH, w);
+        if (other == w || PEEK(other->hi_head)) continue;
+        bx_lock(&w->lock);
+        BxProc *p = take_first(w, PRIO_HIGH);
+        bx_unlock(&w->lock);
+        if (p) {
+            work_at_once(other);
+            push(other, p);
+        }
+    }
+    return waits;
+}
+
+static void *lookout(void *arg) {
+    (void)arg;
+    run_at_once(pthread_self(), 1);
+    // What's woken here is queued and counted as if this were a worker, one
+    // that isn't in the list and never runs anything.
+    static BxWorker me;
+    me.lock = BX_LOCK_INIT;
+    me.id = nworkers;
+    bx_tls_worker = &me;
+    QEvent evs[256];
+    int waits = 0;
+    uint64_t look = (uint64_t)long_ticks * LOOK_US / LONG_US;
+    for (;;) {
+        static const struct timespec taken = {0, TAKEN_US * 1000}, moment = {0, LOOK_US * 1000},
+                                     rests = {0, REST_BELL_US * 1000};
+        int n = q_wait(uq, evs, 256, waits ? &taken : NULL);
+        if (n <= 0) {
+            waits = still_waiting(1);
+            continue;
+        }
+#ifndef __APPLE__
+        // The timer rings until it's read: once is enough. Before looking at
+        // anything else, so that a ring that comes meanwhile isn't lost.
+        for (int i = 0; i < n; i++) {
+            uint64_t x;
+            if (evs[i].data.u64 == DEADLINE_TAG && read(deadline_fds[1], &x, sizeof x) < 0) continue;
+        }
+#endif
+        uint64_t rang = ticks();
+        // Does a worker see to it?
+        int seen = 0;
+        while (!seen && ticks() - atomic_load_explicit(&looked_at, memory_order_relaxed) < look) {
+            nanosleep(&moment, NULL);
+            seen = (int64_t)(atomic_load_explicit(&looked_at, memory_order_relaxed) - rang) > 0;
+        }
+        if (seen) {
+            nanosleep(&rests, NULL);
+            waits = still_waiting(0);
+            continue;
+        }
+        n = q_wait(gkq, evs, 256, &NO_WAIT);
+        atomic_store_explicit(&looked_at, ticks(), memory_order_relaxed);
+        if (n > 0) q_handle(gkq, evs, n);
+        for (int prio = 0; prio < 3; prio++) {
+            BxProc *p;
+            bx_lock(&me.lock);
+            while ((p = take_first(&me, prio))) {
+                BxWorker *w = best_for(prio, NULL);
+                if (prio == PRIO_HIGH) work_at_once(w);
+                push(w, p);
+            }
+            bx_unlock(&me.lock);
+        }
+        // The counts move to a worker's: first what runs, so that nobody
+        // finds a moment in which nothing does (check_deadlock).
+        int64_t active = atomic_exchange(&me.n_active, 0), io = atomic_exchange(&me.n_io, 0);
+        atomic_fetch_add(&workers[0].n_active, active);
+        atomic_fetch_add(&workers[0].n_io, io);
+        waits = nworkers > 1 && still_waiting(0);
+    }
+    return NULL;
+}
+
+static void start_thread(pthread_attr_t *attr, void *(*fn)(void *), void *arg);
+static void lookout_start(void) {
+    static _Atomic int asked;
+    if (sim_on || atomic_load(&asked) || atomic_exchange(&asked, 1)) return;
+    uq = q_new(&uwake);
+    atomic_store_explicit(&has_lookout, 1, memory_order_release);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1 << 20); // as the monitor's
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old); // signals go to the workers, not here
+    start_thread(&attr, lookout, NULL);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    pthread_attr_destroy(&attr);
+    // Time limits have one timer: it's the lookout's from now on.
+    bx_lock(&dlock);
+    armed_at = INT64_MAX;
+    deadline_arm(bx_time_now_ms());
+    bx_unlock(&dlock);
 }
 
 // A thread the program can't do without: never go on, silently, without it.

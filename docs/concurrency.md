@@ -417,13 +417,29 @@ fn watchdog(alarms: Channel[String]) {
 
 | Priority | Runs |
 |---|---|
-| `High` | Before every normal and low process. When it becomes ready (a message arrives, a timer ends) while a less urgent process runs on its thread, that process yields at its next function call or loop turn (every 4,096 turns in a loop compiled by LLVM), not at the end of its 10 ms slice. |
+| `High` | Before every normal and low process. When it becomes ready (a message arrives, a timer ends) while a less urgent process runs on its thread, that process yields at its next function call or loop turn (every 4,096 turns in a loop compiled by LLVM), not at the end of its 10 ms slice. The same when what it waits for is a timer or a socket, [even with every core busy](#urgent-work-wakes-in-time). |
 | `Normal` | The default. Processes take turns, each for up to 10 ms at a time. |
 | `Low` | When nothing more urgent waits, and also after every 8 turns of normal processes, so it's slowed down but never stopped: logs, reports, clean-up. |
 
 - **Keep high-priority work short.** A high-priority process that never waits keeps the others from running, as in Erlang. Do the urgent part at high priority, and hand the rest to a normal process.
 - **It's per process.** Processes it starts begin at `Normal`. Each one chooses for itself, usually as its first line.
 - **What it's not:** a hard real-time guarantee. BinX runs on Linux and macOS, whose own schedulers decide when its threads run. Priorities decide the order among BinX's processes; for microsecond deadlines on dedicated hardware, see [real-time](critical-systems.md#real-time).
+
+### Urgent work wakes in time
+
+An urgent process usually waits: for the next beat of a timer, for a message, for a client. When it's time, somebody has to notice, and a core that computes only looks between two turns, up to 10 ms later. So the first process that asks for `High` starts the *lookout*, a thread that does nothing but watch what urgent processes wait for. When a core looks by itself, as in a server that isn't overloaded, the lookout stays out of the way. When all of them compute, it wakes the urgent process and interrupts the least urgent one.
+
+A process that sleeps for 1 ms again and again, on an Apple M1 whose 8 cores all compute, wakes this late:
+
+| | Half of the time, at most | 99 of 100 times, at most |
+|---|---|---|
+| Before the lookout | 11.4 ms | 21.1 ms |
+| Now | 0.06 ms | 0.09 ms |
+
+- **A program without `High` doesn't have the thread**, and pays nothing. In a server where every process is urgent, 64 clients at once get about 3% fewer answers a second.
+- **A core in a long call to C can't be interrupted** (a password being hashed, a big file being read). The urgent process goes to another core; with `BINX_WORKERS=1` there's no other, and it waits.
+- **On Linux, give the program the right to go first** if other programs keep the computer busy: `AmbientCapabilities=CAP_SYS_NICE` in its systemd service, or `--cap-add SYS_NICE` with Docker. BinX then asks the system to run the lookout, and the core with the urgent work, before everything else. Without it, all of the above still works, but the system decides when they get a core. macOS needs nothing.
+- **It isn't a promise.** Once in a while the system gives the core to another program for some milliseconds, and nothing in the program can prevent that.
 
 ## Names: find a service after it restarts
 
