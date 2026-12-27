@@ -288,6 +288,7 @@ impl<'a> Scan<'a> {
                 .push((To::Sym(sym.clone()), e.span, false));
             self.values
                 .push((self.chk.types[e.id].clone(), To::Sym(sym.clone())));
+            self.library(e, sym, at, true);
         }
         if let Some(Some(c)) = self.chk.callees.get(e.id) {
             self.call(e, c, at, params, spawned);
@@ -384,7 +385,7 @@ impl<'a> Scan<'a> {
         match c {
             Callee::Func { sym, .. } => {
                 self.nodes[at].calls.push((To::Sym(sym.clone()), e.span, spawned));
-                self.library(e, sym, at);
+                self.library(e, sym, at, false);
             }
             Callee::Indirect => {
                 let kept = !matches!(&e.kind, ExprKind::Call { name, .. } if params.contains(name.as_str()));
@@ -426,7 +427,8 @@ impl<'a> Scan<'a> {
     }
 
     /// Calls into the standard library that wait forever, or end the program.
-    fn library(&mut self, e: &Expr, sym: &str, at: usize) {
+    /// `handed`: the function is given to other code, which may call it.
+    fn library(&mut self, e: &Expr, sym: &str, at: usize, handed: bool) {
         let is = |module: &str, name: &str| {
             sym == check::symbol(module, name, false) || sym == check::symbol(module, name, true)
         };
@@ -440,7 +442,8 @@ impl<'a> Scan<'a> {
             );
         }
         let f = &self.prog.funcs[self.nodes[at].func];
-        if is("os", "exit") && !(f.name == "main" && f.module.is_empty()) {
+        let in_main = f.name == "main" && f.module.is_empty();
+        if is("os", "exit") && (handed || !in_main) {
             self.say(
                 Rule::Panic,
                 at,

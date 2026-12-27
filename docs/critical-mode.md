@@ -141,5 +141,5 @@ Most of BinX's own packages, PostgreSQL's included, aren't ready yet.
 - **Memory has a limit, but isn't fixed**: a program still asks for memory while it runs, and a process can reach its limit.
 - **Some mistakes show only while it runs**: an overflow, a division by zero or a bad index stops that process, with its line. A supervisor starts it again.
 - **A `for` with a maximum ends, but nothing says how soon**: `0..1_000_000_000` is allowed.
-- **Sending to a full channel waits** until there's room, however long that takes. A [landmark](stuck-work.md) warns when work stops moving.
+- **A few waits have no limit in the code**: sending to a full channel, until there's room; a server's `accept()`, until somebody connects; a [WebSocket](stdlib.md)'s `receive()`, which notices a lost connection by its own pings; and [another program](stdlib.md) started without `.within(30_000)`. A [landmark](stuck-work.md) warns when work stops moving.
 - **The standard library isn't judged by these rules.** It's part of BinX, with BinX's own tests. A function you give it to keep, like a route's handler, isn't followed inside it when looking for functions that call themselves.

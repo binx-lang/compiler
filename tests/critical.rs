@@ -322,6 +322,19 @@ fn what_stops_and_what_turns_checks_off() {
         "a failure here (NotFound) would stop the program",
         "catch e",
     );
+    // Given to other code, which may call it from anywhere.
+    p.one(
+        "import os\n\nfn run(f: fn(Int)) {\n  f(3)\n}\n\nfn main() {\n  run(os.exit)\n}\n",
+        8,
+        "this ends the whole program",
+        "leave the decision to stop to `main`",
+    );
+    p.one(
+        "import process\n\nfn work() {\n  print(\"x\")\n}\n\nfn hold(f: fn(Process) -> process.Exit) {\n  let _ = f(spawn work())\n}\n\nfn main() {\n  hold(process.wait)\n}\n",
+        12,
+        "this waits for as long as it takes",
+        "process.wait_within(p, 5_000)",
+    );
     // Two kinds from one line: said once.
     p.one(
         "fn find(n: Int) -> Int! {\n  if n == 1 {\n    return Invalid(\"no\")\n  }\n  NotFound(\"no\")\n}\n\nfn main() -> ! {\n  print(\"{find(1)}\")\n}\n",
