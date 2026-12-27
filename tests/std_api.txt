@@ -701,6 +701,7 @@ fn sim.Node.restart(self)
 fn sim.Node.wait_for(self, port: Int)
 fn sim.Node.alive(self) -> Bool
 fn sim.Node.skew(self, ms: Int)
+fn sim.Node.slow_disk(self, ms: Int)
 fn sim.node(name: String, start: fn()) -> Node
 fn sim.named(name: String) -> Node?
 fn sim.test() -> Node

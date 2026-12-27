@@ -35,7 +35,7 @@ extern fn bx_fs_close(fd: Int) -> Bool
 extern fn bx_fs_sync_file(fd: Int) -> Int
 extern fn bx_fs_sync_path(path: String) -> Int
 extern fn bx_fs_sync_end(from: Int, fd: Int, path: String) -> Int
-extern fn bx_fs_sync_simulated() -> Bool
+extern fn bx_simnet_sync_ms() -> Int
 extern fn bx_time_sleep_register(ms: Int)
 extern fn bx_time_sleep_done()
 extern fn bx_park()
@@ -241,8 +241,11 @@ fn sync(path: String) -> ! {
 
 // Waits for the disk's answer, which comes from `from`.
 private fn synced(from: Int, fd: Int, path: String) -> ! {
-  if from >= 0 and bx_fs_sync_simulated() {
-    bx_time_sleep_register(1)
+  // Under a seed the process waits a simulated millisecond (a slow disk:
+  // longer), so the seed also tries what the others do meanwhile.
+  let ms = from < 0 ? 0 : bx_simnet_sync_ms()
+  if ms > 0 {
+    bx_time_sleep_register(ms)
     bx_park()
     bx_time_sleep_done()
   }

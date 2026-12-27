@@ -1281,10 +1281,6 @@ int64_t bx_fs_sync_path(const BxStr *path) {
     return sync_start(open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK), p);
 }
 
-// Under the simulator the process waits a (simulated) millisecond, so a seed
-// also tries what the others do meanwhile.
-int64_t bx_fs_sync_simulated(void) { return bx_sim_on(); }
-
 // The disk's answer: 1 it's there, 0 it isn't, -1 not yet: park, and ask
 // again. `h` is the file, -1 for a path.
 int64_t bx_fs_sync_end(int64_t from, int64_t h, const BxStr *path) {

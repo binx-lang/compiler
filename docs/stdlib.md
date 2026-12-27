@@ -1366,7 +1366,7 @@ fn test_the_bank_answers() {
 }
 ```
 
-For seeded tests (`binx test --seed`, `--seeds`): each node stands for a program on its own machine, reached by its name (`net.connect("bank", 5432)`). A test can crash a node and start it again, cut the network between two nodes (both ways or one), and set a node's clock wrong; `--faults crash,partition,skew` lets the seed do the same at random, replayed exactly by the seed. Outside a seeded run, `sim.node` stops the test, saying so. Everything is in [Several machines in one test](network-faults.md#several-machines-in-one-test).
+For seeded tests (`binx test --seed`, `--seeds`): each node stands for a program on its own machine, reached by its name (`net.connect("bank", 5432)`). A test can crash a node and start it again, cut the network between two nodes (both ways or one), set a node's clock wrong and make its disk stand still (`node.slow_disk(ms)`); `--faults crash,partition,skew,disk` lets the seed do the same at random, replayed exactly by the seed. Outside a seeded run, `sim.node` stops the test, saying so. Everything is in [Several machines in one test](network-faults.md#several-machines-in-one-test).
 
 ## `sqlite`: a database in a file
 
