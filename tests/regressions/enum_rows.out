@@ -1,0 +1,13 @@
+1 paid 2
+2 it failed
+pending 3 it failed
+1
+nothing: 1
+it failed: 1
+paid: 1
+pending: 1
+sqlite: column "status" holds text that can't be read as a Status (pending, paid, it failed), for Order.status
+sqlite: column "status" is empty (NULL) in a row, and Order.status must have a value
+sqlite: column "level" holds a whole number that can't be read as a Level (1, 2), for the value
+sqlite: 5 rows where one was expected
+1 pending

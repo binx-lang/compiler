@@ -149,17 +149,17 @@ pub fn hole(t: &Type, chk: &Checked) -> Hole {
     match t {
         Type::Opt(x) => hole(x, chk),
         Type::Bytes => Hole::Bytes,
-        Type::List(x) if one_value(x, &|sid| is_time_struct(&chk.structs[sid].name)) => Hole::Many,
+        Type::List(x) if one_value(x, chk) => Hole::Many,
         _ => Hole::One,
     }
 }
 
 /// A type whose list goes in `in ({list})`.
-pub fn one_value(t: &Type, is_time: &dyn Fn(usize) -> bool) -> bool {
+fn one_value(t: &Type, chk: &Checked) -> bool {
     match t {
         Type::Str | Type::Int | Type::Float | Type::Decimal | Type::Bool => true,
-        Type::Struct(sid) => is_time(*sid),
-        _ => false,
+        Type::Struct(sid) => chk.is_time(*sid),
+        t => chk.texts(t).is_some(),
     }
 }
 
@@ -244,7 +244,7 @@ impl Code {
 const DOLLAR: &str = "_QQ_";
 
 /// A text as BinX writes it.
-fn literal(s: &str) -> String {
+pub fn literal(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -457,7 +457,8 @@ impl Made<'_> {
             Type::Struct(sid) if !self.is_time(*sid) => *sid,
             _ => {
                 c.line("let columns = first.columns_of().len()");
-                c.line("if columns != 1 {\nreturn Failed(\"the query gives {columns} columns, where one value was wanted\")\n}");
+                // (The built-in kind, whatever the file calls `Failed`.)
+                c.line(&format!("if columns != 1 {{\nreturn {DOLLAR}failure{DOLLAR}Failed(\"the query gives {{columns}} columns, where one value was wanted\")\n}}"));
                 c.line("let c0 = 0");
                 return None;
             }
@@ -542,9 +543,16 @@ impl Made<'_> {
         let whole = c.ty(t);
         let what = literal(field);
         let is_time = |sid: usize| self.is_time(sid);
-        let (method, want) = reader(inner, &is_time)
-            .map(|(m, w)| (m, w.to_string()))
-            .unwrap_or_else(|| ("json_at", self.shown(inner)));
+        // An enum is read as its text.
+        let texts = self.chk.texts(inner);
+        let (method, want) = match (reader(inner, &is_time), texts) {
+            (Some((m, w)), _) => (m, w.to_string()),
+            (_, Some(texts)) => {
+                let all = crate::enums::listed(texts);
+                ("string_at", format!("{} ({all})", self.shown(inner)))
+            }
+            _ => ("json_at", self.shown(inner)),
+        };
         let refuse = format!(
             "block.refused(p{i}, c{i}, {what}, {})?\npanic(\"a value was refused with no reason\")",
             literal(&want)
@@ -571,8 +579,16 @@ impl Made<'_> {
             if let Some((read, _)) = now(inner) {
                 c.line(&format!("if d{i} {{\nblock.{read}(p{i}, c{i})\n}} else {{"));
             }
+            let read = format!("block.{method}(p{i}, c{i})");
+            let read = match inner {
+                Type::Enum(eid) => {
+                    let find = self.of_enum(*eid, "find", c);
+                    format!("match {read} {{\nsome(v) -> {find}(v)\nnone -> none\n}}")
+                }
+                _ => read,
+            };
             c.line(&format!(
-                "match block.{method}(p{i}, c{i}) {{\nsome(v) -> v\nnone -> {{\n{refuse}\n}}\n}}"
+                "match {read} {{\nsome(v) -> v\nnone -> {{\n{refuse}\n}}\n}}"
             ));
             if now(inner).is_some() {
                 c.line("}");
@@ -590,6 +606,7 @@ impl Made<'_> {
             Type::List(_) => "a List".into(),
             Type::Map(..) => "a Map".into(),
             Type::Struct(sid) => format!("a {}", self.chk.structs[*sid].name),
+            Type::Enum(eid) => format!("a {}", self.chk.enums[*eid].name),
             _ => "that".into(),
         }
     }
@@ -771,7 +788,7 @@ impl Made<'_> {
         let value = format!("{driver}.Value");
         let ret = if lite { &value } else { "String?" };
         match t {
-            Type::List(i) if one_value(i, &|sid| self.is_time(sid)) => {
+            Type::List(i) if one_value(i, self.chk) => {
                 // PostgreSQL's array; a JSON list for the others.
                 let array = v.dialect == Dialect::Postgres;
                 let time = matches!(**i, Type::Struct(_));
@@ -805,6 +822,14 @@ impl Made<'_> {
         n
     }
 
+    /// The hidden function `what` of an enum with a text (enums.rs).
+    fn of_enum(&self, eid: usize, what: &str, c: &mut Code) -> String {
+        let e = &self.chk.enums[eid];
+        let short = e.name.rsplit('.').next().unwrap_or(&e.name);
+        let name = crate::enums::hidden(short, what).replace('$', DOLLAR);
+        format!("{}.{name}", c.module(&e.module))
+    }
+
     /// The code that turns `x`, a `t`, into what the driver takes: text for
     /// PostgreSQL and MySQL, its own `Value` for SQLite.
     fn converted(&mut self, x: &str, t: &Type, v: &Valued, c: &mut Code) -> String {
@@ -833,6 +858,10 @@ impl Made<'_> {
                 Dialect::Postgres => format!("{driver}.bytea({x})"),
             },
             Type::Struct(sid) if self.is_time(*sid) => text(format!("{driver}.time_text({x})")),
+            Type::Enum(eid) => {
+                let f = self.of_enum(*eid, "text", c);
+                text(format!("{f}({x})"))
+            }
             Type::Opt(i) => {
                 let some = self.converted("v", i, v, c);
                 let nothing = if lite {
@@ -842,7 +871,7 @@ impl Made<'_> {
                 };
                 format!("match {x} {{\nsome(v) -> {some}\nnone -> {nothing}\n}}")
             }
-            Type::List(i) if one_value(i, &|sid| self.is_time(sid)) => {
+            Type::List(i) if one_value(i, self.chk) => {
                 let f = self.converter(t, v, Span::new(0, 0));
                 format!("{}({x})", f.replace('$', DOLLAR))
             }

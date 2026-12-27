@@ -108,6 +108,7 @@ pub fn fill(prog: &mut Program, all: &[Case], next_id: &mut usize) -> bool {
                 default: None,
                 marks: Vec::new(),
             }],
+            text: None,
         };
         prog.types[i].cases = Some(mine.iter().map(field).collect());
 

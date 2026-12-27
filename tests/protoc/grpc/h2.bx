@@ -116,10 +116,16 @@ private fn setting(id: Int, value: Int) -> Bytes {
 
 // ---------------------------------------------------------------- the link
 
+let PIECE = 65536 // sent at once, at most
+let A_YEAR = 31536000000 // ms
+
 // The connection itself: plain TCP (h2c, inside a data center) or TLS.
 type Link {
   plain: net.Conn? = none
   secure: tls.Conn? = none
+  // How long the other side may take nothing of what's sent to it (0: for
+  // ever).
+  patience: Int = 20000
 
   // What arrived: none when the other side closed, Unavailable when
   // nothing came within `ms`.
@@ -134,13 +140,36 @@ type Link {
     }
   }
 
-  fn write(self, data: Bytes) -> Bool {
+  /*
+    Unavailable when the connection is broken, or when the other side stands
+    still: it took nothing for `patience` ms. The connection is closed then,
+    since a part of `data` may have arrived. A slow one is fine: each piece
+    has the whole time.
+  */
+  fn write(self, data: Bytes) -> ! {
+    var at = 0
+    while at < data.len() {
+      let end = smaller(at + PIECE, data.len())
+      let piece = if end - at == data.len() { data } else { data.slice(at, end) }
+      let sent = self.write_piece(piece) catch _ {
+        self.close()
+        return Unavailable("the other side took nothing for {self.patience} ms: the connection is lost")
+      }
+      if not sent {
+        return Unavailable("the connection closed")
+      }
+      at = end
+    }
+  }
+
+  private fn write_piece(self, data: Bytes) -> Bool! {
+    let ms = self.patience > 0 ? self.patience : A_YEAR
     match self.secure {
-      some(c) -> return c.write_bytes(data)
+      some(c) -> return c.write_bytes_within(data, ms)
       none -> {}
     }
     match self.plain {
-      some(c) -> c.write_bytes(data)
+      some(c) -> c.write_bytes_within(data, ms)
       none -> false
     }
   }
@@ -152,6 +181,12 @@ type Link {
       some(c) -> c.peer_subject()
       none -> ""
     }
+  }
+
+  fn patient(self, ms: Int) -> Link {
+    var l = self
+    l.patience = ms
+    l
   }
 
   fn close(self) {
@@ -478,8 +513,8 @@ type Manager {
     }
     let data = self.out
     self.out = empty()
-    if not self.link.write(data) {
-      self.lose("the connection closed")
+    self.link.write(data) catch e {
+      self.lose(e.message)
       return
     }
     self.first_opened = 0
@@ -516,7 +551,7 @@ type Manager {
   // Ends the whole connection with GOAWAY and this error code.
   var fn fail(self, code: Int, why: String) {
     let payload = be32(self.last_peer_stream) + be32(code) + why.to_bytes()
-    let _ = self.link.write(self.out + frame_bytes(GOAWAY, 0, 0, payload))
+    self.link.write(self.out + frame_bytes(GOAWAY, 0, 0, payload)) catch _ {}
     self.out = empty()
     self.lose("HTTP/2 error: {why}")
   }

@@ -415,6 +415,7 @@ fn main() {
 ```
 
 Methods and constants, the rules the compiler enforces:
+- **An enum whose cases have no fields has a text**: `enum Status { Paid = "paid"  InTransit = "in_transit" }` (one per line; without `=`, the name). `"{status}"`, JSON, SQL values, rows, forms and `env.settings` use it by themselves: don't write a `match` for it. Also `status.text()`, `Status.from(text)` (a `Status!`, `Invalid` for another text), `Status.all()`. A number is `High = "2"`. As a Map's key: `m[status.text()]`. With a case that has fields there's none of this: `match`.
 - A type's fields come first, then its methods. A method takes `self` first, with no type written; a function without `self` belongs to the type and is called on its name: `fn find(id: Int) -> Order!` is `Order.find(1)` (PHP's `Order::find(1)`). Enums take methods after their cases.
 - `x.f()` reaches only a method of `x`'s type (or a built-in one). A plain `fn f(x: T)` is called `f(x)`; a method is never called `f(x)`. Don't write helper functions to call with a dot on `Int`, `String` or `Float`: call them plainly.
 - A plain method can't change `self`: return a changed copy (`var o = self`, change `o`, return `o`). `var fn add(self, x: Int) { self.items.push(x) }` changes the value it's called on; it returns nothing, and is called on its own line, on a `var`: `order.add(3)`, never on `xs[i]`.

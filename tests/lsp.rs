@@ -1062,6 +1062,102 @@ fn main() {
     assert!(h.contains("find(id: Int) -> Order"), "{h}");
 }
 
+/// The text of an enum's cases, and `text`, `from` and `all`.
+#[test]
+fn enums_as_text_in_the_editor() {
+    const SRC: &str = r#"enum Status {
+  Pending = "pending"
+  Paid
+}
+
+enum Level {
+  Low
+  High
+
+  fn text(self) -> String {
+    "a level"
+  }
+
+  fn from(n: Int) -> Level {
+    n > 1 ? High : Low
+  }
+}
+
+fn nothing_yet(state: Status) {
+}
+
+fn main() -> ! {
+  let status = Status.from("Paid")
+  print(status.text())
+  let level = Level.from(2)
+  print(level.text())
+  print("{Pending}")
+}
+"#;
+    let d = temp("enumtext");
+    let app = d.join("app");
+    fs::write(app.join("main.bx"), SRC).unwrap();
+    let uri = format!("file://{}", app.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+    let mut ask = |method: &str, line_has: &str, word: &str| {
+        let at = pos(SRC, line_has, word);
+        let params = format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{at}}}"#);
+        lsp.request(&format!("textDocument/{method}"), &params)
+    };
+
+    let c = ask("completion", "= Status.from", "from");
+    assert!(c.contains("fn Status.from(text: String) -> Status!"), "{c}");
+    assert!(c.contains("fn Status.all() -> List[Status]"), "{c}");
+    assert!(!c.contains("$enum") && !c.contains("\"text\""), "{c}");
+    let c = ask("completion", "print(status.text", "text");
+    assert!(c.contains("fn Status.text(self) -> String"), "{c}");
+    assert!(!c.contains("\"from\"") && !c.contains("$enum"), "{c}");
+
+    // Its own come once.
+    let c = ask("completion", "= Level.from", "from");
+    assert!(c.contains("fn Level.from(n: Int) -> Level"), "{c}");
+    assert!(!c.contains("Level.from(text"), "{c}");
+    let c = ask("completion", "print(level.text", "text");
+    assert_eq!(c.matches("Level.text(self)").count(), 1, "{c}");
+
+    let h = ask("hover", "enum Status", "Status");
+    assert!(h.contains("Pending = \\\"pending\\\""), "{h}");
+    let h = ask("hover", "= Status.from", "from");
+    assert!(h.contains("fn Status.from(text: String) -> Status!"), "{h}");
+    let h = ask("hover", "print(\"{Pending}", "Pending");
+    assert!(h.contains("Status.Pending = \\\"pending\\\""), "{h}");
+    let g = ask("definition", "print(status.text", "text");
+    assert!(g.contains("\"line\": 0"), "{g}");
+
+    // As it's typed, on a value nothing has used yet.
+    let typed = SRC.replace("(state: Status) {\n", "(state: Status) {\n  state.\n");
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+            json(&typed)
+        ),
+    );
+    let at = pos(&typed, "  state.", "state");
+    let after = at.replace("\"character\":3", "\"character\":8");
+    assert_ne!(at, after);
+    let c = lsp.request(
+        "textDocument/completion",
+        &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{after}}}"#),
+    );
+    assert!(c.contains("fn Status.text(self) -> String"), "{c}");
+}
+
 /// What a mark adds is offered on the type and on its values, with the
 /// type's own name in it.
 #[test]

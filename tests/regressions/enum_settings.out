@@ -1,0 +1,4 @@
+settings: MODE is missing; KIND is missing; PORT is missing
+live [] D0 8080
+live [some {of} "them"] Eleven 8080
+settings: MODE must be one of test, live; KIND must be one of "", some {of} "them"; DIGIT must be one of D0, D1, D2, D3, D4, D5, D6, D7, D8, D9, and 2 more

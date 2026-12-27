@@ -49,6 +49,7 @@ fn encode_with_secrets(value: Json) -> String {
 
 extern fn bx_json_broken_at(text: String) -> Int
 extern fn bx_json_is_time(quoted: String) -> Bool
+extern fn bx_json_unquote(quoted: String) -> String
 
 /*
   Why `text` didn't fill a type: the compiler writes the call, for
@@ -132,6 +133,11 @@ private fn past_type(shape: Bytes, from: Int) -> Int {
   while shape.byte(at) == 91 or shape.byte(at) == 109 or shape.byte(at) == 63 {
     at += 1
   }
+  // An enum: `e32["a","b","must be one of a, b"]`, with the list's length.
+  if shape.byte(at) == 101 {
+    let list = texts_from(shape, at)
+    return list + (piece(shape, at + 1, list).to_int() ?? 0)
+  }
   if shape.byte(at) != 123 {
     return at + 1
   }
@@ -139,7 +145,9 @@ private fn past_type(shape: Bytes, from: Int) -> Int {
   while true {
     let c = shape.byte(at)
     at += 1
-    if c == 123 {
+    if c == 34 {
+      at = past_quotes(shape, at - 1)
+    } else if c == 123 {
       depth += 1
     } else if c == 125 {
       depth -= 1
@@ -151,12 +159,42 @@ private fn past_type(shape: Bytes, from: Int) -> Int {
   at
 }
 
+// Where the list of an enum's type starts, the type being at `from`.
+private fn texts_from(shape: Bytes, from: Int) -> Int {
+  var at = from + 1
+  while shape.byte(at) != 91 {
+    at += 1
+  }
+  at
+}
+
+// The byte after the quoted text that starts at `from`.
+private fn past_quotes(shape: Bytes, from: Int) -> Int {
+  var at = from + 1
+  while shape.byte(at) != 34 {
+    at += shape.byte(at) == 92 ? 2 : 1
+  }
+  at + 1
+}
+
 private fn space_after(shape: Bytes, from: Int) -> Int {
   var at = from
   while shape.byte(at) != 32 {
     at += 1
   }
   at
+}
+
+// What an enum's type holds: each text, then what to say of any other.
+private fn choices(shape: Bytes, from: Int) -> List[String] {
+  var out: List[String] = []
+  var at = texts_from(shape, from)
+  while shape.byte(at) != 93 {
+    let end = past_quotes(shape, at + 1)
+    out.push(bx_json_unquote(piece(shape, at + 1, end)))
+    at = end
+  }
+  out
 }
 
 private fn must_be(kind: Int, value: String) -> String {
@@ -227,6 +265,12 @@ private type JsonCheck {
         self.broken = true
       } else if nothing and kind != 63 {
         self.wrong[path] = "required"
+      } else if kind == 101 {
+        let all = choices(self.shape, from)
+        let last = all.len() - 1
+        if c != 34 or not all.slice(0, last).contains(bx_json_unquote(value)) {
+          self.wrong[path] = all[last]
+        }
       } else if not nothing and not fits_kind(kind, c, value) {
         self.wrong[path] = must_be(kind, value)
       }

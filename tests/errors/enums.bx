@@ -88,10 +88,11 @@ fn main() {
   print(area(Empty))
 }
 
-// case: enums can't be converted to JSON yet
+// case: only when none of its cases has fields
 import json
 
 enum Shape {
+  Circle(radius: Float)
   Empty
 }
 

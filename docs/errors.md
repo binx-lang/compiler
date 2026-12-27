@@ -1580,6 +1580,537 @@ error: a field's default must be a fixed value, and this isn't
   = help: a default is a literal, a constant, `none`, a list or map of them, an enum case, or a type built from them: the same every time. For a value worked out each time, write a function that builds the type
 ```
 
+## enum_texts
+
+### `Paid` and `Done` have the same text, "paid"
+
+```binx
+enum Status {
+  Paid = "paid"
+  Done = "paid"
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Paid` and `Done` have the same text, "paid"
+ --> app.bx:3:10
+  |
+3 |   Done = "paid"
+  |          ^^^^^^
+  = help: each case needs its own, or a text could mean either of them; without `= "..."`, a case's text is its name
+```
+
+### `Paid` and `Done` have the same text, "Done"
+
+```binx
+enum Status {
+  Paid = "Done"
+  Done
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Paid` and `Done` have the same text, "Done"
+ --> app.bx:3:3
+  |
+3 |   Done
+  |   ^^^^
+  = help: each case needs its own, or a text could mean either of them; without `= "..."`, a case's text is its name
+```
+
+### `Visa` has fields, so it can't have a text
+
+```binx
+enum Card {
+  Visa(last: String) = "visa"
+  Cash
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Visa` has fields, so it can't have a text
+ --> app.bx:2:24
+  |
+2 |   Visa(last: String) = "visa"
+  |                        ^^^^^^
+  = help: a text says which case it is, and the values of the fields would be lost: take the `= ...` out
+```
+
+### the text of `High` must be a plain text
+
+```binx
+enum Level {
+  Low = "1"
+  High = 2
+}
+
+fn main() {
+}
+```
+
+```text
+error: the text of `High` must be a plain text
+ --> app.bx:3:10
+  |
+3 |   High = 2
+  |          ^
+  = help: write the number in quotes, `High = "2"`: a case is always a text outside the program
+```
+
+### the text of `High` must be a plain text
+
+```binx
+enum Level {
+  Low = "1"
+  High = "2" + "3"
+}
+
+fn main() {
+}
+```
+
+```text
+error: the text of `High` must be a plain text
+ --> app.bx:3:10
+  |
+3 |   High = "2" + "3"
+  |          ^^^
+  = help: write the text itself in quotes, like `High = "high"`: no `{...}`, no constant, no calculation
+```
+
+### the text of `Low` must be a plain text
+
+```binx
+let ONE = "1"
+
+enum Level {
+  Low = ONE
+  High
+}
+
+fn main() {
+}
+```
+
+```text
+error: the text of `Low` must be a plain text
+ --> app.bx:4:9
+  |
+4 |   Low = ONE
+  |         ^^^
+  = help: write the text itself in quotes, like `Low = "low"`: no `{...}`, no constant, no calculation
+```
+
+### the text of `Low` must be a plain text
+
+```binx
+enum Level {
+  Low = "{1}"
+  High
+}
+
+fn main() {
+}
+```
+
+```text
+error: the text of `Low` must be a plain text
+ --> app.bx:2:9
+  |
+2 |   Low = "{1}"
+  |         ^^^^^
+  = help: write the text itself in quotes, like `Low = "low"`: no `{...}`, no constant, no calculation
+```
+
+### cannot put Card into a string
+
+```binx
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print("{Cash}")
+}
+```
+
+```text
+error: cannot put Card into a string
+ --> app.bx:7:11
+  |
+7 |   print("{Cash}")
+  |           ^^^^
+  = help: only an enum whose cases all have no fields has a text, and `Visa` of `Card` has some: write a `match` that says what each case is
+```
+
+### a Card can't be printed directly
+
+```binx
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print(Cash)
+}
+```
+
+```text
+error: a Card can't be printed directly
+ --> app.bx:7:9
+  |
+7 |   print(Cash)
+  |         ^^^^
+  = help: only an enum whose cases all have no fields has a text, and `Visa` of `Card` has some: write a `match` that says what each case is; to look at it while debugging: `dump(Cash)`
+```
+
+### Card has no method `text`
+
+```binx
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print(Cash.text())
+}
+```
+
+```text
+error: Card has no method `text`
+ --> app.bx:7:14
+  |
+7 |   print(Cash.text())
+  |              ^^^^
+  = help: only an enum whose cases all have no fields has a text, and `Visa` of `Card` has some: write a `match` that says what each case is
+```
+
+### the type `Card` has no function `all`
+
+```binx
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print("{Card.all().len()}")
+}
+```
+
+```text
+error: the type `Card` has no function `all`
+ --> app.bx:7:16
+  |
+7 |   print("{Card.all().len()}")
+  |                ^^^
+  = help: only an enum whose cases all have no fields has `from` and `all`, and `Visa` of `Card` has some: write a `match` that says what each case is
+```
+
+### the type `Card` has no function `from`
+
+```binx
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() -> ! {
+  let card = Card.from("cash")
+  dump(card)
+}
+```
+
+```text
+error: the type `Card` has no function `from`
+ --> app.bx:7:19
+  |
+7 |   let card = Card.from("cash")
+  |                   ^^^^
+  = help: only an enum whose cases all have no fields has `from` and `all`, and `Visa` of `Card` has some: write a `match` that says what each case is
+```
+
+### argument 1 of `show` must be String, but this is Status
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn show(text: String) {
+  print(text)
+}
+
+fn main() {
+  let status = Paid
+  show(status)
+}
+```
+
+```text
+error: argument 1 of `show` must be String, but this is Status
+  --> app.bx:12:8
+   |
+12 |   show(status)
+   |        ^^^^^^
+   = help: its text is `status.text()`
+```
+
+### argument 1 of `show` must be Status, but this is String
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn show(status: Status) {
+  print(status)
+}
+
+fn main() {
+  let text = "paid"
+  show(text)
+}
+```
+
+```text
+error: argument 1 of `show` must be Status, but this is String
+  --> app.bx:12:8
+   |
+12 |   show(text)
+   |        ^^^^
+   = help: read it from the text: `Status.from(text)`, which fails with any text that isn't one of its own
+```
+
+### argument 1 of `show` must be Status, but this is String
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn show(status: Status) {
+  print(status)
+}
+
+fn main() {
+  show("paid")
+}
+```
+
+```text
+error: argument 1 of `show` must be Status, but this is String
+  --> app.bx:11:8
+   |
+11 |   show("paid")
+   |        ^^^^^^
+   = help: write the case itself: `Paid`
+```
+
+### `==` cannot be used with Status and String
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  print("{Paid == "paid"}")
+}
+```
+
+```text
+error: `==` cannot be used with Status and String
+ --> app.bx:7:11
+  |
+7 |   print("{Paid == "paid"}")
+  |           ^^^^^^^^^^^^^^
+  = help: write the case itself: `Paid`
+```
+
+### `==` cannot be used with String and Status
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  let status = Paid
+  let text = "paid"
+  print("{text == status}")
+}
+```
+
+```text
+error: `==` cannot be used with String and Status
+ --> app.bx:9:11
+  |
+9 |   print("{text == status}")
+  |           ^^^^^^^^^^^^^^
+  = help: compare its text: `status.text()`
+```
+
+### `==` cannot be used with Card and String
+
+```binx
+enum Card {
+  Visa(last: String)
+  Cash = "cash"
+}
+
+fn main() {
+  print("{Cash == "cash"}")
+}
+```
+
+```text
+error: `==` cannot be used with Card and String
+ --> app.bx:7:11
+  |
+7 |   print("{Cash == "cash"}")
+  |           ^^^^^^^^^^^^^^
+  = help: an enum is compared with one of its cases, or read with `match`
+```
+
+### a Map key can't be Status
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  let counts: Map[Status, Int] = {}
+  print("{counts.len()}")
+}
+```
+
+```text
+error: a Map key can't be Status
+ --> app.bx:7:19
+  |
+7 |   let counts: Map[Status, Int] = {}
+  |                   ^^^^^^
+  = help: Map keys are Int or String: use the enum's text, `Map[String, Int]`, and `m[status.text()]`
+```
+
+### a Map key can't be Status
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  let counts = {Paid: 1}
+  print("{counts.len()}")
+}
+```
+
+```text
+error: a Map key can't be Status
+ --> app.bx:7:17
+  |
+7 |   let counts = {Paid: 1}
+  |                 ^^^^
+  = help: Map keys are Int or String: use the enum's text, like `Paid.text()`
+```
+
+### Status has no method `txt`
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  print(Paid.txt())
+}
+```
+
+```text
+error: Status has no method `txt`
+ --> app.bx:7:14
+  |
+7 |   print(Paid.txt())
+  |              ^^^
+  = help: did you mean `text`?
+```
+
+### the type `Status` has no function `form`
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() -> ! {
+  let status = Status.form("paid")
+  print(status)
+}
+```
+
+```text
+error: the type `Status` has no function `form`
+ --> app.bx:7:23
+  |
+7 |   let status = Status.form("paid")
+  |                       ^^^^
+  = help: did you mean `Status.from`?
+```
+
+### `Level.all` is private to `Level`
+
+```binx
+enum Level {
+  Low
+  High
+
+  private fn all() -> List[Level] {
+    [High]
+  }
+
+  fn first() -> Level {
+    Level.all()[0]
+  }
+}
+
+fn main() {
+  print("{Level.first()} {Level.all().len()}")
+}
+```
+
+```text
+error: `Level.all` is private to `Level`
+  --> app.bx:15:33
+   |
+15 |   print("{Level.first()} {Level.all().len()}")
+   |                                 ^^^
+   = help: only the functions and methods of `Level` can call it
+```
+
 ## enums
 
 ### this `match` does not handle every possible value
@@ -1760,6 +2291,7 @@ error: `Circle` is a case of `Shape`, not a type
 import json
 
 enum Shape {
+  Circle(radius: Float)
   Empty
 }
 
@@ -1770,11 +2302,11 @@ fn main() {
 
 ```text
 error: enum Shape cannot be converted to JSON
- --> app.bx:8:21
+ --> app.bx:9:21
   |
-8 |   print(json.encode(Empty))
+9 |   print(json.encode(Empty))
   |                     ^^^^^
-  = help: enums can't be converted to JSON yet: convert it to a type with fields first, using `match`
+  = help: an enum goes to and from JSON as the text of its case, so only when none of its cases has fields: convert this one to a type with fields first, using `match`
 ```
 
 ### `Light` has no cases
@@ -11511,7 +12043,7 @@ error: `Config.tags` is a List[String], which an environment variable can't hold
   |
 8 |   let c = env.settings(Config)?
   |           ^^^^^^^^^^^^^^^^^^^^
-  = help: settings are String, Int, Float, Decimal or Bool, or optional (`Int?`) when they may be missing
+  = help: settings are String, Int, Float, Decimal, Bool or an enum whose cases have no fields, or optional (`Int?`) when they may be missing
 ```
 
 ### `Mode` has no fields to fill
@@ -13505,7 +14037,7 @@ import http
 
 enum Size {
   Small
-  Large
+  Other(cm: Int)
 }
 
 type NewOrder {
@@ -13527,5 +14059,5 @@ error: enum Size can't be filled from a form or JSON
    |
 13 |   req.validated()
    |       ^^^^^^^^^
-   = help: its fields can be text, numbers, Bool, time.Time, other types made of those, and lists and optionals of them
+   = help: its fields can be text, numbers, Bool, time.Time, enums whose cases have no fields, other types made of those, and lists and optionals of them
 ```

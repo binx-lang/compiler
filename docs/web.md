@@ -216,6 +216,7 @@ fn index(req: http.Request) -> http.Response! {
 }
 ```
 
+- **An enum whose cases have no fields** takes [its texts](language.md#an-enum-as-text), and nothing else: with `status: Status`, a form with `status=nope` gets `{"status": "must be one of pending, paid, in_transit"}`.
 - **Every field that's missing or wrong is in the answer at once**, a 422 like `{"error": "some values are missing or wrong", "fields": {"pallets": "must be a whole number"}}`. To answer something else: `let order: NewOrder = req.validated() catch e { ... }`, where `e.fields` has them.
 - A field with a default uses it when nothing was sent; an optional one is none. Anything sent that your type doesn't have is ignored, so nobody can set a field you didn't ask for.
 - **In a form or an address, a value left empty counts as not sent**, since browsers send every field of a form. In JSON, `""` is a text like another.

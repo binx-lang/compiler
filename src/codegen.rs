@@ -159,6 +159,8 @@ pub fn generate(
         depth: 0,
         max_depth: 0,
         json_descs: HashMap::new(),
+        case_objs: std::collections::BTreeSet::new(),
+        case_texts: false,
         dump_descs: HashMap::new(),
         json_data: String::new(),
         fn_objs: Vec::new(),
@@ -198,6 +200,20 @@ pub fn generate(
         "Lmsg_decoverflow",
         "Decimal overflow: the result needs more than 38 digits",
     );
+    // An enum's cases, each one object: its text, where the program asks for
+    // one, and its place among them, which runtime/json.c goes by.
+    let mut cases = String::new();
+    for sid in std::mem::take(&mut g.case_objs) {
+        let text = match (g.case_texts, chk.case_text(sid)) {
+            (true, Some(text)) => g.string_label(text),
+            _ => "0".to_string(),
+        };
+        let _ = writeln!(
+            cases,
+            ".p2align 3\nLcase{sid}:\n    .quad -1, Ldesc{sid}, {text}, {}",
+            chk.text_case(sid).expect("an enum with texts")
+        );
+    }
     // JSON descriptors may add strings (field keys), so they go first.
     let json_data = std::mem::take(&mut g.json_data);
     for (i, s) in g.strings.iter().enumerate() {
@@ -245,6 +261,8 @@ pub fn generate(
     for (i, sym) in g.fn_objs.iter().enumerate() {
         let _ = writeln!(data, ".p2align 3\nLfnobj{i}:\n    .quad -1, 0, {sym}");
     }
+    // A case of an enum with a text is one object, as a text in the code is.
+    data.push_str(&cases);
     // Frame table: lets the runtime release a crashed process's references
     // (runtime/runtime.c, crash_process): {start, end, ref slots, name}.
     let _ = writeln!(
@@ -513,6 +531,10 @@ struct Gen<'a> {
     nframes: usize,
     /// JSON shape descriptor label of each encoded type (see runtime/json.c).
     json_descs: HashMap<Type, String>,
+    /// Cases of enums with a text that the program makes: `Lcase{sid}`.
+    case_objs: std::collections::BTreeSet<usize>,
+    /// Does the code read their texts?
+    case_texts: bool,
     /// `dd`/`dump` shape descriptors, one per type (see `dump_desc`).
     dump_descs: HashMap<Type, String>,
     json_data: String,
@@ -1651,6 +1673,18 @@ impl<'a> Gen<'a> {
         }
         self.expr(e, true);
         !self.is_kept(e)
+    }
+
+    /// The text of `e`, a case of an enum that has them: it's in the case
+    /// itself, and neither is ever freed.
+    fn case_text(&mut self, e: &Expr) {
+        self.case_texts = true;
+        match &self.chk.callees[e.id] {
+            // `Paid`: a name too, but not a variable's.
+            Some(_) => self.expr(e, true),
+            None => drop(self.base(e)),
+        }
+        self.emit("ldr x0, [x0, #16]");
     }
 
     /// Is `e` a constant that kept_constant reads? It's never freed, so never
@@ -3260,6 +3294,19 @@ impl<'a> Gen<'a> {
                 let kind = if needs_box(x) { 6 } else { 5 };
                 format!(".quad {kind}, {}", self.json_desc(x))
             }
+            // An enum is the text of its case: for each, the text as JSON,
+            // the text, and the value.
+            Type::Enum(eid) => {
+                let e = &self.chk.enums[*eid];
+                let mut b = format!(".quad 16, {}", e.cases.len());
+                for (sid, text) in e.cases.iter().zip(&e.texts) {
+                    let quoted = self.string_label(&crate::enums::in_json(text));
+                    let text = self.string_label(text);
+                    self.case_objs.insert(*sid);
+                    let _ = write!(b, "\n    .quad {quoted}, {text}, Lcase{sid}");
+                }
+                b
+            }
             // time.Time is ISO 8601 text, as in Go and JavaScript (runtime/json.c).
             Type::Struct(sid) if self.chk.is_time(*sid) => format!(".quad 14, Ldesc{sid}"),
             Type::Struct(sid) => {
@@ -3961,6 +4008,10 @@ impl<'a> Gen<'a> {
                     }
                 }
                 Callee::Ctor(sid) => self.construct(sid, args),
+                Callee::Func { sym, ufcs, .. } if crate::enums::is_text(&sym) => {
+                    // (Without `ufcs`, what's before the dot is a module.)
+                    self.case_text(if ufcs { recv } else { &args[0].value })
+                }
                 Callee::Func { sym, ext, ufcs } => {
                     let mut all: Vec<&Expr> = Vec::new();
                     if ufcs {
@@ -4512,6 +4563,9 @@ impl<'a> Gen<'a> {
             {
                 self.kept_constant(&sym);
             }
+            Callee::Func { sym, .. } if crate::enums::is_text(&sym) => {
+                self.case_text(&args[0].value)
+            }
             Callee::Func { sym, ext, .. } => {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.call_fn(&sym, ext, &all, &[]);
@@ -5016,6 +5070,10 @@ impl<'a> Gen<'a> {
     fn construct(&mut self, sid: usize, args: &[Arg]) {
         if self.chk.structs[sid].same.is_some() {
             return self.expr(&args[0].value, true);
+        }
+        if self.chk.text_case(sid).is_some() {
+            self.case_objs.insert(sid);
+            return self.load_addr("x0", &format!("Lcase{sid}"));
         }
         let fields = &self.chk.structs[sid].fields;
         let order: Vec<usize> = args

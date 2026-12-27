@@ -69,6 +69,8 @@ mod native;
 mod target;
 #[path = "../../src/settings.rs"]
 mod settings;
+#[path = "../../src/enums.rs"]
+mod enums;
 #[path = "../../src/defaults.rs"]
 mod defaults;
 #[path = "../../src/stdlib.rs"]
