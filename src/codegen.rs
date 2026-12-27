@@ -115,6 +115,7 @@ pub fn generate(
         sm,
         strings: Vec::new(),
         string_ids: HashMap::new(),
+        kept: HashMap::new(),
         decimals: Vec::new(),
         label_n: 0,
         body: String::new(),
@@ -344,6 +345,13 @@ pub fn generate(
     if let Some(out) = coverage {
         *out = cov;
     }
+    // Where constants' values go, once made: in __DATA,__data still.
+    let _ = writeln!(data, ".p2align 3");
+    let mut kept: Vec<&usize> = g.kept.values().collect();
+    kept.sort_unstable();
+    for nth in kept {
+        let _ = writeln!(data, "Lkept{nth}:\n    .quad 0");
+    }
     text + "\n" + &data
 }
 
@@ -378,6 +386,9 @@ struct Gen<'a> {
     strings: Vec<String>,
     /// Where each text is in `strings`: a big program has tens of thousands.
     string_ids: HashMap<String, usize>,
+    /// Constants read from their place in the binary (`Lkept{i}`), by their
+    /// hidden function.
+    kept: HashMap<String, usize>,
     /// Decimal literals: immortal objects in the binary (`Ldec{i}`).
     decimals: Vec<crate::decimal::Dec>,
     label_n: usize,
@@ -1627,7 +1638,15 @@ impl<'a> Gen<'a> {
             return false;
         }
         self.expr(e, true);
-        true
+        !self.is_kept(e)
+    }
+
+    /// Is `e` a constant that kept_constant reads? It's never freed, so never
+    /// counted either.
+    fn is_kept(&self, e: &Expr) -> bool {
+        !self.converted(e)
+            && is_ref(&self.chk.types[e.id])
+            && matches!(&self.chk.callees[e.id], Some(Callee::Func { sym, .. }) if crate::consts::is_hidden(sym))
     }
 
     /// Is `e` a variable, or a field inside one (`order.client.city`), that
@@ -4468,6 +4487,11 @@ impl<'a> Gen<'a> {
                 }
                 self.wrap_in(self.chk.err_sid);
             }
+            Callee::Func { sym, .. }
+                if crate::consts::is_hidden(&sym) && is_ref(&self.chk.types[e.id]) =>
+            {
+                self.kept_constant(&sym);
+            }
             Callee::Func { sym, ext, .. } => {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.call_fn(&sym, ext, &all, &[]);
@@ -4504,6 +4528,23 @@ impl<'a> Gen<'a> {
             }
             other => unreachable!("call resolved to {other:?}"),
         }
+    }
+
+    /// The value of a constant that isn't a plain number or text (those are in
+    /// the code already): a list, a map. Made at its first use, by its hidden
+    /// function, and kept for every process: from then on it's one read.
+    fn kept_constant(&mut self, sym: &str) {
+        let next = self.kept.len();
+        let nth = *self.kept.entry(sym.to_string()).or_insert(next);
+        let place = format!("Lkept{nth}");
+        let there = self.label("there");
+        self.load_addr("x0", &place);
+        self.emit("ldr x0, [x0]");
+        self.emit(format!("cbnz x0, {there}"));
+        self.call_fn(sym, false, &[], &[]);
+        self.load_addr("x1", &place);
+        self.call("bx_const_keep");
+        self.body.push_str(&format!("{there}:\n"));
     }
 
     /// Calls a function. BinX functions take ownership of their arguments;

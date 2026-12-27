@@ -305,6 +305,7 @@ fn values_are_never_read_after_they_are_freed() {
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
         for program in [
             "borrowed/all",
+            "regressions/constants_kept",
             "regressions/eight_parameters",
             "regressions/loop_list_changed",
             "regressions/method_values",

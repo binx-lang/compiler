@@ -554,11 +554,10 @@ static void keep_value(int64_t v, Keeping *k) {
     k->at[k->n++] = h;
 }
 
-// A copy of `o` that is never freed, so every process can use the same one
-// with no copy and no count, like a literal's. Changing it changes a copy, as
-// for any value that isn't one's own. For what a server's processes all use.
-void *bx_http_keep(void *o) {
-    void *c = bx_deep_copy(o);
+// Makes `c`, which nobody else holds, a value that is never freed, so every
+// process can use the same one with no copy and no count, like a literal's.
+// Changing it changes a copy, as for any value that isn't one's own.
+static void *keep_all(void *c) {
     Keeping k = {0};
     keep_value((int64_t)c, &k);
     while (k.n > 0) {
@@ -585,6 +584,24 @@ void *bx_http_keep(void *o) {
     }
     free(k.at);
     return c;
+}
+
+// A copy of `o`, kept: what a server's processes all use.
+void *bx_http_keep(void *o) { return keep_all(bx_deep_copy(o)); }
+
+// The first use of a constant that is a list, a map or a text with parts
+// (`let DAYS = ["mon", "tue"]`) made its value `v`: it goes in its place in
+// the program, and every later use reads it there (src/codegen.rs, constant).
+// Two processes may be first at once: the second takes the first one's.
+void *bx_const_keep(void *v, _Atomic(void *) *place) {
+    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&one);
+    void *was = atomic_load(place);
+    if (!was) atomic_store(place, keep_all(v));
+    pthread_mutex_unlock(&one);
+    if (!was) return v;
+    bx_release(v);
+    return was;
 }
 
 static void *copy_value(void *o, int depth, struct BxLater *later) {

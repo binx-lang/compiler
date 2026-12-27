@@ -1,0 +1,99 @@
+// A constant that is a list, a map or a text with parts is made once and used
+// by every process.
+
+let SIZES = [3, 1, 2]
+let CITIES = ["Montreal", "Laval", "Québec"]
+let CENTS: Map[String, Int] = {"latte": 525, "croissant": 725}
+let NESTED = [SIZES, [9], SIZES]
+let NAME = "BinX"
+let HELLO = "Hello {NAME} {1 + 2}"
+let SOME: Int? = 5
+let EMPTY: List[Int] = []
+let TAX = 14.975
+let TAXES = [5.0, 9.975]
+let FLAGS = [true, false, true]
+let BY_CITY: Map[String, List[Int]] = {"Laval": SIZES}
+
+type Shop {
+  cities: List[String] = CITIES
+  sizes: List[Int] = SIZES
+}
+
+fn longest(xs: List[String]) -> String {
+  var best = ""
+  for x in xs {
+    if x.len() > best.len() {
+      best = x
+    }
+  }
+  best
+}
+
+fn changed(xs: List[Int]) -> List[Int] {
+  var ys = xs
+  ys.push(100)
+  ys[0] = 50
+  ys
+}
+
+fn first_use(done: Channel[Int]) {
+  var sum = 0
+  for i in 0..1000 {
+    sum += SIZES[i % 3] + (CENTS["latte"] ?? 0) + CITIES[i % 3].len() + NESTED[2][1]
+  }
+  done.send(sum)
+}
+
+fn sends(out: Channel[List[String]]) {
+  out.send(CITIES)
+}
+
+fn main() {
+  // Several processes ask first, on every core.
+  let done: Channel[Int] = channel()
+  for _ in 0..200 {
+    spawn first_use(done)
+  }
+  var all = 0
+  for _ in 0..200 {
+    all += done.receive() ?? 0
+  }
+  print("{all}")
+
+  // Changing a copy changes the copy.
+  var mine = SIZES
+  mine.sort()
+  mine.push(4)
+  print("{mine.len()} {mine[0]} {SIZES[0]} {SIZES.len()}")
+  print("{changed(SIZES).len()} {changed(NESTED[0])[0]} {SIZES.len()} {NESTED[0][0]}")
+  var prices = CENTS
+  prices["latte"] = 1
+  prices.remove("croissant")
+  print("{prices.len()} {CENTS.len()} {CENTS["latte"] ?? 0}")
+  var deep = BY_CITY
+  var laval = deep["Laval"] ?? []
+  laval.push(7)
+  deep["Laval"] = laval
+  print("{(deep["Laval"] ?? []).len()} {(BY_CITY["Laval"] ?? []).len()} {SIZES.len()}")
+  var shop = Shop()
+  shop.cities.push("Gatineau")
+  shop.sizes[0] = 33
+  print("{shop.cities.len()} {Shop().cities.len()} {shop.sizes[0]} {Shop().sizes[0]}")
+
+  // Everything a use can be.
+  print("{HELLO} {HELLO.len()} {HELLO + "!"} {SOME ?? 7} {EMPTY.len()}")
+  print("{longest(CITIES)} {CITIES.join(",")} {CITIES.contains("Laval")} {CITIES == ["Montreal", "Laval", "Québec"]}")
+  print("{TAX * 2} {TAXES[0] + TAXES[1]} {FLAGS[1]} {FLAGS[2]}")
+  var total = 0
+  for s in SIZES {
+    total += s
+  }
+  for k in CENTS.keys() {
+    total += CENTS[k] ?? 0
+  }
+  print("{total} {CITIES.slice(1, 3).join("+")}")
+  let kept = CITIES
+  let out: Channel[List[String]] = channel()
+  spawn sends(out)
+  print("{(out.receive() ?? []).len()} {kept[2]}")
+}
