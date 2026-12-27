@@ -24,6 +24,7 @@ mod explain;
 mod failures;
 mod fmt;
 mod frontend;
+mod generics;
 mod guard;
 mod ide;
 mod imports;
@@ -1329,6 +1330,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         listed_spans: HashSet::new(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
+        templates: Default::default(),
         named: HashMap::new(),
         named_unused: Vec::new(),
         open_privates: HashSet::new(),
@@ -1685,10 +1687,11 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     if let Err(d) = consts::prepare(&mut prog) {
         return Err(LoadError::Diag(sm, d));
     }
-    let mut checked = match check::check(&prog, next_id) {
-        Ok(c) => c,
-        Err(d) => return Err(LoadError::Diag(sm, d)),
-    };
+    let mut checked =
+        match generics::prepare(&mut prog).and_then(|_| generics::check(&mut prog, &mut next_id)) {
+            Ok(c) => c,
+            Err(d) => return Err(LoadError::Diag(sm, d)),
+        };
     if let Err(d) = check::literals(&mut prog, &checked, &sm) {
         return Err(LoadError::Diag(sm, d));
     }

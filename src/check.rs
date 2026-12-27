@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::decimal::Dec;
 use crate::diag::{Diag, SourceMap, Span};
+use crate::generics::{self, Asked, Templates, Wanted, ABSOLUTE};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
@@ -1040,6 +1041,8 @@ pub fn is_time_struct(name: &str) -> bool {
 }
 
 pub struct Checked {
+    /// Copies of generic code to make before the next check.
+    pub asked: Asked,
     /// `x.m(...)` calls of `var fn`s, to become `x = x.m(...)`.
     pub var_calls: Vec<usize>,
     /// Lines that calculate something nobody uses: errors in the code as
@@ -1599,7 +1602,9 @@ pub fn qualify(module: &str, name: &str) -> String {
 /// with its module.
 fn private_types(prog: &Program) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    for t in prog.types.iter().filter(|t| t.private) {
+    let templates = prog.templates.types.values();
+    let named = prog.types.iter().filter(|t| t.of.is_none());
+    for t in named.chain(templates).filter(|t| t.private) {
         let cases = t.cases.iter().flatten().map(|c| &c.name);
         for name in std::iter::once(&t.name).chain(cases) {
             out.insert(qualify(&t.module, name), t.module.clone());
@@ -1635,14 +1640,30 @@ pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
         // The main file's functions start with a digit, which no name in
         // BinX code and none of the runtime's (`bx_fs_read`) can: a helper
         // named `fs_read` must never take the runtime's place.
-        format!("_bx_0{name}")
+        label(&format!("_bx_0{name}"))
     } else {
         // A module's functions have `__` between the module and the name,
         // which the runtime's names never do, and a package's own module
         // `money$util` keeps its `$`, which no name in BinX code can
         // contain, so symbols never collide.
-        format!("_bx_{}", qualify(module, name).replace('.', "__"))
+        label(&format!("_bx_{}", qualify(module, name).replace('.', "__")))
     }
+}
+
+/// `name` as a label for the assembler: the brackets and commas of a copy's
+/// name, `first_or[String]`, become `$5b` and the like, which no name in
+/// BinX code can contain.
+fn label(name: &str) -> String {
+    if !name.contains('[') {
+        return name.to_string();
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    name.chars()
+        .map(|c| match plain(c) {
+            true => c.to_string(),
+            false => format!("${:x}", c as u32),
+        })
+        .collect()
 }
 
 struct Sig {
@@ -1712,6 +1733,17 @@ pub enum Fix {
 }
 
 struct Checker {
+    /// Generic code (generics.rs): the declarations, what this check asks
+    /// for, what a template's parameters stand for while its declaration is
+    /// read, and which copy of what each copied type is.
+    templates: std::rc::Rc<Templates>,
+    asked: Asked,
+    bound: Vec<(String, Type)>,
+    copy_of: HashMap<usize, (String, Vec<Type>)>,
+    /// Arguments checked to find out what a `T` is: once is enough.
+    prechecked: HashMap<usize, Type>,
+    /// The type wanted from a call, for a `T` no argument tells.
+    copy_want: Option<(usize, Type)>,
     /// Copied literal -> its original (`Program::twins`).
     twins: HashMap<usize, usize>,
     float_lits: Vec<usize>,
@@ -1951,6 +1983,12 @@ type R<T> = Result<T, Diag>;
 
 pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let mut c = Checker {
+        templates: prog.templates.clone(),
+        asked: Asked::default(),
+        bound: Vec::new(),
+        copy_of: HashMap::new(),
+        prechecked: HashMap::new(),
+        copy_want: None,
         open_privates: prog.open_privates.clone(),
         twins: prog.twins.clone(),
         sigs: HashMap::new(),
@@ -2299,6 +2337,14 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         }
     }
 
+    for (i, t) in prog.types.iter().enumerate() {
+        if let Some((of, given)) = &t.of {
+            c.module = t.module.clone();
+            let given = given.iter().map(|g| c.resolve(g)).collect::<R<_>>()?;
+            c.copy_of.insert(i, (of.clone(), given));
+        }
+    }
+
     // Function signatures, so functions can call each other in any order.
     for f in &prog.funcs {
         c.module = f.module.clone();
@@ -2488,6 +2534,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
+        asked: std::mem::take(&mut c.asked),
         var_calls: std::mem::take(&mut c.var_calls),
         nowhere: std::mem::take(&mut c.nowhere),
         const_uses: std::mem::take(&mut c.const_uses),
@@ -2937,6 +2984,371 @@ impl Checker {
         self.struct_ids.contains_key(&key) || self.enum_ids.contains_key(&key)
     }
 
+    // ------------------------------------------------- generics (generics.rs)
+
+    /// A call that may be of generic code: `want` tells it a `T` that no
+    /// argument does.
+    fn want_copy(&mut self, e: &Expr, want: &Type) {
+        if let ExprKind::Call { .. } | ExprKind::Method { .. } = &e.kind {
+            self.copy_want = Some((e.id, want.clone()));
+        }
+    }
+
+    /// The type `t` as a declaration would write it, in any module and in
+    /// any later check.
+    fn as_written(&self, t: &Type, span: Span) -> TypeExpr {
+        let again = |t: &Type| Box::new(self.as_written(t, span));
+        match t {
+            Type::List(x) => TypeExpr::List(again(x), span),
+            Type::Map(k, v) => TypeExpr::Map(again(k), again(v), span),
+            Type::Chan(x) => TypeExpr::Chan(again(x), span),
+            Type::Opt(x) => TypeExpr::Opt(again(x), span),
+            Type::Func(params, ret) => TypeExpr::Fn(
+                params.iter().map(|p| self.as_written(p, span)).collect(),
+                (**ret != Type::Unit).then(|| again(ret)),
+                span,
+            ),
+            Type::Struct(sid) if *sid == self.error_sid => TypeExpr::Named("Error".into(), span),
+            Type::Struct(sid) if self.copy_of.contains_key(sid) => {
+                let (of, given) = &self.copy_of[sid];
+                let given = given.iter().map(|t| self.as_written(t, span)).collect();
+                TypeExpr::App(format!("{ABSOLUTE}{of}"), given, span)
+            }
+            Type::Enum(eid) if *eid == self.failure_eid => TypeExpr::Named("Failure".into(), span),
+            Type::Enum(eid) if self.received_inner.contains_key(eid) => {
+                TypeExpr::Received(again(&self.received_inner[eid]), span)
+            }
+            Type::Enum(eid) if self.result_inner.contains_key(eid) => {
+                let inner = &self.result_inner[eid];
+                TypeExpr::Res((*inner != Type::Unit).then(|| again(inner)), span)
+            }
+            _ => TypeExpr::Known(t.clone(), span),
+        }
+    }
+
+    /// Reads part of a template's declaration, in its own module, with its
+    /// parameters standing for `given`.
+    fn in_template<T>(
+        &mut self,
+        module: &str,
+        params: &[TypeParam],
+        given: &[Type],
+        read: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
+        let names = params.iter().map(|p| p.name.clone());
+        let bound = names.zip(given.iter().cloned()).collect();
+        let bound = std::mem::replace(&mut self.bound, bound);
+        let module = std::mem::replace(&mut self.module, module.to_string());
+        let out = read(self);
+        self.bound = bound;
+        self.module = module;
+        out
+    }
+
+    fn wanted(&self, of: &str, given: &[Type], name: &str, span: Span) -> R<Wanted> {
+        if name.matches('[').count() > generics::DEEPEST {
+            let bare = bare(of);
+            return Err(Diag::new(
+                format!("`{bare}` would need copies for ever longer types, without end"),
+                span,
+            )
+            .help(format!(
+                "inside `{bare}`, something uses it again with a type made from its own, like `{bare}[List[T]]`: use it there with `T` itself"
+            )));
+        }
+        Ok(Wanted {
+            of: of.to_string(),
+            given: given.iter().map(|t| self.as_written(t, span)).collect(),
+            name: name.to_string(),
+        })
+    }
+
+    /// `Page[Order]`: the type it is, asked for when it's the first use.
+    fn copied_type(&mut self, key: &str, given: Vec<Type>, span: Span) -> R<Type> {
+        let templates = self.templates.clone();
+        let t = &templates.types[key];
+        if given.len() != t.generics.len() {
+            let names: Vec<&str> = t.generics.iter().map(|p| p.name.as_str()).collect();
+            return Err(Diag::new(
+                format!(
+                    "`{}` takes {} type(s), but {} were given",
+                    t.name,
+                    names.len(),
+                    given.len()
+                ),
+                span,
+            )
+            .help(format!(
+                "it's declared as `{}[{}]`",
+                t.name,
+                names.join(", ")
+            )));
+        }
+        let shown: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
+        let name = generics::copy_name(&t.name, &shown);
+        let full = qualify(&t.module, &name);
+        if let Some(&sid) = self.struct_ids.get(&full) {
+            return Ok(Type::Struct(sid));
+        }
+        let asked = self.wanted(key, &given, &name, span)?;
+        self.asked.types.push(asked);
+        // Until the copy is declared, what's needed to go on: its fields and
+        // what its methods look like.
+        let sid = self.structs.len();
+        self.struct_ids.insert(full.clone(), sid);
+        self.structs.push(StructInfo {
+            name: full,
+            module: t.module.clone(),
+            fields: Vec::new(),
+            case_of: None,
+        });
+        self.hidden.resize(self.structs.len(), Vec::new());
+        self.copy_of.insert(sid, (key.to_string(), given.clone()));
+        let fields = self.in_template(&t.module, &t.generics, &given, |c| {
+            t.fields
+                .iter()
+                .map(|f| Ok((f.name.clone(), c.resolve(&f.ty)?)))
+                .collect()
+        })?;
+        self.structs[sid].fields = fields;
+        for m in &templates.methods[key] {
+            let method = m.method.as_ref().expect("a method");
+            self.copied_fn(m, &t.generics, &given, &format!("{name}${}", method.name))?;
+        }
+        Ok(Type::Struct(sid))
+    }
+
+    /// Declares the copy `name` of the function `f`, as calls see it.
+    fn copied_fn(&mut self, f: &Func, params: &[TypeParam], given: &[Type], name: &str) -> R<()> {
+        let (takes, ret) = self.in_template(&f.module, params, given, |c| {
+            let takes = f.params.iter().map(|p| c.resolve_param(&p.ty));
+            let takes = takes.collect::<R<Vec<_>>>()?;
+            Ok((
+                takes,
+                f.ret.as_ref().map_or(Ok(Type::Unit), |t| c.resolve(t))?,
+            ))
+        })?;
+        let mut method = f.method.clone();
+        if let Some(m) = &mut method {
+            m.owner = name.rsplit_once('$').expect("a method").0.to_string();
+        }
+        let sym = symbol(&f.module, name, false);
+        if f.attr("ignorable").is_some() {
+            self.ignorable.insert(sym.clone());
+        }
+        let order = self.sigs.len();
+        self.sigs.insert(
+            qualify(&f.module, name),
+            Sig {
+                params: takes,
+                ret,
+                sym,
+                ext: false,
+                module: f.module.clone(),
+                method,
+                private: f.private,
+                order,
+            },
+        );
+        Ok(())
+    }
+
+    /// A call of the generic function or type `key`: works out what its
+    /// types are, and gives the name of the copy to call.
+    fn copy_for(
+        &mut self,
+        e: &Expr,
+        key: &str,
+        shown: &str,
+        name_span: Span,
+        args: &[Arg],
+    ) -> R<String> {
+        let want = self.copy_want.take().filter(|(id, _)| *id == e.id);
+        let templates = self.templates.clone();
+        let f = templates.funcs.get(key);
+        let (module, params, takes): (&str, &[TypeParam], Vec<(&str, &TypeExpr)>) = match f {
+            Some(f) => {
+                let takes = f.params.iter().map(|p| (p.name.as_str(), &p.ty));
+                (&f.module, &f.generics, takes.collect())
+            }
+            None => {
+                let t = &templates.types[key];
+                let takes = t.fields.iter().map(|f| (f.name.as_str(), &f.ty));
+                (&t.module, &t.generics, takes.collect())
+            }
+        };
+        if let Some(f) = f.filter(|f| f.params.len() != args.len()) {
+            let ps: Vec<String> = f.params.iter().map(|p| p.ty.written()).collect();
+            return Err(Diag::new(
+                format!(
+                    "`{shown}` takes {} argument(s), but {} were given",
+                    ps.len(),
+                    args.len()
+                ),
+                e.span,
+            )
+            .help(format!("it is declared as `fn {shown}({})`", ps.join(", "))));
+        }
+        let mut found: Vec<Option<Type>> = vec![None; params.len()];
+        for (i, a) in args.iter().enumerate() {
+            let ty = match &a.name {
+                Some((n, _)) => takes.iter().find(|(f, _)| f == n),
+                None => takes.get(i),
+            };
+            // One that's too many or misspelled is said with the others.
+            let Some((_, ty)) = ty else { continue };
+            // Nothing to learn from this one: checked with its type known.
+            if !generics::unknown(ty, params, &found) || generics::is_default(&a.value) {
+                continue;
+            }
+            if let (ExprKind::Closure { .. }, TypeExpr::Fn(ps, ..)) = (&a.value.kind, ty) {
+                if !ps.iter().any(|p| generics::unknown(p, params, &found)) {
+                    let known: Vec<Type> = found
+                        .iter()
+                        .map(|t| t.clone().unwrap_or(Type::Never))
+                        .collect();
+                    self.closure_takes = Some(self.in_template(module, params, &known, |c| {
+                        ps.iter().map(|p| c.resolve(p)).collect()
+                    })?);
+                }
+            }
+            let t = self.expr(&a.value, true)?;
+            self.learn(ty, &t, params, &mut found);
+            self.prechecked.insert(a.value.id, t);
+        }
+        if let Some((_, want)) = &want {
+            match f.map(|f| &f.ret) {
+                Some(Some(ret)) => {
+                    let ret = match (ret, self.result_of(want)) {
+                        (TypeExpr::Res(Some(x), _), None) => x,
+                        _ => ret,
+                    };
+                    self.learn(ret, want, params, &mut found);
+                }
+                Some(None) => {}
+                None => {
+                    let want = self.result_of(want).unwrap_or(want);
+                    let want = if let Type::Opt(x) = want { x } else { want };
+                    if let Type::Struct(sid) = want {
+                        if let Some((of, given)) = self.copy_of.get(sid) {
+                            if of == key {
+                                for (f, g) in found.iter_mut().zip(given) {
+                                    f.get_or_insert_with(|| g.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut given = Vec::new();
+        for (p, t) in params.iter().zip(found) {
+            let Some(t) = t else {
+                let whole: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+                let example = match f {
+                    Some(_) => {
+                        format!("say it where the value goes: `let found: ... = {shown}(...)`")
+                    }
+                    None => format!(
+                        "say it where the value goes: `let x: {shown}[{}] = {shown}(...)`",
+                        vec!["Int"; whole.len()].join(", ")
+                    ),
+                };
+                return Err(Diag::new(
+                    format!(
+                        "nothing here tells what `{}` of `{shown}[{}]` is",
+                        p.name,
+                        whole.join(", ")
+                    ),
+                    name_span,
+                )
+                .help(example));
+            };
+            given.push(t);
+        }
+        let copy = match f {
+            None => match self.copied_type(key, given, name_span)? {
+                Type::Struct(sid) => self.structs[sid].name.clone(),
+                t => unreachable!("a copy of a type is a type, not {t:?}"),
+            },
+            Some(f) => {
+                let shown: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
+                let name = generics::copy_name(&f.name, &shown);
+                let full = qualify(&f.module, &name);
+                if !self.sigs.contains_key(&full) {
+                    let asked = self.wanted(key, &given, &name, name_span)?;
+                    self.asked.funcs.push(asked);
+                    self.copied_fn(f, params, &given, &name)?;
+                }
+                full
+            }
+        };
+        self.asked
+            .calls
+            .insert(e.id, generics::last(&copy).to_string());
+        Ok(copy)
+    }
+
+    /// What a value of type `t`, where the declaration says `ty`, tells about
+    /// the parameters not `found` yet.
+    fn learn(&self, ty: &TypeExpr, t: &Type, params: &[TypeParam], found: &mut [Option<Type>]) {
+        match (ty, t) {
+            (TypeExpr::Named(n, _), _) => {
+                if let Some(i) = params.iter().position(|p| p.name == *n) {
+                    if found[i].is_none() && !contains_never(t) && *t != Type::Unit {
+                        found[i] = Some(t.clone());
+                    }
+                }
+            }
+            (TypeExpr::List(x, _), Type::List(t)) | (TypeExpr::Chan(x, _), Type::Chan(t)) => {
+                self.learn(x, t, params, found)
+            }
+            (TypeExpr::Opt(x, _), Type::Opt(t)) => self.learn(x, t, params, found),
+            (TypeExpr::Opt(x, _), _) => self.learn(x, t, params, found),
+            (TypeExpr::Map(k, v, _), Type::Map(kt, vt)) => {
+                self.learn(k, kt, params, found);
+                self.learn(v, vt, params, found);
+            }
+            (TypeExpr::Fn(ps, r, _), Type::Func(pts, rt)) => {
+                for (p, t) in ps.iter().zip(pts) {
+                    self.learn(p, t, params, found);
+                }
+                if let Some(r) = r {
+                    self.learn(r, rt, params, found);
+                }
+            }
+            (TypeExpr::Res(Some(x), _), _) => {
+                let inner = self.result_of(t).unwrap_or(t);
+                self.learn(x, inner, params, found);
+            }
+            (TypeExpr::Received(x, _), Type::Enum(eid)) => {
+                if let Some(t) = self.received_inner.get(eid) {
+                    self.learn(x, t, params, found);
+                }
+            }
+            (TypeExpr::App(_, given, _), Type::Struct(sid)) => {
+                if let Some((_, types)) = self.copy_of.get(sid) {
+                    for (x, t) in given.iter().zip(types) {
+                        self.learn(x, t, params, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The qualified name of the type `name`, as this module writes it.
+    fn type_key(&self, name: &str, span: Span) -> R<String> {
+        let Some((m, t)) = name.split_once('.') else {
+            return Ok(qualify(&self.module, name));
+        };
+        match self.import_target(m) {
+            Some(target) => Ok(qualify(&target, t)),
+            None => Err(Diag::new(format!("module `{m}` is not imported"), span)
+                .help(format!("add `import {m}` at the top of the file"))),
+        }
+    }
+
     fn resolve(&mut self, t: &TypeExpr) -> R<Type> {
         match t {
             TypeExpr::List(inner, _) => {
@@ -2993,11 +3405,25 @@ impl Checker {
                 Ok(self.result_type(t))
             }
             TypeExpr::Known(t, _) => Ok(t.clone()),
-            TypeExpr::App(name, _, span) => Err(Diag::new(
+            TypeExpr::App(name, given, span) => {
+                let key = match name.strip_prefix(ABSOLUTE) {
+                    Some(key) => key.to_string(),
+                    None => {
+                        let key = self.type_key(name, *span)?;
+                        self.may_name(&key, name, *span)?;
+                        key
+                    }
+                };
+                if self.templates.types.contains_key(&key) {
+                    let given = given.iter().map(|t| self.resolve(t)).collect::<R<_>>()?;
+                    return self.copied_type(&key, given, *span);
+                }
+                Err(Diag::new(
                 format!("`{name}` does not take a type argument"),
                 *span,
             )
-            .help("only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, and types declared with one, like `type Page[T] { ... }`")),
+            .help("only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, and types declared with one, like `type Page[T] { ... }`"))
+            }
             TypeExpr::Fn(params, ret, _) => {
                 let ps = params
                     .iter()
@@ -3010,6 +3436,14 @@ impl Checker {
                 Ok(Type::Func(ps, Box::new(r)))
             }
             TypeExpr::Named(name, span) => match name.as_str() {
+                n if self.bound.iter().any(|(b, _)| b == n) => {
+                    let (_, t) = self
+                        .bound
+                        .iter()
+                        .find(|(b, _)| b == n)
+                        .expect("it is there");
+                    Ok(t.clone())
+                }
                 "Json" => Err(Diag::new(
                     "`Json` can only be the type of a function parameter",
                     *span,
@@ -3030,20 +3464,21 @@ impl Checker {
                 "Channel" => Err(Diag::new("`Channel` needs a message type", *span)
                     .help("e.g. `Channel[String]`")),
                 other => {
-                    let key = match other.split_once('.') {
-                        Some((m, t)) => {
-                            let Some(target) = self.import_target(m) else {
-                                return Err(Diag::new(
-                                    format!("module `{m}` is not imported"),
-                                    *span,
-                                )
-                                .help(format!("add `import {m}` at the top of the file")));
-                            };
-                            qualify(&target, t)
-                        }
-                        None => qualify(&self.module, other),
-                    };
+                    let key = self.type_key(other, *span)?;
                     self.may_name(&key, other, *span)?;
+                    if let Some(t) = self.templates.types.get(&key) {
+                        let given: Vec<&str> = t.generics.iter().map(|p| p.name.as_str()).collect();
+                        return Err(Diag::new(
+                            format!("`{other}` needs to know which type it's for"),
+                            *span,
+                        )
+                        .help(format!(
+                            "it's declared as `{}[{}]`: write, say, `{other}[{}]`",
+                            t.name,
+                            given.join(", "),
+                            vec!["Int"; given.len()].join(", ")
+                        )));
+                    }
                     if let Some(&id) = self.struct_ids.get(&key) {
                         return Ok(Type::Struct(id));
                     }
@@ -3571,6 +4006,7 @@ impl Checker {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
                 }
                 self.want_rows(e, w);
+                self.want_copy(e, w);
                 if let Some(args) = self.json_decode_call(e) {
                     self.json_decode(e, args, w, "the result")?;
                     result = w.clone();
@@ -4072,6 +4508,10 @@ impl Checker {
     }
 
     fn coerce(&mut self, e: &Expr, want: &Type, what: &str) -> R<()> {
+        if let Some(t) = self.prechecked.remove(&e.id) {
+            return self.fits(e, t, want, what);
+        }
+        self.want_copy(e, want);
         if matches!(e.kind, ExprKind::Closure { .. }) && matches!(want, Type::Func(..)) {
             self.closure_want = Some(want.clone());
         }
@@ -5861,6 +6301,10 @@ impl Checker {
     ) -> R<Type> {
         if recv.is_none() {
             self.may_name(key, shown, name_span)?;
+            if self.templates.has(key) {
+                let copy = self.copy_for(e, key, shown, name_span, args)?;
+                return self.call_key(e, &copy, shown, name_span, None, args);
+            }
             if let Some(&sid) = self.struct_ids.get(key).or_else(|| self.case_ids.get(key)) {
                 self.callees[e.id] = Some(Callee::Ctor(sid));
                 return self.construct(sid, args, e.span);

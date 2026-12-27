@@ -1172,6 +1172,7 @@ impl Parser {
                 is_mark: false,
                 marks: Vec::new(),
                 generics,
+                of: None,
             },
             methods,
         ))
@@ -1628,6 +1629,7 @@ impl Parser {
                 is_mark: false,
                 marks: Vec::new(),
                 generics,
+                of: None,
             },
             methods,
         ))

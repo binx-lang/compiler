@@ -29,6 +29,8 @@ pub struct Program {
     pub aliases: HashMap<String, HashMap<String, String>>,
     /// Copied literal -> its original (see `Module::twins`).
     pub twins: HashMap<usize, usize>,
+    /// Generic types and functions, set aside (generics.rs).
+    pub templates: std::rc::Rc<crate::generics::Templates>,
     /// Names a module imports by themselves (`import stats.{average}`): per
     /// module, (name, the module's name as written there, where it's
     /// listed). Resolved by `imports::named` before checking.
@@ -173,6 +175,8 @@ pub struct TypeDecl {
     pub marks: Vec<Mark>,
     /// `type Page[T]`: the types each use of it decides (generics.rs).
     pub generics: Vec<TypeParam>,
+    /// `Page[Order]`: the generic type it's a copy of, and for which types.
+    pub of: Option<(String, Vec<TypeExpr>)>,
 }
 
 /// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.

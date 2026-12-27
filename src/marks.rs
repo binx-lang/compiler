@@ -1017,7 +1017,7 @@ fn leaves(body: &Block) -> bool {
     found
 }
 
-fn each_type(t: &mut TypeExpr, f: &impl Fn(&mut TypeExpr)) {
+pub fn each_type(t: &mut TypeExpr, f: &impl Fn(&mut TypeExpr)) {
     f(t);
     match t {
         TypeExpr::List(x, _)

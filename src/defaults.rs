@@ -111,7 +111,8 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                 }],
                 method: None,
                 private: false,
-                generics: Vec::new(),
+                // Its own `T`s, when the field is of one.
+                generics: crate::generics::named_in(&f.ty, &t.generics),
             });
         }
     }

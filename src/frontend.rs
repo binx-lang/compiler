@@ -43,6 +43,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         listed_spans: Default::default(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
+        templates: Default::default(),
         named: HashMap::new(),
         named_unused: Vec::new(),
         open_privates: std::collections::HashSet::new(),
@@ -166,7 +167,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     if let Err(d) = crate::consts::prepare(&mut prog) {
         return Err((sm, d));
     }
-    let mut checked = match check::check(&prog, next_id) {
+    let mut checked = match crate::generics::prepare(&mut prog)
+        .and_then(|_| crate::generics::check(&mut prog, &mut next_id))
+    {
         Ok(c) => c,
         Err(d) => return Err((sm, d)),
     };
