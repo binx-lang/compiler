@@ -1,0 +1,93 @@
+// `@inline` on a small calculation: it's written out where it's called, and
+// the answers are those of a call.
+
+type Cols {
+  count: Int
+  data: Bytes
+  names: List[String]
+
+  @inline
+  fn kind(self, i: Int) -> Int {
+    self.data.byte(2 * i)
+  }
+
+  @inline
+  fn big(self, i: Int) -> Bool {
+    self.kind(i) > 100
+  }
+
+  @inline
+  fn name(self, i: Int) -> String {
+    self.names[i]
+  }
+
+  @inline
+  fn label(self, i: Int, other: String) -> String {
+    if self.big(i) { self.names[i] + "!" } else { other }
+  }
+
+  @inline
+  fn maybe(self, i: Int) -> Int? {
+    if i < self.count { self.data.byte(i) } else { none }
+  }
+}
+
+type Block {
+  cols: Cols
+  at: List[Int]
+}
+
+@inline
+fn add(a: Int, b: Int) -> Int {
+  a + b
+}
+
+@inline
+fn half(x: Float) -> Float {
+  x / 2.0
+}
+
+// A `let` of its own, named like one of the caller's.
+@inline
+fn cost(cents: Int, count: Int) -> Int {
+  let sum = cents * count
+  let tax = sum * 14975 / 100000
+  sum + tax
+}
+
+// Two levels: `cost` is written out in here, then this where it's called.
+@inline
+fn with_tip(cents: Int, count: Int, tip: Int) -> Int {
+  let all = cost(cents, count)
+  all + cost(tip, 1)
+}
+
+fn make(n: Int) -> Cols {
+  Cols(3, (Bytes.from_list([n, 1, 200, 2, 7, 3]) ?? "".to_bytes()), ["a{n}", "b{n}", "c{n}"])
+}
+
+fn main() {
+  let i = 1
+  let b = Block(make(5), [1, 2, 3])
+  print("{b.cols.kind(0)} {b.cols.kind(i)} {b.cols.big(i)} {b.cols.name(add(i, 1))}")
+  print("{make(9).name(0)} {make(8).label(1, "none")} {make(8).label(0, "no" + "ne")}")
+  print("{b.cols.maybe(1) ?? 0 - 1} {b.cols.maybe(5) ?? 0 - 1} {half(5.0)}")
+  var c = b.cols
+  var sum = 0
+  for k in 0..3 {
+    c.count += c.kind(k)
+    sum = add(sum, c.count)
+  }
+  print("{sum} {c.count} {b.cols.count}")
+  var kept: List[String] = []
+  for k in 0..3 {
+    kept.push(c.name(k))
+  }
+  c = make(20)
+  print("{kept.join(",")} {c.name(0)}")
+  print("{c.kind(2)}")
+
+  let all = 7
+  let tax = 1
+  print("{with_tip(525, 2, 100)} {with_tip(all, tax, sum)} {all} {tax}")
+}

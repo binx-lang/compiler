@@ -56,7 +56,7 @@ typedef struct Obj {
     int64_t kept_count, keep, runs;
 } Obj;
 
-static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
+static bx_lock_t slot_lock = BX_LOCK_INIT;
 static Obj **slot_ptr;
 static uint32_t *slot_gen;
 static int64_t slot_count, slot_cap;
@@ -64,7 +64,7 @@ static int64_t *free_slots;
 static int64_t free_count;
 
 static int64_t slot_add(Obj *o) {
-    pthread_mutex_lock(&slot_lock);
+    bx_lock(&slot_lock);
     int64_t i;
     if (free_count > 0) {
         i = free_slots[--free_count];
@@ -81,7 +81,7 @@ static int64_t slot_add(Obj *o) {
     }
     slot_ptr[i] = o;
     int64_t h = ((int64_t)slot_gen[i] << 32) | (i + 1);
-    pthread_mutex_unlock(&slot_lock);
+    bx_unlock(&slot_lock);
     return h;
 }
 
@@ -153,7 +153,7 @@ static Obj *obj_get(int64_t h, int kind, int take) {
     int64_t i = (h & 0xffffffff) - 1;
     uint32_t gen = (uint32_t)((uint64_t)h >> 32);
     Obj *o = NULL;
-    pthread_mutex_lock(&slot_lock);
+    bx_lock(&slot_lock);
     if (h > 0 && i < slot_count && slot_ptr[i] && slot_gen[i] == gen && slot_ptr[i]->kind == kind) {
         o = slot_ptr[i];
         o->refs++;
@@ -163,7 +163,7 @@ static Obj *obj_get(int64_t h, int kind, int take) {
             free_slots[free_count++] = i;
         }
     }
-    pthread_mutex_unlock(&slot_lock);
+    bx_unlock(&slot_lock);
     return o;
 }
 
@@ -205,7 +205,62 @@ static char *c_string(const BxStr *s) {
 // an ATTACHed one's), which macOS refuses in a sandbox (runtime/sandbox.c).
 char *bx_sandbox_getcwd(char *buf, size_t size);
 
-static void use_our_getcwd(void) {
+// SQLite's locks. It takes a connection's again in nearly every call, also
+// inside another that holds it (about 20 times to read one row), and the
+// system's lock does all its work each time. This one sees that the thread
+// has it already, and counts.
+struct sqlite3_mutex {
+    _Atomic(void *) owner; // whose it is: the address of that thread's `me`
+    int64_t times;
+    bx_lock_t lock;
+};
+
+static __thread char me;
+static sqlite3_mutex fixed_locks[SQLITE_MUTEX_STATIC_VFS3 + 1]; // SQLite's own, by number
+
+static int locks_ready(void) { return SQLITE_OK; }
+
+static sqlite3_mutex *lock_new(int kind) {
+    if (kind > SQLITE_MUTEX_RECURSIVE) return &fixed_locks[kind];
+    sqlite3_mutex *m = calloc(1, sizeof *m);
+    if (!m) bx_fatal("out of memory");
+    return m;
+}
+
+static void lock_free(sqlite3_mutex *m) { free(m); }
+
+// Only this thread writes its own address there, and only it takes it out:
+// when `owner` is `me`, the lock is held, by this thread.
+static void lock_take(sqlite3_mutex *m) {
+    if (atomic_load_explicit(&m->owner, memory_order_relaxed) == &me) {
+        m->times++;
+        return;
+    }
+    bx_lock(&m->lock);
+    atomic_store_explicit(&m->owner, &me, memory_order_relaxed);
+    m->times = 1;
+}
+
+static int lock_try(sqlite3_mutex *m) {
+    if (atomic_load_explicit(&m->owner, memory_order_relaxed) != &me) {
+        if (!bx_trylock(&m->lock)) return SQLITE_BUSY;
+        atomic_store_explicit(&m->owner, &me, memory_order_relaxed);
+        m->times = 0;
+    }
+    m->times++;
+    return SQLITE_OK;
+}
+
+static void lock_leave(sqlite3_mutex *m) {
+    if (--m->times > 0) return;
+    atomic_store_explicit(&m->owner, NULL, memory_order_relaxed);
+    bx_unlock(&m->lock);
+}
+
+static void set_up(void) {
+    static const sqlite3_mutex_methods locks = {locks_ready, locks_ready, lock_new, lock_free,
+                                                lock_take,   lock_try,    lock_leave, NULL, NULL};
+    sqlite3_config(SQLITE_CONFIG_MUTEX, &locks);
     sqlite3_initialize();
     sqlite3_vfs *v = sqlite3_vfs_find(NULL);
     if (v) v->xSetSystemCall(v, "getcwd", (sqlite3_syscall_ptr)bx_sandbox_getcwd);
@@ -216,7 +271,7 @@ void bx_trap_file(const char *path); // runtime/traps.c
 // A handle even when opening failed: read its error, then close it.
 int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
-    pthread_once(&once, use_our_getcwd);
+    pthread_once(&once, set_up);
     char *p = c_string(path);
     bx_trap_file(p);
     sqlite3 *db = NULL;
@@ -391,7 +446,7 @@ static int take_kept(Obj *o, Obj *s, const BxStr *sql) {
     sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
     for (int64_t i = 0; i < o->kept_count; i++) {
         Kept *k = &o->kept[i];
-        if (k->len != sql->len || memcmp(k->sql, sql->data, (size_t)sql->len) != 0) continue;
+        if (k->len != sql->len || !bx_same(k->sql, sql->data, sql->len)) continue;
         s->stmt = k->stmt;
         s->sql = k->sql;
         s->sql_len = k->len;
@@ -638,9 +693,11 @@ int64_t bx_sqlite_place(const BxStr *block, const BxStr *name) {
     memcpy(&count, block->data + 8, sizeof count);
     const char *p = block->data + 56 + count, *end = block->data + block->len;
     for (int64_t i = 0; i < count && p < end; i++) {
-        size_t n = strnlen(p, (size_t)(end - p));
-        if ((int64_t)n == name->len && memcmp(p, name->data, n) == 0) return i;
-        p += n + 1;
+        int64_t n = 0;
+        while (n < name->len && p + n < end && p[n] && p[n] == name->data[n]) n++;
+        if (n == name->len && p + n < end && !p[n]) return i;
+        for (p += n; p < end && *p;) p++;
+        p++;
     }
     return -1;
 }

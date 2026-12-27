@@ -173,3 +173,10 @@ fn the_playground_says_it_needs_the_operating_system() {
 fn many_processes_opening_a_new_file_at_once() {
     check("many_open");
 }
+
+/// SQLite's locks are BinX's own (runtime/sqlite.c): one that a thread holds
+/// is only counted when it takes it again, and others wait for it.
+#[test]
+fn eight_processes_on_one_connection() {
+    check("shared_connection");
+}

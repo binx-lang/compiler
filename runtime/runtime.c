@@ -466,6 +466,48 @@ void *bx_deep_copy_inside(void *o, int64_t *links) {
     return c;
 }
 
+// What the memory block `p` counts for (the counts of bx_turn_used).
+int64_t bx_block_bytes(void *p) {
+    if (is_small(p)) return classes[span_class[((const char *)p - arena_lo) >> SPAN_SHIFT] - 1].size;
+    return p ? (int64_t)block_size(p) : 0;
+}
+
+// Makes the value `o` fit to leave its process, using it itself where
+// nothing else holds it: only the parts somebody still has are copied (and
+// let go of). `size` grows by the memory it all counts for. The answer is
+// `o` when its count is 1.
+void *bx_give(void *o, int depth, int64_t *size) {
+    BxHdr *h = o;
+    if (!h || ((uintptr_t)o & 1) || h->rc < 0) return o; // a literal, or a channel: its reference goes along
+    if (h->rc > 1 || depth > NEST) {
+        int64_t before = bx_turn_used();
+        void *c = bx_deep_copy(o);
+        *size += bx_turn_used() - before;
+        bx_release(o);
+        return c;
+    }
+    *size += bx_block_bytes(o);
+    switch (h->desc->kind) {
+    case K_STRUCT: {
+        BxStruct *s = o;
+        for (int64_t i = 0; i < h->desc->nfields; i++)
+            if (bx_field_ref(h->desc, i)) s->f[i] = bx_give(s->f[i], depth + 1, size);
+        break;
+    }
+    case K_LIST: {
+        BxList *l = o;
+        *size += bx_block_bytes(l->items);
+        if (h->desc->refmask == LIST_REFS)
+            for (int64_t i = 0; i < l->len; i++) l->items[i] = bx_give(l->items[i], depth + 1, size);
+        break;
+    }
+    case K_MAP:
+        bx_map_give(o, depth, size);
+        break;
+    }
+    return o;
+}
+
 // Values made permanent: the ones still to look into.
 typedef struct {
     BxHdr **at;
@@ -749,7 +791,8 @@ void bx_list_reserve(BxList *l, int64_t extra, int64_t kind) {
 int64_t bx_list_push(BxList *l, void *item, int64_t kind) {
     if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
     if (l->len == l->cap) {
-        l->cap = l->cap ? l->cap * 2 : 4;
+        // Bytes start with room for a short message.
+        l->cap = l->cap ? l->cap * 2 : kind == LIST_BYTES ? 64 : 4;
         l->items = bx_realloc(l->items, bx_item_size(l) * (size_t)l->cap);
     }
     if (kind == LIST_BYTES) ((uint8_t *)l->items)[l->len++] = (uint8_t)(int64_t)item;
@@ -764,7 +807,7 @@ void bx_list_append(BxList *l, BxStr *b) {
         if (l->len == 0) l->h.desc = &LIST_DESCS[LIST_BYTES]; // as bx_list_push
         int64_t need = l->len + b->len;
         if (need > l->cap) {
-            int64_t cap = l->cap ? l->cap : 16;
+            int64_t cap = l->cap ? l->cap : 64;
             while (cap < need) cap *= 2;
             l->items = bx_realloc(l->items, (size_t)cap);
             l->cap = cap;
@@ -786,7 +829,7 @@ BxStr *bx_str_alloc(int64_t len) {
 }
 
 int64_t bx_str_eq(const BxStr *a, const BxStr *b) {
-    return a->len == b->len && memcmp(a->data, b->data, (size_t)a->len) == 0;
+    return a->len == b->len && bx_same(a->data, b->data, a->len);
 }
 
 BxStr *bx_str_concat(const BxStr *a, const BxStr *b) {
@@ -863,17 +906,17 @@ static int64_t str_index(const BxStr *s, const BxStr *needle, int64_t from) {
         const char *p = memchr(s->data + i, needle->data[0], (size_t)(s->len - needle->len - i + 1));
         if (!p) return -1;
         i = p - s->data;
-        if (memcmp(p + 1, needle->data + 1, (size_t)needle->len - 1) == 0) return i;
+        if (bx_same(p + 1, needle->data + 1, needle->len - 1)) return i;
     }
     return -1;
 }
 
 int64_t bx_str_starts_with(const BxStr *s, const BxStr *p) {
-    return p->len <= s->len && memcmp(s->data, p->data, (size_t)p->len) == 0;
+    return p->len <= s->len && bx_same(s->data, p->data, p->len);
 }
 
 int64_t bx_str_ends_with(const BxStr *s, const BxStr *p) {
-    return p->len <= s->len && memcmp(s->data + s->len - p->len, p->data, (size_t)p->len) == 0;
+    return p->len <= s->len && bx_same(s->data + s->len - p->len, p->data, p->len);
 }
 
 int64_t bx_str_contains(const BxStr *s, const BxStr *p) { return str_index(s, p, 0) >= 0; }

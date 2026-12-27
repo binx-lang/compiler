@@ -1,0 +1,21 @@
+// test-panic: byte index out of bounds: the index is 6, but there are 5 bytes
+
+// A crash inside an `@inline` function names that function's own line.
+
+type Cols {
+  data: Bytes
+
+  @inline
+  fn kind(self, i: Int) -> Int {
+    self.data.byte(2 * i)
+  }
+}
+
+fn main() {
+  let cols = Cols("café".to_bytes())
+  var sum = 0
+  for i in 0..4 {
+    sum += cols.kind(i)
+    print("{sum}")
+  }
+}

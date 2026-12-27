@@ -93,7 +93,7 @@ static uint64_t hash_key(const BxMap *m, int64_t key) {
 static int same_key(const BxMap *m, int64_t a, int64_t b) {
     if (!key_ref(m)) return a == b;
     const BxStr *x = (const BxStr *)a, *y = (const BxStr *)b;
-    return x == y || (x->len == y->len && memcmp(x->data, y->data, (size_t)x->len) == 0);
+    return x == y || (x->len == y->len && bx_same(x->data, y->data, x->len));
 }
 
 void *bx_map_new(int64_t kind) {
@@ -321,6 +321,18 @@ void *bx_map_copy_deep(const void *o, int depth, struct BxLater *later) {
     if (val_ref(m))
         for (int64_t i = 0; i < c->used; i++) bx_copy_in((void **)&c->e[i].val, depth, later);
     return c;
+}
+
+// bx_give for a Map nobody else has.
+void bx_map_give(void *o, int depth, int64_t *size) {
+    BxMap *m = o;
+    *size += bx_block_bytes(m->e) + bx_block_bytes(m->index) + bx_block_bytes(m->tags);
+    if (!key_ref(m) && !val_ref(m)) return;
+    for (int64_t i = 0; i < m->used; i++) {
+        if (m->e[i].hash & REMOVED) continue;
+        if (key_ref(m)) m->e[i].key = (int64_t)bx_give((void *)m->e[i].key, depth + 1, size);
+        if (val_ref(m)) m->e[i].val = (int64_t)bx_give((void *)m->e[i].val, depth + 1, size);
+    }
 }
 
 // For JSON (json.c): the i-th live pair from position *pos on. 0 at the end.

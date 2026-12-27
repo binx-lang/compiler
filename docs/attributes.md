@@ -101,7 +101,23 @@ private fn mix(h: Int, b: Int) -> Int {
 
 When to use which, measured on BinX's own benchmarks: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binxs-equivalents). In short: none of them until a measurement (`binx bench`, `binx profile`) points at one function, and then only on that function.
 
-`@inline`, `@noinline` and `@cold` are hints for where the function is compiled by LLVM (number-crunching code and hot loops); elsewhere they change nothing. BinX already inlines small helpers by itself.
+**`@inline` works in all compiled code for a small calculation**: a function that is one expression, after a few `let`s if need be, made of its parameters, fields, list items, arithmetic, `if`, the methods of `String`, `Bytes`, `Int` and `Float`, and other such functions. It's written out where it's called, and its parameters aren't copied or counted:
+
+```binx
+type Table {
+  cells: List[Int]
+  width: Int
+
+  @inline
+  fn at(self, row: Int, column: Int) -> Int {
+    self.cells[row * self.width + column]
+  }
+}
+```
+
+A crash inside one still names its own line. With `binx test --coverage` it stays a call, so its lines are counted. In `binx profile`, its time is its caller's.
+
+For a bigger `@inline` function, and for `@noinline` and `@cold`, it's a hint where LLVM compiles the function (number-crunching code and hot loops), and changes nothing elsewhere. There, BinX already inlines small helpers by itself.
 
 ### Rules for settings
 

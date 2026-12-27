@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 // ---------------------------------------------------------------- the runtime's own coverage
 //
@@ -183,6 +184,35 @@ typedef struct {
     int64_t len;
     char data[];
 } BxStr;
+
+// Are these `n` bytes the same? 8 at a time, here: musl's memcmp (Linux
+// programs use it) looks at one byte after the other.
+static inline int bx_same(const void *a, const void *b, int64_t n) {
+    const char *x = a, *y = b;
+    if (x == y) return 1;
+    uint64_t p, q;
+    if (n >= 8) {
+        for (int64_t i = 0; i < n - 8; i += 8) {
+            memcpy(&p, x + i, 8);
+            memcpy(&q, y + i, 8);
+            if (p != q) return 0;
+        }
+        memcpy(&p, x + n - 8, 8); // the last 8, some of them seen before
+        memcpy(&q, y + n - 8, 8);
+        return p == q;
+    }
+    if (n >= 4) {
+        uint32_t s, t, u, v;
+        memcpy(&s, x, 4);
+        memcpy(&t, y, 4);
+        memcpy(&u, x + n - 4, 4);
+        memcpy(&v, y + n - 4, 4);
+        return ((s ^ t) | (u ^ v)) == 0;
+    }
+    for (int64_t i = 0; i < n; i++)
+        if (x[i] != y[i]) return 0;
+    return 1;
+}
 
 typedef struct {
     BxHdr h;
@@ -388,6 +418,9 @@ static inline void bx_sys_ended(uint64_t began) { (void)began; }
 
 void bx_turn_begin(int64_t budget); // budget: bytes it may grow by, or INT64_MAX
 int64_t bx_turn_end(void);          // bytes the turn added (may be negative)
+int64_t bx_block_bytes(void *p);
+void *bx_give(void *o, int depth, int64_t *size);
+void bx_map_give(void *o, int depth, int64_t *size);
 int64_t bx_turn_used(void);         // so far in this turn
 void bx_turn_move(int64_t n);       // n bytes stop counting for this turn (a message sent)
 

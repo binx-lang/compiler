@@ -84,7 +84,7 @@ static int64_t position(const BxList *l, int64_t v, int64_t by) {
     const BxStr *s = (const BxStr *)v;
     for (; i < n; i++) {
         const BxStr *x = l->items[i];
-        if (x == s || (x->len == s->len && memcmp(x->data, s->data, (size_t)s->len) == 0)) return i;
+        if (x == s || (x->len == s->len && bx_same(x->data, s->data, s->len))) return i;
     }
     return -1;
 }

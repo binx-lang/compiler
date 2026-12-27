@@ -1601,6 +1601,54 @@ static BxProc *rest(BxWorker *w) {
     return dequeue(w);
 }
 
+#ifdef __linux__
+static int64_t now_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+// Waits for the network when there's nothing else to do anywhere: sleeps at
+// once, because what comes next is often the answer of a program on this
+// machine (a database), which Linux likes to run on this very core.
+//
+// Sometimes it runs it on another one. Then both cores sleep in every
+// question, and waking them costs more than the answer: a row from MySQL
+// took 50 us instead of 17, for as long as the two stayed apart. It shows:
+// the sleep takes longer than a core needs to change programs, and still
+// ends soon. From then on this thread offers its core to whoever wants it,
+// and looks, for a moment, before it sleeps: a neighbour's program runs at
+// once, and an answer from elsewhere finds it awake. Now and then it sleeps
+// at once again, to see whether that's still needed.
+#define APART_US 20   // a sleep this long was on two cores
+#define SOON_US 100   // and one longer than this isn't worth staying awake for
+#define TIMED 32      // one sleep of so many is measured (the clock isn't free)
+#define OFFER_US 70   // how long it looks before it sleeps
+#define OFFER_WAITS 100 // how many times, before it sleeps at once again
+static int wait_alone(BxWorker *w) {
+    static __thread int offers, sleeps;
+    if (offers > 0) {
+        if (--offers == 0) sleeps = 0; // measure the next one
+        int64_t start = now_us();
+        do {
+            for (int i = 0; i < 16; i++) {
+                sched_yield();
+                int woke = poll_io(w, &NO_WAIT);
+                if (woke != 0 || any_queued()) return woke;
+            }
+        } while (now_us() - start < OFFER_US);
+        offers = 0; // the answers take longer now
+        return poll_io(w, &IDLE_WAIT);
+    }
+    if (sleeps++ % TIMED != 0) return poll_io(w, &IDLE_WAIT);
+    int64_t start = now_us();
+    int woke = poll_io(w, &IDLE_WAIT);
+    int64_t us = now_us() - start;
+    if (woke > 0 && us >= APART_US && us < SOON_US) offers = OFFER_WAITS;
+    return woke;
+}
+#endif
+
 static BxProc *find_work(BxWorker *w) {
     if (sim_on) {
         int64_t was = sim_now;
@@ -1610,6 +1658,23 @@ static BxProc *find_work(BxWorker *w) {
     BxProc *p = dequeue(w);
     if (p) return p;
     if ((p = rest(w))) return p;
+#ifdef __linux__
+    // Nothing to run anywhere, and what comes next comes from outside: sleep
+    // at once. Often it's an answer from a program on this computer (a
+    // database), which Linux likes to run on this very core: every look
+    // around first is time it waits for it, or has to go to a core that
+    // sleeps. A database's row takes 12.4 us instead of 12.8. (macOS places
+    // it elsewhere, and there looking around first is what pays: a web
+    // server with one visitor gives 7% more answers.)
+    if (!sim_on && !any_queued() && all_others_sleep(w)) {
+        int woke = wait_alone(w);
+        if (woke > 0 && (p = dequeue(w))) {
+            idle_naps = 0;
+            if (worth_sharing(w, woke)) wake_idle();
+            return p;
+        }
+    }
+#endif
     // At most half the workers search at once; the rest go to sleep at once.
     int max_spin = max_spinners >= 0 ? max_spinners : (nworkers / 2 > 0 ? nworkers / 2 : 1);
     int spins = 0;
@@ -3853,13 +3918,26 @@ static void message_ready(BxChan *c) {
 }
 
 // Sends a deep copy of `v`: 0. On a full channel(n), 1: the sender parks,
-// then calls again (it is woken when a message is taken).
+// then calls again (it is woken when a message is taken). With 2 in `refs`
+// the sender won't use `v` again: 2 when the message took `v` itself, so the
+// sender has nothing left to release.
 int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     sim_maybe_yield();
     int64_t turn = __builtin_expect(c->max != 0, 0) ? send_must_wait(c) : 0;
     if (turn == 1) return 1;
     int64_t copy = v, size = 0, links = 0;
-    if (refs) {
+    int taken = 0;
+    if (refs & 2) {
+        // The sender is done with it: the message takes the value itself.
+        // Not when it holds channels that count their messages (`loops`).
+        BxHdr *h = (BxHdr *)v;
+        taken = h && !(v & 1) && h->rc == 1 && !c->loops;
+        refs = 1;
+    }
+    if (taken) {
+        bx_give((void *)v, 0, &size);
+        bx_turn_move(size);
+    } else if (refs) {
         // The copy belongs to the message, not to the sender's memory.
         int64_t before = bx_turn_used();
         copy = (int64_t)(c->loops ? bx_deep_copy_inside((void *)v, &links) : bx_deep_copy((void *)v));
@@ -3872,7 +3950,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         if (refs) {
             if (links) each_link((void *)copy, LINK_OUTSIDE, NULL, NULL);
             bx_turn_move(-size);
-            bx_release((void *)copy);
+            if (!taken) bx_release((void *)copy); // else still the sender's
         }
         bx_panic_msg("send on a closed channel");
     }
@@ -3882,7 +3960,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         if (refs) {
             if (links) each_link((void *)copy, LINK_OUTSIDE, NULL, NULL);
             bx_turn_move(-size);
-            bx_release((void *)copy);
+            if (!taken) bx_release((void *)copy); // else still the sender's
         }
         return 1;
     }
@@ -3909,7 +3987,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     __atomic_store_n(&c->len, c->len + 1, __ATOMIC_RELAXED);
     message_ready(c);
     bx_unlock(&c->lock);
-    return 0;
+    return taken ? 2 : 0;
 }
 
 typedef struct {
@@ -4021,6 +4099,7 @@ static void unwait(BxChan *c, BxProc *p) {
 // like bx_chan_recv; the process's crefs remember the deadline meanwhile.
 BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
     BxProc *cur = bx_current();
+    int first = 0;
     BxCRefs *cr = crefs_of(cur);
     if (cr->t_active) { // back from parking
         deadline_end(cur);
@@ -4029,13 +4108,18 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         bx_unlock(&c->lock);
     } else {
         cr->t_active = 1;
-        cr->t_at = ms_from_now(ms);
+        // Often a message is there already, and nobody needs to know what
+        // time it is: the clock is read below, only if this has to wait.
+        // (In seeded runs reading it is what makes time pass.)
+        if (sim_on) cr->t_at = ms_from_now(ms);
+        else first = 1;
     }
     BxRecv r = bx_chan_recv(c, box);
     if (r.status != 1) {
         cr->t_active = 0;
         return r;
     }
+    if (first) cr->t_at = ms_from_now(ms);
     if (bx_time_now_ms() >= cr->t_at) {
         chan_lock(c);
         unwait(c, cur);
