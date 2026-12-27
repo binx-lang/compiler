@@ -11,6 +11,7 @@ use crate::ast::Program;
 use crate::ast::{Arm, Block, Expr, ExprKind, ForIter, Func, Pattern, StmtKind, TypeExpr};
 use crate::check::{self, Callee, Checked, Type};
 use crate::diag::{SourceMap, Span};
+use crate::generics;
 
 /// A checked program, as the editor tools read it: the language server
 /// (`binx lsp`) and the playground each make one from their own loaded
@@ -358,8 +359,13 @@ fn signature(l: &Loaded, f: &Func) -> String {
     let on_value = f.has_self();
     // Added by a mark (marks.rs): `Self` is the type that has it.
     let marked = method.and_then(|m| m.mark).map(|i| &l.prog.marked[i]);
-    let text = |span: Span| {
-        let text = l.sm.text(span);
+    // A copy for some types (`sum[Int]`) says those types, not `T`.
+    let copy = f.name.contains('[');
+    let text = |t: &TypeExpr| {
+        if copy {
+            return copied(l, t);
+        }
+        let text = l.sm.text(t.span());
         match marked {
             Some(t) => text.replace("Self", &t.name),
             None => text.to_string(),
@@ -374,14 +380,14 @@ fn signature(l: &Loaded, f: &Func) -> String {
             if i == 0 && on_value {
                 "self".to_string()
             } else {
-                format!("{}: {}", p.name, text(p.ty.span()))
+                format!("{}: {}", p.name, text(&p.ty))
             }
         })
         .collect();
     // A `var fn` returns its changed `self` only inside the compiler.
     let ret = match (&f.ret, method) {
         (_, Some(m)) if m.var => String::new(),
-        (Some(r), _) => format!(" -> {}", text(r.span())),
+        (Some(r), _) => format!(" -> {}", text(r)),
         (None, _) => String::new(),
     };
     let module = if marked.is_some() || f.module.is_empty() || f.module.contains('$') {
@@ -399,7 +405,51 @@ fn signature(l: &Loaded, f: &Func) -> String {
         (Some(t), Some(m)) => format!("{}.{}", t.name, m.name),
         _ => f.shown(),
     };
-    format!("{head} {module}{shown}({}){ret}", ps.join(", "))
+    let params = letters(l, &f.generics);
+    format!("{head} {module}{shown}{params}({}){ret}", ps.join(", "))
+}
+
+/// `[T, K: Key]`, as written after a generic type's or function's name.
+fn letters(l: &Loaded, params: &[crate::ast::TypeParam]) -> String {
+    if params.is_empty() {
+        return String::new();
+    }
+    let one = |p: &crate::ast::TypeParam| match &p.needs {
+        Some(t) => format!("{}: {}", p.name, l.sm.text(t.span())),
+        None => p.name.clone(),
+    };
+    format!(
+        "[{}]",
+        params.iter().map(one).collect::<Vec<_>>().join(", ")
+    )
+}
+
+/// A type's name without the marks the compiler puts in it (generics.rs).
+fn plain(name: &str) -> String {
+    name.replace(generics::ABSOLUTE, "")
+        .replace(generics::DOT, ".")
+}
+
+/// A type in a copy of generic code, with the types it's for.
+fn copied(l: &Loaded, t: &TypeExpr) -> String {
+    plain(&t.written_as(&|t| type_name(l.checked, t)))
+}
+
+/// Is it a copy of generic code for some types (`Page[Order]`)?
+fn is_copy(name: &str) -> bool {
+    name.contains('[')
+}
+
+/// Every type as written: the generic ones once, not their copies.
+fn types_written<'p>(l: &Loaded<'p>) -> impl Iterator<Item = &'p crate::ast::TypeDecl> {
+    let own = l.prog.types.iter().filter(|t| !is_copy(&t.name));
+    own.chain(l.prog.templates.types.values())
+}
+
+/// Every function outside types as written, the same way.
+fn funcs_written<'p>(l: &Loaded<'p>) -> impl Iterator<Item = &'p Func> {
+    let own = l.prog.funcs.iter().filter(|f| !is_copy(&f.name));
+    own.chain(l.prog.templates.funcs.values())
 }
 
 /// The comments right above `span`'s line: its documentation. `#` and `//`
@@ -523,7 +573,7 @@ fn struct_decl(l: &Loaded, sid: usize) -> Option<Span> {
 /// What to show when hovering `at`: (the span it's about, Markdown).
 pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
     // Declarations: a function's or type's name, a parameter.
-    for f in &l.prog.funcs {
+    for f in funcs_written(l).chain(&l.prog.funcs) {
         if contains(f.name_span, at) {
             return Some((
                 f.name_span,
@@ -551,10 +601,7 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
                 .find(|c: char| !is_word(c))
                 .map_or(text.len(), |k| i + k);
             let word = &text[start..end];
-            let decl = l
-                .prog
-                .types
-                .iter()
+            let decl = types_written(l)
                 .filter(|t| t.name == word)
                 .min_by_key(|t| t.module != f.module);
             if let Some(t) = decl {
@@ -566,19 +613,24 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
             if contains(p.span, at) {
                 return Some((
                     p.span,
-                    with_doc(
-                        format!("{}: {}", p.name, l.sm.text(p.ty.span())),
-                        String::new(),
-                    ),
+                    with_doc(format!("{}: {}", p.name, copied(l, &p.ty)), String::new()),
                 ));
             }
         }
     }
-    for t in &l.prog.types {
+    for t in types_written(l) {
         if contains(t.name_span, at) {
             return Some((
                 t.name_span,
                 with_doc(type_text(l, t), doc_above(l, t.name_span)),
+            ));
+        }
+        // `implements Cache`.
+        if let Some(i) = t.implements.iter().find(|i| contains(i.span(), at)) {
+            let decl = type_named(l, &i.written(), &t.module)?;
+            return Some((
+                i.span(),
+                with_doc(type_text(l, decl), doc_above(l, decl.name_span)),
             ));
         }
     }
@@ -641,11 +693,35 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
 
 /// `type User { name: String ... }`, as declared.
 fn type_text(l: &Loaded, t: &crate::ast::TypeDecl) -> String {
-    let field = |f: &crate::ast::FieldDecl| format!("  {}: {}", f.name, l.sm.text(f.ty.span()));
+    let copy = is_copy(&t.name);
+    let field = |f: &crate::ast::FieldDecl| match copy {
+        true => format!("{}: {}", f.name, copied(l, &f.ty)),
+        false => format!("{}: {}", f.name, l.sm.text(f.ty.span())),
+    };
+    let name = format!("{}{}", plain(&t.name), letters(l, &t.generics));
+    if let Some(needed) = &t.interface {
+        let own = l
+            .prog
+            .templates
+            .methods
+            .get(&check::qualify(&t.module, &t.name));
+        let all = own.into_iter().flatten().chain(&l.prog.funcs);
+        let its = all.filter(|f| {
+            let m = f.method.as_ref();
+            f.module == t.module && m.is_some_and(|m| m.owner == t.name && needed.contains(&m.name))
+        });
+        let fs: Vec<String> = its
+            .map(|f| {
+                let of = format!("{}.", f.shown().rsplit_once('.').map_or("", |(o, _)| o));
+                format!("  {}", signature(l, f).replacen(&of, "", 1))
+            })
+            .collect();
+        return format!("interface {name} {{\n{}\n}}", fs.join("\n"));
+    }
     match &t.cases {
         None => {
-            let fs: Vec<String> = t.fields.iter().map(field).collect();
-            format!("type {} {{\n{}\n}}", t.name, fs.join("\n"))
+            let fs: Vec<String> = t.fields.iter().map(|f| format!("  {}", field(f))).collect();
+            format!("type {name} {{\n{}\n}}", fs.join("\n"))
         }
         Some(cases) => {
             let cs: Vec<String> = cases
@@ -654,16 +730,12 @@ fn type_text(l: &Loaded, t: &crate::ast::TypeDecl) -> String {
                     if c.fields.is_empty() {
                         format!("  {}", c.name)
                     } else {
-                        let fs: Vec<String> = c
-                            .fields
-                            .iter()
-                            .map(|f| format!("{}: {}", f.name, l.sm.text(f.ty.span())))
-                            .collect();
+                        let fs: Vec<String> = c.fields.iter().map(field).collect();
                         format!("  {}({})", c.name, fs.join(", "))
                     }
                 })
                 .collect();
-            format!("enum {} {{\n{}\n}}", t.name, cs.join("\n"))
+            format!("enum {name} {{\n{}\n}}", cs.join("\n"))
         }
     }
 }
@@ -676,9 +748,12 @@ pub fn definition(l: &Loaded, at: usize) -> Option<Span> {
             return Some(f.name_span);
         }
     }
-    for t in &l.prog.types {
+    for t in types_written(l) {
         if contains(t.name_span, at) {
             return Some(t.name_span);
+        }
+        if let Some(i) = t.implements.iter().find(|i| contains(i.span(), at)) {
+            return type_named(l, &i.written(), &t.module).map(|t| t.name_span);
         }
     }
     if let Some(f) = func_at(l, at) {
@@ -779,6 +854,10 @@ fn type_ref_at(l: &Loaded, at: usize) -> Option<Span> {
                 .iter()
                 .find_map(|p| find(p, at))
                 .or_else(|| r.as_ref().and_then(|r| find(r, at))),
+            TypeExpr::App(n, given, s) => given
+                .iter()
+                .find_map(|t| find(t, at))
+                .or_else(|| contains(*s, at).then_some(n.as_str())),
             TypeExpr::Known(..) => None,
         }
     }
@@ -817,15 +896,19 @@ fn type_ref_at(l: &Loaded, at: usize) -> Option<Span> {
         })
         .map(|f| f.module.clone())
         .unwrap_or_default();
-    let (m, n) = match name.split_once('.') {
-        Some((m, n)) => (m.to_string(), n),
-        None => (module, name),
+    type_named(l, name, &module).map(|t| t.name_span)
+}
+
+/// The type a name written in `module` means: `Shape`, `shapes.Shape`,
+/// `Page[Order]`.
+fn type_named<'p>(l: &Loaded<'p>, name: &str, module: &str) -> Option<&'p crate::ast::TypeDecl> {
+    let name = plain(name);
+    let base = name.split('[').next().unwrap_or(&name);
+    let (m, n) = match base.split_once('.') {
+        Some((m, n)) => (m, n),
+        None => (module, base),
     };
-    l.prog
-        .types
-        .iter()
-        .find(|t| t.name == n && (t.module == m || m.is_empty()))
-        .map(|t| t.name_span)
+    types_written(l).find(|t| t.name == n && (t.module == m || m.is_empty()))
 }
 
 /// One completion.
@@ -839,8 +922,32 @@ pub struct Item {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "fn", "let", "var", "type", "enum", "if", "else", "while", "for", "in", "match", "return",
-    "break", "continue", "and", "or", "not", "true", "false", "none", "import", "spawn",
+    "fn",
+    "let",
+    "var",
+    "type",
+    "enum",
+    "if",
+    "else",
+    "while",
+    "for",
+    "in",
+    "match",
+    "return",
+    "break",
+    "continue",
+    "and",
+    "or",
+    "not",
+    "true",
+    "false",
+    "none",
+    "import",
+    "spawn",
+    "interface",
+    "implements",
+    "extend",
+    "private",
 ];
 
 const BUILTINS: &[(&str, &str)] = &[
@@ -898,20 +1005,16 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 .and_then(|a| a.get(r))
                 .cloned()
                 .unwrap_or_else(|| r.to_string());
-            for g in &l.prog.funcs {
+            for g in funcs_written(l) {
                 // (Names with a `$` are the closures the compiler made functions.)
                 let made = g.name.contains('$') && !g.name.ends_with("$let");
                 if g.module == real && !g.is_extern && !g.private && g.method.is_none() && !made {
                     out.push(name_item(l, g));
                 }
             }
-            for t in &l.prog.types {
+            for t in types_written(l) {
                 if t.module == real && !t.private && !t.name.contains('$') {
-                    out.push(Item {
-                        label: t.name.clone(),
-                        kind: 22,
-                        detail: format!("type {}", t.name),
-                    });
+                    out.push(type_item(l, t));
                 }
             }
             return out;
@@ -1006,20 +1109,18 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             });
         }
     }
-    for g in &l.prog.funcs {
+    for g in funcs_written(l) {
         let made = g.name.contains('$') && !g.name.ends_with("$let");
         if g.module == module && g.method.is_none() && !made && seen.insert(g.name.clone()) {
             out.push(name_item(l, g));
         }
     }
-    for t in &l.prog.types {
+    for t in types_written(l) {
         if t.module == module && !t.name.contains('$') && seen.insert(t.name.clone()) {
-            out.push(Item {
-                label: t.name.clone(),
-                kind: 22,
-                detail: format!("type {}", t.name),
-            });
-            for c in t.cases.iter().flatten() {
+            out.push(type_item(l, t));
+            // (An interface's cases are the compiler's own, interfaces.rs.)
+            let cases = t.cases.iter().flatten().filter(|_| t.interface.is_none());
+            for c in cases {
                 out.push(Item {
                     label: c.name.clone(),
                     kind: 20,
@@ -1055,22 +1156,16 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
         }
         let g = real(written);
         let konst = format!("{name}$let");
-        if let Some(f) =
-            l.prog.funcs.iter().find(|f| {
-                f.module == g && f.method.is_none() && (f.name == *name || f.name == konst)
-            })
-        {
+        let wanted =
+            |f: &&Func| f.module == g && f.method.is_none() && (f.name == *name || f.name == konst);
+        if let Some(f) = funcs_written(l).find(wanted) {
             out.push(name_item(l, f));
-        } else if l
-            .prog
-            .types
-            .iter()
-            .any(|t| t.module == g && t.name == *name)
-        {
+        } else if let Some(t) = types_written(l).find(|t| t.module == g && t.name == *name) {
+            let item = type_item(l, t);
+            let from = format!(" {written}.");
             out.push(Item {
-                label: name.clone(),
-                kind: 22,
-                detail: format!("type {written}.{name}"),
+                detail: item.detail.replacen(' ', &from, 1),
+                ..item
             });
         }
     }
@@ -1106,6 +1201,19 @@ fn named_type(l: &Loaded, name: &str) -> Option<Type> {
             .iter()
             .position(|s| s.name == name && s.case_of.is_none())
             .map(Type::Struct),
+    }
+}
+
+/// A type as completion offers it: `type Page[T]`, `interface Cache`.
+fn type_item(l: &Loaded, t: &crate::ast::TypeDecl) -> Item {
+    let kind = match t.interface {
+        Some(_) => "interface",
+        None => "type",
+    };
+    Item {
+        label: t.name.clone(),
+        kind: 22,
+        detail: format!("{kind} {}{}", t.name, letters(l, &t.generics)),
     }
 }
 

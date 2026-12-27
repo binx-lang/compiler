@@ -46,6 +46,11 @@ const APART: &[(&str, &str, &str)] = &[
         "\"/\" -> http.text(\"home\")",
         "a `match` that is a function's result",
     ),
+    (
+        "generics-and-interfaces.md",
+        "import shipping",
+        "a type of another file (tests/interfaces.rs)",
+    ),
     ("packages.md", "import money", "uses a package"),
     ("protobuf.md", "_pb", "uses generated code"),
     ("protobuf.md", "import protobuf", "uses a package"),
@@ -113,6 +118,7 @@ fn is_code(code: &[&str]) -> bool {
                 "import ",
                 "type ",
                 "enum ",
+                "interface ",
                 "extend ",
                 "print(",
                 "spawn ",
@@ -143,7 +149,7 @@ fn declares(line: &str) -> Option<String> {
         return Some(line.trim_end_matches([' ', '{']).to_string());
     }
     let line = line.strip_prefix("private ").unwrap_or(line);
-    let rest = ["fn ", "type ", "enum ", "let "]
+    let rest = ["fn ", "type ", "enum ", "interface ", "let "]
         .iter()
         .find_map(|w| line.strip_prefix(w))?;
     let name: String = rest

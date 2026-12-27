@@ -14,7 +14,7 @@ Because most of what classes give you, BinX already gives you more simply, and t
 
 - **No type-level variables** (PHP's `static $count`). Millions of processes changing one value at once is a data race; a value that changes has one owner instead, a process. Fixed values are constants: `let MAX = 50` at the top of the file.
 
-So `type` is BinX's class: fields, public and private methods, no inheritance, no shared state. Interfaces, for behaviour shared by several types, may come later: see [IDEAS.md](../IDEAS.md).
+So `type` is BinX's class: fields, public and private methods, no inheritance, no shared state. Behaviour shared by several types is an [interface](generics-and-interfaces.md), which a type says it `implements`, as in PHP.
 
 ### Why is there no `null`?
 

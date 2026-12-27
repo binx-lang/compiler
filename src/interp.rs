@@ -1220,6 +1220,8 @@ pub struct Program {
     hidden: Vec<Vec<bool>>,
     /// Each enum's cases, as indexes into `structs`.
     enums: Vec<Vec<usize>>,
+    /// Which of them are interfaces: `dump` shows what's in one.
+    interfaces: std::collections::HashSet<usize>,
     main: u32,
     /// For `(at file.bx:line)` in error messages.
     sm: SourceMap,
@@ -1317,6 +1319,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         structs,
         hidden,
         enums,
+        interfaces: chk.interfaces.clone(),
         main,
         sm,
     })
@@ -2307,6 +2310,7 @@ impl Vm {
                             structs: &self.p.structs,
                             hidden: &self.p.hidden,
                             enums: &self.p.enums,
+                            interfaces: &self.p.interfaces,
                             depth,
                         },
                         2,
@@ -2331,6 +2335,7 @@ impl Vm {
                         structs: &self.p.structs,
                         hidden: &self.p.hidden,
                         enums: &self.p.enums,
+                        interfaces: &self.p.interfaces,
                         depth: dump_depth(),
                     },
                     0,
@@ -3401,6 +3406,7 @@ struct Tables<'a> {
     structs: &'a Structs,
     hidden: &'a [Vec<bool>],
     enums: &'a [Vec<usize>],
+    interfaces: &'a std::collections::HashSet<usize>,
     /// How many values inside one another are shown (`dump_depth`).
     depth: usize,
 }
@@ -3437,6 +3443,9 @@ fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mu
             let V::Int(tag) = vals[0] else { unreachable!() };
             let sid = tb.enums[*eid][tag as usize];
             let (name, fields) = &tb.structs[sid];
+            if tb.interfaces.contains(eid) {
+                return dump_fmt(&vals[1], &fields[0].1, tb, indent, compact, out);
+            }
             if fields.is_empty() {
                 out.push_str(name);
                 return;

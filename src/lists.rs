@@ -222,12 +222,7 @@ impl Made<'_> {
                 for sid in &cases {
                     let case = &self.chk.structs[*sid];
                     let fields = case.fields.clone();
-                    let bare = case
-                        .name
-                        .rsplit('.')
-                        .next()
-                        .unwrap_or(&case.name)
-                        .to_string();
+                    let bare = format!("{CASE}{sid}");
                     let names = |v: char| -> String {
                         let list: Vec<String> =
                             (0..fields.len()).map(|i| format!("{v}{i}")).collect();
@@ -524,6 +519,11 @@ impl Made<'_> {
         for t in &mut toks {
             t.span = here;
             if let Tok::Ident(n) = &mut t.tok {
+                let case = n.strip_prefix(CASE).and_then(|i| i.parse::<usize>().ok());
+                if let Some(sid) = case {
+                    *n = last(&self.chk.structs[sid].name).to_string();
+                    continue;
+                }
                 if let Some(rest) = n.strip_prefix(WRITTEN) {
                     *n = format!("$list{rest}");
                 } else if n == SORT_BY {
@@ -571,6 +571,14 @@ impl Made<'_> {
 
 /// `$` can't be written in BinX: a hidden name as the code above writes it.
 const WRITTEN: &str = "hidden_list_";
+
+/// The case of an enum, by its number: an interface's are named after types
+/// (`Page[Order]`), which isn't a name one can write.
+const CASE: &str = "HiddenCase";
+
+fn last(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
 
 /// `xs.$sort_by(keys)`, the same way.
 const SORT_BY: &str = "hidden_sort_by";

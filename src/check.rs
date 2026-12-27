@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::decimal::Dec;
 use crate::diag::{Diag, SourceMap, Span};
+use crate::generics::{self, Asked, Of, Templates, Wanted, ABSOLUTE};
+use crate::interfaces::{Case, Has, Inside, Put};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
@@ -202,6 +204,10 @@ pub struct StructInfo {
     pub fields: Vec<(String, Type)>,
     /// For the case of an enum: (enum index, the case's position in it).
     pub case_of: Option<(usize, usize)>,
+    /// For the case of an interface: the type it's for. In machine code the
+    /// value of such a case is that type's own object, with no box around it:
+    /// an object already says what it is (interfaces.rs).
+    pub same: Option<usize>,
 }
 
 /// An `enum`: its name and its cases, as indexes into `Checked::structs`
@@ -1040,6 +1046,10 @@ pub fn is_time_struct(name: &str) -> bool {
 }
 
 pub struct Checked {
+    /// Copies of generic code to make before the next check.
+    pub asked: Asked,
+    /// (module, import) pairs that the module uses.
+    pub used_imports: HashSet<(String, String)>,
     /// `x.m(...)` calls of `var fn`s, to become `x = x.m(...)`.
     pub var_calls: Vec<usize>,
     /// Lines that calculate something nobody uses: errors in the code as
@@ -1078,6 +1088,8 @@ pub struct Checked {
     /// For each `T!`, by its enum: the T (Unit for `!`).
     pub result_inner: HashMap<usize, Type>,
     /// Enum -> T, for the `Received[T]` enums.
+    /// Which of `enums` are interfaces (interfaces.rs).
+    pub interfaces: HashSet<usize>,
     pub received_inner: HashMap<usize, Type>,
     pub err_sid: usize,
     /// The `ok` case of `!` (nothing, or an error), if a program uses it:
@@ -1587,6 +1599,15 @@ fn bare(name: &str) -> &str {
     name.rsplit('.').next().unwrap_or(name)
 }
 
+/// The name of a case, program-wide. Each copy of a generic enum has its own
+/// (`Tree[Int]#Leaf`), and so has an interface (`Cache#FileCache`).
+fn case_key(t: &TypeDecl, case: &str) -> String {
+    match t.of.is_some() || t.interface.is_some() {
+        true => qualify(&t.module, &format!("{}#{case}", t.name)),
+        false => qualify(&t.module, case),
+    }
+}
+
 pub fn qualify(module: &str, name: &str) -> String {
     if module.is_empty() {
         name.to_string()
@@ -1599,7 +1620,9 @@ pub fn qualify(module: &str, name: &str) -> String {
 /// with its module.
 fn private_types(prog: &Program) -> HashMap<String, String> {
     let mut out = HashMap::new();
-    for t in prog.types.iter().filter(|t| t.private) {
+    let templates = prog.templates.types.values();
+    let named = prog.types.iter().filter(|t| t.of.is_none());
+    for t in named.chain(templates).filter(|t| t.private) {
         let cases = t.cases.iter().flatten().map(|c| &c.name);
         for name in std::iter::once(&t.name).chain(cases) {
             out.insert(qualify(&t.module, name), t.module.clone());
@@ -1635,14 +1658,30 @@ pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
         // The main file's functions start with a digit, which no name in
         // BinX code and none of the runtime's (`bx_fs_read`) can: a helper
         // named `fs_read` must never take the runtime's place.
-        format!("_bx_0{name}")
+        label(&format!("_bx_0{name}"))
     } else {
         // A module's functions have `__` between the module and the name,
         // which the runtime's names never do, and a package's own module
         // `money$util` keeps its `$`, which no name in BinX code can
         // contain, so symbols never collide.
-        format!("_bx_{}", qualify(module, name).replace('.', "__"))
+        label(&format!("_bx_{}", qualify(module, name).replace('.', "__")))
     }
+}
+
+/// `name` as a label for the assembler: the brackets and commas of a copy's
+/// name, `first_or[String]`, become `$5b` and the like, which no name in
+/// BinX code can contain.
+fn label(name: &str) -> String {
+    if !name.contains('[') {
+        return name.to_string();
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    name.chars()
+        .map(|c| match plain(c) {
+            true => c.to_string(),
+            false => format!("${:x}", c as u32),
+        })
+        .collect()
 }
 
 struct Sig {
@@ -1712,6 +1751,17 @@ pub enum Fix {
 }
 
 struct Checker {
+    /// Generic code (generics.rs): the declarations, what this check asks
+    /// for, what a template's parameters stand for while its declaration is
+    /// read, and which copy of what each copied type is.
+    templates: std::rc::Rc<Templates>,
+    asked: Asked,
+    bound: Vec<(String, Type)>,
+    copy_of: HashMap<Type, (String, Vec<Type>)>,
+    /// Arguments checked to find out what a `T` is: once is enough.
+    prechecked: HashMap<usize, Type>,
+    /// The type wanted from a call, for a `T` no argument tells.
+    copy_want: HashMap<usize, Type>,
     /// Copied literal -> its original (`Program::twins`).
     twins: HashMap<usize, usize>,
     float_lits: Vec<usize>,
@@ -1817,6 +1867,13 @@ struct Checker {
     speaks: HashMap<Type, crate::sql::Dialect>,
     rows: HashMap<usize, crate::rows::Filled>,
     valued: HashMap<usize, crate::rows::Valued>,
+    /// The interfaces among `enums`, and what each needs.
+    interfaces: HashMap<usize, Vec<String>>,
+    /// (type, interface, where it says so) (interfaces.rs).
+    implements: Vec<(Type, usize, Span)>,
+    /// Expressions whose value goes where interface `usize` is wanted; true
+    /// when it's what the function returns.
+    into: HashMap<usize, (usize, bool)>,
     extended: HashMap<(Type, String), Vec<String>>,
     /// The closures being checked, innermost last.
     frames: std::cell::RefCell<Vec<Frame>>,
@@ -1951,6 +2008,12 @@ type R<T> = Result<T, Diag>;
 
 pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let mut c = Checker {
+        templates: prog.templates.clone(),
+        asked: Asked::default(),
+        bound: Vec::new(),
+        copy_of: HashMap::new(),
+        prechecked: HashMap::new(),
+        copy_want: HashMap::new(),
         open_privates: prog.open_privates.clone(),
         twins: prog.twins.clone(),
         sigs: HashMap::new(),
@@ -2002,6 +2065,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         sql_params: HashMap::new(),
         speaks: HashMap::new(),
         extended: HashMap::new(),
+        interfaces: HashMap::new(),
+        implements: Vec::new(),
+        into: HashMap::new(),
         made: false,
         own_methods: prog
             .funcs
@@ -2074,6 +2140,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 );
             }
             c.enum_ids.insert(key.clone(), c.enums.len());
+            if let Some(needs) = &t.interface {
+                c.interfaces.insert(c.enums.len(), needs.clone());
+            }
             c.enums.push(EnumInfo {
                 name: key.clone(),
                 module: t.module.clone(),
@@ -2085,6 +2154,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 module: t.module.clone(),
                 fields: Vec::new(),
                 case_of: None,
+                same: None,
             });
             continue;
         }
@@ -2103,6 +2173,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             module: t.module.clone(),
             fields: Vec::new(),
             case_of: None,
+            same: None,
         });
     }
     // Enum cases: each becomes a struct of its own, after all the types.
@@ -2110,7 +2181,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         let Some(cases) = &t.cases else { continue };
         let eid = c.enum_ids[&qualify(&t.module, &t.name)];
         for (tag, case) in cases.iter().enumerate() {
-            let key = qualify(&t.module, &case.name);
+            let key = case_key(t, &case.name);
             if c.case_ids.contains_key(&key)
                 || c.struct_ids.contains_key(&key)
                 || c.enum_ids.contains_key(&key)
@@ -2129,6 +2200,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                 module: t.module.clone(),
                 fields: Vec::new(),
                 case_of: Some((eid, tag)),
+                same: None,
             });
         }
     }
@@ -2151,6 +2223,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             module: String::new(),
             fields: Vec::new(),
             case_of: Some((c.failure_eid, tag)),
+            same: None,
         });
     }
     c.error_sid = c.structs.len();
@@ -2166,6 +2239,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             ),
         ],
         case_of: None,
+        same: None,
     });
     c.err_any = c.enums.len();
     c.err_sid = c.structs.len();
@@ -2174,6 +2248,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         module: String::new(),
         fields: vec![("error".into(), Type::Struct(c.error_sid))],
         case_of: Some((c.err_any, 1)),
+        same: None,
     });
     c.enums.push(EnumInfo {
         name: "an error".into(),
@@ -2184,7 +2259,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         let Some(cases) = &t.cases else { continue };
         c.module = t.module.clone();
         for case in cases {
-            let sid = c.case_ids[&qualify(&t.module, &case.name)];
+            let sid = c.case_ids[&case_key(t, &case.name)];
             let mut fields: Vec<(String, Type)> = Vec::new();
             for f in &case.fields {
                 if fields.iter().any(|(n, _)| *n == f.name) {
@@ -2211,6 +2286,14 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             fields.push((f.name.clone(), c.resolve(&f.ty)?));
         }
         c.structs[i].fields = fields;
+    }
+    for t in prog.types.iter().filter(|t| t.interface.is_some()) {
+        for case in t.cases.iter().flatten() {
+            let sid = c.case_ids[&case_key(t, &case.name)];
+            if let Some((_, Type::Struct(of))) = c.structs[sid].fields.first() {
+                c.structs[sid].same = Some(*of);
+            }
+        }
     }
     // `#[Sensitive]`: a field marked, every field of a marked type, and a
     // field holding a marked type (so `api_key: ApiKey` is hidden as a whole).
@@ -2267,6 +2350,12 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             }
         }
         for eid in 0..c.enums.len() {
+            // An interface without a type yet has one once it's needed.
+            let any = c.interfaces.contains_key(&eid);
+            if any && !built_e[eid] {
+                built_e[eid] = true;
+                grew = true;
+            }
             if !built_e[eid] && c.enums[eid].cases.iter().any(|&sid| built_s[sid]) {
                 built_e[eid] = true;
                 grew = true;
@@ -2297,6 +2386,33 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             return Err(Diag::new(msg, t.name_span)
                 .help("give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list"));
         }
+    }
+
+    for (i, t) in prog.types.iter().enumerate() {
+        if let Some((of, given)) = &t.of {
+            c.module = t.module.clone();
+            let given = given.iter().map(|g| c.resolve(g)).collect::<R<_>>()?;
+            let copy = match c.enum_ids.get(&qualify(&t.module, &t.name)) {
+                Some(&eid) => Type::Enum(eid),
+                None => Type::Struct(i),
+            };
+            c.copy_of.insert(copy, (of.clone(), given));
+        }
+    }
+    for (i, t) in prog.types.iter().enumerate() {
+        let ty = match c.enum_ids.get(&qualify(&t.module, &t.name)) {
+            Some(&eid) => Type::Enum(eid),
+            None => Type::Struct(i),
+        };
+        c.module = t.module.clone();
+        for interface in &t.implements {
+            c.implement(&ty, interface)?;
+        }
+    }
+    for x in &prog.implements {
+        c.module = x.module.clone();
+        let ty = c.resolve(&x.ty)?;
+        c.implement(&ty, &x.interface)?;
     }
 
     // Function signatures, so functions can call each other in any order.
@@ -2405,6 +2521,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         c.driver_marks(f, &fkey)?;
     }
     c.row_types_are_whole()?;
+    c.asked.cases = c.implementers(prog)?;
 
     match prog
         .funcs
@@ -2430,17 +2547,28 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
 
     for f in &prog.funcs {
-        if !f.is_extern {
+        let copy = f.name.contains('[');
+        if !f.is_extern && (copy || !prog.only_generic) {
+            let warned = c.unused.len();
             c.in_mark = f.method.as_ref().and_then(|m| m.mark);
             c.check_func(f).map_err(|d| match c.in_mark {
                 Some(i) => crate::marks::said_of(d, &prog.marked[i]),
+                // Said once for any `T`, or for the types that don't do.
+                None if copy && !f.name.contains(generics::UNSHOWN) => {
+                    let msg = format!("{} (in `{}`)", d.msg, f.shown());
+                    Diag { msg, ..d }
+                }
                 None => d,
             })?;
+            // A copy's warnings are its generic function's, said once.
+            if copy && !prog.only_generic {
+                c.unused.truncate(warned);
+            }
         }
     }
     // Imports a module never uses.
     let used = c.used_imports.borrow().clone();
-    for (module, imps) in &prog.import_spans {
+    for (module, imps) in prog.import_spans.iter().filter(|_| !prog.only_generic) {
         for (m, span) in imps {
             if !used.contains(&(module.clone(), m.clone())) {
                 if prog.listed_spans.contains(span) {
@@ -2488,6 +2616,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     let unused = std::mem::take(&mut c.unused);
     Ok(Checked {
+        asked: std::mem::take(&mut c.asked),
+        used_imports: used,
         var_calls: std::mem::take(&mut c.var_calls),
         nowhere: std::mem::take(&mut c.nowhere),
         const_uses: std::mem::take(&mut c.const_uses),
@@ -2502,6 +2632,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         okwrap: c.okwrap,
         error_sid: c.error_sid,
         result_inner: c.result_inner,
+        interfaces: c.interfaces.keys().copied().collect(),
         received_inner: c.received_inner,
         err_sid: c.err_sid,
         unit_ok: c.results.get(&Type::Unit).map(|&eid| c.enums[eid].cases[0]),
@@ -2579,6 +2710,7 @@ impl Checker {
             module: String::new(),
             fields,
             case_of: Some((eid, 0)),
+            same: None,
         });
         let name = if t == Type::Unit {
             "!".to_string()
@@ -2617,6 +2749,7 @@ impl Checker {
                 module: String::new(),
                 fields,
                 case_of: Some((eid, i)),
+                same: None,
             });
         }
         self.enums.push(EnumInfo {
@@ -2700,6 +2833,9 @@ impl Checker {
             Type::List(x) | Type::Opt(x) => self.encodable(x, seen),
             // A JSON object; Int keys are written as strings ("1").
             Type::Map(_, v) => self.encodable(v, seen),
+            Type::Enum(eid) if self.interfaces.contains_key(eid) => {
+                Err(format!("interface {}", self.enums[*eid].name))
+            }
             Type::Enum(eid) => Err(format!("enum {}", self.enums[*eid].name)),
             Type::Struct(sid) => {
                 if seen.contains(sid) {
@@ -2937,6 +3073,929 @@ impl Checker {
         self.struct_ids.contains_key(&key) || self.enum_ids.contains_key(&key)
     }
 
+    // ------------------------------------------------- generics (generics.rs)
+
+    /// A call that may be of generic code: `want` tells it a `T` that no
+    /// argument does.
+    fn want_copy(&mut self, e: &Expr, want: &Type) {
+        if self.templates.is_empty() {
+            return;
+        }
+        let mut last = |b: &Block| {
+            if let Some(StmtKind::Expr(e)) = b.last().map(|s| &s.kind) {
+                self.want_copy(e, want);
+            }
+        };
+        match &e.kind {
+            ExprKind::If {
+                then,
+                els: Some(els),
+                ..
+            } => {
+                last(then);
+                last(els);
+            }
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| last(&a.body)),
+            ExprKind::Catch { value, body, .. } => {
+                last(body);
+                self.want_copy(value, want);
+            }
+            ExprKind::Coalesce(l, r) => {
+                self.want_copy(l, want);
+                self.want_copy(r, want);
+            }
+            ExprKind::List(_) | ExprKind::Map(_) => {
+                let want = self.result_of(want).unwrap_or(want);
+                let want = if let Type::Opt(x) = want { x } else { want };
+                match (&e.kind, want.clone()) {
+                    (ExprKind::List(items), Type::List(item)) => {
+                        items.iter().for_each(|x| self.want_copy(x, &item));
+                    }
+                    (ExprKind::Map(items), Type::Map(_, v)) => {
+                        items.iter().for_each(|(_, x)| self.want_copy(x, &v));
+                    }
+                    _ => {}
+                }
+            }
+            ExprKind::Call { .. }
+            | ExprKind::Method { .. }
+            | ExprKind::Var(_)
+            | ExprKind::Field { .. } => {
+                self.copy_want.insert(e.id, want.clone());
+            }
+            _ => {}
+        }
+    }
+
+    /// The type `t` as a declaration would write it, in any module and in
+    /// any later check.
+    fn as_written(&self, t: &Type, span: Span) -> TypeExpr {
+        let again = |t: &Type| Box::new(self.as_written(t, span));
+        match t {
+            Type::List(x) => TypeExpr::List(again(x), span),
+            Type::Map(k, v) => TypeExpr::Map(again(k), again(v), span),
+            Type::Chan(x) => TypeExpr::Chan(again(x), span),
+            Type::Opt(x) => TypeExpr::Opt(again(x), span),
+            Type::Func(params, ret) => TypeExpr::Fn(
+                params.iter().map(|p| self.as_written(p, span)).collect(),
+                (**ret != Type::Unit).then(|| again(ret)),
+                span,
+            ),
+            Type::Struct(sid) if *sid == self.error_sid => TypeExpr::Named("Error".into(), span),
+            Type::Struct(_) | Type::Enum(_) if self.copy_of.contains_key(t) => {
+                let (of, given) = &self.copy_of[t];
+                let given = given.iter().map(|t| self.as_written(t, span)).collect();
+                TypeExpr::App(format!("{ABSOLUTE}{of}"), given, span)
+            }
+            Type::Enum(eid) if *eid == self.failure_eid => TypeExpr::Named("Failure".into(), span),
+            Type::Enum(eid) if self.received_inner.contains_key(eid) => {
+                TypeExpr::Received(again(&self.received_inner[eid]), span)
+            }
+            Type::Enum(eid) if self.result_inner.contains_key(eid) => {
+                let inner = &self.result_inner[eid];
+                TypeExpr::Res((*inner != Type::Unit).then(|| again(inner)), span)
+            }
+            _ => TypeExpr::Known(t.clone(), span),
+        }
+    }
+
+    fn all_written(&self, given: &[Type]) -> Vec<TypeExpr> {
+        let at = Span::new(0, 0);
+        given.iter().map(|t| self.as_written(t, at)).collect()
+    }
+
+    /// Reads part of a template's declaration, in its own module, with its
+    /// parameters standing for `given`.
+    fn in_template<T>(
+        &mut self,
+        module: &str,
+        params: &[TypeParam],
+        given: &[Type],
+        read: impl FnOnce(&mut Self) -> R<T>,
+    ) -> R<T> {
+        let names = params.iter().map(|p| p.name.clone());
+        let bound = names.zip(given.iter().cloned()).collect();
+        let bound = std::mem::replace(&mut self.bound, bound);
+        let module = std::mem::replace(&mut self.module, module.to_string());
+        let out = read(self);
+        self.bound = bound;
+        self.module = module;
+        out
+    }
+
+    fn wanted(&self, of: &str, given: &[Type], name: &str, span: Span) -> R<Wanted> {
+        if name.matches('[').count() > generics::DEEPEST {
+            let bare = bare(of);
+            return Err(Diag::new(
+                format!("`{bare}` would need copies for ever longer types, without end"),
+                span,
+            )
+            .help(format!(
+                "inside `{bare}`, something uses it again with a type made from its own, like `{bare}[List[T]]`: use it there with `T` itself"
+            )));
+        }
+        Ok(Wanted {
+            of: of.to_string(),
+            given: given.iter().map(|t| self.as_written(t, span)).collect(),
+            name: name.to_string(),
+        })
+    }
+
+    /// `Page[Order]`: the type it is, asked for when it's the first use.
+    fn copied_type(&mut self, key: &str, given: Vec<Type>, span: Span) -> R<Type> {
+        let templates = self.templates.clone();
+        let t = &templates.types[key];
+        if given.len() == t.generics.len() {
+            self.allowed(Of::Type(t), &given, span)?;
+        }
+        if given.len() != t.generics.len() {
+            let names: Vec<&str> = t.generics.iter().map(|p| p.name.as_str()).collect();
+            return Err(Diag::new(
+                format!(
+                    "`{}` takes {} type(s), but {} were given",
+                    t.name,
+                    names.len(),
+                    given.len()
+                ),
+                span,
+            )
+            .help(format!(
+                "it's declared as `{}[{}]`",
+                t.name,
+                names.join(", ")
+            )));
+        }
+        let shown: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
+        let name = generics::copy_name(&t.name, &shown);
+        let full = qualify(&t.module, &name);
+        if let Some(&sid) = self.struct_ids.get(&full) {
+            return Ok(Type::Struct(sid));
+        }
+        if let Some(&eid) = self.enum_ids.get(&full) {
+            return Ok(Type::Enum(eid));
+        }
+        let asked = self.wanted(key, &given, &name, span)?;
+        self.asked.types.push(asked);
+        // Until the copy is declared, what's needed to go on: its fields or
+        // cases, and what its methods look like.
+        if let Some(cases) = &t.cases {
+            let eid = self.enums.len();
+            self.enum_ids.insert(full.clone(), eid);
+            if let Some(needs) = &t.interface {
+                self.interfaces.insert(eid, needs.clone());
+            }
+            let first = self.structs.len();
+            self.enums.push(EnumInfo {
+                name: full,
+                module: t.module.clone(),
+                cases: (first..first + cases.len()).collect(),
+            });
+            for (tag, case) in cases.iter().enumerate() {
+                let key = qualify(&t.module, &format!("{name}#{}", case.name));
+                self.case_ids.insert(key, first + tag);
+                self.structs.push(StructInfo {
+                    name: case.name.clone(),
+                    module: t.module.clone(),
+                    fields: Vec::new(),
+                    case_of: Some((eid, tag)),
+                    same: None,
+                });
+            }
+            self.hidden.resize(self.structs.len(), Vec::new());
+            self.copy_of
+                .insert(Type::Enum(eid), (key.to_string(), given.clone()));
+            for (tag, case) in cases.iter().enumerate() {
+                self.structs[first + tag].fields =
+                    self.copied_fields(&t.module, &t.generics, &given, &case.fields)?;
+            }
+            self.copied_implements(t, &given, Type::Enum(eid))?;
+            self.copied_methods(key, &given, &name)?;
+            return Ok(Type::Enum(eid));
+        }
+        let sid = self.structs.len();
+        self.struct_ids.insert(full.clone(), sid);
+        self.structs.push(StructInfo {
+            name: full,
+            module: t.module.clone(),
+            fields: Vec::new(),
+            case_of: None,
+            same: None,
+        });
+        self.hidden.resize(self.structs.len(), Vec::new());
+        self.copy_of
+            .insert(Type::Struct(sid), (key.to_string(), given.clone()));
+        self.structs[sid].fields = self.copied_fields(&t.module, &t.generics, &given, &t.fields)?;
+        self.copied_implements(t, &given, Type::Struct(sid))?;
+        self.copied_methods(key, &given, &name)?;
+        Ok(Type::Struct(sid))
+    }
+
+    fn copied_implements(&mut self, t: &TypeDecl, given: &[Type], ty: Type) -> R<()> {
+        self.in_template(&t.module, &t.generics, given, |c| {
+            t.implements.iter().try_for_each(|i| c.implement(&ty, i))
+        })
+    }
+
+    fn copied_fields(
+        &mut self,
+        module: &str,
+        params: &[TypeParam],
+        given: &[Type],
+        fields: &[FieldDecl],
+    ) -> R<Vec<(String, Type)>> {
+        self.in_template(module, params, given, |c| {
+            let field = |f: &FieldDecl| Ok((f.name.clone(), c.resolve(&f.ty)?));
+            fields.iter().map(field).collect()
+        })
+    }
+
+    fn copied_methods(&mut self, key: &str, given: &[Type], owner: &str) -> R<()> {
+        let templates = self.templates.clone();
+        let params = &templates.types[key].generics;
+        for m in &templates.methods[key] {
+            let name = generics::inner(m);
+            // One with types of its own waits for its calls.
+            if !m.generics.is_empty() {
+                let (at, f) = generics::method_of(m, params, &self.all_written(given), owner);
+                std::rc::Rc::make_mut(&mut self.templates)
+                    .funcs
+                    .insert(at, f);
+                continue;
+            }
+            self.copied_fn(m, params, given, &format!("{owner}${name}"), Some(owner))?;
+        }
+        Ok(())
+    }
+
+    /// Declares the copy `name` of the function `f`, as calls see it.
+    fn copied_fn(
+        &mut self,
+        f: &Func,
+        params: &[TypeParam],
+        given: &[Type],
+        name: &str,
+        owner: Option<&str>,
+    ) -> R<()> {
+        let (takes, ret) = self.in_template(&f.module, params, given, |c| {
+            let takes = f.params.iter().map(|p| c.resolve_param(&p.ty));
+            let takes = takes.collect::<R<Vec<_>>>()?;
+            Ok((
+                takes,
+                f.ret.as_ref().map_or(Ok(Type::Unit), |t| c.resolve(t))?,
+            ))
+        })?;
+        let mut method = f.method.clone();
+        if let Some(m) = &mut method {
+            match owner {
+                Some(owner) => m.owner = owner.to_string(),
+                None => m.name = generics::called(f, name).to_string(),
+            }
+        }
+        let sym = symbol(&f.module, name, false);
+        if f.attr("ignorable").is_some() {
+            self.ignorable.insert(sym.clone());
+        }
+        let order = self.sigs.len();
+        self.sigs.insert(
+            qualify(&f.module, name),
+            Sig {
+                params: takes,
+                ret,
+                sym,
+                ext: false,
+                module: f.module.clone(),
+                method,
+                private: f.private,
+                order,
+            },
+        );
+        Ok(())
+    }
+
+    /// The copy of the generic function `f` (`key`) for the types `given`,
+    /// which `e` uses.
+    fn fn_copy(&mut self, e: &Expr, key: &str, f: &Func, given: &[Type], span: Span) -> R<String> {
+        let types: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
+        let name = generics::copy_name(&f.name, &types);
+        let full = qualify(&f.module, &name);
+        if !self.sigs.contains_key(&full) {
+            let asked = self.wanted(key, given, &name, span)?;
+            self.asked.funcs.push(asked);
+            self.copied_fn(f, &f.generics, given, &name, None)?;
+        }
+        let called = generics::called(f, &name);
+        self.asked.calls.insert(e.id, called.to_string());
+        Ok(full)
+    }
+
+    /// A generic function used as a value, `each(prices, double)`: where it
+    /// goes says which types it's for.
+    fn generic_value(&mut self, e: &Expr, key: &str, shown: &str) -> R<Type> {
+        let want = self.copy_want.remove(&e.id);
+        let templates = self.templates.clone();
+        let f = &templates.funcs[key];
+        let mut found: Vec<Option<Type>> = vec![None; f.generics.len()];
+        if let Some(Type::Func(takes, gives)) = &want {
+            for (p, t) in f.params.iter().zip(takes) {
+                self.learn(&p.ty, t, &f.generics, &mut found);
+            }
+            if let Some(r) = &f.ret {
+                self.learn(r, gives, &f.generics, &mut found);
+            }
+        }
+        let Some(given) = found.into_iter().collect::<Option<Vec<Type>>>() else {
+            let xs = ["x", "y", "z"][..f.params.len().min(3)].join(", ");
+            return Err(Diag::new(
+                format!("`{shown}` is for many types, and nothing here tells which one"),
+                e.span,
+            )
+            .help(format!(
+                "give a function that calls it: `fn({xs}) => {shown}({xs})`; or say the type: `let f: fn(Int) -> Int = {shown}`"
+            )));
+        };
+        self.allowed(Of::Func(f), &given, e.span)?;
+        let copy = self.fn_copy(e, key, f, &given, e.span)?;
+        self.fn_value(e, &copy, shown)
+    }
+
+    /// A use of the generic function, type or case `key` (or `Page$empty`, a
+    /// function of a generic type): works out what its types are, and gives
+    /// the name of the copy.
+    fn copy_for(
+        &mut self,
+        e: &Expr,
+        key: &str,
+        shown: &str,
+        name_span: Span,
+        recv: Option<&Expr>,
+        args: &[Arg],
+    ) -> R<String> {
+        let want = self.copy_want.remove(&e.id);
+        let templates = self.templates.clone();
+        let what = templates.get(key).expect("the caller found it");
+        let (module, params, mut takes) = (what.module(), what.params(), what.takes());
+        let f = what.func();
+        if let Some(f) = f.filter(|f| f.params.len() != args.len() + recv.is_some() as usize) {
+            let mut ps: Vec<String> = f.params.iter().map(|p| p.ty.written()).collect();
+            let skip = recv.is_some() as usize;
+            let needs = ps.len() - skip;
+            if recv.is_some() {
+                ps[0] = "self".into();
+            }
+            return Err(Diag::new(
+                format!(
+                    "`{shown}` takes {needs} argument(s), but {} were given",
+                    args.len()
+                ),
+                e.span,
+            )
+            .help(format!("it is declared as `fn {shown}({})`", ps.join(", "))));
+        }
+        let mut found: Vec<Option<Type>> = vec![None; params.len()];
+        if let Some(r) = recv {
+            let (_, ty) = takes.remove(0);
+            let t = self.types[r.id].clone();
+            self.learn(ty, &t, params, &mut found);
+        }
+        for (i, a) in args.iter().enumerate() {
+            let ty = match &a.name {
+                Some((n, _)) => takes.iter().find(|(f, _)| f == n),
+                None => takes.get(i),
+            };
+            // One that's too many or misspelled is said with the others.
+            let Some((_, ty)) = ty else { continue };
+            // Nothing to learn from this one: checked with its type known.
+            // (`or_first(0, bytes)`: the 0 says Int, and the list that it's
+            // for bytes.)
+            let list = matches!((ty, &a.value.kind), (TypeExpr::List(..), k) if !matches!(k, ExprKind::List(_)));
+            let maybe_bytes = list && found.contains(&Some(Type::Int));
+            let known = !generics::unknown(ty, params, &found) && !maybe_bytes;
+            if known || self.unsettled(&a.value) {
+                continue;
+            }
+            if let (ExprKind::Closure { .. }, TypeExpr::Fn(ps, ..)) = (&a.value.kind, ty) {
+                if !ps.iter().any(|p| generics::unknown(p, params, &found)) {
+                    let known: Vec<Type> = found
+                        .iter()
+                        .map(|t| t.clone().unwrap_or(Type::Never))
+                        .collect();
+                    self.closure_takes = Some(self.in_template(module, params, &known, |c| {
+                        ps.iter().map(|p| c.resolve(p)).collect()
+                    })?);
+                }
+            }
+            let t = self.expr(&a.value, true)?;
+            self.learn(ty, &t, params, &mut found);
+            self.prechecked.insert(a.value.id, t);
+        }
+        if let Some(want) = &want {
+            if let Some(ret) = f.and_then(|f| f.ret.as_ref()) {
+                let ret = match (ret, self.result_of(want)) {
+                    (TypeExpr::Res(Some(x), _), None) => x,
+                    _ => ret,
+                };
+                self.learn(ret, want, params, &mut found);
+            } else if f.is_none() {
+                let want = self.result_of(want).unwrap_or(want);
+                let want = if let Type::Opt(x) = want { x } else { want };
+                if let Some((of, given)) = self.copy_of.get(want) {
+                    if *of == what.key() {
+                        for (f, g) in found.iter_mut().zip(given) {
+                            f.get_or_insert_with(|| g.clone());
+                        }
+                    }
+                }
+                // `MemoryStore()` where a `Store[Order]` goes.
+                if let Of::Type(t) = what {
+                    for i in &t.implements {
+                        self.learn(i, want, params, &mut found);
+                    }
+                }
+            }
+        }
+        // `each(prices, double)`: a generic function, for what's known by now.
+        for (i, a) in args.iter().enumerate() {
+            let Some((_, ty @ TypeExpr::Fn(ps, ..))) = takes.get(i) else {
+                continue;
+            };
+            let settled = a.name.is_some() || !self.unsettled(&a.value);
+            if settled || !generics::unknown(ty, params, &found) {
+                continue;
+            }
+            if ps.iter().any(|p| generics::unknown(p, params, &found)) {
+                continue;
+            }
+            let known: Vec<Type> = found
+                .iter()
+                .map(|t| t.clone().unwrap_or(Type::Never))
+                .collect();
+            let given: Vec<Type> = self.in_template(module, params, &known, |c| {
+                ps.iter().map(|p| c.resolve(p)).collect()
+            })?;
+            let gives = Box::new(Type::Never);
+            self.copy_want.insert(a.value.id, Type::Func(given, gives));
+            let t = self.expr(&a.value, true)?;
+            self.learn(ty, &t, params, &mut found);
+            self.prechecked.insert(a.value.id, t);
+        }
+        let mut given = Vec::new();
+        for (p, t) in params.iter().zip(found) {
+            let Some(t) = t else {
+                let whole: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+                let of = what.name();
+                let example = match f {
+                    Some(_) => {
+                        format!("say it where the value goes: `let found: ... = {shown}(...)`")
+                    }
+                    None => format!(
+                        "say it where the value goes: `let x: {of}[{}] = ...`",
+                        vec!["Int"; whole.len()].join(", ")
+                    ),
+                };
+                return Err(Diag::new(
+                    format!(
+                        "nothing here tells what `{}` of `{of}[{}]` is",
+                        p.name,
+                        whole.join(", ")
+                    ),
+                    name_span,
+                )
+                .help(example));
+            };
+            given.push(t);
+        }
+        self.allowed(what, &given, name_span)?;
+        if let Of::Func(f) = what {
+            return self.fn_copy(e, key, f, &given, name_span);
+        }
+        let copy = match self.copied_type(&what.key(), given, name_span)? {
+            Type::Struct(sid) => self.structs[sid].name.clone(),
+            Type::Enum(eid) => self.enums[eid].name.clone(),
+            t => unreachable!("a copy of a type is a type, not {t:?}"),
+        };
+        let name = generics::last(&copy).to_string();
+        Ok(match what {
+            Of::Case(_, case) => {
+                self.asked
+                    .calls
+                    .insert(e.id, format!("{name}#{}", case.name));
+                format!("{copy}#{}", case.name)
+            }
+            Of::OnType(_, f) => {
+                // `Page.empty()` becomes `Page[Order].empty()`.
+                if let ExprKind::Method { recv, .. } = &e.kind {
+                    self.asked.calls.insert(recv.id, name);
+                }
+                let method = f.method.as_ref().expect("a function of a type");
+                format!("{copy}${}", method.name)
+            }
+            _ => {
+                // The defaults of the fields left out are the copy's too.
+                if let Some(&sid) = self.struct_ids.get(&copy) {
+                    for (i, a) in args.iter().enumerate() {
+                        let fields = &self.structs[sid].fields;
+                        let of = match &a.name {
+                            Some((n, _)) => fields.iter().find(|(f, _)| f == n),
+                            None => fields.get(i),
+                        };
+                        let Some((field, ty)) = of.filter(|_| generics::is_default(&a.value))
+                        else {
+                            continue;
+                        };
+                        let (field, ty) = (field.clone(), ty.clone());
+                        let to = crate::defaults::hidden(&name, &field);
+                        self.asked.calls.insert(a.value.id, to);
+                        self.prechecked.insert(a.value.id, ty);
+                    }
+                }
+                self.asked.calls.insert(e.id, name);
+                copy
+            }
+        })
+    }
+
+    /// Whether the types `given` have what `what` asks of each: `T: Priced`.
+    fn allowed(&mut self, what: Of, given: &[Type], span: Span) -> R<()> {
+        for (p, t) in what.params().iter().zip(given) {
+            let (Some(needs), module) = (&p.needs, what.module()) else {
+                continue;
+            };
+            let own = |name: &str| {
+                let key = qualify(module, name);
+                self.struct_ids.contains_key(&key)
+                    || self.enum_ids.contains_key(&key)
+                    || self.templates.types.contains_key(&key)
+            };
+            let of = what.name();
+            let shown = self.tn(t);
+            if let Some((name, types)) = generics::ability(&p.needs, own) {
+                // (The items of a `List[Byte]` are read as Ints.)
+                if !types.contains(&shown.as_str()) && *t != Type::Byte {
+                    return Err(Diag::new(
+                        format!("`{of}` needs a {name}, but this is {shown}"),
+                        span,
+                    )
+                    .help(format!("a {name} is one of {}", types.join(", "))));
+                }
+                continue;
+            }
+            let Type::Enum(eid) =
+                self.in_template(module, what.params(), given, |c| c.resolve(needs))?
+            else {
+                continue; // said where it's declared
+            };
+            if *t != Type::Enum(eid) && !self.has_interface(t, eid) {
+                let i = bare(&self.enums[eid].name).to_string();
+                return Err(Diag::new(
+                    format!("`{of}` needs a type that implements `{i}`, but {shown} doesn't"),
+                    span,
+                )
+                .help(self.say_implements(t, &i)));
+            }
+        }
+        Ok(())
+    }
+
+    /// How to say that `t` implements `interface`.
+    fn say_implements(&self, t: &Type, interface: &str) -> String {
+        let shown = self.tn(t);
+        match t {
+            Type::Struct(sid) if self.structs[*sid].module == self.module => format!(
+                "say that it does, and give it the functions of `{interface}`: `type {} implements {interface} {{`",
+                bare(&shown)
+            ),
+            _ => format!(
+                "from here, give it the functions of `{interface}`: `extend {shown} implements {interface} {{ ... }}`"
+            ),
+        }
+    }
+
+    /// An argument that says nothing about a `T`, but takes it from the
+    /// others: a field's default, `Leaf`, or a generic call without values.
+    fn unsettled(&self, e: &Expr) -> bool {
+        let of = |m: &str, name: &str| {
+            let target = self
+                .import_target(m)
+                .filter(|_| self.lookup_quiet(m).is_none());
+            target.is_some_and(|m| self.templates.has(&qualify(&m, name)))
+        };
+        let own = |name: &str| self.templates.has(&qualify(&self.module, name));
+        generics::is_default(e)
+            || match &e.kind {
+                ExprKind::Var(n) => self.lookup_quiet(n).is_none() && own(n),
+                ExprKind::Call { name, args, .. } => args.is_empty() && own(name),
+                ExprKind::Field { base, name, .. } => {
+                    matches!(&base.kind, ExprKind::Var(m) if of(m, name))
+                }
+                ExprKind::Method {
+                    recv, name, args, ..
+                } => {
+                    args.is_empty()
+                        && (matches!(&recv.kind, ExprKind::Var(m) if of(m, name))
+                            || self.template_meant(recv).is_some())
+                }
+                _ => false,
+            }
+    }
+
+    /// `Page` in `Page.empty()`, or `pages.Page`: the generic type it names.
+    fn template_meant(&self, e: &Expr) -> Option<String> {
+        let key = match &e.kind {
+            ExprKind::Var(n) if self.lookup_quiet(n).is_none() => qualify(&self.module, n),
+            ExprKind::Field { base, name, .. } => match &base.kind {
+                ExprKind::Var(m) if self.lookup_quiet(m).is_none() => {
+                    qualify(&self.import_target(m)?, name)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        self.templates.types.contains_key(&key).then_some(key)
+    }
+
+    /// What a value of type `t`, where the declaration says `ty`, tells about
+    /// the parameters not `found` yet.
+    fn learn(&self, ty: &TypeExpr, t: &Type, params: &[TypeParam], found: &mut [Option<Type>]) {
+        match (ty, t) {
+            (TypeExpr::Named(n, _), _) => {
+                if let Some(i) = params.iter().position(|p| p.name == *n) {
+                    // (A fallback of 0 beside a `List[Byte]`: it's for bytes.)
+                    let byte = *t == Type::Byte && found[i] == Some(Type::Int);
+                    if (found[i].is_none() || byte) && !contains_never(t) && *t != Type::Unit {
+                        found[i] = Some(t.clone());
+                    }
+                }
+            }
+            (TypeExpr::List(x, _), Type::List(t)) | (TypeExpr::Chan(x, _), Type::Chan(t)) => {
+                self.learn(x, t, params, found)
+            }
+            (TypeExpr::Opt(x, _), Type::Opt(t)) => self.learn(x, t, params, found),
+            (TypeExpr::Opt(x, _), _) => self.learn(x, t, params, found),
+            (TypeExpr::Map(k, v, _), Type::Map(kt, vt)) => {
+                self.learn(k, kt, params, found);
+                self.learn(v, vt, params, found);
+            }
+            (TypeExpr::Fn(ps, r, _), Type::Func(pts, rt)) => {
+                for (p, t) in ps.iter().zip(pts) {
+                    self.learn(p, t, params, found);
+                }
+                if let Some(r) = r {
+                    self.learn(r, rt, params, found);
+                }
+            }
+            (TypeExpr::Res(Some(x), _), _) => {
+                let inner = self.result_of(t).unwrap_or(t);
+                self.learn(x, inner, params, found);
+            }
+            (TypeExpr::Received(x, _), Type::Enum(eid)) => {
+                if let Some(t) = self.received_inner.get(eid) {
+                    self.learn(x, t, params, found);
+                }
+            }
+            (TypeExpr::App(name, given, _), Type::Struct(_) | Type::Enum(_)) => {
+                let same = |of: &str| generics::last(of) == generics::last(name);
+                if let Some((_, types)) = self.copy_of.get(t).filter(|(of, _)| same(of)) {
+                    for (x, t) in given.iter().zip(types) {
+                        self.learn(x, t, params, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ----------------------------------------------- interfaces (interfaces.rs)
+
+    /// `ty` says that it implements `interface`.
+    fn implement(&mut self, ty: &Type, interface: &TypeExpr) -> R<()> {
+        let span = interface.span();
+        let eid = match self.resolve(interface)? {
+            Type::Enum(eid) if self.interfaces.contains_key(&eid) => eid,
+            t => {
+                return Err(
+                    Diag::new(format!("{} isn't an interface", self.tn(&t)), span).help(
+                        "`implements` names what a type can do, declared with `interface Priced { fn price(self) -> Int }`",
+                    ),
+                )
+            }
+        };
+        if matches!(ty, Type::Enum(e) if self.interfaces.contains_key(e)) {
+            return Err(Diag::new(
+                format!("{} is an interface itself", self.tn(ty)),
+                span,
+            )
+            .help("a type implements interfaces: name both after the type, `implements Cache, Counter`"));
+        }
+        if self.has_interface(ty, eid) {
+            let (of, shown) = (self.tn(ty), interface.written());
+            return Err(Diag::new(
+                format!("{of} says twice that it implements `{shown}`"),
+                span,
+            )
+            .help("once is enough: remove one of them"));
+        }
+        self.implements.push((ty.clone(), eid, span));
+        Ok(())
+    }
+
+    fn has_interface(&self, t: &Type, eid: usize) -> bool {
+        self.implements.iter().any(|(x, e, _)| x == t && *e == eid)
+    }
+
+    /// The function `name` that type `t` has itself, seen from anywhere.
+    fn own_fn(&self, t: &Type, name: &str) -> Option<String> {
+        let own = self.method_name(t, name);
+        own.filter(|k| self.sigs.contains_key(k)).or_else(|| {
+            let added = self.extended.get(&(t.clone(), name.to_string()))?;
+            added.first().cloned()
+        })
+    }
+
+    /// Every type that implements an interface, with its functions: it must
+    /// have those the interface needs, as the interface writes them.
+    fn implementers(&self, prog: &Program) -> R<Vec<Case>> {
+        let mut all = Vec::new();
+        for (ty, eid, span) in &self.implements {
+            // A `T: Cache` that nothing else is known about (generics.rs).
+            let shown = self.tn(ty);
+            if shown.ends_with(generics::UNSHOWN) {
+                continue;
+            }
+            let interface = &self.enums[*eid];
+            let of = bare(&interface.name).to_string();
+            let mut has = Vec::new();
+            for f in &prog.funcs {
+                let m = f.method.as_ref().filter(|m| !m.extends && m.owner == of);
+                let Some(m) = m.filter(|_| f.module == interface.module) else {
+                    continue;
+                };
+                let written = crate::interfaces::signature(f);
+                let Some(key) = self.own_fn(ty, &m.name) else {
+                    if self.interfaces[eid].contains(&m.name) {
+                        return Err(Diag::new(
+                            format!("{shown} implements `{of}`, but has no `{}`", m.name),
+                            *span,
+                        )
+                        .help(format!("add it: `{written} {{ ... }}`")));
+                    }
+                    continue;
+                };
+                let (asked, own) = (&self.sigs[&qualify(&f.module, &f.name)], &self.sigs[&key]);
+                let mine = own.method.as_ref().expect("a method");
+                let at = prog
+                    .funcs
+                    .iter()
+                    .find(|f| qualify(&f.module, &f.name) == key);
+                let at = at.map_or(*span, |f| f.name_span);
+                if mine.private {
+                    return Err(Diag::new(
+                        format!("`{}` is private, but `{of}` offers it to everyone", m.name),
+                        at,
+                    )
+                    .help("take `private` out"));
+                }
+                // One that can't fail, or that changes nothing, does too.
+                let same = own.ret == asked.ret
+                    || self.result_of(&asked.ret) == Some(&own.ret)
+                    || m.var && !mine.var && own.ret == Type::Unit;
+                let changed = mine.var && m.var && own.params.first() == Some(ty);
+                let takes =
+                    own.params.len() == asked.params.len() && own.params[1..] == asked.params[1..];
+                let kind = if mine.var { changed } else { same };
+                if mine.on_type || !takes || !kind {
+                    let text = prog.funcs.iter().find(|f| f.name_span == at);
+                    let text = text.map_or(String::new(), crate::interfaces::signature);
+                    return Err(Diag::new(
+                        format!("`{}` of {shown} isn't the one that `{of}` needs", m.name),
+                        at,
+                    )
+                    .help(format!("`{of}` says `{written}`, but this is `{text}`")));
+                }
+                has.push(Has {
+                    name: m.name.clone(),
+                    quiet: own.ret == Type::Unit,
+                    var: mine.var,
+                    key,
+                });
+            }
+            all.push(Case {
+                interface: interface.name.clone(),
+                name: shown.replace('.', &generics::DOT.to_string()),
+                ty: self.as_written(ty, *span),
+                has,
+            });
+        }
+        Ok(all)
+    }
+
+    /// `e` goes where a `want` is: notes the values in it that go where an
+    /// interface is wanted. Its branches are each one of them, and so are the
+    /// items of a list written there.
+    fn into_interface(&mut self, e: &Expr, want: &Type, returned: bool) {
+        if self.interfaces.is_empty() {
+            return;
+        }
+        let mut last = |b: &Block| {
+            if let Some(StmtKind::Expr(e)) = b.last().map(|s| &s.kind) {
+                self.into_interface(e, want, returned);
+            }
+        };
+        match &e.kind {
+            ExprKind::If {
+                then,
+                els: Some(els),
+                ..
+            } => {
+                last(then);
+                last(els);
+            }
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| last(&a.body)),
+            ExprKind::Catch { value, body, .. } => {
+                last(body);
+                self.into_interface(value, want, false);
+            }
+            ExprKind::Coalesce(l, r) => {
+                self.into_interface(l, want, false);
+                self.into_interface(r, want, false);
+            }
+            _ => {}
+        }
+        match (&e.kind, self.result_of(want).unwrap_or(want).clone()) {
+            (ExprKind::List(items), Type::List(item)) => {
+                items
+                    .iter()
+                    .for_each(|x| self.into_interface(x, &item, false));
+            }
+            (ExprKind::Map(items), Type::Map(_, v)) => {
+                items
+                    .iter()
+                    .for_each(|(_, x)| self.into_interface(x, &v, false));
+            }
+            (_, want) => {
+                let want = if let Type::Opt(x) = want { *x } else { want };
+                if let Type::Enum(eid) = want {
+                    if self.interfaces.contains_key(&eid) {
+                        self.into.insert(e.id, (eid, returned));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The type of `e`, a `t`, once it's in the interface it goes to.
+    fn in_interface(&mut self, e: &Expr, t: Type) -> Type {
+        let Some(&(eid, _)) = self.into.get(&e.id) else {
+            return t;
+        };
+        let (held, inside) = match (&t, self.result_of(&t)) {
+            (_, Some(x)) => (x.clone(), Inside::Result),
+            (Type::Opt(x), _) => ((**x).clone(), Inside::Optional),
+            _ => (t.clone(), Inside::Nothing),
+        };
+        if !self.has_interface(&held, eid) {
+            return t;
+        }
+        self.put_in(e, &held, eid, inside);
+        let i = Type::Enum(eid);
+        match inside {
+            Inside::Nothing => i,
+            Inside::Optional => Type::Opt(Box::new(i)),
+            Inside::Result => self.result_type(i),
+        }
+    }
+
+    fn put_in(&mut self, e: &Expr, t: &Type, eid: usize, inside: Inside) {
+        let name = self.tn(t).replace('.', &generics::DOT.to_string());
+        let case = format!("{}#{name}", self.enums[eid].name);
+        self.asked.puts.insert(e.id, Put { case, inside });
+    }
+
+    /// The qualified name of the type `name`, as this module writes it.
+    fn type_key(&self, name: &str, span: Span) -> R<String> {
+        let Some((m, t)) = name.split_once('.') else {
+            return Ok(qualify(&self.module, name));
+        };
+        match self.import_target(m) {
+            Some(target) => Ok(qualify(&target, t)),
+            None => Err(Diag::new(format!("module `{m}` is not imported"), span)
+                .help(format!("add `import {m}` at the top of the file"))),
+        }
+    }
+
+    /// What a list, or a generic type, holds. For generic code used with a
+    /// `List[Byte]`, `T` is `Byte` here and `Int` anywhere else: an item
+    /// that was read is an Int.
+    fn resolve_item(&mut self, t: &TypeExpr) -> R<Type> {
+        match t {
+            TypeExpr::Known(t, _) => Ok(t.clone()),
+            TypeExpr::Named(n, _) => match self.bound.iter().find(|(b, _)| b == n) {
+                Some((_, t)) => Ok(t.clone()),
+                None => self.resolve(t),
+            },
+            _ => self.resolve(t),
+        }
+    }
+
     fn resolve(&mut self, t: &TypeExpr) -> R<Type> {
         match t {
             TypeExpr::List(inner, _) => {
@@ -2945,7 +4004,7 @@ impl Checker {
                 {
                     return Ok(Type::List(Box::new(Type::Byte)));
                 }
-                Ok(Type::List(Box::new(self.resolve(inner)?)))
+                Ok(Type::List(Box::new(self.resolve_item(inner)?)))
             }
             TypeExpr::Map(k, v, _) => {
                 let kt = self.resolve(k)?;
@@ -2992,7 +4051,30 @@ impl Checker {
                 };
                 Ok(self.result_type(t))
             }
+            TypeExpr::Known(Type::Byte, _) => Ok(Type::Int),
             TypeExpr::Known(t, _) => Ok(t.clone()),
+            TypeExpr::App(name, given, span) => {
+                let key = match name.strip_prefix(ABSOLUTE) {
+                    Some(key) => key.to_string(),
+                    None => {
+                        let key = self.type_key(name, *span)?;
+                        self.may_name(&key, name, *span)?;
+                        key
+                    }
+                };
+                if self.templates.types.contains_key(&key) {
+                    let given = given
+                        .iter()
+                        .map(|t| self.resolve_item(t))
+                        .collect::<R<_>>()?;
+                    return self.copied_type(&key, given, *span);
+                }
+                Err(Diag::new(
+                format!("`{name}` does not take a type argument"),
+                *span,
+            )
+            .help("only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, and types declared with one, like `type Page[T] { ... }`"))
+            }
             TypeExpr::Fn(params, ret, _) => {
                 let ps = params
                     .iter()
@@ -3005,6 +4087,18 @@ impl Checker {
                 Ok(Type::Func(ps, Box::new(r)))
             }
             TypeExpr::Named(name, span) => match name.as_str() {
+                n if self.bound.iter().any(|(b, _)| b == n) => {
+                    let (_, t) = self
+                        .bound
+                        .iter()
+                        .find(|(b, _)| b == n)
+                        .expect("it is there");
+                    Ok(if *t == Type::Byte {
+                        Type::Int
+                    } else {
+                        t.clone()
+                    })
+                }
                 "Json" => Err(Diag::new(
                     "`Json` can only be the type of a function parameter",
                     *span,
@@ -3025,20 +4119,21 @@ impl Checker {
                 "Channel" => Err(Diag::new("`Channel` needs a message type", *span)
                     .help("e.g. `Channel[String]`")),
                 other => {
-                    let key = match other.split_once('.') {
-                        Some((m, t)) => {
-                            let Some(target) = self.import_target(m) else {
-                                return Err(Diag::new(
-                                    format!("module `{m}` is not imported"),
-                                    *span,
-                                )
-                                .help(format!("add `import {m}` at the top of the file")));
-                            };
-                            qualify(&target, t)
-                        }
-                        None => qualify(&self.module, other),
-                    };
+                    let key = self.type_key(other, *span)?;
                     self.may_name(&key, other, *span)?;
+                    if let Some(t) = self.templates.types.get(&key) {
+                        let given: Vec<&str> = t.generics.iter().map(|p| p.name.as_str()).collect();
+                        return Err(Diag::new(
+                            format!("`{other}` needs to know which type it's for"),
+                            *span,
+                        )
+                        .help(format!(
+                            "it's declared as `{}[{}]`: write, say, `{other}[{}]`",
+                            t.name,
+                            given.join(", "),
+                            vec!["Int"; given.len()].join(", ")
+                        )));
+                    }
                     if let Some(&id) = self.struct_ids.get(&key) {
                         return Ok(Type::Struct(id));
                     }
@@ -3566,6 +4661,8 @@ impl Checker {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
                 }
                 self.want_rows(e, w);
+                self.want_copy(e, w);
+                self.into_interface(e, w, true);
                 if let Some(args) = self.json_decode_call(e) {
                     self.json_decode(e, args, w, "the result")?;
                     result = w.clone();
@@ -4067,6 +5164,11 @@ impl Checker {
     }
 
     fn coerce(&mut self, e: &Expr, want: &Type, what: &str) -> R<()> {
+        if let Some(t) = self.prechecked.remove(&e.id) {
+            return self.fits(e, t, want, what);
+        }
+        self.want_copy(e, want);
+        self.into_interface(e, want, false);
         if matches!(e.kind, ExprKind::Closure { .. }) && matches!(want, Type::Func(..)) {
             self.closure_want = Some(want.clone());
         }
@@ -4167,6 +5269,11 @@ impl Checker {
                     (Type::Float, Type::Int) => format!("`{x}.to_int() ?? 0` (it drops the decimals), or declare it as Float"),
                     (Type::Int, Type::Float) => format!("`{x}.to_float()`"),
                     (Type::Int, Type::Decimal) => format!("`{x}.to_decimal()`"),
+                    (_, Type::Enum(eid)) if self.interfaces.contains_key(eid) => self.say_implements(&t, bare(&self.enums[*eid].name)),
+                    (Type::List(x), Type::List(w)) if matches!(**w, Type::Enum(i) if self.has_interface(x, i)) => {
+                        let (x, w) = (self.tn(x), self.tn(w));
+                        format!("every {x} is a {w}, but this list only takes {x}: say what it's for where it's made, `let items: List[{w}] = [...]`; or let the function take a list of any one type, `[T: {w}](items: List[T])`")
+                    }
                     _ => format!("BinX never converts types on its own: convert the value, or change the declared type to {}", self.tn(&t)),
                 };
                 Err(d.help(help))
@@ -4535,13 +5642,20 @@ impl Checker {
         // passes up by itself: no `?` on every line.
         // What the function returns stays a result: the same type is
         // returned as it is, and another is a type error worth showing.
-        let returned_as_is = self.fn_tails.contains(&e.id);
+        let mut returned_as_is = self.fn_tails.contains(&e.id);
+        // A `FileCache!` returned as a `Cache!`: the value goes in alone.
+        if let (true, Some(&(eid, true))) = (returned_as_is, self.into.get(&e.id)) {
+            let inner = self.result_of(&t).cloned();
+            let held = inner.map(|t| if let Type::Opt(x) = t { *x } else { t });
+            returned_as_is = !held.is_some_and(|t| self.has_interface(&t, eid));
+        }
         if !allow && !returned_as_is && self.result_of(&self.ret).is_some() {
             if let Some(inner) = self.result_of(&t).cloned() {
                 self.auto_try.push(e.id);
                 t = inner;
             }
         }
+        let t = self.in_interface(e, t);
         self.types[e.id] = t.clone();
         Ok(t)
     }
@@ -4580,8 +5694,15 @@ impl Checker {
                     if self.sigs.contains_key(&key) {
                         return self.fn_value(e, &key, name);
                     }
+                    if self.templates.funcs.contains_key(&key) {
+                        return self.generic_value(e, &key, name);
+                    }
                     if let Some(&sid) = self.case_ids.get(&key) {
                         return self.case_value(e, sid, name);
+                    }
+                    if self.templates.cases.contains_key(&key) {
+                        let copy = self.copy_for(e, &key, name, e.span, None, &[])?;
+                        return self.case_value(e, self.case_ids[&copy], name);
                     }
                     let locals: Vec<String> =
                         self.scopes.iter().flat_map(|s| s.keys().cloned()).collect();
@@ -5108,13 +6229,28 @@ impl Checker {
                     }
                 };
                 self.coerce(r, &inner, "the default after `??`")?;
-                inner
+                match inner {
+                    // `cache.get(key) ?? "x"`, a `String?!`: no value, for
+                    // either reason. Read as `(cache.get(key) ?? none) ?? "x"`.
+                    Type::Opt(x)
+                        if self.result_of(&lt).is_some()
+                            && !matches!(self.types[r.id], Type::Opt(_)) =>
+                    {
+                        self.asked.defaults.insert(e.id);
+                        *x
+                    }
+                    inner => inner,
+                }
             }
             ExprKind::Call {
                 name,
                 name_span,
                 args,
             } => {
+                // Written by interfaces.rs, for any module.
+                if let Some(key) = name.strip_prefix(ABSOLUTE) {
+                    return self.call_key(e, key, bare(key), *name_span, None, args);
+                }
                 if name == "$main_failed" {
                     self.callees[e.id] = Some(Callee::MainFailed);
                     self.coerce(&args[0].value, &Type::Str, "the message")?;
@@ -5343,6 +6479,15 @@ impl Checker {
                             None => qualify(&target, name),
                         };
                         return self.call_key(e, &key, &shown, *name_span, None, args);
+                    }
+                }
+                // `Page.empty()`, `Page` being generic.
+                if let Some(of) = self.template_meant(recv) {
+                    let key = format!("{of}${name}");
+                    if self.templates.get(&key).is_some() {
+                        let shown = format!("{}.{name}", bare(&of));
+                        let copy = self.copy_for(e, &key, &shown, *name_span, None, args)?;
+                        return self.call_key(e, &copy, &shown, *name_span, None, args);
                     }
                 }
                 // `Order.find(1)`
@@ -5587,6 +6732,21 @@ impl Checker {
                             }
                             _ => self.method_key(&rt, name, *name_span)?,
                         };
+                        // A method with types of its own: `page.map(...)`.
+                        let of = match &rt {
+                            Type::Struct(sid) => Some(&self.structs[*sid].name),
+                            Type::Enum(eid) => Some(&self.enums[*eid].name),
+                            _ => None,
+                        };
+                        let generic = of
+                            .map(|of| format!("{of}${name}"))
+                            .filter(|k| found.is_none() && self.templates.funcs.contains_key(k));
+                        let found = match generic {
+                            Some(k) => {
+                                Some(self.copy_for(e, &k, name, *name_span, Some(recv), args)?)
+                            }
+                            None => found,
+                        };
                         let Some(key) = found else {
                             if let Some(d) = self.not_imported(&rt, name, *name_span) {
                                 return Err(d);
@@ -5732,8 +6892,16 @@ impl Checker {
                             return self.fn_value(e, &key, &qualify(m, name));
                         }
                         self.may_name(&key, &qualify(m, name), *name_span)?;
+                        if self.templates.funcs.contains_key(&key) {
+                            return self.generic_value(e, &key, &qualify(m, name));
+                        }
                         if let Some(&sid) = self.case_ids.get(&key) {
                             return self.case_value(e, sid, &qualify(m, name));
+                        }
+                        if self.templates.cases.contains_key(&key) {
+                            let shown = qualify(m, name);
+                            let copy = self.copy_for(e, &key, &shown, *name_span, None, &[])?;
+                            return self.case_value(e, self.case_ids[&copy], &shown);
                         }
                         return Err(Diag::new(
                             format!("module `{m}` has no function `{name}`"),
@@ -5856,11 +7024,24 @@ impl Checker {
     ) -> R<Type> {
         if recv.is_none() {
             self.may_name(key, shown, name_span)?;
+            if self.templates.has(key) {
+                let copy = self.copy_for(e, key, shown, name_span, None, args)?;
+                return self.call_key(e, &copy, shown, name_span, None, args);
+            }
             if let Some(&sid) = self.struct_ids.get(key).or_else(|| self.case_ids.get(key)) {
                 self.callees[e.id] = Some(Callee::Ctor(sid));
                 return self.construct(sid, args, e.span);
             }
             if let Some(&eid) = self.enum_ids.get(key) {
+                if self.interfaces.contains_key(&eid) {
+                    return Err(Diag::new(
+                        format!("`{shown}` is an interface: it has no values of its own"),
+                        name_span,
+                    )
+                    .help(format!(
+                        "create a value of a type that implements it, and say where it goes: `let x: {shown} = ...`"
+                    )));
+                }
                 let cases: Vec<String> = self.enums[eid]
                     .cases
                     .iter()
@@ -6025,6 +7206,11 @@ impl Checker {
         }
         if let Some(r) = recv {
             let rt = self.types[r.id].clone();
+            if let Type::Enum(eid) = params[0] {
+                if self.has_interface(&rt, eid) {
+                    self.put_in(r, &rt, eid, Inside::Nothing);
+                }
+            }
             if let Some(true) = compat(&rt, &params[0]) {
                 self.wrap[r.id] = true;
             }
@@ -6468,7 +7654,12 @@ impl Checker {
     /// The function behind method `name` of a value of type `t`: one of its
     /// own, or one that this file, or a module it imports, adds with `extend`.
     fn method_key(&self, t: &Type, name: &str, span: Span) -> R<Option<String>> {
-        let key = self.any_key(t, name, span)?;
+        let key = self.any_key(t, name, span)?.or_else(|| {
+            // One that an interface brings, or that a `T: Cache` must have.
+            let mine = self.implements.iter().filter(|(x, ..)| x == t);
+            mine.filter_map(|(_, eid, _)| self.own_fn(&Type::Enum(*eid), name))
+                .next()
+        });
         let method = key.as_ref().and_then(|k| self.sigs[k].method.as_ref());
         if let Some(m) = method.filter(|m| m.on_type) {
             return Err(Diag::new(
@@ -7358,6 +8549,21 @@ impl Checker {
                 "`match` on a value that can hold something, like a variable of type `Int?`",
             ));
         }
+        // (`$list0` compares two values: written by lists.rs.)
+        let own = self.fn_name.starts_with("$list");
+        if let (Type::Enum(eid), false) = (&st, own) {
+            let hidden = arms
+                .iter()
+                .any(|a| matches!(&a.pat, Pattern::Case(_, n) if n.iter().any(|n| n == "$v")));
+            if self.interfaces.contains_key(eid) && !hidden {
+                let i = bare(&self.enums[*eid].name);
+                return Err(Diag::new(
+                    format!("a `{i}` can be any type that implements it, so `match` can't list them"),
+                    scrut.span,
+                )
+                .help(format!("add a function to `{i}`, and let each type give its own answer; or use an `enum`, whose cases are all known")));
+            }
+        }
         let mut branches = Vec::new();
         for (i, arm) in arms.iter().enumerate() {
             let ok = match (&arm.pat, &st) {
@@ -7507,6 +8713,8 @@ const FAILED: usize = 6;
 fn json_help(bad: &str) -> String {
     if bad.starts_with("enum ") {
         "enums can't be converted to JSON yet: convert it to a type with fields first, using `match`".into()
+    } else if bad.starts_with("interface ") {
+        "it can be any type that implements it: give the interface a function for this, like `fn to_json(self) -> String`, and let each type answer with `json.encode(self)`".into()
     } else {
         "JSON works with Int, Bool, String, lists, optionals and your own types made of those"
             .into()

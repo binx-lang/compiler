@@ -1,0 +1,11 @@
+2 true 2
+1 Montreal
+Quebec
+7
+Montreal, Laval
+2
+1
+Montreal=8
+Laval=5
+0
+{"items":[{"id":1,"city":"Montreal"},{"id":2,"city":"Laval"}],"number":1,"total":45}

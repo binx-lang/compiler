@@ -1796,6 +1796,9 @@ impl<'a> Gen<'a> {
             let _ = writeln!(out, ".globl {sym}");
         }
         let _ = writeln!(out, ".p2align 2\n{sym}:");
+        if self.choose(f, &mut out) {
+            return out;
+        }
         // Stack check: frame + temporaries (+ the exit sequence's one push).
         // `--like-c` stacks are fixed, so there is nothing to check.
         let need = frame + 16 * (self.max_depth + 2);
@@ -3222,6 +3225,21 @@ impl<'a> Gen<'a> {
                 let cases = self.chk.enums[*eid].cases.clone();
                 let mut b = format!(".quad 12, {}", cases.len());
                 for sid in cases {
+                    // An interface shows what's in it. (The 1 is where the
+                    // case of an enum says that it has fields.)
+                    if self.chk.interfaces.contains(eid) {
+                        let same = self.chk.structs[sid].same;
+                        let field = self.chk.structs[sid].fields[0].1.clone();
+                        let held = self.dump_desc(&field);
+                        let kind = if same.is_some() { 5 } else { 6 };
+                        let of = same.unwrap_or(sid);
+                        let _ = writeln!(
+                            self.json_data,
+                            ".p2align 3\n{label}c{sid}:\n    .quad {kind}, {held}, 1"
+                        );
+                        let _ = write!(b, "\n    .quad Ldesc{of}, {label}c{sid}");
+                        continue;
+                    }
                     let cl = self.dump_desc(&Type::Struct(sid));
                     let _ = write!(b, "\n    .quad Ldesc{sid}, {cl}");
                 }
@@ -4620,6 +4638,9 @@ impl<'a> Gen<'a> {
 
     /// Creates a value of a `type`: evaluates the fields in source order, then fills them in.
     fn construct(&mut self, sid: usize, args: &[Arg]) {
+        if self.chk.structs[sid].same.is_some() {
+            return self.expr(&args[0].value, true);
+        }
         let fields = &self.chk.structs[sid].fields;
         let order: Vec<usize> = args
             .iter()
@@ -4639,6 +4660,71 @@ impl<'a> Gen<'a> {
         for fi in order.iter().rev() {
             self.pop("x1");
             self.emit(format!("str x1, [x0, #{}]", 16 + 8 * fi));
+        }
+    }
+
+    /// A function of an interface (interfaces.rs): looks at which type the
+    /// value is, and jumps to that type's own function, which finds every
+    /// argument where it wants it and returns straight to the caller. True
+    /// when that covers every type; what's left goes on to the function's
+    /// ordinary code.
+    fn choose(&mut self, f: &Func, out: &mut String) -> bool {
+        let Some((of, arms)) = crate::interfaces::arms(f) else {
+            return false;
+        };
+        let direct: Vec<Option<(usize, String)>> =
+            arms.iter().map(|a| self.jumps_to(f, of, a)).collect();
+        let whole = direct.iter().all(|d| d.is_some());
+        let direct: Vec<(usize, String)> = direct.into_iter().flatten().collect();
+        let count = direct.len();
+        if count > 0 {
+            out.push_str("    ldr x16, [x0, #8]\n");
+        }
+        for (i, (sid, sym)) in direct.into_iter().enumerate() {
+            if whole && i + 1 == count {
+                let _ = writeln!(out, "    b {sym}");
+                break;
+            }
+            let next = self.label("type");
+            let desc = format!("Ldesc{sid}");
+            let _ = writeln!(
+                out,
+                "    adrp x17, {desc}@PAGE\n    add x17, x17, {desc}@PAGEOFF\n    cmp x16, x17\n    b.ne {next}\n    b {sym}\n{next}:"
+            );
+        }
+        whole && count > 0
+    }
+
+    /// The type of the arm `a`, and the function it only passes its arguments
+    /// on to: one that gives what `f` gives, as it is.
+    fn jumps_to(&self, f: &Func, of: &Expr, a: &Arm) -> Option<(usize, String)> {
+        let Pattern::Case(name, _) = &a.pat else {
+            return None;
+        };
+        let Type::Enum(eid) = self.ty(of) else {
+            return None;
+        };
+        let mut cases = self.chk.enums[*eid].cases.iter();
+        let sid = *cases.find(|&&s| self.chk.structs[s].name == *name)?;
+        let same = self.chk.structs[sid].same?;
+        let mut call = match (&a.body[0].kind, a.body.len()) {
+            (StmtKind::Return(Some(e)), 1) => e,
+            // It gives nothing, and neither does `f`.
+            (StmtKind::Expr(e), 2) if f.ret.is_none() => e,
+            _ => return None,
+        };
+        // The changed value of a `var fn`, back in the interface.
+        if let (Some(Callee::Ctor(_)), ExprKind::Call { args, .. }) =
+            (&self.chk.callees[call.id], &call.kind)
+        {
+            call = &args[0].value;
+        }
+        let as_it_is = self.chk.okwrap[call.id].is_none() && !self.chk.wrap[call.id];
+        match &self.chk.callees[call.id] {
+            Some(Callee::Func {
+                sym, ext: false, ..
+            }) if as_it_is => Some((same, sym.clone())),
+            _ => None,
         }
     }
 
@@ -4703,9 +4789,11 @@ impl<'a> Gen<'a> {
                         .iter()
                         .find(|&&s| self.chk.structs[s].name == *name)
                         .expect("checked case");
+                    // An interface's is the type's own object (check.rs, `same`).
+                    let same = self.chk.structs[sid].same;
                     self.load_slot(h);
                     self.emit("ldr x1, [x0, #8]");
-                    self.load_addr("x2", &format!("Ldesc{sid}"));
+                    self.load_addr("x2", &format!("Ldesc{}", same.unwrap_or(sid)));
                     self.emit("cmp x1, x2");
                     self.emit(format!("b.ne {next}"));
                     let fields = self.chk.structs[sid].fields.clone();
@@ -4715,7 +4803,9 @@ impl<'a> Gen<'a> {
                             continue;
                         }
                         self.load_slot(h);
-                        self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * i));
+                        if same.is_none() {
+                            self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * i));
+                        }
                         let r = is_ref(ft);
                         if r {
                             self.retain_x0();
@@ -5176,7 +5266,8 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
 fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
         TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Float" | "Bool"),
-        TypeExpr::List(..)
+        TypeExpr::App(..)
+        | TypeExpr::List(..)
         | TypeExpr::Map(..)
         | TypeExpr::Chan(..)
         | TypeExpr::Received(..)

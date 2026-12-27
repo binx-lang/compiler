@@ -1,0 +1,13 @@
+6 4.0 20.0
+20.00
+c 9
+L: Laval, Levis
+M: Montreal
+order 1; happy; sad: rain; 3 numbers
+order 7; order 8
+happy; happy
+2 orders, order 4
+1 orders, order 0
+failed: no 0
+2
+[{"id":4,"cents":1},{"id":5,"cents":2}]

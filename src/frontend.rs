@@ -43,10 +43,13 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         listed_spans: Default::default(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
+        templates: Default::default(),
+        only_generic: false,
         named: HashMap::new(),
         named_unused: Vec::new(),
         open_privates: std::collections::HashSet::new(),
         mark_fns: Vec::new(),
+        implements: Vec::new(),
         marked: Vec::new(),
         used_by_marks: Default::default(),
     };
@@ -148,6 +151,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         prog.consts.extend(m.consts);
         prog.twins.extend(m.twins);
         prog.mark_fns.extend(m.mark_fns);
+        prog.implements.extend(m.implements);
         sm.add_spans(&m.spans);
     }
     // As in the compiler: named imports (imports.rs), then constants (consts.rs).
@@ -166,7 +170,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     if let Err(d) = crate::consts::prepare(&mut prog) {
         return Err((sm, d));
     }
-    let mut checked = match check::check(&prog, next_id) {
+    let mut checked = match crate::generics::prepare(&mut prog)
+        .and_then(|_| crate::generics::check(&mut prog, &mut next_id))
+    {
         Ok(c) => c,
         Err(d) => return Err((sm, d)),
     };

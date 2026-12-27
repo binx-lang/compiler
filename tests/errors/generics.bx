@@ -1,0 +1,245 @@
+// Mistakes with generic types and functions.
+
+// case: `f` would need copies for ever longer types
+fn f[T](x: T) -> T {
+  let xs: List[List[T]] = [[x]]
+  let y = f(xs)
+  x
+}
+
+fn main() {
+  print("{f(1)}")
+}
+
+// case: nothing here tells what `T` of `none_of[T]` is
+fn none_of[T]() -> List[T] {
+  []
+}
+
+fn main() {
+  let x = none_of()
+  print("{x.len()}")
+}
+
+// case: argument 2 of `first_or` must be String, but this is Int
+fn first_or[T](items: List[T], fallback: T) -> T {
+  items.first() ?? fallback
+}
+
+fn main() {
+  print(first_or(["a"], 5))
+}
+
+// case: `Page` needs to know which type it's for
+type Page[T] {
+  items: List[T]
+}
+
+fn show(p: Page) {
+  print("{p.items.len()}")
+}
+
+fn main() {
+  show(Page([1]))
+}
+
+// case: `+` cannot be used with T and T
+fn sum[T](a: T, b: T) -> T {
+  a + b
+}
+
+fn main() {
+  print("{sum(1, 2)}")
+}
+
+// case: T has no method `nope`
+fn never[T](x: T) -> Int {
+  x.nope()
+}
+
+fn main() {
+  print("ok")
+}
+
+// case: cannot put T into a string
+fn text[T](x: T) -> String {
+  "{x}"
+}
+
+fn main() {
+  print(text(1))
+}
+
+// case: a Map key can't be K
+fn index[K, V](items: List[V], key: fn(V) -> K) -> Map[K, V] {
+  var out: Map[K, V] = {}
+  for i in items {
+    out[key(i)] = i
+  }
+  out
+}
+
+fn main() {
+  print("{index([1], fn(x) => x).len()}")
+}
+
+// case: `same[T]` must return T, but its body ends with a value of type Int
+fn same[T](a: T) -> T {
+  5
+}
+
+fn main() {
+  print("{same(1)}")
+}
+
+// case: type `Bad` contains itself, so it could never be created
+type Box[T] {
+  x: T
+}
+
+type Bad {
+  b: Box[Bad]
+}
+
+fn show(b: Bad) {
+  print("bad")
+}
+
+fn main() {
+}
+
+// case: `T` already stands for a type of `Page`
+type Page[T] {
+  items: List[T]
+
+  fn map[T](self, change: fn(T) -> T) -> Page[T] {
+    self
+  }
+}
+
+fn main() {
+  print("{Page([1]).items.len()}")
+}
+
+// case: `double` is for many types, and nothing here tells which one
+fn double[T: Number](x: T) -> T {
+  x + x
+}
+
+fn main() {
+  let f = double
+  print("{f(2)}")
+}
+
+// case: `#[Model]` can't be on `Box[T]`, which is many types
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model(table: "boxes")]
+type Box[T] {
+  item: T
+}
+
+fn main() {
+  print("{Box(1).item}")
+}
+
+// case: this list of types is empty
+type Page[] {
+  items: List[Int]
+}
+
+fn main() {
+}
+
+// case: `item` stands for a type, so it starts with a capital letter
+fn first[item](items: List[item]) -> item? {
+  items.first()
+}
+
+fn main() {
+}
+
+// case: `T` is listed twice
+type Pair[T, T] {
+  a: T
+}
+
+fn main() {
+}
+
+// case: `City` does not take a type argument
+type City {
+  name: String
+}
+
+fn show(c: City[Int]) {
+  print(c.name)
+}
+
+fn main() {
+}
+
+// case: `first` takes 1 argument(s), but 2 were given
+fn first[T](items: List[T]) -> T? {
+  items.first()
+}
+
+fn main() {
+  print("{first([1], 2) ?? 0}")
+}
+
+// case: type `Page` is defined twice
+type Page[T] {
+  a: T
+}
+
+type Page {
+  b: Int
+}
+
+fn main() {
+}
+
+// case: function `same` is defined twice
+fn same[T](a: T) -> T {
+  a
+}
+
+fn same(a: Int) -> Int {
+  a
+}
+
+fn main() {
+}
+
+// case: `sum` needs a Number, but this is Bool
+fn sum[T: Number](a: T, b: T) -> T {
+  a + b
+}
+
+fn main() {
+  print("{sum(true, false)}")
+}
+
+// case: `<` cannot be used with T and T
+fn less[T](a: T, b: T) -> Bool {
+  a < b
+}
+
+fn main() {
+}
+
+// case: `Page` takes 1 type(s), but 2 were given
+type Page[T] {
+  items: List[T]
+}
+
+fn show(p: Page[Int, Int]) {
+  print("{p.items.len()}")
+}
+
+fn main() {
+}

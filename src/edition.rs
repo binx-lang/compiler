@@ -100,7 +100,13 @@ pub fn reserved_uses(toks: &[Token]) -> Vec<Use> {
 }
 
 fn scan(toks: &[Token], out: &mut Vec<Use>) {
-    let mut stack: Vec<Ctx> = Vec::new();
+    // Each bracket still open: what it holds, and where it is. A file can be
+    // one long line, so nothing here looks back further than a few words.
+    let mut stack: Vec<(Ctx, usize)> = Vec::new();
+    // Where the bracket that closed last had opened.
+    let mut opened = 0;
+    // The line started with `type`, and its `{` hasn't come yet.
+    let mut declares = false;
     let kind =
         |i: usize, back: usize| -> Option<&Tok> { i.checked_sub(back).map(|j| &toks[j].tok) };
     for (i, t) in toks.iter().enumerate() {
@@ -113,7 +119,15 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 }
             }
             Tok::Attr(_, inner) => scan(inner, out),
+            Tok::Type => declares = true,
+            Tok::Newline => declares = false,
             Tok::LParen => {
+                let at = i;
+                // `fn first[T](`: the types come between the name and it.
+                let i = match kind(i, 1) {
+                    Some(Tok::RBracket) => opened,
+                    _ => i,
+                };
                 // `fn name(`: a parameter list. (`fn Type.name(` isn't BinX, and
                 // the parser says so; its names are still treated as parameters.)
                 let params = matches!(kind(i, 1), Some(Tok::Ident(_)))
@@ -121,16 +135,20 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                         || (matches!(kind(i, 2), Some(Tok::Dot))
                             && matches!(kind(i, 3), Some(Tok::Ident(_)))
                             && matches!(kind(i, 4), Some(Tok::Fn))));
-                stack.push(if params { Ctx::Params } else { Ctx::Other });
+                let holds = if params { Ctx::Params } else { Ctx::Other };
+                stack.push((holds, at));
             }
             Tok::LBrace => {
-                let fields = matches!(kind(i, 1), Some(Tok::Ident(_)))
-                    && matches!(kind(i, 2), Some(Tok::Type));
-                stack.push(if fields { Ctx::Fields } else { Ctx::Other });
+                // `type Page[T] implements Shown {`
+                let holds = match std::mem::take(&mut declares) {
+                    true => Ctx::Fields,
+                    false => Ctx::Other,
+                };
+                stack.push((holds, i));
             }
-            Tok::LBracket => stack.push(Ctx::Other),
+            Tok::LBracket => stack.push((Ctx::Other, i)),
             Tok::RParen | Tok::RBrace | Tok::RBracket => {
-                stack.pop();
+                opened = stack.pop().map_or(i, |(_, at)| at);
             }
             Tok::Ident(name) => {
                 let Some((word, _, _)) = reserved(name) else {
@@ -138,6 +156,11 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 };
                 // After a dot: a field, a method or another module's name.
                 if matches!(kind(i, 1), Some(Tok::Dot)) {
+                    continue;
+                }
+                // `interface Cache {`: the declaration itself.
+                let named = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)));
+                if word == "interface" && named && stack.is_empty() {
                     continue;
                 }
                 // `import math as m`: the word of the import line.
@@ -150,7 +173,7 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 {
                     continue;
                 }
-                let ctx = stack.last().copied().unwrap_or(Ctx::Other);
+                let ctx = stack.last().map_or(Ctx::Other, |(holds, _)| *holds);
                 let next_colon = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Colon));
                 // A field's name: declared in a type, or given when creating
                 // a value (`User(select: 1)`). A parameter's isn't one.
@@ -174,6 +197,19 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
 
 /// The help for a reserved word used as a name.
 pub fn help(word: &str, to: &str) -> String {
+    if word == "interface" {
+        return format!(
+            "`interface` declares what types can do: `interface Priced {{ fn price(self) -> Int }}`; rename this, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"
+        );
+    }
+    let instead = match word {
+        "trait" => Some("`trait` is `interface` in BinX: `interface Priced { fn price(self) -> Int }`"),
+        "impl" => Some("a BinX type says what it implements itself, `type Order implements Priced { ... }`, or `extend shop.Order implements Priced { ... }` for one of another file"),
+        _ => None,
+    };
+    if let Some(instead) = instead {
+        return format!("{instead}; as a name, call it for example `{to}` (`binx upgrade --fix` renames it everywhere)");
+    }
     let (_, what, from) = reserved(word).expect("reserved");
     format!(
         "edition 2027 keeps `{word}` for a feature to come ({what}, as in {from}); rename it, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"
@@ -214,6 +250,14 @@ mod tests {
             words(src),
             ["unsafe@6", "unsafe@7", "where@10", "where@12", "where@13", "is@14", "is@15"]
         );
+    }
+
+    #[test]
+    fn generics_and_interfaces_dont_change_what_a_name_is() {
+        let src = "interface Cache {\n  fn get(self) -> Int\n}\n\
+            type Page[T] implements Cache {\n  select: Int\n}\n\
+            fn first[A, B](where: Int) {\n  let interface = 1\n}\n";
+        assert_eq!(words(src), ["where@7", "interface@8"]);
     }
 
     #[test]

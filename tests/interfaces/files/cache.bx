@@ -1,0 +1,13 @@
+interface Cache {
+  fn get(self, key: String) -> String?!
+  fn put(self, key: String, value: String) -> !
+
+  fn get_or(self, key: String, fallback: String) -> String! {
+    self.get(key) ?? fallback
+  }
+}
+
+type Settings {
+  cache: Cache
+  name: String = "app"
+}

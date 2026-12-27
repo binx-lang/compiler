@@ -8,6 +8,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [BinX for PHP developers](from-php.md) | PHP on the left, BinX on the right: variables, strings, arrays, classes, `null`, errors, debugging and a web endpoint |
 | [FAQ](faq.md) | Why BinX has no classes, no `null`, no `try`/`catch` and no garbage collector, how fast it really is, and other questions |
 | [Language reference](language.md) | Every keyword, type, operator and statement, with examples |
+| [Generics and interfaces](generics-and-interfaces.md) | Code written once for many types, explained from the start: `interface Cache`, `type FileCache implements Cache`, `Page[Order]`, `fn first_or[T]` |
 | [Settings and attributes](attributes.md) | `@inline`, `@unchecked`, `@checked`, `@ignorable`, `@sql` and `@trusted` on functions, `#[Sensitive]` on types and fields, `#[Tag]` anywhere, and the `// test-panic:` marker: what each does, where it goes, and its equivalent in other languages |
 | [Specification](spec.md) | The exact definition of BinX, precise enough to write a second compiler from: the [grammar](spec-grammar.md) and the [semantics](spec-semantics.md), every example tested |
 | [Requests, forms and routes](web.md) | Answering web requests: routes, forms, uploads, cookies |

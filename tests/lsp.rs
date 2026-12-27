@@ -1128,3 +1128,56 @@ fn main() {
         "{h}"
     );
 }
+
+/// Generic code shows its `T` where it's declared, and the real type where
+/// it's used; an interface shows what it asks for.
+#[test]
+fn generics_and_interfaces_in_the_editor() {
+    let src = "interface Priced {\n  fn price(self) -> Int\n}\n\ntype Coffee implements Priced {\n  cents: Int\n\n  fn price(self) -> Int {\n    self.cents\n  }\n}\n\ntype Page[T] {\n  items: List[T]\n}\n\nfn double[T: Number](x: T) -> T {\n  x + x\n}\n\nfn show(p: Priced) -> Int {\n  p.price()\n}\n\nfn main() {\n  let page: Page[Int] = Page([double(2)])\n  print(\"{page.items.len()} {show(Coffee(5))}\")\n}\n";
+    let d = std::env::temp_dir().join(format!("binx-lsp-gen-{}", std::process::id()));
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("main.bx"), src).unwrap();
+    let uri = format!("file://{}", d.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{\"capabilities\": {}}");
+    lsp.notify("initialized", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            "{{\"textDocument\": {{\"uri\": \"{uri}\", \"languageId\": \"binx\", \"version\": 1, \"text\": {}}}}}",
+            json(src)
+        ),
+    );
+    let at = |has: &str, word: &str| {
+        let mut lines = src.lines().enumerate();
+        let (l, text) = lines.find(|(_, t)| t.contains(has)).unwrap();
+        let c = text.find(word).unwrap() + 1;
+        format!("{{\"textDocument\": {{\"uri\": \"{uri}\"}}, \"position\": {{\"line\": {l}, \"character\": {c}}}}}")
+    };
+    for (has, word, want) in [
+        ("fn double", "double", "fn double[T: Number](x: T) -> T"),
+        ("let page", "double", "fn double[Int](x: Int) -> Int"),
+        ("let page", "page", "page: Page[Int]"),
+        ("type Page", "Page", "type Page[T] {"),
+        ("interface", "Priced", "fn price(self) -> Int"),
+        ("type Coffee", "Priced", "interface Priced {"),
+        ("fn show", "Priced", "interface Priced {"),
+    ] {
+        let h = lsp.request("textDocument/hover", &at(has, word));
+        assert!(h.contains(want), "{has}, {word}: {h}");
+    }
+    for (has, word, line) in [("type Coffee", "Priced", 0), ("let page", "Page", 12)] {
+        let r = lsp.request("textDocument/definition", &at(has, word));
+        assert!(r.contains(&format!("\"line\": {line}")), "{has}: {r}");
+    }
+    let r = lsp.request("textDocument/completion", &at("let page", "let"));
+    assert!(
+        r.contains("\"double\"") && r.contains("type Page[T]"),
+        "{r}"
+    );
+    assert!(!r.contains("\"double[Int]\""), "{r}");
+    lsp.request("shutdown", "null");
+    lsp.notify("exit", "null");
+    assert!(lsp.child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(&d);
+}
