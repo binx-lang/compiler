@@ -112,6 +112,15 @@ fn what_ended_processes_held_does_not_pile_up() {
     prints("many", "3000000\n");
 }
 
+/// What's freed can hold values that its process still uses. Two cores changed
+/// the count of one at once: it was freed while in use, and the program
+/// crashed.
+#[test]
+fn what_is_freed_shares_its_items_with_what_is_used() {
+    let _guard = beside_others();
+    prints("shared_items", "16000000\n");
+}
+
 #[test]
 fn letting_go_faster_than_freeing() {
     let _guard = beside_others();

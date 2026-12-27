@@ -493,6 +493,7 @@ typedef struct BxWorker {
     uint64_t in_system;   // how much of this turn went to the network's system calls (macOS)
     struct BxCores *cores; // whose cores the running process counts in (process.share_cores)
     int in_turn; // a process runs (not the scheduler itself)
+    int ending;  // it's taking apart the process that just ended
 } __attribute__((aligned(128))) BxWorker; // own cache lines: no false sharing
 
 _Static_assert(offsetof(BxWorker, current) == 32, "switch.s offsets");
