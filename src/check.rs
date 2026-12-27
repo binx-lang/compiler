@@ -5270,6 +5270,10 @@ impl Checker {
                     (Type::Int, Type::Float) => format!("`{x}.to_float()`"),
                     (Type::Int, Type::Decimal) => format!("`{x}.to_decimal()`"),
                     (_, Type::Enum(eid)) if self.interfaces.contains_key(eid) => self.say_implements(&t, bare(&self.enums[*eid].name)),
+                    (Type::List(x), Type::List(w)) if matches!(**w, Type::Enum(i) if self.has_interface(x, i)) => {
+                        let (x, w) = (self.tn(x), self.tn(w));
+                        format!("every {x} is a {w}, but this list only takes {x}: say what it's for where it's made, `let items: List[{w}] = [...]`; or let the function take a list of any one type, `[T: {w}](items: List[T])`")
+                    }
                     _ => format!("BinX never converts types on its own: convert the value, or change the declared type to {}", self.tn(&t)),
                 };
                 Err(d.help(help))
@@ -7029,6 +7033,15 @@ impl Checker {
                 return self.construct(sid, args, e.span);
             }
             if let Some(&eid) = self.enum_ids.get(key) {
+                if self.interfaces.contains_key(&eid) {
+                    return Err(Diag::new(
+                        format!("`{shown}` is an interface: it has no values of its own"),
+                        name_span,
+                    )
+                    .help(format!(
+                        "create a value of a type that implements it, and say where it goes: `let x: {shown} = ...`"
+                    )));
+                }
                 let cases: Vec<String> = self.enums[eid]
                     .cases
                     .iter()

@@ -202,6 +202,14 @@ pub fn help(word: &str, to: &str) -> String {
             "`interface` declares what types can do: `interface Priced {{ fn price(self) -> Int }}`; rename this, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"
         );
     }
+    let instead = match word {
+        "trait" => Some("`trait` is `interface` in BinX: `interface Priced { fn price(self) -> Int }`"),
+        "impl" => Some("a BinX type says what it implements itself, `type Order implements Priced { ... }`, or `extend shop.Order implements Priced { ... }` for one of another file"),
+        _ => None,
+    };
+    if let Some(instead) = instead {
+        return format!("{instead}; as a name, call it for example `{to}` (`binx upgrade --fix` renames it everywhere)");
+    }
     let (_, what, from) = reserved(word).expect("reserved");
     format!(
         "edition 2027 keeps `{word}` for a feature to come ({what}, as in {from}); rename it, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"

@@ -145,3 +145,101 @@ type Box[T] {
 fn main() {
   print("{Box(1).item}")
 }
+
+// case: this list of types is empty
+type Page[] {
+  items: List[Int]
+}
+
+fn main() {
+}
+
+// case: `item` stands for a type, so it starts with a capital letter
+fn first[item](items: List[item]) -> item? {
+  items.first()
+}
+
+fn main() {
+}
+
+// case: `T` is listed twice
+type Pair[T, T] {
+  a: T
+}
+
+fn main() {
+}
+
+// case: `City` does not take a type argument
+type City {
+  name: String
+}
+
+fn show(c: City[Int]) {
+  print(c.name)
+}
+
+fn main() {
+}
+
+// case: `first` takes 1 argument(s), but 2 were given
+fn first[T](items: List[T]) -> T? {
+  items.first()
+}
+
+fn main() {
+  print("{first([1], 2) ?? 0}")
+}
+
+// case: type `Page` is defined twice
+type Page[T] {
+  a: T
+}
+
+type Page {
+  b: Int
+}
+
+fn main() {
+}
+
+// case: function `same` is defined twice
+fn same[T](a: T) -> T {
+  a
+}
+
+fn same(a: Int) -> Int {
+  a
+}
+
+fn main() {
+}
+
+// case: `sum` needs a Number, but this is Bool
+fn sum[T: Number](a: T, b: T) -> T {
+  a + b
+}
+
+fn main() {
+  print("{sum(true, false)}")
+}
+
+// case: `<` cannot be used with T and T
+fn less[T](a: T, b: T) -> Bool {
+  a < b
+}
+
+fn main() {
+}
+
+// case: `Page` takes 1 type(s), but 2 were given
+type Page[T] {
+  items: List[T]
+}
+
+fn show(p: Page[Int, Int]) {
+  print("{p.items.len()}")
+}
+
+fn main() {
+}

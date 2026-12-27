@@ -68,13 +68,13 @@ From edition 2027 (see [Editions](#editions)), these words can't name your varia
 | `as` | type conversions | Rust, Kotlin and Swift |
 | `const` | values fixed when the program compiles | C, Rust, Go and Zig |
 | `defer` | cleanup when a block ends | Go, Zig and Swift |
-| `impl` | implementing shared behavior for a type | Rust |
+| `impl` | (BinX's word is `implements`) | Rust |
 | `interface` | (no longer kept: it declares an [interface](generics-and-interfaces.md)) | Go, PHP and Java |
 | `is` | testing which case a value is | Kotlin and Swift |
 | `macro` | code that writes code when compiling | Rust |
 | `pub` | the public part of a package | Rust and Zig |
 | `select` | waiting on several channels at once | Go |
-| `trait` | shared behavior across types | Rust and PHP |
+| `trait` | (BinX's word is `interface`) | Rust and PHP |
 | `unsafe` | direct memory access for hardware | Rust and Go |
 | `where` | conditions on shared behavior | Rust and Swift |
 | `yield` | generators | Rust, PHP, Python and JavaScript |

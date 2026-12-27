@@ -1669,6 +1669,15 @@ impl Parser {
         self.advance();
         let (name, name_span) = self.ident("for the interface")?;
         let generics = self.type_params(&name)?;
+        if matches!(self.peek(), Tok::Ident(w) if w == "implements") {
+            return Err(Diag::new(
+                format!("`{name}` is an interface, and types implement those"),
+                self.span(),
+            )
+            .help(format!(
+                "a type can say several: `type Order implements {name}, Shown {{ ... }}`"
+            )));
+        }
         let what = format!("the functions of `{name}`");
         let open = self.open_block(&what)?;
         let mut needs = Vec::new();

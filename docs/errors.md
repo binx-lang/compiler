@@ -1152,7 +1152,7 @@ error: `trait` is a reserved word in edition 2027
   |
 1 | type trait {
   |      ^^^^^
-  = help: edition 2027 keeps `trait` for a feature to come (shared behavior across types, as in Rust and PHP); rename it, for example to `trait_` (`binx upgrade --fix` renames it everywhere)
+  = help: `trait` is `interface` in BinX: `interface Priced { fn price(self) -> Int }`; as a name, call it for example `trait_` (`binx upgrade --fix` renames it everywhere)
 
 1 name uses a word reserved in edition 2027: `binx upgrade --fix` renames it
 ```
@@ -5117,6 +5117,224 @@ error: `#[Model]` can't be on `Box[T]`, which is many types
   = help: put the mark on a type without `[...]`, and use that one inside this
 ```
 
+### this list of types is empty
+
+```binx
+type Page[] {
+  items: List[Int]
+}
+
+fn main() {
+}
+```
+
+```text
+error: this list of types is empty
+ --> app.bx:1:11
+  |
+1 | type Page[] {
+  |           ^
+  = help: name the type that each use decides, `Page[T]`, or take the `[]` out
+```
+
+### `item` stands for a type, so it starts with a capital letter
+
+```binx
+fn first[item](items: List[item]) -> item? {
+  items.first()
+}
+
+fn main() {
+}
+```
+
+```text
+error: `item` stands for a type, so it starts with a capital letter
+ --> app.bx:1:10
+  |
+1 | fn first[item](items: List[item]) -> item? {
+  |          ^^^^
+  = help: one letter is usual: `first[T]`
+```
+
+### `T` is listed twice
+
+```binx
+type Pair[T, T] {
+  a: T
+}
+
+fn main() {
+}
+```
+
+```text
+error: `T` is listed twice
+ --> app.bx:1:14
+  |
+1 | type Pair[T, T] {
+  |              ^
+  = help: give each type its own letter: `Pair[K, V]`
+```
+
+### `City` does not take a type argument
+
+```binx
+type City {
+  name: String
+}
+
+fn show(c: City[Int]) {
+  print(c.name)
+}
+
+fn main() {
+}
+```
+
+```text
+error: `City` does not take a type argument
+ --> app.bx:5:12
+  |
+5 | fn show(c: City[Int]) {
+  |            ^^^^^^^^^
+  = help: only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, and types declared with one, like `type Page[T] { ... }`
+```
+
+### `first` takes 1 argument(s), but 2 were given
+
+```binx
+fn first[T](items: List[T]) -> T? {
+  items.first()
+}
+
+fn main() {
+  print("{first([1], 2) ?? 0}")
+}
+```
+
+```text
+error: `first` takes 1 argument(s), but 2 were given
+ --> app.bx:6:11
+  |
+6 |   print("{first([1], 2) ?? 0}")
+  |           ^^^^^^^^^^^^^
+  = help: it is declared as `fn first(List[T])`
+```
+
+### type `Page` is defined twice
+
+```binx
+type Page[T] {
+  a: T
+}
+
+type Page {
+  b: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: type `Page` is defined twice
+ --> app.bx:1:6
+  |
+1 | type Page[T] {
+  |      ^^^^
+  = help: rename one of them
+```
+
+### function `same` is defined twice
+
+```binx
+fn same[T](a: T) -> T {
+  a
+}
+
+fn same(a: Int) -> Int {
+  a
+}
+
+fn main() {
+}
+```
+
+```text
+error: function `same` is defined twice
+ --> app.bx:5:4
+  |
+5 | fn same(a: Int) -> Int {
+  |    ^^^^
+  = help: rename one of them: BinX has no overloading, so each function name is used once per file
+```
+
+### `sum` needs a Number, but this is Bool
+
+```binx
+fn sum[T: Number](a: T, b: T) -> T {
+  a + b
+}
+
+fn main() {
+  print("{sum(true, false)}")
+}
+```
+
+```text
+error: `sum` needs a Number, but this is Bool
+ --> app.bx:6:11
+  |
+6 |   print("{sum(true, false)}")
+  |           ^^^
+  = help: a Number is one of Int, Float, Decimal
+```
+
+### `<` cannot be used with T and T
+
+```binx
+fn less[T](a: T, b: T) -> Bool {
+  a < b
+}
+
+fn main() {
+}
+```
+
+```text
+error: `<` cannot be used with T and T
+ --> app.bx:2:3
+  |
+2 |   a < b
+  |   ^^^^^
+  = help: `T` can be any type here: to compare it with `<`, write `[T: Ordered]` (Int, Float, Decimal, String)
+```
+
+### `Page` takes 1 type(s), but 2 were given
+
+```binx
+type Page[T] {
+  items: List[T]
+}
+
+fn show(p: Page[Int, Int]) {
+  print("{p.items.len()}")
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Page` takes 1 type(s), but 2 were given
+ --> app.bx:5:12
+  |
+5 | fn show(p: Page[Int, Int]) {
+  |            ^^^^^^^^^^^^^^
+  = help: it's declared as `Page[T]`
+```
+
 ## imports
 
 ### `import math as math` gives `math` the name it already has
@@ -5819,6 +6037,401 @@ error: Order says twice that it implements `Priced`
 5 | type Order implements Priced, Priced {
   |                               ^^^^^^
   = help: once is enough: remove one of them
+```
+
+### `Priced` asks for nothing
+
+```binx
+interface Priced {
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Priced` asks for nothing
+ --> app.bx:1:11
+  |
+1 | interface Priced {
+  |           ^^^^^^
+  = help: write the functions a type must have, one per line: `fn price(self) -> Int`
+```
+
+### an interface holds functions, but this is `cents`
+
+```binx
+interface Priced {
+  cents: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: an interface holds functions, but this is `cents`
+ --> app.bx:2:3
+  |
+2 |   cents: Int
+  |   ^^^^^
+  = help: say what a type must be able to do: `fn price(self) -> Int`. Fields stay in the types: a function gives their value
+```
+
+### a function of an interface starts with `self`
+
+```binx
+interface Priced {
+  fn price() -> Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: a function of an interface starts with `self`
+ --> app.bx:2:6
+  |
+2 |   fn price() -> Int
+  |      ^^^^^
+  = help: write `fn price(self, ...)`: it's called on a value
+```
+
+### a function of an interface can't be private
+
+```binx
+interface Priced {
+  private fn price(self) -> Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: a function of an interface can't be private
+ --> app.bx:2:14
+  |
+2 |   private fn price(self) -> Int
+  |              ^^^^^
+  = help: an interface is what others may call: take `private` out
+```
+
+### a function of an interface can't have types of its own
+
+```binx
+interface Boxed {
+  fn put[T](self, item: T)
+}
+
+fn main() {
+}
+```
+
+```text
+error: a function of an interface can't have types of its own
+ --> app.bx:2:6
+  |
+2 |   fn put[T](self, item: T)
+  |      ^^^
+  = help: give them to the interface: `interface Boxed[T]`
+```
+
+### Priced is an interface itself
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+interface Sold {
+  fn sold(self) -> Bool
+}
+
+extend Priced implements Sold {
+  fn sold(self) -> Bool {
+    true
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: Priced is an interface itself
+ --> app.bx:9:26
+  |
+9 | extend Priced implements Sold {
+  |                          ^^^^
+  = help: a type implements interfaces: name both after the type, `implements Cache, Counter`
+```
+
+### `price` is private, but `Priced` offers it to everyone
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order implements Priced {
+  total: Int
+
+  private fn price(self) -> Int {
+    self.total
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `price` is private, but `Priced` offers it to everyone
+ --> app.bx:8:14
+  |
+8 |   private fn price(self) -> Int {
+  |              ^^^^^
+  = help: take `private` out
+```
+
+### `trait` is a reserved word in edition 2027
+
+```binx
+trait Priced {
+  fn price(self) -> Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `trait` is a reserved word in edition 2027
+ --> app.bx:1:1
+  |
+1 | trait Priced {
+  | ^^^^^
+  = help: `trait` is `interface` in BinX: `interface Priced { fn price(self) -> Int }`; as a name, call it for example `trait_` (`binx upgrade --fix` renames it everywhere)
+
+1 name uses a word reserved in edition 2027: `binx upgrade --fix` renames it
+```
+
+### `impl` is a reserved word in edition 2027
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order {
+  total: Int
+}
+
+impl Priced for Order {
+}
+
+fn main() {
+}
+```
+
+```text
+error: `impl` is a reserved word in edition 2027
+ --> app.bx:9:1
+  |
+9 | impl Priced for Order {
+  | ^^^^
+  = help: a BinX type says what it implements itself, `type Order implements Priced { ... }`, or `extend shop.Order implements Priced { ... }` for one of another file; as a name, call it for example `impl_` (`binx upgrade --fix` renames it everywhere)
+
+1 name uses a word reserved in edition 2027: `binx upgrade --fix` renames it
+```
+
+### `Sold` is an interface, and types implement those
+
+```binx
+interface Sold implements Priced {
+  fn sold(self) -> Bool
+}
+
+interface Priced {
+  fn price(self) -> Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `Sold` is an interface, and types implement those
+ --> app.bx:1:16
+  |
+1 | interface Sold implements Priced {
+  |                ^^^^^^^^^^
+  = help: a type can say several: `type Order implements Sold, Shown { ... }`
+```
+
+### `Priced` is an interface: it has no values of its own
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+fn main() {
+  let p = Priced(1)
+  print("{p.price()}")
+}
+```
+
+```text
+error: `Priced` is an interface: it has no values of its own
+ --> app.bx:6:11
+  |
+6 |   let p = Priced(1)
+  |           ^^^^^^
+  = help: create a value of a type that implements it, and say where it goes: `let x: Priced = ...`
+```
+
+### `add` of Simple isn't the one that `Counter` needs
+
+```binx
+interface Counter {
+  fn add(self, n: Int)
+}
+
+type Simple implements Counter {
+  n: Int
+
+  var fn add(self, n: Int) {
+    self.n += n
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `add` of Simple isn't the one that `Counter` needs
+ --> app.bx:8:10
+  |
+8 |   var fn add(self, n: Int) {
+  |          ^^^
+  = help: `Counter` says `fn add(self, n: Int)`, but this is `var fn add(self, n: Int)`
+```
+
+### argument 1 of `total` must be List[Priced], but this is List[Order]
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order implements Priced {
+  total: Int
+
+  fn price(self) -> Int {
+    self.total
+  }
+}
+
+fn total(items: List[Priced]) -> Int {
+  items.len()
+}
+
+fn main() {
+  let orders = [Order(1)]
+  print("{total(orders)}")
+}
+```
+
+```text
+error: argument 1 of `total` must be List[Priced], but this is List[Order]
+  --> app.bx:19:17
+   |
+19 |   print("{total(orders)}")
+   |                 ^^^^^^
+   = help: every Order is a Priced, but this list only takes Order: say what it's for where it's made, `let items: List[Priced] = [...]`; or let the function take a list of any one type, `[T: Priced](items: List[T])`
+```
+
+### argument 1 of `show` must be Priced, but this is Int
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+fn show(p: Priced) {
+  print("{p.price()}")
+}
+
+fn main() {
+  show(5)
+}
+```
+
+```text
+error: argument 1 of `show` must be Priced, but this is Int
+  --> app.bx:10:8
+   |
+10 |   show(5)
+   |        ^
+   = help: from here, give it the functions of `Priced`: `extend Int implements Priced { ... }`
+```
+
+### expected `{` to start the fields of `Order`, found `extends`
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order extends Priced {
+  total: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: expected `{` to start the fields of `Order`, found `extends`
+ --> app.bx:5:12
+  |
+5 | type Order extends Priced {
+  |            ^^^^^^^
+  = help: a block is written in braces: `if total > 0 {` ... `}`
+```
+
+### Priced has no field `total`
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order implements Priced {
+  total: Int
+
+  fn price(self) -> Int {
+    self.total
+  }
+}
+
+fn main() {
+  let p: Priced = Order(1)
+  print("{p.total}")
+}
+```
+
+```text
+error: Priced has no field `total`
+  --> app.bx:15:13
+   |
+15 |   print("{p.total}")
+   |             ^^^^^
+   = help: only your own types (declared with `type`) have fields
 ```
 
 ## Characters, numbers and strings

@@ -208,17 +208,27 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
         } else {
             let key = qualify(&f.module, &f.name);
             if t.funcs.contains_key(&key) {
-                return Err(Diag::new(
-                    format!("function `{}` is defined twice", f.name),
-                    f.name_span,
-                )
-                .help("rename one of them: BinX has no overloading, so each function name is used once per file"));
+                return Err(defined_twice(&f));
             }
             t.funcs.insert(key, f);
         }
     }
+    let twice = |f: &&Func| t.funcs.contains_key(&qualify(&f.module, &f.name));
+    if let Some(f) = prog.funcs.iter().find(twice) {
+        return Err(defined_twice(f));
+    }
     prog.templates = std::rc::Rc::new(t);
     Ok(())
+}
+
+fn defined_twice(f: &Func) -> Diag {
+    Diag::new(
+        format!("function `{}` is defined twice", f.name),
+        f.name_span,
+    )
+    .help(
+        "rename one of them: BinX has no overloading, so each function name is used once per file",
+    )
 }
 
 /// What a `T` can be asked to be, besides an interface: `fn sum[T: Number]`.
