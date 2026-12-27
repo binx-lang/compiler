@@ -1,0 +1,80 @@
+// native
+// A client that asks for something big and never reads it doesn't hold its
+// connection, and the answer's memory, for ever. One that reads slowly has
+// all the time it needs.
+import http
+import net
+import time
+
+let PORT = 23431
+let BIG = 20_000_000
+
+fn route(req: http.Request, said: Channel[String]) -> http.Response {
+  if req.path == "/big" {
+    return http.text("x".repeat(BIG))
+  }
+  http.stream("text/plain", fn(s) => pour(s, said))
+}
+
+// Writes until the client is gone, or stopped reading.
+fn pour(s: http.Stream, said: Channel[String]) {
+  let piece = "y".repeat(1_000_000)
+  let started = time.now_ms()
+  for _ in 0..1_000 {
+    if not s.write(piece) {
+      let took = time.now_ms() - started
+      said.send("a stream nobody reads: over after its limit, {took >= 1_000 and took < 8_000}")
+      return
+    }
+  }
+  said.send("a stream nobody reads: written whole")
+}
+
+fn serve(said: Channel[String]) {
+  http.set_limits(http.Limits(send: 1))
+  http.serve(PORT, fn(req) => route(req, said)) catch e {
+    print(e.message)
+  }
+}
+
+fn ask(path: String) -> net.Conn {
+  let c = net.connect("127.0.0.1", PORT) catch e {
+    panic(e.message)
+  }
+  c.write("GET {path} HTTP/1.1\r\nHost: example\r\nConnection: close\r\n\r\n")
+  c
+}
+
+// Reads the answer, `pause` ms before each part, and gives its size.
+fn size(c: net.Conn, pause: Int) -> Int {
+  var n = 0
+  while true {
+    if pause > 0 {
+      time.sleep(pause)
+    }
+    match c.read_bytes() {
+      some(d) -> {
+        n += d.len()
+      }
+      none -> break
+    }
+  }
+  c.close()
+  n
+}
+
+fn main() {
+  let said: Channel[String] = channel()
+  spawn serve(said)
+  time.sleep(300)
+
+  let quiet = ask("/big")
+  let stream = ask("/stream")
+  let started = time.now_ms()
+  let slow = size(ask("/big"), 10)
+  print("read slowly: whole {slow > BIG}, longer than the limit {time.now_ms() - started > 1_000}")
+  print(said.receive() ?? "")
+  time.sleep(2_000)
+  print("read too late: whole {size(quiet, 0) > BIG}")
+  stream.close()
+}

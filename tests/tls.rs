@@ -397,6 +397,72 @@ fn has(tool: &str) -> bool {
         || Command::new(tool).arg("--version").output().is_ok()
 }
 
+/// A client that never reads its answer is let go (Limits.send), and one
+/// that reads slowly gets all of it, encrypted as in the clear
+/// (tests/regressions/http_unread_answers.bx).
+#[test]
+fn answers_nobody_reads() {
+    let dir = temp("unread");
+    let port = free_ports(1)[0];
+    let d = fixtures().display().to_string();
+    let src = r#"import http
+import time
+import tls
+
+let BIG = 20_000_000
+
+fn serve() {
+  http.set_limits(http.Limits(send: 1))
+  http.serve_tls(PORT, "DIR/server.pem", "DIR/server.key", fn(_req) => http.text("x".repeat(BIG))) catch e {
+    print(e.message)
+  }
+}
+
+fn ask() -> tls.Conn! {
+  let c = tls.connect_using("localhost", PORT, tls.Client("DIR/ca.pem", "", "", []), 5_000)
+  c.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  c
+}
+
+fn size(c: tls.Conn, pause: Int) -> Int {
+  var n = 0
+  while true {
+    if pause > 0 {
+      time.sleep(pause)
+    }
+    match c.read_bytes() {
+      some(d) -> {
+        n += d.len()
+      }
+      none -> break
+    }
+  }
+  c.close()
+  n
+}
+
+fn main() -> ! {
+  spawn serve()
+  time.sleep(500)
+  let quiet = ask()
+  let started = time.now_ms()
+  print("slowly: whole {size(ask(), 2) > BIG}, longer than the limit {time.now_ms() - started > 1_000}")
+  time.sleep(2_500)
+  print("too late: whole {size(quiet, 0) > BIG}")
+}
+"#;
+    let src = src.replace("PORT", &port.to_string()).replace("DIR", &d);
+    let exe = build(&dir, "unread", &src);
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "slowly: whole true, longer than the limit true\ntoo late: whole false\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn real_clients_agree() {
     let dir = temp("interop");

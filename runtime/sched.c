@@ -1037,8 +1037,9 @@ void bx_fd_quiet(int64_t fd) {
 // then resets the connection when more data comes, and the answer is lost.)
 
 // In milliseconds, 0 for none: for a request's head, for the next part of
-// its body, for the next request.
-static _Atomic int64_t http_limits[4] = {60000, 60000, 75000, 2000};
+// its body, for the next request, for hearing out a refused client, and for
+// the client to take the next part of its answer.
+static _Atomic int64_t http_limits[5] = {60000, 60000, 75000, 2000, 60000};
 // bx_time_now_ms at the last look; 0 until http.serve watches (never in a
 // seeded run, whose network has no slow clients).
 static _Atomic int64_t http_clock;
@@ -1060,7 +1061,8 @@ int64_t bx_http_most(int64_t what, int64_t set) {
 int64_t bx_http_watch(void) {
     if (sim_on) return 0;
     int64_t tick = 0;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 5; i++) {
+        if (i == 3) continue; // its wait has a timer of its own
         int64_t part = atomic_load(&http_limits[i]) / 10;
         if (atomic_load(&http_limits[i]) && (!tick || part < tick)) tick = part ? part : 1;
     }
@@ -1079,7 +1081,8 @@ int64_t bx_http_limit(int64_t which) {
     return now && ms ? now + RELAXED(http_tick) + ms : 0;
 }
 
-// Around a read of socket `h`: it must bring something by `until`...
+// Around a wait on socket `h`, for a request or for room to answer: it must
+// bring something by `until`...
 void bx_http_wait(int64_t h, int64_t until) {
     int64_t fd = bx_fd_of(h);
     if (until > 0 && fd >= 0 && fd < nfds) atomic_store_explicit(&fds[fd].until, until, memory_order_relaxed);
@@ -1120,7 +1123,7 @@ int64_t bx_http_closing(int64_t h) {
 // Is the time up for reading `fd`? Then a read gives the end of the stream.
 int bx_fd_late(int64_t fd) { return fd >= 0 && fd < nfds && RELAXED(fds[fd].until) == LATE; }
 
-// Marks the sockets whose time is up, and wakes their readers: again at each
+// Marks the sockets whose time is up, and wakes who waits on them: again at each
 // look, in case one was just about to wait. While one is LATE_NOW its owner
 // can't go on to close it, so the number can't be another connection's by then.
 static int socket_ready(int64_t fd, int dir);
@@ -1133,6 +1136,7 @@ void bx_http_enforce(void) {
         if (!atomic_compare_exchange_strong(&fds[fd].until, &v, LATE_NOW)) continue;
         atomic_store(&fds[fd].until, LATE);
         socket_ready(fd, 0);
+        socket_ready(fd, 1);
     }
 }
 

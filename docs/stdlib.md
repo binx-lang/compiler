@@ -222,15 +222,15 @@ HTTPS uses [`tls`](#tls-encrypted-connections), so it has the same guarantees. P
 
 Each connection runs in its own lightweight process, so a slow client never holds up the others. Connections are kept alive between requests (HTTP/1.1 keep-alive), and pipelined requests are answered in order.
 
-**Slow clients** can't hold a server's connections for ever. A request's head must arrive within 60 seconds, its body may not stop arriving for 60 seconds (either is answered `408 Request Timeout`), and a connection with no new request closes after 75 seconds: nginx's limits. `http.set_limits`, called before `serve`, picks others, in seconds; 0 is no limit:
+**Slow clients** can't hold a server's connections for ever. A request's head must arrive within 60 seconds, its body may not stop arriving for 60 seconds (either is answered `408 Request Timeout`), and a connection with no new request closes after 75 seconds: nginx's limits. A client that stops reading its answer is let go after 60 seconds too, or that answer would stay in memory for ever; one that reads slowly has all the time it needs. `http.set_limits`, called before `serve`, picks others, in seconds; 0 is no limit:
 
 ```
-http.set_limits(http.Limits(head: 10, body: 30, idle: 120))   // each has its default: 60, 60 and 75
+http.set_limits(http.Limits(head: 10, body: 30, idle: 120, send: 30))   // each has its default: 60, 60, 75 and 60
 ```
 
 **A refused client can read why.** After a `400`, `408`, `413` or `431`, the server goes on listening for up to 2 seconds (`closing` in `http.Limits`; 0 closes at once) before it closes the connection: closed while the client is still sending, the system may throw the answer away, and an upload that's too big would look like a broken connection.
 
-They cover only what the client sends: a handler, and an answer it streams, take the time they need. Behind a load balancer, keep `idle` above the balancer's own (60 seconds on AWS), so it never uses a connection the server is closing. Seeded tests (`binx test --seed`) have no limits.
+They cover only waits for the client: a handler, and an answer it streams, take the time they need. Behind a load balancer, keep `idle` above the balancer's own (60 seconds on AWS), so it never uses a connection the server is closing. Seeded tests (`binx test --seed`) have no limits.
 
 ### Stopping: graceful shutdown
 
@@ -412,6 +412,7 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | `head` | 60 | Seconds from the connection, or a request's first byte, to the end of its headers |
 | `body` | 60 | Seconds between two parts of a request's body |
 | `idle` | 75 | Seconds between an answer and the client's next request |
+| `send` | 60 | Seconds for the client to take the next part of its answer; then the connection closes, and a stream's `write` gives `false` |
 | `closing` | 2 | Seconds to go on listening after refusing a request, so the client can read why |
 | `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory |
 | `max_fields` | 1,000 | Fields and files read from one form |

@@ -227,6 +227,7 @@ type http.Limits
   http.Limits.head: Int = 60
   http.Limits.body: Int = 60
   http.Limits.idle: Int = 75
+  http.Limits.send: Int = 60
   http.Limits.closing: Int = 2
   http.Limits.max_body: Int = 16_777_216
   http.Limits.max_fields: Int = 1000
@@ -235,6 +236,7 @@ let http.HEAD
 let http.BODY
 let http.IDLE
 let http.CLOSING
+let http.SEND
 type http.Header
   http.Header.name: String
   http.Header.value: String
