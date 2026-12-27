@@ -336,27 +336,34 @@ impl TypeExpr {
     /// The type as it would be written, built from its parts (types the
     /// compiler inferred have no source text of their own).
     pub fn written(&self) -> String {
+        self.written_as(&|t| format!("{t:?}"))
+    }
+
+    /// The same, with `known` naming the types that are worked out already.
+    pub fn written_as(&self, known: &dyn Fn(&crate::check::Type) -> String) -> String {
         match self {
             TypeExpr::Named(n, _) => n.clone(),
-            TypeExpr::List(x, _) => format!("List[{}]", x.written()),
-            TypeExpr::Map(k, v, _) => format!("Map[{}, {}]", k.written(), v.written()),
-            TypeExpr::Chan(x, _) => format!("Channel[{}]", x.written()),
-            TypeExpr::Received(x, _) => format!("Received[{}]", x.written()),
+            TypeExpr::List(x, _) => format!("List[{}]", x.written_as(known)),
+            TypeExpr::Map(k, v, _) => {
+                format!("Map[{}, {}]", k.written_as(known), v.written_as(known))
+            }
+            TypeExpr::Chan(x, _) => format!("Channel[{}]", x.written_as(known)),
+            TypeExpr::Received(x, _) => format!("Received[{}]", x.written_as(known)),
             TypeExpr::App(n, given, _) => {
-                let given: Vec<String> = given.iter().map(|t| t.written()).collect();
+                let given: Vec<String> = given.iter().map(|t| t.written_as(known)).collect();
                 format!("{n}[{}]", given.join(", "))
             }
-            TypeExpr::Opt(x, _) => format!("{}?", x.written()),
-            TypeExpr::Res(Some(x), _) => format!("{}!", x.written()),
+            TypeExpr::Opt(x, _) => format!("{}?", x.written_as(known)),
+            TypeExpr::Res(Some(x), _) => format!("{}!", x.written_as(known)),
             TypeExpr::Res(None, _) => "!".into(),
             TypeExpr::Fn(ps, r, _) => {
-                let ps: Vec<String> = ps.iter().map(|p| p.written()).collect();
+                let ps: Vec<String> = ps.iter().map(|p| p.written_as(known)).collect();
                 match r {
-                    Some(r) => format!("fn({}) -> {}", ps.join(", "), r.written()),
+                    Some(r) => format!("fn({}) -> {}", ps.join(", "), r.written_as(known)),
                     None => format!("fn({})", ps.join(", ")),
                 }
             }
-            TypeExpr::Known(t, _) => format!("{t:?}"),
+            TypeExpr::Known(t, _) => known(t),
         }
     }
 

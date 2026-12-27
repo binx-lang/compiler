@@ -31,6 +31,10 @@ mod failures;
 mod fmt;
 #[path = "../../src/frontend.rs"]
 mod frontend;
+#[path = "../../src/generics.rs"]
+mod generics;
+#[path = "../../src/interfaces.rs"]
+mod interfaces;
 #[path = "../../src/ide.rs"]
 mod ide;
 #[path = "../../src/imports.rs"]
