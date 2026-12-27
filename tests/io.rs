@@ -189,6 +189,7 @@ extern "C" {
     fn unlockpt(fd: c_int) -> c_int;
     fn ptsname(fd: c_int) -> *const c_char;
     fn setsid() -> c_int;
+    fn signal(signo: c_int, how: usize) -> usize;
     fn ioctl(fd: c_int, what: c_ulong, ...) -> c_int;
 }
 
@@ -240,6 +241,9 @@ impl Screen {
         unsafe {
             c.pre_exec(|| {
                 setsid();
+                // Tests that a shell runs in the background ignore Ctrl+C,
+                // and what they start would ignore it too.
+                signal(2, 0);
                 ioctl(0, TAKE_TERMINAL, 0);
                 Ok(())
             });
