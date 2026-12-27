@@ -43,6 +43,7 @@ extern fn bx_http_head_end(data: String) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
 extern fn bx_http_bytes(data: String, from: Int, to: Int) -> String
 extern fn bx_http_raw(data: Bytes) -> String
+extern fn bx_http_text(data: String, from: Int, to: Int) -> String
 extern fn bx_list_join(parts: List[Bytes], between: Bytes) -> Bytes
 extern fn bx_http_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
@@ -1947,7 +1948,7 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
       }
       match read_body(raw, head_end, meta, 0, 0, nothing_more) {
         Whole(body, _) -> {
-          let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_bytes(raw, 0, head_end), body, false, "127.0.0.1")
+          let req = Request(parts[0], parts[1], parts[2], parts[3], bx_http_text(raw, 0, head_end), body, false, "127.0.0.1")
           handler(req).encode_for(req.method, stays_open(meta))
         }
         TooBig -> error_response(413)
@@ -2370,7 +2371,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
           }
           out = ""
         }
-        let head = bx_http_bytes(buf, 0, head_end)
+        let head = bx_http_text(buf, 0, head_end)
         var body = ""
         if meta >= 0 and buf.len() >= head_end + meta / 2 {
           // All here already, as most requests are.
@@ -3109,7 +3110,7 @@ type Pending {
       link.link_close()
       return Unavailable("{u.host}:{u.port} closed the connection without answering")
     }
-    let text = bx_http_bytes(bx_http_raw(buf), 0, end)
+    let text = bx_http_text(bx_http_raw(buf), 0, end)
     let answer = Answer(status_of_head(text), text, "".to_bytes(), false).response()
     if answer.code != 101 {
       link.link_close()
@@ -3861,7 +3862,7 @@ type Link {
       }
       match data.find("\r\n\r\n".to_bytes()) {
         some(i) -> {
-          let head = data.slice(0, i).to_string() ?? ""
+          let head = bx_http_text(bx_http_raw(data), 0, i)
           let code = status_of_head(head)
           if code >= 100 and code < 200 and code != 101 {
             data = data.slice(i + 4, data.len())
@@ -3876,7 +3877,7 @@ type Link {
         }
       }
     }
-    let head = data.slice(0, split).to_string() ?? ""
+    let head = bx_http_text(bx_http_raw(data), 0, split)
     let code = status_of_head(head)
     if code == 0 {
       return Invalid("the server's answer isn't HTTP")

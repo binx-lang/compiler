@@ -105,8 +105,8 @@ fn main() {
 
 | Function | Meaning |
 |---|---|
-| `fs.read(path) -> String!` | The whole file (decompressed if it is gzip) |
-| `fs.lines(path) -> List[String]!` | Every line, without the line endings |
+| `fs.read(path) -> String!` | The whole file (decompressed if it is gzip). Fails if it isn't text (UTF-8): `fs.read_bytes` reads any file |
+| `fs.lines(path) -> List[String]!` | Every line, without the line endings. Fails if one isn't text (UTF-8) |
 | `fs.write(path, text) -> !` | Creates the file, or replaces what it holds |
 | `fs.append(path, text) -> !` | Adds to the end, creating the file if needed |
 | `fs.read_bytes(path) -> Bytes!` | The whole file as [Bytes](language.md#bytes) (decompressed if it is gzip): for data that isn't text |
@@ -121,8 +121,8 @@ fn main() {
 | `fs.open_raw(path) -> fs.File!` | `fs.open`, but a gzip file is read as it is on the disk, still packed |
 | `fs.create(path) -> fs.File!` | Creates a file to write, or empties an existing one |
 | `fs.open_append(path) -> fs.File!` | Opens a file to add to its end, creating it if needed |
-| `file.read_line() -> String?!` | The next line without its `\n` or `\r\n`; `none` at the end |
-| `file.read_chunk(max) -> String?!` | Up to `max` bytes; `none` at the end |
+| `file.read_line() -> String?!` | The next line without its `\n` or `\r\n`; `none` at the end. Fails if the line isn't text (UTF-8); the next call gives the line after it |
+| `file.read_chunk(max) -> String?!` | Up to `max` bytes; `none` at the end. A letter is never cut in two: it comes whole, with the next chunk if needed. Fails if the bytes aren't text (UTF-8) |
 | `file.read_block(count) -> Bytes?!` | The next `count` bytes: exactly `count`, fewer only at the end of the file; `none` at the end. For files of fixed-size records |
 | `file.write_text(text) -> !` | Writes `text` (buffered) |
 | `file.write_block(data) -> !` | Writes Bytes (buffered) |
@@ -1139,7 +1139,7 @@ fn main() -> ! {
 |---|---|
 | `io.ask(question) -> String!` | Shows the question and gives the line typed, without the spaces around it. `Unavailable` when the input has ended and nobody can answer |
 | `io.ask_secret(question) -> String!` | The same, and what is typed isn't shown |
-| `io.read_line() -> String?!` | The next line, without its line ending; `none` at the end |
+| `io.read_line() -> String?!` | The next line, without its line ending; `none` at the end. `Invalid` if the line isn't text (UTF-8); the next call gives the line after it |
 | `io.read_all() -> String!` | Everything until the end. `Invalid` if it isn't text (UTF-8) |
 | `io.read_bytes(max) -> Bytes?!` | The next bytes, as many as there are, up to `max`; `none` at the end. For data that isn't text, or too big to keep whole |
 | `io.write(text)` | Shows text without a new line, at once: `io.write("Saving...")`. `print` is for whole lines |
@@ -1218,7 +1218,7 @@ fn main() {
 
 | Function | Meaning |
 |---|---|
-| `os.args() -> List[String]` | The arguments the program was started with, without its own name |
+| `os.args() -> List[String]` | The arguments the program was started with, without its own name. Bytes that aren't UTF-8 become `�`, as in `env.get` and `fs.list` |
 | `os.cores() -> Int` | How many processes can run at the same time: one per CPU core, or fewer with `process.share_cores`, `binx.json`'s `"processes": {"cores": 4}` or the `BINX_WORKERS` environment variable. Split a big job into this many parts. |
 | `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
 | `os.listen_signals(which) -> Channel[String]` | The same for some of them, added together: 1 for `HUP`, 2 for `INT`, 4 for `TERM`. `os.listen_signals(6)` leaves `SIGHUP` alone. |

@@ -3242,7 +3242,10 @@ fn main() {
 fn work() {
     // `--profile rust` is taken as `--profile=rust`.
     let mut args: Vec<String> = Vec::new();
-    let mut raw = env::args().skip(1);
+    // Bytes that aren't UTF-8 become U+FFFD, as in `os.args()`.
+    let mut raw = env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
     // `--offline` is binx's until the program file: after it, arguments
     // are the program's.
     let mut seen_file = false;

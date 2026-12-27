@@ -1,0 +1,132 @@
+// Bytes that aren't text, through every door of a program (tests/not_text.rs).
+import env
+import fs
+import http
+import io
+import net
+import os
+import time
+
+fn say(name: String, s: String) {
+  let fine = match s.to_bytes().to_string() {
+    some(_) -> "text"
+    none -> "NOT TEXT"
+  }
+  print("{name}: {fine} [{s}]")
+}
+
+fn said(name: String, line: String?!) {
+  match line {
+    ok(t) -> say(name, t ?? "the end")
+    err(e) -> print("{name}: {e.message.replace(os.args()[1], "FILE")}")
+  }
+}
+
+fn show(req: http.Request) -> http.Response {
+  say("path", req.path)
+  say("query", req.query_string)
+  say("header", req.header("X-City") ?? "")
+  say("cookie", req.cookie("c").text() ?? "")
+  print("body: {req.body_bytes().hex()}")
+  http.text("ok")
+}
+
+fn serve(port: Int) -> ! {
+  http.routes().post('/a/{id}', show).serve(port)
+}
+
+// A server that answers with a header in Latin-1, as old ones do.
+fn old_server(l: net.Listener) {
+  match l.accept() {
+    some(c) -> {
+      let _ = c.read()
+      let _ = c.write_bytes("HTTP/1.1 200 OK\r\nX-City: Montr".to_bytes() + byte(0xE9) + "al\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_bytes())
+      c.close()
+    }
+    none -> {}
+  }
+}
+
+fn byte(b: Int) -> Bytes {
+  Bytes.from_list([b]) ?? "".to_bytes()
+}
+
+// The text in pieces of at most `max` bytes, each one whole letters.
+fn pieces(path: String, max: Int) -> ! {
+  let f = fs.open(path)
+  var all: List[String] = []
+  while true {
+    let piece = f.read_chunk(max) catch e {
+      all.push("an error")
+      break
+    }
+    match piece {
+      some(p) -> all.push(p)
+      none -> break
+    }
+  }
+  f.close()
+  print("by {max}: {all.join("|")}")
+}
+
+fn main() -> ! {
+  let dir = os.args()[1]
+  say("argument", os.args()[0])
+  say("variable", env.get("CITY") ?? "")
+  said("line 1", io.read_line())
+  said("line 2", io.read_line())
+  said("line 3", io.read_line())
+
+  let bad = "one\nMontr".to_bytes() + byte(0xE9) + "al\nthree\n".to_bytes()
+  fs.write_bytes("{dir}/bad", bad)
+  match fs.read("{dir}/bad") {
+    ok(t) -> say("file", t)
+    err(e) -> print("file: {e.message.replace(dir, "FILE")}")
+  }
+  print("bytes: {fs.read_bytes("{dir}/bad") == bad} {fs.read_raw("{dir}/bad") == bad}")
+  let f = fs.open("{dir}/bad")
+  said("first", f.read_line())
+  said("second", f.read_line())
+  said("third", f.read_line())
+  f.close()
+
+  fs.write("{dir}/good", "aé€😀z")
+  for max in 1..7 {
+    pieces("{dir}/good", max)
+  }
+  pieces("{dir}/bad", 100)
+  fs.write_bytes("{dir}/cut", "ab".to_bytes() + byte(0xE2) + byte(0x82))
+  pieces("{dir}/cut", 100)
+  fs.write_bytes("{dir}/odd", byte(0xE2) + "ab".to_bytes())
+  pieces("{dir}/odd", 1)
+
+  // A letter over the edge of the buffer files are read through.
+  let long = "x".repeat(65_535) + "é" + "y".repeat(65_535) + "€"
+  fs.write("{dir}/long", long)
+  let g = fs.open("{dir}/long")
+  var back = ""
+  while true {
+    match g.read_chunk(1 << 20)? {
+      some(p) -> back = back + p
+      none -> break
+    }
+  }
+  g.close()
+  print("long: {back == long}")
+
+  let l = net.listen(0) ?? panic("no port")
+  let port = l.port
+  l.close_listener()
+  spawn serve(port)
+  time.sleep(200)
+  let c = net.connect("127.0.0.1", port)
+  let e = byte(0xE9)
+  let _ = c.write_bytes("POST /a/".to_bytes() + e + "?q=".to_bytes() + e + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\nX-City: Montr".to_bytes() + e + "al\r\nCookie: c=".to_bytes() + e + "\r\nContent-Length: 2\r\n\r\n".to_bytes() + e + e)
+  print((c.read() ?? "").slice(0, 15))
+  c.close()
+
+  let old = net.listen(0) ?? panic("no port")
+  spawn old_server(old)
+  let got = http.get("http://127.0.0.1:{old.port}/")
+  say("answer {got.code}", got.header_of("X-City") ?? "")
+}

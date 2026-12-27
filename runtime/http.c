@@ -24,6 +24,8 @@ CONST_STR(S_OPTIONS, "OPTIONS");
 CONST_STR(S_HTTP11, "HTTP/1.1");
 CONST_STR(S_HTTP10, "HTTP/1.0");
 
+BxStr *bx_text_from(const char *p, int64_t n); // url.c
+
 static BxStr *intern(const char *p, int64_t n) {
 #define TRY(s)                                                                                    \
     if (n == s.len && memcmp(p, s.data, (size_t)n) == 0) return (BxStr *)&s;
@@ -128,10 +130,10 @@ void *bx_http_parse_head(const BxStr *buf, int64_t end) {
     l->items[0] = intern(p, sp1 - p);
     const char *q = memchr(t, '?', (size_t)(sp2 - t));
     if (q) {
-        l->items[1] = bx_str_from(t, q - t);
-        l->items[2] = bx_str_from(q + 1, sp2 - q - 1);
+        l->items[1] = bx_text_from(t, q - t);
+        l->items[2] = bx_text_from(q + 1, sp2 - q - 1);
     } else {
-        l->items[1] = bx_str_from(t, sp2 - t);
+        l->items[1] = bx_text_from(t, sp2 - t);
         l->items[2] = bx_str_from("", 0);
     }
     l->items[3] = intern(ver, 8);
@@ -333,4 +335,12 @@ BxStr *bx_http_bytes(const BxStr *s, int64_t from, int64_t to) {
     if (to < from) to = from;
     if (from == 0 && to == s->len) return bx_retain((void *)s);
     return bx_str_from(s->data + from, to - from);
+}
+
+// The same as text: the head of a request or an answer, where bytes that
+// aren't UTF-8 become U+FFFD.
+BxStr *bx_http_text(const BxStr *s, int64_t from, int64_t to) {
+    if (from < 0) from = 0;
+    if (to > s->len) to = s->len;
+    return from < to ? bx_text_from(s->data + from, to - from) : bx_str_from("", 0);
 }

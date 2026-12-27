@@ -42,6 +42,22 @@ static BxStr *readable(const char *p, int64_t n) {
     return bx_utf8_valid((const unsigned char *)p, n) ? bx_str_from(p, n) : repaired(p, n);
 }
 
+// The same, for the bytes the system gives: arguments, variables, names.
+BxStr *bx_text_from(const char *p, int64_t n) { return readable(p, n); }
+
+// How many of the n bytes at `p` hold whole letters: fewer than n when the
+// last letter is cut, and its other bytes may still come.
+int64_t bx_text_whole(const char *p, int64_t n) {
+    for (int64_t back = 1; back <= 3 && back <= n; back++) {
+        unsigned char c = (unsigned char)p[n - back];
+        if (c < 0x80) return n;
+        if (c < 0xC0) continue; // the inside of a letter
+        int64_t size = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2;
+        return size > back ? n - back : n;
+    }
+    return n;
+}
+
 static int digit(char c) {
     return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
