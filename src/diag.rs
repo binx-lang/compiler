@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -29,16 +29,61 @@ pub struct Diag {
 impl Diag {
     pub fn new(msg: impl Into<String>, span: Span) -> Self {
         Diag {
-            msg: msg.into(),
+            msg: without_folders(msg.into(), ""),
             span,
             help: None,
         }
     }
 
     pub fn help(mut self, help: impl Into<String>) -> Self {
-        self.help = Some(help.into());
+        self.help = Some(without_folders(help.into(), &self.msg));
         self
     }
+}
+
+/// The modules in folders that a message names, by its short name for each:
+/// `order` for `models$$order`, as the file that imports it calls it. When
+/// two would read the same, with their folders: `models.order` and
+/// `old.order` (or when `before`, the message this help follows, has it so).
+fn without_folders(text: String, before: &str) -> String {
+    const IN_FOLDER: &str = "$$"; // imports::IN_FOLDER
+    if !text.contains(IN_FOLDER) {
+        return text;
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut parts: Vec<&str> = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let inside = rest.starts_with(|c| word(c) || c == '$');
+        let end = rest
+            .find(|c| (word(c) || c == '$') != inside)
+            .unwrap_or(rest.len());
+        parts.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    // (PostgreSQL quotes with `$$` too, never between two letters.)
+    let is_module = |p: &str| {
+        p.split_once(IN_FOLDER)
+            .is_some_and(|(a, b)| a.ends_with(word) && b.starts_with(word))
+    };
+    fn short(p: &str) -> &str {
+        p.rsplit(IN_FOLDER).next().unwrap_or(p)
+    }
+    let mut out = String::with_capacity(text.len());
+    for p in &parts {
+        if !is_module(p) {
+            out.push_str(p);
+            continue;
+        }
+        let whole = p.replace(IN_FOLDER, ".");
+        let same = |q: &&str| q != p && is_module(q) && short(q) == short(p);
+        if parts.iter().any(same) || before.contains(&whole) {
+            out.push_str(&whole);
+        } else {
+            out.push_str(short(p));
+        }
+    }
+    out
 }
 
 /// 1-based line and column (in characters) of a byte offset, by scanning:
@@ -166,6 +211,8 @@ pub struct SourceMap {
     /// For each offset where an expression starts, where the longest one
     /// starting there ends: what a runtime error underlines.
     ends: std::collections::HashMap<usize, usize>,
+    /// The project's folder, if there is one.
+    pub top: Option<std::path::PathBuf>,
 }
 
 impl SourceMap {
@@ -210,13 +257,27 @@ impl SourceMap {
         f.text.get(a..b.min(f.text.len())).unwrap_or("")
     }
 
+    /// A file as a program that's running names it: `models/order.bx`, from
+    /// the folder of the main file or the project's, and never this
+    /// computer's own folders.
+    fn short_path(&self, f: &SourceFile) -> String {
+        let path = std::path::Path::new(&f.path);
+        let main = self.files.first().map(|m| std::path::Path::new(&m.path));
+        let bases = [main.and_then(|m| m.parent()), self.top.as_deref()];
+        let inside = bases.into_iter().flatten().find_map(|b| {
+            path.strip_prefix(b).ok().filter(|p| {
+                p.components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+            })
+        });
+        let name = path.file_name().map_or(path, std::path::Path::new);
+        inside.unwrap_or(name).display().to_string()
+    }
+
     pub fn location(&self, offset: usize) -> String {
         let f = self.file_at(offset);
         let line = f.line_of(offset - f.base);
-        let name = std::path::Path::new(&f.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&f.path);
+        let name = self.short_path(f);
         format!("{name}:{line}")
     }
 
@@ -240,11 +301,8 @@ impl SourceMap {
             span: Span::new(local, local + word),
             help: help.map(str::to_string),
         };
-        let name = std::path::Path::new(&f.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&f.path);
-        let text = f.render(&d, name, false);
+        let name = self.short_path(f);
+        let text = f.render(&d, &name, false);
         // Without the "error: ..." line: the runtime prints its own.
         text.split_once('\n')
             .map_or(text.clone(), |(_, rest)| rest.to_string())
@@ -309,6 +367,19 @@ impl SourceMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_module_in_a_folder_is_named_shortly() {
+        let say = |t: &str, before: &str| without_folders(t.to_string(), before);
+        assert_eq!(say("`models$$order.Order`", ""), "`order.Order`");
+        assert_eq!(say("a$$b$$c.f and a$$b$$c.g", ""), "c.f and c.g");
+        assert_eq!(say("a$$x.T, not b$$x.T", ""), "a.x.T, not b.x.T");
+        assert_eq!(say("use b$$x.T", "a.x.T, not b.x.T"), "use b.x.T");
+        assert_eq!(
+            say("costs $$5, é$$ or $$body$$", ""),
+            "costs $$5, é$$ or $$body$$"
+        );
+    }
 
     #[test]
     fn line_of_agrees_with_line_col() {

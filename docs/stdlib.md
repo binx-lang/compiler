@@ -1348,15 +1348,15 @@ import sqlite
 fn main() -> ! {
   let db = sqlite.open("shop.db")
   db.run("create table if not exists orders (id integer primary key, city text, cents integer)")
-  let id = db.insert("insert into orders (city, cents) values (?, ?)", ["Montréal", "1295"])
+  let city = "Montréal"
+  let id = db.insert("insert into orders (city, cents) values ({city}, {1295})")
   print("order {id}")
-  for row in db.query("select * from orders where cents > ?", ["500"]) {
-    print("{row.string("city") ?? ""}: {row.int("cents") ?? 0}")
-  }
+  let cities: List[String] = db.query("select city from orders where cents > {500}")
+  print(cities.join(", "))
 }
 ```
 
-SQLite 3.55.0 is built into BinX (with JSON, full-text search FTS5, R-trees and math functions), so there's nothing to install. Values always go as `?`, never pasted into the SQL. Every failure comes back as its kind (`Conflict` for a duplicate, `Invalid` for a NOT NULL or CHECK, `NotFound` for a missing file...), with SQLite's code in `e.fields["code"]`. It has transactions, savepoints, prepared statements, backups, time limits, cancelling, and pools shared by many processes. Everything is in the [SQLite guide](sqlite.md).
+SQLite 3.55.0 is built into BinX (with JSON, full-text search FTS5, R-trees and math functions), so there's nothing to install. Rows fill [your own types](databases.md#rows-that-fill-a-type), and a `{value}` in the SQL is sent apart from it, never pasted in. Every failure comes back as its kind (`Conflict` for a duplicate, `Invalid` for a NOT NULL or CHECK, `NotFound` for a missing file...), with SQLite's code in `e.fields["code"]`. It has transactions, savepoints, prepared statements, backups, time limits, cancelling, and pools shared by many processes. Everything is in the [SQLite guide](sqlite.md).
 
 ## `traps`: notice who shouldn't be there
 

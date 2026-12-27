@@ -217,6 +217,123 @@ error: `test` is a field holding a function, which can't be called directly yet
   = help: store it in a variable first, then call that: `let test = adult.test`, then `test(...)`
 ```
 
+## Databases
+
+### this gives a list of rows, and User is wanted here
+
+```binx
+import sqlite
+
+type User {
+  id: Int
+  name: String
+}
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let user: User = db.query("select id, name from users")
+  print(user.name)
+}
+```
+
+```text
+error: this gives a list of rows, and User is wanted here
+  --> app.bx:10:20
+   |
+10 |   let user: User = db.query("select id, name from users")
+   |                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: a list is `List[User]`; for one row, call `one`
+```
+
+### this gives one row, and List[User] is wanted here
+
+```binx
+import sqlite
+
+type User {
+  id: Int
+  name: String
+}
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let users: List[User] = db.one("select id, name from users")
+  print("{users.len()}")
+}
+```
+
+```text
+error: this gives one row, and List[User] is wanted here
+  --> app.bx:10:27
+   |
+10 |   let users: List[User] = db.one("select id, name from users")
+   |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: for a list, call `query`
+```
+
+### this value is inside quotes, where the database reads only text
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let city = "Laval"
+  let _ = db.exec("delete from orders where city = '{city}'")
+}
+```
+
+```text
+error: this value is inside quotes, where the database reads only text
+ --> app.bx:6:54
+  |
+6 |   let _ = db.exec("delete from orders where city = '{city}'")
+  |                                                      ^^^^
+  = help: take the quotes away: `where city = {city}`; for a part of a text, build it first: `let start = "{name}%"`, then `where name like {start}`
+```
+
+### a value can't go after `order by`: the database needs a name there
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let by = "name"
+  let rows = db.query("select id, name from users order by {by}")
+  print("{rows.len()}")
+}
+```
+
+```text
+error: a value can't go after `order by`: the database needs a name there
+ --> app.bx:6:61
+  |
+6 |   let rows = db.query("select id, name from users order by {by}")
+  |                                                             ^^
+  = help: write the name in the SQL. To choose between some, take a text of your own for each (`let order = if newest { "id desc" } else { "id" }`) and give the list of values too: then every `{...}` is part of the SQL, and the values go in the list (`?`)
+```
+
+### the SQL has a `?`, but `exec` got no list of values
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let _ = db.exec("delete from orders where id = ?")
+}
+```
+
+```text
+error: the SQL has a `?`, but `exec` got no list of values
+ --> app.bx:5:19
+  |
+5 |   let _ = db.exec("delete from orders where id = ?")
+  |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: put the value where it goes, `where city = {city}`, or give the list after the SQL
+```
+
 ## Types and functions
 
 ### this number doesn't fit in a Decimal
@@ -803,7 +920,7 @@ error: there is no setting `@fast`
   |
 1 | @fast
   |  ^^^^
-  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), and `@trusted` (its answer counts as such text)
+  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills(blocks)` and `@values(params, postgres)` for a database driver
 ```
 
 ### `@unchecked` doesn't know `speed`
@@ -6246,8 +6363,8 @@ error: method `P.a` is defined twice
 type P {
   n: Int
 
-  fn make() -> P {
-    P(1)
+  var fn make(n: Int) {
+    self.n = n
   }
 }
 
@@ -6257,11 +6374,159 @@ fn main() {
 
 ```text
 error: the method `make` must take `self` first
- --> app.bx:4:11
+ --> app.bx:4:15
   |
-4 |   fn make() -> P {
-  |           ^
-  = help: write `fn make(self, ...)`: `self` is the `P` it's called on. A function that doesn't need one belongs outside the type
+4 |   var fn make(n: Int) {
+  |               ^
+  = help: write `var fn make(self, ...)`: `self` is the `P` it changes
+```
+
+### `total` has no `self`
+
+```binx
+type Order {
+  cents: Int
+
+  fn total() -> Int {
+    self.cents
+  }
+}
+
+fn main() {
+  print("{Order(5).cents}")
+}
+```
+
+```text
+error: `total` has no `self`
+ --> app.bx:5:5
+  |
+5 |     self.cents
+  |     ^^^^
+  = help: to use the value it's called on, give it `self` first: `fn total(self)`; without it, `total` is a function of the type
+```
+
+### the type `Order` has no function `fnd`
+
+```binx
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{Order.fnd(1).id}")
+}
+```
+
+```text
+error: the type `Order` has no function `fnd`
+  --> app.bx:10:17
+   |
+10 |   print("{Order.fnd(1).id}")
+   |                 ^^^
+   = help: did you mean `Order.find`?
+```
+
+### `total` is a method: it's called on a value, not on the type `Order`
+
+```binx
+type Order {
+  cents: Int
+
+  fn total(self) -> Int {
+    self.cents
+  }
+}
+
+fn main() {
+  print("{Order.total()}")
+}
+```
+
+```text
+error: `total` is a method: it's called on a value, not on the type `Order`
+  --> app.bx:10:17
+   |
+10 |   print("{Order.total()}")
+   |                 ^^^^^
+   = help: call it on a `Order` you have, like `order.total(...)`
+```
+
+### `find` is a function of the type `Order`, not of a value
+
+```binx
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{Order(1).find(2).id}")
+}
+```
+
+```text
+error: `find` is a function of the type `Order`, not of a value
+  --> app.bx:10:20
+   |
+10 |   print("{Order(1).find(2).id}")
+   |                    ^^^^
+   = help: call it on the type: `Order.find(...)`; to use the value inside it, give it `self` first: `fn find(self, ...)`
+```
+
+### `find` is a function of the type `Order`
+
+```binx
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{find(2).id}")
+}
+```
+
+```text
+error: `find` is a function of the type `Order`
+  --> app.bx:10:11
+   |
+10 |   print("{find(2).id}")
+   |           ^^^^
+   = help: say so: `Order.find(...)`
+```
+
+### a case is written without `Status.`
+
+```binx
+enum Status {
+  Paid
+  Open
+}
+
+fn main() {
+  let now = Status.Paid
+  dump(now)
+}
+```
+
+```text
+error: a case is written without `Status.`
+ --> app.bx:7:20
+  |
+7 |   let now = Status.Paid
+  |                    ^^^^
+  = help: write `Paid`
 ```
 
 ### a field comes after a method

@@ -15,6 +15,7 @@ mod check;
 mod closures;
 mod codegen;
 mod consts;
+mod dbcheck;
 mod decimal;
 mod defaults;
 mod diag;
@@ -44,15 +45,19 @@ mod permissions;
 mod pkg;
 mod profile;
 mod protoc;
+mod query;
 mod records;
 mod regprio;
 mod repl;
 mod report;
+mod rows;
 mod sbom;
+mod schema;
 mod settings;
 mod sha256;
 mod signing;
 mod skills;
+mod sql;
 mod stdlib;
 mod tags;
 mod target;
@@ -496,6 +501,10 @@ struct Loaded {
     packages: Vec<(String, Vec<String>)>,
     /// binx.behaviour, and what happens outside it.
     behaviour: Option<(behaviour::Behaviour, behaviour::Mode)>,
+    /// The mistakes in your SQL (dbcheck.rs), and whether they stop the
+    /// build.
+    sql_mistakes: Vec<diag::Diag>,
+    sql_mode: dbcheck::Mode,
 }
 
 /// binx.json's rules about what the program may do: packages reaching
@@ -607,6 +616,15 @@ fn enforce_rules(l: &Loaded) {
             .help(help.to_string());
             eprint!("{}", l.sm.render(&d, color));
             errors += 1;
+        }
+    }
+    for d in &l.sql_mistakes {
+        let text = l.sm.render(d, color);
+        if l.sql_mode == dbcheck::Mode::Error {
+            eprint!("{text}");
+            errors += 1;
+        } else {
+            eprint!("{}", text.replacen("error", "warning", 1));
         }
     }
     if errors > 0 {
@@ -738,7 +756,10 @@ fn permissions_report(l: &Loaded) {
 /// A setting that changes what's accepted, not what the program does.
 fn for_the_check(a: &ast::Attr) -> bool {
     let code = owntext::KINDS.iter().any(|(k, _)| *k == a.name);
-    code || matches!(a.name.as_str(), "ignorable" | "trusted")
+    code || matches!(
+        a.name.as_str(),
+        "ignorable" | "trusted" | "fills" | "values"
+    )
 }
 
 fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
@@ -773,7 +794,11 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
         let name = if f.module.is_empty() {
             f.shown()
         } else {
-            format!("{}.{}", f.module.replace('$', "."), f.shown())
+            format!(
+                "{}.{}",
+                f.module.replace(imports::IN_FOLDER, ".").replace('$', "."),
+                f.shown()
+            )
         };
         // (`@ignorable` and `@sql` change what's accepted, not what the
         // program does.)
@@ -1108,7 +1133,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         .filter(|f| !f.is_extern)
         .map(|f| {
             let sym = check::symbol(&f.module, &f.name, false);
-            let shown = check::qualify(&f.module, &f.name).replace('$', ".");
+            let shown = check::qualify(&f.module, &f.name)
+                .replace(imports::IN_FOLDER, ".")
+                .replace('$', ".");
             (sym.trim_start_matches('_').to_string(), shown)
         })
         .collect();
@@ -1193,6 +1220,64 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
     }
 }
 
+/// The file itself, however it was reached.
+fn real(file: &Path) -> PathBuf {
+    file.canonicalize().unwrap_or_else(|_| file.to_path_buf())
+}
+
+/// What a file of your own (or of a package) is called program-wide: `shapes`
+/// next to the program's main file, `models$$order` in a folder.
+fn module_name(file: &Path, main: &Path, top: &Path, yours: bool) -> String {
+    let whole = |p: &Path| {
+        real(if p.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            p
+        })
+    };
+    let at = whole(file.parent().unwrap_or(Path::new("")));
+    let mut parts: Vec<String> = [main, top]
+        .iter()
+        .skip(usize::from(!yours))
+        .find_map(|base| at.strip_prefix(whole(base)).ok())
+        .unwrap_or(Path::new(""))
+        .components()
+        .map(|c| {
+            c.as_os_str()
+                .to_string_lossy()
+                .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        })
+        .collect();
+    parts.push(
+        file.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    );
+    parts.join(imports::IN_FOLDER)
+}
+
+/// The project's folder, for messages and for the files an editor has open:
+/// the start of `path` when that's how it was reached, otherwise from the
+/// current folder when it's in it.
+fn as_written(top: &Path, path: &Path) -> PathBuf {
+    let whole = |p: &Path| {
+        real(if p.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            p
+        })
+    };
+    if let Some(a) = path.ancestors().skip(1).find(|a| whole(a) == top) {
+        return a.to_path_buf();
+    }
+    let here = std::env::current_dir().and_then(|d| d.canonicalize());
+    match here {
+        Ok(d) if !path.is_absolute() => top.strip_prefix(d).unwrap_or(top).to_path_buf(),
+        _ => top.to_path_buf(),
+    }
+}
+
 /// Why a program didn't load: a message (no file, a bad binx.json), the
 /// first error in the code, or names using reserved words (all of them).
 enum LoadError {
@@ -1215,6 +1300,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         consts: Vec::new(),
         imports: HashMap::new(),
         import_spans: HashMap::new(),
+        listed_spans: HashSet::new(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
         named: HashMap::new(),
@@ -1233,19 +1319,23 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // None for your own code)
     let mut queue = vec![(
         String::new(),
-        path.display().to_string(),
+        path.to_path_buf(),
         root,
         false,
         None::<usize>,
     )];
+    // Your modules and the packages' own: file -> its name program-wide.
+    let mut files: HashMap<PathBuf, String> = HashMap::new();
+    let is_file = |p: &Path| edits.contains_key(p) || p.is_file();
     let mut next_id = 0;
     let mut split = Vec::new();
     // What your code and each package reach outside the program, from
     // their imports (src/permissions.rs).
     let mut uses: Vec<permissions::Use> = Vec::new();
 
-    while let Some((name, shown, text, is_std, ctx)) = queue.pop() {
-        let base = sm.add(shown, text.clone());
+    sm.top = project.as_ref().map(|p| as_written(&p.dir, path));
+    while let Some((name, file, text, is_std, ctx)) = queue.pop() {
+        let base = sm.add(file.display().to_string(), text.clone());
         let toks = match lexer::lex(&text, base) {
             Ok(t) => t,
             Err(d) => return Err(LoadError::Diag(sm, d)),
@@ -1290,13 +1380,38 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         }
         let mut imports = Vec::new();
         let mut spans = Vec::new();
-        let (deps, here) = match (ctx, &project) {
+        // Next to this file first, then in the project's folder.
+        let here = file.parent().unwrap_or(Path::new("")).to_path_buf();
+        let (deps, top) = match (ctx, &project) {
             (Some(i), Some(p)) => (&p.pkgs[i].deps, p.pkgs[i].dir.clone()),
-            (None, Some(p)) => (&p.deps, dir.clone()),
+            (None, Some(p)) => (&p.deps, sm.top.clone().unwrap_or(p.dir.clone())),
             _ => (&no_deps, dir.clone()),
         };
         let mut globals: HashMap<String, String> = HashMap::new();
-        for import in module.imports {
+        let mut waiting: Vec<ast::Import> = module.imports;
+        waiting.reverse();
+        while let Some(import) = waiting.pop() {
+            let named = |n: &str| STD.iter().any(|(s, _)| *s == n) || deps.contains_key(n);
+            let mut found = None;
+            if !is_std && !(import.folders.is_empty() && named(&import.module)) {
+                match imports::find(&import, &[&here, &top], &is_file) {
+                    Ok(imports::Found::File(f)) => found = Some(f),
+                    Ok(imports::Found::Each(each)) => {
+                        waiting.extend(each.into_iter().rev());
+                        continue;
+                    }
+                    Ok(imports::Found::Nothing) => {}
+                    // `import money.rates`, money being a package.
+                    Err(d) if import.folders.first().is_some_and(|f| deps.contains_key(f)) => {
+                        let name = &import.folders[0];
+                        let d = diag::Diag::new(d.msg, d.span).help(format!(
+                            "`{name}` is a package, used through its own file: write `import {name}`"
+                        ));
+                        return Err(LoadError::Diag(sm, d));
+                    }
+                    Err(d) => return Err(LoadError::Diag(sm, d)),
+                }
+            }
             if let Err(d) = imports::once(&import, &imports) {
                 return Err(LoadError::Diag(sm, d));
             }
@@ -1310,9 +1425,16 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                         .map(|(n, s)| (n.clone(), written.clone(), *s)),
                 );
             }
+            let in_folder = !import.folders.is_empty();
             let imp = import.module;
-            spans.push((written.clone(), span));
-            if !is_std && STD.iter().any(|(n, _)| *n == imp) {
+            // (A type from a folder's braces is reported by its own name.)
+            if !import.listed || import.names.is_empty() {
+                spans.push((written.clone(), span));
+            }
+            if import.listed {
+                prog.listed_spans.insert(span);
+            }
+            if !is_std && !in_folder && STD.iter().any(|(n, _)| *n == imp) {
                 if let Some(kind) = permissions::of_import(&imp) {
                     let owner = match (ctx, &project) {
                         (Some(i), Some(p)) => Some(p.pkgs[i].name.clone()),
@@ -1327,9 +1449,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 }
             }
             // Where `import imp` leads: (module name, file to read, its package).
-            let target = if STD.iter().any(|(n, _)| *n == imp) {
+            let target = if !in_folder && STD.iter().any(|(n, _)| *n == imp) {
                 None
-            } else if let Some(&j) = deps.get(&imp) {
+            } else if let Some(&j) = deps.get(&imp).filter(|_| !in_folder) {
                 let p = &project.as_ref().expect("deps come from a project").pkgs[j];
                 if here.join(format!("{imp}.bx")).is_file() {
                     return Err(LoadError::Diag(sm, diag::Diag::new(format!("`{imp}` is both a package in binx.json and the file {imp}.bx here"), span)
@@ -1341,28 +1463,38 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                     Some(j),
                 ))
             } else {
-                let global = match ctx {
-                    Some(i) => {
+                let file = found.unwrap_or_else(|| here.join(format!("{imp}.bx")));
+                let known = files.get(&real(&file)).cloned();
+                let own = module_name(&file, &dir, &top, ctx.is_none());
+                let global = match (known, ctx) {
+                    (Some(known), _) => known,
+                    (None, Some(i)) => {
                         let pname = &project.as_ref().expect("in a package").pkgs[i].name;
-                        if imp == *pname {
+                        if own == *pname {
                             pname.clone()
                         } else {
-                            format!("{pname}${imp}")
+                            format!("{pname}${own}")
                         }
                     }
-                    None => {
+                    (None, None) => {
                         if let Some(p) = project
                             .as_ref()
-                            .and_then(|p| p.pkgs.iter().find(|p| p.name == imp))
+                            .and_then(|p| p.pkgs.iter().find(|p| p.name == own))
                         {
                             return Err(LoadError::Diag(sm, diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
                                     .help(format!("rename {imp}.bx, or add the package to binx.json to use it (it is in {})", p.dir.display()))),
                             );
                         }
-                        imp.clone()
+                        // src/order.bx and order.bx in one program.
+                        let mut name = own;
+                        while files.values().any(|t| *t == name) {
+                            name = format!("top{}{name}", imports::IN_FOLDER);
+                        }
+                        name
                     }
                 };
-                Some((global, here.join(format!("{imp}.bx")), ctx))
+                files.insert(real(&file), global.clone());
+                Some((global, file, ctx))
             };
             let global = target.as_ref().map_or(imp.clone(), |t| t.0.clone());
             // The same module twice (`import math` and `import math as m`).
@@ -1386,7 +1518,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                             .1;
                         queue.push((
                             imp.clone(),
-                            format!("<std>/{imp}.bx"),
+                            PathBuf::from(format!("<std>/{imp}.bx")),
                             src.to_string(),
                             true,
                             None,
@@ -1397,7 +1529,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                             if owner.is_some() {
                                 pkg_modules.insert(global.clone());
                             }
-                            queue.push((global, file.display().to_string(), src, false, owner))
+                            queue.push((global, file, src, false, owner))
                         }
                         Err(_) => {
                             let pkgs = if deps.is_empty() {
@@ -1442,7 +1574,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             .iter()
             .map(|f| f.module.clone())
             .filter(|m| {
-                !m.is_empty() && !STD.iter().any(|(n, _)| n == m) && !pkg_modules.contains(m)
+                !m.is_empty()
+                    && !STD.iter().any(|(n, _)| n == m)
+                    && !pkg_modules.contains(m)
+                    && !m.contains(imports::IN_FOLDER)
             })
             .collect();
     }
@@ -1479,10 +1614,21 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     // `catch`, and failures passed up by themselves: rewritten into
     // `match` and `?`, then checked again, keeping the first warnings.
     // Closures become functions and structs (closures.rs).
+    // Database rows that fill a type, and values inside the SQL (rows.rs).
+    let database = match &project {
+        Some(p) => p.database.clone(),
+        None => dbcheck::Settings::by_default(&dir),
+    };
+    let own = |m: &str| !STD.iter().any(|(n, _)| *n == m) && !pkg_modules.contains(m);
+    let sql_mistakes = match dbcheck::mistakes(&checked, &sm, &database, &own) {
+        Ok(all) => all,
+        Err(e) => return Err(LoadError::Message(e)),
+    };
+    let rows = rows::lower(&mut prog, &checked, &mut next_id);
     let closures = closures::lower(&mut prog, &checked, &mut next_id);
     // List tools and `==` that need code for each type (lists.rs).
     let lists = lists::lower(&mut prog, &checked, &mut next_id);
-    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists {
+    if check::lower_failures(&mut prog, &checked, &mut next_id) | closures | lists | rows {
         let unused = std::mem::take(&mut checked.unused);
         checked = match check::check(&prog, next_id) {
             Ok(c) => c,
@@ -1551,6 +1697,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 .collect()
         }),
         behaviour: project.as_ref().and_then(|p| p.behaviour.clone()),
+        sql_mistakes,
+        sql_mode: database.check,
     })
 }
 

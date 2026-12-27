@@ -1,0 +1,427 @@
+//! Database rows that fill a type, values inside the SQL, and the SQL
+//! checked against the project's migrations (rows.rs, sql.rs, schema.rs,
+//! query.rs, dbcheck.rs).
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+struct Project(PathBuf);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const TABLES: &str = "-- migrate: up
+create table users (
+  id integer primary key,
+  name text not null,
+  city text,
+  age integer not null default 0,
+  joined timestamp not null default current_timestamp
+);
+-- migrate: down
+drop table users;
+";
+
+impl Project {
+    /// `setting` goes in binx.json; `files` are written too.
+    fn new(name: &str, setting: &str, files: &[(&str, &str)]) -> Project {
+        let d = std::env::temp_dir().join(format!("binx-database-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let p = Project(d);
+        p.write("binx.json", &format!("{{\"name\": \"app\"{setting}}}\n"));
+        for (f, text) in files {
+            p.write(f, text);
+        }
+        p
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// (it worked, stdout, stderr)
+    fn binx(&self, args: &[&str]) -> (bool, String, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(args)
+            .current_dir(&self.0)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (o.status.success(), text(&o.stdout), text(&o.stderr))
+    }
+
+    /// The program with `body` in a function that has a database, checked:
+    /// "" when it's right, or the message, `[what it points at]` and the
+    /// help.
+    fn says(&self, body: &str) -> String {
+        self.write("main.bx", &program(body));
+        let (ok, _, err) = self.binx(&["check", "main.bx"]);
+        if ok {
+            assert_eq!(err, "ok: main.bx\n", "{body}");
+            return String::new();
+        }
+        short(&err)
+    }
+}
+
+fn program(body: &str) -> String {
+    format!(
+        "import sqlite\nimport time\n
+type User {{\n  id: Int\n  name: String\n}}
+type Odd {{\n  id: Int\n  how: fn(Int) -> Int\n}}
+type Bare {{\n}}
+type Late {{\n  id: Int\n  level: Int = 1\n}}
+type Seen {{\n  city: String?\n  joined: time.Time\n}}
+fn go(db: sqlite.Conn, city: String, n: Int, maybe: String?, ids: List[Int], f: fn(Int) -> Int) -> ! {{\n{body}\n}}
+fn main() -> ! {{
+  go(sqlite.open(\":memory:\"), \"Laval\", 1, none, [], fn(x) => x)
+  print(\"{{User(1, \"a\").id}} {{Odd(1, fn(x) => x).id}} {{Late(1).level}} {{Seen(none, time.now()).city ?? \"\"}}\")
+  let _ = Bare()
+}}\n"
+    )
+}
+
+/// `message [pointed at] help`, from an error as it's shown.
+fn short(err: &str) -> String {
+    let lines: Vec<&str> = err.lines().collect();
+    let msg = lines.first().copied().unwrap_or_default();
+    let help = lines.iter().find_map(|l| l.trim().strip_prefix("= help: "));
+    let carets = lines.iter().position(|l| l.contains('^')).unwrap_or(0);
+    let mut pointed = String::new();
+    if carets > 0 {
+        let from = lines[carets].chars().position(|c| c == '^').unwrap();
+        let len = lines[carets].chars().filter(|c| *c == '^').count();
+        pointed = lines[carets - 1].chars().skip(from).take(len).collect();
+    }
+    let msg = msg.trim_start_matches("error: ");
+    format!("{msg} [{pointed}] {}", help.unwrap_or_default())
+}
+
+const QUERY: &str = "  let u: List[User] = db.query(\"SQL\")\n  print(\"{u.len()}\")";
+
+fn query(sql: &str) -> String {
+    QUERY.replace("SQL", sql)
+}
+
+const TYPED: &str = "inserted 1
+changed 1
+1 Ana Montréal 12.50 true 2026-12-26T10:30:00Z admin+fr 7
+  Rue Rachel, Montréal
+2 Robert'); drop table users; -- - 3 false 2026-12-26T10:30:00Z admin+fr 7
+  no address
+Ana
+";
+
+#[test]
+fn rows_fill_types_and_values_stay_values() {
+    let p = Project::new(
+        "typed",
+        "",
+        &[("typed.bx", include_str!("database/typed.bx"))],
+    );
+    let (ok, out, err) = p.binx(&["run", "typed.bx"]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with(TYPED), "{out}");
+    let rest: Vec<&str> = out[TYPED.len()..].lines().collect();
+    assert!(rest[0].contains("no row"), "{out}");
+    assert_eq!(
+        rest[1..=9],
+        [
+            "7",
+            "nobody",
+            "2 Robert'); drop table users; -- | Ana",
+            "2",
+            "0",
+            "1",
+            "Robert'); drop table users; --",
+            "1",
+            rest[9]
+        ]
+    );
+    assert!(
+        rest[9].contains("\"name\"") && rest[9].contains("NULL"),
+        "{out}"
+    );
+    assert_eq!(rest[10], "?");
+    assert!(
+        rest[11].contains("no column \"name\"") && rest[12] == "0",
+        "{out}"
+    );
+    // The other ways to build it say the same.
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "typed.bx"])
+        .current_dir(&p.0)
+        .env("BINX_LLVM", "0")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), out);
+}
+
+#[test]
+fn what_cant_fill_a_type_or_be_a_value_is_said() {
+    // No migrations here: this is about the types alone.
+    let p = Project::new("types", "", &[]);
+    for (body, says) in [
+        (
+            "  let u: User = db.query(\"select id, name from users\")\n  print(u.name)",
+            "this gives a list of rows, and User is wanted here [db.query(\"select id, name from users\")] a list is `List[User]`; for one row, call `one`",
+        ),
+        (
+            "  let u: List[User] = db.one(\"select id, name from users\")\n  print(\"{u.len()}\")",
+            "this gives one row, and List[User] is wanted here [db.one(\"select id, name from users\")] for a list, call `query`",
+        ),
+        (
+            "  let u: Odd = db.one(\"select id, how from users\")\n  print(\"{u.id}\")",
+            "`Odd.how` can't be read from a column: it's fn(Int) -> Int [db.one(\"select id, how from users\")] a field can be text,",
+        ),
+        (
+            "  let u: Bare = db.one(\"select id from users\")\n  let _ = u",
+            "Bare has no fields to fill [db.one(\"select id from users\")] give it a field",
+        ),
+        (
+            "  let u: fn(Int) -> Int = db.one(\"select id from users\")\n  print(\"{u(1)}\")",
+            "a row can't be read as fn(Int) -> Int [db.one(\"select id from users\")] ask for a type of yours",
+        ),
+        (
+            "  let _ = db.exec(\"delete from users where id = {f}\")",
+            "fn(Int) -> Int can't be a value in SQL [f] a value is text,",
+        ),
+        (
+            "  let _ = db.exec(\"delete from users where name = '{city}'\")",
+            "this value is inside quotes, where the database reads only text [city] take the quotes away",
+        ),
+        (
+            "  let _ = db.exec(\"delete from {city}\")",
+            "a value can't go where a table's name goes: the database needs a name there [city] write the name in the SQL.",
+        ),
+        (
+            "  let _ = db.exec(\"delete from users where id = ?\")",
+            "the SQL has a `?`, but `exec` got no list of values",
+        ),
+        (
+            "  let sql = \"delete from users\"\n  let _ = db.exec(sql)",
+            "`exec` needs its list of values here, since the SQL isn't written in the call",
+        ),
+    ] {
+        let got = p.says(body);
+        assert!(got.starts_with(says), "{body}\n  {got}\n  wanted {says}");
+    }
+    // Without migrations, only what the query itself names is compared.
+    assert_eq!(p.says(&query("select id, name from anything")), "");
+    assert_eq!(p.says(&query("select * from anything")), "");
+    assert!(p.says(&query("select id, nam from anything")).starts_with(
+        "the query gives no column `name`, which `User.name` needs [nam] `nam` is there: did you mean that?"
+    ));
+}
+
+#[test]
+fn queries_are_checked_against_the_migrations() {
+    let p = Project::new("checked", "", &[("migrations/0001_users.sql", TABLES)]);
+    for (sql, says) in [
+        ("select id, nmae from users", "the table `users` has no column `nmae` [nmae] did you mean `name`? (migrations/0001_users.sql)"),
+        ("select id, name from user", "there is no table `user` [user] did you mean `users`? The tables are the ones in migrations/"),
+        ("select id, city as name from users", "`city` can be empty (NULL), and `User.name` must have a value [city] make the field optional (`name: String?`), or never let it be empty in the query: `coalesce(city, ...) as name`"),
+        ("select * , 1 as x from users u where u.nam = {city}", "the table `users` has no column `nam` [nam]"),
+        ("select id from users", "the query gives no column `name`, which `User.name` needs [id] add it to the query, or give the field a default value. The query gives id"),
+        ("select name as id, name from users", "`name` holds text, and `User.id` is a whole number [name] change the field's type"),
+        ("select id, name from users where age = {city}", "`age` holds a whole number, and this value is text [{city}] turn it into one first"),
+        // After an escape, a value and a letter of two bytes.
+        ("select id, name from users where name = 'é\\n' and city = {city} and nme = 1", "the table `users` has no column `nme` [nme]"),
+        ("select id, name from users where id in ({ids}) and agee > {n + 1}", "the table `users` has no column `agee` [agee]"),
+    ] {
+        let got = p.says(&query(sql));
+        assert!(got.starts_with(says), "{sql}\n  {got}\n  wanted {says}");
+    }
+    for (body, says) in [
+        ("  let c: String = db.one(\"select city from users\")\n  print(c)", "`city` can be empty (NULL), and the value wanted here must have a value [city] ask for an optional"),
+        ("  let c: Int = db.one(\"select id, age from users\")\n  print(\"{c}\")", "this query gives 2 columns, where one value is wanted [id, age] ask for one column"),
+        ("  let c: Int = db.one(\"select name from users\")\n  print(\"{c}\")", "`name` holds text, and the value wanted here is a whole number [name]"),
+        ("  let _ = db.exec(\"insert into users (city) values ({city})\")", "`users` needs a value for `name`, and this gives none [(city)] add `name`, or give it a default"),
+        ("  let _ = db.exec(\"update users set name = {maybe}\")", "`name` can't be empty (NULL), and this value may be none [{maybe}]"),
+        ("  let r = db.query(\"select nmae from users where id = ?\", [\"1\"])\n  print(\"{r.len()}\")", "the table `users` has no column `nmae` [nmae]"),
+        ("  let u: List[User] = db.query(\"\"\"\n    select id,\n           nam as name\n    from users\n  \"\"\")\n  print(\"{u.len()}\")", "the table `users` has no column `nam` [nam]"),
+    ] {
+        let got = p.says(body);
+        assert!(got.starts_with(says), "{body}\n  {got}\n  wanted {says}");
+    }
+    for fine in [
+        query("select * from users where city = {city} order by joined desc limit {n}"),
+        query("select u.id, coalesce(u.city, u.name) as name from users u where u.id in ({ids})"),
+        "  let u: List[Late] = db.query(\"select id from users\")\n  print(\"{u.len()}\")".into(),
+        "  let u: Seen = db.one(\"select city, joined from users\")\n  print(u.city ?? \"\")".into(),
+        "  let u: User? = db.one(\"select id, name from users where id = {n}\")\n  print((u ?? User(0, \"\")).name)".into(),
+        // A table the program makes itself, and a query built of pieces.
+        "  let _ = db.exec(\"create temp table mine (id int)\")\n  let _ = db.exec(\"insert into mine (id, more) values (1, 2)\")".into(),
+        "  let end = \"nope\"\n  let r = db.query(\"select id from users where {end}\", [])\n  print(\"{r.len()}\")".into(),
+    ] {
+        let got = p.says(&fine);
+        assert_eq!(got, "", "{fine}");
+    }
+}
+
+#[test]
+fn several_mistakes_are_said_at_once() {
+    let p = Project::new("several", "", &[("migrations/1.sql", TABLES)]);
+    p.write(
+        "main.bx",
+        &program("  let _ = db.exec(\"delete from users where agee = 1\")\n  let _ = db.exec(\"delete from usres\")\n  print(\"{city}{n}{maybe ?? \"\"}{ids.len()}{f(1)}\")"),
+    );
+    let (ok, _, err) = p.binx(&["check", "main.bx"]);
+    let first = err.find("no column `agee`").expect(&err);
+    assert!(
+        !ok && first < err.find("no table `usres`").expect(&err),
+        "{err}"
+    );
+}
+
+#[test]
+fn binx_json_says_how() {
+    const WRONG: &str = "select id, nmae from users";
+    let with = |name: &str, setting: &str| {
+        Project::new(
+            &format!("settings-{name}"),
+            &format!(", \"database\": {setting}"),
+            &[
+                ("migrations/1.sql", TABLES),
+                (
+                    "db/schema.sql",
+                    "create table cities (id int not null, name text not null);",
+                ),
+            ],
+        )
+    };
+    // Off, in both ways.
+    for (name, setting) in [("false", "false"), ("off", "{\"check\": \"off\"}")] {
+        assert_eq!(with(name, setting).says(&query(WRONG)), "", "{setting}");
+    }
+    // Said, and built.
+    let p = with("warn", "{\"check\": \"warn\"}");
+    p.write("main.bx", &program(&query(WRONG)));
+    let (ok, _, err) = p.binx(&["check", "main.bx"]);
+    assert!(
+        ok && err.starts_with("warning: the table `users` has no column `nmae`"),
+        "{err}"
+    );
+    // Another place.
+    let p = with("file", "{\"schema\": \"db/schema.sql\"}");
+    assert_eq!(p.says(&query("select id, name from cities")), "");
+    assert!(p
+        .says(&query(WRONG))
+        .starts_with("there is no table `users` [users] no file in db/schema.sql creates it."));
+    // Two databases: a query is right when it is for one.
+    let p = with(
+        "both",
+        "{\"schema\": [\"migrations/\", \"db/schema.sql\"], \"check\": \"error\"}",
+    );
+    assert_eq!(p.says(&query("select id, name from cities")), "");
+    assert_eq!(p.says(&query("select id, name from users")), "");
+    assert!(p
+        .says(&query(WRONG))
+        .starts_with("the table `users` has no column `nmae`"));
+    // No migrations at all.
+    assert_eq!(
+        with("none", "{\"schema\": []}").says(&query("select id, name from nowhere")),
+        ""
+    );
+    // Tables made somewhere else.
+    let p = with("ignore", "{\"ignore\": [\"old_*\", \"Audit\", \"users\"]}");
+    for sql in [
+        "select id, name from old_things",
+        "select id, name from audit",
+        "select id, name, more from users",
+    ] {
+        assert_eq!(p.says(&query(sql)), "", "{sql}");
+    }
+    assert!(p
+        .says(&query("select id, name from older"))
+        .starts_with("there is no table `older`"));
+    for (name, setting, says) in [
+        ("bad-1", "5", "is an object, like {\"schema\": \"schema.sql\"}, or false to check no SQL"),
+        ("bad-2", "{\"check\": \"maybe\"}", "has \"check\": \"error\" (the default: a mistake stops the build), \"warn\" (it's only said) or \"off\""),
+        ("bad-3", "{\"schema\": 5}", "has \"schema\": a folder of migrations, or a file with the schema"),
+        ("bad-4", "{\"schema\": \"nope.sql\"}", "says the schema is in \"nope.sql\", and it isn't there"),
+        ("bad-5", "{\"ignore\": [1]}", "has \"ignore\": the names of tables made somewhere else"),
+        ("bad-6", "{\"tables\": 1}", "doesn't know \"tables\" (it has \"schema\", \"check\" and \"ignore\")"),
+    ] {
+        let p = with(name, setting);
+        p.write("main.bx", "fn main() {\n}\n");
+        let (ok, _, err) = p.binx(&["check", "main.bx"]);
+        assert!(!ok && err.contains(&format!("\"database\" {says}")), "{setting}: {err}");
+    }
+}
+
+/// A driver of someone's own, with what `marks` changes in it.
+fn driver(from: &str, to: &str) -> String {
+    let text = "import json\nimport time
+type Row {\n  n: Int
+  fn size(self) -> Int {\n    self.n\n  }
+}
+type Db {\n  n: Int
+  @fills(blocks)\n  @sql(q)\n  @values(vs, sqlite)
+  fn query(self, q: String, vs: List[String]) -> List[Row]! {\n    let _ = q\n    let _ = vs\n    [Row(self.n)]\n  }
+  fn blocks(self, q: String, vs: List[String]) -> List[Row]! {\n    self.query(q, vs)\n  }
+  fn few(self) -> List[Row]! {\n    self.query(\"\", [])\n  }
+}
+fn main() {\n  print(\"{Db(1).n} {json.encode(1)} {time.now().unix()}\")\n}\n";
+    assert!(from.is_empty() || text.contains(from), "{from}");
+    text.replacen(from, to, 1)
+}
+
+#[test]
+fn a_driver_is_told_what_it_misses() {
+    let p = Project::new("driver", "", &[]);
+    for (from, to, says) in [
+        ("", "", "`@fills` needs `Row` to have the method `"),
+        (
+            "List[Row]!",
+            "Int!",
+            "`@fills` is for a function that gives rows, and",
+        ),
+        (
+            "(vs, sqlite)",
+            "(vs)",
+            "`@values` needs a parameter and a database",
+        ),
+        (
+            "(vs, sqlite)",
+            "(q, sqlite)",
+            "`q` isn't the last parameter of",
+        ),
+        (
+            "(vs, sqlite)",
+            "(vs, oracle)",
+            "`@values` doesn't know the database `oracle`",
+        ),
+        (
+            "@sql(q)\n",
+            "\n",
+            "`@values` goes on a method that has `@sql(...)` too",
+        ),
+    ] {
+        let text = if from.is_empty() {
+            driver("", "")
+        } else {
+            driver(from, to)
+        };
+        // (The mark that isn't about rows is read first.)
+        let text = if says.starts_with("`@values") || says.starts_with("`q`") {
+            text.replace("  @fills(blocks)\n", "")
+        } else {
+            text
+        };
+        p.write("main.bx", &text);
+        let (ok, _, err) = p.binx(&["check", "main.bx"]);
+        assert!(
+            !ok && err.starts_with(&format!("error: {says}")),
+            "{says}\n{err}"
+        );
+    }
+}

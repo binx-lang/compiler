@@ -33,12 +33,88 @@ fn main() {
 type P {
   n: Int
 
-  fn make() -> P {
-    P(1)
+  var fn make(n: Int) {
+    self.n = n
   }
 }
 
 fn main() {
+}
+
+// case: `total` has no `self`
+type Order {
+  cents: Int
+
+  fn total() -> Int {
+    self.cents
+  }
+}
+
+fn main() {
+  print("{Order(5).cents}")
+}
+
+// case: the type `Order` has no function `fnd`
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{Order.fnd(1).id}")
+}
+
+// case: `total` is a method: it's called on a value, not on the type `Order`
+type Order {
+  cents: Int
+
+  fn total(self) -> Int {
+    self.cents
+  }
+}
+
+fn main() {
+  print("{Order.total()}")
+}
+
+// case: `find` is a function of the type `Order`, not of a value
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{Order(1).find(2).id}")
+}
+
+// case: `find` is a function of the type `Order`
+type Order {
+  id: Int
+
+  fn find(id: Int) -> Order {
+    Order(id)
+  }
+}
+
+fn main() {
+  print("{find(2).id}")
+}
+
+// case: a case is written without `Status.`
+enum Status {
+  Paid
+  Open
+}
+
+fn main() {
+  let now = Status.Paid
+  dump(now)
 }
 
 // case: a field comes after a method

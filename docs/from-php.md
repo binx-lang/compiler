@@ -263,6 +263,8 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | PHP | BinX |
 |---|---|
 | `require 'shapes.php';` | `import shapes` (loads `shapes.bx` from the same folder) |
+| `use App\Models\{Order, Client};` | `import models.{Order, Client}` ([folders](language.md#files-in-folders-import-modelsorder); there's no `namespace` line) |
+| `use App\Http\Controllers\OrderController;` | `import controllers.{orders}`, then `orders.show` |
 | `use App\Services\Billing as B;` | `import billing as b`, then `b.charge(...)` |
 | `use function App\Helpers\money_format;` | `import helpers.{money_format}`, then `money_format(...)` |
 | `json_encode($user)` | `json.encode(user)` (after `import json`) |
@@ -343,7 +345,7 @@ fn main() -> ! {
 | Queues, Horizon | [`queue`](https://github.com/binx-packages/queue), over Redis, PostgreSQL, MySQL, SQS and others |
 | Mail | [`mail`](https://github.com/binx-packages/mail) |
 | Migrations | [`migrate`](https://github.com/binx-packages/migrate) |
-| `DB::`, PDO | SQLite is built in ([`sqlite`](sqlite.md)); [`postgres`](https://github.com/binx-packages/postgres) and [`mysql`](https://github.com/binx-packages/mysql) are packages |
+| `DB::`, PDO | `let users: List[User] = db.query("select * from users where city = {city}")` ([Databases](databases.md)). SQLite is built in ([`sqlite`](sqlite.md)); [`postgres`](https://github.com/binx-packages/postgres) and [`mysql`](https://github.com/binx-packages/mysql) are packages |
 | `Redis::` | [`redis`](https://github.com/binx-packages/redis) |
 | Blade | [`template`](https://github.com/binx-packages/template) |
 | `Http::` | [`http`](http-client.md), built in, with nearly the same words |
@@ -351,6 +353,7 @@ fn main() -> ! {
 | `Route::get('/orders/{id}', ...)`, middleware, groups | `http.routes().get('/orders/{id}', orders.show)`, `.before(check)`, `.group("/admin", ...)` ([Routes](web.md#routes)) |
 | `$request->query('page', 1)`, `->file('photo')`, `->ip()` | `req.query("page").int() ?? 1`, `req.file("photo")`, `req.ip()` ([all of them](web.md#coming-from-laravel)) |
 | `$request->validate([...])`, Form Requests | `let order: NewOrder = req.validated()` ([Filling a type](web.md#filling-a-type)) |
+| `Order::find(1)`, any static method | `Order.find(1)`: [a function in the type without `self`](language.md#functions-of-a-type-orderfind1) |
 | Macros (`Request::macro`, `Str::macro`) | [`extend`](language.md#adding-methods-to-other-types-extend) |
 
 ## What PHP has that BinX doesn't yet

@@ -742,7 +742,7 @@ arguments, function-type parameters) accepts one trailing comma.
 Module    = { NL } { TopItem { NL } } EOF ;
 TopItem   = Import | Function | TypeDecl | EnumDecl | Extend | Constant | Extern ;
 
-Import    = "import" IDENT [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
+Import    = "import" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
 Function  = { Setting } [ "private" ] FnSig Block Term ;
 Extern    = "extern" FnSig Term ;      (* standard library modules only *)
 FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
@@ -754,7 +754,7 @@ Field     = IDENT ":" Type ;
 EnumDecl  = [ "private" ] "enum" IDENT Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
 Method    = { Setting } [ "private" ] [ "var" ] "fn" IDENT
-            "(" "self" { "," Param } [ "," ] ")" [ "->" Type ] Block Term ;
+            "(" [ ( "self" | Param ) { "," Param } [ "," ] ] ")" [ "->" Type ] Block Term ;
 Extend    = "extend" Type Open { NL } Method { { NL } Method } { NL } "}" Term ;
 Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 ```
@@ -775,7 +775,8 @@ declared.
 
 ### 6.1 Imports
 
-`import` takes one module name, an identifier, then optionally either a
+`import` takes one module name, an identifier with the folders it is in
+before it (`models.order`), then optionally either a
 list of names in braces (the list may span lines and end with a comma) or
 `as` and a new name for the module, not both. `as` is not a keyword: it is
 an identifier this rule reads, and a reserved word everywhere else in
@@ -1599,7 +1600,7 @@ fn main() -> ! {
 
 `x.f(a, b)` is the method form of a call. The grammar does not distinguish
 method calls on values from calls to another module's function
-(`math.pi()`); the checker does.
+(`math.pi()`) or to a function of a type (`Order.find(1)`); the checker does.
 
 ### 9.13 `match`
 

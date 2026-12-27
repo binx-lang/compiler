@@ -1334,7 +1334,7 @@ fn main() {
 }
 ```
 
-- `import name` first looks for a standard-library module (`http`, `json`, `fs`, `sqlite`, `time`... [all of them](stdlib.md)), then for `name.bx` in the same folder as the importing file.
+- `import name` first looks for a standard-library module (`http`, `json`, `fs`, `sqlite`, `time`... [all of them](stdlib.md)), then for `name.bx` in the same folder as the importing file, then in the project's folder (the one with `binx.json`). Files in folders are [below](#files-in-folders-import-modelsorder).
 - Use a module's types and functions through its name: `shapes.Rect` and `shapes.square`.
 - Each module is loaded once, however many files import it.
 - **An `import` that's never used is an error** (`module json is imported but never used`), as in Go, so unused imports can't pile up. `binx check --fix` removes the line.
@@ -1378,6 +1378,46 @@ fn main() {
   ```
 
 Why braces, and not every name of every import automatically? Because then a new function added to a package could silently take over a call in your file. With braces, only the names you listed are bare, and the compiler checks them all. Without braces, a function from another file is always `module.name`, so you can always tell where it comes from.
+
+### Files in folders: `import models.{Order}`
+
+When a project grows, put its files in folders. Say you have this shop:
+
+```text
+shop/
+  binx.json
+  main.bx
+  controllers/
+    orders.bx         fn show, fn store
+    clients.bx
+    admin/reports.bx
+  models/
+    order.bx          type Order
+    order_line.bx     type OrderLine
+```
+
+A dot goes into a folder:
+
+```
+import models.{Order, OrderLine}         // types, each from the file named after it
+import controllers.{orders, clients}     // files: orders.show, clients.index
+import controllers.admin.reports         // one file: reports.index
+import controllers.admin.reports as sums // the same file, called `sums` here
+import models.order.{Order, empty}       // names from one file
+```
+
+- **A capital letter means a type**, in the file named after it: `Order` is in `order.bx`, `OrderLine` in `order_line.bx`. For a type kept elsewhere, name the file: `import models.people.{Client}`.
+- **A small letter means a file**, used by its last name: `orders.show`, not `controllers.orders.show`.
+- Importing a type brings its file along: after `import models.{Order}`, `order.empty()` works too.
+- **Where BinX looks:** next to the file that has the `import`, then in the project's folder. So `controllers/orders.bx` writes `import models.{Order}`, the same as `main.bx` does.
+- Two files can have the same name in different folders. A file that needs both gives one another name: `import old.order as old_order`.
+- A standard module always wins: a folder called `http` never takes the place of `import http`.
+- Capitals must match the file's: `import Models.order` is an error on a Mac too, because it would be one on Linux.
+- A misspelled name is an error that says what the folder has.
+
+There's nothing to declare: no `namespace` line and no list of modules. The folder is the name. And a program made of folders is as fast as one in a single file.
+
+BinX doesn't ask for any folder in particular. `models` and `controllers` are the names people coming from Laravel expect; `orders/` with everything about orders inside works just as well.
 
 ### Calling a module by another name: `import math as m`
 
@@ -1468,7 +1508,7 @@ fn main() {
 
 The rules, all checked when the program compiles:
 
-- **Fields first, then methods.** Every method takes `self` first; you don't write its type.
+- **Fields first, then methods.** A method takes `self` first; you don't write its type. Without `self`, it's [a function of the type](#functions-of-a-type-orderfind1).
 - **`x.name()` means one thing: a method of `x`'s type** (or a built-in one, like `text.len()`). It never finds a function of the same name somewhere else, so a new function in another file or package can't change what your code calls. A plain function is called with the value inside the parentheses: `double(n)`, `geo.area(shape)`.
 - **A method can't have the name of a field** of its type, so `order.city` is always the field and `order.total()` always the method.
 - **A plain `fn` can't change `self`.** To change a copy, write `var copy = self`, change it, and return it, as `with_city` does above. That's how the standard library's settings read: `http.with_token(t).timeout(5_000)`.
@@ -1481,6 +1521,44 @@ The rules, all checked when the program compiles:
 Methods cost nothing extra: `order.total()` compiles to the same direct call as a plain function, with no table to look it up in.
 
 How this compares with PHP: `type` is a class without inheritance, `fn` inside it is a public method, `private fn` a private one, and values are copies, never shared objects. See [faq.md](faq.md#why-doesnt-binx-have-classes) for why.
+
+### Functions of a type: `Order.find(1)`
+
+A function inside a type that doesn't take `self` belongs to the type, not to one of its values. It's called on the type's name, like a static method in PHP (`Order::find(1)`):
+
+```
+type Order {
+  id: Int
+  city: String = "Montreal"
+
+  // A function of the type: no `self`.
+  fn find(id: Int) -> Order! {
+    if id < 1 {
+      return NotFound("order {id} not found")
+    }
+    Order(id: id)
+  }
+
+  // A method: it reads the order it's called on.
+  fn label(self) -> String {
+    "{self.id}, {self.city}"
+  }
+}
+
+fn main() -> ! {
+  let order = Order.find(7)
+  print(order.label())
+}
+```
+
+- Use one where the type's name makes the call clearer: finding one, making one from something else (`Status.from("paid")`), or listing all of them.
+- From another file it's `orders.Order.find(1)`, or `Order.find(1)` after `import orders.{Order}`.
+- `private fn` without `self` can be called only by the type's own functions and methods.
+- It's a value too: `let find = Order.find`.
+- Enums have them as well, and `extend` can add one to another file's type: `extend http.Request { fn fake() -> http.Request { ... } }`, then `http.Request.fake()`.
+- A type still holds no shared variables: a function of the type works with what it's given.
+
+It costs the same as any function call.
 
 ### Adding methods to other types: `extend`
 

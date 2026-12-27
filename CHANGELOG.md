@@ -6,6 +6,14 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Files in folders** ([docs](docs/language.md#files-in-folders-import-modelsorder)): `import models.{Order, OrderLine}`, `import controllers.{orders, clients}`, `import controllers.admin.reports`. Nothing to declare, and a mistake says what the folder has. A crash names the file with its folder.
+- **Functions of a type** ([docs](docs/language.md#functions-of-a-type-orderfind1)): a function inside a type that doesn't take `self` is called on the type's name, `Order.find(1)`, like a static method in PHP. In enums and `extend` too.
+- **Better help for words from other languages, in every file**: `range(5)`, `strlen(x)` or `some(x)` said what to write only in a program's main file. And `Status.Paid` now says to write `Paid`.
+- **Rows fill your own types** ([docs](docs/databases.md#rows-that-fill-a-type)), in PostgreSQL, MySQL, MariaDB and SQLite: `let users: List[User] = db.query(...)`, `let user: User = db.one(...)`. An empty column never becomes a silent `""` or `0`.
+- **Values go inside the SQL, and stay values** ([docs](docs/databases.md#values-inside-the-sql)): `where city = {city}` is sent apart from the SQL, whatever a visitor wrote in it. Lists work too: `where id in ({ids})`.
+- **SQL is checked when it compiles** ([docs](docs/databases.md#sql-checked-when-it-compiles)), against your `migrations/` or a schema file: a misspelled column, or one that can't fill its field, stops the build. `"database"` in `binx.json` sets it, for databases you don't control.
+- **SQLite is quicker**: rows are read in blocks, and a connection remembers the queries it repeats (`statement_cache`). Text of a database stored as UTF-16 is now read right.
+- **A program waiting for the network answers sooner**: idle cores no longer wake a hundred times a second, nor take the answer another core was about to read. Small questions to a database took two to three times longer with 8 cores than with 1.
 - **Routes, forms, cookies and uploads in `http`** ([the guide](docs/web.md)): `http.routes().get('/orders/{id}', orders.show).serve(8080)`, groups, checks before and around, `req.query("page").int() ?? 1`, `req.file("photo")`, cookies that are safe by default, and `http.redirect`.
 - **A type filled from a form, JSON or an address** ([docs](docs/web.md#filling-a-type)): `let order: NewOrder = req.validated()`. Every wrong or missing field is in the 422 at once.
 - **Changed: `req.query` is a function.** The raw text after the `?` is now `req.query_string`.

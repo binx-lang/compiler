@@ -81,8 +81,9 @@ fn shown(sym: &str, names: &HashMap<String, String>) -> String {
         return n.clone();
     }
     // A loop or closure made from a function: `bx_report__parse$loop0`.
-    if let Some((base, _)) = sym.split_once('$') {
-        if let Some(n) = names.get(base) {
+    // (A module in a folder has its own: `bx_models$$order__total$loop0`.)
+    for (i, _) in sym.rmatch_indices('$') {
+        if let Some(n) = names.get(&sym[..i]) {
             return format!("{n} (inner part)");
         }
     }

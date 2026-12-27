@@ -93,6 +93,8 @@ static int worth_sharing(const BxWorker *w, int64_t n) {
 #define STALL_US 100
 #define WATCH_US 100
 #define WATCH_MAX_US 500
+#define WATCH_CALM 10       // looks with nothing waiting and only short turns, and then
+#define WATCH_CALM_US 4000  // it looks this seldom at most
 #define WATCH_ON_US 5000
 static uint64_t long_ticks, stall_ticks; // LONG_US and STALL_US in ticks()
 
@@ -1446,6 +1448,17 @@ static void check_deadlock(void) {
 
 static const struct timespec NO_WAIT = {0, 0};
 static const struct timespec IDLE_WAIT = {0, 10000000}; // 10 ms: recheck for stealable work
+// One idle worker rechecks that often: the one that listens to the network.
+// The others, asleep until they're woken, do it less and less: 20, 40, 80,
+// then 160 ms. (Eight that wake a hundred times a second each disturb the
+// one that works, and cost a small server time while it does nothing.)
+#define IDLE_DOUBLES 4
+static __thread int idle_naps;
+static struct timespec idle_nap(void) {
+    if (idle_naps < IDLE_DOUBLES) idle_naps++;
+    struct timespec t = {0, IDLE_WAIT.tv_nsec << idle_naps};
+    return t;
+}
 
 // Found work after searching: if this was the last searching worker and more
 // work is waiting, wake another one to search (as Go does).
@@ -1460,7 +1473,23 @@ static BxProc *found(BxProc *p) {
 // Except when every other worker sleeps: then no one needs it, and what
 // comes next is often the answer to what was just sent, a few microseconds
 // away: sooner than a thread falls asleep and wakes.
+//
+// It has to pay off, though: when what comes takes longer than that, looking
+// for it is time lost, and a thread that sleeps at once leaves its core to
+// whoever makes the answer. So each worker counts how often it found
+// something, and when it rarely does, it sleeps at once, and tries again now
+// and then.
 static const int spin_rounds = 10;
+#define SPIN_LUCK 16    // the most it counts
+#define SPIN_RETRY 256  // sleeps without looking, before it tries again
+static __thread int spin_luck = SPIN_LUCK / 2, spin_skipped;
+
+static int spin_pays(void) {
+    if (spin_luck > 0) return 1;
+    if (++spin_skipped < SPIN_RETRY) return 0;
+    spin_skipped = 0;
+    return 1;
+}
 static const int max_spinners = -1;
 
 static int all_others_sleep(const BxWorker *w) {
@@ -1477,6 +1506,11 @@ static int all_others_sleep(const BxWorker *w) {
 // worker has something else to do (`roused`, or its own queue). It stays
 // that long after the others stop so that a server between two requests
 // keeps its watcher, instead of waking one for each.
+//
+// It listens to the network only while a worker is in a long turn. One that
+// takes short turns listens by itself, and what comes in is mostly for the
+// process it just ran (a database's answer): were the watcher to get it
+// first, that process would move to another core, asleep, at every query.
 static BxProc *watch(BxWorker *w) {
     roused = 0;
     if (all_others_sleep(w)) return NULL;
@@ -1484,6 +1518,7 @@ static BxProc *watch(BxWorker *w) {
     if (!atomic_compare_exchange_strong(&watching, &expect, 1)) return NULL;
     BxProc *p = NULL;
     int64_t us = WATCH_US, quiet = 0;
+    int long_turn = 0, calm = 0;
     do {
         int waits = 0;
         for (int i = 0; i < nworkers; i++) {
@@ -1491,14 +1526,22 @@ static BxProc *watch(BxWorker *w) {
             waits |= has_queued(&workers[i]);
         }
         // Nothing waits anywhere: look less often.
-        us = waits ? WATCH_US : us * 2 < WATCH_MAX_US ? us * 2 : WATCH_MAX_US;
+        int64_t most = calm > WATCH_CALM ? WATCH_CALM_US : WATCH_MAX_US;
+        us = waits || long_turn ? WATCH_US : us * 2 < most ? us * 2 : most;
+        calm = waits || long_turn ? 0 : calm + 1;
         struct timespec nap = {0, us * 1000};
-        if (poll_io(w, &nap) < 0) {
+        if (!long_turn || poll_io(w, &nap) < 0) {
             atomic_store(&w->sleeping, SLEEPING);
             if (!has_queued(w)) q_sleep(w->kq, &nap);
             roused = atomic_exchange(&w->sleeping, AWAKE) == AWAKE;
         }
         if (roused || has_queued(w)) break;
+        long_turn = 0;
+        for (int i = 0; i < nworkers; i++) {
+            const BxWorker *v = &workers[i];
+            long_turn |= v != w && atomic_load_explicit(&v->sleeping, memory_order_relaxed) == AWAKE &&
+                         atomic_load_explicit(&v->turns, memory_order_relaxed) == watch_seen[i];
+        }
         for (int i = 0; i < nworkers && !p; i++) {
             BxWorker *v = &workers[i];
             if (v != w && has_queued(v) && atomic_load_explicit(&v->turns, memory_order_relaxed) == watch_seen[i])
@@ -1571,16 +1614,26 @@ static BxProc *find_work(BxWorker *w) {
     int max_spin = max_spinners >= 0 ? max_spinners : (nworkers / 2 > 0 ? nworkers / 2 : 1);
     int spins = 0;
     if (atomic_fetch_add(&spinning, 1) >= max_spin) spins = 1 << 30;
+    int looks = -1; // not known yet: is it worth looking again and again?
     for (;; spins++) {
         // Ready I/O first: its processes run right here.
         if (poll_io(w, &NO_WAIT) > 0) p = dequeue(w);
         if (!p) p = dequeue(w);
         for (int i = 1; i < nworkers && !p; i++) p = steal(w, &workers[(w->id + i) % nworkers]);
-        if (p) return found(p);
-        if (spins < spin_rounds && !sim_on && all_others_sleep(w)) {
-            for (int k = 0; k < 64; k++) bx_cpu_relax();
-            continue;
+        if (p) {
+            idle_naps = 0;
+            if (looks == 1 && spin_luck < SPIN_LUCK) spin_luck++;
+            return found(p);
         }
+        if (spins < spin_rounds && !sim_on && looks != 0 && all_others_sleep(w)) {
+            if (looks < 0) looks = spin_pays();
+            if (looks) {
+                for (int k = 0; k < 64; k++) bx_cpu_relax();
+                continue;
+            }
+        }
+        if (looks == 1 && spin_luck > 0) spin_luck--;
+        looks = -1;
         spins = 0;
         atomic_fetch_sub(&spinning, 1);
 
@@ -1605,7 +1658,8 @@ static BxProc *find_work(BxWorker *w) {
             woke = poll_io(w, &IDLE_WAIT);
             if (woke < 0) {
                 atomic_store(&w->sleeping, SLEEPING);
-                if (!any_queued()) q_sleep(w->kq, &IDLE_WAIT);
+                struct timespec nap = idle_nap();
+                if (!any_queued()) q_sleep(w->kq, &nap);
                 atomic_store(&w->sleeping, AWAKE);
                 woke = 0;
             }

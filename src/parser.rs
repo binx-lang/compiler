@@ -210,10 +210,18 @@ impl Parser {
         self.ident(ctx)
     }
 
-    /// After `import`: `stats`, `math as m` or `stats.{average, median}`.
+    /// After `import`: `stats`, `math as m` or `stats.{average, median}`,
+    /// with the folders of the file before it: `models.order`.
     fn import(&mut self) -> R<Import> {
-        let (module, span) = self.ident("of the module to import")?;
+        let (mut module, mut span) = self.ident("of the module to import")?;
+        let mut folders = Vec::new();
         let mut names = Vec::new();
+        while self.at(&Tok::Dot) && matches!(self.peek_at(1), Tok::Ident(_)) {
+            self.advance();
+            let (next, at) = self.ident("of the module to import")?;
+            folders.push(std::mem::replace(&mut module, next));
+            span = span.to(at);
+        }
         if self.eat(&Tok::Dot) {
             let open = self.span();
             self.expect(
@@ -251,10 +259,12 @@ impl Parser {
             alias = Some((a, a_span));
         }
         Ok(Import {
+            folders,
             module,
             span,
             alias,
             names,
+            listed: false,
         })
     }
 
@@ -1257,17 +1267,24 @@ impl Parser {
         self.expect(Tok::Fn, "")?;
         let (mname, name_span) = self.member(Tok::LParen, "for the method")?;
         self.expect(Tok::LParen, "after the method name")?;
-        // `self` first: the value the method is called on.
+        // `self` first: the value the method is called on. Without it, a
+        // function of the type itself: `Order.find(1)`.
         let self_span = self.span();
-        match self.peek() {
-            Tok::Ident(w) if w == "self" => {
-                self.advance();
-            }
-            _ => {
-                return Err(Diag::new(format!("the method `{mname}` must take `self` first"), self_span).help(format!(
-                    "write `fn {mname}(self, ...)`: `self` is the `{owner}` it's called on. A function that doesn't need one belongs outside the type"
-                )));
-            }
+        let on_type = !matches!(self.peek(), Tok::Ident(w) if w == "self");
+        if !on_type {
+            self.advance();
+        } else if var {
+            return Err(Diag::new(
+                format!("the method `{mname}` must take `self` first"),
+                self_span,
+            )
+            .help(format!(
+                "write `var fn {mname}(self, ...)`: `self` is the `{owner}` it changes"
+            )));
+        } else if !matches!(of(self_span), TypeExpr::Named(..)) {
+            return Err(Diag::new(format!("the method `{mname}` must take `self` first"), self_span).help(format!(
+                "write `fn {mname}(self, ...)`: only a type with a name of its own can have functions without `self`"
+            )));
         }
         if self.at(&Tok::Colon) {
             return Err(
@@ -1276,18 +1293,26 @@ impl Parser {
                 )),
             );
         }
-        let mut params = vec![Param {
-            name: "self".into(),
-            span: self_span,
-            ty: of(self_span),
-        }];
-        while self.eat(&Tok::Comma) {
+        let mut params = Vec::new();
+        if !on_type {
+            params.push(Param {
+                name: "self".into(),
+                span: self_span,
+                ty: of(self_span),
+            });
+        }
+        while if params.is_empty() {
+            !self.at(&Tok::RParen)
+        } else {
+            self.eat(&Tok::Comma)
+        } {
             if self.at(&Tok::RParen) {
                 break;
             }
             let (pname, pspan) = self.ident("for the parameter")?;
             if pname == "self" {
-                return Err(Diag::new("`self` is written once, first", pspan));
+                return Err(Diag::new("`self` is written once, first", pspan)
+                    .help(format!("write `fn {mname}(self, ...)`")));
             }
             self.type_colon("parameter", &pname)?;
             let ty = self.type_expr()?;
@@ -1365,6 +1390,7 @@ impl Parser {
                 private,
                 var,
                 extends,
+                on_type,
             }),
             private: false,
         })
@@ -1492,12 +1518,16 @@ impl Parser {
                 }
                 self.expect(Tok::RParen, "to close the setting's parentheses")?;
             }
-            let code = crate::owntext::KINDS.iter().any(|(k, _)| *k == name);
+            // (`@values(params, postgres)` and `@fills(blocks)` are checked by
+            // check.rs.)
+            let fills = name == "fills";
+            let code =
+                fills || name == "values" || crate::owntext::KINDS.iter().any(|(k, _)| *k == name);
             let allowed: &[&str] = match name.as_str() {
                 "unchecked" => &["overflow", "bounds"],
                 "trusted" => &["sql", "html", "code"],
                 _ if code => {
-                    if args.is_empty() {
+                    if args.is_empty() && !fills {
                         return Err(Diag::new(
                             format!("`@{name}` needs the name of the parameter it's about"),
                             span,
@@ -1509,7 +1539,7 @@ impl Parser {
                 "inline" | "noinline" | "cold" | "checked" | "ignorable" => &[],
                 _ => {
                     return Err(Diag::new(format!("there is no setting `@{name}`"), span).help(
-                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), and `@trusted` (its answer counts as such text)",
+                        "the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills(blocks)` and `@values(params, postgres)` for a database driver",
                     ))
                 }
             };

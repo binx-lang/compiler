@@ -1,0 +1,49 @@
+import extra
+import http
+import order.{Order, Status}
+
+type Pair {
+  a: Int
+  b: Int
+
+  fn same(n: Int) -> Pair {
+    Pair(n, n)
+  }
+
+  fn eight(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+    a + b + c + d + e + f + g + h
+  }
+
+  fn sum(self) -> Int {
+    self.a + self.b
+  }
+}
+
+fn work(done: Channel[Int], n: Int) {
+  done.send(Pair.same(n).sum())
+}
+
+fn main() -> ! {
+  let order = Order.find(7)
+  print("{order.id} {order.city} {order.next().id}")
+  let f = Order.find
+  print("{f(3)?.id} {Pair.same(4).sum()} {Pair.eight(1, 2, 3, 4, 5, 6, 7, 8)}")
+  let missing = Order.find(0) catch NotFound {
+    Order(id: -1)
+  }
+  print("{missing.id} {Order.all().len()} {Order.latest().id} {http.Request.fake("/x").path}")
+  let g = fn(n: Int) => Pair.same(n + order.id).sum()
+  print("{g(1)}")
+  let done: Channel[Int] = channel()
+  spawn work(done, 5)
+  print("{done.receive() ?? 0}")
+  match Order.find(-5) {
+    ok(x) -> print("{x.id}")
+    err(e) -> print(e.message)
+  }
+
+  match Status.from("open") {
+    some(s) -> print(s.name())
+    none -> print("no status")
+  }
+}

@@ -528,6 +528,10 @@ impl<'a, 'b> Body<'a, 'b> {
                 at[slot] = &a.value;
             }
         }
+        // `{city}` in SQL without a list is a value, never SQL (rows.rs).
+        if let Some(v) = self.own.checked.valued.get(&e.id) {
+            given[first + v.sql] = 0;
+        }
         if let (true, Some(f)) = (self.look, f) {
             self.marked(f, &given, &at);
         }

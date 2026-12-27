@@ -7,6 +7,10 @@
 // close from one process while another is inside a call frees nothing
 // until that call ends. SQLite is built serialized (SQLITE_THREADSAFE=1):
 // calls on one connection from several threads take its mutex.
+//
+// A connection keeps the statements it ran last (`kept`), so running the
+// same SQL again doesn't prepare it again; and the rows of a statement come
+// out in blocks, many values in one call (bx_sqlite_fetch).
 
 #include "bx.h"
 
@@ -19,6 +23,22 @@
 
 #include "sqlite3.h"
 
+// Bytes that grow, in a small place of the caller's own to begin with.
+typedef struct Pile {
+    char *data;
+    int64_t len, cap;
+    char *own;
+} Pile;
+
+// A statement a connection keeps, ready to run.
+typedef struct Kept {
+    sqlite3_stmt *stmt;
+    char *sql;
+    int64_t len;
+    int64_t tail;
+    int64_t used; // the connection's `runs` when it was last used
+} Kept;
+
 typedef struct Obj {
     int kind; // 1 a connection, 2 a statement
     sqlite3 *db;
@@ -30,6 +50,10 @@ typedef struct Obj {
     int64_t tail; // a statement's: bytes of the SQL it used
     int64_t total; // a statement's: the connection's total changes when it began
     _Atomic int64_t changed; // a connection's: rows the last statement changed
+    char *sql;               // a statement's own SQL, when it can be kept
+    int64_t sql_len;
+    Kept *kept; // a connection's, under its mutex: `kept_count` of `keep`
+    int64_t kept_count, keep, runs;
 } Obj;
 
 static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -61,12 +85,63 @@ static int64_t slot_add(Obj *o) {
     return h;
 }
 
+// Finalizes the statements a connection keeps past its first `most`.
+static void forget_statements(Obj *o, int64_t most) {
+    while (o->kept_count > most) {
+        Kept *k = &o->kept[--o->kept_count];
+        sqlite3_finalize(k->stmt);
+        free(k->sql);
+    }
+    if (most == 0) {
+        free(o->kept);
+        o->kept = NULL;
+    }
+}
+
+// Leaves a statement nobody uses any more with its connection, in the place
+// of the one unused for longest when there's no room. 0: it isn't kept.
+static int keep_statement(Obj *s) {
+    Obj *o = s->owner;
+    if (!s->sql) return 0;
+    sqlite3_mutex *m = sqlite3_db_mutex(o->db);
+    sqlite3_mutex_enter(m);
+    if (o->keep == 0) {
+        sqlite3_mutex_leave(m);
+        return 0;
+    }
+    if (!o->kept) {
+        o->kept = malloc((size_t)o->keep * sizeof *o->kept);
+        if (!o->kept) bx_fatal("out of memory");
+    }
+    // One that wasn't read to its end would hold its locks.
+    sqlite3_reset(s->stmt);
+    sqlite3_clear_bindings(s->stmt);
+    int64_t at = o->kept_count;
+    if (at < o->keep) {
+        o->kept_count++;
+    } else {
+        at = 0;
+        for (int64_t i = 1; i < o->kept_count; i++) {
+            if (o->kept[i].used < o->kept[at].used) at = i;
+        }
+        sqlite3_finalize(o->kept[at].stmt);
+        free(o->kept[at].sql);
+    }
+    o->kept[at] = (Kept){s->stmt, s->sql, s->sql_len, s->tail, ++o->runs};
+    sqlite3_mutex_leave(m);
+    return 1;
+}
+
 static void obj_put(Obj *o) {
     if (--o->refs > 0) return;
     if (o->kind == 2) {
-        sqlite3_finalize(o->stmt);
+        if (!keep_statement(o)) {
+            sqlite3_finalize(o->stmt);
+            free(o->sql);
+        }
         obj_put(o->owner);
     } else {
+        forget_statements(o, 0);
         sqlite3_close_v2(o->db);
     }
     free(o);
@@ -299,25 +374,60 @@ void *bx_sqlite_version(void) {
 
 // ---------------------------------------------------------------- statements
 
+// How many statements a connection keeps (0: none).
+void bx_sqlite_keep(int64_t h, int64_t most) {
+    Obj *o = obj_get(h, 1, 0);
+    if (!o) return;
+    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+    forget_statements(o, 0);
+    o->keep = most;
+    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    obj_put(o);
+}
+
+// Takes the statement kept for `sql`, if there's one, into `s`.
+static int take_kept(Obj *o, Obj *s, const BxStr *sql) {
+    int found = 0;
+    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+    for (int64_t i = 0; i < o->kept_count; i++) {
+        Kept *k = &o->kept[i];
+        if (k->len != sql->len || memcmp(k->sql, sql->data, (size_t)sql->len) != 0) continue;
+        s->stmt = k->stmt;
+        s->sql = k->sql;
+        s->sql_len = k->len;
+        s->tail = k->tail;
+        *k = o->kept[--o->kept_count];
+        found = 1;
+        break;
+    }
+    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    return found;
+}
+
 // A statement handle, or 0 when the SQL is wrong (the connection's error
 // says why) or holds no statement (then its error code is SQLITE_OK).
 int64_t bx_sqlite_prepare(int64_t h, const BxStr *sql) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return 0;
-    sqlite3_stmt *st = NULL;
-    const char *tail = NULL;
-    int rc = sqlite3_prepare_v3(o->db, sql->data, (int)sql->len, 0, &st, &tail);
-    if (rc != SQLITE_OK || !st) {
-        obj_put(o);
-        return 0;
-    }
     Obj *s = calloc(1, sizeof *s);
     if (!s) bx_fatal("out of memory");
+    if (!take_kept(o, s, sql)) {
+        const char *tail = NULL;
+        int rc = sqlite3_prepare_v3(o->db, sql->data, (int)sql->len, o->keep ? SQLITE_PREPARE_PERSISTENT : 0, &s->stmt, &tail);
+        if (rc != SQLITE_OK || !s->stmt) {
+            free(s);
+            obj_put(o);
+            return 0;
+        }
+        s->tail = tail ? (int64_t)(tail - sql->data) : sql->len;
+        if (o->keep) {
+            s->sql = c_string(sql);
+            s->sql_len = sql->len;
+        }
+    }
     s->kind = 2;
-    s->stmt = st;
     s->owner = o; // keeps the caller's reference
     s->refs = 1;
-    s->tail = tail ? (int64_t)(tail - sql->data) : sql->len;
     return slot_add(s);
 }
 
@@ -367,19 +477,6 @@ int64_t bx_sqlite_bind(int64_t h, int64_t i, int64_t kind, int64_t n, int64_t f,
     return rc;
 }
 
-// SQLITE_ROW (100), SQLITE_DONE (101), or an error.
-int64_t bx_sqlite_step(int64_t h) {
-    Obj *s = obj_get(h, 2, 0);
-    if (!s) return SQLITE_MISUSE;
-    sqlite3 *db = s->owner->db;
-    if (!sqlite3_stmt_busy(s->stmt)) s->total = sqlite3_total_changes64(db);
-    int rc = sqlite3_step(s->stmt);
-    if (rc == SQLITE_DONE) s->owner->changed = changed_since(db, s->total);
-    else if (rc != SQLITE_ROW) rc = sqlite3_extended_errcode(db);
-    obj_put(s);
-    return rc;
-}
-
 // Ready to run again, its values cleared.
 void bx_sqlite_reset(int64_t h) {
     Obj *s = obj_get(h, 2, 0);
@@ -389,50 +486,161 @@ void bx_sqlite_reset(int64_t h) {
     obj_put(s);
 }
 
-// Column `i`'s type in the current row: 1 integer, 2 float, 3 text,
-// 4 blob, 5 NULL.
-int64_t bx_sqlite_column_type(int64_t h, int64_t i) {
-    Obj *s = obj_get(h, 2, 0);
-    if (!s) return SQLITE_NULL;
-    int64_t t = sqlite3_column_type(s->stmt, (int)i);
-    obj_put(s);
-    return t;
+static char *pile_up(Pile *p, int64_t n) {
+    if (p->len + n > p->cap) {
+        int64_t cap = p->cap * 2 > p->len + n ? p->cap * 2 : p->len + n;
+        char *data = realloc(p->data == p->own ? NULL : p->data, (size_t)cap);
+        if (!data) bx_fatal("out of memory");
+        if (p->data == p->own) memcpy(data, p->own, (size_t)p->len);
+        p->data = data;
+        p->cap = cap;
+    }
+    char *at = p->data + p->len;
+    p->len += n;
+    return at;
 }
 
-int64_t bx_sqlite_column_int(int64_t h, int64_t i) {
-    Obj *s = obj_get(h, 2, 0);
-    if (!s) return 0;
-    int64_t v = sqlite3_column_int64(s->stmt, (int)i);
-    obj_put(s);
-    return v;
+static void pile_free(Pile *p) {
+    if (p->data != p->own) free(p->data);
 }
 
-int64_t bx_sqlite_column_float(int64_t h, int64_t i) {
-    Obj *s = obj_get(h, 2, 0);
-    if (!s) return 0;
-    double v = sqlite3_column_double(s->stmt, (int)i);
-    obj_put(s);
-    int64_t bits;
-    memcpy(&bits, &v, sizeof bits);
-    return bits;
+static void put64(char *p, int64_t v) {
+    memcpy(p, &v, sizeof v);
 }
 
-// The value as bytes (text as UTF-8): text and blobs.
-void *bx_sqlite_column_bytes(int64_t h, int64_t i) {
+/*
+  Runs a statement and gives its next rows: up to about a thousand, or a
+  quarter of a megabyte of text, so that other processes get their turn.
+  All numbers have 64 bits, the lowest byte first:
+
+    0  SQLITE_ROW (100) when there may be more rows, SQLITE_DONE (101)
+       after the last one, or an error
+    8  how many columns
+    16 how many rows
+    24 where the texts start
+    32 where the values start
+    40 the rows it changed (0 unless it's done)
+    48 the last rowid inserted
+    56 a byte for each column: what every value in it, NULLs apart, is
+       (1 whole numbers, 2 only 0 and 1, 4 floats, added up)
+       then each column's name, ended by a zero byte
+    then 16 bytes for each value, row by row:
+       0 its type (1 integer, 2 float, 3 text, 4 blob, 5 NULL), and 256
+         times its length for text and blobs
+       8 the number, the float's bits, or where the text starts among the
+         texts
+    then the texts and blobs
+
+  Once done, the statement is ready to run again.
+*/
+void *bx_sqlite_fetch(int64_t h) {
+    enum { ROWS = 1024, TEXTS = 256 * 1024, HEAD = 56 };
+    char own1[512], own2[512], own3[512];
+    Pile head = {own1, 0, sizeof own1, own1}, cells = {own2, 0, sizeof own2, own2}, texts = {own3, 0, sizeof own3, own3};
     Obj *s = obj_get(h, 2, 0);
-    if (!s) return bx_str_from("", 0);
-    const void *p = sqlite3_column_blob(s->stmt, (int)i);
-    int n = sqlite3_column_bytes(s->stmt, (int)i);
-    BxStr *v = bx_str_from(p ? p : "", p ? n : 0);
+    if (!s) {
+        memset(own1, 0, HEAD);
+        put64(own1, SQLITE_MISUSE);
+        return bx_str_from(own1, HEAD);
+    }
+
+    sqlite3 *db = s->owner->db;
+    sqlite3_stmt *st = s->stmt;
+    sqlite3_mutex_enter(sqlite3_db_mutex(db));
+    if (!sqlite3_stmt_busy(st)) {
+        s->total = sqlite3_total_changes64(db);
+        s->owner->timed_out = 0;
+    }
+
+    int64_t rows = 0, count = 0;
+    int rc;
+    while (1) {
+        rc = sqlite3_step(st);
+        // Asked after the first step: a table that changed since the
+        // statement was prepared may give other columns.
+        if (rows == 0) {
+            count = sqlite3_column_count(st);
+            memset(pile_up(&head, HEAD + count), 0, HEAD);
+            memset(head.data + HEAD, 7, (size_t)count);
+            for (int64_t i = 0; i < count; i++) {
+                const char *name = sqlite3_column_name(st, (int)i);
+                size_t n = name ? strlen(name) : 0;
+                char *p = pile_up(&head, (int64_t)n + 1);
+                if (n) memcpy(p, name, n);
+                p[n] = 0;
+            }
+        }
+        if (rc != SQLITE_ROW) break;
+
+        char *cell = pile_up(&cells, count * 16);
+        for (int64_t i = 0; i < count; i++, cell += 16) {
+            // The value itself, read under the mutex we hold: the
+            // sqlite3_column_ functions would take it again each time.
+            sqlite3_value *x = sqlite3_column_value(st, (int)i);
+            int type = sqlite3_value_type(x);
+            int64_t n = 0, v = 0;
+            int all = 0;
+            if (type == SQLITE_INTEGER) {
+                v = sqlite3_value_int64(x);
+                all = v == 0 || v == 1 ? 3 : 1;
+            } else if (type == SQLITE_FLOAT) {
+                double f = sqlite3_value_double(x);
+                memcpy(&v, &f, sizeof v);
+                all = 4;
+            } else if (type == SQLITE_NULL) {
+                all = 7;
+            } else {
+                // Text comes as UTF-8, whatever the database is stored in.
+                const void *p = type == SQLITE_TEXT ? (const void *)sqlite3_value_text(x) : sqlite3_value_blob(x);
+                n = p ? sqlite3_value_bytes(x) : 0;
+                v = texts.len;
+                if (n) memcpy(pile_up(&texts, n), p, (size_t)n);
+            }
+            head.data[HEAD + i] &= (char)all;
+            put64(cell, (int64_t)type | n << 8);
+            put64(cell + 8, v);
+        }
+        rows++;
+        if (rows == ROWS || texts.len >= TEXTS) break;
+    }
+
+    int64_t changed = 0;
+    if (rc == SQLITE_DONE) {
+        changed = changed_since(db, s->total);
+        s->owner->changed = changed;
+    } else if (rc != SQLITE_ROW) {
+        rc = sqlite3_extended_errcode(db);
+    }
+    int64_t nums[7] = {rc, count, rows, head.len + cells.len, head.len, changed, sqlite3_last_insert_rowid(db)};
+    for (int i = 0; i < 7; i++) put64(head.data + i * 8, nums[i]);
+    if (rc == SQLITE_DONE) {
+        sqlite3_reset(st);
+        sqlite3_clear_bindings(st);
+    }
+    sqlite3_mutex_leave(sqlite3_db_mutex(db));
     obj_put(s);
-    return v;
+
+    BxStr *out = bx_str_alloc(head.len + cells.len + texts.len);
+    memcpy(out->data, head.data, (size_t)head.len);
+    if (cells.len) memcpy(out->data + head.len, cells.data, (size_t)cells.len);
+    if (texts.len) memcpy(out->data + head.len + cells.len, texts.data, (size_t)texts.len);
+    pile_free(&head);
+    pile_free(&cells);
+    pile_free(&texts);
+    return out;
 }
 
-// 0 its name, 1 its declared type ("" for an expression).
-void *bx_sqlite_column_text_info(int64_t h, int64_t i, int64_t what) {
-    Obj *s = obj_get(h, 2, 0);
-    if (!s) return bx_str_from("", 0);
-    BxStr *v = text_of(what == 0 ? sqlite3_column_name(s->stmt, (int)i) : sqlite3_column_decltype(s->stmt, (int)i));
-    obj_put(s);
-    return v;
+// Which column `name` is in a block's head, the first of that name; -1 when
+// there is none.
+int64_t bx_sqlite_place(const BxStr *block, const BxStr *name) {
+    if (block->len < 56) return -1;
+    int64_t count;
+    memcpy(&count, block->data + 8, sizeof count);
+    const char *p = block->data + 56 + count, *end = block->data + block->len;
+    for (int64_t i = 0; i < count && p < end; i++) {
+        size_t n = strnlen(p, (size_t)(end - p));
+        if ((int64_t)n == name->len && memcmp(p, name->data, n) == 0) return i;
+        p += n + 1;
+    }
+    return -1;
 }
