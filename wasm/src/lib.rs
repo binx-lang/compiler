@@ -51,6 +51,8 @@ mod interp_http;
 mod lexer;
 #[path = "../../src/lists.rs"]
 mod lists;
+#[path = "../../src/moves.rs"]
+mod moves;
 #[path = "../../src/owntext.rs"]
 mod owntext;
 #[path = "../../src/parser.rs"]
@@ -65,6 +67,8 @@ mod sql;
 mod jsonv;
 #[path = "../../src/native.rs"]
 mod native;
+#[path = "../../src/takes.rs"]
+mod takes;
 #[path = "../../src/target.rs"]
 mod target;
 #[path = "../../src/settings.rs"]
