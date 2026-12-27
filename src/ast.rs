@@ -146,6 +146,16 @@ pub struct ConstDecl {
     pub value: Expr,
 }
 
+/// The `T` of `type Page[T]` or `fn first[T: Priced](...)`: stands for a
+/// type that each use decides.
+#[derive(Clone, Debug)]
+pub struct TypeParam {
+    pub name: String,
+    pub span: Span,
+    /// The interface its type must implement (`: Priced`).
+    pub needs: Option<TypeExpr>,
+}
+
 #[derive(Clone)]
 pub struct TypeDecl {
     pub module: String,
@@ -161,6 +171,8 @@ pub struct TypeDecl {
     /// `#[Mark]`: the type is a mark, written `#[Name(...)]` on others.
     pub is_mark: bool,
     pub marks: Vec<Mark>,
+    /// `type Page[T]`: the types each use of it decides (generics.rs).
+    pub generics: Vec<TypeParam>,
 }
 
 /// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.
@@ -204,6 +216,8 @@ pub struct Func {
     /// `private fn` outside a type: only its own module (file) calls it.
     /// (A private method says so in `method`.)
     pub private: bool,
+    /// `fn first[T](...)`: the types each call decides (generics.rs).
+    pub generics: Vec<TypeParam>,
 }
 
 /// What makes a function a method.
@@ -286,6 +300,9 @@ pub enum TypeExpr {
     Res(Option<Box<TypeExpr>>, Span),
     /// A function type: `fn(Int, String) -> Bool`.
     Fn(Vec<TypeExpr>, Option<Box<TypeExpr>>, Span),
+    /// A type of yours with its types given: `Page[Order]`. generics.rs
+    /// makes the copy it names, so nothing after it sees one.
+    App(String, Vec<TypeExpr>, Span),
     /// A type already worked out by the checker (closures::lower).
     Known(crate::check::Type, Span),
 }
@@ -300,6 +317,10 @@ impl TypeExpr {
             TypeExpr::Map(k, v, _) => format!("Map[{}, {}]", k.written(), v.written()),
             TypeExpr::Chan(x, _) => format!("Channel[{}]", x.written()),
             TypeExpr::Received(x, _) => format!("Received[{}]", x.written()),
+            TypeExpr::App(n, given, _) => {
+                let given: Vec<String> = given.iter().map(|t| t.written()).collect();
+                format!("{n}[{}]", given.join(", "))
+            }
             TypeExpr::Opt(x, _) => format!("{}?", x.written()),
             TypeExpr::Res(Some(x), _) => format!("{}!", x.written()),
             TypeExpr::Res(None, _) => "!".into(),
@@ -321,6 +342,7 @@ impl TypeExpr {
             | TypeExpr::Map(_, _, s)
             | TypeExpr::Chan(_, s)
             | TypeExpr::Received(_, s)
+            | TypeExpr::App(_, _, s)
             | TypeExpr::Opt(_, s)
             | TypeExpr::Res(_, s)
             | TypeExpr::Fn(_, _, s)

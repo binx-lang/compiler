@@ -667,6 +667,7 @@ impl Copy<'_> {
             }],
             method: None,
             private: false,
+            generics: Vec::new(),
         });
         ExprKind::Call {
             name,
@@ -1034,6 +1035,7 @@ fn each_type(t: &mut TypeExpr, f: &impl Fn(&mut TypeExpr)) {
                 each_type(r, f);
             }
         }
+        TypeExpr::App(_, given, _) => given.iter_mut().for_each(|t| each_type(t, f)),
         TypeExpr::Named(..) | TypeExpr::Res(None, _) | TypeExpr::Known(..) => {}
     }
 }

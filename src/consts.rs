@@ -212,6 +212,7 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
             }],
             method: None,
             private: false,
+            generics: Vec::new(),
         });
     }
     prog.funcs.extend(funcs);

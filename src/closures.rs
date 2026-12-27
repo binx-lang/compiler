@@ -260,6 +260,7 @@ fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Chec
         attrs: Vec::new(),
         method: None,
         private: false,
+        generics: Vec::new(),
     }
 }
 
@@ -363,6 +364,7 @@ fn around(
             private: false,
             is_mark: false,
             marks: Vec::new(),
+            generics: Vec::new(),
         });
         params.push(Param {
             name: "$env".into(),
@@ -430,6 +432,7 @@ fn around(
         attrs: Vec::new(),
         method: None,
         private: false,
+        generics: Vec::new(),
     };
     (func, decl, fresh(value))
 }
@@ -581,6 +584,7 @@ fn build(
             private: false,
             is_mark: false,
             marks: Vec::new(),
+            generics: Vec::new(),
         });
         let ctor = fresh(ExprKind::Call {
             name: env_type,
@@ -616,6 +620,7 @@ fn build(
         attrs: Vec::new(),
         method: None,
         private: false,
+        generics: Vec::new(),
     };
     (func, decl, value)
 }

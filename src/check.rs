@@ -2993,6 +2993,11 @@ impl Checker {
                 Ok(self.result_type(t))
             }
             TypeExpr::Known(t, _) => Ok(t.clone()),
+            TypeExpr::App(name, _, span) => Err(Diag::new(
+                format!("`{name}` does not take a type argument"),
+                *span,
+            )
+            .help("only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, and types declared with one, like `type Page[T] { ... }`")),
             TypeExpr::Fn(params, ret, _) => {
                 let ps = params
                     .iter()

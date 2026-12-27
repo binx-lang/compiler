@@ -1049,17 +1049,18 @@ impl Parser {
         } else if self.at(&Tok::LBracket) {
             self.advance();
             let inner = self.type_expr()?;
+            let mut given = vec![inner.clone()];
+            let one = matches!(name.as_str(), "List" | "Channel" | "Received");
+            while !one && self.eat(&Tok::Comma) {
+                given.push(self.type_expr()?);
+            }
             self.expect(Tok::RBracket, "to close the type argument")?;
             let span = span.to(self.prev_span());
             match name.as_str() {
                 "List" => TypeExpr::List(Box::new(inner), span),
                 "Channel" => TypeExpr::Chan(Box::new(inner), span),
                 "Received" => TypeExpr::Received(Box::new(inner), span),
-                _ => return Err(Diag::new(
-                    format!("`{name}` does not take a type argument"),
-                    span,
-                )
-                .help("only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, e.g. `List[Int]`")),
+                _ => TypeExpr::App(name, given, span),
             }
         } else {
             TypeExpr::Named(name, span)
@@ -1096,6 +1097,7 @@ impl Parser {
     fn type_decl(&mut self) -> R<(TypeDecl, Vec<Func>)> {
         self.expect(Tok::Type, "")?;
         let (name, name_span) = self.ident("for the type")?;
+        let generics = self.type_params(&name)?;
         let open = self.open_block(&format!("the fields of `{name}`"))?;
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -1169,6 +1171,7 @@ impl Parser {
                 private: false,
                 is_mark: false,
                 marks: Vec::new(),
+                generics,
             },
             methods,
         ))
@@ -1519,6 +1522,7 @@ impl Parser {
                 mark: None,
             }),
             private: false,
+            generics: Vec::new(),
         })
     }
 
@@ -1548,6 +1552,7 @@ impl Parser {
     fn enum_decl(&mut self) -> R<(TypeDecl, Vec<Func>)> {
         self.expect(Tok::Enum, "")?;
         let (name, name_span) = self.ident("for the enum")?;
+        let generics = self.type_params(&name)?;
         let what = format!("the cases of `{name}`");
         let open = self.open_block(&what)?;
         let mut cases = Vec::new();
@@ -1622,6 +1627,7 @@ impl Parser {
                 private: false,
                 is_mark: false,
                 marks: Vec::new(),
+                generics,
             },
             methods,
         ))
@@ -1716,10 +1722,51 @@ impl Parser {
         Ok(f)
     }
 
+    /// `[T]`, `[K, V: Priced]` after the name of a type or a function: types
+    /// that each use decides.
+    fn type_params(&mut self, of: &str) -> R<Vec<TypeParam>> {
+        let mut all: Vec<TypeParam> = Vec::new();
+        if !self.eat(&Tok::LBracket) {
+            return Ok(all);
+        }
+        while !self.at(&Tok::RBracket) {
+            let (name, span) = self.ident("for a type that each use decides, like `T`")?;
+            if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                return Err(Diag::new(
+                    format!("`{name}` stands for a type, so it starts with a capital letter"),
+                    span,
+                )
+                .help(format!("one letter is usual: `{of}[T]`")));
+            }
+            if all.iter().any(|p| p.name == name) {
+                return Err(Diag::new(format!("`{name}` is listed twice"), span)
+                    .help(format!("give each type its own letter: `{of}[K, V]`")));
+            }
+            let needs = if self.eat(&Tok::Colon) {
+                Some(self.type_expr()?)
+            } else {
+                None
+            };
+            all.push(TypeParam { name, span, needs });
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        let end = self.span();
+        self.expect(Tok::RBracket, "to close the list of types")?;
+        if all.is_empty() {
+            return Err(Diag::new("this list of types is empty", end).help(format!(
+                "name the type that each use decides, `{of}[T]`, or take the `[]` out"
+            )));
+        }
+        Ok(all)
+    }
+
     /// `fn name(params) -> Ret`, without a body.
     fn func_sig(&mut self, is_extern: bool) -> R<Func> {
         self.expect(Tok::Fn, "")?;
         let (name, name_span) = self.ident("for the function")?;
+        let generics = self.type_params(&name)?;
         self.expect(Tok::LParen, "after the function name")?;
         let mut params = Vec::new();
         while !self.at(&Tok::RParen) {
@@ -1752,6 +1799,7 @@ impl Parser {
             body: Vec::new(),
             method: None,
             private: false,
+            generics,
         })
     }
 

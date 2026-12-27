@@ -702,6 +702,13 @@ fn ty(
                 *n = format!("{m}.{n}");
             }
         }
+        TypeExpr::App(n, given, _) => {
+            if let Some(m) = names.get(n.as_str()) {
+                used.borrow_mut().insert(n.clone());
+                *n = format!("{m}.{n}");
+            }
+            given.iter_mut().for_each(|t| ty(t, names, used));
+        }
         TypeExpr::List(x, _)
         | TypeExpr::Chan(x, _)
         | TypeExpr::Received(x, _)

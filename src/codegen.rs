@@ -5163,7 +5163,8 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
 fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
         TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Float" | "Bool"),
-        TypeExpr::List(..)
+        TypeExpr::App(..)
+        | TypeExpr::List(..)
         | TypeExpr::Map(..)
         | TypeExpr::Chan(..)
         | TypeExpr::Received(..)
