@@ -1260,7 +1260,7 @@ match worker.wait() {
 | `p.wait() -> Exit` | Waits until the process has ended: `Finished`, `Crashed(message)` with the panic's message, file and line, or `Stopped(reason)`. Answers at once if it already ended. |
 | `p.watch(exits: Channel[Exit])` | Sends how the process ended to `exits`, once it ends (a monitor). |
 | `p.restart() -> Process` | Starts the same function again, with the arguments the process was first given. |
-| `p.stop()` / `p.stop_with(reason: String)` | Asks the process to stop: at its next loop turn if running, at once if sleeping or waiting on a channel, when its wait ends if waiting on a socket. `wait` then gives `Stopped(reason)`. Does nothing if it has ended. |
+| `p.stop()` / `p.stop_with(reason: String)` | Asks the process to stop: at its next loop turn if running, at once if sleeping or waiting on a channel or a socket. `wait` then gives `Stopped(reason)`. Does nothing if it has ended. |
 | `p.wait_within(ms: Int) -> Exit?` | As `wait`, but gives up after `ms` milliseconds: `none` if the process is still running (it keeps running). |
 | `p.ended() -> Bool` | Has it ended (finished, crashed or stopped)? Doesn't wait. |
 | `process.register(p: Process, name: String) -> Bool` | Gives the process a name to be found by. `false` if another running process has it. The name goes when the process ends. |

@@ -1,0 +1,40 @@
+/*
+  As stops_test.bx, for a process that waits to write because the other side
+  takes nothing. Apart: the simulated network (--seeds) takes everything at
+  once, so nobody waits there.
+*/
+
+import net
+import process
+import time
+
+fn writes(c: net.Conn, data: Bytes) {
+  let _ = c.write_bytes(data)
+  print("never written")
+}
+
+fn writes_within(c: net.Conn, data: Bytes) {
+  let _ = c.write_bytes_within(data, 3_600_000) catch _ { false }
+  print("never written")
+}
+
+fn stopped(p: Process) -> Bool {
+  time.sleep(20)
+  let start = time.now_ms()
+  p.stop_with("no longer needed")
+  let how = p.wait()
+  how == process.Stopped("no longer needed") and time.now_ms() - start < 2000
+}
+
+fn test_writing() {
+  let l = net.listen(0) ?? panic("can't listen")
+  let data = "x".repeat(20_000_000).to_bytes()
+  let one = net.connect("localhost", l.port) ?? panic("can't connect")
+  let a = l.accept() ?? panic("nobody came")
+  assert(stopped(spawn writes(one, data)))
+  let two = net.connect("localhost", l.port) ?? panic("can't connect")
+  let b = l.accept() ?? panic("nobody came")
+  assert(stopped(spawn writes_within(two, data)))
+  a.close()
+  b.close()
+}

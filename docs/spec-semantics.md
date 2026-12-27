@@ -1741,7 +1741,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 
 - while running: stops at its next function call or loop turn (a **preemption point**);
 - while waiting on a channel, on another process or in `time.sleep`: stops at once;
-- while waiting on a socket: stops when that wait ends.
+- while waiting on a socket: stops at once.
 
 A stopped process is released like a crashed one, without printing a panic.
 
