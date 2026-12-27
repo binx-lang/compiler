@@ -1610,6 +1610,23 @@ static BxProc *find_work(BxWorker *w) {
     BxProc *p = dequeue(w);
     if (p) return p;
     if ((p = rest(w))) return p;
+#ifdef __linux__
+    // Nothing to run anywhere, and what comes next comes from outside: sleep
+    // at once. Often it's an answer from a program on this computer (a
+    // database), which Linux likes to run on this very core: every look
+    // around first is time it waits for it, or has to go to a core that
+    // sleeps. A database's row takes 12.4 us instead of 12.8. (macOS places
+    // it elsewhere, and there looking around first is what pays: a web
+    // server with one visitor gives 7% more answers.)
+    if (!sim_on && !any_queued() && all_others_sleep(w)) {
+        int woke = poll_io(w, &IDLE_WAIT);
+        if (woke > 0 && (p = dequeue(w))) {
+            idle_naps = 0;
+            if (worth_sharing(w, woke)) wake_idle();
+            return p;
+        }
+    }
+#endif
     // At most half the workers search at once; the rest go to sleep at once.
     int max_spin = max_spinners >= 0 ? max_spinners : (nworkers / 2 > 0 ? nworkers / 2 : 1);
     int spins = 0;

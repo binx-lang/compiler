@@ -791,7 +791,8 @@ void bx_list_reserve(BxList *l, int64_t extra, int64_t kind) {
 int64_t bx_list_push(BxList *l, void *item, int64_t kind) {
     if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
     if (l->len == l->cap) {
-        l->cap = l->cap ? l->cap * 2 : 4;
+        // Bytes start with room for a short message.
+        l->cap = l->cap ? l->cap * 2 : kind == LIST_BYTES ? 64 : 4;
         l->items = bx_realloc(l->items, bx_item_size(l) * (size_t)l->cap);
     }
     if (kind == LIST_BYTES) ((uint8_t *)l->items)[l->len++] = (uint8_t)(int64_t)item;
@@ -806,7 +807,7 @@ void bx_list_append(BxList *l, BxStr *b) {
         if (l->len == 0) l->h.desc = &LIST_DESCS[LIST_BYTES]; // as bx_list_push
         int64_t need = l->len + b->len;
         if (need > l->cap) {
-            int64_t cap = l->cap ? l->cap : 16;
+            int64_t cap = l->cap ? l->cap : 64;
             while (cap < need) cap *= 2;
             l->items = bx_realloc(l->items, (size_t)cap);
             l->cap = cap;
