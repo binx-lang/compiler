@@ -1779,6 +1779,8 @@ struct Checker {
     aliases: HashMap<String, HashMap<String, String>>,
     /// (module, import) pairs that the module actually uses.
     used_imports: std::cell::RefCell<HashSet<(String, String)>>,
+    /// In a function that a mark adds: which of `Program::marked`.
+    in_mark: Option<usize>,
     /// Unused variables and imports.
     unused: Vec<Unused>,
     /// Module of the code being checked.
@@ -2005,13 +2007,14 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         hidden: Vec::new(),
         imports: prog.imports.clone(),
         aliases: prog.aliases.clone(),
-        used_imports: Default::default(),
+        used_imports: std::cell::RefCell::new(prog.used_by_marks.clone()),
         unused: Vec::new(),
         module: String::new(),
         scopes: Vec::new(),
         ret: Type::Unit,
         fn_name: String::new(),
         method_owner: None,
+        in_mark: None,
         stmt_expr: None,
         var_calls: Vec::new(),
         nowhere: Vec::new(),
@@ -2412,7 +2415,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
 
     for f in &prog.funcs {
         if !f.is_extern {
-            c.check_func(f)?;
+            c.in_mark = f.method.as_ref().and_then(|m| m.mark);
+            c.check_func(f).map_err(|d| match c.in_mark {
+                Some(i) => crate::marks::said_of(d, &prog.marked[i]),
+                None => d,
+            })?;
         }
     }
     // Imports a module never uses.
@@ -6076,6 +6083,7 @@ impl Checker {
         self.queries.push(crate::rows::Query {
             id: e.id,
             module: self.module.clone(),
+            mark: self.in_mark,
             dialect,
             text,
             span: sql.value.span,
@@ -6578,7 +6586,8 @@ impl Checker {
             .filter(|k| {
                 let (module, method) = (&self.sigs[*k].module, &self.sigs[*k].method);
                 let private = method.as_ref().is_some_and(|m| m.private);
-                *module == self.module || !private && self.imports_as(module)
+                let marked = method.as_ref().is_some_and(|m| m.mark.is_some());
+                *module == self.module || !private && (marked || self.imports_as(module))
             })
             .collect();
         if let [one, two, ..] = here[..] {
@@ -6698,6 +6707,9 @@ impl Checker {
             Type::Enum(eid) => (Some(&self.enums[*eid].module), &[][..]),
             _ => (None, &[][..]),
         };
+        if home == Some(&f.module) && m.mark.is_some() {
+            return Ok(()); // found as the type's own
+        }
         if home == Some(&f.module) {
             return Err(Diag::new(
                 format!("`{}` is a type of this file", m.owner),

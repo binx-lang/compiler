@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::check::{Checked, Type};
 use crate::diag::{Diag, SourceMap, Span};
 use crate::jsonv::J;
+use crate::marks::Marked;
 use crate::query::{check, creates, Given, HoleType};
 use crate::rows::Query;
 use crate::schema::{same, Holds, Schema, Table};
@@ -127,9 +128,13 @@ pub fn mistakes(
     checked: &Checked,
     sm: &SourceMap,
     settings: &Settings,
+    marked: &[Marked],
     own: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Diag>, String> {
-    let queries: Vec<&Query> = checked.queries.iter().filter(|q| own(&q.module)).collect();
+    // A query that a mark adds (`#[Model]`) is about the type marked.
+    let of = |q: &Query| q.mark.map(|i| &marked[i]);
+    let yours = |q: &&Query| own(of(q).map_or(&q.module, |m| &m.module));
+    let queries: Vec<&Query> = checked.queries.iter().filter(yours).collect();
     if settings.check == Mode::Off || queries.is_empty() {
         return Ok(Vec::new());
     }
@@ -166,10 +171,41 @@ pub fn mistakes(
     }
     let mut out = Vec::new();
     for q in queries {
-        out.extend(mistake(q, checked, sm, &schemas, settings));
+        let found = mistake(q, checked, sm, &schemas, settings);
+        let Some(m) = of(q) else {
+            out.extend(found);
+            continue;
+        };
+        // Said once, at the type: each function it gets would repeat it.
+        let Some(d) = found.map(|d| on_type(d, q, m)) else {
+            continue;
+        };
+        if !out
+            .iter()
+            .any(|o: &Diag| o.span == d.span && o.msg == d.msg)
+        {
+            out.push(d);
+        }
     }
     out.sort_by_key(|d: &Diag| d.span.start);
     Ok(out)
+}
+
+/// A mistake in SQL that a mark wrote, shown where the type can mend it: at
+/// the field it names, or at the mark.
+fn on_type(mut d: Diag, q: &Query, m: &Marked) -> Diag {
+    let quoted = |s: &str| d.msg.contains(&format!("`{s}`")) || d.msg.contains(&format!(".{s}`"));
+    let field = m.fields.iter().find(|(n, _)| quoted(n));
+    d.span = field.map_or(m.span, |(_, span)| *span);
+    let sql = q.text.replace(HOLE, "?");
+    let sql: Vec<&str> = sql.split_whitespace().collect();
+    let help = d.help.take().map_or(String::new(), |h| format!("{h}. "));
+    d.help(format!(
+        "{help}`#[{}]` on `{}` asks: {}",
+        m.mark,
+        m.name,
+        sql.join(" ")
+    ))
 }
 
 /// What's wrong with one query, if anything is. With several databases, it's

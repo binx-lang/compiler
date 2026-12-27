@@ -104,7 +104,8 @@ pub enum Tok {
     /// `@` before a function: a setting, like `@inline` or `@unchecked(overflow)`.
     At,
     /// An attribute, `#[Sensitive]`: its name.
-    Attr(String),
+    /// `#[Name]`, or `#[Name(...)]` with the tokens of its parentheses.
+    Attr(String, Vec<Token>),
     /// `+%`, `-%`, `*%`: arithmetic that wraps around on purpose.
     PlusWrap,
     MinusWrap,
@@ -538,7 +539,7 @@ impl Tok {
             DotDot => "`..`".into(),
             Question => "`?`".into(),
             At => "`@`".into(),
-            Attr(name) => format!("attribute `#[{name}]`"),
+            Attr(name, _) => format!("attribute `#[{name}]`"),
             PlusWrap => "`+%`".into(),
             MinusWrap => "`-%`".into(),
             StarWrap => "`*%`".into(),
@@ -623,14 +624,43 @@ pub fn lex_with_comments(src: &str) -> Result<(Vec<Token>, Vec<Span>), Diag> {
 fn shift(toks: &mut [Token], base: usize) {
     for t in toks {
         t.span = Span::new(t.span.start + base, t.span.end + base);
-        if let Tok::Interp(parts) = &mut t.tok {
-            for p in parts {
-                if let IPart::Code(inner) = p {
-                    shift(inner, base);
+        match &mut t.tok {
+            Tok::Interp(parts) => {
+                for p in parts {
+                    if let IPart::Code(inner) = p {
+                        shift(inner, base);
+                    }
                 }
             }
+            Tok::Attr(_, inner) => shift(inner, base),
+            _ => {}
         }
     }
+}
+
+/// Where the `(` at `open` is closed, passing over the texts in between.
+fn closing(b: &[u8], open: usize) -> Option<usize> {
+    let (mut depth, mut i) = (0, open);
+    while i < b.len() {
+        match b[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != q {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Lexes `src[from..to]`; spans stay relative to the whole source.
@@ -663,7 +693,7 @@ fn lex_range(
                 // An attribute: `#[Name]`, one token, so the formatter keeps
                 // it exactly as written.
                 let mut j = i + 2;
-                while j < n && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                while j < n && (b[j].is_ascii_alphanumeric() || matches!(b[j], b'_' | b'.')) {
                     j += 1;
                 }
                 // `#[Tag(...)]` changes nothing in the program: checked here,
@@ -685,6 +715,20 @@ fn lex_range(
                     i = end;
                     continue;
                 }
+                let name = src[i + 2..j].to_string();
+                // `#[Model(table: "orders")]`: its values, as in a call.
+                let mut values = Vec::new();
+                if j > i + 2 && j < n && b[j] == b'(' {
+                    let Some(end) = closing(b, j) else {
+                        return Err(Diag::new(
+                            format!("the `(` of `#[{name}(` is never closed"),
+                            Span::new(j, j + 1),
+                        )
+                        .help(format!("close it before the `]`: `#[{name}(...)]`")));
+                    };
+                    values = lex_range(src, j, end + 1, false, comments)?;
+                    j = end + 1;
+                }
                 if j == i + 2 || j >= n || b[j] != b']' {
                     return Err(Diag::new(
                         "an attribute is written `#[Name]`",
@@ -694,9 +738,8 @@ fn lex_range(
                         "like `#[Sensitive]` on the line above a field; for a comment, write `//`",
                     ));
                 }
-                let name = std::str::from_utf8(&b[i + 2..j]).unwrap().to_string();
                 out.push(Token {
-                    tok: Tok::Attr(name),
+                    tok: Tok::Attr(name, values),
                     span: Span::new(i, j + 1),
                     split: false,
                 });
