@@ -565,7 +565,7 @@ fn main() {
 - Every sort is **stable**: equal items keep the order they had.
 - Text is sorted byte by byte: capitals before small letters, and `é` after `z`. To mix capitals and small letters, sort by `t.name.lower()`.
 - A `Float` that is `NaN` goes last.
-- `key` and `before` can be called any number of times, in any order: they should only look at the items. When both sides of `before` read the same thing (`a.stops > b.stops`), BinX works it out once per item and sorts by that, so `sort_with` is then as fast as `sort_by`.
+- `key` and `before` can be called any number of times, in any order: they should only look at the items. When both sides of `before` read the same thing (`a.stops > b.stops`), BinX works it out once per item and sorts by that, so `sort_with` is then as fast as `sort_by`, also with a second thing for equal items (`a.city < b.city or (a.city == b.city and a.name < b.name)`).
 - `pop`, `first` and `last` don't exist for a list of optionals (`List[Int?]`), where `none` could be an item: use `len()` and `xs[i]`.
 
 **How fast?** On an Apple M1, sorting a million numbers takes 6.6 ms, against 13.4 ms for the faster of Rust's two sorts; a million texts take 24 to 27 ms, against 178 to 213 for Rust's `sort`. Short lists are ahead too, from 2 numbers up: 16 numbers take 36 ns against 130, and 100 take 0.5 µs against 0.57.
