@@ -132,6 +132,7 @@ Seed 14 crashed the API after the bank had charged but before its answer arrived
 | `net.connect(node, port)` to a [node](#several-machines-in-one-test)'s name (or `"test"`) | A simulated connection to what that node listens on; refused if nothing does. Never the real network |
 | `net.connect("localhost", port)` to a port the program listened on and then closed | Refused, inside the simulation, as a real machine would: the port stays the program's, so the replay can't depend on the real network |
 | `net.connect` to another host, or to a local port the program never listened on (a database in Docker, say) | **Real**, through the system. Real time passes while it waits, and no faults are added: BinX can't replay what another machine does |
+| `file.sync()`, `fs.sync(path)` | A simulated millisecond. The real disk isn't asked: a crashed node keeps what it wrote, and nothing here cuts the power |
 | `tls` and `http` on simulated connections | Simulated too: TLS handshakes, certificates and HTTP go through the same in-memory network |
 | The order processes run in, the clock, `time.sleep`, time limits | Decided by the seed, as described in [Races](testing.md#races---seeds-and---seed) |
 

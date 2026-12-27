@@ -1204,6 +1204,10 @@ typedef struct {
 
 // 0, or why it isn't on the disk.
 static int sync_fd(int fd) {
+    // A seed can't cut the computer's power, so its thousands of tries don't
+    // wait for the real disk. What can't be synced still says so.
+    struct stat st;
+    if (bx_sim_on() && fstat(fd, &st) == 0 && (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode))) return 0;
 #ifdef F_FULLFSYNC
     // On macOS, fsync leaves it in the disk's own memory. (Some disks, as on
     // a network, only know fsync.)

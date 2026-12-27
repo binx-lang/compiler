@@ -1,0 +1,12 @@
+// Three thousand syncs, one after another: under a seed (../sync.rs).
+import fs
+
+fn main() -> ! {
+  let f = fs.create("{fs.temp_dir()}/orders.log")
+  for i in 0..3_000 {
+    f.write_line("order {i}")
+    f.sync()
+  }
+  f.close()
+  print("done")
+}
