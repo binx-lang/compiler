@@ -35,6 +35,14 @@ fn main() -> ! {
   }
   print("kind ok: {bad.port}")
 
+  for port in ["99999999999999999999", "-99999999999999999999", "-", "80.5"] {
+    env.set("APP_PORT", port)?
+    let _ = env.settings(Config, "APP_") catch e {
+      print("port: {e.message}")
+      c
+    }
+  }
+
   // A type from another module, through its alias.
   env.set("WAIT_NS", "1500")?
   let wait = env.settings(t.Duration, "WAIT_")?

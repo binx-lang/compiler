@@ -6,7 +6,8 @@ null: the JSON must be an object, like {"city": "Laval"} {}
 broken: the text isn't valid JSON: line 2, column 11 {}
 after: the text isn't valid JSON: line 1, column 32 {}
 empty: the text isn't valid JSON: line 1, column 1 {}
-too big: lines.0.boxes must be a whole number {"lines.0.boxes":"must be a whole number"}
+too big: lines.0.boxes is too big {"lines.0.boxes":"is too big"}
+too small: lines.0.boxes is too small {"lines.0.boxes":"is too small"}
 deep: the text isn't valid JSON: line 1, column 201 {}
 by hand: lines is required {"lines":"required"}
 caught: lines is required

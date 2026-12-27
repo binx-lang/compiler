@@ -113,7 +113,7 @@ a%2Bb+c: 200 ["5","a+b c"]
 9223372036854775807 as d: 200 {"n":null,"d":9223372036854775807,"f":null,"b":null}
 9223372036854775807 as f: 200 {"n":null,"d":null,"f":9.223372036854776e18,"b":null}
 9223372036854775807 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
-9223372036854775808 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"must be a whole number"}}
+9223372036854775808 as n: 422 {"error":"some values are missing or wrong","fields":{"n":"is too big"}}
 9223372036854775808 as d: 200 {"n":null,"d":9223372036854775808,"f":null,"b":null}
 9223372036854775808 as f: 200 {"n":null,"d":null,"f":9.223372036854776e18,"b":null}
 9223372036854775808 as b: 422 {"error":"some values are missing or wrong","fields":{"b":"must be true or false"}}
