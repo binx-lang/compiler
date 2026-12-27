@@ -64,6 +64,17 @@ const MAX_NESTED: usize = if IN_BROWSER { 50 } else { 1000 };
 /// for each row.
 const MAX_CHAIN: usize = if IN_BROWSER { 200 } else { 20_000 };
 
+/// What's written in `#[...]` above a type or a field.
+#[derive(Default)]
+struct Attributes {
+    /// The first one's name, for messages; empty when there's none.
+    first: String,
+    sensitive: bool,
+    /// `#[Mark]`
+    mark: bool,
+    marks: Vec<Mark>,
+}
+
 /// Parses one file of `module`. Expression ids start at `first_id`; returns
 /// the module and the next free id.
 pub fn parse(
@@ -827,6 +838,7 @@ impl Parser {
     }
 
     fn module(&mut self) -> R<Module> {
+        let mut mark_fns = Vec::new();
         let mut funcs = Vec::new();
         let mut types = Vec::new();
         let mut imports = Vec::new();
@@ -879,16 +891,44 @@ impl Parser {
                     funcs.extend(methods);
                 }
                 // A word only here: a variable can be called `extend`.
-                Tok::Ident(w) if w == "extend" => funcs.extend(self.extend_decl()?),
-                Tok::Attr(_) => {
+                Tok::Ident(w) if w == "extend" => {
+                    if matches!(
+                        self.toks.get(self.pos + 1).map(|t| &t.tok),
+                        Some(Tok::Attr(..))
+                    ) {
+                        mark_fns.push(self.extend_mark()?);
+                    } else {
+                        funcs.extend(self.extend_decl()?);
+                    }
+                }
+                Tok::Attr(..) => {
                     let span = self.span();
-                    self.attributes("a type")?;
+                    let on = self.attributes("a type")?;
+                    let private = self.private_word()?;
                     if !self.at(&Tok::Type) {
-                        return Err(Diag::new(format!("`#[Sensitive]` goes on a type or a field, but this is {}", self.peek().describe()), span)
-                            .help("put it on the line above `type`, to hide every field, or above one field inside the type"));
+                        let name = &on.first;
+                        if name == "test" {
+                            return Err(Diag::new("BinX has no attribute `#[test]`", span)
+                                .help("a test is a function whose name starts with `test_`, in a file that ends in `_test.bx`: `fn test_total() {`"));
+                        }
+                        let d = Diag::new(
+                            format!(
+                                "`#[{name}]` goes on a type or a field, but this is {}",
+                                self.peek().describe()
+                            ),
+                            span,
+                        );
+                        return Err(d.help(if name == "Sensitive" {
+                            "put it on the line above `type`, to hide every field, or above one field inside the type"
+                        } else {
+                            "put it on the line above `type`, or above one field inside a type"
+                        }));
                     }
                     let (mut t, methods) = self.type_decl()?;
-                    t.sensitive = true;
+                    t.sensitive = on.sensitive;
+                    t.is_mark = on.mark;
+                    t.marks = on.marks;
+                    t.private = private;
                     types.push(t);
                     funcs.extend(methods);
                 }
@@ -951,6 +991,7 @@ impl Parser {
             }
         }
         Ok(Module {
+            mark_fns,
             imports,
             types,
             funcs,
@@ -1081,10 +1122,19 @@ impl Parser {
                 return Err(Diag::new("a field comes after a method", self.span())
                     .help(format!("in a type, the fields come first, then the methods: move this field above `fn {}`", first.method.as_ref().map(|m| m.name.as_str()).unwrap_or(""))));
             }
-            let sensitive = self.attributes("a field")?;
-            if sensitive && self.starts_method() {
-                return Err(Diag::new("`#[Sensitive]` goes on a field or a type, not a method", self.span())
-                    .help("put it on the line above the field to hide: `#[Sensitive]` then `password: String`"));
+            let on = self.attributes("a field")?;
+            if !on.first.is_empty() && self.starts_method() {
+                let name = &on.first;
+                return Err(Diag::new(format!("`#[{name}]` goes on a field or a type, not a method"), self.span())
+                    .help(if name == "Sensitive" {
+                        "put it on the line above the field to hide: `#[Sensitive]` then `password: String`"
+                    } else {
+                        "put it on the line above a field, or above the type"
+                    }));
+            }
+            if on.mark {
+                return Err(Diag::new("`#[Mark]` goes on a type, not a field", self.span())
+                    .help("it says that the type is a mark: `#[Mark]`, then `type Model { table: String = \"\" }`"));
             }
             let (fname, fspan) = self.member(
                 Tok::Colon,
@@ -1102,8 +1152,9 @@ impl Parser {
                 name: fname,
                 span: fspan,
                 ty,
-                sensitive,
+                sensitive: on.sensitive,
                 default,
+                marks: on.marks,
             });
             // Fields go one per line; a comma between them works too
             // (`type User { id: Int, name: String }`), as most languages write it.
@@ -1121,43 +1172,122 @@ impl Parser {
                 cases: None,
                 sensitive: false,
                 private: false,
+                is_mark: false,
+                marks: Vec::new(),
             },
             methods,
         ))
     }
 
-    /// The attributes before a declaration, each on its own line: true if
-    /// `#[Sensitive]` is among them (the only one there is today).
-    fn attributes(&mut self, what: &str) -> R<bool> {
-        let mut sensitive = false;
+    /// The attributes before a declaration, each on its own line. Marks
+    /// (`#[Model]`) are looked up later, when every file is read (marks.rs).
+    fn attributes(&mut self, what: &'static str) -> R<Attributes> {
+        let mut on = Attributes::default();
         loop {
             self.skip_newlines();
-            let Tok::Attr(name) = self.peek().clone() else {
-                return Ok(sensitive);
+            let Tok::Attr(name, values) = self.peek().clone() else {
+                return Ok(on);
             };
             let span = self.span();
-            if name != "Sensitive" {
-                let hint = if name.eq_ignore_ascii_case("sensitive") || name == "SensitiveParameter"
-                {
-                    "write it `#[Sensitive]`".to_string()
-                } else {
-                    format!("BinX knows `#[Sensitive]` (hides a value from logs and dumps), on {what} or a type, and `#[Tag(name)]` (marks code for `binx tags`)")
-                };
-                return Err(
-                    Diag::new(format!("BinX has no attribute `#[{name}]`"), span).help(hint),
-                );
+            if on.first.is_empty() {
+                on.first = name.clone();
             }
-            if sensitive {
-                return Err(Diag::new("`#[Sensitive]` is written twice", span)
+            let twice = match name.as_str() {
+                "Sensitive" => std::mem::replace(&mut on.sensitive, true),
+                "Mark" => std::mem::replace(&mut on.mark, true),
+                _ => on.marks.iter().any(|m| m.name == name),
+            };
+            if twice {
+                return Err(Diag::new(format!("`#[{name}]` is written twice"), span)
                     .help("once is enough: remove one"));
             }
-            sensitive = true;
             self.advance();
+            if matches!(name.as_str(), "Sensitive" | "Mark") {
+                if !values.is_empty() {
+                    return Err(Diag::new(format!("`#[{name}]` takes no values"), span)
+                        .help(format!("write it `#[{name}]`")));
+                }
+            } else {
+                let args = if values.is_empty() {
+                    Vec::new()
+                } else {
+                    self.within(values, |p| {
+                        p.expect(Tok::LParen, "")?;
+                        p.call_args()
+                    })?
+                };
+                on.marks.push(Mark {
+                    name: name.clone(),
+                    written: name.clone(),
+                    span,
+                    args,
+                });
+            }
             if !self.at(&Tok::Newline) {
-                return Err(Diag::new("an attribute goes on its own line", self.span())
-                    .help("put what it marks on the next line: `#[Sensitive]`, then `password: String`"));
+                let next = if what == "a type" {
+                    "type User {"
+                } else {
+                    "password: String"
+                };
+                return Err(
+                    Diag::new("an attribute goes on its own line", self.span()).help(format!(
+                        "put what it marks on the next line: `#[{name}]`, then `{next}`"
+                    )),
+                );
             }
         }
+    }
+
+    /// `extend #[Model] { fn find(id: Int) -> Self! { ... } }`: functions for
+    /// every type with that mark (marks.rs).
+    fn extend_mark(&mut self) -> R<MarkFns> {
+        self.advance();
+        let span = self.span();
+        let Tok::Attr(mark, values) = self.advance().tok else {
+            unreachable!("the caller saw the mark");
+        };
+        if !values.is_empty() {
+            return Err(Diag::new(
+                format!("`extend #[{mark}]` is for every type with the mark, whatever its values"),
+                span,
+            )
+            .help(format!(
+                "write `extend #[{mark}] {{`, and read the values inside: `Self.table`"
+            )));
+        }
+        let shown = format!("the functions `#[{mark}]` adds");
+        let open = self.open_block(&shown)?;
+        let me = TypeExpr::Named("Self".into(), span);
+        let mut funcs = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            if self.at(&Tok::Eof) {
+                let d = Diag::new("unexpected end of file", self.span());
+                return Err(unclosed(d, open, &shown));
+            }
+            if !self.starts_method() {
+                return Err(Diag::new(
+                    format!("`extend` adds functions, but this is {}", self.peek().describe()),
+                    self.span(),
+                )
+                .help("write `fn name(self) { ... }` for a method, or `fn name() { ... }` for a function of the type"));
+            }
+            funcs.push(self.method(&me, true)?);
+        }
+        self.end_of_statement()?;
+        if funcs.is_empty() {
+            return Err(Diag::new(format!("this adds nothing to `#[{mark}]`"), span)
+                .help("write the functions between the braces: `fn name(self) { ... }`"));
+        }
+        Ok(MarkFns {
+            module: self.module.clone(),
+            mark,
+            span,
+            funcs,
+        })
     }
 
     /// `extend http.Request { fn expects_json(self) -> Bool { ... } }`:
@@ -1391,6 +1521,7 @@ impl Parser {
                 var,
                 extends,
                 on_type,
+                mark: None,
             }),
             private: false,
         })
@@ -1460,6 +1591,7 @@ impl Parser {
                         ty,
                         sensitive: false,
                         default: None,
+                        marks: Vec::new(),
                     });
                     if !self.eat(&Tok::Comma) {
                         break;
@@ -1493,6 +1625,8 @@ impl Parser {
                 cases: Some(cases),
                 sensitive: false,
                 private: false,
+                is_mark: false,
+                marks: Vec::new(),
             },
             methods,
         ))
@@ -2298,6 +2432,41 @@ impl Parser {
         Ok(args)
     }
 
+    /// Parses `toks`, code nested in one token: a value in a text's `{...}`,
+    /// or those of `#[Model(...)]`.
+    fn within<T>(&mut self, toks: Vec<Token>, read: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let mut sub = Parser {
+            toks,
+            pos: 0,
+            next_id: self.next_id,
+            module: self.module.clone(),
+            is_std: self.is_std,
+            twins: Vec::new(),
+            no_map: false,
+            in_arm: false,
+            spans: Vec::new(),
+            hoisted: Vec::new(),
+            low_braces: Vec::new(),
+            split_calcs: Vec::new(),
+            split_ops: Vec::new(),
+            nested: self.nested,
+            depth: self.depth,
+            depths: std::mem::take(&mut self.depths),
+            first_id: self.first_id,
+            too_deep: None,
+        };
+        let got = read(&mut sub);
+        self.depths = std::mem::take(&mut sub.depths);
+        if let Some(d) = sub.too_deep.take() {
+            self.stop(d);
+        }
+        let got = got?;
+        self.next_id = sub.next_id;
+        self.twins.append(&mut sub.twins);
+        self.spans.append(&mut sub.spans);
+        Ok(got)
+    }
+
     fn primary(&mut self) -> R<Expr> {
         let t = self.advance();
         let kind = match t.tok {
@@ -2321,50 +2490,25 @@ impl Parser {
                     match p {
                         IPart::Lit(s) => out.push(InterpPart::Lit(s)),
                         IPart::Code(toks) => {
-                            let mut sub = Parser {
-                                toks,
-                                pos: 0,
-                                next_id: self.next_id,
-                                module: self.module.clone(),
-                                is_std: self.is_std,
-                                twins: Vec::new(),
-                                no_map: false,
-                                in_arm: false,
-                                spans: Vec::new(),
-                                hoisted: Vec::new(),
-                                low_braces: Vec::new(),
-                                split_calcs: Vec::new(),
-                                split_ops: Vec::new(),
-                                nested: self.nested,
-                                depth: self.depth,
-                                depths: std::mem::take(&mut self.depths),
-                                first_id: self.first_id,
-                                too_deep: None,
-                            };
-                            let e = sub.expr();
-                            self.depths = std::mem::take(&mut sub.depths);
-                            if let Some(d) = sub.too_deep.take() {
-                                self.stop(d);
-                            }
-                            let e = e.map_err(|mut d| {
-                                d.msg = d.msg.replace("found end of file", "found `}`");
-                                d
+                            let e = self.within(toks, |sub| {
+                                let e = sub.expr().map_err(|mut d| {
+                                    d.msg = d.msg.replace("found end of file", "found `}`");
+                                    d
+                                })?;
+                                if !sub.at(&Tok::Eof) {
+                                    return Err(Diag::new(
+                                        format!(
+                                            "expected `}}` after the value, found {}",
+                                            sub.peek().describe()
+                                        ),
+                                        sub.span(),
+                                    )
+                                    .help(
+                                        "put one value inside `{...}` in a string, like \"{a + b}\"",
+                                    ));
+                                }
+                                Ok(e)
                             })?;
-                            if !sub.at(&Tok::Eof) {
-                                return Err(Diag::new(
-                                    format!(
-                                        "expected `}}` after the value, found {}",
-                                        sub.peek().describe()
-                                    ),
-                                    sub.span(),
-                                )
-                                .help(
-                                    "put one value inside `{...}` in a string, like \"{a + b}\"",
-                                ));
-                            }
-                            self.next_id = sub.next_id;
-                            self.twins.append(&mut sub.twins);
-                            self.spans.append(&mut sub.spans);
                             out.push(InterpPart::Expr(e));
                         }
                     }

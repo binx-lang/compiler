@@ -41,6 +41,33 @@ pub struct Program {
     /// their package's unexported functions. Never a package's or the
     /// standard library's.
     pub open_privates: HashSet<String>,
+    /// `extend #[Model] { ... }`: what every type with the mark gets.
+    pub mark_fns: Vec<MarkFns>,
+    /// The types a mark adds functions to (marks.rs).
+    pub marked: Vec<crate::marks::Marked>,
+    /// Imports that a mark uses: (module, the name written there).
+    pub used_by_marks: HashSet<(String, String)>,
+}
+
+/// A mark on a type or a field: `#[Model(table: "orders")]` (src/marks.rs).
+#[derive(Clone)]
+pub struct Mark {
+    /// `Model`, or `framework.Model`, also when it's listed in the import.
+    pub name: String,
+    /// As the file writes it.
+    pub written: String,
+    pub span: Span,
+    pub args: Vec<Arg>,
+}
+
+/// `extend #[Model] { ... }`: functions for every type with that mark, in
+/// which `Self` is the type.
+#[derive(Clone)]
+pub struct MarkFns {
+    pub module: String,
+    pub mark: String,
+    pub span: Span,
+    pub funcs: Vec<Func>,
 }
 
 /// One `import` line: `import stats`, `import math as m` (the module is
@@ -79,6 +106,7 @@ impl Import {
 
 /// One parsed file.
 pub struct Module {
+    pub mark_fns: Vec<MarkFns>,
     pub imports: Vec<Import>,
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
@@ -130,6 +158,9 @@ pub struct TypeDecl {
     pub sensitive: bool,
     /// `private type`, `private enum`: named only in its own file.
     pub private: bool,
+    /// `#[Mark]`: the type is a mark, written `#[Name(...)]` on others.
+    pub is_mark: bool,
+    pub marks: Vec<Mark>,
 }
 
 /// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.
@@ -150,6 +181,7 @@ pub struct FieldDecl {
     /// `city: String = "Montreal"`: the value when a construction by name
     /// leaves the field out (src/defaults.rs). Types' fields only.
     pub default: Option<Expr>,
+    pub marks: Vec<Mark>,
 }
 
 #[derive(Clone)]
@@ -191,6 +223,9 @@ pub struct Method {
     /// `fn find(id: Int)`, without `self`: a function of the type, called on
     /// its name, `Order.find(1)`.
     pub on_type: bool,
+    /// Added by a mark: which of `Program::marked`. It's there wherever the
+    /// type is, imported or not.
+    pub mark: Option<usize>,
 }
 
 impl Func {

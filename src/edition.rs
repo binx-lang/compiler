@@ -112,6 +112,7 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                     }
                 }
             }
+            Tok::Attr(_, inner) => scan(inner, out),
             Tok::LParen => {
                 // `fn name(`: a parameter list. (`fn Type.name(` isn't BinX, and
                 // the parser says so; its names are still treated as parameters.)

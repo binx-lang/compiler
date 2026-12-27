@@ -230,6 +230,18 @@ The other exception: an `extern fn` (a function implemented in C) may be declare
 
 A program's meaning therefore never depends on the order of imports, and adding a method with `extend` never changes what an existing call reaches.
 
+### Marks
+
+A record declared with `#[Mark]` is a mark. Its fields have the type `String`, `Int`, `Float`, `Decimal` or `Bool`, a `List` of one, or an optional one, and none is called `type_name`, `plural`, `columns` or `fields`.
+
+- `#[M(...)]` above a record or a field of one, where `M` names a mark as a type is named, gives it that mark once. The arguments are those of a construction of `M`, and each is a literal, a negated number, `none`, or a list of them. A field without an argument takes its default; without either it's an error.
+- `extend #[M] { ... }` declares functions for every record `T` with the mark `M`, except those that `T` declares under the same name. In them `Self` is `T`. Names mean what they mean in the module with the `extend`. The functions are visible wherever `T` is. A `private fn` among them is callable only from the functions of the same mark. A field of `T` with the name of one is an error.
+- `Self.v` is the value `v` of the mark. `Self.type_name`, `Self.plural` and `Self.columns` are String constants: `T`'s name; that name in snake case with an English plural; and the names of the fields that a database column can hold, separated by `, `.
+- `for f in Self.fields { B }` stands for `B` once per field of `T`, in order, each in a scope of its own. `f` can be used only as `f.name`, `f.type`, `f.optional`, `f.column`, `f.value` (`self`'s field), `f.has(M)` and `f.get(M).v`. `break` and `continue` may not leave the loop.
+- An `if` whose condition is made of these constants, `==`, `!=`, `and`, `or` and `not` is replaced by the branch taken. The other isn't checked.
+
+Functions for a mark are checked for each type that has it. No code runs during compilation.
+
 ### 1.5 Standard modules
 
 The standard modules are `base64`, `crypto`, `env`, `fs`, `gzip`, `http`, `json`, `math`, `net`, `os`, `process`, `testing`, `time` and `tls`. They are written in BinX (`std/*.bx`), built into the compiler, and always read in the newest edition. Their contents are specified in the standard-library part. Some functions there are used by the language itself:

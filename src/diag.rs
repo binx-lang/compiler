@@ -45,11 +45,13 @@ impl Diag {
 /// `order` for `models$$order`, as the file that imports it calls it. When
 /// two would read the same, with their folders: `models.order` and
 /// `old.order` (or when `before`, the message this help follows, has it so).
-fn without_folders(text: String, before: &str) -> String {
+pub fn without_folders(text: String, before: &str) -> String {
     const IN_FOLDER: &str = "$$"; // imports::IN_FOLDER
     if !text.contains(IN_FOLDER) {
         return text;
     }
+    // How a mark's functions reach the marked type (marks.rs).
+    let text = text.replace("mark$$main.", "").replace("mark$$", "");
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut parts: Vec<&str> = Vec::new();
     let mut rest = text.as_str();

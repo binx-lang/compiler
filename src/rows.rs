@@ -42,6 +42,8 @@ pub struct Query {
     /// The call.
     pub id: usize,
     pub module: String,
+    /// In a function that a mark adds: which of `Program::marked`.
+    pub mark: Option<usize>,
     pub dialect: Dialect,
     /// The SQL, with a `HOLE` for each `{value}`.
     pub text: String,

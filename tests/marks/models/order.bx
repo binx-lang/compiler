@@ -1,0 +1,14 @@
+import framework.{Model}
+
+#[Model(table: "old_orders", soft: true)]
+type Order {
+  id: Int
+  city: String
+  total: Decimal
+  note: String?
+
+  // Its own: the mark's `first` leaves it alone.
+  fn first() -> Order! {
+    NotFound("no first order")
+  }
+}

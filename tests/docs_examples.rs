@@ -32,6 +32,11 @@ const APART: &[(&str, &str, &str)] = &[
         "files in folders (tests/folders.rs)",
     ),
     (
+        "attributes.md",
+        "import framework.{Model}",
+        "a mark from a package (tests/marks.rs)",
+    ),
+    (
         "language.md",
         "observability_helpers",
         "a module of two files",

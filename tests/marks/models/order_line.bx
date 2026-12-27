@@ -1,0 +1,10 @@
+import framework.{Model, BelongsTo}
+
+#[Model]
+type OrderLine {
+  id: Int
+
+  #[BelongsTo(key: "number")]
+  order_id: Int
+  item: String
+}

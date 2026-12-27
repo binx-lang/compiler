@@ -72,34 +72,42 @@ fn check(binx: &str, dir: &Path, file: &Path) -> Result<(), String> {
             String::from_utf8_lossy(&o.stderr)
         ));
     }
-    let mut cmd = Command::new("leaks");
-    cmd.args(["--atExit", "--"]).arg(&exe);
-    cmd.current_dir(file.parent().unwrap());
-    cmd.env("BINX_SYSTEM_MALLOC", "1");
-    for line in src.lines() {
-        if let Some(kv) = line.strip_prefix("// test-env: ") {
-            if let Some((k, v)) = kv.split_once('=') {
-                cmd.env(k.trim(), v.trim());
+    // Now and then `leaks` ends without a report on a busy machine: it's
+    // asked twice, and what it said is in the message.
+    let mut said = String::new();
+    for _ in 0..2 {
+        let mut cmd = Command::new("leaks");
+        cmd.args(["--atExit", "--"]).arg(&exe);
+        cmd.current_dir(file.parent().unwrap());
+        cmd.env("BINX_SYSTEM_MALLOC", "1");
+        for line in src.lines() {
+            if let Some(kv) = line.strip_prefix("// test-env: ") {
+                if let Some((k, v)) = kv.split_once('=') {
+                    cmd.env(k.trim(), v.trim());
+                }
             }
         }
+        let Some(text) = run_within(
+            &mut cmd,
+            &dir.join(format!("{name}.leaks")),
+            Duration::from_secs(180),
+        ) else {
+            return Err(format!(
+                "{name}: still running after 3 minutes under `leaks`"
+            ));
+        };
+        match text
+            .lines()
+            .find(|l| l.contains(" leaks for ") || l.contains(" leak for "))
+        {
+            Some(l) if l.contains(": 0 leaks for") => return Ok(()),
+            Some(l) => return Err(format!("{name}: {l}")),
+            None => said = text,
+        }
     }
-    let Some(text) = run_within(
-        &mut cmd,
-        &dir.join(format!("{name}.leaks")),
-        Duration::from_secs(180),
-    ) else {
-        return Err(format!(
-            "{name}: still running after 3 minutes under `leaks`"
-        ));
-    };
-    match text
-        .lines()
-        .find(|l| l.contains(" leaks for ") || l.contains(" leak for "))
-    {
-        Some(l) if l.contains(": 0 leaks for") => Ok(()),
-        Some(l) => Err(format!("{name}: {l}")),
-        None => Err(format!("{name}: no report from leaks")),
-    }
+    Err(format!(
+        "{name}: no report from leaks, twice. It said:\n{said}"
+    ))
 }
 
 #[test]
