@@ -379,7 +379,7 @@ impl<'a> Scan<'a> {
     ) {
         let args: &[Arg] = match &e.kind {
             ExprKind::Call { args, .. } | ExprKind::Method { args, .. } => args,
-            _ => &[],
+            _ => &[], // can't happen: only calls have a callee
         };
         match c {
             Callee::Func { sym, .. } => {
@@ -486,7 +486,10 @@ impl<'a> Scan<'a> {
                 continue;
             }
             for (ty, to) in &self.values {
-                let Type::Func(want, _) = ty else { continue };
+                let want = match ty {
+                    Type::Func(want, _) => want,
+                    _ => continue, // can't happen: only functions are here
+                };
                 let fits =
                     want.len() == types.len() && want.iter().zip(types).all(|(w, t)| takes(w, t));
                 if let (true, Some(n)) = (fits, find(to)) {
@@ -496,9 +499,13 @@ impl<'a> Scan<'a> {
         }
         let group = groups(&edges);
         let mut done: HashSet<usize> = HashSet::new();
-        for start in 0..self.nodes.len() {
+        // Functions first, for their names; then closures that only call
+        // each other (kept in a list they're given, say).
+        let mut starts: Vec<usize> = (0..self.nodes.len()).collect();
+        starts.sort_by_key(|n| self.nodes[*n].closure);
+        for start in starts {
             let f = &self.prog.funcs[self.nodes[start].func];
-            if (self.std)(&f.module) || self.nodes[start].closure || done.contains(&group[start]) {
+            if (self.std)(&f.module) || done.contains(&group[start]) {
                 continue;
             }
             let Some(path) = way_back(&edges, &group, start) else {
@@ -522,7 +529,7 @@ impl<'a> Scan<'a> {
                     names.push(name);
                 }
             }
-            let me = shown(f);
+            let only_closures = self.nodes[start].closure;
             let does = if spawns {
                 "starts itself again"
             } else {
@@ -533,11 +540,15 @@ impl<'a> Scan<'a> {
             } else {
                 "nothing says how deep it may go"
             };
-            // `walk` alone, or `a`, which calls `b`, which calls `a`.
-            if names.last() == Some(&me) {
-                names.pop();
-            }
-            let through = if names.is_empty() {
+            // `walk` alone, or `a`, which calls `b`, which calls `a`: the
+            // way back ends where it started.
+            names.pop();
+            let me = if only_closures {
+                "this function without a name".to_string()
+            } else {
+                format!("`{}`", shown(f))
+            };
+            let through = if names.is_empty() || only_closures {
                 String::new()
             } else {
                 let list: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
@@ -552,7 +563,7 @@ impl<'a> Scan<'a> {
                 Rule::Recursion,
                 start,
                 path[0].1,
-                format!("`{me}` {does}{through}: {nothing}, and this is a critical program"),
+                format!("{me} {does}{through}: {nothing}, and this is a critical program"),
                 help,
             );
         }

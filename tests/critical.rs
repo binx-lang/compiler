@@ -232,6 +232,13 @@ fn functions_kept_in_a_list() {
     ] {
         p.one(&code(ty, given), 2, "`step` calls itself", "");
     }
+    // Closures that only call each other, with no function's name to give.
+    p.one(
+        "type Hooks {\n  on: List[fn(Hooks, Int)] = []\n}\n\nfn main() {\n  let h = Hooks([fn(x: Hooks, n: Int) {\n    for f in x.on {\n      f(x, n + 1)\n    }\n  }])\n  for f in h.on {\n    f(h, 1)\n  }\n}\n",
+        8,
+        "this function without a name calls itself: nothing says how deep it may go",
+        "a loop with a maximum",
+    );
     // `f` is kept, but what it's given is of another type.
     p.fine("fn show(n: Int) {\n  let all: List[fn(List[Int])] = [fn(xs: List[Int]) => print(\"{xs.len()} {n}\")]\n  for f in all {\n    f([n])\n  }\n}\n\nfn main() {\n  let f = show\n  f(1)\n}\n");
 }
