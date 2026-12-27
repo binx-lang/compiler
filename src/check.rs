@@ -1056,7 +1056,7 @@ impl Checked {
         while let Some(t) = todo.pop() {
             match t {
                 Type::Struct(sid) if seen.insert(*sid) => {
-                    if conn_bit(&self.structs[*sid].name) != 0 {
+                    if conn_bit(&self.structs[*sid].name) & !OPEN_OTHER != 0 {
                         return true;
                     }
                     todo.extend(self.structs[*sid].fields.iter().map(|(_, t)| t));
@@ -1076,12 +1076,47 @@ impl Checked {
     }
 }
 
+impl Checked {
+    /// May a value of type `t` hold something open: a connection, a listener
+    /// or a file? (A function may, among what it copied.) Sending one, or
+    /// spawning with it, leaves it to others too (handed_on, runtime/sched.c).
+    pub fn holds_open(&self, t: &Type) -> bool {
+        let mut todo = vec![t];
+        let mut seen = HashSet::new();
+        while let Some(t) = todo.pop() {
+            match t {
+                Type::Func(..) => return true,
+                Type::Struct(sid) if seen.insert(*sid) => {
+                    if conn_bit(&self.structs[*sid].name) != 0 {
+                        return true;
+                    }
+                    todo.extend(self.structs[*sid].fields.iter().map(|(_, t)| t));
+                }
+                Type::Enum(eid) => {
+                    for &sid in &self.enums[*eid].cases {
+                        if seen.insert(sid) {
+                            todo.extend(self.structs[sid].fields.iter().map(|(_, t)| t));
+                        }
+                    }
+                }
+                Type::List(x) | Type::Opt(x) | Type::Map(_, x) => todo.push(x),
+                _ => {}
+            }
+        }
+        false
+    }
+}
+
+/// The bit of a type whose first field is another open handle.
+const OPEN_OTHER: u64 = 1 << 61;
+
 /// Is it a connection, `net.Conn` or `tls.Conn`? The bit that says so in its
 /// descriptor's mask (CONN_NET and CONN_TLS in runtime/bx.h), else 0.
 pub fn conn_bit(name: &str) -> u64 {
     match name {
         "net.Conn" => 1 << 63,
         "tls.Conn" => 1 << 62,
+        "fs.File" | "net.Listener" => OPEN_OTHER,
         _ => 0,
     }
 }

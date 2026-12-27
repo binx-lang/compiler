@@ -71,7 +71,7 @@ _Thread_local BxWorker *bx_tls_worker;
 // function the process reached through bx_morestack: the walk from C would
 // otherwise see an address in the assembly helper and skip that frame.
 static _Thread_local uintptr_t crash_pc;
-// Called with the serial of a process that crashed or was stopped.
+// Called with the serial of a process that ended (close_what_it_used).
 void (*bx_fs_cleanup)(uint64_t serial);
 void (*bx_tls_cleanup)(uint64_t serial);
 int64_t (*bx_tls_socket)(int64_t session);
@@ -258,6 +258,7 @@ void bx_simnet_stop(int64_t fd);
 int64_t bx_simnet_stopped(int64_t fd);
 int64_t bx_simnet_skew_ns(void);
 uint64_t *bx_simnet_owner(int64_t fd);
+uint64_t *bx_simnet_opener(int64_t fd);
 void bx_simnet_crashed(uint64_t p);
 
 // ---------------------------------------------------------------- the poller
@@ -871,6 +872,9 @@ typedef struct {
     // Serial of the process that last read or wrote it (closed if that one
     // crashes). With OWNER_UNUSED, nobody has yet: the one it was given to.
     uint64_t owner;
+    // Serial of the process that opened it (a file too), as long as it's
+    // that one's alone: 0 once it's closed or handed on (handed_on).
+    uint64_t opener;
     _Atomic int stopped; // a listener told to stop accepting (bx_fd_stop)
     // The other side closed (or the connection failed). Its event may come
     // with the last data, and be used up by the read that takes that data:
@@ -916,22 +920,66 @@ void bx_fd_own(int64_t fd) {
     if (owner) SET(*owner, bx_proc_now_serial());
 }
 
+/*
+  What a process opened and forgot to close.
+
+  One that crashed or was stopped has everything closed that it used last.
+  One that ends normally may have left a connection to others on purpose, so
+  only what is certainly its own closes: what it opened itself (`opener`),
+  used last (`owner`), and never handed on, by a `spawn` or a channel, alone
+  or inside another value (handed_on).
+*/
+static uint64_t *opener_of(int64_t fd) {
+    if (fd >= 0 && fd < nfds) return &fds[fd].opener;
+    return bx_simnet_is(fd) ? bx_simnet_opener(fd) : NULL;
+}
+
+int64_t bx_fd_of(int64_t h);
+// The handle `h` was just opened by this process. Gives `h`.
+int64_t bx_fd_opened(int64_t h) {
+    BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
+    uint64_t *opener = p ? opener_of(bx_fd_of(h)) : NULL;
+    if (!opener) return h;
+    SET(*opener, p->serial);
+    if (p->opened < 255) p->opened++;
+    return h;
+}
+
+// `fd` closes, or others have it from now on: nobody's alone any more.
+static void not_alone(int64_t fd) {
+    uint64_t *opener = opener_of(fd);
+    if (!opener || !PEEK(*opener)) return;
+    BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
+    // (At 255 it stopped counting: then the end looks through them all.)
+    if (p && p->serial == PEEK(*opener) && p->opened < 255) p->opened--;
+    SET(*opener, 0);
+}
+
+// Set while the process that runs ends normally.
+static _Thread_local int ends_well;
+
+// May the runtime close `fd` for the process `p`, which ends and used it last?
+int bx_fd_forgotten(int64_t fd, uint64_t p) {
+    if (!ends_well) return 1; // it crashed or was stopped
+    uint64_t *opener = opener_of(fd);
+    return opener && PEEK(*opener) == p;
+}
+
 // The owner of a socket the runtime is closing, since its owner crashed or
 // was stopped: nobody can keep it any more. (Serials count from 1 up.)
 #define OWNER_CLOSING UINT64_MAX
 
-// Takes `fd` from the process `p`, which crashed or was stopped, to close
+// Takes `fd` from the process `p`, which ended (see bx_fd_forgotten), to close
 // it: 1 if it was still that process's, so of closing it and another
 // process keeping it (bx_net_keep), one happens.
 int bx_fd_claim(int64_t fd, uint64_t p) {
     uint64_t *owner = owner_of(fd);
     if (!owner) return 0;
     uint64_t was = PEEK(*owner);
-    if ((was & ~OWNER_UNUSED) != p) return 0;
+    if ((was & ~OWNER_UNUSED) != p || !bx_fd_forgotten(fd, p)) return 0;
     return __atomic_compare_exchange_n(owner, &was, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
-int64_t bx_fd_of(int64_t h);
 // conn.keep(): the connection is the calling process's from now on, though
 // another read or wrote it last. 0 if it's closed, or being closed.
 int64_t bx_net_keep(int64_t h) {
@@ -1256,6 +1304,7 @@ int64_t bx_fd_of(int64_t h) {
 // For closing: the descriptor behind `h`, and `h` no longer finds it; -1
 // if it was closed already. Of two closing at once, one gets it.
 int64_t bx_fd_take(int64_t h) {
+    not_alone(bx_fd_of(h));
     if (h < HANDLE_FIRST) return h >= SIM_FD_FIRST ? h : -1;
     int64_t fd = h & 0xffffffff;
     uint32_t g = (uint32_t)(h >> 32) & 0x7fffffff;
@@ -1271,6 +1320,7 @@ int64_t bx_fd_take(int64_t h) {
 // every handle to it stops finding it.
 void bx_fd_retire(int64_t fd) {
     if (fd < 0 || fd >= SIM_FD_FIRST) return;
+    not_alone(fd);
     pthread_once(&gens_once, gens_init);
     if (fd < ngens) atomic_fetch_add(&fd_gens[fd], 1);
 }
@@ -1706,9 +1756,15 @@ static inline void dead_help(BxWorker *w) {
 
 static BxProc *find_work(BxWorker *w) {
     if (sim_on) {
-        int64_t was = sim_now;
+        // What's due is looked for each time the clock shows another
+        // millisecond, whoever moved it: this turn, or a process that
+        // computed for a whole slice (sim_tick).
+        static int64_t looked;
         sim_ns += 1000;
-        if (sim_now != was) sim_fire(sim_now);
+        if (sim_now != looked) {
+            looked = sim_now;
+            sim_fire(sim_now);
+        }
     }
     BxProc *p = dequeue(w);
     if (p) return p;
@@ -3207,6 +3263,8 @@ static void proc_start(BxProc *p, const int64_t *a, int64_t n) {
     p->lr = (uint64_t)bx_proc_entry;
 }
 
+static void close_what_it_used(BxProc *p);
+
 // A spawned function returned (r: its value). If it returned a failure
 // (ret_ref 2: its type is a result) that nothing handled, the process
 // crashes with its message: a failure is never lost. Called on the
@@ -3215,7 +3273,14 @@ extern void *const bx_err_desc_p;
 
 void *bx_proc_returned(void *r) {
     BxProc *p = bx_tls_worker->current;
-    if (p->ret_ref != 2 || !r || ((void **)r)[1] != bx_err_desc_p) return r;
+    if (p->ret_ref != 2 || !r || ((void **)r)[1] != bx_err_desc_p) {
+        if (__builtin_expect(p->opened != 0, 0)) {
+            ends_well = 1;
+            close_what_it_used(p);
+            ends_well = 0;
+        }
+        return r;
+    }
     BxStr *m = ((BxStr **)((void **)r)[2])[2]; // err(error: Error), Error.message
     char buf[700];
     int n = snprintf(buf, sizeof buf, "a failure nothing handled: %.*s", (int)(m->len > 600 ? 600 : m->len), m->data);
@@ -3226,7 +3291,10 @@ void *bx_proc_returned(void *r) {
 // `spawn f(args)`. `stack` points at the arguments pushed by compiled code
 // (16 bytes apart, last one at the lowest address); `refmask` says which are
 // references (bits 0 to 7), and which of those may hold a connection (bits 8
-// to 15); bit 16: a function of the standard library. They are deep-copied for the new process, then released.
+// to 15); bit 16: a function of the standard library; bits 24 to 31: which may
+// hold a connection or a file (handed_on). They are deep-copied for the new
+// process, then released.
+static void handed_on(void *v);
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
 
 void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
@@ -3270,6 +3338,9 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
             args[i] = v;
         }
     }
+    if (__builtin_expect((refmask >> 24 & 0xff) != 0, 0))
+        for (int64_t i = 0; i < n; i++)
+            if (refmask >> (24 + i) & 1) handed_on((void *)args[i]);
     if (__builtin_expect((refmask >> 8 & 0xff) != 0, 0))
         for (int64_t i = 0; i < n; i++)
             if (refmask >> (8 + i) & 1) conns_given((void *)args[i], p->serial, 0);
@@ -3909,6 +3980,34 @@ static void each_link(void *v, int what, Loop *l, Pile *live) {
     if (!todo.borrowed) free(todo.v);
 }
 
+// `v` goes to another process, by `spawn` or a channel: the connections and
+// files in it aren't this process's alone any more (bx_fd_forgotten).
+static void handed_on(void *v) {
+    void *few[32];
+    Pile todo = {few, 0, 32, 1};
+    for (;;) {
+        BxHdr *h = v;
+        if (h && !((uintptr_t)v & 1) && h->rc != RC_IMMORTAL && h->rc != RC_SHARED) {
+            BxStruct *s = v;
+            if (h->desc->kind == K_STRUCT) {
+                if (h->desc->nfields <= 2 && h->desc->refmask & (CONN_NET | OPEN_OTHER)) not_alone(bx_fd_of((int64_t)s->f[0]));
+                else if (h->desc->nfields <= 2 && h->desc->refmask & CONN_TLS && bx_tls_socket) not_alone(bx_fd_of(bx_tls_socket((int64_t)s->f[0])));
+                else
+                    for (int64_t i = 0; i < h->desc->nfields; i++)
+                        if (bx_field_ref(h->desc, i)) pile_add(&todo, s->f[i]);
+            } else if (h->desc->kind == K_LIST && h->desc->refmask == LIST_REFS) {
+                for (int64_t i = 0; i < ((BxList *)h)->len; i++) pile_add(&todo, ((BxList *)h)->items[i]);
+            } else if (h->desc->kind == K_MAP && h->desc->refmask & 2) {
+                int64_t pos = 0, key, val;
+                while (bx_map_next(h, &pos, &key, &val)) pile_add(&todo, (void *)val);
+            }
+        }
+        if (!todo.n) break;
+        v = todo.v[--todo.n];
+    }
+    if (!todo.borrowed) free(todo.v);
+}
+
 // Every channel that `c` holds: in its messages, and in the arguments a
 // Process handle keeps.
 static void links_of(BxChan *c, int what, Loop *l, Pile *live) {
@@ -4433,6 +4532,11 @@ static void message_ready(BxChan *c) {
 // sender has nothing left to release.
 int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     sim_maybe_yield();
+    // 4: it may hold a connection or a file, the receiver's too from now on.
+    if (__builtin_expect((refs & 4) != 0, 0)) {
+        handed_on((void *)v);
+        refs &= 3;
+    }
     int64_t turn = __builtin_expect(c->max != 0, 0) ? send_must_wait(c) : 0;
     if (turn == 1) return 1;
     int64_t copy = v, size = 0, links = 0;
@@ -5201,6 +5305,22 @@ static void bx_crash_release_owned(void) {
     }
 }
 
+// The process `p` ends: closes the connections and files it used last, all
+// of them or, when it ended normally, those it forgot (bx_fd_forgotten).
+static void close_what_it_used(BxProc *p) {
+    // TLS sessions first: closing one closes its socket too.
+    if (bx_tls_cleanup) bx_tls_cleanup(p->serial);
+    int64_t hi = atomic_load(&fd_hi);
+    for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
+        if (!bx_fd_claim(fd, p->serial)) continue;
+        bx_fd_retire(fd);
+        bx_fd_forget(fd);
+        close((int)fd);
+    }
+    if (sim_on) bx_simnet_crashed(p->serial);
+    if (bx_fs_cleanup) bx_fs_cleanup(p->serial);
+}
+
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
@@ -5290,17 +5410,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
             for (int64_t k = 0; k < offs[0]; k++) release_at(f, offs[1 + k]);
         }
     }
-    // TLS sessions first: closing one closes its socket too.
-    if (bx_tls_cleanup) bx_tls_cleanup(p->serial);
-    int64_t hi = atomic_load(&fd_hi);
-    for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
-        if (!bx_fd_claim(fd, p->serial)) continue;
-        bx_fd_retire(fd);
-        bx_fd_forget(fd);
-        close((int)fd);
-    }
-    if (sim_on) bx_simnet_crashed(p->serial);
-    if (bx_fs_cleanup) bx_fs_cleanup(p->serial);
+    close_what_it_used(p);
     // What the panic was handed and owns (its message, its location text):
     // used above, so released now (the process never returns to do it).
     bx_crash_release_owned();

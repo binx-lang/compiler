@@ -154,6 +154,8 @@ typedef struct {
 // its handle: net.Conn and tls.Conn (conn_bit, src/check.rs).
 #define CONN_NET ((uint64_t)1 << 63)
 #define CONN_TLS ((uint64_t)1 << 62)
+// Another type whose first field is an open handle: fs.File, net.Listener.
+#define OPEN_OTHER ((uint64_t)1 << 61)
 
 // Is field `i` of a struct with descriptor `d` a reference?
 static inline int bx_field_ref(const BxDesc *d, int64_t i) {
@@ -326,6 +328,8 @@ int bx_fd_late(int64_t fd);
 extern bx_lock_t bx_env_lock;
 char *bx_env_copy(const char *name); // its value (the caller frees it), or NULL
 void bx_fd_own(int64_t fd);
+int64_t bx_fd_opened(int64_t h);
+int bx_fd_forgotten(int64_t fd, uint64_t p);
 // Set in the owner of a new connection until a process reads or writes it.
 #define OWNER_UNUSED ((uint64_t)1 << 63)
 uint64_t bx_proc_now_serial(void);
@@ -395,6 +399,9 @@ typedef struct BxProc {
     // Whose it is, if it starts in the standard library (acts.c).
     uint16_t owner;
     uint8_t in_rwait;
+    // How many connections and files it opened that are still open and its
+    // alone (bx_fd_opened): what it forgot is closed when it ends. 255: many.
+    uint8_t opened;
 } BxProc;
 // Every process has one, so a million processes pay for each byte. macOS gives
 // memory in steps of 16 or 32 bytes: 136 bytes took 160. What only binx top

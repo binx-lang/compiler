@@ -322,6 +322,8 @@ The runtime cleans up after it, so nothing leaks, whether the process crashed or
 | Files | what it wrote is flushed to disk, then the file is closed |
 | Its timers (`time.sleep`) | dropped |
 
+**A process that ends normally** has closed what it opened and forgot: `let f = fs.open(path)`, an early `return`, and the file closes with the process, what was written to it included. Only what is certainly its own closes: what it opened itself, used last, and never handed on, by a channel or a `spawn`, alone or inside another value. A connection it was *given* (`spawn handle(conn)`) stays open, since the one who gave it may still use it: `handle` closes it. Closing at once is still better: the process may go on for a long time.
+
 A file or a connection counts as the process's if that process was the last to use it. A new connection that nobody has read or written yet counts as the process's it was given to, with `spawn handle(conn)` or through a channel, so a handler that crashes before its first read doesn't leave its client waiting. To take back a connection another process used, as a pool does, call [`conn.keep()`](stdlib.md#net-tcp). When the whole program ends, however it ends, files still open are flushed too, so a forgotten `close` never loses data. Each row has a test that crashes or stops a process holding it and checks the memory and the data afterwards.
 
 In a web server, one request that triggers a bug produces one dropped connection, and every other connection keeps going.

@@ -204,7 +204,7 @@ counter_test.bx
 | Worker threads | One |
 | The program's connections to itself (`net.listen`, then `net.connect("localhost", ...)`) | **Simulated** in memory, by the seed, and with `--faults` it delays, splits, drops and refuses on purpose. See [Network failures you can replay](network-faults.md) |
 | Connections to other hosts (a database, an API) | **Real**: only as repeatable as the server. While a process waits on one, real time passes, so a time limit can't run out before the network answers |
-| A process computing without sending or receiving | Interrupted after a fixed amount of work (100,000 function calls and loop turns), not after 10 ms of real time: the same place every run, however busy the machine is. The virtual clock moves 10 ms per interruption |
+| A process computing without sending or receiving | Interrupted after a fixed amount of work (100,000 function calls and loop turns), not after 10 ms of real time: the same place every run, however busy the machine is. The virtual clock moves 10 ms per interruption, and the timers due by then go off |
 
 Without `--seed` or `--seeds`, nothing changes: tests run on every core with the real clock. The same works for any program: `BINX_SEED=3 ./app` runs it the way seed 3 does (see [the environment variables](cli.md#environment-variables-for-compiled-programs)). It's for finding and replaying bugs, not for production: a seeded program runs on one thread.
 

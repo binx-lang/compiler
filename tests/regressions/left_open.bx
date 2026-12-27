@@ -1,0 +1,208 @@
+/*
+  What a process opened and forgot to close is closed when it ends, also when
+  it ends normally. What it handed on stays open: by a channel, by `spawn`,
+  inside a list, a Map, a type of its own, an optional, or a function that
+  copied it.
+*/
+
+import fs
+import net
+import os
+import process
+import time
+
+type Desk {
+  name: String
+  line: net.Conn?
+}
+
+// ================================================================ the server
+
+// Sends back what comes, until the client closes.
+fn echo(c: net.Conn, closed: Channel[Bool]) {
+  while true {
+    match c.read() {
+      some(text) -> {
+        let _ = c.write(text)
+      }
+      none -> break
+    }
+  }
+  c.close()
+  closed.send(true)
+}
+
+fn accept(l: net.Listener, closed: Channel[Bool]) {
+  while true {
+    match l.accept() {
+      some(c) -> spawn echo(c, closed)
+      none -> return
+    }
+  }
+}
+
+// How many of `n` connections closed within a second.
+fn closes(closed: Channel[Bool], n: Int) -> Int {
+  var got = 0
+  while got < n {
+    match closed.receive_within(1_000) {
+      Message(_) -> got++
+      _ -> return got
+    }
+  }
+  got
+}
+
+// Does the other side still answer?
+fn answers(c: net.Conn) -> String {
+  let _ = c.write("hello")
+  let said = c.read() ?? "closed"
+  c.close()
+  said
+}
+
+// ================================================================ who opens
+
+fn forgets(port: Int) -> ! {
+  let c = net.connect("127.0.0.1", port)
+  let _ = c.write("hello")
+}
+
+fn forgets_unused(port: Int) -> ! {
+  let _ = net.connect("127.0.0.1", port)
+}
+
+fn sends(port: Int, to: Channel[net.Conn]) -> ! {
+  to.send(net.connect("127.0.0.1", port))
+}
+
+fn sends_used(port: Int, to: Channel[net.Conn]) -> ! {
+  let c = net.connect("127.0.0.1", port)
+  let _ = c.write("first")
+  let _ = c.read()
+  to.send(c)
+}
+
+fn sends_inside(port: Int, to: Channel[List[Desk]]) -> ! {
+  to.send([Desk("Laval", none), Desk("Montreal", net.connect("127.0.0.1", port))])
+}
+
+fn sends_in_a_map(port: Int, to: Channel[Map[String, net.Conn]]) -> ! {
+  to.send({"a": net.connect("127.0.0.1", port)})
+}
+
+fn sends_a_function(port: Int, to: Channel[fn() -> String]) -> ! {
+  let c = net.connect("127.0.0.1", port)
+  to.send(fn() => answers(c))
+}
+
+fn later(c: net.Conn, said: Channel[String]) {
+  time.sleep(50)
+  said.send(answers(c))
+}
+
+fn spawns(port: Int, said: Channel[String]) -> ! {
+  let c = net.connect("127.0.0.1", port)
+  spawn later(c, said)
+}
+
+fn spawns_a_function(port: Int, said: Channel[String]) -> ! {
+  let c = net.connect("127.0.0.1", port)
+  let job = fn() => later(c, said)
+  spawn job()
+}
+
+// ================================================================ files
+
+fn writes(path: String) -> ! {
+  let f = fs.create(path)
+  f.write_line("kept")
+}
+
+fn reads(path: String) -> ! {
+  let f = fs.open(path)
+  let _ = f.read_line()
+}
+
+fn lends(path: String, to: Channel[fs.File]) -> ! {
+  to.send(fs.open(path))
+}
+
+fn main() -> ! {
+  let l = match net.listen(0) {
+    some(l) -> l
+    none -> panic("no free port")
+  }
+  let closed: Channel[Bool] = channel()
+  spawn accept(l, closed)
+
+  for _ in 0..20 {
+    let p = spawn forgets(l.port)
+    let _ = p.wait()
+    let q = spawn forgets_unused(l.port)
+    let _ = q.wait()
+  }
+  print("forgotten connections that closed: {closes(closed, 40)}")
+
+  let one: Channel[net.Conn] = channel()
+  let a = spawn sends(l.port, one)
+  let _ = a.wait()
+  print("sent: {answers(one.receive() ?? net.Conn(0))}")
+  let b = spawn sends_used(l.port, one)
+  let _ = b.wait()
+  print("used, then sent: {answers(one.receive() ?? net.Conn(0))}")
+
+  let desks: Channel[List[Desk]] = channel()
+  let c = spawn sends_inside(l.port, desks)
+  let _ = c.wait()
+  for desk in desks.receive() ?? [] {
+    match desk.line {
+      some(line) -> print("inside {desk.name}: {answers(line)}")
+      none -> print("inside {desk.name}: none")
+    }
+  }
+
+  let maps: Channel[Map[String, net.Conn]] = channel()
+  let d = spawn sends_in_a_map(l.port, maps)
+  let _ = d.wait()
+  let map = maps.receive() ?? {}
+  print("in a Map: {answers(map["a"] ?? net.Conn(0))}")
+
+  let functions: Channel[fn() -> String] = channel()
+  let e = spawn sends_a_function(l.port, functions)
+  let _ = e.wait()
+  match functions.receive() {
+    some(ask) -> print("in a function: {ask()}")
+    none -> print("nothing")
+  }
+
+  let said: Channel[String] = channel()
+  let g = spawn spawns(l.port, said)
+  let _ = g.wait()
+  print("spawned with it: {said.receive() ?? "nothing"}")
+  let i = spawn spawns_a_function(l.port, said)
+  let _ = i.wait()
+  print("spawned a function with it: {said.receive() ?? "nothing"}")
+  print("those closed too: {closes(closed, 7)}")
+
+  let path = "{fs.temp_dir()}/notes.txt"
+  let w = spawn writes(path)
+  let _ = w.wait()
+  print("written: {fs.read(path).trim()}")
+  let before = os.usage().open_files
+  for _ in 0..50 {
+    let r = spawn reads(path)
+    let _ = r.wait()
+  }
+  print("files left open: {os.usage().open_files - before}")
+  let files: Channel[fs.File] = channel()
+  let h = spawn lends(path, files)
+  let _ = h.wait()
+  match files.receive() {
+    some(f) -> {
+      print("a file that was sent: {f.read_line() ?? "empty"}")
+      f.close()
+    }
+    none -> print("nothing")
+  }
+}

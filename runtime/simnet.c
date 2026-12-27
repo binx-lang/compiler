@@ -86,6 +86,7 @@ typedef struct {
     int64_t port;
     // Which process it closes with, as a real socket's (FdSlot.owner).
     uint64_t owner;
+    uint64_t opener; // as FdSlot.opener
     // The node this end belongs to, and the node of the other end.
     int32_t node, from;
     // A connect waiting for a partition to heal: the node and port it goes
@@ -658,10 +659,14 @@ uint64_t *bx_simnet_owner(int64_t fd) {
     return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == LISTENER) ? &sock(fd)->owner : NULL;
 }
 
-// Process `p` crashed or was stopped: its sockets close, as real ones do.
+// Where its opener is written, or NULL.
+uint64_t *bx_simnet_opener(int64_t fd) { return is_sim(fd) ? &sock(fd)->opener : NULL; }
+
+// Process `p` ended: its sockets close, as real ones do (all that it used
+// last if it crashed or was stopped, else what it forgot: bx_fd_forgotten).
 void bx_simnet_crashed(uint64_t p) {
     for (int64_t i = 0; i < nsocks; i++)
-        if ((socks[i].owner & ~OWNER_UNUSED) == p) close_sock(SIM_FD_BASE + i);
+        if ((socks[i].owner & ~OWNER_UNUSED) == p && bx_fd_forgotten(SIM_FD_BASE + i, p)) close_sock(SIM_FD_BASE + i);
 }
 
 // ------------------------------------------------------------ cuts that heal

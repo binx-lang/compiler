@@ -989,8 +989,8 @@ int64_t bx_ssl_keep(int64_t sess) {
     return kept;
 }
 
-// Process `p` crashed or was stopped: close the TLS sessions on sockets it
-// used last (freeing them, and closing their sockets).
+// Process `p` ended: close the TLS sessions on sockets it used last (freeing
+// them, and closing their sockets), or those it forgot (bx_fd_claim).
 static void close_owned(uint64_t p) {
     int64_t n = 0, cap = 0, *hs = NULL;
     pthread_mutex_lock(&slot_lock);

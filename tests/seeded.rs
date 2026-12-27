@@ -382,3 +382,47 @@ fn main() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A process that computes moves the virtual clock 10 ms at a time: a sleep
+/// and a time limit beside it end when they are due, not 1,000 turns later.
+#[test]
+fn timers_go_off_beside_a_busy_process() {
+    let d = temp("timers");
+    let program = r#"import time
+
+fn spins(out: Channel[Int]) {
+  var n = 0
+  while n >= 0 {
+    n = (n + 1) % 1_000
+  }
+  out.send(n)
+}
+
+fn main() {
+  let out: Channel[Int] = channel()
+  spawn spins(out)
+  let start = time.now_ms()
+  time.sleep(30)
+  let slept = time.now_ms() - start
+  let _ = out.receive_within(30).value()
+  let both = time.now_ms() - start
+  print("{slept >= 30 and slept < 100} {both >= 60 and both < 200}")
+}
+"#;
+    fs::write(d.join("busy.bx"), program).unwrap();
+    for seed in 1..=5 {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", "busy.bx"])
+            .current_dir(&d)
+            .env("BINX_SEED", seed.to_string())
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "true true\n",
+            "seed {seed}: {}",
+            text(&o)
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}
