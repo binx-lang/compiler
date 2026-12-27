@@ -52,9 +52,10 @@ A program starts at `fn main()`, which takes no parameters and returns nothing, 
 | `and` / `or` / `not` | Boolean logic. `and` and `or` short-circuit. |
 | `import` | Loads a module: `import http` or `import shapes`. |
 | `spawn` | Runs a function call as a new lightweight process. |
+| `interface` | Declares what a type must be able to do, for [code that takes any type that can](generics-and-interfaces.md). |
 | `extern` | Declares a function implemented in C, in the folder `c` ([Using C libraries](c-libraries.md)). |
 
-Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type` or `enum` only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
+Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type` or `enum` only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `implements`, which says that a type has the functions of an [interface](generics-and-interfaces.md#interfaces); `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this` (a method uses `self`), `async`/`await`, `try` and `throw` (a failure is a result, handled with `catch`: see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
@@ -68,7 +69,7 @@ From edition 2027 (see [Editions](#editions)), these words can't name your varia
 | `const` | values fixed when the program compiles | C, Rust, Go and Zig |
 | `defer` | cleanup when a block ends | Go, Zig and Swift |
 | `impl` | implementing shared behavior for a type | Rust |
-| `interface` | shared behavior across types | Go, PHP and Java |
+| `interface` | (no longer kept: it declares an [interface](generics-and-interfaces.md)) | Go, PHP and Java |
 | `is` | testing which case a value is | Kotlin and Swift |
 | `macro` | code that writes code when compiling | Rust |
 | `pub` | the public part of a package | Rust and Zig |
@@ -427,6 +428,52 @@ fn describe(p: Payment) -> String {
 - **Not yet:** putting an enum in a string with `{...}`, and converting enums to or from JSON.
 
 Enums cost little: a value is one pointer, the case is told apart by the value's own type descriptor (no extra tag field), and `match` checks the case with a single comparison. A full example is `examples/enums.bx`.
+
+## Types and functions for any type: `[T]`
+
+`List[Int]` and `List[City]` are one type with a blank filled in, and you can write your own: `T` is the blank, and each use says or shows what it is.
+
+```binx
+type Shelf[T] {
+  items: List[T]
+  label: String = ""
+}
+
+fn first_or[T](items: List[T], fallback: T) -> T {
+  items.first() ?? fallback
+}
+
+fn main() {
+  let shelf: Shelf[String] = Shelf(["Montreal", "Laval"])
+  print(first_or(shelf.items, "nowhere"))
+}
+```
+
+An `interface` lists what a type must be able to do, and a type says that it does with `implements`. Code can then take anything that does:
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Coffee implements Priced {
+  cents: Int
+
+  fn price(self) -> Int {
+    self.cents
+  }
+}
+
+fn sum_of(items: List[Priced]) -> Int {
+  var sum = 0
+  for i in items {
+    sum += i.price()
+  }
+  sum
+}
+```
+
+[Generics and interfaces](generics-and-interfaces.md) explains both from the start: what they're for, everything they can do, and which one you need.
 
 ## Lists
 
@@ -1233,7 +1280,7 @@ From lowest to highest precedence:
 |---|---|---|
 | `c ? a : b` | The short `if`: `a` when `c` is true, else `b` (right-associative; a space before `?`) | `Bool` condition; `a` and `b` of one type |
 | `x catch { ... }`, `x catch Kind(e) { ... }` | Handle a failure of `x` here | `T!` |
-| `??` `?:` | One level, right-associative: `??` gives a value or a default (`T?`, or `T!` with a value, on the left); `?:` a value, or a default when empty (`String`, `List`, `Map`, both sides one type). `a ?: b ?? c` is `a ?: (b ?? c)` | see left |
+| `??` `?:` | One level, right-associative: `??` gives a value or a default (`T?`, `T!` with a value, or both at once, `T?!`, on the left); `?:` a value, or a default when empty (`String`, `List`, `Map`, both sides one type). `a ?: b ?? c` is `a ?: (b ?? c)` | see left |
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |
@@ -1595,6 +1642,7 @@ Every file that imports `web` can then write `req.expects_json()` and `"Old Port
   web.wants_json(req)
   ```
 - The added methods work like any other: they take `self` first, `var fn` changes it, `private fn` is for this file's own steps. They can't reach the type's private methods, nor add fields.
+- With `implements`, it also says that the type has an [interface](generics-and-interfaces.md#types-from-other-files): `extend redis.Client implements Cache { ... }`.
 - It takes one exact type: `extend List[Int]` adds to lists of `Int` and no others. For a type of your own file, write the method inside it.
 
 `extend` is a word only at the start of a line outside functions: a variable can still be called `extend`.

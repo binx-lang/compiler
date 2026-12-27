@@ -62,6 +62,19 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     // Every mark is looked up, also those no function reads.
     let mut made = Vec::new();
     for t in &prog.types {
+        if let (Some(m), false) = (t.marks.first(), t.generics.is_empty()) {
+            let whole: Vec<&str> = t.generics.iter().map(|p| p.name.as_str()).collect();
+            return Err(Diag::new(
+                format!(
+                    "`#[{}]` can't be on `{}[{}]`, which is many types",
+                    m.written,
+                    t.name,
+                    whole.join(", ")
+                ),
+                m.span,
+            )
+            .help("put the mark on a type without `[...]`, and use that one inside this"));
+        }
         let mut read = |marks: &[Mark]| -> Result<Vec<(Id, Values)>, Diag> {
             let mut out: Vec<(Id, Values)> = Vec::new();
             for m in marks {

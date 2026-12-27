@@ -3219,7 +3219,21 @@ impl<'a> Gen<'a> {
                 let cases = self.chk.enums[*eid].cases.clone();
                 let mut b = format!(".quad 12, {}", cases.len());
                 for sid in cases {
-                    let sid = self.chk.structs[sid].same.unwrap_or(sid);
+                    // An interface shows what's in it. (The 1 is where the
+                    // case of an enum says that it has fields.)
+                    if self.chk.interfaces.contains(eid) {
+                        let same = self.chk.structs[sid].same;
+                        let field = self.chk.structs[sid].fields[0].1.clone();
+                        let held = self.dump_desc(&field);
+                        let kind = if same.is_some() { 5 } else { 6 };
+                        let of = same.unwrap_or(sid);
+                        let _ = writeln!(
+                            self.json_data,
+                            ".p2align 3\n{label}c{sid}:\n    .quad {kind}, {held}, 1"
+                        );
+                        let _ = write!(b, "\n    .quad Ldesc{of}, {label}c{sid}");
+                        continue;
+                    }
                     let cl = self.dump_desc(&Type::Struct(sid));
                     let _ = write!(b, "\n    .quad Ldesc{sid}, {cl}");
                 }

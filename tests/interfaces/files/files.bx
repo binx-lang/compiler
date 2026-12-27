@@ -1,0 +1,31 @@
+import cache.{Cache}
+import fs
+
+type FileCache implements Cache {
+  folder: String
+
+  fn get(self, key: String) -> String?! {
+    fs.read("{self.folder}/{key}") catch NotFound {
+      return none
+    }
+  }
+
+  fn put(self, key: String, value: String) -> ! {
+    fs.write("{self.folder}/{key}", value)
+  }
+}
+
+private type Secret implements Cache {
+  n: Int
+
+  fn get(self, _key: String) -> String? {
+    "secret {self.n}"
+  }
+
+  fn put(self, _key: String, _value: String) {
+  }
+}
+
+fn secret() -> Cache {
+  Secret(4)
+}

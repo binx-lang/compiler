@@ -279,7 +279,7 @@ An `"edition"` the compiler does not know is an error.
 
 What an edition may change: only rules that would break existing code (a word becoming a keyword, an operator changing meaning). Everything else (new functions, new syntax that was an error before) is added to every edition. A module in an older edition is translated to the newest form as it is read, so the rest of the compiler sees one language.
 
-Edition 2027 reserves these words: `as`, `const`, `defer`, `impl`, `interface`, `is`, `macro`, `pub`, `select`, `trait`, `unsafe`, `where`, `yield`. A reserved word cannot name a variable, parameter, function, type, enum case or module. It may still be a field name (in a type declaration and in a named argument) and may follow a dot.
+Edition 2027 reserves these words: `as`, `const`, `defer`, `impl`, `interface`, `is`, `macro`, `pub`, `select`, `trait`, `unsafe`, `where`, `yield`. (`interface` starts a declaration; the others have no meaning yet.) A reserved word cannot name a variable, parameter, function, type, enum case or module. It may still be a field name (in a type declaration and in a named argument) and may follow a dot.
 
 ```binx-error
 // error: `select` is a reserved word in edition 2027
@@ -329,7 +329,7 @@ fn main() {
 | `Error`, `Failure` | built-in record and enum (2.11) | no | no | no | no | no |
 | `Json` | only as a parameter type (2.13) | | | | | |
 
-There are no user-defined generic types or functions. The generic forms are exactly `List[T]`, `Map[K, V]`, `Channel[T]`, `Received[T]`, `T?`, `T!` and function types.
+The built-in generic forms are `List[T]`, `Map[K, V]`, `Channel[T]`, `Received[T]`, `T?`, `T!` and function types. A program declares others: 2.15. An `interface` is a type too: 2.16.
 
 **No implicit conversions.** A value of one type is never used as another type, with these exceptions only:
 
@@ -730,7 +730,7 @@ These expressions have a special type ("an error") that fits any result type. Th
 **Handling a result.** An expression of type `T!` is handled when it is:
 
 1. followed by `?` (passes the failure to the caller; the value is the `T`),
-2. the left side of `??` (the default replaces any failure; not allowed for `!`),
+2. the left side of `??` (the default replaces any failure; not allowed for `!`; for a `T?!` with a default of type `T`, it replaces a missing value too, and the result is a `T`),
 3. the left side of `catch` (below),
 4. the scrutinee of a `match` with `ok(v)` / `err(e)` arms,
 5. stored where a result type is expected (`let r: Int! = f()`, an argument of type `Int!`, a list of results), or
@@ -984,6 +984,126 @@ fn main() {
 `Channel[T]` carries values of type `T` between processes (section 5). `channel()` and `channel(n)` take their item type from where the value goes (`let ch: Channel[Int] = channel()`). `channel_named(name)` does the same and must have its type written where it is kept. A `Process` is the handle `spawn` gives when used as a value. Both are shared handles: copies refer to the same channel or process.
 
 ---
+
+### 2.15 Generic declarations
+
+A `type`, an `enum`, an `interface` or a function may declare **type parameters** after its name: `type Page[T]`, `fn first_or[T](...)`. A parameter's name starts with a capital letter and is a type inside the declaration.
+
+- **Each different use is a type, or a function, of its own.** `Page[Int]` and `Page[String]` are two types, and neither fits where the other is expected. Running a program with a generic declaration gives the same result as writing one declaration per use.
+- **In a type**, the arguments are written, one per parameter: `Page[Int]`. **In a call** they never are: each is the type that makes the arguments fit, taken from left to right, then from the type expected of the result. A parameter that nothing determines is an error.
+- **A bound** says what a parameter must be: `T: Number` (`Int`, `Float`, `Decimal`), `T: Ordered` (those and `String`), `T: Key` (`Int`, `String`), or `T: I`, any type that implements the interface `I`, and `I` itself.
+- **The declaration is checked once**, for all the types its bounds allow, used or not. Without a bound, a `T` can only be stored, passed, returned and compared with `==`.
+- For a `List[Byte]`, a parameter that stands for its items is `Byte` as the item of a list and `Int` anywhere else.
+- A generic function used as a value takes its types from the function type expected there.
+- A use that would need an endless number of types (`f[T]` calling `f[List[T]]`) is an error, and so is a mark on a generic type.
+
+```binx
+type Pair[A, B] {
+  first: A
+  second: B
+
+  fn swap(self) -> Pair[B, A] {
+    Pair(self.second, self.first)
+  }
+}
+
+fn largest[T: Ordered](items: List[T], least: T) -> T {
+  var top = least
+  for i in items {
+    if i > top {
+      top = i
+    }
+  }
+  top
+}
+
+fn main() {
+  let p = Pair("Montreal", 514).swap()
+  print("{p.first} {p.second}")
+  print("{largest([3, 9, 4], 0)} {largest(["b", "a"], "")}")
+}
+
+// prints:
+// 514 Montreal
+// 9 b
+```
+
+```binx-error
+// error: nothing here tells what `T` of `Box[T]` is
+type Box[T] {
+  items: List[T] = []
+}
+
+fn main() {
+  let b = Box()
+  print(b.items.len())
+}
+```
+
+### 2.16 Interfaces
+
+`interface I { ... }` declares a type whose values are the values of every type that implements `I`.
+
+- **What it needs.** Each function without a body must be there in a type that implements `I`, with the same parameters and result. A function may give `T` where `I` says `T!`, and may be a plain `fn` that gives nothing where `I` says `var fn`. A function with a body belongs to every implementer that doesn't declare its own.
+- **Who implements it** is always said: `type A implements I, J { ... }`, `enum E implements I { ... }`, or `extend m.B implements I { ... }`, where the functions that `m.B` has already count. Saying it twice, or for another interface, is an error.
+- **A value of an implementer is accepted where `I` is expected**, also inside an optional or a result, as an item of a list or a Map written there, and as each result of an `if`, a `match`, a `catch` or a `??`. It stays the same value. A `List[A]` is not a `List[I]`.
+- **What it can do.** The functions of `I`, and `==` with another `I`: true for two equal values of the same type. It has no fields, `match` can't take it apart, and it can't be converted to or from JSON. A `var fn` changes the value in place, as for any other type.
+
+```binx
+interface Shown {
+  fn text(self) -> String
+
+  fn loud(self) -> String {
+    self.text().upper()
+  }
+}
+
+type City implements Shown {
+  name: String
+
+  fn text(self) -> String {
+    self.name
+  }
+}
+
+type Quiet implements Shown {
+  fn text(self) -> String {
+    "..."
+  }
+
+  fn loud(self) -> String {
+    "(still quiet)"
+  }
+}
+
+fn main() {
+  let all: List[Shown] = [City("Laval"), Quiet()]
+  for s in all {
+    print("{s.text()} {s.loud()}")
+  }
+  print("{all[0] == all[1]}")
+}
+
+// prints:
+// Laval LAVAL
+// ... (still quiet)
+// false
+```
+
+```binx-error
+// error: City implements `Shown`, but has no `text`
+interface Shown {
+  fn text(self) -> String
+}
+
+type City implements Shown {
+  name: String
+}
+
+fn main() {
+  print("x")
+}
+```
 
 ## 3. Static rules
 

@@ -78,7 +78,6 @@ A PHP developer can read BinX on day one: `fn`, `if (...) { ... }`, `"Hello {nam
 Being honest about the current limits:
 
 - **Platforms.** BinX runs on macOS (Apple Silicon) and Linux, on ARM (Raspberry Pi, AWS Graviton and other ARM servers) and on Intel/AMD (x86-64, most cloud servers). Windows, Intel Macs, phones and microcontrollers aren't supported yet.
-- **Missing pieces of the language:** no generics of your own yet. The built-in `List`, `Map` and `Channel` work with any type, but you can't write a generic function or type like `fn first[T]`.
 - **Packages:** around 40 official packages are ready, among them [PostgreSQL, MySQL and Redis](packages.md), gRPC and Protocol Buffers, Kafka, RabbitMQ, NATS, SQS and Beanstalkd, queues, migrations, mail, templates, AWS, regular expressions, JSON Schema, XML, ZIP, compression, images, X.509 certificates and passkeys (WebAuthn). SQLite, files, `.env`, HTTPS, [the HTTP client](http-client.md) and running other programs are built in.
 - **No community packages yet:** the package manager works (`binx add`), and anyone can publish a package from a Git repository, but so far every package comes from the BinX project.
 - **Not for (today):** graphical desktop or mobile apps, browser front-ends, hardware and microcontrollers (planned: see above), or quick throwaway scripts where an interpreter is more convenient.

@@ -173,7 +173,7 @@ fn private_goes_on_functions_and_types() {
     for (src, want) in [
         (
             "private let MAX = 5\n",
-            "error: `private` goes before `fn`, `type` or `enum`, but this is `let`",
+            "error: `private` goes before `fn`, `type`, `enum` or `interface`, but this is `let`",
         ),
         (
             "@inline\ntype T {\n  n: Int\n}\n",

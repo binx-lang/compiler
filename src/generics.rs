@@ -44,6 +44,12 @@ pub enum Of<'a> {
     OnType(&'a TypeDecl, &'a Func),
 }
 
+impl Templates {
+    pub fn is_empty(&self) -> bool {
+        self.types.is_empty() && self.funcs.is_empty()
+    }
+}
+
 impl<'a> Of<'a> {
     pub fn module(self) -> &'a str {
         match self {
@@ -250,7 +256,7 @@ pub const UNSHOWN: char = '\u{2}';
 /// Gives the warnings, and notes the imports it uses.
 fn written(prog: &mut Program, next_id: &mut usize) -> Result<Vec<check::Unused>, Diag> {
     let templates = prog.templates.clone();
-    if templates.types.is_empty() && templates.funcs.is_empty() {
+    if templates.is_empty() {
         return Ok(Vec::new());
     }
     let mut all = prog.clone();

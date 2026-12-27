@@ -1,0 +1,40 @@
+import cache
+import files
+import fs
+import other
+
+extend other.Remote implements cache.Cache {
+  fn put(self, key: String, _value: String) {
+    print("sent {key} to {self.host}")
+  }
+}
+
+fn use_it(c: cache.Cache) -> ! {
+  c.put("a", "1")
+  print(c.get("a") ?? "nothing")
+  print(c.get_or("zzz", "default"))
+}
+
+fn main() -> ! {
+  let folder = fs.temp_dir()
+  use_it(files.FileCache(folder))
+  use_it(files.secret())
+  use_it(other.Remote("qc"))
+  let s = cache.Settings(files.FileCache(folder))
+  print("{s.name} {s.cache.get_or("a", "?")}")
+  let c: cache.Cache = open(folder) catch {
+    files.secret()
+  }
+  use_it(c)
+  let makers: List[fn() -> cache.Cache] = [fn() => files.secret(), fn() => other.Remote("x")]
+  for m in makers {
+    print(m().get("k") ?? "none")
+  }
+}
+
+fn open(folder: String) -> files.FileCache! {
+  if folder == "" {
+    return NotFound("no folder")
+  }
+  files.FileCache(folder)
+}

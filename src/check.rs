@@ -1088,6 +1088,8 @@ pub struct Checked {
     /// For each `T!`, by its enum: the T (Unit for `!`).
     pub result_inner: HashMap<usize, Type>,
     /// Enum -> T, for the `Received[T]` enums.
+    /// Which of `enums` are interfaces (interfaces.rs).
+    pub interfaces: HashSet<usize>,
     pub received_inner: HashMap<usize, Type>,
     pub err_sid: usize,
     /// The `ok` case of `!` (nothing, or an error), if a program uses it:
@@ -1759,7 +1761,7 @@ struct Checker {
     /// Arguments checked to find out what a `T` is: once is enough.
     prechecked: HashMap<usize, Type>,
     /// The type wanted from a call, for a `T` no argument tells.
-    copy_want: Option<(usize, Type)>,
+    copy_want: HashMap<usize, Type>,
     /// Copied literal -> its original (`Program::twins`).
     twins: HashMap<usize, usize>,
     float_lits: Vec<usize>,
@@ -2011,7 +2013,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         bound: Vec::new(),
         copy_of: HashMap::new(),
         prechecked: HashMap::new(),
-        copy_want: None,
+        copy_want: HashMap::new(),
         open_privates: prog.open_privates.clone(),
         twins: prog.twins.clone(),
         sigs: HashMap::new(),
@@ -2630,6 +2632,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         okwrap: c.okwrap,
         error_sid: c.error_sid,
         result_inner: c.result_inner,
+        interfaces: c.interfaces.keys().copied().collect(),
         received_inner: c.received_inner,
         err_sid: c.err_sid,
         unit_ok: c.results.get(&Type::Unit).map(|&eid| c.enums[eid].cases[0]),
@@ -2830,6 +2833,9 @@ impl Checker {
             Type::List(x) | Type::Opt(x) => self.encodable(x, seen),
             // A JSON object; Int keys are written as strings ("1").
             Type::Map(_, v) => self.encodable(v, seen),
+            Type::Enum(eid) if self.interfaces.contains_key(eid) => {
+                Err(format!("interface {}", self.enums[*eid].name))
+            }
             Type::Enum(eid) => Err(format!("enum {}", self.enums[*eid].name)),
             Type::Struct(sid) => {
                 if seen.contains(sid) {
@@ -3072,12 +3078,52 @@ impl Checker {
     /// A call that may be of generic code: `want` tells it a `T` that no
     /// argument does.
     fn want_copy(&mut self, e: &Expr, want: &Type) {
-        if let ExprKind::Call { .. }
-        | ExprKind::Method { .. }
-        | ExprKind::Var(_)
-        | ExprKind::Field { .. } = &e.kind
-        {
-            self.copy_want = Some((e.id, want.clone()));
+        if self.templates.is_empty() {
+            return;
+        }
+        let mut last = |b: &Block| {
+            if let Some(StmtKind::Expr(e)) = b.last().map(|s| &s.kind) {
+                self.want_copy(e, want);
+            }
+        };
+        match &e.kind {
+            ExprKind::If {
+                then,
+                els: Some(els),
+                ..
+            } => {
+                last(then);
+                last(els);
+            }
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| last(&a.body)),
+            ExprKind::Catch { value, body, .. } => {
+                last(body);
+                self.want_copy(value, want);
+            }
+            ExprKind::Coalesce(l, r) => {
+                self.want_copy(l, want);
+                self.want_copy(r, want);
+            }
+            ExprKind::List(_) | ExprKind::Map(_) => {
+                let want = self.result_of(want).unwrap_or(want);
+                let want = if let Type::Opt(x) = want { x } else { want };
+                match (&e.kind, want.clone()) {
+                    (ExprKind::List(items), Type::List(item)) => {
+                        items.iter().for_each(|x| self.want_copy(x, &item));
+                    }
+                    (ExprKind::Map(items), Type::Map(_, v)) => {
+                        items.iter().for_each(|(_, x)| self.want_copy(x, &v));
+                    }
+                    _ => {}
+                }
+            }
+            ExprKind::Call { .. }
+            | ExprKind::Method { .. }
+            | ExprKind::Var(_)
+            | ExprKind::Field { .. } => {
+                self.copy_want.insert(e.id, want.clone());
+            }
+            _ => {}
         }
     }
 
@@ -3326,6 +3372,52 @@ impl Checker {
         Ok(())
     }
 
+    /// The copy of the generic function `f` (`key`) for the types `given`,
+    /// which `e` uses.
+    fn fn_copy(&mut self, e: &Expr, key: &str, f: &Func, given: &[Type], span: Span) -> R<String> {
+        let types: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
+        let name = generics::copy_name(&f.name, &types);
+        let full = qualify(&f.module, &name);
+        if !self.sigs.contains_key(&full) {
+            let asked = self.wanted(key, given, &name, span)?;
+            self.asked.funcs.push(asked);
+            self.copied_fn(f, &f.generics, given, &name, None)?;
+        }
+        let called = generics::called(f, &name);
+        self.asked.calls.insert(e.id, called.to_string());
+        Ok(full)
+    }
+
+    /// A generic function used as a value, `each(prices, double)`: where it
+    /// goes says which types it's for.
+    fn generic_value(&mut self, e: &Expr, key: &str, shown: &str) -> R<Type> {
+        let want = self.copy_want.remove(&e.id);
+        let templates = self.templates.clone();
+        let f = &templates.funcs[key];
+        let mut found: Vec<Option<Type>> = vec![None; f.generics.len()];
+        if let Some(Type::Func(takes, gives)) = &want {
+            for (p, t) in f.params.iter().zip(takes) {
+                self.learn(&p.ty, t, &f.generics, &mut found);
+            }
+            if let Some(r) = &f.ret {
+                self.learn(r, gives, &f.generics, &mut found);
+            }
+        }
+        let Some(given) = found.into_iter().collect::<Option<Vec<Type>>>() else {
+            let xs = ["x", "y", "z"][..f.params.len().min(3)].join(", ");
+            return Err(Diag::new(
+                format!("`{shown}` is for many types, and nothing here tells which one"),
+                e.span,
+            )
+            .help(format!(
+                "give a function that calls it: `fn({xs}) => {shown}({xs})`; or say the type: `let f: fn(Int) -> Int = {shown}`"
+            )));
+        };
+        self.allowed(Of::Func(f), &given, e.span)?;
+        let copy = self.fn_copy(e, key, f, &given, e.span)?;
+        self.fn_value(e, &copy, shown)
+    }
+
     /// A use of the generic function, type or case `key` (or `Page$empty`, a
     /// function of a generic type): works out what its types are, and gives
     /// the name of the copy.
@@ -3338,7 +3430,7 @@ impl Checker {
         recv: Option<&Expr>,
         args: &[Arg],
     ) -> R<String> {
-        let want = self.copy_want.take().filter(|(id, _)| *id == e.id);
+        let want = self.copy_want.remove(&e.id);
         let templates = self.templates.clone();
         let what = templates.get(key).expect("the caller found it");
         let (module, params, mut takes) = (what.module(), what.params(), what.takes());
@@ -3373,7 +3465,12 @@ impl Checker {
             // One that's too many or misspelled is said with the others.
             let Some((_, ty)) = ty else { continue };
             // Nothing to learn from this one: checked with its type known.
-            if !generics::unknown(ty, params, &found) || self.unsettled(&a.value) {
+            // (`or_first(0, bytes)`: the 0 says Int, and the list that it's
+            // for bytes.)
+            let list = matches!((ty, &a.value.kind), (TypeExpr::List(..), k) if !matches!(k, ExprKind::List(_)));
+            let maybe_bytes = list && found.contains(&Some(Type::Int));
+            let known = !generics::unknown(ty, params, &found) && !maybe_bytes;
+            if known || self.unsettled(&a.value) {
                 continue;
             }
             if let (ExprKind::Closure { .. }, TypeExpr::Fn(ps, ..)) = (&a.value.kind, ty) {
@@ -3391,7 +3488,7 @@ impl Checker {
             self.learn(ty, &t, params, &mut found);
             self.prechecked.insert(a.value.id, t);
         }
-        if let Some((_, want)) = &want {
+        if let Some(want) = &want {
             if let Some(ret) = f.and_then(|f| f.ret.as_ref()) {
                 let ret = match (ret, self.result_of(want)) {
                     (TypeExpr::Res(Some(x), _), None) => x,
@@ -3415,6 +3512,31 @@ impl Checker {
                     }
                 }
             }
+        }
+        // `each(prices, double)`: a generic function, for what's known by now.
+        for (i, a) in args.iter().enumerate() {
+            let Some((_, ty @ TypeExpr::Fn(ps, ..))) = takes.get(i) else {
+                continue;
+            };
+            let settled = a.name.is_some() || !self.unsettled(&a.value);
+            if settled || !generics::unknown(ty, params, &found) {
+                continue;
+            }
+            if ps.iter().any(|p| generics::unknown(p, params, &found)) {
+                continue;
+            }
+            let known: Vec<Type> = found
+                .iter()
+                .map(|t| t.clone().unwrap_or(Type::Never))
+                .collect();
+            let given: Vec<Type> = self.in_template(module, params, &known, |c| {
+                ps.iter().map(|p| c.resolve(p)).collect()
+            })?;
+            let gives = Box::new(Type::Never);
+            self.copy_want.insert(a.value.id, Type::Func(given, gives));
+            let t = self.expr(&a.value, true)?;
+            self.learn(ty, &t, params, &mut found);
+            self.prechecked.insert(a.value.id, t);
         }
         let mut given = Vec::new();
         for (p, t) in params.iter().zip(found) {
@@ -3444,17 +3566,7 @@ impl Checker {
         }
         self.allowed(what, &given, name_span)?;
         if let Of::Func(f) = what {
-            let types: Vec<String> = given.iter().map(|g| self.tn(g)).collect();
-            let name = generics::copy_name(&f.name, &types);
-            let full = qualify(&f.module, &name);
-            if !self.sigs.contains_key(&full) {
-                let asked = self.wanted(key, &given, &name, name_span)?;
-                self.asked.funcs.push(asked);
-                self.copied_fn(f, params, &given, &name, None)?;
-            }
-            let called = generics::called(f, &name);
-            self.asked.calls.insert(e.id, called.to_string());
-            return Ok(full);
+            return self.fn_copy(e, key, f, &given, name_span);
         }
         let copy = match self.copied_type(&what.key(), given, name_span)? {
             Type::Struct(sid) => self.structs[sid].name.clone(),
@@ -3517,7 +3629,8 @@ impl Checker {
             let of = what.name();
             let shown = self.tn(t);
             if let Some((name, types)) = generics::ability(&p.needs, own) {
-                if !types.contains(&shown.as_str()) {
+                // (The items of a `List[Byte]` are read as Ints.)
+                if !types.contains(&shown.as_str()) && *t != Type::Byte {
                     return Err(Diag::new(
                         format!("`{of}` needs a {name}, but this is {shown}"),
                         span,
@@ -3606,7 +3719,9 @@ impl Checker {
         match (ty, t) {
             (TypeExpr::Named(n, _), _) => {
                 if let Some(i) = params.iter().position(|p| p.name == *n) {
-                    if found[i].is_none() && !contains_never(t) && *t != Type::Unit {
+                    // (A fallback of 0 beside a `List[Byte]`: it's for bytes.)
+                    let byte = *t == Type::Byte && found[i] == Some(Type::Int);
+                    if (found[i].is_none() || byte) && !contains_never(t) && *t != Type::Unit {
                         found[i] = Some(t.clone());
                     }
                 }
@@ -3867,6 +3982,20 @@ impl Checker {
         }
     }
 
+    /// What a list, or a generic type, holds. For generic code used with a
+    /// `List[Byte]`, `T` is `Byte` here and `Int` anywhere else: an item
+    /// that was read is an Int.
+    fn resolve_item(&mut self, t: &TypeExpr) -> R<Type> {
+        match t {
+            TypeExpr::Known(t, _) => Ok(t.clone()),
+            TypeExpr::Named(n, _) => match self.bound.iter().find(|(b, _)| b == n) {
+                Some((_, t)) => Ok(t.clone()),
+                None => self.resolve(t),
+            },
+            _ => self.resolve(t),
+        }
+    }
+
     fn resolve(&mut self, t: &TypeExpr) -> R<Type> {
         match t {
             TypeExpr::List(inner, _) => {
@@ -3875,7 +4004,7 @@ impl Checker {
                 {
                     return Ok(Type::List(Box::new(Type::Byte)));
                 }
-                Ok(Type::List(Box::new(self.resolve(inner)?)))
+                Ok(Type::List(Box::new(self.resolve_item(inner)?)))
             }
             TypeExpr::Map(k, v, _) => {
                 let kt = self.resolve(k)?;
@@ -3922,6 +4051,7 @@ impl Checker {
                 };
                 Ok(self.result_type(t))
             }
+            TypeExpr::Known(Type::Byte, _) => Ok(Type::Int),
             TypeExpr::Known(t, _) => Ok(t.clone()),
             TypeExpr::App(name, given, span) => {
                 let key = match name.strip_prefix(ABSOLUTE) {
@@ -3933,7 +4063,10 @@ impl Checker {
                     }
                 };
                 if self.templates.types.contains_key(&key) {
-                    let given = given.iter().map(|t| self.resolve(t)).collect::<R<_>>()?;
+                    let given = given
+                        .iter()
+                        .map(|t| self.resolve_item(t))
+                        .collect::<R<_>>()?;
                     return self.copied_type(&key, given, *span);
                 }
                 Err(Diag::new(
@@ -3960,7 +4093,11 @@ impl Checker {
                         .iter()
                         .find(|(b, _)| b == n)
                         .expect("it is there");
-                    Ok(t.clone())
+                    Ok(if *t == Type::Byte {
+                        Type::Int
+                    } else {
+                        t.clone()
+                    })
                 }
                 "Json" => Err(Diag::new(
                     "`Json` can only be the type of a function parameter",
@@ -5553,6 +5690,9 @@ impl Checker {
                     if self.sigs.contains_key(&key) {
                         return self.fn_value(e, &key, name);
                     }
+                    if self.templates.funcs.contains_key(&key) {
+                        return self.generic_value(e, &key, name);
+                    }
                     if let Some(&sid) = self.case_ids.get(&key) {
                         return self.case_value(e, sid, name);
                     }
@@ -6748,6 +6888,9 @@ impl Checker {
                             return self.fn_value(e, &key, &qualify(m, name));
                         }
                         self.may_name(&key, &qualify(m, name), *name_span)?;
+                        if self.templates.funcs.contains_key(&key) {
+                            return self.generic_value(e, &key, &qualify(m, name));
+                        }
                         if let Some(&sid) = self.case_ids.get(&key) {
                             return self.case_value(e, sid, &qualify(m, name));
                         }
@@ -8393,7 +8536,9 @@ impl Checker {
                 "`match` on a value that can hold something, like a variable of type `Int?`",
             ));
         }
-        if let Type::Enum(eid) = &st {
+        // (`$list0` compares two values: written by lists.rs.)
+        let own = self.fn_name.starts_with("$list");
+        if let (Type::Enum(eid), false) = (&st, own) {
             let hidden = arms
                 .iter()
                 .any(|a| matches!(&a.pat, Pattern::Case(_, n) if n.iter().any(|n| n == "$v")));
@@ -8555,6 +8700,8 @@ const FAILED: usize = 6;
 fn json_help(bad: &str) -> String {
     if bad.starts_with("enum ") {
         "enums can't be converted to JSON yet: convert it to a type with fields first, using `match`".into()
+    } else if bad.starts_with("interface ") {
+        "it can be any type that implements it: give the interface a function for this, like `fn to_json(self) -> String`, and let each type answer with `json.encode(self)`".into()
     } else {
         "JSON works with Int, Bool, String, lists, optionals and your own types made of those"
             .into()

@@ -1,0 +1,18 @@
+import json
+
+type Page[T] {
+  items: List[T] = []
+  number: Int = 7
+  best: T? = none
+}
+
+fn read(text: String) -> Page[String]? {
+  json.decode(text)
+}
+
+fn main() {
+  let b = read("\{\"best\":\"Laval\"\}") ?? Page([])
+  print("{b.items.len()} {b.number} {b.best ?? "?"}")
+  let c: Page[Bool] = Page(number: 3)
+  print("{c.items.len()} {c.number}")
+}

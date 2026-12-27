@@ -1,0 +1,137 @@
+// Values of an interface: compared, dumped, changed in place, sent, sorted
+// and made by functions kept in a list.
+interface Shown {
+  fn text(self) -> String
+}
+
+type City implements Shown {
+  name: String
+  people: Map[String, Int] = {}
+
+  fn text(self) -> String {
+    self.name
+  }
+}
+
+type Street implements Shown {
+  name: String
+
+  fn text(self) -> String {
+    "{self.name} street"
+  }
+}
+
+interface Counter {
+  var fn add(self, what: String)
+  fn total(self) -> Int
+}
+
+type Simple implements Counter {
+  held: Map[String, Int] = {}
+
+  var fn add(self, what: String) {
+    self.held[what] = (self.held[what] ?? 0) + 1
+  }
+
+  fn total(self) -> Int {
+    self.held.len()
+  }
+}
+
+type Deaf implements Counter {
+  // It changes nothing: a plain `fn` is enough.
+  fn add(self, what: String) {
+    print("ignored {what}")
+  }
+
+  fn total(self) -> Int {
+    0
+  }
+}
+
+type Shop {
+  counter: Counter
+  signs: List[Shown] = []
+}
+
+fn show(s: Shown) -> String {
+  s.text()
+}
+
+fn pick(city: Bool) -> Shown {
+  if city {
+    return City("Laval")
+  }
+  Street("Peel")
+}
+
+fn main() {
+  let a: Shown = City("Montreal", {"Plateau": 104})
+  let b: Shown = City("Montreal", {"Plateau": 104})
+  let c: Shown = Street("Montreal")
+  print("{a == b} {a == c} {a != c}")
+  var all: List[Shown] = [c, a, Street("Atwater")]
+  print("{all.contains(b)} {all.find(b) ?? -1}")
+  assert_eq(a, b)
+  dump(all)
+
+  all[0] = pick(true)
+  all.push(pick(false))
+  all.sort_by(fn(s) => s.text())
+  for s in all {
+    print(s.text())
+  }
+
+  let ask: fn(Shown) -> String = show
+  let ask_too = fn(s: Shown) => s.text()
+  print("{ask(Street("Guy"))} {ask_too(City("Levis"))}")
+  let named: Map[String, Shown] = {"x": City("Gatineau"), "y": Street("Rachel")}
+  match named["y"] {
+    some(s) -> print(s.text())
+    none -> print("missing")
+  }
+
+  var shop = Shop(Simple())
+  shop.counter.add("latte")
+  shop.counter.add("latte")
+  shop.counter.add("mocha")
+  let before = shop
+  shop.counter.add("tea")
+  print("{before.counter.total()} {shop.counter.total()}")
+  shop.counter = Deaf()
+  shop.counter.add("tea")
+  print("{shop.counter.total()}")
+  show_all()
+}
+
+type Quiet implements Shown {
+  fn text(self) -> String {
+    ""
+  }
+}
+
+enum Mood implements Shown {
+  Happy
+  Sad(why: String)
+
+  fn text(self) -> String {
+    match self {
+      Happy -> "happy"
+      Sad(w) -> "sad: {w}"
+    }
+  }
+}
+
+extend List[Int] implements Shown {
+  fn text(self) -> String {
+    "{self.len()} numbers"
+  }
+}
+
+fn show_all() {
+  let held: List[Shown] = [Quiet(), Happy, Sad("rain"), [1, 2]]
+  dump(held)
+  for h in held {
+    print(h.text())
+  }
+}

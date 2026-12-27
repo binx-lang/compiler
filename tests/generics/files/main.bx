@@ -1,0 +1,30 @@
+import pages
+import shop
+
+type Order {
+  name: String
+}
+
+fn show(p: pages.Page[shop.Order]) {
+  print("{p.count()}")
+}
+
+fn may[T](x: T, fail: Bool) -> T! {
+  if fail {
+    return Invalid("no")
+  }
+  x
+}
+
+fn main() {
+  let p = pages.page([shop.Order(1), shop.Order(2)], 1)
+  show(p)
+  let q: pages.Page[Order] = pages.page([Order("a")], 1)
+  print("{q.count()} {q.items[0].name}")
+  let r = pages.Page([p, p])
+  print("{r.count()} {r.items[1].items[0].id}")
+  print("{may(5, false) catch 0} {may("x", true) catch e { e.message }}")
+  let c: Channel[pages.Page[Int]] = channel(1)
+  c.send(pages.Page([1, 2, 3]))
+  print("{(c.receive() ?? pages.Page([])).count()}")
+}

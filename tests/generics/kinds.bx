@@ -1,0 +1,108 @@
+import json
+
+enum Tree[T] {
+  Leaf
+  Node(left: Tree[T]?, value: T, right: Tree[T]?)
+
+  fn size(self) -> Int {
+    match self {
+      Leaf -> 0
+      Node(l, _, r) -> 1 + count(l) + count(r)
+    }
+  }
+}
+
+fn count[T](t: Tree[T]?) -> Int {
+  match t {
+    some(x) -> x.size()
+    none -> 0
+  }
+}
+
+enum Found[T] {
+  One(value: T)
+  Many(all: List[T])
+  Nothing
+}
+
+fn find[T](items: List[T], keep: fn(T) -> Bool) -> Found[T] {
+  var out: List[T] = []
+  for x in items {
+    if keep(x) {
+      out.push(x)
+    }
+  }
+  if out.len() == 0 {
+    return Nothing
+  }
+  if out.len() == 1 {
+    return One(out[0])
+  }
+  Many(out)
+}
+
+type Page[T] {
+  items: List[T] = []
+  number: Int = 1
+
+  fn empty() -> Page[T] {
+    Page([], 0)
+  }
+
+  fn of(items: List[T]) -> Page[T] {
+    Page(items: items)
+  }
+
+  fn map[U](self, change: fn(T) -> U) -> Page[U] {
+    var out: List[U] = []
+    for x in self.items {
+      out.push(change(x))
+    }
+    Page(out, self.number)
+  }
+
+  var fn add(self, x: T) {
+    self.items.push(x)
+  }
+}
+
+type Order {
+  id: Int
+  city: String
+
+  fn with[T](self, extra: T) -> Page[T] {
+    Page.of([extra, extra])
+  }
+}
+
+fn show(f: Found[Int]) -> String {
+  match f {
+    One(n) -> "one: {n}"
+    Many(all) -> "many: {all.len()}"
+    Nothing -> "nothing"
+  }
+}
+
+fn main() {
+  let leaf: Tree[Int] = Leaf
+  let t = Node(Node(leaf, 1, Leaf), 2, none)
+  print("{leaf.size()} {t.size()}")
+  for n in [0, 3, 8] {
+    print(show(find([1, 5, 9], fn(x) => x > n)))
+  }
+  let e: Page[String] = Page.empty()
+  print("{e.items.len()} {e.number}")
+  var p = Page.of([Order(1, "Montreal"), Order(2, "Quebec")])
+  p.add(Order(3, "Laval"))
+  let cities = p.map(fn(o) => o.city)
+  print("{cities.items.join(", ")} {cities.map(fn(c) => c.len()).items[2]}")
+  print(json.encode(cities))
+  print("{Order(4, "Gatineau").with(2.5).items.len()}")
+  let blank: Page[Int] = Page()
+  print("{blank.number}")
+  let back: Page[Int]? = json.decode("\{\"items\":[4,5],\"number\":3\}")
+  match back {
+    some(b) -> print("{b.items.len()} {b.number}")
+    none -> print("bad")
+  }
+}

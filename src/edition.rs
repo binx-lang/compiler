@@ -100,7 +100,13 @@ pub fn reserved_uses(toks: &[Token]) -> Vec<Use> {
 }
 
 fn scan(toks: &[Token], out: &mut Vec<Use>) {
-    let mut stack: Vec<Ctx> = Vec::new();
+    // Each bracket still open: what it holds, and where it is. A file can be
+    // one long line, so nothing here looks back further than a few words.
+    let mut stack: Vec<(Ctx, usize)> = Vec::new();
+    // Where the bracket that closed last had opened.
+    let mut opened = 0;
+    // The line started with `type`, and its `{` hasn't come yet.
+    let mut declares = false;
     let kind =
         |i: usize, back: usize| -> Option<&Tok> { i.checked_sub(back).map(|j| &toks[j].tok) };
     for (i, t) in toks.iter().enumerate() {
@@ -113,10 +119,13 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 }
             }
             Tok::Attr(_, inner) => scan(inner, out),
+            Tok::Type => declares = true,
+            Tok::Newline => declares = false,
             Tok::LParen => {
+                let at = i;
                 // `fn first[T](`: the types come between the name and it.
                 let i = match kind(i, 1) {
-                    Some(Tok::RBracket) => opening(toks, i - 1),
+                    Some(Tok::RBracket) => opened,
                     _ => i,
                 };
                 // `fn name(`: a parameter list. (`fn Type.name(` isn't BinX, and
@@ -126,18 +135,20 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                         || (matches!(kind(i, 2), Some(Tok::Dot))
                             && matches!(kind(i, 3), Some(Tok::Ident(_)))
                             && matches!(kind(i, 4), Some(Tok::Fn))));
-                stack.push(if params { Ctx::Params } else { Ctx::Other });
+                let holds = if params { Ctx::Params } else { Ctx::Other };
+                stack.push((holds, at));
             }
             Tok::LBrace => {
-                // `type Page[T] implements Shown {`: what the line starts with.
-                let line = toks[..i].iter().rev();
-                let mut line = line.take_while(|t| !matches!(t.tok, Tok::Newline));
-                let fields = line.any(|t| matches!(t.tok, Tok::Type));
-                stack.push(if fields { Ctx::Fields } else { Ctx::Other });
+                // `type Page[T] implements Shown {`
+                let holds = match std::mem::take(&mut declares) {
+                    true => Ctx::Fields,
+                    false => Ctx::Other,
+                };
+                stack.push((holds, i));
             }
-            Tok::LBracket => stack.push(Ctx::Other),
+            Tok::LBracket => stack.push((Ctx::Other, i)),
             Tok::RParen | Tok::RBrace | Tok::RBracket => {
-                stack.pop();
+                opened = stack.pop().map_or(i, |(_, at)| at);
             }
             Tok::Ident(name) => {
                 let Some((word, _, _)) = reserved(name) else {
@@ -162,7 +173,7 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 {
                     continue;
                 }
-                let ctx = stack.last().copied().unwrap_or(Ctx::Other);
+                let ctx = stack.last().map_or(Ctx::Other, |(holds, _)| *holds);
                 let next_colon = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Colon));
                 // A field's name: declared in a type, or given when creating
                 // a value (`User(select: 1)`). A parameter's isn't one.
@@ -182,22 +193,6 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
             _ => {}
         }
     }
-}
-
-/// Where the bracket that closes at `end` opens.
-fn opening(toks: &[Token], end: usize) -> usize {
-    let mut depth = 0;
-    for i in (0..=end).rev() {
-        match toks[i].tok {
-            Tok::RBracket => depth += 1,
-            Tok::LBracket => depth -= 1,
-            _ => {}
-        }
-        if depth == 0 {
-            return i;
-        }
-    }
-    end
 }
 
 /// The help for a reserved word used as a name.

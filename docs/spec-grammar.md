@@ -740,29 +740,33 @@ arguments, function-type parameters) accepts one trailing comma.
 
 ```
 Module    = { NL } { TopItem { NL } } EOF ;
-TopItem   = Import | Function | TypeDecl | EnumDecl | Extend | ExtendMark | Constant | Extern ;
+TopItem   = Import | Function | TypeDecl | EnumDecl | Interface | Extend | ExtendMark | Constant | Extern ;
 
 Import    = "import" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
 Function  = { Setting } [ "private" ] FnSig Block Term ;
 Extern    = "extern" FnSig Term ;      (* a function in C, 6.6 *)
-FnSig     = "fn" IDENT "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
+FnSig     = "fn" IDENT [ TypeParams ] "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
 Param     = IDENT ":" Type ;
 Setting   = "@" IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] Term { NL } ;
-TypeDecl  = { Attribute } [ "private" ] "type" IDENT Open { { NL } { Attribute } Field ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
+TypeDecl  = { Attribute } [ "private" ] "type" IDENT [ TypeParams ] [ Implements ] Open { { NL } { Attribute } Field ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Attribute = ATTR NL { NL } ;           (* `#[Sensitive]`, `#[Mark]`, or a mark: `#[Model(table: "orders")]` *)
 Field     = IDENT ":" Type ;
-EnumDecl  = [ "private" ] "enum" IDENT Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
+EnumDecl  = [ "private" ] "enum" IDENT [ TypeParams ] [ Implements ] Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" ] ;
-Method    = { Setting } [ "private" ] [ "var" ] "fn" IDENT
+TypeParams = "[" IDENT [ ":" TypeName ] { "," IDENT [ ":" TypeName ] } [ "," ] "]" ;
+Implements = "implements" Type { "," Type } ;
+Interface = [ "private" ] "interface" IDENT [ TypeParams ] Open { { NL } ( Method | Needed ) } { NL } "}" Term ;
+Needed    = [ "var" ] "fn" IDENT "(" "self" { "," Param } [ "," ] ")" [ "->" Type ] Term ;
+Method    = { Setting } [ "private" ] [ "var" ] "fn" IDENT [ TypeParams ]
             "(" [ ( "self" | Param ) { "," Param } [ "," ] ] ")" [ "->" Type ] Block Term ;
-Extend    = "extend" Type Open { NL } Method { { NL } Method } { NL } "}" Term ;
+Extend    = "extend" Type [ Implements ] Open { NL } Method { { NL } Method } { NL } "}" Term ;
 ExtendMark = "extend" ATTR Open { NL } Method { { NL } Method } { NL } "}" Term ;
 Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 ```
 
-`private` is a word only in front of `fn`, `var fn`, `type` and `enum`, and
-`extend` only where a top-level item starts; elsewhere they are ordinary
-names. The type after `extend` is not an optional, a result or a function
+`private` is a word only in front of `fn`, `var fn`, `type`, `enum` and
+`interface`, `implements` only after the name of a type, and `extend` only
+where a top-level item starts; elsewhere they are ordinary names. The type after `extend` is not an optional, a result or a function
 type. A field or case after the first method is an error ("a field
 comes after a method"). A `var fn` has no `->` part. A `var` at the top level
 is an error ("a `var` outside functions would be one value shared by the
@@ -842,7 +846,8 @@ the same project; never by code using it as a package. Anywhere else it is an
 error ("`shop.taxes` is private to the `shop` module"), and an import list
 naming it is an error at the import. `private type` and `private enum` hold
 the type's name, and an enum's cases, to the same code. `private` before
-anything else is an error ("`private` goes before `fn`, `type` or `enum`").
+anything else is an error ("`private` goes before `fn`, `type`, `enum` or
+`interface`").
 A function name is a single identifier: there is no `fn Type.name` form
 (methods are ordinary functions called with `.`; see 9.12).
 
@@ -1019,12 +1024,14 @@ Type      = "!"                                    (* nothing, or an error *)
 FnType    = "fn" "(" [ Type { "," Type } [ "," ] ] ")" [ "->" Type ] ;
 BaseType  = "Map" "[" Type "," Type "]"
           | ( "List" | "Channel" | "Received" ) "[" Type "]"
+          | TypeName "[" Type { "," Type } [ "," ] "]"  (* a generic type of the program *)
           | TypeName ;
 TypeName  = IDENT [ "." IDENT ] ;                  (* "shapes.Rect": a type of another module *)
 ```
 
-- **Type arguments** are written in square brackets. Only `List[T]`,
-  `Channel[T]`, `Received[T]` and `Map[K, V]` take them. Any other name followed by `[` is
+- **Type arguments** are written in square brackets. `List[T]`,
+  `Channel[T]`, `Received[T]` and `Map[K, V]` take them, and the types that a
+  program declares with parameters (`type Page[T]`). Any other name followed by `[` is
   an error ("`Set` does not take a type argument"). A qualified name
   (`m.List`) does not take type arguments.
 - **Optional** `T?` and **result** `T!` are suffixes. At most one `?` and one

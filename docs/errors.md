@@ -4813,6 +4813,310 @@ error: `env.load()` can fail, and nothing here handles that
   = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `env.load()?`; or handle it here: `env.load() catch e { print(e.message) }`
 ```
 
+## generics
+
+### `f` would need copies for ever longer types, without end (in `f[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[Int]]]]]]]]]]]]]]]]]]]]]]]`)
+
+```binx
+fn f[T](x: T) -> T {
+  let xs: List[List[T]] = [[x]]
+  let y = f(xs)
+  x
+}
+
+fn main() {
+  print("{f(1)}")
+}
+```
+
+```text
+error: `f` would need copies for ever longer types, without end (in `f[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[Int]]]]]]]]]]]]]]]]]]]]]]]`)
+ --> app.bx:3:11
+  |
+3 |   let y = f(xs)
+  |           ^
+  = help: inside `f`, something uses it again with a type made from its own, like `f[List[T]]`: use it there with `T` itself
+```
+
+### nothing here tells what `T` of `none_of[T]` is
+
+```binx
+fn none_of[T]() -> List[T] {
+  []
+}
+
+fn main() {
+  let x = none_of()
+  print("{x.len()}")
+}
+```
+
+```text
+error: nothing here tells what `T` of `none_of[T]` is
+ --> app.bx:6:11
+  |
+6 |   let x = none_of()
+  |           ^^^^^^^
+  = help: say it where the value goes: `let found: ... = none_of(...)`
+```
+
+### argument 2 of `first_or` must be String, but this is Int
+
+```binx
+fn first_or[T](items: List[T], fallback: T) -> T {
+  items.first() ?? fallback
+}
+
+fn main() {
+  print(first_or(["a"], 5))
+}
+```
+
+```text
+error: argument 2 of `first_or` must be String, but this is Int
+ --> app.bx:6:25
+  |
+6 |   print(first_or(["a"], 5))
+  |                         ^
+  = help: turn it into text: `"{5}"`
+```
+
+### `Page` needs to know which type it's for
+
+```binx
+type Page[T] {
+  items: List[T]
+}
+
+fn show(p: Page) {
+  print("{p.items.len()}")
+}
+
+fn main() {
+  show(Page([1]))
+}
+```
+
+```text
+error: `Page` needs to know which type it's for
+ --> app.bx:5:12
+  |
+5 | fn show(p: Page) {
+  |            ^^^^
+  = help: it's declared as `Page[T]`: write, say, `Page[Int]`
+```
+
+### `+` cannot be used with T and T
+
+```binx
+fn sum[T](a: T, b: T) -> T {
+  a + b
+}
+
+fn main() {
+  print("{sum(1, 2)}")
+}
+```
+
+```text
+error: `+` cannot be used with T and T
+ --> app.bx:2:3
+  |
+2 |   a + b
+  |   ^^^^^
+  = help: `T` can be any type here: to calculate with it, write `[T: Number]` (Int, Float, Decimal)
+```
+
+### T has no method `nope`
+
+```binx
+fn never[T](x: T) -> Int {
+  x.nope()
+}
+
+fn main() {
+  print("ok")
+}
+```
+
+```text
+error: T has no method `nope`
+ --> app.bx:2:5
+  |
+2 |   x.nope()
+  |     ^^^^
+  = help: `T` can be any type here: say what it must have, `interface Named { fn nope(self) -> String }`, then ask for one that does, `[T: Named]`
+```
+
+### cannot put T into a string
+
+```binx
+fn text[T](x: T) -> String {
+  "{x}"
+}
+
+fn main() {
+  print(text(1))
+}
+```
+
+```text
+error: cannot put T into a string
+ --> app.bx:2:5
+  |
+2 |   "{x}"
+  |     ^
+  = help: `T` can be any type here: `[T: Ordered]` has only numbers and text; or ask for an interface with a function that gives the text
+```
+
+### a Map key can't be K
+
+```binx
+fn index[K, V](items: List[V], key: fn(V) -> K) -> Map[K, V] {
+  var out: Map[K, V] = {}
+  for i in items {
+    out[key(i)] = i
+  }
+  out
+}
+
+fn main() {
+  print("{index([1], fn(x) => x).len()}")
+}
+```
+
+```text
+error: a Map key can't be K
+ --> app.bx:1:56
+  |
+1 | fn index[K, V](items: List[V], key: fn(V) -> K) -> Map[K, V] {
+  |                                                        ^
+  = help: `K` can be any type here: to use it as a Map key, write `[K: Key]` (Int, String)
+```
+
+### `same[T]` must return T, but its body ends with a value of type Int
+
+```binx
+fn same[T](a: T) -> T {
+  5
+}
+
+fn main() {
+  print("{same(1)}")
+}
+```
+
+```text
+error: `same[T]` must return T, but its body ends with a value of type Int
+ --> app.bx:2:3
+  |
+2 |   5
+  |   ^
+  = help: the last expression of a function is its result; every `if` used as a result needs an `else`
+```
+
+### type `Bad` contains itself, so it could never be created
+
+```binx
+type Box[T] {
+  x: T
+}
+
+type Bad {
+  b: Box[Bad]
+}
+
+fn show(b: Bad) {
+  print("bad")
+}
+
+fn main() {
+}
+```
+
+```text
+error: type `Bad` contains itself, so it could never be created
+ --> app.bx:5:6
+  |
+5 | type Bad {
+  |      ^^^
+  = help: make the field optional (like `next: Node?`) or a list
+```
+
+### `T` already stands for a type of `Page`
+
+```binx
+type Page[T] {
+  items: List[T]
+
+  fn map[T](self, change: fn(T) -> T) -> Page[T] {
+    self
+  }
+}
+
+fn main() {
+  print("{Page([1]).items.len()}")
+}
+```
+
+```text
+error: `T` already stands for a type of `Page`
+ --> app.bx:4:10
+  |
+4 |   fn map[T](self, change: fn(T) -> T) -> Page[T] {
+  |          ^
+  = help: give this one another name, like `U`; or remove it, if it's the `T` of `Page[T]`
+```
+
+### `double` is for many types, and nothing here tells which one
+
+```binx
+fn double[T: Number](x: T) -> T {
+  x + x
+}
+
+fn main() {
+  let f = double
+  print("{f(2)}")
+}
+```
+
+```text
+error: `double` is for many types, and nothing here tells which one
+ --> app.bx:6:11
+  |
+6 |   let f = double
+  |           ^^^^^^
+  = help: give a function that calls it: `fn(x) => double(x)`; or say the type: `let f: fn(Int) -> Int = double`
+```
+
+### `#[Model]` can't be on `Box[T]`, which is many types
+
+```binx
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+#[Model(table: "boxes")]
+type Box[T] {
+  item: T
+}
+
+fn main() {
+  print("{Box(1).item}")
+}
+```
+
+```text
+error: `#[Model]` can't be on `Box[T]`, which is many types
+ --> app.bx:6:1
+  |
+6 | #[Model(table: "boxes")]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: put the mark on a type without `[...]`, and use that one inside this
+```
+
 ## imports
 
 ### `import math as math` gives `math` the name it already has
@@ -5225,6 +5529,296 @@ error: `time` has no `Durration`
 1 | import time.{Durration}
   |              ^^^^^^^^^
   = help: did you mean `Duration`?
+```
+
+## interfaces
+
+### FileCache implements `Cache`, but has no `put`
+
+```binx
+interface Cache {
+  fn get(self, key: String) -> String?
+  fn put(self, key: String, value: String) -> !
+}
+
+type FileCache implements Cache {
+  folder: String
+
+  fn get(self, key: String) -> String? {
+    none
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: FileCache implements `Cache`, but has no `put`
+ --> app.bx:6:27
+  |
+6 | type FileCache implements Cache {
+  |                           ^^^^^
+  = help: add it: `fn put(self, key: String, value: String) -> ! { ... }`
+```
+
+### `price` of Order isn't the one that `Priced` needs
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order implements Priced {
+  total: Int
+
+  fn price(self) -> String {
+    "{self.total}"
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: `price` of Order isn't the one that `Priced` needs
+ --> app.bx:8:6
+  |
+8 |   fn price(self) -> String {
+  |      ^^^^^
+  = help: `Priced` says `fn price(self) -> Int`, but this is `fn price(self) -> String`
+```
+
+### argument 1 of `show` must be Priced, but this is Order
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order {
+  total: Int
+
+  fn price(self) -> Int {
+    self.total
+  }
+}
+
+fn show(p: Priced) {
+  print("{p.price()}")
+}
+
+fn main() {
+  show(Order(5))
+}
+```
+
+```text
+error: argument 1 of `show` must be Priced, but this is Order
+  --> app.bx:18:8
+   |
+18 |   show(Order(5))
+   |        ^^^^^^^^
+   = help: say that it does, and give it the functions of `Priced`: `type Order implements Priced {`
+```
+
+### `total` needs a type that implements `Priced`, but City doesn't
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type City {
+  name: String
+}
+
+fn total[T: Priced](items: List[T]) -> Int {
+  var sum = 0
+  for i in items {
+    sum += i.price()
+  }
+  sum
+}
+
+fn main() {
+  print("{total([City("Laval")])}")
+}
+```
+
+```text
+error: `total` needs a type that implements `Priced`, but City doesn't
+  --> app.bx:18:11
+   |
+18 |   print("{total([City("Laval")])}")
+   |           ^^^^^
+   = help: say that it does, and give it the functions of `Priced`: `type City implements Priced {`
+```
+
+### T has no method `price`
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+fn plain[T](item: T) -> Int {
+  item.price()
+}
+
+fn main() {
+}
+```
+
+```text
+error: T has no method `price`
+ --> app.bx:6:8
+  |
+6 |   item.price()
+  |        ^^^^^
+  = help: `T` can be any type here: ask for one that has it, `[T: Priced]`
+```
+
+### unknown type `Prised`
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order implements Prised {
+  total: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: unknown type `Prised`
+ --> app.bx:5:23
+  |
+5 | type Order implements Prised {
+  |                       ^^^^^^
+  = help: built-in types are Int, Bool, String and List[T]; declare your own with `type`
+```
+
+### a `Priced` can be any type that implements it, so `match` can't list them
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order implements Priced {
+  total: Int
+
+  fn price(self) -> Int {
+    self.total
+  }
+}
+
+fn main() {
+  let p: Priced = Order(1)
+  match p {
+    Order(t) -> print("{t}")
+    _ -> print("no")
+  }
+}
+```
+
+```text
+error: a `Priced` can be any type that implements it, so `match` can't list them
+  --> app.bx:15:9
+   |
+15 |   match p {
+   |         ^
+   = help: add a function to `Priced`, and let each type give its own answer; or use an `enum`, whose cases are all known
+```
+
+### interface Priced cannot be converted to JSON
+
+```binx
+import json
+
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order implements Priced {
+  total: Int
+
+  fn price(self) -> Int {
+    self.total
+  }
+}
+
+fn main() {
+  let p: Priced = Order(1)
+  print(json.encode(p))
+}
+```
+
+```text
+error: interface Priced cannot be converted to JSON
+  --> app.bx:17:21
+   |
+17 |   print(json.encode(p))
+   |                     ^
+   = help: it can be any type that implements it: give the interface a function for this, like `fn to_json(self) -> String`, and let each type answer with `json.encode(self)`
+```
+
+### City isn't an interface
+
+```binx
+type City {
+  name: String
+}
+
+type Order implements City {
+  total: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: City isn't an interface
+ --> app.bx:5:23
+  |
+5 | type Order implements City {
+  |                       ^^^^
+  = help: `implements` names what a type can do, declared with `interface Priced { fn price(self) -> Int }`
+```
+
+### Order says twice that it implements `Priced`
+
+```binx
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Order implements Priced, Priced {
+  total: Int
+
+  fn price(self) -> Int {
+    self.total
+  }
+}
+
+fn main() {
+}
+```
+
+```text
+error: Order says twice that it implements `Priced`
+ --> app.bx:5:31
+  |
+5 | type Order implements Priced, Priced {
+  |                               ^^^^^^
+  = help: once is enough: remove one of them
 ```
 
 ## Characters, numbers and strings
@@ -8719,7 +9313,7 @@ error: `Int` does not take a type argument
   |
 1 | fn f(x: Int[String]) {
   |         ^^^^^^^^^^^
-  = help: only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, e.g. `List[Int]`
+  = help: only `List[T]`, `Map[K, V]`, `Channel[T]` and `Received[T]` take them, and types declared with one, like `type Page[T] { ... }`
 ```
 
 ### a type can only be optional once

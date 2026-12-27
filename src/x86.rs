@@ -425,7 +425,16 @@ pub fn translate(src: &str) -> String {
     };
     tx.out.push_str(".intel_syntax noprefix\n");
     let mut i = 0;
+    // In the first lines of an interface's function (codegen.rs, `choose`),
+    // which jumps to another one: that one takes the return address.
+    let mut choosing = false;
     while i < lines.len() {
+        if let (true, Line::Instr(m, ops)) = (choosing, &lines[i]) {
+            if !chooses(m, ops) {
+                choosing = false;
+                tx.emit(format!("pop {}", x30()));
+            }
+        }
         // After a C call the result moves from rax to rdi, once the labels
         // that mark the call's return address are out.
         if tx.after_c_call {
@@ -439,7 +448,10 @@ pub fn translate(src: &str) -> String {
             Line::Label(l) => {
                 let _ = writeln!(tx.out, "{l}:");
                 if entries.contains(l) {
-                    tx.emit(format!("pop {}", x30()));
+                    choosing = matches!(lines.get(i + 1), Some(Line::Instr(m, o)) if chooses(m, o));
+                    if !choosing {
+                        tx.emit(format!("pop {}", x30()));
+                    }
                 }
                 i += 1;
             }
@@ -461,6 +473,17 @@ pub fn translate(src: &str) -> String {
     }
     tx.out.push_str(".section .note.GNU-stack,\"\",@progbits\n");
     tx.out
+}
+
+/// Is it one of the instructions that `choose` (codegen.rs) starts an
+/// interface's function with? Nothing else uses x16 and x17 there.
+fn chooses(m: &str, ops: &[Op]) -> bool {
+    match m {
+        "b" | "b.ne" => true,
+        "ldr" | "cmp" => ops[0] == Op::Reg(Reg::X(16)),
+        "adrp" | "add" => ops[0] == Op::Reg(Reg::X(17)),
+        _ => false,
+    }
 }
 
 /// Where a `//` comment starts, outside strings.
@@ -1706,6 +1729,19 @@ mod tests {
         assert!(out.contains("sar rax, 3"), "{out}");
         assert!(out.contains("shl rax, cl\n    mov rdi, rax"), "{out}");
         assert!(out.contains("not rax"), "{out}");
+    }
+
+    /// The function jumped to takes the return address: this one leaves it,
+    /// until its own code starts.
+    #[test]
+    fn an_interface_jumps_with_the_return_address_in_place() {
+        let start = ".text\n.p2align 2\n_bx_0Shape$area:\n    ldr x16, [x0, #8]\n    adrp x17, Ldesc4@PAGE\n    add x17, x17, Ldesc4@PAGEOFF\n    cmp x16, x17\n    b.ne Ltype1\n    b _bx_0Square$area\nLtype1:\n";
+        let whole = translate(&format!("{start}    b _bx_0Rect$area\n"));
+        assert!(!whole.contains("pop"), "{whole}");
+        let more = translate(&format!("{start}    ldr x9, [x28]\n    ret\n"));
+        let (first, rest) = more.split_once("Ltype1:\n").unwrap();
+        assert!(!first.contains("pop"), "{more}");
+        assert!(rest.trim_start().starts_with("pop"), "{more}");
     }
 
     #[test]

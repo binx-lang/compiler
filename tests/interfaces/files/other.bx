@@ -1,0 +1,7 @@
+type Remote {
+  host: String
+
+  fn get(self, key: String) -> String? {
+    "{self.host}/{key}"
+  }
+}
