@@ -5242,18 +5242,40 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
             _ => return None,
         })
     }
+    // Asked for (`@inline`), or so small that a call costs more than the work.
     const MOST: usize = 40;
-    let asked = |f: &&Func| !f.is_extern && f.attr("inline").is_some() && f.ret.is_some();
-    let all: HashMap<String, &Func> = prog
+    const BY_ITSELF: usize = 12;
+    let limit = |f: &Func| {
+        if f.is_extern || f.ret.is_none() {
+            0
+        } else if f.attr("inline").is_some() {
+            MOST
+        } else if f.attr("noinline").is_some() || f.attr("cold").is_some() {
+            0
+        } else {
+            BY_ITSELF
+        }
+    };
+    let fits = |all: &HashMap<String, &'a Func>, f: &Func| {
+        whole(chk, all, f).is_some_and(|n| n <= limit(f))
+    };
+    // First those that call nothing of the kind, then those that call them.
+    let named = |f: &&'a Func| (symbol(&f.module, &f.name, false), *f);
+    let none = HashMap::new();
+    let mut all: HashMap<String, &Func> = prog
         .funcs
         .iter()
-        .filter(asked)
-        .map(|f| (symbol(&f.module, &f.name, false), f))
+        .filter(|f| fits(&none, f))
+        .map(|f| named(&f))
         .collect();
-    all.iter()
-        .filter(|(_, f)| whole(chk, &all, f).is_some_and(|n| n <= MOST))
-        .map(|(s, f)| (s.clone(), *f))
-        .collect()
+    let callers: Vec<_> = prog
+        .funcs
+        .iter()
+        .map(|f| named(&f))
+        .filter(|(sym, f)| !all.contains_key(sym) && fits(&all, f))
+        .collect();
+    all.extend(callers);
+    all
 }
 
 /// Whether a parameter of this declared type is reference counted.
