@@ -162,6 +162,16 @@ static SmallCache *cache_new(void) {
 }
 #endif
 
+#ifdef BX_ASAN
+// The leak checker doesn't know this area: what only a process that still
+// works holds (its values, its record) would count as forgotten when the
+// program ends. So it's told where to look, just before it does.
+static void arena_known(void) {
+    size_t used = atomic_load(&arena_used);
+    if (used) __lsan_register_root_region(arena_lo, used < ARENA_SIZE ? used : ARENA_SIZE);
+}
+#endif
+
 static void arena_init(void) {
 #ifdef __APPLE__
     // The per-thread key first: the memory counts use it in every mode.
@@ -186,6 +196,9 @@ static void arena_init(void) {
     }
     arena_lo = (char *)(((uintptr_t)p + SPAN - 1) & ~(uintptr_t)(SPAN - 1));
     arena_hi = arena_lo + ARENA_SIZE;
+#ifdef BX_ASAN
+    atexit(arena_known);
+#endif
     atomic_store(&arena_state, 1);
 }
 

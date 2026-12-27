@@ -10,8 +10,10 @@
 //! saying so. GitHub CI's Linux runners run all three.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 fn dir(name: &str) -> PathBuf {
@@ -28,10 +30,25 @@ fn run_for(cmd: &mut Command, secs: u64) -> Option<Output> {
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
+    // Read while it runs: a pipe holds 64 KB, or only 4 on a busy system,
+    // and a program whose pipe is full waits for ever.
+    fn reader(mut from: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = from.read_to_end(&mut all);
+            all
+        })
+    }
+    let stdout = reader(child.stdout.take()?);
+    let stderr = reader(child.stderr.take()?);
     let start = Instant::now();
     loop {
-        if child.try_wait().ok()?.is_some() {
-            return child.wait_with_output().ok();
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(Output {
+                status,
+                stdout: stdout.join().ok()?,
+                stderr: stderr.join().ok()?,
+            });
         }
         if start.elapsed() > Duration::from_secs(secs) {
             let _ = child.kill();
@@ -149,6 +166,38 @@ fn test_text() {
 }
 "#;
 
+/// Ends with processes that sleep, wait for a message or share a limit.
+const ALIVE: &str = r#"import process
+import time
+
+fn sleeper(names: List[String]) {
+  time.sleep(60_000)
+  print(names.join(", "))
+}
+
+fn listener(orders: Channel[String]) {
+  process.share_cores(2)
+  process.share_memory("64 MB")
+  while true {
+    match orders.receive() {
+      some(o) -> print(o)
+      none -> return
+    }
+  }
+}
+
+fn main() {
+  let orders: Channel[String] = channel()
+  var all: List[Process] = []
+  for n in 0..50 {
+    all.push(spawn sleeper(["latte".repeat(n * 100), "croissant"]))
+    all.push(spawn listener(orders))
+  }
+  time.sleep(300)
+  print("done")
+}
+"#;
+
 /// Runs the busy program and the tests under one sanitizer and checks
 /// that nothing was reported.
 fn check(name: &str) {
@@ -200,6 +249,17 @@ fn check(name: &str) {
         "{}",
         out(&o)
     );
+
+    // A program that ends while others still work: what they hold isn't
+    // forgotten memory.
+    fs::write(d.join("alive.bx"), ALIVE).unwrap();
+    let o = binx(&d, &["run", "--sanitize", name, "alive.bx"]);
+    let e = err(&o);
+    assert!(
+        o.status.success() && !e.contains("Sanitizer") && !e.contains("runtime error:"),
+        "alive, --sanitize {name}:\n{e}"
+    );
+    assert_eq!(out(&o), "done\n", "alive, {name}");
 
     // Big values freed between turns, on several cores, under limits; and
     // what's left of them when the program ends.
