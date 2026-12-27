@@ -1,0 +1,255 @@
+/*
+  all.bx: values passed without being counted, in every way a call can take
+  them. What it prints is known; a memory checker looks for the rest.
+*/
+
+import process
+import time
+
+type Client {
+  name: String
+  city: String
+}
+
+type Order {
+  id: Int
+  client: Client
+  lines: List[String]
+
+  fn label(self) -> String {
+    var text = "{self.id}"
+    if self.lines.len() > 1 {
+      text += " ({self.lines.len()} lines)"
+    }
+    text
+  }
+
+  // Gives back a part of what it only looks at.
+  fn first(self) -> String {
+    for l in self.lines {
+      if l.len() > 0 {
+        return l
+      }
+    }
+    "nothing"
+  }
+
+  // Gives itself back.
+  fn same(self) -> Order {
+    self
+  }
+
+  var fn rename(self, name: String) {
+    self.client.name = name
+  }
+}
+
+type Node {
+  value: Int
+  left: Node?
+  right: Node?
+}
+
+// ================================================================ interfaces
+
+interface Priced {
+  fn price(self, city: String) -> Int
+  fn me(self, other: String) -> String
+}
+
+type Coffee implements Priced {
+  size: String
+
+  fn price(self, city: String) -> Int {
+    var cents = 300
+    if city == self.size {
+      cents += 1
+    }
+    cents + self.size.len()
+  }
+
+  // It gives `other` back: so for `other`, both types own it.
+  fn me(self, other: String) -> String {
+    if self.size == "none" {
+      return "never"
+    }
+    other
+  }
+}
+
+type Cake implements Priced {
+  slices: List[String]
+
+  fn price(self, city: String) -> Int {
+    var cents = 0
+    for s in self.slices {
+      cents += s.len() + city.len()
+    }
+    cents
+  }
+
+  fn me(self, other: String) -> String {
+    var text = "cake for {other}"
+    for s in self.slices {
+      text += s
+    }
+    text
+  }
+}
+
+// ================================================================ functions
+
+fn sum(n: Node?) -> Int {
+  match n {
+    none -> 0
+    some(x) -> x.value + sum(x.left) + sum(x.right)
+  }
+}
+
+fn tree(depth: Int) -> Node? {
+  if depth == 0 {
+    return none
+  }
+  Node(depth, tree(depth - 1), tree(depth - 1))
+}
+
+fn mixed(a: Int, text: String, b: Int, kept: String, c: Int) -> String {
+  if a > b {
+    return kept
+  }
+  "{a}{text}{b}{kept}{c}"
+}
+
+fn longest(texts: List[String]) -> String {
+  var best = ""
+  for t in texts {
+    if t.len() > best.len() {
+      best = t
+    }
+  }
+  best
+}
+
+fn with(texts: List[String], more: String) -> List[String] {
+  var all = texts
+  all.push(more)
+  all
+}
+
+fn fresh(n: Int) -> List[String] {
+  var all: List[String] = []
+  for i in 0..n {
+    all.push("text {i} of {n}")
+  }
+  all
+}
+
+fn twice(f: fn(String) -> Int, text: String) -> Int {
+  f(text) + f("{text}{text}")
+}
+
+fn size_of(text: String) -> Int {
+  var n = 0
+  for part in text.split(",") {
+    n += part.len()
+  }
+  n
+}
+
+fn count[T](items: List[T], other: T) -> Int {
+  var n = 1
+  for _x in items {
+    n += 1
+  }
+  n
+}
+
+fn send_on(out: Channel[String], text: String) {
+  out.send(text)
+}
+
+fn job(order: Order, out: Channel[String]) {
+  out.send("{order.label()} for {order.client.city}")
+}
+
+// Stops halfway, with values waiting at every level.
+fn fails(depth: Int, held: List[String], at: Int) -> Int {
+  if depth == 0 {
+    return held[at].len()
+  }
+  fails(depth - 1, fresh(depth + 3), at) + held.len()
+}
+
+fn crashes(out: Channel[Int]) {
+  out.send(fails(20, fresh(5), 100))
+}
+
+// ================================================================ all of it
+
+fn main() {
+  var order = Order(7, Client("Ana", "Montreal"), ["latte", "croissant"])
+  print(order.label())
+  print(Order(8, Client("Luc", "Laval"), fresh(3)).label())
+  print(order.first())
+  print(Order(9, order.client, fresh(2)).first())
+  print(order.same().same().client.name)
+  order.rename("Zoé")
+  print(order.client.name)
+
+  // A temporary among numbers, literals, fields and variables.
+  let name = "Québec {order.id}"
+  print(mixed(1, name, 2, order.client.city, 3))
+  print(mixed(1, "{name}!", 2, "{name}?", order.lines.len()))
+  print(mixed(5, "x", 2, longest(fresh(12)), 3))
+  print(longest(["a", "abc", "ab"]))
+
+  // `x = f(x)`, and a list changed while a loop goes over it.
+  var texts = fresh(3)
+  texts = with(texts, "one more")
+  let before = with(texts, "another")
+  for t in texts {
+    texts = with(texts, "{t} again")
+  }
+  print("{texts.len()} {before.len()} {texts.last() ?? ""}")
+
+  // The last one found, kept after its list is gone.
+  var kept = ""
+  for t in fresh(40) {
+    if t.contains("39") {
+      kept = t
+    }
+  }
+  print(kept)
+
+  print(sum(tree(10)))
+  print("{twice(size_of, "a,bb")} {twice(fn(t) => size_of(t) + name.len(), "x,y")}")
+  print("{count(fresh(4), "z")} {count([1, 2], 3)}")
+
+  let all: List[Priced] = [Coffee("small"), Cake(fresh(2)), Coffee("Laval")]
+  for p in all {
+    print("{p.price("Laval")} {p.price("{name}")} {p.me("Ana {order.id}")} {p.me(name)}")
+  }
+
+  let out: Channel[String] = channel(10)
+  send_on(out, name)
+  send_on(out, "{name} sent")
+  for t in fresh(2) {
+    out.send(t)
+  }
+  spawn job(order, out)
+  for _i in 0..5 {
+    print(out.receive() ?? "")
+  }
+
+  // What waits when a function crashes comes back too.
+  let numbers: Channel[Int] = channel(1)
+  let start = process.memory()
+  for _i in 0..50 {
+    match (spawn crashes(numbers)).wait() {
+      Crashed(why) -> assert(why.contains("out of bounds"), why)
+      _ -> print("it should crash")
+    }
+  }
+  time.sleep(20)
+  print(process.memory() - start < 20_000 ? "nothing left behind" : "it leaks")
+}
