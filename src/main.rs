@@ -28,6 +28,7 @@ mod generics;
 mod guard;
 mod ide;
 mod imports;
+mod interfaces;
 mod interp;
 mod interp_http;
 mod jsonv;
@@ -1336,6 +1337,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         named_unused: Vec::new(),
         open_privates: HashSet::new(),
         mark_fns: Vec::new(),
+        implements: Vec::new(),
         marked: Vec::new(),
         used_by_marks: Default::default(),
     };
@@ -1648,6 +1650,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         prog.consts.extend(module.consts);
         prog.twins.extend(module.twins);
         prog.mark_fns.extend(module.mark_fns);
+        prog.implements.extend(module.implements);
     }
 
     // `import stats.{average}`: those names, resolved (imports.rs).

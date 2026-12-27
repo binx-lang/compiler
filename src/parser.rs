@@ -19,6 +19,9 @@ pub struct Parser {
     is_std: bool,
     /// (copy, original) literals: see `Module::twins`.
     twins: Vec<(usize, usize)>,
+    /// Inside an interface: whether the function just read has no body, so
+    /// a type must bring it.
+    needed: Option<bool>,
     /// In a condition (`if`, `while`, `for`, `match`): a `{` there opens the
     /// block, so it can't start a Map (write the Map in parentheses).
     no_map: bool,
@@ -95,6 +98,7 @@ pub fn parse(
         spans: Vec::new(),
         hoisted: Vec::new(),
         low_braces: Vec::new(),
+        needed: None,
         split_calcs: Vec::new(),
         split_ops: Vec::new(),
         nested: 0,
@@ -839,6 +843,7 @@ impl Parser {
 
     fn module(&mut self) -> R<Module> {
         let mut mark_fns = Vec::new();
+        let mut implements = Vec::new();
         let mut funcs = Vec::new();
         let mut types = Vec::new();
         let mut imports = Vec::new();
@@ -875,10 +880,10 @@ impl Parser {
                         f.private = true;
                         funcs.push(f);
                     } else {
-                        let (mut t, methods) = if self.at(&Tok::Type) {
-                            self.type_decl()?
-                        } else {
-                            self.enum_decl()?
+                        let (mut t, methods) = match self.peek() {
+                            Tok::Type => self.type_decl()?,
+                            Tok::Enum => self.enum_decl()?,
+                            _ => self.interface_decl()?,
                         };
                         t.private = true;
                         types.push(t);
@@ -890,7 +895,12 @@ impl Parser {
                     types.push(t);
                     funcs.extend(methods);
                 }
-                // A word only here: a variable can be called `extend`.
+                // Words only here: a variable can be called `interface`.
+                Tok::Ident(w) if w == "interface" && matches!(self.peek_at(1), Tok::Ident(_)) => {
+                    let (t, methods) = self.interface_decl()?;
+                    types.push(t);
+                    funcs.extend(methods);
+                }
                 Tok::Ident(w) if w == "extend" => {
                     if matches!(
                         self.toks.get(self.pos + 1).map(|t| &t.tok),
@@ -898,7 +908,7 @@ impl Parser {
                     ) {
                         mark_fns.push(self.extend_mark()?);
                     } else {
-                        funcs.extend(self.extend_decl()?);
+                        funcs.extend(self.extend_decl(&mut implements)?);
                     }
                 }
                 Tok::Attr(..) => {
@@ -961,7 +971,11 @@ impl Parser {
                             format!("BinX has no `{word}`"),
                             format!("functions start with `fn`: `fn {next}(...) {{`"),
                         ),
-                        "class" | "struct" | "interface" => (
+                        "trait" | "protocol" => (
+                            format!("BinX has no `{word}`"),
+                            format!("say which functions a type must have with `interface`: `interface {next} {{ fn name(self) -> String }}`, then `type Order implements {next} {{ ... }}`"),
+                        ),
+                        "class" | "struct" => (
                             format!("BinX has no `{word}`"),
                             format!("declare the data and its methods with `type`: `type {next} {{ name: String }}`, with methods inside: `fn describe(self) -> String {{ ... }}`, called as `x.describe()`"),
                         ),
@@ -987,6 +1001,7 @@ impl Parser {
         }
         Ok(Module {
             mark_fns,
+            implements,
             imports,
             types,
             funcs,
@@ -1098,6 +1113,7 @@ impl Parser {
         self.expect(Tok::Type, "")?;
         let (name, name_span) = self.ident("for the type")?;
         let generics = self.type_params(&name)?;
+        let implements = self.implements()?;
         let open = self.open_block(&format!("the fields of `{name}`"))?;
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -1173,6 +1189,8 @@ impl Parser {
                 marks: Vec::new(),
                 generics,
                 of: None,
+                implements,
+                interface: None,
             },
             methods,
         ))
@@ -1291,7 +1309,7 @@ impl Parser {
 
     /// `extend http.Request { fn expects_json(self) -> Bool { ... } }`:
     /// methods added to a type from outside it.
-    fn extend_decl(&mut self) -> R<Vec<Func>> {
+    fn extend_decl(&mut self, all: &mut Vec<Implements>) -> R<Vec<Func>> {
         self.advance();
         let ty = self.type_expr()?;
         if matches!(ty, TypeExpr::Opt(..) | TypeExpr::Res(..) | TypeExpr::Fn(..)) {
@@ -1305,6 +1323,15 @@ impl Parser {
             .help("name the type itself, like `extend http.Request {` or `extend String {`"));
         }
         let owner = ty.written();
+        let implements = self.implements()?;
+        let any = !implements.is_empty();
+        for interface in implements {
+            all.push(Implements {
+                module: self.module.clone(),
+                ty: ty.clone(),
+                interface,
+            });
+        }
         let open = self.open_block(&format!("the methods added to `{owner}`"))?;
         let mut methods = Vec::new();
         loop {
@@ -1330,7 +1357,7 @@ impl Parser {
             methods.push(self.method(&ty, true)?);
         }
         self.end_of_statement()?;
-        if methods.is_empty() {
+        if methods.is_empty() && !any {
             return Err(
                 Diag::new(format!("this adds nothing to `{owner}`"), ty.span())
                     .help("write the methods between the braces: `fn name(self) { ... }`"),
@@ -1346,9 +1373,10 @@ impl Parser {
         }
         let span = self.span();
         self.advance();
-        if !matches!(self.peek(), Tok::Fn | Tok::Type | Tok::Enum) {
+        let interface = matches!(self.peek(), Tok::Ident(w) if w == "interface");
+        if !interface && !matches!(self.peek(), Tok::Fn | Tok::Type | Tok::Enum) {
             return Err(Diag::new(
-                format!("`private` goes before `fn`, `type` or `enum`, but this is {}", self.peek().describe()),
+                format!("`private` goes before `fn`, `type`, `enum` or `interface`, but this is {}", self.peek().describe()),
                 span,
             )
             .help("what is private is used only by its own file: `private fn parse_row(line: String) -> Row {`. The constants a file declares are always usable by the files that import it"));
@@ -1464,7 +1492,26 @@ impl Parser {
                     .help("remove `-> ...`; to give back a value too, make it a plain `fn` that returns a changed copy"));
             }
         }
-        let mut body = self.braced_block(&format!("method `{owner}.{mname}`"))?;
+        // In an interface, no body: what a type must have.
+        let needed = self.needed.is_some() && !self.at(&Tok::LBrace);
+        let mut body = if needed {
+            self.needed = Some(true);
+            let why = format!("nothing implements `{owner}`");
+            let value = self.node(ExprKind::Str(why), name_span);
+            let kind = ExprKind::Call {
+                name: "panic".into(),
+                name_span,
+                args: vec![Arg { name: None, value }],
+            };
+            // Zero-width: not in the source.
+            let span = Span::new(name_span.start, name_span.start);
+            vec![Stmt {
+                kind: StmtKind::Expr(self.node(kind, name_span)),
+                span,
+            }]
+        } else {
+            self.braced_block(&format!("method `{owner}.{mname}`"))?
+        };
         self.end_of_statement()?;
         // A `var fn` gives its changed `self` back: the checker turns each
         // call `x.m(...)` into `x = x.m(...)`. Its `return`s (not those of
@@ -1549,12 +1596,114 @@ impl Parser {
         })
     }
 
+    /// `implements Cache, Counter` after a type's name.
+    fn implements(&mut self) -> R<Vec<TypeExpr>> {
+        let mut all = Vec::new();
+        if matches!(self.peek(), Tok::Ident(w) if w == "implements") {
+            self.advance();
+            all.push(self.type_expr()?);
+            while self.eat(&Tok::Comma) {
+                all.push(self.type_expr()?);
+            }
+        }
+        Ok(all)
+    }
+
+    /// `interface Cache { fn get(self, key: String) -> String? }`: what a type
+    /// must have. A function with a body is for every type that implements it.
+    fn interface_decl(&mut self) -> R<(TypeDecl, Vec<Func>)> {
+        self.advance();
+        let (name, name_span) = self.ident("for the interface")?;
+        let generics = self.type_params(&name)?;
+        let what = format!("the functions of `{name}`");
+        let open = self.open_block(&what)?;
+        let mut needs = Vec::new();
+        let mut methods = Vec::new();
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::RBrace) {
+                break;
+            }
+            if self.at(&Tok::Eof) {
+                let d = Diag::new("unexpected end of file", self.span());
+                return Err(unclosed(d, open, &what));
+            }
+            if !self.starts_method() {
+                return Err(Diag::new(
+                    format!(
+                        "an interface holds functions, but this is {}",
+                        self.peek().describe()
+                    ),
+                    self.span(),
+                )
+                .help("say what a type must be able to do: `fn price(self) -> Int`. Fields stay in the types: a function gives their value"));
+            }
+            self.needed = Some(false);
+            let f = self.method(&TypeExpr::Named(name.clone(), name_span), false);
+            let needed = self.needed.take();
+            let f = f?;
+            let m = f.method.as_ref().expect("a method");
+            let wrong = if m.on_type {
+                Some((
+                    "a function of an interface starts with `self`",
+                    format!("write `fn {}(self, ...)`: it's called on a value", m.name),
+                ))
+            } else if m.private {
+                Some((
+                    "a function of an interface can't be private",
+                    "an interface is what others may call: take `private` out".into(),
+                ))
+            } else if !f.generics.is_empty() {
+                Some((
+                    "a function of an interface can't have types of its own",
+                    format!("give them to the interface: `interface {name}[T]`"),
+                ))
+            } else {
+                None
+            };
+            if let Some((msg, help)) = wrong {
+                return Err(Diag::new(msg, f.name_span).help(help));
+            }
+            if needed == Some(true) {
+                needs.push(m.name.clone());
+            }
+            methods.push(f);
+        }
+        self.end_of_statement()?;
+        if methods.is_empty() {
+            return Err(
+                Diag::new(format!("`{name}` asks for nothing"), name_span).help(
+                    "write the functions a type must have, one per line: `fn price(self) -> Int`",
+                ),
+            );
+        }
+        Ok((
+            TypeDecl {
+                module: self.module.clone(),
+                name,
+                name_span,
+                fields: Vec::new(),
+                cases: Some(Vec::new()),
+                sensitive: false,
+                private: false,
+                is_mark: false,
+                marks: Vec::new(),
+                generics,
+                of: None,
+                implements: Vec::new(),
+                interface: Some(needs),
+            },
+            methods,
+        ))
+    }
+
     /// `enum Shape { Circle(radius: Float)  Square(side: Float)  Empty }`,
     /// one case per line.
     fn enum_decl(&mut self) -> R<(TypeDecl, Vec<Func>)> {
         self.expect(Tok::Enum, "")?;
         let (name, name_span) = self.ident("for the enum")?;
         let generics = self.type_params(&name)?;
+        let implements = self.implements()?;
         let what = format!("the cases of `{name}`");
         let open = self.open_block(&what)?;
         let mut cases = Vec::new();
@@ -1631,6 +1780,8 @@ impl Parser {
                 marks: Vec::new(),
                 generics,
                 of: None,
+                implements,
+                interface: None,
             },
             methods,
         ))
@@ -2493,6 +2644,7 @@ impl Parser {
             spans: Vec::new(),
             hoisted: Vec::new(),
             low_braces: Vec::new(),
+            needed: None,
             split_calcs: Vec::new(),
             split_ops: Vec::new(),
             nested: self.nested,

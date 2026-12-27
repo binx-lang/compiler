@@ -366,6 +366,8 @@ fn around(
             marks: Vec::new(),
             generics: Vec::new(),
             of: None,
+            implements: Vec::new(),
+            interface: None,
         });
         params.push(Param {
             name: "$env".into(),
@@ -587,6 +589,8 @@ fn build(
             marks: Vec::new(),
             generics: Vec::new(),
             of: None,
+            implements: Vec::new(),
+            interface: None,
         });
         let ctor = fresh(ExprKind::Call {
             name: env_type,

@@ -114,6 +114,11 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
             }
             Tok::Attr(_, inner) => scan(inner, out),
             Tok::LParen => {
+                // `fn first[T](`: the types come between the name and it.
+                let i = match kind(i, 1) {
+                    Some(Tok::RBracket) => opening(toks, i - 1),
+                    _ => i,
+                };
                 // `fn name(`: a parameter list. (`fn Type.name(` isn't BinX, and
                 // the parser says so; its names are still treated as parameters.)
                 let params = matches!(kind(i, 1), Some(Tok::Ident(_)))
@@ -124,8 +129,10 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 stack.push(if params { Ctx::Params } else { Ctx::Other });
             }
             Tok::LBrace => {
-                let fields = matches!(kind(i, 1), Some(Tok::Ident(_)))
-                    && matches!(kind(i, 2), Some(Tok::Type));
+                // `type Page[T] implements Shown {`: what the line starts with.
+                let line = toks[..i].iter().rev();
+                let mut line = line.take_while(|t| !matches!(t.tok, Tok::Newline));
+                let fields = line.any(|t| matches!(t.tok, Tok::Type));
                 stack.push(if fields { Ctx::Fields } else { Ctx::Other });
             }
             Tok::LBracket => stack.push(Ctx::Other),
@@ -138,6 +145,11 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 };
                 // After a dot: a field, a method or another module's name.
                 if matches!(kind(i, 1), Some(Tok::Dot)) {
+                    continue;
+                }
+                // `interface Cache {`: the declaration itself.
+                let named = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)));
+                if word == "interface" && named && stack.is_empty() {
                     continue;
                 }
                 // `import math as m`: the word of the import line.
@@ -172,8 +184,29 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
     }
 }
 
+/// Where the bracket that closes at `end` opens.
+fn opening(toks: &[Token], end: usize) -> usize {
+    let mut depth = 0;
+    for i in (0..=end).rev() {
+        match toks[i].tok {
+            Tok::RBracket => depth += 1,
+            Tok::LBracket => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return i;
+        }
+    }
+    end
+}
+
 /// The help for a reserved word used as a name.
 pub fn help(word: &str, to: &str) -> String {
+    if word == "interface" {
+        return format!(
+            "`interface` declares what types can do: `interface Priced {{ fn price(self) -> Int }}`; rename this, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"
+        );
+    }
     let (_, what, from) = reserved(word).expect("reserved");
     format!(
         "edition 2027 keeps `{word}` for a feature to come ({what}, as in {from}); rename it, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"
@@ -214,6 +247,14 @@ mod tests {
             words(src),
             ["unsafe@6", "unsafe@7", "where@10", "where@12", "where@13", "is@14", "is@15"]
         );
+    }
+
+    #[test]
+    fn generics_and_interfaces_dont_change_what_a_name_is() {
+        let src = "interface Cache {\n  fn get(self) -> Int\n}\n\
+            type Page[T] implements Cache {\n  select: Int\n}\n\
+            fn first[A, B](where: Int) {\n  let interface = 1\n}\n";
+        assert_eq!(words(src), ["where@7", "interface@8"]);
     }
 
     #[test]

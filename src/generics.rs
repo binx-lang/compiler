@@ -13,12 +13,13 @@
 //! the copies one check asks for are made together, so the number of checks
 //! is how deep generic code calls generic code, not how much there is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::check::{self, qualify, Checked};
 use crate::defaults::is_hidden;
 use crate::diag::{Diag, Span};
+use crate::interfaces::{self, Case, Put};
 use crate::marks::each_type;
 
 /// The generic types and functions of the program, by qualified name.
@@ -110,6 +111,13 @@ pub struct Asked {
     /// Calls of a generic function or type: the expression, and the name of
     /// the copy it calls.
     pub calls: HashMap<usize, String>,
+    /// Values that go where an interface is wanted (interfaces.rs).
+    pub puts: HashMap<usize, Put>,
+    /// `a ?? b` whose `a` can be missing and can have failed, for a `b` that
+    /// is neither.
+    pub defaults: HashSet<usize>,
+    /// Every type that implements an interface.
+    pub cases: Vec<Case>,
 }
 
 /// More copies inside copies than this never end: `f[T]` that calls
@@ -269,6 +277,9 @@ fn stand_ins(all: &mut Program, key: &str, what: Of) -> Wanted {
             marks: Vec::new(),
             generics: Vec::new(),
             of: None,
+            // It has what its type must have.
+            implements: p.needs.iter().cloned().collect(),
+            interface: None,
         });
     }
     let name = match what {
@@ -288,11 +299,15 @@ pub fn check(prog: &mut Program, next_id: &mut usize) -> Result<Checked, Diag> {
     loop {
         let mut checked = check::check(prog, *next_id)?;
         let asked = std::mem::take(&mut checked.asked);
-        if asked.types.is_empty() && asked.funcs.is_empty() && asked.calls.is_empty() {
+        let more = interfaces::fill(prog, &asked.cases, next_id);
+        let copies = asked.types.len() + asked.funcs.len() + asked.calls.len();
+        if !more && copies + asked.puts.len() + asked.defaults.len() == 0 {
             checked.unused.append(&mut warnings);
             return Ok(checked);
         }
         call_copies(prog, &asked.calls);
+        both_missing(prog, &asked.defaults, next_id);
+        interfaces::put(prog, &asked.puts, next_id);
         make(prog, &asked, next_id);
     }
 }
@@ -307,6 +322,7 @@ fn make(prog: &mut Program, asked: &Asked, next_id: &mut usize) {
         d.name = w.name.clone();
         d.generics.clear();
         d.of = Some((w.of.clone(), w.given.clone()));
+        d.implements.iter_mut().for_each(|i| with.put(i));
         let cases = d.cases.iter_mut().flatten().flat_map(|c| &mut c.fields);
         for f in d.fields.iter_mut().chain(cases) {
             with.put(&mut f.ty);
@@ -349,6 +365,38 @@ fn call_copies(prog: &mut Program, calls: &HashMap<usize, String>) {
             | ExprKind::Var(name) => *name = to.clone(),
             _ => {} // can't happen: only names are noted
         }
+    });
+}
+
+/// `a ?? b` becomes `(a ?? none) ?? b`.
+fn both_missing(prog: &mut Program, all: &HashSet<usize>, next_id: &mut usize) {
+    if all.is_empty() {
+        return;
+    }
+    each_expr_mut(prog, &mut |e| {
+        let ExprKind::Coalesce(l, _) = &mut e.kind else {
+            return;
+        };
+        if !all.contains(&e.id) {
+            return;
+        }
+        let span = l.span;
+        let mut node = |kind: ExprKind| {
+            *next_id += 1;
+            Expr {
+                id: *next_id - 1,
+                kind,
+                span,
+            }
+        };
+        let none = Box::new(node(ExprKind::None));
+        let failed = std::mem::replace(&mut l.kind, ExprKind::None);
+        let failed = Box::new(Expr {
+            id: l.id,
+            kind: failed,
+            span,
+        });
+        **l = node(ExprKind::Coalesce(failed, none));
     });
 }
 

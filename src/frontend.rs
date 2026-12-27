@@ -49,6 +49,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         named_unused: Vec::new(),
         open_privates: std::collections::HashSet::new(),
         mark_fns: Vec::new(),
+        implements: Vec::new(),
         marked: Vec::new(),
         used_by_marks: Default::default(),
     };
@@ -150,6 +151,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         prog.consts.extend(m.consts);
         prog.twins.extend(m.twins);
         prog.mark_fns.extend(m.mark_fns);
+        prog.implements.extend(m.implements);
         sm.add_spans(&m.spans);
     }
     // As in the compiler: named imports (imports.rs), then constants (consts.rs).

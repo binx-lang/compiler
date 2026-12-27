@@ -48,6 +48,8 @@ pub struct Program {
     pub open_privates: HashSet<String>,
     /// `extend #[Model] { ... }`: what every type with the mark gets.
     pub mark_fns: Vec<MarkFns>,
+    /// `extend Type implements Interface`.
+    pub implements: Vec<Implements>,
     /// The types a mark adds functions to (marks.rs).
     pub marked: Vec<crate::marks::Marked>,
     /// Imports that a mark uses: (module, the name written there).
@@ -112,6 +114,7 @@ impl Import {
 /// One parsed file.
 pub struct Module {
     pub mark_fns: Vec<MarkFns>,
+    pub implements: Vec<Implements>,
     pub imports: Vec<Import>,
     pub types: Vec<TypeDecl>,
     pub funcs: Vec<Func>,
@@ -180,6 +183,20 @@ pub struct TypeDecl {
     pub generics: Vec<TypeParam>,
     /// `Page[Order]`: the generic type it's a copy of, and for which types.
     pub of: Option<(String, Vec<TypeExpr>)>,
+    /// `type FileCache implements Cache`: the interfaces it says it has.
+    pub implements: Vec<TypeExpr>,
+    /// For an `interface`: the functions a type must have to implement it.
+    /// It's an enum besides, with a case for each type that does
+    /// (interfaces.rs).
+    pub interface: Option<Vec<String>>,
+}
+
+/// `extend redis.Client implements Cache { ... }`.
+#[derive(Clone)]
+pub struct Implements {
+    pub module: String,
+    pub ty: TypeExpr,
+    pub interface: TypeExpr,
 }
 
 /// One case of an `enum`: `Circle(radius: Float)`, or `Empty` with no fields.
