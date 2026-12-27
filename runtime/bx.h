@@ -280,6 +280,19 @@ void *bx_dec_parse(const char *p, int64_t n);    // NULL if it doesn't fit
 void *bx_deep_copy(void *o);
 void *bx_deep_copy_inside(void *o, int64_t *links);
 void bx_chan_free(void *o, int depth, BxDying *later);
+// `--sanitize owner`: whose is this value? (runtime.c, "owners"). Nothing in
+// a normal build.
+#ifdef BX_OWNER
+uint32_t bx_own_enter(uint64_t serial);
+void bx_own_leave(uint32_t before);
+void bx_own(void *o);
+void bx_own_give(void *o);
+#else
+static inline uint32_t bx_own_enter(uint64_t serial) { return (void)serial, 0; }
+static inline void bx_own_leave(uint32_t before) { (void)before; }
+static inline void bx_own(void *o) { (void)o; }
+static inline void bx_own_give(void *o) { (void)o; }
+#endif
 // Freeing and copying what a value holds (runtime.c, NEST).
 void bx_drop_all(void *o);
 void bx_release_in(void *o, int depth, BxDying *later);

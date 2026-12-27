@@ -1,0 +1,31 @@
+/*
+  length_beside_sum.bx: `at + 1 < list.len()`, for a list that a calculation
+  changes elsewhere (`list.pop() ?? ""`). Its count goes up and down around the
+  length, which can call the engine, and `at + 1` waited in a register that a
+  call may use: right only by luck. tests/owner.rs runs this one so that such
+  a call leaves nothing there.
+*/
+
+fn next(text: String, at: Int) -> String {
+  var list = text.split(",")
+  if (list.last() ?? "") == "" {
+    let _ = list.pop()
+  }
+  if at + 1 < list.len() {
+    return list[at + 1]
+  }
+  "none"
+}
+
+// The same with a number read from a list.
+fn larger(from: List[Int], at: Int) -> Bool {
+  var list = from
+  let last = (list.pop() ?? 0) + (list.last() ?? 0)
+  at * 2 + last < list[at] + last
+}
+
+fn main() {
+  for at in 0..4 {
+    print("{next("latte,mocha,tea,", at)} {larger([1, 5, 2, 9, 4, 30], at)}")
+  }
+}

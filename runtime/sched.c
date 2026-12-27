@@ -2591,6 +2591,7 @@ typedef struct BxDead {
     _Atomic int held;  // a worker has the process's values in its hands
     _Atomic int refs;
     struct BxDead *next, *prev; // the line, under dead_lock
+    uint64_t of;                // the process's number, for bx_own_enter
 } BxDead;
 
 static bx_lock_t dead_lock = BX_LOCK_INIT;
@@ -2600,6 +2601,7 @@ static BxDead *dead_new(BxProc *p, BxMemGroup *g) {
     BxDead *d = calloc(1, sizeof *d);
     if (!d) bx_fatal("out of memory"); // zeroed: an unlocked lock
     d->p = p;
+    d->of = p->serial;
     d->group = g;
     return d;
 }
@@ -2702,7 +2704,9 @@ static int dead_free(BxDead *d, int64_t n) {
     if (its) atomic_fetch_add(&its->refs, 1);
     bx_unlock(&d->lock);
     int64_t before = bx_turn_used();
+    uint32_t mine = bx_own_enter(d->of);
     bx_free_some(&now);
+    bx_own_leave(mine);
     int64_t freed = before - bx_turn_used();
     bx_turn_move(-freed); // not the doing of whoever's turn this is
     bx_lock(&d->lock);
@@ -2845,6 +2849,7 @@ static void dead_leave(BxDead *d) {
     d->p = NULL;
     d->group = NULL;
     bx_unlock(&d->lock);
+    bx_own_leave(0);
     dead_let_go(d);
     dead_unref(d);
 }
@@ -2916,6 +2921,7 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
         int n = snprintf(m, sizeof m, "its group went over %s, the memory limit its processes share, and it held the most (%s)",
                          lim, held);
         BxStr *why = bx_str_from(m, n);
+        bx_own_give(why);
         SET(g->victim, v);
         bx_lock(&stop_lock);
         // Why, before asking: it may stop on another thread at once.
@@ -3255,6 +3261,7 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
             // The copy is the new process's memory, not the spawner's.
             int64_t before = bx_turn_used();
             args[i] = (int64_t)bx_deep_copy((void *)v);
+            bx_own_give((void *)args[i]);
             int64_t size = bx_turn_used() - before;
             bx_turn_move(size);
             SET(p->mem, p->mem + size);
@@ -3297,6 +3304,7 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
     if (parent && parent->crefs && parent->crefs->locals) {
         int64_t before = bx_turn_used();
         void *copy = bx_deep_copy(parent->crefs->locals);
+        bx_own_give(copy);
         int64_t size = bx_turn_used() - before;
         bx_turn_move(size);
         SET(p->mem, p->mem + size);
@@ -3385,6 +3393,7 @@ static void *worker_loop(void *arg) {
         }
         if (__builtin_expect(dead != NULL, 0)) dead_take(dead);
         w->in_turn = 1;
+        bx_own_enter(p->serial);
         bx_run_proc(w, p);
         w->in_turn = 0;
         if (__builtin_expect(atomic_load_explicit(&w->on_time, memory_order_relaxed), 0) && !PEEK(w->hi_head) &&
@@ -3408,6 +3417,7 @@ static void *worker_loop(void *arg) {
         bx_ws_let_go(w); // WebSocket answers it kept
         int64_t delta = bx_turn_end();
         SET(p->mem, p->mem + delta);
+        bx_own_leave(0);
         // Its values are anybody's to free until its next turn.
         if (__builtin_expect((dead = dead_of(p)) != NULL, 0)) {
             int some = dead->list && PEEK(w->qlen); // and this core has more to do
@@ -3430,12 +3440,14 @@ static void *worker_loop(void *arg) {
             atomic_fetch_add_explicit(stop_asked(p) ? &w->n_stopped : &w->n_crashed, 1, memory_order_relaxed);
             atomic_fetch_add_explicit(&w->n_ended, 1, memory_order_relaxed);
             if (dead) dead_take(dead);
+            bx_own_enter(p->serial);
             w->ending = 1;
             group_leave(p);
             proc_ended(p);
             top_remove(p);
             if (p->cstack) bx_cstack_put(p->cstack);
             cref_free(p);
+            bx_own_leave(0);
             w->ending = 0;
             stack_free(p);
             bx_free(p);
@@ -3453,6 +3465,7 @@ static void *worker_loop(void *arg) {
                 for (int tries = 0; atomic_load(&dead_waiting) && tries < 100000; tries++)
                     if (!dead_slice()) sched_yield();
                 if (dead) dead_take(dead);
+                bx_own_enter(p->serial);
                 cref_free(p);
                 // Its stack too: usually the worker's stack limit points into it, but
                 // not while the monitor is asking for the end of this turn.
@@ -3461,6 +3474,7 @@ static void *worker_loop(void *arg) {
                 exit(0);
             }
             if (dead) dead_take(dead);
+            bx_own_enter(p->serial);
             w->ending = 1;
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
             atomic_fetch_add_explicit(&w->n_ended, 1, memory_order_relaxed);
@@ -3468,6 +3482,7 @@ static void *worker_loop(void *arg) {
             proc_ended(p);
             top_remove(p);
             cref_free(p);
+            bx_own_leave(0);
             w->ending = 0;
             stack_free(p);
             bx_free(p);
@@ -4439,6 +4454,7 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
         size = bx_turn_used() - before;
         bx_turn_move(size);
     }
+    if (refs) bx_own_give((void *)copy);
     chan_lock(c);
     if (c->closed) {
         bx_unlock(&c->lock);
@@ -4720,6 +4736,7 @@ static void *proc_handle_new(BxProc *p, void *fn, int64_t n, int64_t refmask, in
         int64_t v = stack[(n - 1 - i) * 2];
         int64_t links = 0;
         c->rargs[i] = refmask >> i & 1 ? (int64_t)bx_deep_copy_inside((void *)v, &links) : v;
+        if (refmask >> i & 1) bx_own_give((void *)c->rargs[i]);
         // Its process may send this handle to a channel it was given.
         if (links) c->loops = 1;
     }
@@ -4972,6 +4989,7 @@ static int stop_locked(BxProc *p, BxStr *reason) {
 void bx_proc_stop(void *h, void *reason) {
     BxChan *c = h;
     void *own = bx_deep_copy(reason); // see stop_locked
+    bx_own_give(own);
     bx_lock(&stop_lock);
     BxProc *p = c->proc;
     int asked = p && p->crefs && stop_locked(p, own);
@@ -5242,6 +5260,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         BxChan *c = proc_done(p);
         c->reason = p->crefs->stop_reason ? p->crefs->stop_reason : bx_str_from("asked to stop", 13);
         p->crefs->stop_reason = NULL;
+        bx_own_give(c->reason);
         c->stopped = p->crefs->mem_over ? 2 : 1;
     } else if (proc_done(p)) {
         // The message, as `wait()` gives it: "what (at file.bx:line)".
@@ -5259,6 +5278,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         if (n < 0) n = 0;
         if (n >= (int)sizeof buf) n = sizeof buf - 1;
         ((BxChan *)proc_done(p))->reason = bx_str_from(buf, n);
+        bx_own_give(((BxChan *)proc_done(p))->reason);
     }
     for (; f && on_stack(p, f); pc = (uintptr_t)f[1], f = (uint64_t *)f[0]) {
         const FrameInfo *fi = frame_info(pc);

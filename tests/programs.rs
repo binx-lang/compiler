@@ -325,7 +325,15 @@ fn differs(seed: u64) -> Option<String> {
             )
         })
     };
-    for (at_once, llvm) in [(1_000_000_000, "1"), (100, "1"), (7, "1"), (100, "0")] {
+    // The last way stops at the first value touched by a process it doesn't
+    // belong to (tests/owner.rs).
+    for (at_once, llvm, checked) in [
+        (1_000_000_000, "1", false),
+        (100, "1", false),
+        (7, "1", false),
+        (100, "0", false),
+        (100, "1", true),
+    ] {
         fs::write(
             d.join("binx.json"),
             format!(
@@ -335,6 +343,11 @@ fn differs(seed: u64) -> Option<String> {
         .unwrap();
         let o = Command::new(env!("CARGO_BIN_EXE_binx"))
             .args(["build", "p.bx", "-o", "p"])
+            .args(if checked {
+                &["--sanitize", "owner"][..]
+            } else {
+                &[]
+            })
             .env("BINX_LLVM", llvm)
             .current_dir(&d)
             .output()
@@ -347,7 +360,9 @@ fn differs(seed: u64) -> Option<String> {
         }
         for cores in ["1", "8"] {
             let got = said(&d, Command::new(d.join("p")).env("BINX_WORKERS", cores));
-            let how = format!("{cores} cores, {at_once} freed at once, LLVM {llvm}");
+            let how = format!(
+                "{cores} cores, {at_once} freed at once, LLVM {llvm}, owners checked: {checked}"
+            );
             if let Some(w) = wrong(how, got) {
                 return Some(w);
             }

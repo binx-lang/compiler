@@ -117,7 +117,7 @@ For `binx build`, `binx run` and `binx test`:
 | `--strict` | Every check on, ignoring `@unchecked` and the profile (audits; `binx test` uses it to compare) | [Build](cli.md#binx-build) |
 | `--with-top` / `--no-top` | Whether `binx top` can watch the program (wins over `binx.json`; `binx run` includes it unless `--no-top`) | [`binx top`](cli.md#binx-top) |
 | `--offline` | Nothing from the network: packages from `vendor/` or the shared store, versions from `binx.lock`; missing ones are an error (every command) | [Building offline](packages.md#building-offline---offline) |
-| `--sanitize <list>` | Build the C runtime with the C compiler's sanitizers, for testing: `address`, `thread`, `undefined` (`run`, `test`, `build`; this computer only) | [Sanitizers](testing.md#sanitizers-checking-the-c-runtime) |
+| `--sanitize <list>` | Build the C runtime so that it's checked while it runs, for testing: `address`, `owner`, `thread`, `undefined` (`run`, `test`, `build`; this computer only) | [Sanitizers](testing.md#sanitizers-checking-the-c-runtime) |
 | `--system-libc` | Linux: use the system's C library instead of building one in (smaller, but not for Alpine or `scratch`) | [Deploying](deploying.md) |
 
 For `binx build` only:

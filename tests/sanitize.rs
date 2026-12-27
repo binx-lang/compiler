@@ -378,7 +378,7 @@ fn sanitize_mistakes() {
     for (args, want) in [
         (
             &["run", "--sanitize", "leak", "hello.bx"][..],
-            "there is no sanitizer `leak`: the sanitizers are address (memory errors), thread (data races) and undefined (undefined behavior)",
+            "there is no sanitizer `leak`: the sanitizers are address (memory errors), owner (a value touched by the wrong process), thread (data races) and undefined (undefined behavior)",
         ),
         (
             &["run", "--sanitize=address,thread", "hello.bx"][..],
@@ -386,7 +386,7 @@ fn sanitize_mistakes() {
         ),
         (
             &["run", "--sanitize"][..],
-            "`--sanitize` needs a sanitizer: address, thread or undefined",
+            "`--sanitize` needs a sanitizer: address, owner, thread or undefined",
         ),
         (
             &["run", "--sanitize", "--strict", "hello.bx"][..],

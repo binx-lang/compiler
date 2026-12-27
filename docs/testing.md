@@ -218,21 +218,33 @@ Your BinX code can't misuse memory: every index is checked, and memory is freed 
 binx test --sanitize address      # reading or writing memory it shouldn't, using memory after freeing it
 binx test --sanitize thread       # two threads touching the same memory without synchronization
 binx test --sanitize undefined    # C's undefined behavior (overflow in C code, misaligned reads...)
+binx test --sanitize owner        # a value touched by a process it doesn't belong to
 ```
 
 A problem stops the program with the C compiler's report: what went wrong, where, and the stacks of the threads involved. `run` and `build` take the same flag. The build says it's on, under `settings:`, and the program carries it (`binx report ./app`), because a sanitized program is slower and bigger: it's for testing, never for shipping.
 
-**When it's worth it:** in CI, for code that pushes the runtime hard: many processes, channels between them, and the bare-metal mode where BinX's own checks are off. BinX runs its own tests under all three on Linux, which is how the scheduler's last data races were found and fixed.
+**`owner` is BinX's own**, and works on every system. Each value belongs to one process, and one core at a time has a process's values in its hands: that's why BinX can count who uses a value without locks. When a mistake in the runtime breaks that, a count is one off, and the program crashes much later, somewhere else, now and then. With `--sanitize owner`, every value knows which process it belongs to, and the first touch by another one stops the program, every time:
+
+```
+owner: process 12 touched a list that belongs to process 7
+  This is a mistake in BinX's runtime, not in your program. Please report it:
+  https://github.com/binx-lang/compiler/issues
+```
+
+It also sees a value used or freed after it was freed. What it doesn't see: what compiled code writes into a list or a type that one process holds alone. Programs run about three times slower with it. `--sanitize address,owner` does both at once.
+
+**When it's worth it:** in CI, for code that pushes the runtime hard: many processes, channels between them, and the bare-metal mode where BinX's own checks are off. BinX runs its own tests under all of them on Linux, which is how the scheduler's last data races were found and fixed.
 
 **Where they run:**
 
 | | Linux | macOS |
 |---|---|---|
+| `owner` | ✅ | ✅ |
 | `undefined` | ✅ | ✅ |
 | `address` | ✅ | ✅ with Xcode 16, or Homebrew's LLVM (`brew install llvm`, then `CC=/opt/homebrew/opt/llvm/bin/clang binx test --sanitize address`). Xcode's clang 17 on macOS 27 can't: its sanitizers hang or crash at start, for any C program. Xcode 16's ThreadSanitizer (GitHub's macOS runners) reports one write race, at a single instruction in the scheduler's loop, on a global it can't name; ThreadSanitizer on Linux (GCC and clang) and Homebrew's LLVM 23 on macOS find nothing there, so BinX's CI checks macOS with Homebrew's LLVM, and the report stays open until it's explained |
 | `thread` | ✅; in Docker, start the container with `--security-opt seccomp=unconfined`; on Ubuntu 24.04, `sudo sysctl vm.mmap_rnd_bits=28` first | Same as `address` |
 
-The sanitizer comes from the C compiler on the computer (`cc`, or the one `CC` names), so the program is built for that computer only: `--sanitize` with `--target` is refused. On Linux, a sanitized program uses the system's C library instead of a built-in one, as with `--system-libc`, because the sanitizer replaces parts of it. `address` and `thread` can't be in one program: run them one after the other.
+The other three come from the C compiler on the computer (`cc`, or the one `CC` names), so the program is built for that computer only: `--sanitize` with `--target` is refused. On Linux, a sanitized program uses the system's C library instead of a built-in one, as with `--system-libc`, because the sanitizer replaces parts of it. `address` and `thread` can't be in one program: run them one after the other.
 
 ## Coverage
 

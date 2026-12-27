@@ -80,6 +80,7 @@ pub fn generate(
     compute: &HashSet<String>,
     outlined: &crate::outline::Outlines,
     no_preempt: bool,
+    owner_checks: bool,
     like_c: bool,
     top: bool,
     proc_memory: i64,
@@ -100,6 +101,7 @@ pub fn generate(
         cov_here: false,
         chk,
         no_preempt,
+        owner_checks,
         like_c,
         compute: compute.clone(),
         outlined: outlined
@@ -479,6 +481,9 @@ struct Gen<'a> {
     in_bounds: Vec<(usize, usize)>,
     /// `--no-preempt`: loops don't check for the end of the time slice.
     no_preempt: bool,
+    /// `--sanitize owner`: the runtime looks at every count that changes, so
+    /// none changes here.
+    owner_checks: bool,
     /// `--like-c`: fixed stacks, so functions don't check theirs.
     like_c: bool,
     /// Functions compiled by LLVM (src/llvm.rs), by symbol.
@@ -884,11 +889,15 @@ impl<'a> Gen<'a> {
         let slow = self.label("retslow");
         self.emit(format!("cbz x0, {skip}"));
         self.emit(format!("tbnz x0, #0, {skip}"));
-        self.emit("ldr x16, [x0]");
-        self.emit("cmp x16, #0");
-        self.emit(format!("b.le {slow}"));
-        self.emit("add x16, x16, #1");
-        self.emit("str x16, [x0]");
+        if self.owner_checks {
+            self.emit(format!("b {slow}"));
+        } else {
+            self.emit("ldr x16, [x0]");
+            self.emit("cmp x16, #0");
+            self.emit(format!("b.le {slow}"));
+            self.emit("add x16, x16, #1");
+            self.emit("str x16, [x0]");
+        }
         self.place(&skip);
         let site = self.call_site();
         self.slow_paths.push(format!(
@@ -1382,7 +1391,8 @@ impl<'a> Gen<'a> {
     /// Can `e` be evaluated without calling anything (so caller-saved
     /// registers survive it)? Conservative: Int/Bool arithmetic on constants
     /// and variables only. (A failed overflow check calls panic, which never
-    /// returns.)
+    /// returns.) A list is only looked into without a call where it can be
+    /// borrowed: otherwise its count goes up and down around it.
     fn call_free(&self, e: &Expr) -> bool {
         if self.converted(e) {
             return false;
@@ -1401,6 +1411,7 @@ impl<'a> Gen<'a> {
             // Reading an Int or Bool out of a list variable: a bounds check.
             ExprKind::Index { base, index } => {
                 matches!(base.kind, ExprKind::Var(_))
+                    && self.can_borrow(base)
                     && !self.chk.wrap[base.id]
                     && matches!(self.ty(e), Type::Int | Type::Bool)
                     && self.call_free(index)
@@ -1411,6 +1422,7 @@ impl<'a> Gen<'a> {
                         (&recv.kind, self.ty(recv)),
                         (ExprKind::Var(_), Type::List(_))
                     )
+                    && self.can_borrow(recv)
                     && args.is_empty()
             }
             _ => false,
@@ -2875,9 +2887,13 @@ impl<'a> Gen<'a> {
         let back = self.label("uniq");
         self.emit("mov x1, x0");
         self.emit("ldr x0, [x1]");
-        self.emit("ldr x16, [x0]");
-        self.emit("cmp x16, #1");
-        self.emit(format!("b.ne {slow}"));
+        if self.owner_checks {
+            self.emit(format!("b {slow}"));
+        } else {
+            self.emit("ldr x16, [x0]");
+            self.emit("cmp x16, #1");
+            self.emit(format!("b.ne {slow}"));
+        }
         self.place(&back);
         self.max_depth = self.max_depth.max(self.depth + 1);
         let mut p = format!("{slow}:\n    str x1, [sp, #-16]!\n");
@@ -4870,8 +4886,21 @@ impl<'a> Gen<'a> {
         self.emit("ldr x17, [x16]");
         self.emit("cmp x17, #1");
         self.emit(format!("b.le {keep}"));
-        self.emit("sub x17, x17, #1");
-        self.emit("str x17, [x16]");
+        if self.owner_checks {
+            // The arguments wait in x0..x7, or x0 is where the value was.
+            self.max_depth = self.max_depth.max(self.depth + 4);
+            for r in [0, 2, 4, 6] {
+                self.emit(format!("stp x{r}, x{}, [sp, #-16]!", r + 1));
+            }
+            self.emit("mov x0, x16");
+            self.emit(ccall_text("_bx_release").trim());
+            for r in [6, 4, 2, 0] {
+                self.emit(format!("ldp x{r}, x{}, [sp], #16", r + 1));
+            }
+        } else {
+            self.emit("sub x17, x17, #1");
+            self.emit("str x17, [x16]");
+        }
         match slot {
             Some(slot) => self.slot_op("str", "xzr", slot),
             None => self.emit("str xzr, [x0]"),

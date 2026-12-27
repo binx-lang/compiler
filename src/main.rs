@@ -819,7 +819,7 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
     let mut lines = Vec::new();
     if !sanitize().is_empty() {
         lines.push(format!(
-            "  sanitizers: {} (the runtime checked by the C compiler's sanitizers: slower and bigger, for testing, not for shipping)",
+            "  sanitizers: {} (the runtime checks itself: slower and bigger, for testing, not for shipping)",
             sanitize().replace(',', ", ")
         ));
     }
@@ -1176,6 +1176,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         &compute,
         &outlined,
         opts.no_preempt,
+        owner_checks(),
         opts.like_c,
         top,
         proc_memory.map_or(0, |(b, _)| b),
@@ -2478,20 +2479,31 @@ fn sanitize() -> &'static str {
     SANITIZE.get().map_or("", |s| s.as_str())
 }
 
+/// The ones that are the C compiler's: `owner` is BinX's own.
+fn c_sanitize() -> String {
+    let all: Vec<&str> = sanitize().split(',').filter(|n| *n != "owner").collect();
+    all.join(",")
+}
+
+/// `--sanitize owner`: every value knows whose it is (runtime/runtime.c).
+fn owner_checks() -> bool {
+    sanitize().split(',').any(|n| n == "owner")
+}
+
 /// Checks a `--sanitize` list and puts it in a fixed order (so the same
 /// sanitizers share one cached runtime).
 fn sanitizers(list: &str) -> String {
-    let mut on = [false; 3];
-    const NAMES: [&str; 3] = ["address", "thread", "undefined"];
+    let mut on = [false; 4];
+    const NAMES: [&str; 4] = ["address", "owner", "thread", "undefined"];
     for name in list.split(',').map(str::trim) {
         match NAMES.iter().position(|n| *n == name) {
             Some(i) => on[i] = true,
             None => fail(format!(
-                "there is no sanitizer `{name}`: the sanitizers are address (memory errors), thread (data races) and undefined (undefined behavior), as in `--sanitize address,undefined`"
+                "there is no sanitizer `{name}`: the sanitizers are address (memory errors), owner (a value touched by the wrong process), thread (data races) and undefined (undefined behavior), as in `--sanitize address,undefined`"
             )),
         }
     }
-    if on[0] && on[1] {
+    if on[0] && on[2] {
         fail("`address` and `thread` can't be in one program (each replaces the other's memory allocator): run them one after the other, `--sanitize address` then `--sanitize thread`");
     }
     NAMES
@@ -2543,7 +2555,12 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     // os.binx_version()
     cflags.push(format!("-DBX_BINX_VERSION=\"{VERSION}\""));
     if !sanitize().is_empty() {
-        cflags.push(format!("-fsanitize={}", sanitize()));
+        if !c_sanitize().is_empty() {
+            cflags.push(format!("-fsanitize={}", c_sanitize()));
+        }
+        if owner_checks() {
+            cflags.push("-DBX_OWNER".to_string());
+        }
         cflags.push("-fno-omit-frame-pointer".to_string());
         cflags.push("-g".to_string());
     }
@@ -2742,8 +2759,8 @@ fn native_objects(lib: &native::Library, scratch: &Path) -> Vec<PathBuf> {
     let mut flags: Vec<String> = runtime_cflags().iter().map(|f| f.to_string()).collect();
     flags.extend(["-Ic", "-Ibinx", "-fstack-protector-strong"].map(String::from));
     flags.extend(lib.settings.defines.iter().map(|d| format!("-D{d}")));
-    if !sanitize().is_empty() {
-        flags.push(format!("-fsanitize={}", sanitize()));
+    if !c_sanitize().is_empty() {
+        flags.push(format!("-fsanitize={}", c_sanitize()));
         flags.extend(["-fno-omit-frame-pointer", "-g"].map(String::from));
     }
 
@@ -3047,8 +3064,8 @@ fn link(prog: &Compiled, out: &Path) {
             if runtime_coverage() {
                 c.arg("-fprofile-instr-generate");
             }
-            if !sanitize().is_empty() {
-                c.arg(format!("-fsanitize={}", sanitize()));
+            if !c_sanitize().is_empty() {
+                c.arg(format!("-fsanitize={}", c_sanitize()));
             }
             if target::linux() {
                 // Assembled first, to a fixed name: in one step, cc picks a
@@ -3261,7 +3278,7 @@ fn work() {
         } else if a == "--sanitize" {
             match raw.next() {
                 Some(p) if !p.starts_with('-') => args.push(format!("--sanitize={p}")),
-                _ => fail("`--sanitize` needs a sanitizer: address, thread or undefined (`binx test --sanitize address`)"),
+                _ => fail("`--sanitize` needs a sanitizer: address, owner, thread or undefined (`binx test --sanitize address`)"),
             }
         } else if a == "--profile" {
             match raw.next() {
