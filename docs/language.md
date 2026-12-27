@@ -1749,6 +1749,28 @@ print(summer(400))            // 340
 
 **In types and lists:** a field or a list item can hold a function (`test: fn(Int) -> Bool`, `List[fn(Int) -> Int]`). To call it, put it in a variable first: `let test = rule.test`, then `test(5)`. (Calling `rule.test(5)` or `checks[0](5)` directly is planned.)
 
+**A function that may be missing** has its type in parentheses, then `?`:
+
+```binx
+type Options {
+  key: (fn(String) -> String)? = none
+}
+
+fn shown(text: String, o: Options) -> String {
+  match o.key {
+    some(f) -> f(text)
+    none -> text
+  }
+}
+
+fn main() {
+  print(shown("Laval", Options()))                          // Laval
+  print(shown("Laval", Options(key: fn(s) => s.upper())))   // LAVAL
+}
+```
+
+Without the parentheses, `fn(String) -> String?` is a function that gives back a `String?`. A function that may fail to be given is `(fn(Int) -> Int)!`.
+
 **What a closure costs:** one that uses nothing from outside costs exactly what a named function costs. One that copies variables makes one small object when it's created (the copies, plus where its code is), freed after its last use; each call then costs one extra memory read. A web handler written as a closure (`http.serve(8080, fn(req) => ...)`) is made once, when the server starts.
 
 | PHP | JavaScript | BinX |

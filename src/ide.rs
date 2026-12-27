@@ -42,7 +42,7 @@ pub fn type_name(c: &Checked, t: &Type) -> String {
         Type::Chan(x) => format!("Channel[{}]", type_name(c, x)),
         Type::Proc => "Process".into(),
         Type::Opt(x) if **x == Type::Never => "none".into(),
-        Type::Opt(x) => format!("{}?", type_name(c, x)),
+        Type::Opt(x) => format!("{}?", crate::ast::grouped(type_name(c, x))),
         Type::Func(ps, r) => {
             let ps: Vec<String> = ps.iter().map(|p| type_name(c, p)).collect();
             match **r {

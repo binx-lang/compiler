@@ -172,7 +172,7 @@ pub fn compat(a: &Type, e: &Type) -> Option<bool> {
         }
         // `[[]]` is a List[List[Int]].
         (Type::List(x), Type::List(y)) if compat(x, y) == Some(false) => Some(false),
-        (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit | Type::Func(..)) => {
+        (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit) => {
             compat(a, inner).map(|_| needs_box(inner))
         }
         _ => None,
@@ -187,7 +187,7 @@ fn join2(a: &Type, b: &Type) -> Option<Type> {
         return Some(a.clone());
     }
     let none = Type::Opt(Box::new(Type::Never));
-    let plain = |t: &Type| !matches!(t, Type::Opt(_) | Type::Unit | Type::Never | Type::Func(..));
+    let plain = |t: &Type| !matches!(t, Type::Opt(_) | Type::Unit | Type::Never);
     if *a == none && plain(b) {
         return Some(Type::Opt(Box::new(b.clone())));
     }
@@ -2697,7 +2697,7 @@ impl Checker {
             Type::Chan(x) => format!("Channel[{}]", self.tn(x)),
             Type::Proc => "Process".into(),
             Type::Opt(x) if **x == Type::Never => "none".into(),
-            Type::Opt(x) => format!("{}?", self.tn(x)),
+            Type::Opt(x) => format!("{}?", crate::ast::grouped(self.tn(x))),
             Type::Func(ps, r) => {
                 let ps: Vec<String> = ps.iter().map(|p| self.tn(p)).collect();
                 match **r {
@@ -2732,7 +2732,7 @@ impl Checker {
         let name = if t == Type::Unit {
             "!".to_string()
         } else {
-            format!("{}!", self.tn(&t))
+            format!("{}!", crate::ast::grouped(self.tn(&t)))
         };
         self.enums.push(EnumInfo {
             name,
@@ -3494,7 +3494,7 @@ impl Checker {
             if known || self.unsettled(&a.value) {
                 continue;
             }
-            if let (ExprKind::Closure { .. }, TypeExpr::Fn(ps, ..)) = (&a.value.kind, ty) {
+            if let (ExprKind::Closure { .. }, TypeExpr::Fn(ps, ..)) = (&a.value.kind, ty.inside()) {
                 if !ps.iter().any(|p| generics::unknown(p, params, &found)) {
                     let known: Vec<Type> = found
                         .iter()
@@ -3536,7 +3536,10 @@ impl Checker {
         }
         // `each(prices, double)`: a generic function, for what's known by now.
         for (i, a) in args.iter().enumerate() {
-            let Some((_, ty @ TypeExpr::Fn(ps, ..))) = takes.get(i) else {
+            let Some((_, ty)) = takes.get(i) else {
+                continue;
+            };
+            let TypeExpr::Fn(ps, ..) = ty.inside() else {
                 continue;
             };
             let settled = a.name.is_some() || !self.unsettled(&a.value);
@@ -4694,8 +4697,8 @@ impl Checker {
             let last = i + 1 == block.len();
             if let (true, Some(w), StmtKind::Expr(e)) = (last, &want, &stmt.kind) {
                 // A closure returned by a function returning a function.
-                if matches!(e.kind, ExprKind::Closure { .. }) && matches!(w, Type::Func(..)) {
-                    self.closure_want = Some(w.clone());
+                if matches!(e.kind, ExprKind::Closure { .. }) {
+                    self.closure_want = self.function_in(w);
                 }
                 if fill_call(e) || self.decodes_json(e) {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
@@ -5224,14 +5227,12 @@ impl Checker {
         }
         self.want_copy(e, want);
         self.into_interface(e, want, false);
-        if matches!(e.kind, ExprKind::Closure { .. }) && matches!(want, Type::Func(..)) {
-            self.closure_want = Some(want.clone());
+        if matches!(e.kind, ExprKind::Closure { .. }) {
+            self.closure_want = self.function_in(want);
         }
         // `let checks: List[fn(Int) -> Bool] = [fn(x) => x > 0, ...]`.
         if let (ExprKind::List(_), Type::List(item)) = (&e.kind, want) {
-            if matches!(**item, Type::Func(..)) {
-                self.item_want = Some((**item).clone());
-            }
+            self.item_want = self.function_in(item);
         }
         if let (Some(args), Type::Opt(x)) = (self.json_decode_call(e), want) {
             if !matches!(**x, Type::Opt(_) | Type::Never) {
@@ -5246,6 +5247,14 @@ impl Checker {
         self.want_rows(e, want);
         let t = self.expr(e, true)?;
         self.fits(e, t, want, what)
+    }
+
+    /// The function type that a `want` asks for: itself, or what's inside a
+    /// `(fn(Int) -> Int)?` or a `(fn(Int) -> Int)!`.
+    fn function_in(&self, want: &Type) -> Option<Type> {
+        let want = self.result_of(want).unwrap_or(want);
+        let inner = if let Type::Opt(x) = want { x } else { want };
+        matches!(inner, Type::Func(..)).then(|| inner.clone())
     }
 
     /// The rest of `coerce`, for an expression already checked: `t` is its
@@ -6533,7 +6542,14 @@ impl Checker {
                     self.callees[e.id] = Some(Callee::Indirect);
                     return Ok(ret);
                 }
-                if self.lookup(name).is_some() {
+                if let Some(v) = self.lookup(name) {
+                    if matches!(&v.ty, Type::Opt(x) if matches!(**x, Type::Func(..))) {
+                        return Err(Diag::new(
+                            format!("`{name}` may be missing: it can't be called yet"),
+                            *name_span,
+                        )
+                        .help(format!("see whether it's there: `match {name} {{ some(f) -> f(...)  none -> ... }}`")));
+                    }
                     return Err(Diag::new(
                         format!("`{name}` is a value, not a function"),
                         *name_span,

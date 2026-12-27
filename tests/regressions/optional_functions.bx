@@ -1,0 +1,130 @@
+// A function that may be missing: `(fn(String) -> String)?`.
+type Options {
+  key: (fn(String) -> String)? = none
+  done: (fn(Int))? = none
+  size: Int = 3
+
+  fn with_key(self, key: fn(String) -> String) -> Options {
+    var o = self
+    o.key = key
+    o
+  }
+}
+
+type Rule[T] {
+  name: String
+  check: (fn(T) -> Bool)?
+}
+
+fn run(o: Options, s: String) -> String {
+  let text = match o.key {
+    some(f) -> f(s)
+    none -> s
+  }
+  match o.done {
+    some(f) -> f(text.len())
+    none -> {}
+  }
+  text
+}
+
+fn loud(s: String) -> String {
+  "{s.upper()}!"
+}
+
+fn finder(city: String) -> (fn(Int) -> String)? {
+  if city == "" {
+    return none
+  }
+  fn(n) => "{city} {n}"
+}
+
+fn maker(ok: Bool) -> (fn() -> Int)! {
+  if not ok {
+    return NotFound("no maker")
+  }
+  fn() => 7
+}
+
+fn apply(f: (fn(Int) -> Int)?, n: Int) -> Int {
+  match f {
+    some(g) -> g(n)
+    none -> n
+  }
+}
+
+fn holds[T](rule: Rule[T], value: T) -> String {
+  match rule.check {
+    some(f) -> f(value) ? "{rule.name}: yes" : "{rule.name}: no"
+    none -> "{rule.name}: nothing to check"
+  }
+}
+
+fn changed[T](items: List[T], by: (fn(T) -> T)?) -> List[T] {
+  match by {
+    some(f) -> {
+      var out: List[T] = []
+      for x in items {
+        out.push(f(x))
+      }
+      out
+    }
+    none -> items
+  }
+}
+
+fn answer(to: Channel[String], o: Options) {
+  to.send(run(o, "Hull"))
+}
+
+fn main() -> ! {
+  print(run(Options(), "Laval"))
+  print(run(Options(loud), "Laval"))
+  print(run(Options(key: fn(s) => s.lower(), done: fn(n) { print("{n} letters") }), "Laval"))
+  let prefix = "Old "
+  print(run(Options().with_key(fn(s) => prefix + s), "Montreal"))
+
+  var o = Options(loud)
+  o.key = none
+  print(run(o, "Gatineau"))
+
+  for city in ["", "Laval"] {
+    match finder(city) {
+      some(f) -> print(f(3))
+      none -> print("no city")
+    }
+  }
+
+  let make = maker(true)
+  print("{make()}")
+  let no = maker(false) catch e {
+    print(e.message)
+    fn() => 0
+  }
+  print("{no()}")
+
+  print("{apply(none, 4)} {apply(fn(n) => n * 2, 4)}")
+  let f = finder("") ?? fn(n) => "default {n}"
+  print(f(1))
+
+  let steps: List[(fn(Int) -> Int)?] = [none, fn(n) => n + 1, none]
+  var total = 0
+  for step in steps {
+    total += apply(step, 10)
+  }
+  print("{total}")
+
+  print(holds(Rule("even", fn(n: Int) => n % 2 == 0), 4))
+  let any: Rule[String] = Rule("any", none)
+  print(holds(any, "x"))
+
+  print(changed(["a", "b"], fn(s) => s.upper()).join(","))
+  print(changed(["a", "b"], loud).join(","))
+  print(changed(["a", "b"], none).join(","))
+
+  // It goes to another process, with what it holds.
+  let answers: Channel[String] = channel()
+  let sent = Options(fn(s) => "{prefix}{s} sent")
+  spawn answer(answers, sent)
+  print(answers.receive() ?? "closed")
+}

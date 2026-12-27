@@ -2485,6 +2485,24 @@ error: `f` takes 1 argument(s), but 2 were given
   = help: pass exactly the values its type lists, in order
 ```
 
+### `f` may be missing: it can't be called yet
+
+```binx
+fn main() {
+  let f: (fn(Int) -> Int)? = none
+  print("{f(1)}")
+}
+```
+
+```text
+error: `f` may be missing: it can't be called yet
+ --> app.bx:3:11
+  |
+3 |   print("{f(1)}")
+  |           ^
+  = help: see whether it's there: `match f { some(f) -> f(...)  none -> ... }`
+```
+
 ### `n` is a value, not a function
 
 ```binx
@@ -9941,7 +9959,7 @@ error: expected `fn`, `type`, `enum`, `let` or `import` at the top level, found 
   = help: code runs inside functions: put it in `fn main() {` ... `}`
 ```
 
-### a function type cannot be optional
+### an optional function type goes in parentheses
 
 ```binx
 fn f(g: fn(Int)?) {
@@ -9949,12 +9967,28 @@ fn f(g: fn(Int)?) {
 ```
 
 ```text
-error: a function type cannot be optional
+error: an optional function type goes in parentheses
  --> app.bx:1:16
   |
 1 | fn f(g: fn(Int)?) {
   |                ^
-  = help: a function parameter always gets a function: pass one that does nothing when there's nothing to do
+  = help: write `(fn(Int) -> Int)?`: without them, the `?` would belong to what the function gives back
+```
+
+### this type doesn't need parentheses
+
+```binx
+fn f(g: (Int)?) {
+}
+```
+
+```text
+error: this type doesn't need parentheses
+ --> app.bx:1:9
+  |
+1 | fn f(g: (Int)?) {
+  |         ^^^^^
+  = help: write `Int`: parentheses are for a function that may be missing, `(fn(Int) -> Int)?`
 ```
 
 ### `Int` does not take a type argument

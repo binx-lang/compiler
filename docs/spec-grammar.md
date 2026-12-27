@@ -1020,6 +1020,7 @@ extern fn strlen(s: String) -> Int
 ```
 Type      = "!"                                    (* nothing, or an error *)
           | FnType
+          | "(" FnType ")" ( ( "?"t | "?"p ) [ "!" ] | "!" )
           | BaseType [ "?"t | "?"p ] [ "!" ] ;
 FnType    = "fn" "(" [ Type { "," Type } [ "," ] ] ")" [ "->" Type ] ;
 BaseType  = "Map" "[" Type "," Type "]"
@@ -1039,9 +1040,10 @@ TypeName  = IDENT [ "." IDENT ] ;                  (* "shapes.Rect": a type of a
 - **`!` alone** is the result type of a function that returns nothing but can
   fail.
 - **Function types** are written `fn(A, B) -> R`; without `->`, the function
-  returns nothing. A function type cannot be optional ("a function type
-  cannot be optional"). Note that `fn(Int) -> Int?` is a function returning
-  `Int?`: the `?` belongs to the result type.
+  returns nothing. `fn(Int) -> Int?` is a function returning `Int?`: the `?`
+  belongs to the result type. An optional function, or a result that holds
+  one, goes in parentheses: `(fn(Int) -> Int)?`, `(fn(Int) -> Int)!`. No other
+  type takes parentheses ("this type doesn't need parentheses").
 - Built-in type names (`Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`,
   `Json`, `Error`, ...) are ordinary identifiers to the grammar.
 

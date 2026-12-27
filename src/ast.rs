@@ -332,11 +332,28 @@ pub enum TypeExpr {
     Known(crate::check::Type, Span),
 }
 
+/// A function type before a `?` or a `!`: `(fn(Int) -> Int)?`.
+pub fn grouped(t: String) -> String {
+    if t.starts_with("fn(") {
+        format!("({t})")
+    } else {
+        t
+    }
+}
+
 impl TypeExpr {
     /// The type as it would be written, built from its parts (types the
     /// compiler inferred have no source text of their own).
     pub fn written(&self) -> String {
         self.written_as(&|t| format!("{t:?}"))
+    }
+
+    /// What's inside a `T?`, or the type itself.
+    pub fn inside(&self) -> &TypeExpr {
+        match self {
+            TypeExpr::Opt(x, _) => x,
+            t => t,
+        }
     }
 
     /// The same, with `known` naming the types that are worked out already.
@@ -353,8 +370,8 @@ impl TypeExpr {
                 let given: Vec<String> = given.iter().map(|t| t.written_as(known)).collect();
                 format!("{n}[{}]", given.join(", "))
             }
-            TypeExpr::Opt(x, _) => format!("{}?", x.written_as(known)),
-            TypeExpr::Res(Some(x), _) => format!("{}!", x.written_as(known)),
+            TypeExpr::Opt(x, _) => format!("{}?", grouped(x.written_as(known))),
+            TypeExpr::Res(Some(x), _) => format!("{}!", grouped(x.written_as(known))),
             TypeExpr::Res(None, _) => "!".into(),
             TypeExpr::Fn(ps, r, _) => {
                 let ps: Vec<String> = ps.iter().map(|p| p.written_as(known)).collect();
