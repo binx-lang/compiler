@@ -664,7 +664,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.hmac_sha256(key, msg) -> Bytes` | HMAC-SHA-256: 32 bytes only someone with the key can make (webhook signatures, tokens). |
 | `crypto.hmac_md5(key, msg) -> Bytes` | HMAC-MD5, 16 bytes: only for old protocols that ask for it (SMTP's CRAM-MD5 login). Use `hmac_sha256` for anything new. |
 | `crypto.pbkdf2_sha256(password, salt, iterations, len) -> Bytes` | A key of `len` bytes (1 to 1024) from a password and salt. For storing passwords use 600,000 iterations or more. `iterations` outside 1 to 4,294,967,295 or `len` outside 1 to 1024 panics. |
-| `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. |
+| `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. In a seeded test they come from the seed, so it replays; nowhere else. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
 | `crypto.aes256_gcm_seal(key, nonce, plain, aad) -> Bytes` | `plain` encrypted with AES-256-GCM, followed by its 16-byte tag. `key` is 32 bytes, `nonce` 12 (never reuse a nonce with the same key: make each with `crypto.random_bytes(12)`). `aad` is extra data that isn't encrypted but must match when opening (an id, a version; `"".to_bytes()` for none). Another key or nonce length panics. |
 | `crypto.aes256_gcm_open(key, nonce, sealed, aad) -> Bytes?` | The plain bytes back, or `none` when anything was changed: the data, the tag, the `aad`, the nonce, or the key. Never a panic for bad input from outside. |

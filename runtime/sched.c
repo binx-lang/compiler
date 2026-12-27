@@ -1890,6 +1890,7 @@ static void commit_park(BxProc *p) {
 // simulated socket and waking from one.
 int bx_sim_on(void) { return sim_on; }
 uint64_t bx_sim_rand(void) { return sim_next(); }
+uint64_t bx_sim_seed(void) { return sim_seed; }
 
 // ---------------------------------------------------------------- math.random
 

@@ -200,6 +200,7 @@ counter_test.bx
 | A process stepping aside after a send, a receive or a `spawn` | Chosen by the seed |
 | The clock (`time.now()`, `time.now_ms()`) | Virtual: starts at 2027-01-01 00:00 UTC and only moves when the program runs, so dates in a test are the same every time |
 | `time.sleep`, `receive_within`, time limits | Take no real time: when every process is waiting, the clock jumps to the next one. A 10-minute timeout is tested in a millisecond |
+| Random numbers: `math.random`, and in tests `crypto.random_bytes` | From the seed, so ids and random pauses are the same every time. `BINX_SEED` doesn't change the keys and tokens of a program that isn't a test |
 | Worker threads | One |
 | The program's connections to itself (`net.listen`, then `net.connect("localhost", ...)`) | **Simulated** in memory, by the seed, and with `--faults` it delays, splits, drops and refuses on purpose. See [Network failures you can replay](network-faults.md) |
 | Connections to other hosts (a database, an API) | **Real**: only as repeatable as the server. While a process waits on one, real time passes, so a time limit can't run out before the network answers |

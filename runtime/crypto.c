@@ -401,11 +401,36 @@ void *bx_crypto_pbkdf2_sha256(const BxStr *password, const BxStr *salt, int64_t 
     return bx_str_from((const char *)out, len);
 }
 
+// A seeded test (`binx test --seed N`) replays the ids and the random pauses
+// of the program it tests, so its bytes come from the seed. Only there: in
+// any other program BINX_SEED changes no key and no token.
+extern int bx_in_test;     // runtime.c
+int bx_sim_on(void);       // sched.c
+uint64_t bx_sim_seed(void); // sched.c
+static void *replayed(char *buf, int64_t n) {
+    static uint64_t state, started; // a seeded run has one worker
+    if (!started) {
+        started = 1;
+        state = bx_sim_seed() ^ 0xbb67ae8584caa73bull; // a stream of its own
+    }
+    for (int64_t i = 0; i < n; i += 8) {
+        uint64_t z = (state += 0x9e3779b97f4a7c15ull);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        z ^= z >> 31;
+        memcpy(buf + i, &z, n - i < 8 ? (size_t)(n - i) : 8);
+    }
+    void *s = bx_str_from(buf ? buf : "", n);
+    free(buf);
+    return s;
+}
+
 // `n` bytes from the operating system's secure random generator. The caller
 // has checked 0 <= n <= 1 MB.
 void *bx_crypto_random(int64_t n) {
     char *buf = n > 0 ? malloc((size_t)n) : NULL;
     if (n > 0 && !buf) bx_fatal("out of memory");
+    if (__builtin_expect(bx_in_test && bx_sim_on(), 0)) return replayed(buf, n);
 #if defined(__APPLE__)
     if (n > 0) arc4random_buf(buf, (size_t)n);
 #else

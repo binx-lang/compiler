@@ -2051,10 +2051,14 @@ void bx_cov_init(void) {
     if (cov_path && *cov_path && bx_cov_len > 0) atexit(cov_dump);
 }
 
-/* `binx test`: which test function this run is for (BINX_TEST), or -1. */
+/* `binx test`: which test function this run is for (BINX_TEST), or -1.
+   Only the `main` that `binx test` writes asks. */
+int bx_in_test;
 int64_t bx_test_selected(void) {
     const char *e = getenv("BINX_TEST");
-    return e && *e ? strtoll(e, NULL, 10) : -1;
+    if (!e || !*e) return -1;
+    bx_in_test = 1;
+    return strtoll(e, NULL, 10);
 }
 
 /* `binx bench`: a clock that only goes forward, in nanoseconds. */

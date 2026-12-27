@@ -618,7 +618,8 @@ fn hmac_md5(key: Bytes, msg: Bytes) -> Bytes {
 }
 
 // `n` bytes (0 to 1 MB) from the operating system's secure random generator:
-// for keys, tokens, salts and nonces.
+// for keys, tokens, salts and nonces. In a seeded test (`binx test --seed N`)
+// they come from the seed, so the test replays exactly.
 fn random_bytes(n: Int) -> Bytes {
   if n < 0 or n > 1_048_576 {
     panic("crypto.random_bytes: from 0 to 1048576 bytes, got {n}")
