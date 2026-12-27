@@ -347,6 +347,7 @@ fn main() -> ! {
 | Migrations | [`migrate`](https://github.com/binx-packages/migrate) |
 | `DB::`, PDO | `let users: List[User] = db.query("select * from users where city = {city}")` ([Databases](databases.md)). SQLite is built in ([`sqlite`](sqlite.md)); [`postgres`](https://github.com/binx-packages/postgres) and [`mysql`](https://github.com/binx-packages/mysql) are packages |
 | `Redis::` | [`redis`](https://github.com/binx-packages/redis) |
+| `Cache::lock`, `onOneServer()`, `Cache::add` | `team.lock`, `team.lead` and `stock.add` of [`cluster`](https://github.com/binx-packages/cluster), without a Redis in the middle: the servers agree among themselves |
 | Blade | [`template`](https://github.com/binx-packages/template) |
 | `Http::` | [`http`](http-client.md), built in, with nearly the same words |
 | Reverb, broadcasting | [`websocket`](stdlib.md#websocket-two-way-connections), built in |
