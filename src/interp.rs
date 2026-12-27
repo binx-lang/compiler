@@ -17,7 +17,7 @@
 //! works), and `net`, which needs sockets, stops the program with a clear
 //! message.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 use crate::ast::*;
@@ -249,9 +249,13 @@ enum Op {
     Index(u32),
     StorePath(u32, Rc<[PStep]>),
     /// Lets go of a variable, or a field of one, whose value was just loaded
-    /// for a call that replaces it (check.rs's `handed_over`).
+    /// for a call that replaces it (check.rs's `handed_over`), or for the
+    /// last time (moves.rs).
     Give(u32),
     GivePath(u32, Rc<[PStep]>),
+    /// An entry of a Map or a list, which is empty until it's put back
+    /// (takes.rs). Its indexes are on the stack.
+    TakePath(u32, Rc<[PStep]>),
     PushPath(u32, Rc<[PStep]>),
     IncLocal(u32),
     ChanNew,
@@ -331,6 +335,10 @@ struct Comp<'a> {
     held: usize,
     /// For the call with this id: what to let go of just before it.
     giving: Option<(usize, Op)>,
+    /// The variables that are moved out where they're read (moves.rs).
+    given: HashSet<usize>,
+    /// The entries that are taken out, as they're put back (takes.rs).
+    taken: HashSet<usize>,
     /// In a `-> !` function: the `ok` case for finishing without a result.
     unit_ok: Option<usize>,
     /// `@unchecked(overflow)`: Int `+ - *` wrap around, as compiled code
@@ -742,6 +750,9 @@ impl<'a> Comp<'a> {
                 None => {
                     let s = self.slot(name);
                     self.emit(Op::Load(s));
+                    if self.given.contains(&e.id) {
+                        self.emit(Op::Give(s));
+                    }
                 }
             },
             ExprKind::Interp(parts) => {
@@ -1078,6 +1089,12 @@ impl<'a> Comp<'a> {
                     self.emit(Op::Field(fi as u32));
                 }
             },
+            ExprKind::Index { .. } if self.taken.contains(&e.id) => {
+                let p = as_place(e).expect("an entry is a place");
+                let root = self.slot(p.root);
+                let steps = self.place_steps(&p);
+                self.emit(Op::TakePath(root, steps));
+            }
             ExprKind::Index { base, index } => {
                 self.expr(base);
                 self.expr(index);
@@ -1275,6 +1292,8 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             loops: Vec::new(),
             held: 0,
             giving: None,
+            given: crate::moves::given_away(chk, f),
+            taken: crate::takes::taken(chk, f),
             unit_ok: chk.unit_ok_of(&f.ret),
             wrap: f.unchecked("overflow"),
         };
@@ -2641,6 +2660,22 @@ impl Vm {
                 if let Err((pos, i, n)) = write_path(root, &steps, &idx, |t| *t = v) {
                     return Err(self.out_of_bounds(pos, i, n));
                 }
+            }
+            Op::TakePath(slot, steps) => {
+                let nidx = steps
+                    .iter()
+                    .filter(|s| matches!(s, PStep::Index(_)))
+                    .count();
+                let idx = st.split_off(st.len() - nidx);
+                let root = &mut st[base + slot as usize];
+                let mut v = V::Unit;
+                if let Err((pos, i, n)) =
+                    write_path(root, &steps, &idx, |t| std::mem::swap(t, &mut v))
+                {
+                    return Err(self.out_of_bounds(pos, i, n));
+                }
+                // A cell the Map just added holds nothing yet.
+                st.push(if matches!(v, V::Unit) { V::None } else { v });
             }
             Op::PushPath(slot, steps) => {
                 let v = st.pop().unwrap();

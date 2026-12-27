@@ -145,6 +145,7 @@ pub fn generate(
         no_frameless: false,
         giving: None,
         ends: HashSet::new(),
+        taken: HashSet::new(),
         settled: Vec::new(),
         unique: Vec::new(),
         len_regs: Vec::new(),
@@ -470,6 +471,9 @@ struct Gen<'a> {
     /// What this function gives back when it ends here: a variable among
     /// these is moved out, not copied, as nothing reads it afterwards.
     ends: HashSet<usize>,
+    /// Entries read to be changed and put back: taken out meanwhile, not
+    /// copied (takes.rs).
+    taken: HashSet<usize>,
     /// Index expressions of a place already evaluated, into a slot
     /// (see `settle_indexes`): (expression id, slot, is a reference).
     settled: Vec<(usize, usize, bool)>,
@@ -1852,6 +1856,7 @@ impl<'a> Gen<'a> {
         self.settled.clear();
         self.restless = restless_names(self.chk, &f.body);
         self.given = crate::moves::given_away(self.chk, f);
+        self.taken = crate::takes::taken(self.chk, f);
         self.depth = 0;
         self.max_depth = 0;
         self.ret_label = self.label("ret");
@@ -3515,7 +3520,7 @@ impl<'a> Gen<'a> {
             ExprKind::Var(name) => {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
-                if self.slots[slot] && self.ends.contains(&e.id) {
+                if self.slots[slot] && (self.ends.contains(&e.id) || self.given.contains(&e.id)) {
                     self.slot_op("str", "xzr", slot);
                 } else if is_ref(self.ty(e)) {
                     self.retain_x0();
@@ -4008,6 +4013,12 @@ impl<'a> Gen<'a> {
                     }
                 }
                 Callee::Ctor(sid) => self.construct(sid, args),
+                // `names.CITIES`: another file's constant, as one of this file.
+                Callee::Func { sym, .. }
+                    if crate::consts::is_hidden(&sym) && is_ref(&self.chk.types[e.id]) =>
+                {
+                    self.kept_constant(&sym);
+                }
                 Callee::Func { sym, ufcs, .. } if crate::enums::is_text(&sym) => {
                     // (Without `ufcs`, what's before the dot is a module.)
                     self.case_text(if ufcs { recv } else { &args[0].value })
@@ -4171,6 +4182,12 @@ impl<'a> Gen<'a> {
                     self.retain_x0();
                 }
                 self.drop_base(owned);
+            }
+            ExprKind::Index { .. } if self.taken.contains(&e.id) => {
+                self.place_addr(e);
+                self.emit("ldr x1, [x0]");
+                self.emit("str xzr, [x0]");
+                self.emit("mov x0, x1");
             }
             ExprKind::Index { base, index }
                 if !self.chk.wrap[base.id] && self.items_regs_expr(base).is_some() =>
@@ -5778,7 +5795,7 @@ fn looking(sym: &str) -> String {
 }
 
 /// The names in `f` whose values it wants for itself: given back as they are
-/// (then moved out, not copied), sent away, or changed.
+/// or to another variable (then moved out, not copied), sent away, or changed.
 fn wanted_names(chk: &Checked, f: &Func) -> HashSet<String> {
     let mut ends = HashSet::new();
     crate::check::tails(&f.body, &mut ends);
@@ -5790,7 +5807,7 @@ fn wanted_names(chk: &Checked, f: &Func) -> HashSet<String> {
         wanted.insert("self".to_string());
     }
     each_expr(&f.body, &mut |e| match &e.kind {
-        ExprKind::Var(n) if ends.contains(&e.id) => {
+        ExprKind::Var(n) if ends.contains(&e.id) || given.contains(&e.id) => {
             wanted.insert(n.clone());
         }
         ExprKind::Method { args, .. } if given.contains(&e.id) => {

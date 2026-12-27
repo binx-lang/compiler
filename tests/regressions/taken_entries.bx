@@ -1,0 +1,171 @@
+// A value inside a Map or a list is taken out while it's changed, and put
+// back (takes.rs): nobody may see that, whatever is around it.
+type Order {
+  city: String
+  lines: List[String] = []
+}
+
+type Shop {
+  by_city: Map[String, List[String]] = {}
+  orders: List[Order] = []
+  deep: Map[String, Map[Int, List[Int]]] = {}
+
+  var fn add(self, city: String, line: String) {
+    var lines = self.by_city[city] ?? []
+    lines.push(line)
+    self.by_city[city] = lines
+  }
+
+  var fn add_line(self, i: Int, line: String) {
+    var o = self.orders[i]
+    o.lines.push(line)
+    self.orders[i] = o
+  }
+
+  var fn add_deep(self, city: String, k: Int, n: Int) {
+    var inner = self.deep[city] ?? {}
+    var list = inner[k] ?? [0]
+    list.push(n)
+    inner[k] = list
+    self.deep[city] = inner
+  }
+}
+
+fn text(m: Map[String, List[String]]) -> String {
+  var out = ""
+  for k in m.keys() {
+    out += "{k}={(m[k] ?? []).join("+")} "
+  }
+  out + "({m.len()})"
+}
+
+// The copy made before still has what it had, and so does one of the entry.
+fn copies() {
+  var m: Map[String, List[String]] = {"Laval": ["latte"]}
+  let before = m
+  let entry = m["Laval"] ?? []
+  var lines = m["Laval"] ?? []
+  lines.push("mocha")
+  m["Laval"] = lines
+  lines.push("thé")
+  print("{text(m)} {text(before)} {entry.join("+")} {lines.join("+")}")
+}
+
+// Leaves before it's put back: the Map keeps what it had.
+fn leaves(stop: Bool) -> String {
+  var m: Map[String, List[String]] = {"Laval": ["latte"]}
+  for i in 0..2 {
+    var lines = m["Laval"] ?? []
+    lines.push("{i}")
+    if stop {
+      break
+    }
+    m["Laval"] = lines
+  }
+  text(m)
+}
+
+fn fails(ok: Bool) -> Int! {
+  if not ok {
+    return Invalid("no")
+  }
+  1
+}
+
+fn passed_up(ok: Bool) -> String {
+  var m: Map[String, List[String]] = {"Laval": ["latte"]}
+  let done = change(m, ok) catch e {
+    return "{e.message}: {text(m)}"
+  }
+  "{done}: {text(m)}"
+}
+
+fn change(from: Map[String, List[String]], ok: Bool) -> String! {
+  var m = from
+  var lines = m["Laval"] ?? []
+  lines.push("{fails(ok)}")
+  m["Laval"] = lines
+  text(m)
+}
+
+// The Map is looked at in between.
+fn looked_at() -> String {
+  var m: Map[String, List[String]] = {"Laval": ["latte"]}
+  var lines = m["Laval"] ?? []
+  lines.push("{m.len()}{(m["Laval"] ?? []).len()}")
+  m["Laval"] = lines
+  text(m)
+}
+
+// The key changes in between, so another entry gets it.
+fn other_key() -> String {
+  var m: Map[String, List[String]] = {"Laval": ["latte"]}
+  var city = "Laval"
+  var lines = m[city] ?? []
+  lines.push("mocha")
+  city = "Gatineau"
+  m[city] = lines
+  text(m)
+}
+
+// Another variable has the Map's name in between.
+fn shadowed() -> String {
+  var m: Map[String, List[String]] = {"Laval": ["latte"]}
+  var lines = m["Laval"] ?? []
+  if lines.len() > 0 {
+    let m = "mocha"
+    lines.push(m)
+  }
+  m["Laval"] = lines
+  text(m)
+}
+
+// Something else is put back, with the entry inside it or not.
+fn something_else() -> String {
+  var m: Map[String, List[String]] = {"Laval": ["latte"], "Gatineau": ["thé"]}
+  var lines = m["Laval"] ?? []
+  lines.push("mocha")
+  m["Laval"] = [lines.join("&")]
+  let unused = m["Gatineau"] ?? []
+  m["Gatineau"] = []
+  "{text(m)} {unused.len()}"
+}
+
+fn matrix() -> String {
+  var rows = [[1, 2], [3, 4]]
+  let old = rows
+  for i in 0..rows.len() {
+    var row = rows[i]
+    for j in 0..row.len() {
+      row[j] = row[j] * 10
+    }
+    rows[i] = row
+  }
+  "{rows[0][0]} {rows[1][1]} {old[0][0]} {old[1][1]}"
+}
+
+fn main() {
+  copies()
+  print(leaves(true))
+  print(leaves(false))
+  print(passed_up(true))
+  print(passed_up(false))
+  print(looked_at())
+  print(other_key())
+  print(shadowed())
+  print(something_else())
+  print(matrix())
+
+  var s = Shop(orders: [Order("Laval"), Order("Montréal", ["thé"])])
+  let empty = s
+  for i in 0..3 {
+    s.add("Laval", "{i}")
+    s.add("Montréal", "x")
+    s.add_line(1, "{i}")
+    s.add_deep("Laval", i % 2, i)
+  }
+  print("{text(s.by_city)} {s.orders[0].lines.len()} {s.orders[1].lines.join("+")}")
+  let deep = s.deep["Laval"] ?? {}
+  print("{(deep[0] ?? []).len()} {(deep[1] ?? []).len()} {deep.len()}")
+  print("{text(empty.by_city)} {empty.orders[1].lines.join("+")} {empty.deep.len()}")
+}

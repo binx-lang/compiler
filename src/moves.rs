@@ -1,9 +1,13 @@
-//! Which variables are sent for the last time.
+//! Which variables are sent, or given another name, for the last time.
 //!
 //! `ch.send(order)` copies `order`: two processes never share a value. But
 //! when nothing reads `order` afterwards, the copy is wasted work: the
 //! message can take the value itself. This module finds those sends, and
 //! the runtime (`bx_chan_send`) hands over the parts nothing else holds.
+//!
+//! And `var out = xs`, how a function changes what it was given: when `xs`
+//! isn't read again, `out` takes the value itself. Else both would hold it,
+//! and the first change would copy it all.
 //!
 //! It only has to be right when it says "never read again"; when it isn't
 //! sure, it says nothing, and the value is copied as always. So:
@@ -40,7 +44,8 @@ struct Moves<'a> {
     given: HashSet<usize>,
 }
 
-/// The `send`s in `f` (by expression) that may take their variable's value.
+/// The `send`s in `f` that may take their variable's value, and the variables
+/// that may be moved to another one (`var out = xs`), by expression.
 pub fn given_away(chk: &Checked, f: &Func) -> HashSet<usize> {
     let mut m = Moves {
         chk,
@@ -200,11 +205,14 @@ impl Moves<'_> {
         let mut later = after;
         for s in b.iter().rev() {
             match &s.kind {
-                StmtKind::Let { value: e, .. } | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
-                    later = self.expr(e, later)
+                StmtKind::Let { value, .. } => {
+                    self.moved(value, &later);
+                    later = self.expr(value, later);
                 }
+                StmtKind::Expr(e) | StmtKind::Return(Some(e)) => later = self.expr(e, later),
                 StmtKind::Assign { target, value } => {
                     self.reads(target, &mut later);
+                    self.moved(value, &later);
                     later = self.expr(value, later);
                 }
                 StmtKind::While { cond, body } => {
@@ -228,6 +236,20 @@ impl Moves<'_> {
             }
         }
         later
+    }
+
+    /// `value` is what a variable, or a place, gets as it is.
+    fn moved(&mut self, value: &Expr, later: &Reads) {
+        if !crate::check::is_ref(&self.chk.types[value.id]) {
+            return;
+        }
+        if self
+            .means
+            .get(&value.id)
+            .is_some_and(|d| !later.contains(d))
+        {
+            self.given.insert(value.id);
+        }
     }
 
     /// Adds what the next round of a loop reads of the variables outside it.

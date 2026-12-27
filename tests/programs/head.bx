@@ -84,6 +84,12 @@ fn renamed(list: List[Order], city: String) -> List[Order] {
   out
 }
 
+fn grown(list: List[String], s: String) -> List[String] {
+  var out = list
+  out.push(s)
+  out
+}
+
 fn half(list: List[String], n: Int) -> List[String]! {
   if n % 3 == 0 {
     return Invalid("not {n % 10}")

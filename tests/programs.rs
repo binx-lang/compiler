@@ -99,7 +99,7 @@ fn statement(r: &mut Random, depth: u32) -> Vec<String> {
     let (x, y) = r.two(&ORDERS);
     let (t, k, s) = (r.pick(&TEXTS), r.within(2, 50), text(r));
     let part = r.within(1, 5);
-    let line = match r.within(0, 45) {
+    let line = match r.within(0, 52) {
         0 => format!("for s in {a} {{;{b}.push(s);}}"),
         1 => format!("for s in {a} {{;{b}.push(s);{b}.push(s);}}"),
         2 => format!("{a} = {b}"),
@@ -146,6 +146,15 @@ fn statement(r: &mut Random, depth: u32) -> Vec<String> {
         41 => format!("if calls.len() > 0 {{;{a}.push(calls[i % calls.len()](h % 100));}}"),
         42 => format!("h = mix(h, {s})"),
         43 => format!("h = sum(h, {a})"),
+        // An entry that's changed and put back, or not every time.
+        44 => format!("if h >= 0 {{;var e = m1[{t}] ?? {y};e.push(Order({s}, {a}));m1[{t}] = e;{x} = e;}}"),
+        45 => format!("if n0.len() > 0 {{;let at0 = i % n0.len();var e = n0[at0];e.push({s});n0[at0] = e;}}"),
+        46 => format!("if {x}.len() > 0 {{;var o = {x}[0];o.tags.push({s});{a} = o.tags;{x}[0] = o;}}"),
+        47 => format!("for j in 0..{x}.len() {{;var o = {x}[j];if j % {k} == 1 {{;break;}};o.tags = {a};{x}[j] = o;}}"),
+        48 => format!("if h >= 0 {{;var e = m1[\"k\"] ?? [];e.push(Order(\"{{m1.len()}}\", {b}));m1[\"k\"] = e;}}"),
+        // A variable whose value goes to another one, for the last time or not.
+        49 => format!("{a} = grown({b}, {s})"),
+        50 => format!("if h >= 0 {{;let z = {a};var out = z;out.push({s});{b} = out;}}"),
         _ => format!("h = sum_orders(h, {x})"),
     };
     line.split(';').map(String::from).collect()

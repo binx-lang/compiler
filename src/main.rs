@@ -68,6 +68,7 @@ mod skills;
 mod sql;
 mod stdlib;
 mod tags;
+mod takes;
 mod target;
 mod task;
 mod testrun;
