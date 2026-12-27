@@ -3566,7 +3566,8 @@ void bx_proc_mark_free(int64_t id) {
 static int guard_fd = -1;
 
 // Never waits, and a guard that has gone away does no harm: the calling
-// thread has SIGPIPE blocked, or gets it blocked for this one write.
+// thread has SIGPIPE blocked, or gets it blocked for this one write. (macOS
+// sends it to the whole program instead: guard_init turns it off.)
 static void guard_say(const char *s, size_t len) {
     if (guard_fd < 0) return;
     sigset_t pipe_only, old;
@@ -3590,6 +3591,9 @@ static void guard_init(void) {
     unsetenv("BINX_GUARD"); // programs this one starts aren't the watched one
     if (fd < 3 || fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) return;
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+#ifdef F_SETNOSIGPIPE
+    fcntl(fd, F_SETNOSIGPIPE, 1);
+#endif
     guard_fd = fd;
     guard_say("+", 1);
 }
