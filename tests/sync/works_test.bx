@@ -87,6 +87,7 @@ fn endless(path: String) -> ! {
 // Stopped in the middle of a sync, a process leaves nothing open.
 fn test_stopped_halfway() -> ! {
   let dir = fs.temp_dir()
+  time.sleep(1) // Linux keeps a timer open from the first sleep on
   let before = os.usage().open_files
   for i in 0..20 {
     let p = spawn endless("{dir}/endless.txt")
