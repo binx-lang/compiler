@@ -77,6 +77,19 @@ fn every_shape_gives_its_memory_back() {
     prints("shapes", &format!("{round}all of it came back\n"));
 }
 
+/// A core can free before its first turn. (It had no counter yet: what it
+/// freed stayed on the process's account, and could get it stopped. On Linux,
+/// one run in ten showed it: hence 60.)
+#[test]
+fn a_core_that_ran_nothing_yet_counts_what_it_frees() {
+    let exe = build("first", "\"free_at_once\": 1");
+    for _ in 0..60 {
+        let out = run(&exe, "8");
+        assert_eq!(text(&out.stdout), "3000 blocks came back\n");
+    }
+    let _ = std::fs::remove_dir_all(exe.parent().unwrap());
+}
+
 #[test]
 fn a_limit_only_counts_what_is_still_held() {
     prints("limit", "alone: finished\ntogether: finished, finished\n");
