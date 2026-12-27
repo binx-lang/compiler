@@ -7,6 +7,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Language
 
 - **Reading the keyboard, pipes and keys: `import io`** ([docs](docs/stdlib.md#io-the-keyboard-the-screen-and-pipes)): `io.ask("Name? ")`, `io.ask_secret`, `io.read_line`, `io.read_all`, `io.read_key` (`"up"`, `"ctrl+a"`), `io.print_error` for the error output, and `io.terminal_size`. Other processes run meanwhile, and the terminal is put back however the program ends.
+- When two packages need versions of a third that can't go together, the message names both, what each asks for, and the line to write in `binx.json`.
 - `binx build`, `run` and `check` no longer list the `@inline` settings inside packages: they changed nothing for you, and Kafka alone wrote six lines each time.
 - **A program started with its input or an output closed** (`app <&-`) gets an empty one, as Rust's do. Its number went to the first file or connection the program opened.
 - **A process that waits on a socket stops at once** ([docs](docs/concurrency.md#stopping-a-process)) when `p.stop()`, a link or a supervisor asks it to. It stopped only when something arrived, so one that waited for a silent client could stay for ever.

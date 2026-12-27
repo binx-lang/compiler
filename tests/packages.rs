@@ -441,7 +441,7 @@ fn package_commands_and_errors() {
     );
     e.fails(
         &["add", &format!("{tax}@main"), "--as", "pinned"],
-        "is needed at two different versions",
+        "keep one of the two in binx.json",
     );
 
     let _ = fs::remove_dir_all(&root);
