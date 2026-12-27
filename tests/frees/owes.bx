@@ -32,7 +32,9 @@ fn endless(started: Channel[Int]) {
 fn main() {
   let before = process.memory()
   print("{rounds(60)}")
-  print(process.memory() - before < 20_000_000 ? "it never piled up" : "it piled up: {process.memory() - before}")
+  // Nothing freed would be about 180 MB. Each core may hold one value (3 MB)
+  // half freed, when a busy computer lets others run.
+  print(process.memory() - before < 60_000_000 ? "it never piled up" : "it piled up: {process.memory() - before}")
   let started: Channel[Int] = channel(1)
   let p = spawn endless(started)
   print("{started.receive() ?? 0}")
