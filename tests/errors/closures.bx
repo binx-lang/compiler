@@ -72,13 +72,13 @@ fn main() {
   print(apply(fn(n) => "#{n}"))
 }
 
-// case: a function taken from a list, or returned by a call, can't be called directly yet
+// case: this is Int, not a function: it can't be called
 fn main() {
-  let checks = [fn(n: Int) => n > 0, fn(n: Int) => n < 100]
-  print(checks[0](5))
+  let ages = [18, 65]
+  print(ages[0](5))
 }
 
-// case: `test` is a field holding a function, which can't be called directly yet
+// case: `adult.test` takes 1 argument(s), but 2 were given
 type Rule {
   name: String
   test: fn(Int) -> Bool
@@ -86,5 +86,21 @@ type Rule {
 
 fn main() {
   let adult = Rule("adult", fn(age) => age >= 18)
-  print(adult.test(20))
+  print(adult.test(20, 21))
+}
+
+// case: `rule.test` may be missing: it can't be called yet
+type Rule {
+  test: (fn(Int) -> Bool)? = none
+}
+
+fn main() {
+  let rule = Rule()
+  print(rule.test(20))
+}
+
+// case: `rules[0](5)` gives Int, and nothing uses it
+fn main() {
+  let rules = [fn(n: Int) => n + 1]
+  rules[0](5)
 }

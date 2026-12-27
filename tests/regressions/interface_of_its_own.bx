@@ -1,0 +1,98 @@
+// A condition that names its own type, `[T: Visit[T]]`, and types learned
+// from what a type implements.
+
+interface Visit[T] {
+  fn with(self, name: String) -> T
+}
+
+interface Store[T] {
+  fn get(self, id: Int) -> T?
+}
+
+type Order implements Visit[Order] {
+  names: List[String] = []
+
+  fn with(self, name: String) -> Order {
+    var o = self
+    o.names.push(name)
+    o
+  }
+}
+
+type Memory implements Store[Order], Visit[Memory] {
+  orders: List[Order]
+
+  fn get(self, id: Int) -> Order? {
+    if id < self.orders.len() {
+      self.orders[id]
+    } else {
+      none
+    }
+  }
+
+  fn with(self, name: String) -> Memory {
+    Memory([Order([name])])
+  }
+}
+
+type Names[T] implements Store[T] {
+  items: List[T]
+
+  fn get(self, id: Int) -> T? {
+    if id < self.items.len() {
+      self.items[id]
+    } else {
+      none
+    }
+  }
+}
+
+// Its own type comes back, not only something that can `with`.
+fn twice[T: Visit[T]](x: T) -> T {
+  x.with("a").with("b")
+}
+
+// `T` is known from the interface that the value goes to.
+fn once[T](x: Visit[T]) -> T {
+  x.with("once")
+}
+
+fn maybe[T](x: Visit[T]?) -> T? {
+  match x {
+    some(v) -> v.with("maybe")
+    none -> none
+  }
+}
+
+// `T` is known from what `S` implements.
+fn first[T, S: Store[T]](from: S, other: T) -> T {
+  from.get(0) ?? other
+}
+
+fn all[S: Store[T], T](from: S) -> List[T] {
+  var out: List[T] = []
+  var i = 0
+  while true {
+    match from.get(i) {
+      some(x) -> out.push(x)
+      none -> break
+    }
+    i += 1
+  }
+  out
+}
+
+fn main() {
+  print(twice(Order()).names.join(","))
+  print(once(Order(["x"])).names.join(","))
+  print((maybe(Order(["y"])) ?? Order()).names.join(","))
+
+  let memory = Memory([Order(["one"]), Order(["two"])])
+  print(first(memory, Order()).names.join(","))
+  print("{all(memory).len()} {twice(memory).orders[0].names.join(",")}")
+
+  let names = Names(["Laval", "Gatineau"])
+  print("{first(names, "none")} {all(names).join("+")}")
+  let chosen = once(if names.items.len() > 1 { Order(["many"]) } else { Order() })
+  print(chosen.names.join(","))
+}

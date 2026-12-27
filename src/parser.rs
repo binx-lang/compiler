@@ -1094,9 +1094,12 @@ impl Parser {
             };
             let span = start.to(self.prev_span());
             if self.at(&Tok::Question) || self.at(&Tok::Ternary) {
-                return Err(Diag::new("a function type cannot be optional", self.span()).help("a function parameter always gets a function: pass one that does nothing when there's nothing to do"));
+                return Err(Diag::new("an optional function type goes in parentheses", self.span()).help("write `(fn(Int) -> Int)?`: without them, the `?` would belong to what the function gives back"));
             }
             return Ok(TypeExpr::Fn(params, ret, span));
+        }
+        if self.at(&Tok::LParen) {
+            return self.type_in_parentheses();
         }
         let (mut name, mut span) = self.ident("for the type")?;
         if self.at(&Tok::Dot) {
@@ -1132,6 +1135,29 @@ impl Parser {
         } else {
             TypeExpr::Named(name, span)
         };
+        t = self.type_ending(t)?;
+        Ok(t)
+    }
+
+    /// `(fn(Int) -> Int)?`: a function that may be missing, or one that may
+    /// fail to be there (`!`). Only these need parentheses.
+    fn type_in_parentheses(&mut self) -> R<TypeExpr> {
+        let open = self.advance().span;
+        let t = self.type_expr()?;
+        self.expect(Tok::RParen, "to close the type's parentheses")?;
+        let span = open.to(self.prev_span());
+        let ends = [Tok::Question, Tok::Ternary, Tok::Bang, Tok::Coalesce];
+        if !matches!(t, TypeExpr::Fn(..)) || !ends.iter().any(|e| self.at(e)) {
+            return Err(Diag::new("this type doesn't need parentheses", span).help(format!(
+                "write `{}`: parentheses are for a function that may be missing, `(fn(Int) -> Int)?`",
+                t.written()
+            )));
+        }
+        self.type_ending(t)
+    }
+
+    /// The `?` and the `!` after a type.
+    fn type_ending(&mut self, mut t: TypeExpr) -> R<TypeExpr> {
         // In a type, a `?` with a space before it (`Int ?`) is still the
         // optional mark: a type never holds a short `if`.
         let question = |p: &Self| p.at(&Tok::Question) || p.at(&Tok::Ternary);
@@ -2584,17 +2610,23 @@ impl Parser {
     fn postfix_expr(&mut self) -> R<Expr> {
         let mut e = self.primary()?;
         loop {
-            if self.at(&Tok::LParen)
-                && matches!(
-                    e.kind,
-                    ExprKind::Index { .. } | ExprKind::Call { .. } | ExprKind::Method { .. }
-                )
-            {
-                return Err(Diag::new(
-                    "a function taken from a list, or returned by a call, can't be called directly yet",
-                    self.span(),
-                )
-                .help("store it in a variable first, then call that: `let check = rules[0]`, then `check(5)`"));
+            // `checks[0](5)`, `maker()(5)`
+            let gives = matches!(
+                e.kind,
+                ExprKind::Index { .. } | ExprKind::Call { .. } | ExprKind::Method { .. }
+            );
+            if gives && self.at(&Tok::LParen) {
+                self.advance();
+                let args = self.call_args()?;
+                let span = e.span.to(self.prev_span());
+                let kind = ExprKind::Method {
+                    name: crate::held::CALL.into(),
+                    name_span: e.span,
+                    recv: Box::new(e),
+                    args,
+                };
+                e = self.node(kind, span);
+                continue;
             }
             if self.eat(&Tok::Dot) {
                 let (name, name_span) = self.ident("after `.`")?;

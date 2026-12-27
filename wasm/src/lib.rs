@@ -33,6 +33,8 @@ mod fmt;
 mod frontend;
 #[path = "../../src/generics.rs"]
 mod generics;
+#[path = "../../src/held.rs"]
+mod held;
 #[path = "../../src/interfaces.rs"]
 mod interfaces;
 #[path = "../../src/ide.rs"]

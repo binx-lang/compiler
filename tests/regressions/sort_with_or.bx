@@ -1,0 +1,85 @@
+// `sort_with` with the way of C and PHP: the first key, or equal in it and
+// the next one. Each is held against the order it asks for, pair by pair, and
+// equal items must keep the order they had.
+
+type Order {
+  city: String
+  cents: Int
+  weight: Float
+  urgent: Bool
+  id: Int
+}
+
+let CITIES = ["Montreal", "Laval", "Gatineau", "Quebec"]
+
+fn orders(n: Int) -> List[Order] {
+  var out: List[Order] = []
+  var seed = 7
+  for i in 0..n {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    let r = seed / 65536
+    out.push(Order(CITIES[r % 4], r / 4 % 5, (r / 20 % 3).to_float() / 2.0, r / 60 % 2 == 0, i))
+  }
+  out
+}
+
+// How many neighbours are in the wrong order, by `before` or by their number.
+fn wrong(all: List[Order], before: fn(Order, Order) -> Bool) -> Int {
+  var n = 0
+  for i in 1..all.len() {
+    let a = all[i - 1]
+    let b = all[i]
+    if before(b, a) or (not before(a, b) and a.id > b.id) {
+      n += 1
+    }
+  }
+  n
+}
+
+fn two(a: Order, b: Order) -> Bool {
+  a.city < b.city or (a.city == b.city and a.cents > b.cents)
+}
+
+fn three(a: Order, b: Order) -> Bool {
+  a.weight > b.weight or a.weight == b.weight and a.city < b.city or a.weight == b.weight and a.city == b.city and a.cents < b.cents
+}
+
+fn nested(a: Order, b: Order) -> Bool {
+  a.cents < b.cents or (a.cents == b.cents and (a.city > b.city or (a.city == b.city and a.weight < b.weight)))
+}
+
+fn with_a_flag(a: Order, b: Order) -> Bool {
+  a.city < b.city or (a.city == b.city and (a.urgent and not b.urgent))
+}
+
+// The other way around, and a sum that could stop the program: called.
+fn other_ways(a: Order, b: Order) -> Bool {
+  b.city > a.city or (b.city == a.city and 100 / (a.cents + 1) < 100 / (b.cents + 1))
+}
+
+fn main() {
+  for n in [0, 1, 2, 7, 8, 9, 100, 1000] {
+    let list = orders(n)
+    var a = list
+    a.sort_with(two)
+    var b = list
+    b.sort_with(three)
+    var c = list
+    c.sort_with(nested)
+    var d = list
+    d.sort_with(with_a_flag)
+    var e = list
+    e.sort_with(other_ways)
+    // The same, written in place, with something from outside.
+    let k = list.len() + 1
+    var f = list
+    f.sort_with(fn(x, y) => x.cents * k < y.cents * k or (x.cents * k == y.cents * k and x.city < y.city))
+    let by_f = fn(x: Order, y: Order) => x.cents == y.cents ? x.city < y.city : x.cents < y.cents
+    print("{n}: {wrong(a, two)} {wrong(b, three)} {wrong(c, nested)} {wrong(d, with_a_flag)} {wrong(e, other_ways)} {wrong(f, by_f)}")
+  }
+  var a = orders(9)
+  a.sort_with(two)
+  for o in a {
+    print("{o.city} {o.cents} {o.id}")
+  }
+}

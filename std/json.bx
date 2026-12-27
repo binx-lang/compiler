@@ -159,10 +159,10 @@ private fn space_after(shape: Bytes, from: Int) -> Int {
   at
 }
 
-private fn must_be(kind: Int) -> String {
+private fn must_be(kind: Int, value: String) -> String {
   match kind {
     115 -> "must be text"
-    105 -> "must be a whole number"
+    105 -> not_an_int(value)
     102 -> "must be a number"
     100 -> "must be a number"
     98 -> "must be true or false"
@@ -170,6 +170,21 @@ private fn must_be(kind: Int) -> String {
     91 -> "must be a list"
     _ -> "must have fields of its own"
   }
+}
+
+// What's wrong with `text`, which isn't an Int: some are only too long.
+private fn not_an_int(text: String) -> String {
+  let below = text.starts_with("-")
+  let digits = if below { text.slice(1, text.len()) } else { text }
+  for i in 0..digits.len() {
+    if digits.byte(i) < 48 or digits.byte(i) > 57 {
+      return "must be a whole number"
+    }
+  }
+  if digits == "" {
+    return "must be a whole number"
+  }
+  below ? "is too small" : "is too big"
 }
 
 // Finds what is wrong in JSON that didn't fill a type: only used once it
@@ -213,7 +228,7 @@ private type JsonCheck {
       } else if nothing and kind != 63 {
         self.wrong[path] = "required"
       } else if not nothing and not fits_kind(kind, c, value) {
-        self.wrong[path] = must_be(kind)
+        self.wrong[path] = must_be(kind, value)
       }
       self.at = end
     }

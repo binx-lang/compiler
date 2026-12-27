@@ -918,7 +918,7 @@ private type Filler {
   private var fn one(self, kind: Int, name: String, text: String) {
     match scalar(kind, text) {
       some(json) -> self.out.push(json)
-      none -> self.wrong[dotted(name)] = must_be(kind)
+      none -> self.wrong[dotted(name)] = must_be(kind, text)
     }
   }
 
@@ -1072,10 +1072,10 @@ private fn scalar(kind: Int, text: String) -> String? {
   }
 }
 
-private fn must_be(kind: Int) -> String {
+private fn must_be(kind: Int, text: String) -> String {
   match kind {
     115 -> "must be text"
-    105 -> "must be a whole number"
+    105 -> not_an_int(text.trim())
     102 -> "must be a number"
     100 -> "must be a number"
     98 -> "must be true or false"
@@ -1083,6 +1083,21 @@ private fn must_be(kind: Int) -> String {
     91 -> "must be a list"
     _ -> "must have fields of its own"
   }
+}
+
+// What's wrong with `text`, which isn't an Int: some are only too long.
+private fn not_an_int(text: String) -> String {
+  let below = text.starts_with("-")
+  let digits = if below { text.slice(1, text.len()) } else { text }
+  for i in 0..digits.len() {
+    if digits.byte(i) < 48 or digits.byte(i) > 57 {
+      return "must be a whole number"
+    }
+  }
+  if digits == "" {
+    return "must be a whole number"
+  }
+  below ? "is too small" : "is too big"
 }
 
 // ---------------------------------------------------------------- uploads

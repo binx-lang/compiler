@@ -53,6 +53,7 @@ fn main() -> ! {
   show("after", read('{"city": "Laval", "lines": []} x'))
   show("empty", read(''))
   show("too big", read('{"city": "Laval", "lines": [{"sku": "a", "boxes": 99999999999999999999}]}'))
+  show("too small", read('{"city": "Laval", "lines": [{"sku": "a", "boxes": -99999999999999999999}]}'))
   show("deep", read("[".repeat(300)))
   show("by hand", by_hand('{"city": "Laval"}'))
   print(never_fails('{"city": "Laval"}'))

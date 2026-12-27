@@ -565,7 +565,7 @@ fn main() {
 - Every sort is **stable**: equal items keep the order they had.
 - Text is sorted byte by byte: capitals before small letters, and `é` after `z`. To mix capitals and small letters, sort by `t.name.lower()`.
 - A `Float` that is `NaN` goes last.
-- `key` and `before` can be called any number of times, in any order: they should only look at the items. When both sides of `before` read the same thing (`a.stops > b.stops`), BinX works it out once per item and sorts by that, so `sort_with` is then as fast as `sort_by`.
+- `key` and `before` can be called any number of times, in any order: they should only look at the items. When both sides of `before` read the same thing (`a.stops > b.stops`), BinX works it out once per item and sorts by that, so `sort_with` is then as fast as `sort_by`, also with a second thing for equal items (`a.city < b.city or (a.city == b.city and a.name < b.name)`).
 - `pop`, `first` and `last` don't exist for a list of optionals (`List[Int?]`), where `none` could be an item: use `len()` and `xs[i]`.
 
 **How fast?** On an Apple M1, sorting a million numbers takes 6.6 ms, against 13.4 ms for the faster of Rust's two sorts; a million texts take 24 to 27 ms, against 178 to 213 for Rust's `sort`. Short lists are ahead too, from 2 numbers up: 16 numbers take 36 ns against 130, and 100 take 0.5 µs against 0.57.
@@ -1747,7 +1747,29 @@ let summer = discount(15)
 print(summer(400))            // 340
 ```
 
-**In types and lists:** a field or a list item can hold a function (`test: fn(Int) -> Bool`, `List[fn(Int) -> Int]`). To call it, put it in a variable first: `let test = rule.test`, then `test(5)`. (Calling `rule.test(5)` or `checks[0](5)` directly is planned.)
+**In types and lists:** a field or a list item can hold a function (`test: fn(Int) -> Bool`, `List[fn(Int) -> Int]`). Call it where it is: `rule.test(5)`, `checks[0](5)`. What a call gives back can be called too: `discount(15)(400)`.
+
+**A function that may be missing** has its type in parentheses, then `?`:
+
+```binx
+type Options {
+  key: (fn(String) -> String)? = none
+}
+
+fn shown(text: String, o: Options) -> String {
+  match o.key {
+    some(f) -> f(text)
+    none -> text
+  }
+}
+
+fn main() {
+  print(shown("Laval", Options()))                          // Laval
+  print(shown("Laval", Options(key: fn(s) => s.upper())))   // LAVAL
+}
+```
+
+Without the parentheses, `fn(String) -> String?` is a function that gives back a `String?`. A function that may fail to be given is `(fn(Int) -> Int)!`.
 
 **What a closure costs:** one that uses nothing from outside costs exactly what a named function costs. One that copies variables makes one small object when it's created (the copies, plus where its code is), freed after its last use; each call then costs one extra memory read. A web handler written as a closure (`http.serve(8080, fn(req) => ...)`) is made once, when the server starts.
 

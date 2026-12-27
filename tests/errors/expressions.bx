@@ -191,6 +191,12 @@ fn double(n: Int) -> Int {
   n * 2
 }
 
+// case: `f` may be missing: it can't be called yet
+fn main() {
+  let f: (fn(Int) -> Int)? = none
+  print("{f(1)}")
+}
+
 // case: `n` is a value, not a function
 fn main() {
   let n = 1

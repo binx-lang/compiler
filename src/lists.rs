@@ -622,6 +622,8 @@ fn reads_copy(s: &Stmt) -> bool {
 ///
 ///   if a.stops != b.stops { return a.stops < b.stops }
 ///   a.name < b.name
+///
+///   a.stops < b.stops or (a.stops == b.stops and a.name < b.name)
 fn order_keys(chk: &Checked, params: &[String], body: &[Stmt]) -> Option<Vec<Key>> {
     match body {
         [s] => match &s.kind {
@@ -675,8 +677,51 @@ fn value_keys(chk: &Checked, params: &[String], e: &Expr) -> Option<Vec<Key>> {
             _ => None,
         };
     }
+    if let ExprKind::Binary(BinOp::Or, ..) = &e.kind {
+        return either_keys(chk, params, e);
+    }
     let (op, key) = compared(chk, params, e)?;
     matches!(op, BinOp::Lt | BinOp::Gt).then(|| vec![key])
+}
+
+/// The way of C and PHP: the first key, or equal in it and the second, and
+/// so on, with the rest in parentheses or as one more `or`:
+///
+///   a.city < b.city or (a.city == b.city and a.name < b.name)
+fn either_keys(chk: &Checked, params: &[String], e: &Expr) -> Option<Vec<Key>> {
+    let mut terms = Vec::new();
+    spread(BinOp::Or, e, &mut terms);
+    let mut keys = value_keys(chk, params, terms[0])?;
+    for term in &terms[1..] {
+        let mut parts = Vec::new();
+        spread(BinOp::And, term, &mut parts);
+        let next = parts.pop()?;
+        let none = |_: &str| None;
+        let equal = |(part, key): (&&Expr, &Key)| {
+            compared(chk, params, part)
+                .is_some_and(|(op, k)| op == BinOp::Eq && same_code(&k.value, &key.value, &none))
+        };
+        if parts.len() != keys.len() || !parts.iter().zip(&keys).all(equal) {
+            return None;
+        }
+        // As in `first_key`: worked out for every item now.
+        let more = value_keys(chk, params, next)?;
+        more.iter()
+            .all(|k| can_not_stop(&k.value))
+            .then(|| keys.extend(more))?;
+    }
+    Some(keys)
+}
+
+/// The parts of `a or b or c`, in order.
+fn spread<'a>(op: BinOp, e: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match &e.kind {
+        ExprKind::Binary(o, l, r) if *o == op => {
+            spread(op, l, out);
+            spread(op, r, out);
+        }
+        _ => out.push(e),
+    }
 }
 
 /// Items differing in `key` are ordered by `by`, which must be that same

@@ -24,6 +24,7 @@ If you've seen these words in other languages and never knew what they were for,
   - [Generic enums](#generic-enums)
   - [Asking something of `T`](#asking-something-of-t)
   - [Generic interfaces](#generic-interfaces)
+  - [Giving back the same type](#giving-back-the-same-type)
 - [Which one do I need?](#which-one-do-i-need)
 - [What it costs](#what-it-costs)
 - [What isn't there](#what-isnt-there)
@@ -542,6 +543,41 @@ fn main() {
   print(report(MemoryStore([Order("Montreal"), Order("Laval")])))
 }
 ```
+
+### Giving back the same type
+
+A function of an interface can give back the type that implements it, not only "something that can do this". Say it with a `T`, and ask for a type that does it with itself, `[T: Named[T]]`:
+
+```binx
+interface Named[T] {
+  fn named(self, name: String) -> T
+}
+
+type Order implements Named[Order] {
+  city: String
+  name: String = ""
+
+  fn named(self, name: String) -> Order {
+    Order(self.city, name)
+  }
+}
+
+fn numbered[T: Named[T]](items: List[T]) -> List[T] {
+  var out: List[T] = []
+  for item in items {
+    out.push(item.named("number {out.len() + 1}"))
+  }
+  out
+}
+
+fn main() {
+  for o in numbered([Order("Montreal"), Order("Laval")]) {
+    print("{o.city}: {o.name}")  // Montreal: number 1, then Laval: number 2
+  }
+}
+```
+
+`numbered` gives a `List[Order]`: the orders still have their city. It's what PHP's `static` is for.
 
 ## Which one do I need?
 

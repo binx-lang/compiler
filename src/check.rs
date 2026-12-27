@@ -12,6 +12,7 @@ use crate::ast::*;
 use crate::decimal::Dec;
 use crate::diag::{Diag, SourceMap, Span};
 use crate::generics::{self, Asked, Of, Templates, Wanted, ABSOLUTE};
+use crate::held;
 use crate::interfaces::{Case, Has, Inside, Put};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -151,6 +152,21 @@ fn contains_never(t: &Type) -> bool {
     }
 }
 
+/// `(fn(Int) -> Int)?`
+fn may_be_missing(t: &Type) -> bool {
+    matches!(t, Type::Opt(x) if matches!(**x, Type::Func(..)))
+}
+
+fn uncallable_yet(name: &str, at: Span) -> Diag {
+    Diag::new(
+        format!("`{name}` may be missing: it can't be called yet"),
+        at,
+    )
+    .help(format!(
+        "see whether it's there: `match {name} {{ some(f) -> f(...)  none -> ... }}`"
+    ))
+}
+
 /// Can a value of type `a` be used where `e` is expected?
 /// `Some(true)` means yes, after wrapping it into a boxed optional.
 pub fn compat(a: &Type, e: &Type) -> Option<bool> {
@@ -172,7 +188,7 @@ pub fn compat(a: &Type, e: &Type) -> Option<bool> {
         }
         // `[[]]` is a List[List[Int]].
         (Type::List(x), Type::List(y)) if compat(x, y) == Some(false) => Some(false),
-        (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit | Type::Func(..)) => {
+        (_, Type::Opt(inner)) if !matches!(a, Type::Opt(_) | Type::Unit) => {
             compat(a, inner).map(|_| needs_box(inner))
         }
         _ => None,
@@ -187,7 +203,7 @@ fn join2(a: &Type, b: &Type) -> Option<Type> {
         return Some(a.clone());
     }
     let none = Type::Opt(Box::new(Type::Never));
-    let plain = |t: &Type| !matches!(t, Type::Opt(_) | Type::Unit | Type::Never | Type::Func(..));
+    let plain = |t: &Type| !matches!(t, Type::Opt(_) | Type::Unit | Type::Never);
     if *a == none && plain(b) {
         return Some(Type::Opt(Box::new(b.clone())));
     }
@@ -1821,6 +1837,8 @@ struct Checker {
     /// body's last one, through `if` and `match`): a result there is
     /// returned as it is, not unwrapped and rebuilt.
     fn_tails: HashSet<usize>,
+    /// The branches just joined give a `!`, and one ends with nothing.
+    ends_missing: bool,
     /// `catch` expressions, and whether the value they handle is `!`.
     catches: Vec<(usize, bool)>,
     /// The pseudo-enum `error(...)` has before it meets a result type.
@@ -2048,6 +2066,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         drop_tails: Vec::new(),
         reserved_calls: Vec::new(),
         fn_tails: HashSet::new(),
+        ends_missing: false,
         catches: Vec::new(),
         err_any: 0,
         results: HashMap::new(),
@@ -2697,7 +2716,7 @@ impl Checker {
             Type::Chan(x) => format!("Channel[{}]", self.tn(x)),
             Type::Proc => "Process".into(),
             Type::Opt(x) if **x == Type::Never => "none".into(),
-            Type::Opt(x) => format!("{}?", self.tn(x)),
+            Type::Opt(x) => format!("{}?", crate::ast::grouped(self.tn(x))),
             Type::Func(ps, r) => {
                 let ps: Vec<String> = ps.iter().map(|p| self.tn(p)).collect();
                 match **r {
@@ -2732,7 +2751,7 @@ impl Checker {
         let name = if t == Type::Unit {
             "!".to_string()
         } else {
-            format!("{}!", self.tn(&t))
+            format!("{}!", crate::ast::grouped(self.tn(&t)))
         };
         self.enums.push(EnumInfo {
             name,
@@ -3494,7 +3513,7 @@ impl Checker {
             if known || self.unsettled(&a.value) {
                 continue;
             }
-            if let (ExprKind::Closure { .. }, TypeExpr::Fn(ps, ..)) = (&a.value.kind, ty) {
+            if let (ExprKind::Closure { .. }, TypeExpr::Fn(ps, ..)) = (&a.value.kind, ty.inside()) {
                 if !ps.iter().any(|p| generics::unknown(p, params, &found)) {
                     let known: Vec<Type> = found
                         .iter()
@@ -3536,7 +3555,10 @@ impl Checker {
         }
         // `each(prices, double)`: a generic function, for what's known by now.
         for (i, a) in args.iter().enumerate() {
-            let Some((_, ty @ TypeExpr::Fn(ps, ..))) = takes.get(i) else {
+            let Some((_, ty)) = takes.get(i) else {
+                continue;
+            };
+            let TypeExpr::Fn(ps, ..) = ty.inside() else {
                 continue;
             };
             let settled = a.name.is_some() || !self.unsettled(&a.value);
@@ -3558,6 +3580,12 @@ impl Checker {
             let t = self.expr(&a.value, true)?;
             self.learn(ty, &t, params, &mut found);
             self.prechecked.insert(a.value.id, t);
+        }
+        // `[T, S: Store[T]]`: what `S` implements tells what `T` is.
+        for (i, p) in params.iter().enumerate() {
+            if let (Some(needs @ TypeExpr::App(..)), Some(t)) = (&p.needs, found[i].clone()) {
+                self.learn(needs, &t, params, &mut found);
+            }
         }
         let mut given = Vec::new();
         for (p, t) in params.iter().zip(found) {
@@ -3775,7 +3803,17 @@ impl Checker {
             }
             (TypeExpr::App(name, given, _), Type::Struct(_) | Type::Enum(_)) => {
                 let same = |of: &str| generics::last(of) == generics::last(name);
-                if let Some((_, types)) = self.copy_of.get(t).filter(|(of, _)| same(of)) {
+                let mut types = self.copy_of.get(t).filter(|(of, _)| same(of));
+                // `Memory implements Store[Order]`, where a `Store[T]` goes:
+                // when it's the only `Store` it implements.
+                if types.is_none() {
+                    let its = self.implements.iter().filter(|(x, ..)| x == t);
+                    let mut its = its
+                        .filter_map(|(_, eid, _)| self.copy_of.get(&Type::Enum(*eid)))
+                        .filter(|(of, _)| same(of));
+                    types = its.next().filter(|_| its.next().is_none());
+                }
+                if let Some((_, types)) = types {
                     for (x, t) in given.iter().zip(types) {
                         self.learn(x, t, params, found);
                     }
@@ -4678,8 +4716,8 @@ impl Checker {
             let last = i + 1 == block.len();
             if let (true, Some(w), StmtKind::Expr(e)) = (last, &want, &stmt.kind) {
                 // A closure returned by a function returning a function.
-                if matches!(e.kind, ExprKind::Closure { .. }) && matches!(w, Type::Func(..)) {
-                    self.closure_want = Some(w.clone());
+                if matches!(e.kind, ExprKind::Closure { .. }) {
+                    self.closure_want = self.function_in(w);
                 }
                 if fill_call(e) || self.decodes_json(e) {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
@@ -4950,8 +4988,11 @@ impl Checker {
             }
             StmtKind::Spawn(call) => {
                 self.expr_result(call, true)?;
+                self.spawns_held(call);
                 match &self.callees[call.id] {
                     Some(Callee::Func { ext: false, .. }) => Ok(Type::Unit),
+                    // `spawn rule.test(5)`: a function by the next check.
+                    None if self.asked.held.contains_key(&call.id) => Ok(Type::Unit),
                     _ => Err(Diag::new("only your own functions can be spawned", call.span)
                         .help("write a function for the process to run, then `spawn that_function(args)`")),
                 }
@@ -5194,19 +5235,26 @@ impl Checker {
     }
 
     fn coerce(&mut self, e: &Expr, want: &Type, what: &str) -> R<()> {
-        if let Some(t) = self.prechecked.remove(&e.id) {
+        if let Some(mut t) = self.prechecked.remove(&e.id) {
+            // It told what `T` is: `once(Order())`, for a `Visit[T]`.
+            let into = if let Type::Opt(x) = want { x } else { want };
+            if let Type::Enum(eid) = into {
+                if self.interfaces.contains_key(eid) {
+                    self.into.insert(e.id, (*eid, false));
+                    t = self.in_interface(e, t);
+                    self.types[e.id] = t.clone();
+                }
+            }
             return self.fits(e, t, want, what);
         }
         self.want_copy(e, want);
         self.into_interface(e, want, false);
-        if matches!(e.kind, ExprKind::Closure { .. }) && matches!(want, Type::Func(..)) {
-            self.closure_want = Some(want.clone());
+        if matches!(e.kind, ExprKind::Closure { .. }) {
+            self.closure_want = self.function_in(want);
         }
         // `let checks: List[fn(Int) -> Bool] = [fn(x) => x > 0, ...]`.
         if let (ExprKind::List(_), Type::List(item)) = (&e.kind, want) {
-            if matches!(**item, Type::Func(..)) {
-                self.item_want = Some((**item).clone());
-            }
+            self.item_want = self.function_in(item);
         }
         if let (Some(args), Type::Opt(x)) = (self.json_decode_call(e), want) {
             if !matches!(**x, Type::Opt(_) | Type::Never) {
@@ -5221,6 +5269,14 @@ impl Checker {
         self.want_rows(e, want);
         let t = self.expr(e, true)?;
         self.fits(e, t, want, what)
+    }
+
+    /// The function type that a `want` asks for: itself, or what's inside a
+    /// `(fn(Int) -> Int)?` or a `(fn(Int) -> Int)!`.
+    fn function_in(&self, want: &Type) -> Option<Type> {
+        let want = self.result_of(want).unwrap_or(want);
+        let inner = if let Type::Opt(x) = want { x } else { want };
+        matches!(inner, Type::Func(..)).then(|| inner.clone())
     }
 
     /// The rest of `coerce`, for an expression already checked: `t` is its
@@ -5537,6 +5593,11 @@ impl Checker {
                 }
             };
             for (t, tail) in branches {
+                // `err(_) -> {}` beside `ok(_) -> save()`: it went well.
+                if tail.is_none() && *t == Type::Unit && self.result_of(&r) == Some(&Type::Unit) {
+                    self.ends_missing = true;
+                    continue;
+                }
                 if !self.fit_result(t, &r, *tail) {
                     return Err(Diag::new(
                         format!(
@@ -5697,6 +5758,9 @@ impl Checker {
             _ => self.num_want.take(),
         };
         let mut t = self.expr_inner(e, need_value)?;
+        if std::mem::take(&mut self.ends_missing) {
+            self.asked.ends.insert(e.id);
+        }
         if let Some(num) = num {
             self.types[e.id] = t.clone();
             let read = match num {
@@ -6132,8 +6196,11 @@ impl Checker {
             }
             ExprKind::Spawn(call) => {
                 self.expr_result(call, true)?;
+                self.spawns_held(call);
                 match &self.callees[call.id] {
                     Some(Callee::Func { ext: false, .. }) => Type::Proc,
+                    None if self.asked.held.contains_key(&call.id) => Type::Proc,
+                    None if self.asked.held.contains_key(&call.id) => Type::Proc,
                     _ => return Err(Diag::new(
                         "only your own functions can be spawned",
                         call.span,
@@ -6490,25 +6557,14 @@ impl Checker {
                         }
                         _ => &args[..],
                     };
-                    no_named(args)?;
-                    if args.len() != params.len() {
-                        return Err(Diag::new(
-                            format!(
-                                "`{name}` takes {} argument(s), but {} were given",
-                                params.len(),
-                                args.len()
-                            ),
-                            e.span,
-                        )
-                        .help("pass exactly the values its type lists, in order"));
-                    }
-                    for (i, (a, p)) in args.iter().zip(&params).enumerate() {
-                        self.coerce(&a.value, p, &format!("argument {} of `{name}`", i + 1))?;
-                    }
+                    self.value_args(name, &params, args, e.span)?;
                     self.callees[e.id] = Some(Callee::Indirect);
                     return Ok(ret);
                 }
-                if self.lookup(name).is_some() {
+                if let Some(v) = self.lookup(name) {
+                    if may_be_missing(&v.ty) {
+                        return Err(uncallable_yet(name, *name_span));
+                    }
                     return Err(Diag::new(
                         format!("`{name}` is a value, not a function"),
                         *name_span,
@@ -6567,6 +6623,9 @@ impl Checker {
                 let rt = self.expr(recv, true)?;
                 if fill_call(e) && self.tn(&rt) == "http.Request" {
                     return self.fill(e, name, *name_span, rt);
+                }
+                if let Some(held) = self.held(&rt, name) {
+                    return self.held_call(e, recv, &held, args);
                 }
                 match (name.as_str(), &rt) {
                     ("len", Type::Str | Type::Bytes | Type::List(_) | Type::Map(..)) => {
@@ -6892,23 +6951,6 @@ impl Checker {
                                 }
                                 None => help,
                             };
-                            // `rule.test(5)`, `test` being a field holding a function.
-                            if let Type::Struct(sid) = &rt {
-                                let field_fn = self.structs[*sid]
-                                    .fields
-                                    .iter()
-                                    .any(|(n, t)| n == name && matches!(t, Type::Func(..)));
-                                if field_fn {
-                                    let owner = short_text(recv).unwrap_or_else(|| "value".into());
-                                    return Err(Diag::new(
-                                        format!("`{name}` is a field holding a function, which can't be called directly yet"),
-                                        *name_span,
-                                    )
-                                    .help(format!(
-                                        "store it in a variable first, then call that: `let {name} = {owner}.{name}`, then `{name}(...)`"
-                                    )));
-                                }
-                            }
                             return Err(Diag::new(
                                 format!("{} has no method `{name}`", self.tn(&rt)),
                                 *name_span,
@@ -8115,6 +8157,91 @@ impl Checker {
         true
     }
 
+    /// What `rule.test(5)` calls, `test` being a field of the type of `rule`
+    /// that holds a function, or `checks[0](5)`: its type.
+    fn held(&self, recv: &Type, name: &str) -> Option<Type> {
+        if name == held::CALL {
+            return Some(recv.clone());
+        }
+        let Type::Struct(sid) = recv else {
+            return None;
+        };
+        let fields = &self.structs[*sid].fields;
+        let (_, t) = fields.iter().find(|(n, _)| n == name)?;
+        (matches!(t, Type::Func(..)) || may_be_missing(t)).then(|| t.clone())
+    }
+
+    /// Calls a function that isn't in a variable (held.rs).
+    fn held_call(&mut self, e: &Expr, recv: &Expr, held: &Type, args: &[Arg]) -> R<Type> {
+        let ExprKind::Method { name, .. } = &e.kind else {
+            unreachable!("only methods hold one")
+        };
+        let before = short_text(recv);
+        let shown = match before {
+            Some(b) if name == held::CALL => b,
+            Some(b) => format!("{b}.{name}"),
+            None if name == held::CALL => "this function".into(),
+            None => name.clone(),
+        };
+        let at = Span::to(
+            recv.span,
+            if name == held::CALL {
+                recv.span
+            } else {
+                e.span
+            },
+        );
+        if may_be_missing(held) {
+            return Err(uncallable_yet(&shown, at));
+        }
+        let Type::Func(params, ret) = held else {
+            return Err(Diag::new(
+                format!(
+                    "this is {}, not a function: it can't be called",
+                    self.tn(held)
+                ),
+                recv.span,
+            )
+            .help("remove the last `(...)` to use the value"));
+        };
+        self.value_args(&shown, params, args, e.span)?;
+        self.asked.held.insert(e.id, held.clone());
+        Ok((**ret).clone())
+    }
+
+    /// `spawn f(3)`, `f` being a variable: a call as `rule.test(3)` is.
+    fn spawns_held(&mut self, call: &Expr) {
+        let ExprKind::Call { name, .. } = &call.kind else {
+            return;
+        };
+        if matches!(self.callees[call.id], Some(Callee::Indirect)) {
+            if let Some(t) = self.lookup(name).map(|l| l.ty.clone()) {
+                self.asked.held.insert(call.id, t);
+                self.callees[call.id] = None;
+            }
+        }
+    }
+
+    /// The arguments of a call through a function value: in order, unnamed.
+    fn value_args(&mut self, name: &str, params: &[Type], args: &[Arg], span: Span) -> R<()> {
+        no_named(args)?;
+        if args.len() != params.len() {
+            return Err(Diag::new(
+                format!(
+                    "`{name}` takes {} argument(s), but {} were given",
+                    params.len(),
+                    args.len()
+                ),
+                span,
+            )
+            .help("pass exactly the values its type lists, in order"));
+        }
+        for (i, (a, p)) in args.iter().zip(params).enumerate() {
+            self.coerce(&a.value, p, &format!("argument {} of `{name}`", i + 1))?;
+        }
+        Ok(())
+    }
+
     /// A function named as a value (`http.serve(8080, route)`).
     fn fn_value(&mut self, e: &Expr, key: &str, shown: &str) -> R<Type> {
         let sig = &self.sigs[key];
@@ -8904,7 +9031,14 @@ fn short_text(e: &Expr) -> Option<String> {
             let parts: Option<Vec<String>> = items.iter().map(short_text).collect();
             format!("[{}]", parts?.join(", "))
         }
+        // `rule.test(5)`, as it was written.
+        ExprKind::Call { name, args, .. } if held::made(name) => {
+            format!("{}({})", short_text(&args[0].value)?, args_text(&args[1..]))
+        }
         ExprKind::Call { name, args, .. } => format!("{name}({})", args_text(args)),
+        ExprKind::Method {
+            recv, name, args, ..
+        } if name == held::CALL => format!("{}({})", short_text(recv)?, args_text(args)),
         ExprKind::Method {
             recv, name, args, ..
         } => format!("{}.{name}({})", short_text(recv)?, args_text(args)),

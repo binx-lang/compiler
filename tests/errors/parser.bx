@@ -139,8 +139,12 @@ extern fn double(n: Int) -> Int
 // case: expected `fn`, `type`, `enum`, `let` or `import` at the top level, found `print`
 print("hi")
 
-// case: a function type cannot be optional
+// case: an optional function type goes in parentheses
 fn f(g: fn(Int)?) {
+}
+
+// case: this type doesn't need parentheses
+fn f(g: (Int)?) {
 }
 
 // case: `Int` does not take a type argument

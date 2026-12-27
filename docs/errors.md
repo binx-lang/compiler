@@ -176,25 +176,25 @@ error: the closure must return Int, but its body ends with a value of type Strin
   = help: the last expression of a function is its result; every `if` used as a result needs an `else`
 ```
 
-### a function taken from a list, or returned by a call, can't be called directly yet
+### this is Int, not a function: it can't be called
 
 ```binx
 fn main() {
-  let checks = [fn(n: Int) => n > 0, fn(n: Int) => n < 100]
-  print(checks[0](5))
+  let ages = [18, 65]
+  print(ages[0](5))
 }
 ```
 
 ```text
-error: a function taken from a list, or returned by a call, can't be called directly yet
- --> app.bx:3:18
+error: this is Int, not a function: it can't be called
+ --> app.bx:3:9
   |
-3 |   print(checks[0](5))
-  |                  ^
-  = help: store it in a variable first, then call that: `let check = rules[0]`, then `check(5)`
+3 |   print(ages[0](5))
+  |         ^^^^^^^
+  = help: remove the last `(...)` to use the value
 ```
 
-### `test` is a field holding a function, which can't be called directly yet
+### `adult.test` takes 1 argument(s), but 2 were given
 
 ```binx
 type Rule {
@@ -204,17 +204,57 @@ type Rule {
 
 fn main() {
   let adult = Rule("adult", fn(age) => age >= 18)
-  print(adult.test(20))
+  print(adult.test(20, 21))
 }
 ```
 
 ```text
-error: `test` is a field holding a function, which can't be called directly yet
- --> app.bx:8:15
+error: `adult.test` takes 1 argument(s), but 2 were given
+ --> app.bx:8:9
   |
-8 |   print(adult.test(20))
-  |               ^^^^
-  = help: store it in a variable first, then call that: `let test = adult.test`, then `test(...)`
+8 |   print(adult.test(20, 21))
+  |         ^^^^^^^^^^^^^^^^^^
+  = help: pass exactly the values its type lists, in order
+```
+
+### `rule.test` may be missing: it can't be called yet
+
+```binx
+type Rule {
+  test: (fn(Int) -> Bool)? = none
+}
+
+fn main() {
+  let rule = Rule()
+  print(rule.test(20))
+}
+```
+
+```text
+error: `rule.test` may be missing: it can't be called yet
+ --> app.bx:7:9
+  |
+7 |   print(rule.test(20))
+  |         ^^^^^^^^^^^^^
+  = help: see whether it's there: `match rule.test { some(f) -> f(...)  none -> ... }`
+```
+
+### `rules[0](5)` gives Int, and nothing uses it
+
+```binx
+fn main() {
+  let rules = [fn(n: Int) => n + 1]
+  rules[0](5)
+}
+```
+
+```text
+error: `rules[0](5)` gives Int, and nothing uses it
+ --> app.bx:3:3
+  |
+3 |   rules[0](5)
+  |   ^^^^^^^^^^^
+  = help: keep it (`let answer = rules[0](5)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = rules[0](5)`
 ```
 
 ## Databases
@@ -2483,6 +2523,24 @@ error: `f` takes 1 argument(s), but 2 were given
 3 |   print(f(1, 2))
   |         ^^^^^^^
   = help: pass exactly the values its type lists, in order
+```
+
+### `f` may be missing: it can't be called yet
+
+```binx
+fn main() {
+  let f: (fn(Int) -> Int)? = none
+  print("{f(1)}")
+}
+```
+
+```text
+error: `f` may be missing: it can't be called yet
+ --> app.bx:3:11
+  |
+3 |   print("{f(1)}")
+  |           ^
+  = help: see whether it's there: `match f { some(f) -> f(...)  none -> ... }`
 ```
 
 ### `n` is a value, not a function
@@ -9941,7 +9999,7 @@ error: expected `fn`, `type`, `enum`, `let` or `import` at the top level, found 
   = help: code runs inside functions: put it in `fn main() {` ... `}`
 ```
 
-### a function type cannot be optional
+### an optional function type goes in parentheses
 
 ```binx
 fn f(g: fn(Int)?) {
@@ -9949,12 +10007,28 @@ fn f(g: fn(Int)?) {
 ```
 
 ```text
-error: a function type cannot be optional
+error: an optional function type goes in parentheses
  --> app.bx:1:16
   |
 1 | fn f(g: fn(Int)?) {
   |                ^
-  = help: a function parameter always gets a function: pass one that does nothing when there's nothing to do
+  = help: write `(fn(Int) -> Int)?`: without them, the `?` would belong to what the function gives back
+```
+
+### this type doesn't need parentheses
+
+```binx
+fn f(g: (Int)?) {
+}
+```
+
+```text
+error: this type doesn't need parentheses
+ --> app.bx:1:9
+  |
+1 | fn f(g: (Int)?) {
+  |         ^^^^^
+  = help: write `Int`: parentheses are for a function that may be missing, `(fn(Int) -> Int)?`
 ```
 
 ### `Int` does not take a type argument

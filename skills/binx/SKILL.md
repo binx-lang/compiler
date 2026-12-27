@@ -274,7 +274,7 @@ More:
 - **Attributes of a package (marks):** `#[Mark] type Model { table: String = "" }` declares `#[Model(table: "orders")]`; `extend #[Model] { fn find(id: Int) -> Self! { ... } }` adds `Order.find(1)` to every type with it. Inside, `Self` is the type: `Self.table`, `Self.columns`, `Self.plural`, `for f in Self.fields { f.name, f.value, f.has(Label), f.get(Label).text }`. All fixed when it compiles (`docs/attributes.md`).
 - **Methods for a type that isn't yours:** `extend http.Request { fn expects_json(self) -> Bool { ... } }` at the top level; files that import that module can call them. It only adds, never replaces. `private type` and `private enum` keep a type to its file.
 - **Interfaces:** `interface Cache { fn get(self, key: String) -> String?! }`, `type FileCache implements Cache { ... }`, `extend redis.Client implements Cache { ... }`; then `Cache` is a type (`fn f(c: Cache)`, `List[Cache]`). A function with a body in the interface is there for every type, which may write its own. `match` can't ask which type it is; it has no fields.
-- **Generics:** `type Page[T] { items: List[T] }`, `enum Found[T] { ... }`, `fn first_or[T](items: List[T], fallback: T) -> T`. The types are never written in a call: they come from the values, or from where the result goes (`let p: Page[Int] = Page([])`). To do more than store or compare a `T`: `[T: Number]` (calculate), `[T: Ordered]` (sort, `<`, put in text), `[K: Key]` (Map key), `[T: Priced]` (your interface). `docs/generics-and-interfaces.md`.
+- **Generics:** `type Page[T] { items: List[T] }`, `enum Found[T] { ... }`, `fn first_or[T](items: List[T], fallback: T) -> T`. The types are never written in a call: they come from the values, or from where the result goes (`let p: Page[Int] = Page([])`). To do more than store or compare a `T`: `[T: Number]` (calculate), `[T: Ordered]` (sort, `<`, put in text), `[K: Key]` (Map key), `[T: Priced]` (your interface), `[T: Named[T]]` (a function that gives back the same type). `docs/generics-and-interfaces.md`.
 - **No classes, no inheritance:** use types with methods, interfaces, enums, functions and closures.
 
 ## Errors: results, not exceptions
@@ -361,7 +361,7 @@ fn main() {
 - `fn(x: Int) => expr`, or a block `fn(x: Int) -> Int { ... }`. Parameter types can be left out when the closure goes to a parameter, a typed `let`, a typed list or a function's result: `keep(xs, fn(x) => x > min)`. Elsewhere write them.
 - It **copies** the variables it uses when it's made. Changing them inside (`total += x`, `xs.push(x)`) is an error: return the new value instead. Later changes outside don't reach it.
 - A `return` inside needs the result type written: `fn(n: Int) -> String { ... }`.
-- A function in a field or list is called through a variable: `let test = rule.test`, then `test(5)` (not `rule.test(5)` or `checks[0](5)`, not supported yet).
+- A function in a field or a list is called where it is: `rule.test(5)`, `checks[0](5)`, `maker()(5)`. One that may be missing is `test: (fn(Int) -> Bool)? = none`, with the parentheses: `match rule.test { some(f) -> f(5)  none -> true }`.
 - Closures can go to other processes (`spawn worker(fn(s) => s + suffix, out)`): the copies go with them.
 
 ## Types, enums, optionals and methods

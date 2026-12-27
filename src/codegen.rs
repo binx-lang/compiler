@@ -3186,6 +3186,10 @@ impl<'a> Gen<'a> {
                 };
                 self.load_addr("x0", &format!("Lfnobj{i}"));
             }
+            // Given back by a `-> (fn(Int) -> Int)!`.
+            if let Some(sid) = self.chk.okwrap[e.id] {
+                self.wrap_in(sid);
+            }
             return;
         }
         self.expr_inner(e, want);

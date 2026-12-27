@@ -1,0 +1,42 @@
+inner
+go: fine
+inner
+print_it: fine
+inner
+other_order: fine
+inner
+an_if: fine
+inner
+an_empty_if: fine
+go: fine
+handled no 1
+print_it: fine
+other_order: fine
+an_if: fine
+an_empty_if: fine
+optional: fine
+inner
+optional: fine
+caught_unit: fine
+caught: fine
+inner
+counts: fine
+inner
+loops: fine
+middle: failed, stop 1
+inner
+caught_unit: fine
+inner
+caught: fine
+counts: fine
+0
+1
+loops: fine
+after
+middle: fine
+both: one, stop 2
+fine
+ok
+stop 1
+ok
+closure: stop 3
