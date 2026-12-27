@@ -1,0 +1,46 @@
+/*
+  meanwhile.bx: two processes send a number back and forth while a third
+  one waits for the disk. Run with BINX_WORKERS=1.
+*/
+
+import fs
+import time
+
+fn echo(ask: Channel[Int], answer: Channel[Int]) {
+  for n in ask {
+    answer.send(n)
+  }
+}
+
+// How many answers came, until it is over.
+fn talk(ask: Channel[Int], answer: Channel[Int], over: Channel[Int], turns: Channel[Int]) {
+  var n = 0
+  while (over.receive_within(0).value() ?? 0) == 0 {
+    ask.send(n)
+    let _ = answer.receive()
+    n += 1
+  }
+  turns.send(n)
+}
+
+fn main() -> ! {
+  let ask: Channel[Int] = channel(1)
+  let answer: Channel[Int] = channel(1)
+  let over: Channel[Int] = channel(1)
+  let turns: Channel[Int] = channel(1)
+  spawn echo(ask, answer)
+  spawn talk(ask, answer, over, turns)
+
+  let f = fs.create("{fs.temp_dir()}/log.txt")
+  let start = time.now().ns
+  for i in 0..20 {
+    f.write_line("{i}")
+    f.sync()
+  }
+  let us = (time.now().ns - start) / 1000
+  over.send(1)
+
+  // An answer takes less than a microsecond or two: one in 200 is plenty.
+  let n = turns.receive() ?? 0
+  print(n > us / 200 ? "they did" : "{n} answers in {us} us")
+}

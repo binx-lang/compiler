@@ -128,6 +128,7 @@ fn main() {
 | `file.write_block(data) -> !` | Writes Bytes (buffered) |
 | `file.seek(pos) -> !` | The next read starts `pos` bytes from the file's start. To split a big file across processes, each reading its own part (see `os.cores`). Not for gzip files, which can only be read from their start. |
 | `file.write_line(line) -> !` | Writes `line` and `\n` |
+| `file.sync() -> !` | Waits until everything written so far is [really on the disk](#safe-from-a-power-cut-sync) |
 | `file.close() -> !` | Writes what's left and closes. A written file is only complete after `close`. |
 
 **Folders and information**
@@ -140,11 +141,37 @@ fn main() {
 | `fs.list(path) -> List[String]!` | The names in a folder, sorted |
 | `fs.make_dir(path) -> !` | Creates a folder and any missing folders above it |
 | `fs.rename(from, to) -> !` | Gives a file or folder another name, on the same disk. A file already at `to` is replaced in one step: write to another name, then rename, and nobody reads half a file |
+| `fs.sync(path) -> !` | The same as `file.sync()`, for a file by its name; for a folder, the names in it are [really on the disk](#safe-from-a-power-cut-sync) |
 | `fs.remove(path) -> !` | Removes a file or an empty folder |
 | `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched. `/`, `.` and `..` are refused. |
 | `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for. It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
 
 **Errors say what happened**, in the error's `message`: `could not open "data.csv": no such file or folder`, `could not remove "out": the folder is not empty`, `could not create "/etc/app.log": permission denied`. Each is a result (`T!`), so the compiler won't let you ignore one. Their kind is `Failed`, also when the file doesn't exist: to answer 404 in a web server, ask `fs.exists(path)` first.
+
+<a id="safe-from-a-power-cut-sync"></a>**Safe from a power cut: `sync`.** What a program writes stays in the system's memory for some seconds before it goes to the disk. If the program crashes, nothing is lost. If the power goes, those seconds are. `sync` waits until the disk really has it:
+
+```binx
+import fs
+
+// Keeps the settings: after a power cut, the old ones are there or the new
+// ones, whole.
+fn keep(folder: String, settings: String) -> ! {
+  let f = fs.create("{folder}/settings.new")
+  f.write_text(settings)
+  f.sync()                                                       // the content
+  f.close()
+  fs.rename("{folder}/settings.new", "{folder}/settings.json")
+  fs.sync(folder)                                                // the new name
+}
+
+fn main() -> ! {
+  let folder = fs.temp_dir()
+  keep(folder, "\{\"city\": \"Montreal\"\}")
+  print(fs.read("{folder}/settings.json"))
+}
+```
+
+The disk takes some milliseconds for each `sync` (about 5 on a Mac's), and other processes run meanwhile. So write many lines, then `sync` once. When it fails, treat the file as lost: the disk doesn't say which part it has, and every later `sync` of that open file fails too. A database does all this for you.
 
 **gzip is built in.** `fs.open` and `fs.read` recognise gzip by its first bytes (not by the name), including files of several gzip parts such as the `bgzip` files used for sequencing data (`.fastq.gz`, `.vcf.gz`). The data's checksum is verified: a damaged file gives `its checksum doesn't match: the data is damaged`, and a cut-off one `the file ends too early (it is truncated)`, never silently wrong data. To write gzip, use [`gzip.compress`](#gzip) and `fs.write_bytes`. Zstandard, LZ4, Snappy and ZIP are [packages](packages.md).
 

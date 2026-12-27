@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,8 @@
 // ---------------------------------------------------------------- errors
 
 int bx_sandbox_on(void);
+int bx_sim_on(void);         // sched.c
+void bx_net_close(int64_t h); // runtime.c
 
 static const char *reason(int e) {
     // Refused by binx.json's sandbox (Linux says EACCES, macOS EPERM).
@@ -832,6 +835,7 @@ typedef struct {
     unsigned char *buf;
     size_t pos, len, cap;
     size_t written; // so far, when `write_to` last emptied `buf`
+    int lost;       // a sync failed: the disk may lack part of it
     int eof;
     // The last block `read_block` returned, kept (one reference) so the
     // next call can refill it in place when the program has let go of it:
@@ -1184,6 +1188,117 @@ int64_t bx_fs_close(int64_t h) {
     file_free(f);
     bx_unlock(&file_locks[fd]);
     return ok;
+}
+
+// ---------------------------------------------------------------- really on the disk
+//
+// The system keeps what's written in memory and puts it on the disk when it
+// suits it: seconds later. A power cut in between loses it. `sync` waits
+// until it's there, which takes the disk milliseconds: a thread of its own
+// waits for that and answers through a pipe, and the process waits for the
+// pipe as for a socket (which is also what closes it if the process ends).
+
+typedef struct {
+    int fd, answer;
+} Sync;
+
+// 0, or why it isn't on the disk.
+static int sync_fd(int fd) {
+#ifdef F_FULLFSYNC
+    // On macOS, fsync leaves it in the disk's own memory. (Some disks, as on
+    // a network, only know fsync.)
+    if (fcntl(fd, F_FULLFSYNC) == 0) return 0;
+#endif
+    int r;
+    do r = fsync(fd);
+    while (r < 0 && errno == EINTR);
+    return r < 0 ? errno : 0;
+}
+
+static void *sync_thread(void *arg) {
+    Sync *s = arg;
+    int why = sync_fd(s->fd);
+    // An answer nobody waits for any more is lost: its signal is blocked.
+    ssize_t n = write(s->answer, &why, sizeof why);
+    (void)n;
+    close(s->fd);
+    close(s->answer);
+    free(s);
+    return NULL;
+}
+
+// Starts it for `fd`, which it closes. Where the answer comes from, or -1.
+static int64_t sync_start(int fd, const char *path) {
+    int p[2];
+    Sync *s = malloc(sizeof *s);
+    if (!s) bx_fatal("out of memory");
+    if (fd < 0 || pipe(p) < 0) {
+        set_errno("sync", path, errno);
+        if (fd >= 0) close(fd);
+        free(s);
+        return -1;
+    }
+    *s = (Sync){fd, p[1]};
+    fcntl(p[0], F_SETFD, FD_CLOEXEC);
+    fcntl(p[1], F_SETFD, FD_CLOEXEC);
+    fcntl(p[0], F_SETFL, O_NONBLOCK);
+    bx_fd_register(p[0]);
+    sigset_t all, old;
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old); // signals go to the workers
+    pthread_t t;
+    // Under the simulator right here: how long the real disk takes can't
+    // change what a seed does. (And when there's no thread to be had.)
+    if (bx_sim_on() || pthread_create(&t, NULL, sync_thread, s) != 0) sync_thread(s);
+    else pthread_detach(t);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    return bx_fd_handle(p[0]);
+}
+
+// file.sync, in two steps: what's buffered goes to the system, and the disk
+// is asked.
+int64_t bx_fs_sync_file(int64_t h) {
+    clear_err();
+    File *f = file_of(h, 1);
+    if (!f) return -1;
+    int64_t from = -1;
+    // Linux tells of a lost write once, and says yes the next time.
+    if (f->lost) set_err("sync", f->path, "an earlier sync failed, and part of it may be lost");
+    else if (flush(f) == 0) from = sync_start(fcntl(f->fd, F_DUPFD_CLOEXEC, 0), f->path);
+    file_done(f);
+    return from;
+}
+
+// fs.sync: a file or a folder by its name.
+int64_t bx_fs_sync_path(const BxStr *path) {
+    clear_err();
+    char p[1024];
+    if (!cpath(path, p, sizeof p, "sync")) return -1;
+    return sync_start(open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK), p);
+}
+
+// Under the simulator the process waits a (simulated) millisecond, so a seed
+// also tries what the others do meanwhile.
+int64_t bx_fs_sync_simulated(void) { return bx_sim_on(); }
+
+// The disk's answer: 1 it's there, 0 it isn't, -1 not yet: park, and ask
+// again. `h` is the file, -1 for a path.
+int64_t bx_fs_sync_end(int64_t from, int64_t h, const BxStr *path) {
+    clear_err();
+    int64_t fd = bx_fd_of(from);
+    int why;
+    while (read((int)fd, &why, sizeof why) != sizeof why)
+        if (bx_fd_wait(fd, 0)) return -1;
+    bx_net_close(from);
+    if (!why) return 1;
+    File *f = file_of(h, 1); // none for a path, or if it was closed meanwhile
+    if (f) {
+        f->lost = 1;
+        file_done(f);
+    }
+    if (why == EINVAL || why == ENOTSUP) set_err("sync", path->data, "it isn't kept on a disk");
+    else set_errno("sync", path->data, why);
+    return 0;
 }
 
 // The whole file. NULL on an error.
