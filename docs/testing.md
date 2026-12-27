@@ -101,7 +101,7 @@ fn test_the_lines_of_an_order() {
       ] (at order_test.bx:5)
 ```
 
-A value longer than 80 columns gets one line per item, and a [`#[Sensitive]`](attributes.md) field shows as `[hidden]`. `assert_eq(names, [])` checks for an empty list. An optional needs a default first: `assert_eq(names.first() ?? "", "Ana")`.
+A value longer than 80 columns gets one line per item, and a [`#[Sensitive]`](attributes.md) field shows as `[hidden]`. `assert_eq(names, [])` checks for an empty list. An optional is compared as it is, with a value, `none` or another optional: `assert_eq(names.first(), "Ana")`, `assert_eq(find(7), none)`.
 
 `assert`, `assert_eq` and `panic` aren't only for tests. They work in any BinX program, and a failure stops only the process it happens in, like any other panic. An `assert` with a plain message inside a fast number-crunching function costs one comparison: the function keeps its full speed.
 

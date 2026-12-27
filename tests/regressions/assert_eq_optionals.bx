@@ -1,0 +1,61 @@
+/*
+  `assert_eq` compares an optional with a value, with `none`, and with another
+  optional. A test had to write `xs.first() ?? 0`, which hides a `none`.
+*/
+
+type Line {
+  item: String
+  cents: Decimal
+}
+
+enum Status {
+  Paid
+  Late(days: Int)
+}
+
+fn find(id: Int) -> Line? {
+  id == 1 ? Line("latte", 5.25) : none
+}
+
+fn status(n: Int) -> Status? {
+  n == 0 ? none : Late(n)
+}
+
+fn nothing() -> String? {
+  none
+}
+
+fn half(ok: Bool) -> Float? {
+  ok ? 0.5 : none
+}
+
+fn price(ok: Bool) -> Decimal? {
+  ok ? 5.25 : none
+}
+
+fn same[T](got: T?, want: T?) {
+  assert_eq(got, want)
+}
+
+fn main() {
+  let xs = [5, 6]
+  let empty: List[Int] = []
+  assert_eq(xs.first(), 5)
+  assert_eq(5, xs.first())
+  assert_eq(empty.first(), none)
+  assert_eq(none, empty.first())
+  assert_eq(xs.first(), xs.first())
+  assert_eq(nothing(), none)
+  assert_eq(["a"].last(), "a")
+  assert_eq(find(1), Line("latte", 5.25))
+  assert_eq(find(2), none)
+  assert_eq(status(3), Late(3))
+  assert_eq(status(0), none)
+  assert_eq(half(true), 0.5)
+  assert_eq(price(true), 5.25)
+  assert_eq(price(false), none)
+  let note: String? = none
+  assert_eq(note, none)
+  same([1.5].first(), [1.5].last())
+  print("all equal")
+}

@@ -7,6 +7,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Language
 
 - **Changing a value inside a Map or a list no longer copies it**: `var lines = by_city[city] ?? []`, `lines.push(order)`, `by_city[city] = lines` takes the list out and puts it back. Grouping 40,000 values took 17 seconds, and takes 1 ms. The same for a function that starts with `var out = xs`: 40,000 calls of `m = put(m, k)` went from 15 seconds to 1 ms. ([how it works](docs/memory.md))
+- **`assert_eq` compares optionals** ([docs](docs/testing.md)): `assert_eq(xs.first(), 5)`, `assert_eq(find(7), none)`. A test had to write `xs.first() ?? 0`, which hides a `none`.
 - **What a process forgot to close is closed when it ends** ([docs](docs/concurrency.md#crashes-stay-inside-their-process)), also when it ends normally: connections and files it opened and never handed on. They stayed open until the program ended, and what was written to such a file only reached it then.
 - **Under a seed, timers go off while another process computes**: a 30 ms limit took 9,940 virtual ms.
 - **A constant of another file** that is a list or a Map (`names.CITIES.contains(x)`) was made again at each use and never freed. It's made once, as one of the file itself.

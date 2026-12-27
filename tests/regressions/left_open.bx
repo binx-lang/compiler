@@ -1,3 +1,4 @@
+// native
 /*
   What a process opened and forgot to close is closed when it ends, also when
   it ends normally. What it handed on stays open: by a channel, by `spawn`,

@@ -54,7 +54,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
 - **Refused:** null and nil (BinX has no null). **Reserved for later** (can't be names): as, const, defer, impl, is, macro, pub, select, trait, unsafe, where, yield. **Not in BinX, on purpose:** class, try, throw, async, await, goto, `;`, `$`, `===`.
 - **Operators:** `+ - * / %` (integers divide whole), `== != < > <= >=` (numbers and text; text goes byte by byte, capitals first; `==` also compares lists, Maps, types and enums, but not a `T?`), `and or not`, `+= -= *= /= %=`, `++` and `--` as statements (`n++`), `??` (default for a missing value), `cond ? a : b` (spaces around `?`), `0..n` (n left out), `"{expr}"` inside strings.
 - **Comments:** `//` and `/* */`. `#` starts an attribute like `#[Sensitive]`; `@inline` above a function is a compiler setting.
-- **Tests:** in a file named `*_test.bx`, functions named `test_...`, with `assert_eq(a, b)` and `assert(cond)`; one that calls failing functions is `fn test_x() -> ! { ... }`. Run them with `binx test`.
+- **Tests:** in a file named `*_test.bx`, functions named `test_...`, with `assert_eq(a, b)` (whole lists, types and optionals too: `assert_eq(xs.first(), 5)`, `assert_eq(find(7), none)`) and `assert(cond)`; one that calls failing functions is `fn test_x() -> ! { ... }`. Run them with `binx test`.
 
 Every construct in one program (it compiles and runs; each comment shows what it prints):
 
