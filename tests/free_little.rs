@@ -108,21 +108,27 @@ fn letting_go_faster_than_freeing() {
     );
 }
 
-/// On one core, another process waited 12 ms while a million values were
-/// freed. The best of a few tries: this computer may be busy.
+/// The longest another process waited, in microseconds, on one core: the best
+/// of a few tries, since this computer may be busy.
+fn longest_wait(settings: &str) -> i64 {
+    let exe = build("wait", settings);
+    let one = || -> i64 { text(&run(&exe, "1").stdout).trim().parse().unwrap() };
+    let best = (0..5).map(|_| one()).min().unwrap();
+    let _ = std::fs::remove_dir_all(exe.parent().unwrap());
+    best
+}
+
+/// Freed all at once, a million values made another process wait 12 ms; little
+/// by little, 0.1. Compared on the same computer: a slow one, or one that
+/// counts coverage, is slower at both.
 #[test]
 fn another_process_gets_its_turn() {
-    let exe = build("wait", "");
-    let mut best = i64::MAX;
-    for _ in 0..8 {
-        let us: i64 = text(&run(&exe, "1").stdout).trim().parse().unwrap();
-        best = best.min(us);
-        if best < 2_000 {
-            break;
-        }
-    }
-    assert!(best < 2_000, "it waited {best} us");
-    let _ = std::fs::remove_dir_all(exe.parent().unwrap());
+    let at_once = longest_wait("\"free_at_once\": 1000000000");
+    let little = longest_wait("");
+    assert!(
+        little * 4 < at_once,
+        "it waited {little} us, and {at_once} us when all is freed at once"
+    );
 }
 
 #[test]
