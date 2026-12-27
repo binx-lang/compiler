@@ -21,6 +21,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |
 | [The promise: your code keeps working](stability.md) | What never breaks when you update BinX, how editions work, and what the promise doesn't cover |
 | [For systems that can't fail](critical-systems.md) | What BinX guarantees for payment, control, telecom or medical software: memory, real-time, the boundary with C, supply chain, compatibility, and the gaps |
+| [Critical mode](critical-mode.md) | `"critical": true` in `binx.json`: loops, waits, queues and memory all need a limit, and code that breaks a rule isn't built |
 | [How memory works](memory.md) | No garbage collector: reference counting, copy-on-write, what it costs, and how it compares with Rust, Swift, Go and Erlang |
 | [Testing](testing.md) | `binx test`, `assert`, `assert_eq` and `panic` |
 | [The sandbox](sandbox.md) | `"sandbox"` in `binx.json`: the operating system stops the program from doing more than it declared (other files, the network, starting other programs). `"strict_network"`: the only servers it may connect to |

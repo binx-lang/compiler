@@ -60,8 +60,17 @@ pub struct Has {
 pub struct Put {
     /// The case it goes in, by its qualified name (`Cache#FileCache`).
     pub case: String,
-    /// It's a `FileCache?`, where a `Cache?` goes.
-    pub optional: bool,
+    pub inside: Inside,
+}
+
+/// Where the value is, in what's given.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Inside {
+    Nothing,
+    /// A `FileCache?`, where a `Cache?` goes.
+    Optional,
+    /// A `FileCache!`, where a `Cache!` goes.
+    Result,
 }
 
 /// The name that a function with a body keeps when a type has its own.
@@ -242,14 +251,14 @@ pub fn put(prog: &mut Program, all: &HashMap<usize, Put>, next_id: &mut usize) {
             name_span: span,
             args: vec![Arg { name: None, value }],
         };
-        if !put.optional {
+        if put.inside == Inside::Nothing {
             e.kind = into(value);
             return;
         }
-        // `match value { some($v) -> Case($v)  none -> none }`
+        // `match value { some($v) -> Case($v)  none -> none }`, or
+        // `match value { ok($v) -> Case($v)  err($e) -> $reraise($e) }`
         let held = node(ExprKind::Var("$v".into()));
         let held = node(into(held));
-        let none = node(ExprKind::None);
         let arm = |pat: Pattern, e: Expr| Arm {
             pat,
             pat_span: span,
@@ -258,12 +267,30 @@ pub fn put(prog: &mut Program, all: &HashMap<usize, Put>, next_id: &mut usize) {
                 span,
             }],
         };
-        e.kind = ExprKind::Match {
-            scrut: Box::new(value),
-            arms: vec![
+        let arms = if put.inside == Inside::Optional {
+            let none = node(ExprKind::None);
+            vec![
                 arm(Pattern::Some("$v".into()), held),
                 arm(Pattern::None, none),
-            ],
+            ]
+        } else {
+            let failed = node(ExprKind::Var("$e".into()));
+            let again = node(ExprKind::Call {
+                name: "$reraise".into(),
+                name_span: span,
+                args: vec![Arg {
+                    name: None,
+                    value: failed,
+                }],
+            });
+            vec![
+                arm(Pattern::Case("ok".into(), vec!["$v".into()]), held),
+                arm(Pattern::Case("err".into(), vec!["$e".into()]), again),
+            ]
+        };
+        e.kind = ExprKind::Match {
+            scrut: Box::new(value),
+            arms,
         };
     });
 }

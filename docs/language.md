@@ -321,6 +321,7 @@ fn checksum(data: Bytes) -> Int {
 | `@inline` | Asks to copy the function into every place that calls it (no call cost; checks often fold away there) | none lost |
 | `@noinline` | Asks never to do that (keeps a rarely used function out of a hot loop) | none lost |
 | `@ignorable` | A call may leave its answer unused (see [below](#an-answer-nobody-uses)) | none lost |
+| `@endless` | Its one `while true` is the work the program does until it's turned off: allowed in a [critical program](critical-mode.md#the-one-loop-that-never-ends-endless), where every other loop needs a maximum | none lost |
 | `@sql(name)`, `@html(name)`, `@code(name)` | That parameter takes only text the program wrote itself, never a visitor's (see [Text that is code](attributes.md#text-that-is-code)) | none lost |
 | `@trusted` | The function's answer counts as such text | that check, for its answer |
 | `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none lost |

@@ -15,6 +15,7 @@ mod check;
 mod closures;
 mod codegen;
 mod consts;
+mod critical;
 mod dbcheck;
 mod decimal;
 mod defaults;
@@ -186,6 +187,8 @@ usage:
                                                               code, and apply it if you agree
   binx check --failures [--strict] [--since <rev>] <file.bx>  what each function can fail with,
                                                               what is handled, what stops the program
+  binx check --critical <file.bx>                             what a program that can't fail would
+                                                              have to change, and to what
   binx upgrade [file.bx]                                      what moving to the newest edition
                                                               changes in your project, and why
   binx upgrade --fix [--yes] [file.bx]                        make those changes (shown first)
@@ -505,6 +508,9 @@ struct Loaded {
     allowed: Option<HashMap<String, Vec<String>>>,
     /// binx.json's `"processes": {"channels": "sized"}`.
     sized_channels: bool,
+    /// What stops it from being a critical program, when binx.json asks for
+    /// one or `binx check --critical` does (src/critical.rs).
+    critical: Option<Vec<diag::Diag>>,
     /// binx.json's `"sandbox"`.
     sandbox: Option<pkg::Sandbox>,
     /// binx.json's `"strict_network"`: the only servers it may connect to.
@@ -590,7 +596,7 @@ fn enforce_rules(l: &Loaded) {
             errors += 1;
         }
     }
-    if l.sized_channels {
+    if l.sized_channels && l.critical.is_none() {
         for (span, module) in &l.checked.unsized_chans {
             if !l.own_modules.contains(module) {
                 continue;
@@ -652,6 +658,17 @@ fn enforce_rules(l: &Loaded) {
         } else {
             eprint!("{}", text.replacen("error", "warning", 1));
         }
+    }
+    if let Some(all) = l.critical.as_ref().filter(|all| !all.is_empty()) {
+        for d in all {
+            eprint!("{}", l.sm.render(d, color));
+        }
+        let n = all.len();
+        eprintln!(
+            "\n{n} thing{} to change for a critical program: https://binx-lang.org/docs/critical-mode",
+            if n == 1 { "" } else { "s" }
+        );
+        errors += n;
     }
     if errors > 0 {
         exit(1);
@@ -851,14 +868,20 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             "  `binx top` can connect to it (binx.json \"build\": {\"top\": true})".to_string(),
         );
     }
+    // (A critical program's `main` has the limits too.)
+    let but = if l.critical.is_some() {
+        ""
+    } else {
+        " but `main`"
+    };
     if let Some((_, text)) = &l.proc_memory {
         lines.push(format!(
-            "  every process but `main` starts with a memory limit of {text} (binx.json \"processes\")"
+            "  every process{but} starts with a memory limit of {text} (binx.json \"processes\")"
         ));
     }
     if let Some((_, text)) = &l.proc_together {
         lines.push(format!(
-            "  the processes but `main` share a memory limit of {text}, together (binx.json \"processes\")"
+            "  the processes{but} share a memory limit of {text}, together (binx.json \"processes\")"
         ));
     }
     if let Some(n) = l.proc_cores {
@@ -897,6 +920,11 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             "  sandboxed by the system: {}, never starting other programs (binx.json \"sandbox\")",
             can.join(", ")
         ));
+    }
+    if l.critical.is_some() {
+        lines.push(
+            "  critical: code that breaks a rule isn't built (binx.json \"critical\")".to_string(),
+        );
     }
     if let Some(hosts) = &l.hosts {
         let list: Vec<&str> = hosts.iter().map(|h| h.written.as_str()).collect();
@@ -1011,6 +1039,22 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     }
     let mut opts = opts;
     let mut l = load(path, edits);
+    if opts.testing {
+        // Tests may loop and wait as they like: the program is what's
+        // judged, when it's checked and built.
+        l.critical = None;
+    } else if l.critical.is_some() {
+        let off = [
+            (opts.like_c, "--like-c"),
+            (opts.unchecked, "--unchecked"),
+            (opts.no_preempt, "--no-preempt"),
+            (opts.profile.is_some_and(|p| p != "safe"), "--profile"),
+        ];
+        if let Some((_, flag)) = off.iter().find(|(on, _)| *on) {
+            fail(format!("`{flag}` turns off checks, and this is a critical program (binx.json: \"critical\": true): build it without `{flag}`"));
+        }
+    }
+    let main_limited = l.critical.is_some();
     // `--profile` wins over binx.json's.
     let profile = opts.profile.or(l.profile);
     if !opts.quiet {
@@ -1118,6 +1162,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         proc_memory.map_or(0, |(b, _)| b),
         proc_together.map_or(0, |(b, _)| b),
         proc_cores.unwrap_or(0),
+        main_limited,
         &sandbox.as_ref().map_or(String::new(), |s| s.encode()),
         &hosts
             .as_ref()
@@ -1708,6 +1753,12 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         return Err(LoadError::Diag(sm, d));
     }
     let failure_report = failures::analyze(&prog, &checked, &sm);
+    // A critical program's rules, on the code as written. (A test file
+    // isn't part of the program.)
+    let is_test = path.to_string_lossy().ends_with("_test.bx");
+    let judged = (critical::asked() || project.as_ref().is_some_and(|p| p.critical)) && !is_test;
+    let is_std = |m: &str| STD.iter().any(|(n, _)| *n == m);
+    let problems = judged.then(|| critical::scan(&prog, &checked, &is_std));
     // `catch`, and failures passed up by themselves: rewritten into
     // `match` and `?`, then checked again, keeping the first warnings.
     // Closures become functions and structs (closures.rs).
@@ -1763,7 +1814,51 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         .map(|f| f.module.clone())
         .filter(|m| !STD.iter().any(|(n, _)| n == m) && !pkg_modules.contains(m))
         .collect();
+    let critical = problems.map(|problems| {
+        let manifest = project
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p.dir.join(pkg::MANIFEST)).ok())
+            .map(|text| {
+                let top = sm.top.clone().unwrap_or_default();
+                let shown = top.join(pkg::MANIFEST).display().to_string();
+                let base = sm.add(shown, text.clone());
+                (text, base)
+            });
+        let own: Vec<usize> = (0..prog.funcs.len())
+            .filter(|&i| {
+                let m = &prog.funcs[i].module;
+                !is_std(m) && !pkg_modules.contains(m)
+            })
+            .collect();
+        let live = reachable(&prog, &checked, own);
+        let built = prog
+            .funcs
+            .iter()
+            .zip(&live)
+            .filter(|(_, live)| **live)
+            .map(|(f, _)| (f.module.clone(), f.name.clone()))
+            .collect();
+        let owner = |m: &str| {
+            pkg_modules
+                .contains(m)
+                .then(|| m.split('$').next().unwrap_or(m).to_string())
+        };
+        let around = critical::Around {
+            project: critical::Project {
+                manifest: manifest.as_ref().map(|(t, b)| (t.as_str(), *b)),
+                each: project.as_ref().is_some_and(|p| p.proc_memory.is_some()),
+                together: project.as_ref().is_some_and(|p| p.proc_together.is_some()),
+                sandbox: project.as_ref().is_some_and(|p| p.sandbox.is_some()),
+                profile: project.as_ref().and_then(|p| p.profile),
+            },
+            owner: &owner,
+            built: &built,
+            part: path.ends_with(CHECK_WRAPPER),
+        };
+        critical::errors(problems, &failure_report, &prog, &around)
+    });
     Ok(Loaded {
+        critical,
         sm,
         prog,
         checked,
@@ -2513,17 +2608,28 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
 /// packages hold many a program never calls, and some bring C code with them
 /// (TLS). Reached: what `main` calls, spawns or passes as a value, and so on.
 fn reachable_only(prog: &mut ast::Program, chk: &check::Checked) {
+    let main = |f: &ast::Func| f.module.is_empty() && f.name == "main";
+    let Some(main) = prog.funcs.iter().position(main) else {
+        return;
+    };
+    let live = reachable(prog, chk, vec![main]);
+    let mut i = 0;
+    prog.funcs.retain(|_| {
+        i += 1;
+        live[i - 1]
+    });
+}
+
+/// For each function, whether those of `from` reach it.
+fn reachable(prog: &ast::Program, chk: &check::Checked, from: Vec<usize>) -> Vec<bool> {
     let by_sym: HashMap<String, usize> = prog
         .funcs
         .iter()
         .enumerate()
         .map(|(i, f)| (check::symbol(&f.module, &f.name, f.is_extern), i))
         .collect();
-    let Some(&main) = by_sym.get("_bx_main") else {
-        return;
-    };
     let mut live = vec![false; prog.funcs.len()];
-    let mut todo = vec![main];
+    let mut todo = from;
     while let Some(i) = todo.pop() {
         if live[i] {
             continue;
@@ -2551,11 +2657,7 @@ fn reachable_only(prog: &mut ast::Program, chk: &check::Checked) {
             }
         }
     }
-    let mut i = 0;
-    prog.funcs.retain(|_| {
-        i += 1;
-        live[i - 1]
-    });
+    live
 }
 
 /// The TLS objects (mbedTLS and runtime/tls.c), compiled once per machine
@@ -3189,6 +3291,7 @@ fn work() {
                     "--failures" => show_failures = true,
                     "--permissions" => show_permissions = true,
                     "--strict" => strict = true,
+                    "--critical" => critical::ask(),
                     "--since" => match it.next() {
                         Some(r) => since = Some(r.clone()),
                         None => fail("`--since` needs a git revision: `binx check --failures --since v1.2 main.bx`"),
@@ -3228,7 +3331,12 @@ fn work() {
                 if !l.unused.is_empty() {
                     report_unused(&l, &file);
                 }
-                eprintln!("ok: {}", file.display());
+                match l.critical {
+                    Some(_) => {
+                        eprintln!("ok: {}, by the rules for critical programs", file.display())
+                    }
+                    None => eprintln!("ok: {}", file.display()),
+                }
             }
         }
         "fmt" => fmt_cmd(&args[1..]),
@@ -3518,6 +3626,9 @@ fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
 /// gives it; a module is imported by a small program kept in memory (next
 /// to it, so its own imports resolve), so a module and the test files of a
 /// package can be checked on their own.
+/// A file of ours that imports the one to check, when that has no `main`.
+const CHECK_WRAPPER: &str = "__binx_check__.bx";
+
 fn check_entry(file: &Path) -> (PathBuf, HashMap<PathBuf, String>) {
     let mut edits = HashMap::new();
     let Ok(src) = fs::read_to_string(file) else {
@@ -3543,7 +3654,7 @@ fn check_entry(file: &Path) -> (PathBuf, HashMap<PathBuf, String>) {
     if !importable {
         return (file.to_path_buf(), edits);
     }
-    let wrapper = file.with_file_name("__binx_check__.bx");
+    let wrapper = file.with_file_name(CHECK_WRAPPER);
     edits.insert(
         wrapper.clone(),
         format!("import {stem}\n\nfn main() {{\n}}\n"),

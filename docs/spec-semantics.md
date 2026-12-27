@@ -1134,6 +1134,7 @@ A function may be preceded by settings, one per line:
 |---|---|
 | `@inline`, `@noinline`, `@cold` | none (speed hints only) |
 | `@ignorable` | none: a call of the function may be a statement although it gives a value |
+| `@endless` | none. The function must have exactly one `while true` outside its closures. A project whose `binx.json` says `"critical": true` accepts that loop, and no other `while` ([Critical mode](critical-mode.md)) |
 | `@sql(p, ...)`, `@html(p, ...)`, `@code(p, ...)` | none: an argument for the String parameter `p` must hold only the program's own text of that kind. Own text is a literal, a constant, a value whose type holds no text, the answer of a function marked `@trusted` (or `@trusted` with that kind), and what is built only from own text; inside the function, `p` is own text. Such a function can't be used as a value |
 | `@trusted`, `@trusted(sql, html, code)` | none: the function's answer is own text, of every kind or of those named |
 | `@unchecked(overflow)` | `+ - *` on `Int` wrap instead of panicking in this function (2.3) |

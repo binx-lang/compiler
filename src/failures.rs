@@ -22,6 +22,7 @@ const ALL: Kinds = 0xff;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Origin {
     pub line: usize,
+    pub span: Span,
     /// The function it passes up from; none when it starts here.
     pub via: Option<String>,
 }
@@ -226,6 +227,7 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
                         bit,
                         Origin {
                             line: line(esc.e.span),
+                            span: esc.e.span,
                             via: g.map(|g| shown_name(&prog.funcs[g], &f.module)),
                         },
                     ));

@@ -89,6 +89,7 @@ private fn mix(h: Int, b: Int) -> Int {
 | `@inline` | Asks to copy the function into every place that calls it: no call cost, and checks often fold away there | none |
 | `@noinline` | Asks never to do that: keeps a rarely used function from bloating a hot loop | none |
 | `@ignorable` | A call may leave the function's answer unused, without `let _ =` ([why that's an error](language.md#an-answer-nobody-uses)) | none |
+| `@endless` | The function's one `while true` is the work the program does until it's turned off. A [critical program](critical-mode.md#the-one-loop-that-never-ends-endless) allows it; elsewhere it changes nothing | none |
 | `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none |
 | `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. As in Rust's release builds and C | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked. As in C | a bad index reads or writes outside the list |

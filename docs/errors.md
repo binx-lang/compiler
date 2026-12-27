@@ -920,7 +920,7 @@ error: there is no setting `@fast`
   |
 1 | @fast
   |  ^^^^
-  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills(blocks)` and `@values(params, postgres)` for a database driver
+  = help: the settings are `@inline`, `@noinline`, `@cold`, `@ignorable` (a call may ignore the answer), `@endless` (its `while true` is the work a critical program does until it stops), `@checked` (every check on, whatever the profile), `@unchecked` (or `@unchecked(overflow)`, `@unchecked(bounds)`), `@sql(text)`, `@html(text)` and `@code(text)` (a parameter that takes only text the program wrote), `@trusted` (its answer counts as such text), and `@fills(blocks)` and `@values(params, postgres)` for a database driver
 ```
 
 ### `@unchecked` doesn't know `speed`
@@ -9277,6 +9277,28 @@ error: this calculation goes on to the next line without parentheses
   = help: a calculation ends at the end of its line; to write it over several lines, put it in parentheses: `(` before its first value and `)` after its last (`binx check --fix` can do this)
 
 1 calculation without parentheses: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### `@endless` is for a function with one `while true` loop, and `beat` has none
+
+```binx
+@endless
+fn beat() {
+  print("72")
+}
+
+fn main() {
+  beat()
+}
+```
+
+```text
+error: `@endless` is for a function with one `while true` loop, and `beat` has none
+ --> app.bx:1:2
+  |
+1 | @endless
+  |  ^^^^^^^
+  = help: take `@endless` out, or put it above the function whose loop runs until the program stops
 ```
 
 ## results

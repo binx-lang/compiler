@@ -85,6 +85,7 @@ pub fn generate(
     proc_memory: i64,
     proc_together: i64,
     proc_cores: i64,
+    main_limited: bool,
     sandbox: &str,
     hosts: &str,
     traps: &str,
@@ -281,6 +282,12 @@ pub fn generate(
     let _ = writeln!(
         data,
         ".globl _bx_opt_proc_cores\n_bx_opt_proc_cores:\n    .quad {proc_cores}"
+    );
+    // `"critical": true`: both memory limits hold for `main` too.
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_main_limited\n_bx_opt_main_limited:\n    .quad {}",
+        main_limited as u8
     );
     // The descriptor of a result's `err` case, for runtime/sched.c
     // (bx_proc_returned): a spawned function's unhandled failure.

@@ -58,6 +58,7 @@ fn every_setting_and_key_is_on_the_settings_page() {
         "@noinline",
         "@cold",
         "@ignorable",
+        "@endless",
         "@unchecked(overflow)",
         "@unchecked(bounds)",
         "@checked",
@@ -67,7 +68,9 @@ fn every_setting_and_key_is_on_the_settings_page() {
     // The settings the parser accepts: a new one must be added above too.
     let parser = read("src/parser.rs");
     assert!(
-        parser.contains(r#""inline" | "noinline" | "cold" | "checked" | "ignorable" => &[],"#),
+        parser.contains(
+            r#""inline" | "noinline" | "cold" | "checked" | "ignorable" | "endless" => &[],"#
+        ),
         "a new setting on a function: add it to docs/settings.md and to this test"
     );
     for key in [
@@ -80,6 +83,7 @@ fn every_setting_and_key_is_on_the_settings_page() {
         "`build.allow_unchecked`",
         "`processes.memory`",
         "`processes.memory.together`",
+        "`critical`",
     ] {
         assert!(page.contains(key), "{key}");
     }

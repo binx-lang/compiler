@@ -434,6 +434,39 @@ fn an_editor_session() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A critical program's rules (src/critical.rs), where you write.
+#[test]
+fn a_critical_program_in_the_editor() {
+    let d = temp("critical");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(
+        d.join("binx.json"),
+        r#"{"name": "pump", "edition": "2027", "critical": true, "processes": {"memory": {"each": "16 MB", "together": "64 MB"}}, "sandbox": true}"#,
+    )
+    .unwrap();
+    let path = d.join("main.bx");
+    let text = "fn main() {\n  while true {\n    break\n  }\n}\n";
+    fs::write(&path, text).unwrap();
+    let uri = format!("file://{}", path.display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify("initialized", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"binx","version":1,"text":{}}}}}"#,
+            json(text)
+        ),
+    );
+    let said = lsp.diagnostics(&uri);
+    assert!(said.contains("this loop never ends by itself"), "{said}");
+    assert!(said.contains("\"line\": 1"), "{said}");
+    lsp.request("shutdown", "null");
+    lsp.notify("exit", "null");
+    let _ = lsp.child.wait();
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn files_that_dont_compile_yet() {
     let d = temp("scratch");

@@ -12,7 +12,7 @@ use crate::ast::*;
 use crate::decimal::Dec;
 use crate::diag::{Diag, SourceMap, Span};
 use crate::generics::{self, Asked, Of, Templates, Wanted, ABSOLUTE};
-use crate::interfaces::{Case, Has, Put};
+use crate::interfaces::{Case, Has, Inside, Put};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Type {
@@ -3758,6 +3758,31 @@ impl Checker {
         if self.interfaces.is_empty() {
             return;
         }
+        let mut last = |b: &Block| {
+            if let Some(StmtKind::Expr(e)) = b.last().map(|s| &s.kind) {
+                self.into_interface(e, want, returned);
+            }
+        };
+        match &e.kind {
+            ExprKind::If {
+                then,
+                els: Some(els),
+                ..
+            } => {
+                last(then);
+                last(els);
+            }
+            ExprKind::Match { arms, .. } => arms.iter().for_each(|a| last(&a.body)),
+            ExprKind::Catch { value, body, .. } => {
+                last(body);
+                self.into_interface(value, want, false);
+            }
+            ExprKind::Coalesce(l, r) => {
+                self.into_interface(l, want, false);
+                self.into_interface(r, want, false);
+            }
+            _ => {}
+        }
         match (&e.kind, self.result_of(want).unwrap_or(want).clone()) {
             (ExprKind::List(items), Type::List(item)) => {
                 items
@@ -3771,12 +3796,10 @@ impl Checker {
             }
             (_, want) => {
                 let want = if let Type::Opt(x) = want { *x } else { want };
-                let Type::Enum(eid) = want else { return };
-                if self.interfaces.contains_key(&eid) {
-                    let mut ids = HashSet::from([e.id]);
-                    branch_tails(e, &mut ids);
-                    let all = ids.into_iter().map(|id| (id, (eid, returned)));
-                    self.into.extend(all);
+                if let Type::Enum(eid) = want {
+                    if self.interfaces.contains_key(&eid) {
+                        self.into.insert(e.id, (eid, returned));
+                    }
                 }
             }
         }
@@ -3787,24 +3810,27 @@ impl Checker {
         let Some(&(eid, _)) = self.into.get(&e.id) else {
             return t;
         };
-        let (held, optional) = match &t {
-            Type::Opt(x) => (&**x, true),
-            t => (t, false),
+        let (held, inside) = match (&t, self.result_of(&t)) {
+            (_, Some(x)) => (x.clone(), Inside::Result),
+            (Type::Opt(x), _) => ((**x).clone(), Inside::Optional),
+            _ => (t.clone(), Inside::Nothing),
         };
-        if !self.has_interface(held, eid) {
+        if !self.has_interface(&held, eid) {
             return t;
         }
-        self.put_in(e, &held.clone(), eid, optional);
-        match optional {
-            true => Type::Opt(Box::new(Type::Enum(eid))),
-            false => Type::Enum(eid),
+        self.put_in(e, &held, eid, inside);
+        let i = Type::Enum(eid);
+        match inside {
+            Inside::Nothing => i,
+            Inside::Optional => Type::Opt(Box::new(i)),
+            Inside::Result => self.result_type(i),
         }
     }
 
-    fn put_in(&mut self, e: &Expr, t: &Type, eid: usize, optional: bool) {
+    fn put_in(&mut self, e: &Expr, t: &Type, eid: usize, inside: Inside) {
         let name = self.tn(t).replace('.', &generics::DOT.to_string());
         let case = format!("{}#{name}", self.enums[eid].name);
-        self.asked.puts.insert(e.id, Put { case, optional });
+        self.asked.puts.insert(e.id, Put { case, inside });
     }
 
     /// The qualified name of the type `name`, as this module writes it.
@@ -7004,7 +7030,7 @@ impl Checker {
             let rt = self.types[r.id].clone();
             if let Type::Enum(eid) = params[0] {
                 if self.has_interface(&rt, eid) {
-                    self.put_in(r, &rt, eid, false);
+                    self.put_in(r, &rt, eid, Inside::Nothing);
                 }
             }
             if let Some(true) = compat(&rt, &params[0]) {
