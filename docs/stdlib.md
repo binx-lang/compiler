@@ -7,7 +7,7 @@ import http
 import json
 ```
 
-Only standard-library modules may declare `extern fn` (functions implemented in C), and those functions are private to their module. Your code reaches the operating system only through the safe functions listed here.
+The standard library's `extern fn`s (functions implemented in C) are private to their module: your code reaches the operating system through the safe functions listed here. For C code of your own, see [Using C libraries](c-libraries.md).
 
 The modules keep their safety checks even when your program is built with `--unchecked`.
 

@@ -29,6 +29,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [Error messages](errors.md) | Every error BinX reports, with a program that causes it and how to fix it |
 | [Protocol Buffers](protobuf.md) | `binx protoc`: BinX code from `.proto` files, the bytes Google's libraries write, and talking with programs in other languages |
 | [Packages](packages.md) | `binx.json`, `binx add`, versions, `binx.lock`, and making your own package |
+| [Using C libraries](c-libraries.md) | `extern fn`: a package that brings C code, what crosses over, and what holds C in place |
 | [Deploying](deploying.md) | Copying a program to a server or a container, what the server needs, `--system-libc`, and the errors you can see when a program won't start |
 | [Every setting](settings.md) | Everything you can change, in one place: `binx.json`, command-line flags, profiles (`go`, `rust`, `c`), settings on a function, run-time limits and environment variables |
 | [Editors and autocomplete](editors.md) | Setting up VS Code, Neovim, Helix and others; what autocomplete offers and when; warnings; the playground |

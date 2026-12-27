@@ -47,13 +47,11 @@ What it does guarantee:
 
 BinX code can't corrupt memory: indexes, overflow, missing values and stack depth are checked, and there are no pointers. C code is a different world, so BinX keeps it small and fenced:
 
-- **Only the standard library can call C.** A package or your program can't declare an `extern` function, so the only C inside a BinX program is BinX's own runtime and the libraries it builds in (Mbed TLS, Monocypher, mlkem-native and mldsa-native for cryptography, and SQLite). Each is listed by [`binx sbom`](cli.md#binx-sbom).
-- **What C may do is limited to what the standard library offers**, through functions that check their arguments. That's also what makes [package permissions](packages.md#permissions-what-a-package-can-reach) possible: there's no other way to reach the network or files.
-- **A crash in C says so.** If C code touches memory it doesn't own, the program stops with a message that BinX code can't cause it and how to report it, instead of a bare "segmentation fault".
+- **No C you didn't let in.** A package that brings [C code](c-libraries.md) needs your permission in `binx.json`, and `"c": "forbidden"` refuses it from every package. Then the only C inside a BinX program is BinX's own runtime and the libraries it builds in (Mbed TLS, Monocypher, mlkem-native and mldsa-native for cryptography, and SQLite). Each is listed by [`binx sbom`](cli.md#binx-sbom).
+- **Without C of its own, a package can only do what the standard library offers**, through functions that check their arguments. That's what makes [package permissions](packages.md#permissions-what-a-package-can-reach) possible: there's no other way to reach the network or files. C code can go around them, so for a system that can't fail, forbid it, and keep the sandbox on.
+- **A crash in C says so.** If C code touches memory it doesn't own, the program stops with a message that BinX code can't cause it, and names the package and the function when it's a package's C, instead of a bare "segmentation fault". `binx test --sanitize address` finds the line.
 - **A sandbox the system enforces.** With `"sandbox"` in `binx.json`, the program asks Linux (Landlock and seccomp) or macOS to stop it, from its first line, from doing more than it declared: the network or not, which folders, never starting other programs. A bug in C code that's exploited (a crafted certificate, say) then can't read your SSH keys, write outside the program's folders or start a shell. `BINX_SANDBOX_CHECK=1 ./app` proves it holds. [The sandbox](sandbox.md)
 - **The limit:** processes isolate crashes in BinX code, not in C code. A memory error in C stops the whole program, as it would in Erlang or Go, because it may have damaged memory any process uses. For that case, run the service under a supervisor of the operating system (systemd, Kubernetes) that restarts it, as you would any service.
-
-When packages may include C code ([roadmap](roadmap.md#production-readiness), item 57), they'll need the `"c"` [permission](packages.md#permissions-what-a-package-can-reach), so you'll see and approve every package that brings it.
 
 ## Failures you can see
 

@@ -13,7 +13,7 @@ For a practical guide, from a form to a locked-down server, read [Security made 
 | **No forgotten cases** | A `match` must handle every possible value, and a function must return its value on every path. |
 | **No accidental changes** | Variables are immutable unless declared with `var`. Values are copied, not shared, so changing a copy never changes data someone else holds. |
 | **No ignored failures** | Operations that can fail return a result (`T!`, like `fs.read` and `net.listen`) or an optional (`"x".to_int()`, `json.decode`). You have to deal with the failure: handle it, pass it on with `?`, or give a default with `??`. A failure that a spawned process returns and nothing handled crashes that process, so it's never lost. |
-| **No raw system access** | Your code can't declare `extern` functions, use pointers or make system calls. Only the standard library can, through C functions that are private to it, and you reach the operating system only through its safe wrappers. |
+| **No raw system access** | BinX code can't use pointers or make system calls: it reaches the operating system only through the standard library's safe functions. The one door is [C code](c-libraries.md), yours or a package's: a package's needs your permission in `binx.json`, and `"c": "forbidden"` closes it. |
 
 ## What is checked while the program runs
 

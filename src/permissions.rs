@@ -1,6 +1,5 @@
 //! What a package can reach outside the program: the network, files, the
-//! environment, other programs, and (when packages may ship it, roadmap
-//! item 57) C code.
+//! environment, other programs, and C code of its own (src/native.rs).
 //!
 //! BinX code reaches the world only through the standard library, so the
 //! compiler knows exactly what each package uses from its imports: a

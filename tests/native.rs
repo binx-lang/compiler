@@ -424,3 +424,75 @@ fn a_sanitizer_watches_the_c() {
         has(&text, "tools.c:");
     }
 }
+
+/// docs/c-libraries.md: its packages, built from the page as it's printed.
+#[test]
+fn the_guides_examples_run() {
+    let page = fs::read_to_string("docs/c-libraries.md").unwrap();
+    let parts: Vec<&str> = page.split("```").collect();
+    // The first block with `text` in it, without its language.
+    let block = |text: &str| {
+        let b = parts.iter().skip(1).step_by(2).find(|b| b.contains(text));
+        let b = b.unwrap_or_else(|| panic!("the page has no block with {text}"));
+        b.split_once('\n').unwrap().1.to_string()
+    };
+    let p = Place::new("guide");
+    p.write(
+        "binx.json",
+        "{\"name\": \"app\", \"edition\": \"2027\", \"dependencies\": {\"checksum\": \"./checksum\", \"adler\": \"./adler\"}, \"permissions\": {\"checksum\": [\"c\"], \"adler\": [\"c\"]}}",
+    );
+    p.write(
+        "checksum/binx.json",
+        "{\"name\": \"checksum\", \"edition\": \"2027\"}",
+    );
+    p.write(
+        "checksum/checksum.bx",
+        &format!(
+            "{}\n{}\nextern fn shout(text: String) -> String\n\nfn loud(text: String) -> String {{\n  shout(text)\n}}\n",
+            block("extern fn sum_bytes"),
+            block("extern fn first_number")
+        ),
+    );
+    p.write("checksum/c/checksum.c", &block("int64_t sum_bytes"));
+    p.write("adler/binx.json", &block("\"name\": \"adler\""));
+    p.write("adler/adler.bx", &block("extern fn adler"));
+    p.write("adler/c/adler.c", &block("adler32_z"));
+    p.write(
+        "checksum/c/more.c",
+        &format!(
+            "#include <ctype.h>\n#include <stdlib.h>\n#include \"binx.h\"\n{}{}",
+            block("binx_result shout"),
+            block("bool first_number")
+        ),
+    );
+    // The number in the page's own comment.
+    let first = block("import checksum\n");
+    let said = first.split("// ").nth(1).unwrap().lines().next().unwrap();
+    p.write("first.bx", &first);
+    let (_, text) = p.binx(&["run", "first.bx"], &[]);
+    has(&text, &format!("{said}\n"));
+    p.write(
+        "second.bx",
+        "import checksum\n\nfn main() -> ! {\n  print(\"{checksum.loud(\"poutine\")} {checksum.order_number(\"Re: order 1042\")}\")\n  let _ = checksum.order_number(\"hello\") catch e {\n    print(e.message)\n    0\n  }\n}\n",
+    );
+    let (_, text) = p.binx(&["run", "second.bx"], &[]);
+    has(&text, "POUTINE 1042\n");
+    has(&text, "there's no order number in \"hello\"");
+
+    // zlib comes with macOS; a Linux machine may not have it.
+    if cfg!(target_os = "macos") {
+        p.write(
+            "third.bx",
+            "import adler\n\nfn main() {\n  print(\"adler {adler.of(\"Montreal\".to_bytes())}\")\n}\n",
+        );
+        let (_, text) = p.binx(&["run", "third.bx"], &[]);
+        let n = page
+            .split("is `")
+            .nth(1)
+            .unwrap()
+            .split('`')
+            .next()
+            .unwrap();
+        has(&text, &format!("adler {n}\n"));
+    }
+}

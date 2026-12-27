@@ -281,7 +281,7 @@ signatures: checked: a signer, once seen, can't change
 
 ## Safety
 
-- **Packages can't call the operating system themselves.** Only the standard library can declare `extern` functions (C functions), so a package reaches files, the network or other programs only through the standard library's checked functions. A package that tries is rejected when it's compiled.
+- **Packages can't call the operating system themselves**, unless you let them bring C code (the `"c"` permission: [Using C libraries](c-libraries.md)). Without it, a package reaches files, the network or other programs only through the standard library's checked functions, and one that tries anything else is rejected when it's compiled. `"c": "forbidden"` in `binx.json` refuses C from every package.
 - **Packages get the same safety checks as your code**: overflow, list bounds, no `null`, no data races between processes. `--unchecked` applies to them too.
 - **A package can't break your build with unused code.** Unused imports and variables are errors only in your own files.
 - **No name clashes.** A package's own modules (its other `.bx` files) are private to it: your `util.bx` and a package's `util.bx` never meet. If a package and one of your files have the same name, the build says so instead of picking one.
@@ -355,7 +355,7 @@ BinX code reaches the world only through the standard library, so the compiler k
 | `files` | `fs`, `sqlite` | read and write files and folders (a SQLite database is a file) |
 | `environment` | `env` | read environment variables and `.env` files |
 | `programs` | `command` | run other programs |
-| `c` | (reserved for when packages may include C code: [roadmap](roadmap.md)) | call C functions |
+| `c` | `extern fn` (nothing to import) | run [C code of its own](c-libraries.md), which can do anything the system lets the program do: only the [sandbox](sandbox.md) holds it |
 
 **See it:**
 

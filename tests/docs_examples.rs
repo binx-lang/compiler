@@ -68,8 +68,12 @@ fn pages() -> Vec<(String, String)> {
             (name, fs::read_to_string(&p).unwrap())
         })
         // errors.md is written by tests/errors.rs, the two specs' examples
-        // are run by tests/spec.rs, and the roadmap speaks of the past.
-        .filter(|(n, _)| n != "errors.md" && n != "roadmap.md" && !n.starts_with("spec-"))
+        // are run by tests/spec.rs, those with C code by tests/native.rs,
+        // and the roadmap speaks of the past.
+        .filter(|(n, _)| {
+            !["errors.md", "roadmap.md", "c-libraries.md"].contains(&n.as_str())
+                && !n.starts_with("spec-")
+        })
         .collect();
     out.sort();
     out

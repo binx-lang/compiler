@@ -2,7 +2,7 @@
 
 BinX code can't corrupt memory. But every program also carries C code: BinX's runtime and [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/), which handles TLS and cryptography. A memory bug in that C code could be exploited, for example by a malicious server sending a crafted certificate.
 
-The sandbox limits the damage. With `"sandbox"` in `binx.json`, the program asks the operating system, before its first line runs, to stop it from doing more than it declared. From then on the system refuses anything else, whatever the code asks for: BinX code, a package, or C code that was taken over.
+The sandbox limits the damage. With `"sandbox"` in `binx.json`, the program asks the operating system, before its first line runs, to stop it from doing more than it declared. From then on the system refuses anything else, whatever the code asks for: BinX code, a package and [the C code it brings](c-libraries.md), or C code that was taken over.
 
 ```json
 {
