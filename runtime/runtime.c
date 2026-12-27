@@ -365,16 +365,34 @@ void *bx_retain(void *o) {
 // leave what's deeper for later, on a list of its own.
 enum { NEST = 64 };
 
-static void bx_drop(BxHdr *h, int depth, BxHdr **later);
+static void bx_drop(BxHdr *h, int depth, BxDying *later);
 
-// Frees a value nothing refers to any more. The values in `later` are
-// linked through their counts, which nothing else needs now.
+static inline void free_after(BxHdr *h, BxDying *d) {
+    h->rc = (int64_t)d->list;
+    d->list = h;
+}
+
+// Frees what `d` holds until it's empty, or `d->left` values are freed.
+void bx_free_some(BxDying *d) {
+    BxHdr *h;
+    while (d->left > 0 && (h = d->list) != NULL) {
+        d->list = (BxHdr *)h->rc;
+        bx_drop(h, 0, d);
+    }
+}
+
+// Frees a value nothing refers to any more. A value that holds a million
+// others would keep this core for 20 ms: after bx_opt_free_at_once of them,
+// the rest is freed between the turns of the processes (bx_free_later).
 void bx_drop_all(void *o) {
-    BxHdr *h = o, *later = NULL;
-    bx_drop(h, 0, &later);
-    while (__builtin_expect((h = later) != NULL, 0)) {
-        later = (BxHdr *)h->rc;
-        bx_drop(h, 0, &later);
+    BxDying d = {NULL, bx_opt_free_at_once};
+    bx_drop(o, 0, &d);
+    while (__builtin_expect(d.list != NULL, 0)) {
+        if (d.left <= 0) {
+            if (bx_free_later(d.list)) return;
+            d.left = INT64_MAX; // no process runs here: nobody waits for it
+        }
+        bx_free_some(&d);
     }
 }
 
@@ -398,7 +416,7 @@ void bx_release(void *o) {
 }
 
 // bx_release, for what a value being freed `depth` deep holds.
-void bx_release_in(void *o, int depth, BxHdr **later) {
+void bx_release_in(void *o, int depth, BxDying *later) {
     BxHdr *h = o;
     if (!h || ((uintptr_t)o & 1)) return;
     if (h->rc > 0) {
@@ -408,12 +426,8 @@ void bx_release_in(void *o, int depth, BxHdr **later) {
     } else if (((BxShared *)h)->loops ? !bx_loop_let_go(h) : atomic_fetch_sub(&((BxShared *)h)->refs, 1) != 1) {
         return;
     }
-    if (__builtin_expect(depth < NEST, 1)) {
-        bx_drop(h, depth + 1, later);
-    } else {
-        h->rc = (int64_t)*later;
-        *later = h;
-    }
+    if (__builtin_expect(depth < NEST && later->left > 0, 1)) bx_drop(h, depth + 1, later);
+    else free_after(h, later);
 }
 
 // Places in the copy that still hold the original's value, to be copied.
@@ -618,7 +632,8 @@ static void *copy_value(void *o, int depth, struct BxLater *later) {
     return o;
 }
 
-static void bx_drop(BxHdr *h, int depth, BxHdr **later) {
+static void bx_drop(BxHdr *h, int depth, BxDying *later) {
+    later->left--;
     switch (h->desc->kind) {
     case K_STRUCT: {
         BxStruct *s = (BxStruct *)h;
@@ -628,13 +643,25 @@ static void bx_drop(BxHdr *h, int depth, BxHdr **later) {
     }
     case K_LIST: {
         BxList *l = (BxList *)h;
+        // From the end: a list that stops halfway is then a shorter list.
         if (h->desc->refmask == LIST_REFS)
-            for (int64_t i = 0; i < l->len; i++) bx_release_in(l->items[i], depth, later);
+            while (l->len > 0) {
+                if ((l->len & 15) == 0) later->left--; // items others still hold cost a little too
+                bx_release_in(l->items[--l->len], depth, later);
+                // After an item, not before: each time it's a shorter list.
+                if (__builtin_expect(later->left <= 0 && l->len > 0, 0)) {
+                    free_after(h, later);
+                    return;
+                }
+            }
         bx_free(l->items);
         break;
     }
     case K_MAP:
-        bx_map_drop(h, depth, later);
+        if (!bx_map_drop(h, depth, later)) {
+            free_after(h, later);
+            return;
+        }
         break;
     case K_CHAN:
         bx_chan_free(h, depth, later);

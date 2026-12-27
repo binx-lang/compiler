@@ -1,0 +1,47 @@
+/*
+  many.bx: processes that each hold a lot and end, one after the other, while
+  another one computes: what they held must not pile up.
+*/
+
+import process
+
+fn text(n: Int) -> List[String] {
+  var all: List[String] = []
+  for i in 0..n {
+    all.push("order {i} from Montreal, to be delivered in Quebec City")
+  }
+  all
+}
+
+fn short(done: Channel[Int]) {
+  let all = text(50_000)
+  done.send(all.len())
+}
+
+fn busy(stop: Channel[Int]) {
+  var x = 1
+  var on = true
+  while on {
+    for i in 0..200_000 {
+      x = (x * 31 + i) % 1_000_003
+    }
+    match stop.receive_within(0) {
+      TimedOut -> on = true
+      _ -> on = false
+    }
+  }
+}
+
+fn main() {
+  let done: Channel[Int] = channel(4)
+  let stop: Channel[Int] = channel(1)
+  let b = spawn busy(stop)
+  var sum = 0
+  for _i in 0..60 {
+    spawn short(done)
+    sum += done.receive() ?? 0
+  }
+  stop.send(1)
+  let _ = b.wait()
+  print("{sum}")
+}

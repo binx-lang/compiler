@@ -201,6 +201,23 @@ fn check(name: &str) {
         out(&o)
     );
 
+    // Big values freed between turns, on several cores, under limits; and
+    // what's left of them when the program ends.
+    for (program, expected) in [
+        ("limit", "alone: finished\ntogether: finished, finished\n"),
+        ("many", "3000000\n"),
+    ] {
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/frees/{program}.bx"));
+        let o = binx(&d, &["run", "--sanitize", name, source.to_str().unwrap()]);
+        let e = err(&o);
+        assert!(
+            o.status.success() && !e.contains("Sanitizer") && !e.contains("runtime error:"),
+            "frees/{program}, --sanitize {name}:\n{e}"
+        );
+        assert_eq!(out(&o), expected, "frees/{program}, {name}");
+    }
+
     fs::write(d.join("calc_test.bx"), TESTS).unwrap();
     let o = binx(&d, &["test", &format!("--sanitize={name}"), "calc_test.bx"]);
     assert!(o.status.success(), "{}{}", out(&o), err(&o));

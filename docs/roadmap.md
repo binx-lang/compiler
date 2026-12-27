@@ -181,6 +181,7 @@ A small website or API should need nothing but BinX, and a framework should buil
     - **When it pays off:** reusing a proven C library, special instructions, or SIMD kernels. Hand-written C rarely beats BinX's own number-crunching code, which LLVM compiles too.
 141. ✅ **Critical mode** ([docs](critical-mode.md)): `"critical": true` refuses to build code that could hang, grow without end or skip a check, and says what to write instead.
 143. ✅ **Calls that cost less** ([how](development.md)): the smallest functions are written out where they're called, and a function that only looks at a value borrows it. A small method call: 1.0 ns instead of 3.5.
+142. ✅ **Big values freed little by little** ([docs](memory.md#big-values-are-freed-little-by-little)): dropping a list of a million orders held a core for 12 ms; other processes now wait 0.2 ms at most.
     - Next: BinX's own packages that pass it, a time limit for sending to a full channel, memory reserved at the start, and a known worst-case time.
 58. **`?? return`, `?? break` and `?? continue`**: leave early when a value is missing, without a `match`. `let user = find(email) ?? return`, `let v = x ?? continue` in a loop, and the same after `?:`. They have no value of their own (like `panic(...)`, which already works there: `find(id) ?? panic("no user {id}")`), so the variable gets the unwrapped type. As in Swift's `guard let` and Rust's `let ... else`. The compiler releases the values the expression was holding before leaving, as `?` already does.
 

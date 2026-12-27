@@ -1,0 +1,118 @@
+/*
+  shapes.bx: big values of every shape, dropped; the memory comes back.
+*/
+
+import json
+import process
+import time
+
+type Order {
+  id: Int
+  city: String
+}
+
+type Node {
+  name: String
+  next: Node?
+}
+
+type Shop {
+  orders: List[Order]
+  by_city: Map[String, List[Int]]
+}
+
+fn list_of(n: Int) -> List[Order] {
+  var all: List[Order] = []
+  for i in 0..n {
+    all.push(Order(i, "Laval {i}"))
+  }
+  all
+}
+
+fn drop_list() -> Int {
+  list_of(60_000).len()
+}
+
+fn drop_text_keys() -> Int {
+  var m: Map[String, Int] = {}
+  for i in 0..60_000 {
+    m["city {i}"] = i
+  }
+  m.remove("city 5")
+  m.len()
+}
+
+fn drop_values() -> Int {
+  var m: Map[Int, String] = {}
+  for i in 0..60_000 {
+    m[i] = "order {i}"
+  }
+  m.len()
+}
+
+fn drop_numbers() -> Int {
+  var m: Map[Int, Int] = {}
+  for i in 0..60_000 {
+    m[i] = i
+  }
+  m.len()
+}
+
+fn drop_chain() -> Int {
+  var first: Node? = none
+  for i in 0..60_000 {
+    first = Node("stop {i}", first)
+  }
+  match first {
+    some(n) -> n.name.len()
+    none -> 0
+  }
+}
+
+fn drop_nested() -> Int {
+  var shops: List[Shop] = []
+  for i in 0..300 {
+    shops.push(Shop(list_of(100), {"Montreal": [1, 2, i], "Laval": []}))
+  }
+  shops.len()
+}
+
+fn drop_queue() -> Int {
+  let queue: Channel[Order] = channel()
+  for i in 0..60_000 {
+    queue.send(Order(i, "Levis {i}"))
+  }
+  60_000
+}
+
+// One value held 60,000 times, and still used afterwards.
+fn drop_shared() -> Int {
+  let one = Order(1, "Sorel")
+  var all: List[Order] = []
+  for _i in 0..60_000 {
+    all.push(one)
+  }
+  one.city.len() + all.len()
+}
+
+fn try_all() -> List[Int] {
+  [drop_list(), drop_text_keys(), drop_values(), drop_numbers(), drop_chain(), drop_nested(), drop_queue(), drop_shared()]
+}
+
+fn main() {
+  let _ = try_all()
+  time.sleep(100)
+  let before = process.memory()
+  for _i in 0..5 {
+    print(json.encode(try_all()))
+  }
+  // Freed in the background: soon, but a busy computer may take a moment.
+  var grew = process.memory() - before
+  for _i in 0..1_000 {
+    if grew >= 100_000 {
+      time.sleep(10)
+      grew = process.memory() - before
+    }
+  }
+  print(grew < 100_000 ? "all of it came back" : "still holds {grew} bytes")
+}

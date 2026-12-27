@@ -10,7 +10,7 @@ Every value counts how many places use it (**reference counting**), and is freed
 
 | Guarantee | Why it holds |
 |---|---|
-| **No pauses.** Nothing stops the program to look for garbage. | There is no collector: each value is freed by the code that drops its last use. |
+| **No pauses.** Nothing stops the program to look for garbage. | There is no collector: each value is freed by the code that drops its last use, and [a big one little by little](#big-values-are-freed-little-by-little). |
 | **No leaks from cycles.** | A cycle needs two values that point at each other. BinX has no references to changeable values, only copies, so no value can point back at another. A channel is the one thing that is shared, and it can hold a message that holds the same channel: BinX finds those loops and frees them (see [Channels that hold each other](#channels-that-hold-each-other)). |
 | **No leaks, checked on every change.** | Every example program (over a hundred, including ones where processes crash, are stopped, or go over their memory limit) runs under macOS's `leaks` checker and must end with zero leaks: [tests/leaks.rs](../tests/leaks.rs). |
 | **No use after free, no double free.** | Nothing is freed by hand. A value lives as long as something uses it. |
@@ -45,9 +45,49 @@ You pay for this only where it can happen. The compiler knows from its type whet
 
 Reference counting moves the cost of freeing to a predictable place instead of removing it.
 
-- **Freeing a value costs work proportional to what it holds.** Dropping a list of a million strings frees a million strings, right there. That's a burst you can see in the code, not a pause that arrives at a random moment. To keep the burst out of a latency-sensitive path, drop the big value somewhere else: in another process, or after the reply is sent.
+- **Freeing a value costs work proportional to what it holds**: about 10 ns for each value inside. A small one is freed right there. A big one is [freed little by little](#big-values-are-freed-little-by-little), so neither the process that drops it nor the others wait for all of it.
 - **Copying a message costs work proportional to its size.** A message is deep-copied into the receiver, so sending a 10 MB list copies 10 MB. Send what the receiver needs, or keep big data in the process that owns it and send requests to it.
 - **Copy-on-write is cheap until you keep two versions.** Passing a big list to a function copies nothing: one that only looks at it borrows it, without even counting it, and so does `for x in xs` with each item. Changing a list while an old copy of it is still alive copies it once. Changing one that nobody else holds, through a `var fn` or `xs = add(xs, n)`, copies nothing.
+
+## Big values are freed little by little
+
+A list of a million orders takes about 12 ms to free. Doing it at once would keep a core for all that time, and everything else that core should run would wait: a visitor's request, a heartbeat, an alarm.
+
+So BinX frees the first 4,096 values where the code drops them (about 50 µs), and the rest in the background: between the turns of the processes, or on a core with nothing to do. Nothing to write or to change:
+
+```binx
+type Order {
+  id: Int
+  city: String
+}
+
+fn report() -> Int {
+  var orders: List[Order] = []
+  for i in 0..1_000_000 {
+    orders.push(Order(i, "Montreal {i}"))
+  }
+  orders.len()
+}  // `orders` ends here: this process goes on at once, and so do the others
+
+fn main() {
+  print("{report()} orders")
+}
+```
+
+Measured on one core of an Apple M-series Mac, with another process that wants to run all the time ([the program](../tests/frees/wait.bx)): the longest it waits while the million orders are freed.
+
+| | Longest wait |
+|---|---|
+| All at once (before) | 11.8 ms |
+| Little by little | 0.2 ms |
+
+What to know:
+
+- **A memory limit never stops a process for what it already let go of.** That memory counts until it's freed, so before a [limit](concurrency.md#memory-limits-a-runaway-process-is-stopped) stops anything, BinX frees all of it at once. `process.memory()` can say a little more than you hold for a moment, for the same reason.
+- **It never piles up.** A process that drops big values faster than they're freed spends its next turns freeing them. When several ended processes left big values behind, freeing takes a bigger share of the time.
+- **`"processes": {"free_at_once": 1000}`** in `binx.json` changes the size of a slice: smaller for shorter waits, bigger for a little less work in total. The default is 4,096 values.
+- One huge block without values inside (a file of 1 GB in a `Bytes`) goes back to the system in one step, which is quick.
+- Under the simulator (`binx test --seeds`), a value is freed at once: time is virtual there, so nobody waits, and a seed always gives the same run.
 
 ## Where memory comes from
 
@@ -67,7 +107,7 @@ Reference counting moves the cost of freeing to a predictable place instead of r
 | Erlang | a collector per process | short, per process | collected | can't happen |
 | C, C++ | by hand | none | your problem | your problem |
 
-BinX gets Rust's "no pauses" and Erlang's "no shared memory" without Rust's lifetimes in your code. The price is the copy on each message, and the visible burst when a big value is dropped.
+BinX gets Rust's "no pauses" and Erlang's "no shared memory" without Rust's lifetimes in your code. The price is the copy on each message.
 
 ## Checking it yourself
 

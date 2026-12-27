@@ -1314,7 +1314,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
         }
     }
     p->io_wait = 1;
-    p->waiting_on = 2;
+    SET(p->waiting_on, 2);
     if (p->crefs) io_limit_arm(p, fd, dir);
     return 1;
 }
@@ -1650,6 +1650,17 @@ static int wait_alone(BxWorker *w) {
 }
 #endif
 
+static _Atomic int64_t dead_waiting; // how many processes have big values to free
+static int dead_slice(void);
+
+// Nothing to run anywhere: frees what waits, a slice at a time.
+static inline void dead_help(BxWorker *w) {
+    while (__builtin_expect(atomic_load_explicit(&dead_waiting, memory_order_relaxed) != 0, 0) && !any_queued()) {
+        if (!dead_slice()) return;
+        poll_io(w, &NO_WAIT);
+    }
+}
+
 static BxProc *find_work(BxWorker *w) {
     if (sim_on) {
         int64_t was = sim_now;
@@ -1682,6 +1693,7 @@ static BxProc *find_work(BxWorker *w) {
     if (atomic_fetch_add(&spinning, 1) >= max_spin) spins = 1 << 30;
     int looks = -1; // not known yet: is it worth looking again and again?
     for (;; spins++) {
+        dead_help(w);
         // Ready I/O first: its processes run right here.
         if (poll_io(w, &NO_WAIT) > 0) p = dequeue(w);
         if (!p) p = dequeue(w);
@@ -1781,6 +1793,8 @@ typedef struct BxCRefs {
     // process.put: its values (a List[String]: key, value, key, value...),
     // copied to every process it starts. NULL: none.
     void *locals;
+    // What it let go of that isn't freed yet (bx_free_later). NULL: never any.
+    struct BxDead *dead;
 } BxCRefs;
 
 static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
@@ -1916,7 +1930,7 @@ void bx_sim_park(int64_t fd, int64_t dir) {
     add_io(1);
     sim_net_waits++;
     p->io_wait = 1;
-    p->waiting_on = 2;
+    SET(p->waiting_on, 2);
     if (p->crefs) io_limit_arm(p, fd, dir);
 }
 
@@ -2298,6 +2312,8 @@ int64_t bx_os_cores(void) {
     return n;
 }
 
+static void dead_leave(struct BxDead *d);
+
 static void cref_free(BxProc *p) {
     BxCRefs *c = p->crefs;
     if (!c) return;
@@ -2309,6 +2325,7 @@ static void cref_free(BxProc *p) {
     cores_drop(c->cores);
     cores_drop(c->cores_from);
     free(c->v);
+    if (c->dead) dead_leave(c->dead);
     free(c);
     p->crefs = NULL;
 }
@@ -2339,12 +2356,21 @@ static int size_text(char *out, size_t cap, int64_t n) {
 // taking new memory). It stops at its next function call or loop turn, as
 // process.stop does, with the reason saying so.
 static inline int64_t mem_limit_of(BxProc *p);
+static int dead_finish(BxProc *p);
+static void count_so_far(BxProc *p);
+static int64_t run_budget(BxProc *p);
 
 void bx_mem_over(void) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
     if (!p) return;
     int64_t own = mem_limit_of(p);
+    // What it let go of counts until it's freed: free it all, now.
+    if (own && p->mem + bx_turn_used() > own && dead_finish(p) && p->mem + bx_turn_used() <= own) {
+        count_so_far(p);
+        bx_turn_begin(run_budget(p));
+        return;
+    }
     if (!own || p->mem + bx_turn_used() <= own) {
         // Its group's room ran out, not its own: end this run now, so the
         // worker counts it and stops the group's biggest (group_after_run).
@@ -2452,6 +2478,8 @@ typedef struct BxMemGroup {
     BxProc *top;
     int64_t top_mem;
     BxProc *victim;
+    // Slices of its members' values: started to be freed, and done (dead_free).
+    _Atomic int64_t started, done;
 } BxMemGroup;
 
 extern const int64_t bx_opt_proc_together, bx_opt_proc_cores;
@@ -2481,20 +2509,331 @@ static int approx_text(char *out, size_t cap, int64_t n) {
 
 static int stop_locked(BxProc *p, BxStr *reason);
 
+// ---------------------------------------------------------------- big values, little by little
+//
+// Freeing a value takes as long as it holds values: 20 ms for a million. A
+// process that lets go of a big one frees the first bx_opt_free_at_once
+// itself; the rest waits in one line for the whole program. Each worker frees
+// a slice of that many between two turns, so a quick process waits for one
+// slice; for more when more waits in the line, so that what processes leave
+// behind never piles up. Processes that compute wait for as long as the last
+// turn took, like behind one more of them. With nothing to run, the worker
+// goes on until the line is empty. (Under the simulator, all at once: nobody waits there, and a
+// seed gives the same run.)
+//
+// The memory counts for its process until it's freed: its limit (and its
+// group's) says what it really holds. Whoever goes over a limit frees
+// everything that waits first, and is stopped only if that wasn't enough.
+
+typedef struct BxDead {
+    bx_lock_t lock;
+    // Under lock:
+    BxHdr *list;       // linked through their counts
+    int64_t freed;     // bytes freed for the process, not taken off its `mem` yet
+    BxMemGroup *group; // that has them in its total (NULL: none, or the process ended)
+    BxProc *p;         // only compared, never followed: it may have ended
+    int lined;         // it's in the line
+    int busy;          // workers freeing some of it: `list` isn't all of it
+    int owes;          // it let go of another big value before the first was freed
+    _Atomic int refs;
+    struct BxDead *next, *prev; // the line, under dead_lock
+} BxDead;
+
+static bx_lock_t dead_lock = BX_LOCK_INIT;
+static BxDead *dead_first, *dead_last;
+
+static BxDead *dead_new(BxProc *p, BxMemGroup *g) {
+    BxDead *d = calloc(1, sizeof *d);
+    if (!d) bx_fatal("out of memory"); // zeroed: an unlocked lock
+    d->p = p;
+    d->group = g;
+    return d;
+}
+
+static void dead_unref(BxDead *d) {
+    if (atomic_fetch_sub(&d->refs, 1) == 1) free(d);
+}
+
+// At the end of the line, and out of it. Under dead_lock.
+static void dead_push(BxDead *d) {
+    d->next = NULL;
+    d->prev = dead_last;
+    *(dead_last ? &dead_last->next : &dead_first) = d;
+    dead_last = d;
+}
+
+static void dead_pull(BxDead *d) {
+    *(d->prev ? &d->prev->next : &dead_first) = d->next;
+    *(d->next ? &d->next->prev : &dead_last) = d->prev;
+}
+
+// Puts `list` in front of what `d` holds. Under its lock.
+static void dead_put(BxDead *d, BxHdr *list) {
+    if (!list) return;
+    if (d->list) {
+        BxHdr *last = list;
+        while (last->rc) last = (BxHdr *)last->rc;
+        last->rc = (int64_t)d->list;
+    }
+    d->list = list;
+}
+
+// Keeps `list` for later. 0: there's no worker here to free it.
+int bx_free_later(BxHdr *list) {
+    BxWorker *w = bx_tls_worker;
+    if (!w || !w->current || sim_on) return 0;
+    BxDead *d;
+    if (w->in_turn) {
+        BxProc *p = w->current;
+        BxCRefs *c = crefs_of(p);
+        if (!c->dead) {
+            d = dead_new(p, group_of(p));
+            d->refs = 1;
+            __atomic_store_n(&c->dead, d, __ATOMIC_RELEASE); // process.top reads it
+        }
+        d = c->dead;
+    } else {
+        d = dead_new(NULL, NULL); // of a process that just ended
+    }
+    bx_lock(&d->lock);
+    if (d->list) {
+        // Letting go of them faster than they're freed: its next turns go to
+        // that, or the memory would grow without end.
+        d->owes = 1;
+        atomic_store_explicit(&w->preempt, 1, memory_order_relaxed);
+        __atomic_store_n(&w->limit, (int64_t)-1, __ATOMIC_RELAXED);
+    }
+    dead_put(d, list);
+    int line = !d->lined;
+    if (line) {
+        d->lined = 1;
+        atomic_fetch_add(&d->refs, 1);
+        bx_lock(&dead_lock);
+        dead_push(d);
+        atomic_fetch_add_explicit(&dead_waiting, 1, memory_order_relaxed);
+        bx_unlock(&dead_lock);
+    }
+    bx_unlock(&d->lock);
+    if (line) wake_idle(); // a core with nothing to do can do this
+    return 1;
+}
+
+// Frees up to `n` of the values `d` holds. 0: none are here (another worker
+// may be freeing some).
+static int dead_free(BxDead *d, int64_t n) {
+    bx_lock(&d->lock);
+    BxDying now = {d->list, n};
+    if (!now.list) {
+        bx_unlock(&d->lock);
+        return 0;
+    }
+    d->list = NULL;
+    d->busy++;
+    BxMemGroup *its = d->group; // it may leave the group meanwhile
+    if (its) {
+        atomic_fetch_add(&its->refs, 1);
+        atomic_fetch_add(&its->started, 1);
+    }
+    bx_unlock(&d->lock);
+    int64_t before = bx_turn_used();
+    bx_free_some(&now);
+    int64_t freed = before - bx_turn_used();
+    bx_turn_move(-freed); // not the doing of whoever's turn this is
+    bx_lock(&d->lock);
+    dead_put(d, now.list);
+    d->freed += freed;
+    BxMemGroup *g = d->group;
+    if (g) {
+        atomic_fetch_sub_explicit(&g->total, freed, memory_order_relaxed);
+        bx_lock(&g->lock);
+        if (g->top == d->p) SET(g->top_mem, g->top_mem - freed);
+        bx_unlock(&g->lock);
+    }
+    d->busy--;
+    bx_unlock(&d->lock);
+    if (its) {
+        atomic_fetch_add(&its->done, 1);
+        if (atomic_fetch_sub(&its->refs, 1) == 1) free(its);
+    }
+    return 1;
+}
+
+// Another worker is freeing a slice: soon done, unless the system took its
+// core away. (It never waits for us: nothing that allocates, and so could be
+// here, holds a lock that freeing takes.)
+static void dead_wait(int tries) {
+    if (tries < 1000) bx_cpu_relax();
+    else sched_yield();
+}
+
+// The first in the line, which goes to its end: the next caller gets another.
+// It stays in the line while it's freed, so that who looks for what a group
+// still holds finds it. The caller gives its reference back.
+static BxDead *dead_next(void) {
+    bx_lock(&dead_lock);
+    BxDead *d = dead_first;
+    if (d) {
+        atomic_fetch_add(&d->refs, 1);
+        dead_pull(d);
+        dead_push(d);
+    }
+    bx_unlock(&dead_lock);
+    return d;
+}
+
+// One slice. 0: what waits is in other workers' hands.
+static int dead_slice(void) {
+    BxDead *d = dead_next();
+    if (!d) return 0;
+    int some = dead_free(d, bx_opt_free_at_once);
+    bx_lock(&d->lock);
+    int empty = d->lined && !d->list && !d->busy;
+    if (empty) {
+        d->lined = 0;
+        bx_lock(&dead_lock);
+        dead_pull(d);
+        atomic_fetch_sub_explicit(&dead_waiting, 1, memory_order_relaxed);
+        bx_unlock(&dead_lock);
+    }
+    bx_unlock(&d->lock);
+    if (empty) dead_unref(d);
+    dead_unref(d);
+    return some;
+}
+
+static inline BxDead *dead_of(BxProc *p) { return p->crefs ? p->crefs->dead : NULL; }
+
+// What was freed for p since its last turn comes off its memory (off its
+// group's, it came at once).
+static void dead_count(BxProc *p) {
+    BxDead *d = dead_of(p);
+    if (!d) return;
+    bx_lock(&d->lock);
+    int64_t freed = d->freed;
+    d->freed = 0;
+    bx_unlock(&d->lock);
+    SET(p->mem, p->mem - freed);
+}
+
+// What dead_count would take off, for binx top (p may run on another core).
+static int64_t dead_freed(BxProc *p) {
+    BxCRefs *c = __atomic_load_n(&p->crefs, __ATOMIC_ACQUIRE);
+    BxDead *d = c ? __atomic_load_n(&c->dead, __ATOMIC_ACQUIRE) : NULL;
+    if (!d) return 0;
+    bx_lock(&d->lock);
+    int64_t freed = d->freed;
+    bx_unlock(&d->lock);
+    return freed;
+}
+
+// p is over its limit: frees everything it let go of. 0: there was nothing.
+static int dead_finish(BxProc *p) {
+    int64_t had = p->mem;
+    BxDead *d = dead_of(p);
+    for (int tries = 0, busy = d != NULL; busy; tries++) {
+        dead_free(d, INT64_MAX);
+        bx_lock(&d->lock);
+        busy = d->list || d->busy; // a slice in progress gives back what's left
+        bx_unlock(&d->lock);
+        if (busy) dead_wait(tries);
+    }
+    dead_count(p);
+    return p->mem != had;
+}
+
+// The group is over its limit: the same, for all its processes.
+static void dead_finish_group(BxMemGroup *g) {
+    for (int tries = 0; atomic_load(&g->total) > g->limit; tries++) {
+        int64_t done = atomic_load(&g->done), started = atomic_load(&g->started);
+        for (int64_t n = atomic_load(&dead_waiting); n > 0; n--) {
+            BxDead *d = dead_next();
+            if (!d) break;
+            bx_lock(&d->lock);
+            int its = d->group == g;
+            bx_unlock(&d->lock);
+            if (its) dead_free(d, INT64_MAX);
+            dead_unref(d);
+        }
+        // Nothing found, and no other worker had some in its hands
+        // meanwhile (it would put back what's left): that was all.
+        if (done == started && atomic_load(&g->started) == started) return;
+        dead_wait(tries);
+    }
+}
+
+// p leaves its group, or ends: what's freed from now on isn't the group's.
+static void dead_group(BxProc *p, BxMemGroup *g) {
+    BxDead *d = dead_of(p);
+    if (!d) return;
+    bx_lock(&d->lock);
+    d->group = g;
+    bx_unlock(&d->lock);
+}
+
+static void dead_leave(BxDead *d) {
+    bx_lock(&d->lock);
+    d->p = NULL;
+    d->group = NULL;
+    bx_unlock(&d->lock);
+    dead_unref(d);
+}
+
+// Is the next process here one that needs the core only for a moment, or an
+// urgent one? (Under the queue's lock: another worker may take it.)
+static int quick_next(BxWorker *w) {
+    if (!PEEK(w->qlen)) return 0;
+    bx_lock(&w->lock);
+    int quick = w->hi_head || (w->head && !w->head->runs_on);
+    bx_unlock(&w->lock);
+    return quick;
+}
+
+// Between two turns: frees for as long as the last turn took (`took`, in
+// ticks). If that keeps a quick process waiting, only one slice; 4 when two
+// big values wait, 9 when three do: they must not pile up.
+static void dead_share(BxWorker *w, uint64_t took) {
+    uint64_t start = ticks();
+    for (int64_t slices = 1;; slices++) {
+        if (!dead_slice()) return;
+        int64_t n = atomic_load_explicit(&dead_waiting, memory_order_relaxed);
+        if (!n || (int64_t)(ticks() - start) >= (int64_t)took) return;
+        poll_io(w, &NO_WAIT);
+        if (slices >= n * n && quick_next(w)) return;
+    }
+}
+
+// p's turn, but it let go of big values faster than they're freed: this turn
+// goes to that. 0: it may run.
+static int dead_first_pay(BxProc *p) {
+    BxDead *d = dead_of(p);
+    if (!d || !d->owes) return 0;
+    uint64_t start = ticks(), turn = ticks_of_us(TIME_SLICE_MS * 1000);
+    int owes;
+    do {
+        dead_free(d, bx_opt_free_at_once);
+        bx_lock(&d->lock);
+        owes = d->owes = d->list != NULL;
+        bx_unlock(&d->lock);
+    } while (owes && ticks() - start < turn);
+    return owes && !stop_asked(p);
+}
+
 // After a run of p (not running now, and owned by this worker): count what
 // it changed, and stop the group's biggest member if the group is over.
 static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
     int64_t total = atomic_fetch_add_explicit(&g->total, delta, memory_order_relaxed) + delta;
-    if (p->mem > __atomic_load_n(&g->top_mem, __ATOMIC_RELAXED) || g->top == p) {
+    if (p->mem > PEEK(g->top_mem) || PEEK(g->top) == p) {
         crefs_of(p); // safe here: p isn't running; a victim needs one
         bx_lock(&g->lock);
         if (p->mem > g->top_mem || g->top == p) {
-            g->top = p;
-            g->top_mem = p->mem;
+            SET(g->top, p);
+            SET(g->top_mem, p->mem);
         }
         bx_unlock(&g->lock);
     }
     if (total <= g->limit || __atomic_load_n(&g->victim, __ATOMIC_RELAXED)) return;
+    dead_finish_group(g);
+    if (atomic_load(&g->total) <= g->limit) return;
     crefs_of(p);
     bx_lock(&g->lock);
     if (!g->victim && atomic_load(&g->total) > g->limit) {
@@ -2505,7 +2844,7 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
         int n = snprintf(m, sizeof m, "its group went over %s, the memory limit its processes share, and it held the most (%s)",
                          lim, held);
         BxStr *why = bx_str_from(m, n);
-        g->victim = v;
+        SET(g->victim, v);
         bx_lock(&stop_lock);
         // Why, before asking: it may stop on another thread at once.
         int asked = !atomic_load(&v->crefs->stop);
@@ -2513,7 +2852,7 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
             v->crefs->mem_over = 2;
             asked = stop_locked(v, why);
         }
-        if (!asked) g->victim = NULL; // already stopping: wait for the next run
+        if (!asked) SET(g->victim, (BxProc *)NULL); // already stopping: wait for the next run
         bx_unlock(&stop_lock);
         if (!asked) bx_release(why);
     }
@@ -2540,7 +2879,7 @@ static int64_t run_budget(BxProc *p) {
 // away exactly what it had added.
 static void count_so_far(BxProc *p) {
     int64_t used = bx_turn_used();
-    p->mem += used;
+    SET(p->mem, p->mem + used);
     BxMemGroup *g = group_of(p);
     if (g) atomic_fetch_add_explicit(&g->total, used, memory_order_relaxed);
 }
@@ -2548,14 +2887,16 @@ static void count_so_far(BxProc *p) {
 // A member ends: its memory leaves the group.
 static void group_leave(BxProc *p) {
     BxMemGroup *g = group_of(p);
+    dead_group(p, NULL);
+    dead_count(p);
     if (!g) return;
     atomic_fetch_sub_explicit(&g->total, p->mem, memory_order_relaxed);
     bx_lock(&g->lock);
     if (g->top == p) {
-        g->top = NULL;
-        g->top_mem = 0;
+        SET(g->top, (BxProc *)NULL);
+        SET(g->top_mem, (int64_t)0);
     }
-    if (g->victim == p) g->victim = NULL;
+    if (g->victim == p) SET(g->victim, (BxProc *)NULL);
     bx_unlock(&g->lock);
     if (p->crefs && p->crefs->group) {
         p->crefs->group = NULL;
@@ -2573,6 +2914,7 @@ void bx_proc_share_memory(BxStr *text) {
     BxMemGroup *g = group_new(limit);
     crefs_of(p)->group = g;
     atomic_store(&g->total, p->mem);
+    dead_group(p, g);
     bx_turn_begin(run_budget(p));
 }
 
@@ -2588,6 +2930,7 @@ int64_t bx_proc_priority(void) { return bx_current()->prio; }
 // process.memory(): bytes the running process holds now.
 int64_t bx_proc_memory(void) {
     BxProc *p = bx_current();
+    dead_count(p);
     return p->mem + bx_turn_used();
 }
 
@@ -2713,6 +3056,8 @@ static uint64_t new_serial(void) {
     return serial_next++;
 }
 
+static BxProc *main_proc; // for binx top: `is_main` shares a byte with what its worker writes
+
 static BxProc *new_proc(void *fn) {
     int extra = bx_opt_top || sim_on;
     size_t bytes = sizeof(BxProc) + (extra ? sizeof(BxProcMore) : 0);
@@ -2753,7 +3098,7 @@ static void proc_start(BxProc *p, const int64_t *a, int64_t n) {
     stack_new(p);
     int64_t size = bx_turn_used() - before;
     bx_turn_move(size);
-    p->mem += size;
+    SET(p->mem, p->mem + size);
     p->cstack = NULL;
     p->fp = 0;
     // Top of the new stack: 64 bytes of arguments, and below them what
@@ -2835,7 +3180,7 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
             args[i] = (int64_t)bx_deep_copy((void *)v);
             int64_t size = bx_turn_used() - before;
             bx_turn_move(size);
-            p->mem += size;
+            SET(p->mem, p->mem + size);
             bx_release((void *)v);
         } else {
             args[i] = v;
@@ -2877,7 +3222,7 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
         void *copy = bx_deep_copy(parent->crefs->locals);
         int64_t size = bx_turn_used() - before;
         bx_turn_move(size);
-        p->mem += size;
+        SET(p->mem, p->mem + size);
         crefs_of(p)->locals = copy;
     }
     BxMemGroup *g = group_of(p);
@@ -2898,11 +3243,22 @@ static void *worker_loop(void *arg) {
     bx_tls_worker = w;
     bx_alt_stack();
     bx_profile_thread();
+    // Its memory counts exist from the start: it may free what others let go
+    // of before its first turn, and what isn't counted stays on their account.
+    bx_turn_begin(INT64_MAX);
     for (;;) {
         // A busy worker still collects I/O and timer events now and then, so
         // a full run queue can't starve the processes waiting on them.
         if (w->turns % 61 == 0) poll_io(w, &NO_WAIT);
+        dead_help(w);
         BxProc *p = find_work(w);
+        if (__builtin_expect(dead_of(p) != NULL, 0)) {
+            if (dead_first_pay(p)) {
+                enqueue(p);
+                continue;
+            }
+            dead_count(p);
+        }
         // process.share_cores: a place first. One being stopped needs one too:
         // it was sent here to use the place that came free, and only the end
         // of a turn that has one sends the next.
@@ -2925,7 +3281,7 @@ static void *worker_loop(void *arg) {
         atomic_store_explicit(&w->preempt, 0, memory_order_relaxed);
         __atomic_store_n(&w->limit, proc_limit(p), __ATOMIC_RELAXED);
         SET(p->chan_wait, 0);
-        p->waiting_on = 0;
+        SET(p->waiting_on, 0);
         bx_turn_begin(run_budget(p));
         // What waits already waits for this turn: as if it had just been
         // given its work (see push).
@@ -2957,7 +3313,7 @@ static void *worker_loop(void *arg) {
         }
         bx_ws_let_go(w); // WebSocket answers it kept
         int64_t delta = bx_turn_end();
-        p->mem += delta;
+        SET(p->mem, p->mem + delta);
         if (delta) {
             BxMemGroup *g = group_of(p);
             if (g) group_after_run(g, p, delta);
@@ -2986,6 +3342,15 @@ static void *worker_loop(void *arg) {
         case ACT_FINISH:
             if (p->is_main) {
                 fflush(stdout);
+#ifdef BX_ASAN
+                // The system takes everything back at once. But the leak
+                // checker would call what waits to be freed forgotten: its
+                // blocks are only known to values in our own memory. (Not
+                // without end: other processes may still let go of more.)
+                for (int tries = 0; atomic_load(&dead_waiting) && tries < 100000; tries++)
+                    if (!dead_slice()) sched_yield();
+                cref_free(p);
+#endif
                 exit(0);
             }
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
@@ -3000,6 +3365,8 @@ static void *worker_loop(void *arg) {
             break;
         }
         SET(w->current, (BxProc *)NULL);
+        if (__builtin_expect(atomic_load_explicit(&dead_waiting, memory_order_relaxed) != 0, 0))
+            dead_share(w, now - w->turn_at);
     }
     return NULL;
 }
@@ -3014,7 +3381,7 @@ void bx_io_register(int fd, int dir) {
     if (stop_asked(p)) stop_now();
     add_io(1);
     p->io_wait = 1;
-    p->waiting_on = 2;
+    SET(p->waiting_on, 2);
     q_once(gkq, fd, dir, p);
 }
 
@@ -3575,7 +3942,7 @@ int bx_loop_let_go(void *o) {
 }
 
 // From bx_drop (runtime.c): nothing refers to the channel any more.
-void bx_chan_free(void *o, int depth, BxHdr **later) {
+void bx_chan_free(void *o, int depth, BxDying *later) {
     BxChan *c = o;
     if (c->loops) {
         if (__atomic_load_n(&c->later, __ATOMIC_ACQUIRE)) {
@@ -4156,7 +4523,7 @@ void bx_time_sleep_register(int64_t ms) {
     c->t_active = 1;
     deadline_set(p, ms_from_now(ms), -1, 0);
     __atomic_store_n(&p->chan_wait, 1, __ATOMIC_SEQ_CST);
-    p->waiting_on = 1;
+    SET(p->waiting_on, 1);
 }
 
 // After the park: out of the heap; stop now if that's why it woke.
@@ -4955,15 +5322,15 @@ static void top_snapshot(TopBuf *b) {
             uint8_t s = atomic_load_explicit(&p->state, memory_order_relaxed);
             if (state[0] != 'r' || state[1] != 'u') {
                 if (s == ST_RUNNING) {
-                } else if (p->waiting_on == 1) state = "sleeping";
-                else if (p->waiting_on == 2) state = "network";
+                } else if (PEEK(p->waiting_on) == 1) state = "sleeping";
+                else if (PEEK(p->waiting_on) == 2) state = "network";
                 else if (s == ST_CHAN_WAIT) state = "receiving";
                 else state = "waiting";
             }
             const FrameInfo *fi = frame_info((uintptr_t)more(p)->fn + 1);
-            const char *fname = p->is_main ? "main" : fi ? fi->name : "?";
+            const char *fname = p == main_proc ? "main" : fi ? fi->name : "?";
             top_printf(b, "proc\t%lld\t%s\t%lld\t", (long long)more(p)->id, state,
-                       (long long)__atomic_load_n(&p->mem, __ATOMIC_RELAXED));
+                       (long long)(__atomic_load_n(&p->mem, __ATOMIC_RELAXED) - dead_freed(p)));
             top_field(b, fname, strlen(fname));
             top_put(b, "\t", 1);
             for (size_t j = 0; j < nnamed; j++)
@@ -5168,6 +5535,7 @@ int main(int argc, char **argv) {
 
     BxProc *m = new_proc((void *)bx_main);
     m->is_main = 1;
+    main_proc = m;
     top_add(m, &workers[0]);
     top_start();
     clock_gettime(CLOCK_MONOTONIC, &stats_started_at);

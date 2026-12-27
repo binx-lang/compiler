@@ -85,6 +85,7 @@ pub fn generate(
     proc_memory: i64,
     proc_together: i64,
     proc_cores: i64,
+    free_at_once: i64,
     main_limited: bool,
     sandbox: &str,
     hosts: &str,
@@ -285,6 +286,11 @@ pub fn generate(
     let _ = writeln!(
         data,
         ".globl _bx_opt_proc_cores\n_bx_opt_proc_cores:\n    .quad {proc_cores}"
+    );
+    // And `{"free_at_once": 4096}`: how many values are freed in one go.
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_free_at_once\n_bx_opt_free_at_once:\n    .quad {free_at_once}"
     );
     // `"critical": true`: both memory limits hold for `main` too.
     let _ = writeln!(

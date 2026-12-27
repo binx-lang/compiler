@@ -1,0 +1,45 @@
+/*
+  owes.bx: a process that lets go of big values faster than they're freed,
+  and one that's stopped in the middle of it.
+*/
+
+import process
+
+fn text(n: Int) -> List[String] {
+  var all: List[String] = []
+  for i in 0..n {
+    all.push("order {i} from Montreal, to be delivered in Quebec City")
+  }
+  all
+}
+
+// Dropped inside one turn, one after the other.
+fn rounds(n: Int) -> Int {
+  var sum = 0
+  for _i in 0..n {
+    sum += text(30_000).len()
+  }
+  sum
+}
+
+fn endless(started: Channel[Int]) {
+  started.send(rounds(3))
+  while true {
+    let _ = rounds(1)
+  }
+}
+
+fn main() {
+  let before = process.memory()
+  print("{rounds(60)}")
+  print(process.memory() - before < 20_000_000 ? "it never piled up" : "it piled up: {process.memory() - before}")
+  let started: Channel[Int] = channel(1)
+  let p = spawn endless(started)
+  print("{started.receive() ?? 0}")
+  p.stop()
+  match p.wait() {
+    Stopped(why) -> print("stopped: {why}")
+    Finished -> print("finished")
+    Crashed(why) -> print("crashed: {why}")
+  }
+}
