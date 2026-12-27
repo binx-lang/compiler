@@ -175,6 +175,30 @@ fn status_label(s: Status) -> String {
 print(status_label(Banned("spam")))
 ```
 
+**Backed enums** are enums whose cases have no fields, with the text after `=`. They do what PHP's do, and what Laravel's `casts` add:
+
+```binx
+enum Status {
+  Active = "active"
+  OnHold = "on_hold"
+}
+
+type Member {
+  name: String
+  status: Status = Active
+}
+```
+
+| PHP, Laravel | BinX |
+|---|---|
+| `$status->value` | `status.text()`, or just `"{status}"` |
+| `Status::from('active')` | `Status.from("active")`: it fails with an `Invalid` that lists the values |
+| `Status::tryFrom($x) ?? Status::Active` | `Status.from(x) ?? Active` |
+| `Status::cases()` | `Status.all()` |
+| `protected $casts = ['status' => Status::class]` | nothing: a field of the type `Status` is filled from its column, and `where status = {status}` sends its text |
+| `'status' => [Rule::enum(Status::class)]` | nothing: `req.validated()` refuses other values, and says which ones it takes |
+| `enum Level: int` | `High = "2"`: always a text, which goes in a column of numbers too |
+
 ## `null` → optionals
 
 In PHP, almost anything can be `null`, and you find out at runtime. In BinX only a type with `?` can be missing, and the compiler won't let you use it until you've said what happens when it's missing:
