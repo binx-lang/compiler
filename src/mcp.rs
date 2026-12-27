@@ -89,6 +89,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         include_str!("../docs/critical-systems.md"),
     ),
     (
+        "critical-mode",
+        "`\"critical\": true`: the rules for programs that can't fail (loops, waits, queues and memory with a limit, no recursion, no C), what to write instead, and `@endless`",
+        include_str!("../docs/critical-mode.md"),
+    ),
+    (
         "spec",
         "The specification: what defines BinX exactly, how its parts fit together, and the words with a fixed meaning (must, unspecified, implementation-defined)",
         include_str!("../docs/spec.md"),

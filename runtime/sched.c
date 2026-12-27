@@ -2363,15 +2363,16 @@ void bx_mem_over(void) {
 
 // Why a process over its memory limit was stopped (a new BxStr).
 extern const int64_t bx_opt_proc_memory;
+extern const int64_t bx_opt_main_limited; // "critical": true: main has the limits too
 
 // A process's memory limit (0: none): its own, from process.limit_memory or
 // the process that started it, else binx.json's "processes": {"memory": ...}
-// for every process but main. Read here rather than copied into each new
+// for every process but main (main too in a critical program). Read here rather than copied into each new
 // process, so the project's limit costs no memory per process.
 static inline int64_t mem_limit_of(BxProc *p) {
     BxCRefs *cr = p->crefs;
     int64_t own = cr ? cr->mem_limit : 0;
-    return own ? own : p->is_main ? 0 : bx_opt_proc_memory;
+    return own ? own : p->is_main && !bx_opt_main_limited ? 0 : bx_opt_proc_memory;
 }
 
 static BxStr *mem_over_reason(BxProc *p) {
@@ -2467,7 +2468,7 @@ static BxMemGroup *group_new(int64_t limit) {
 static inline BxMemGroup *group_of(BxProc *p) {
     BxCRefs *cr = p->crefs;
     if (cr && cr->group) return cr->group;
-    return p->is_main ? NULL : project_group;
+    return p->is_main && !bx_opt_main_limited ? NULL : project_group;
 }
 
 // "1.4 GB", "312.5 MB", "96 KB": what a process holds, for a message.

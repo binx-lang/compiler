@@ -1,0 +1,41 @@
+import time
+
+fn read_sensor(turn: Int) -> Int! {
+  if turn % 3 == 0 {
+    return Unavailable("the sensor didn't answer")
+  }
+  70 + turn % 5
+}
+
+// Up to five tries, then none.
+fn pulse(turn: Int) -> Int? {
+  for attempt in 0..5 {
+    match read_sensor(turn + attempt) {
+      ok(v) -> return v
+      err(_) -> time.sleep(1)
+    }
+  }
+  none
+}
+
+@endless
+fn watch(readings: Channel[Int]) {
+  var turn = 0
+  while true {
+    readings.send(pulse(turn) ?? 0)
+    turn += 1
+    time.sleep(5)
+  }
+}
+
+fn main() {
+  let readings: Channel[Int] = channel(16)
+  spawn watch(readings)
+  for i in 0..5 {
+    match readings.receive_within(1_000) {
+      Message(v) -> print("pulse {v}")
+      TimedOut -> print("no pulse")
+      Closed -> print("the sensor stopped")
+    }
+  }
+}

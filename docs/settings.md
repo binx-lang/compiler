@@ -77,6 +77,7 @@ Three rules hold for all of them:
 | `signatures` | How strict package signatures are | `"checked"`: a signer, once seen, can't change; `"required"`: every package signed; `"pinned"`: signed by a key listed in `signers` | `"checked"` | [Signed packages](packages.md#signed-packages) |
 | `signers` | The keys allowed to sign each package, by fingerprint | `{"github.com/acme/money": ["SHA256:..."]}` | none: the first signer seen is recorded in binx.lock | [Signed packages](packages.md#signed-packages) |
 | `sandbox` | What the operating system lets the program do, from its first line: the network or not, which folders it reads and writes, never starting other programs. Code that needs more is a build error at its `import` | `true` (nothing), `{"network": true, "read": [...], "write": [...], "temp": true, "unsupported": "warn"}` | none | [The sandbox](sandbox.md) |
+| `critical` | Rules for [programs that can't fail](critical-mode.md): a loop, a wait or a queue without a limit, a check turned off, or C code is a build error that says what to write instead. Needs both memory limits, which then hold for `main` too, and a sandbox | `true`, `false` | `false` | [Critical mode](critical-mode.md) |
 | `strict_network` | Strict network mode: the only servers the program may connect to. Anything else fails with `Forbidden`, whichever package asks | a list like `["https://api.stripe.com", "*.example.com", "https://api.example.com/v1/*", "db.example.com:5432"]`; `[]` or `true`: none | off: any server | [Strict network mode](sandbox.md#strict-network-mode) |
 | `database` | What the SQL is compared with when it compiles, and what a mistake does. `false` turns it off | `{"schema": "db/schema.sql", "check": "error", "ignore": ["legacy_*"]}`; `check` is `"error"`, `"warn"` or `"off"` | `migrations/` when it's there, and `"error"` | [SQL checked when it compiles](databases.md#sql-checked-when-it-compiles) |
 | `c` | [C code](c-libraries.md). In your project: whether packages may bring some, and whether it runs in [a program of its own](c-libraries.md#in-a-program-of-its-own-isolated). In the package (or project) that has the C: how it's built and called | `"forbidden"`, `"isolated"`, or `{"packages": "isolated", "libraries": ["z"], "defines": ["WIDTH=8"], "parallel": true}` | packages that `permissions` gives `"c"` may; one call at a time | [Using C libraries](c-libraries.md#settings) |
@@ -143,6 +144,7 @@ Other commands:
 | Command and flag | What it does |
 |---|---|
 | `binx check --fix [--yes]` | Show how to remove unused code, and apply it (`--yes`: without asking) |
+| `binx check --critical` | What [critical mode](critical-mode.md) would refuse, and what to write instead; exits 1 when there's something |
 | `binx check --failures [--strict] [--since <rev>]` | Where every failure goes; `--strict` exits 1 if something can stop the program; `--since` shows what's new since a git revision |
 | `binx fmt --check` | Show what formatting would change, and exit 1 if anything would |
 | `binx upgrade [--fix] [--yes]` | What moving to the newest edition changes (today: names that use a reserved word), and make the changes |
@@ -192,6 +194,7 @@ fn checksum(data: Bytes) -> Int {
 | `@inline` | Copy the function into each place that calls it |
 | `@noinline` | Never do that |
 | `@ignorable` | A call may leave its answer unused |
+| `@endless` | Its one `while true` is the work a [critical program](critical-mode.md#the-one-loop-that-never-ends-endless) does until it's turned off |
 | `@sql(name)`, `@html(name)`, `@code(name)` | The parameter `name` takes only text the program wrote itself ([Text that is code](attributes.md#text-that-is-code)) |
 | `@values(params, postgres)`, `@fills(blocks)` | For a [database driver](databases.md#writing-a-driver): values inside the SQL, and rows that fill a type |
 | `@trusted`, `@trusted(sql)`, `@trusted(html)`, `@trusted(code)` | The function's answer counts as such text |
