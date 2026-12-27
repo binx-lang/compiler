@@ -338,7 +338,7 @@ fn checksum(data: Bytes) -> Int {
   ```
 - **`--strict`** turns every `@unchecked` back on (for tests and security audits), and **`binx test` runs code with `@unchecked` twice**, once with every check on, and fails a test whose result differs: a test that only passes because a check is off. See [`binx test`](cli.md#binx-test).
 - **A package's `@unchecked` is ignored** unless your project's `binx.json` allows that package by name, so a dependency can't quietly turn off your program's checks: `"build": {"allow_unchecked": ["cobol"]}`.
-- The speed hints (`@inline`, `@noinline`, `@cold`) apply where the function is compiled by LLVM (number-crunching code and hot loops); elsewhere they change nothing.
+- The speed hints (`@inline`, `@noinline`, `@cold`) decide whether a small calculation is written out where it's called ([which ones](attributes.md#every-setting)), and how LLVM compiles the function (number-crunching code and hot loops). They never change what a program does.
 - For the whole program, a [profile](cli.md#profiles-another-languages-trade-offs) (`"build": {"profile": "rust"}` in `binx.json`) turns off what another language's fast build turns off, and `@checked` keeps one function fully checked. `--unchecked` on the command line is for experiments. Prefer `@unchecked(...)` on the one function that needs it, and only after a measurement says so.
 
 Every setting and attribute on one page, with their equivalents in other languages: [Settings and attributes](attributes.md). How these compare with other languages' tuning, and when each pays off: [Fine-tuning](cli.md#fine-tuning-what-other-languages-offer-and-binxs-equivalents).
