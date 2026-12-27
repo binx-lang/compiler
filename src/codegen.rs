@@ -133,6 +133,8 @@ pub fn generate(
         loops: Vec::new(),
         restless: HashSet::new(),
         given: HashSet::new(),
+        small: small_functions(prog, chk),
+        opened: 0,
         giving: None,
         ends: HashSet::new(),
         settled: Vec::new(),
@@ -401,6 +403,11 @@ struct Gen<'a> {
     restless: HashSet<String>,
     /// The sends that may take their variable's value (see moves.rs).
     given: HashSet<usize>,
+    /// `@inline` functions that are one small calculation, by symbol: written
+    /// out where they're called (see `open_call`).
+    small: HashMap<String, &'a Func>,
+    /// How many were, for names of their own.
+    opened: usize,
     /// `x = f(x, ...)`: the place and the argument to hand over (see `give`).
     giving: Option<(Expr, *const Expr)>,
     /// What this function gives back when it ends here: a variable among
@@ -4336,6 +4343,9 @@ impl<'a> Gen<'a> {
         let n = args.len();
         // Taken before the arguments, whose own calls must not see it.
         let giving = self.giving.take();
+        if !ext && self.open_call(sym, args) {
+            return;
+        }
         if sym == "_bx_park" {
             // Switches processes: must run on the process stack.
             self.emit("bl _bx_park");
@@ -4379,6 +4389,71 @@ impl<'a> Gen<'a> {
             self.pop("x0");
         }
         self.sp_add(16 * n);
+    }
+
+    /// Writes a small `@inline` function out in place of the call: true if it
+    /// did. Its body only calculates (`small_functions`), so nothing can
+    /// change while it runs: variables and fields are looked at where they
+    /// are, with no count traffic, and other arguments wait in a slot.
+    fn open_call(&mut self, sym: &str, args: &[&Expr]) -> bool {
+        // Counting lines (`--coverage`) needs the function itself.
+        let Some(&f) = self.small.get(sym) else {
+            return false;
+        };
+        if self.cov.is_some() || f.params.len() != args.len() {
+            return false;
+        }
+        // (Kept here: an argument can be such a call too.)
+        self.opened += 1;
+        let me = self.opened;
+        let saved_regs = self.slot_regs;
+        let mut names = HashMap::new();
+        let mut mine = Vec::new();
+        for (p, a) in f.params.iter().zip(args) {
+            let slot = match &a.kind {
+                ExprKind::Var(n) if self.can_borrow(a) => self.lookup(n),
+                _ if self.can_borrow(a) => {
+                    self.borrow(a);
+                    let slot = self.new_slot(false);
+                    self.store_slot(slot);
+                    slot
+                }
+                _ => {
+                    self.expr(a, true);
+                    let owned = param_is_ref(&p.ty);
+                    let slot = self.new_slot(owned);
+                    self.store_slot(slot);
+                    if owned {
+                        mine.push(slot);
+                    }
+                    slot
+                }
+            };
+            // `=` can't be in a name, so what is known about the caller's
+            // names never reaches the function's.
+            names.insert(format!("{}={me}", p.name), slot);
+        }
+        let mut body = f.body.clone();
+        crate::ast::each_expr_in_mut(&mut body, &mut |e| {
+            if let ExprKind::Var(name) = &mut e.kind {
+                *name = format!("{name}={me}");
+            }
+        });
+        self.scopes.push(names);
+
+        let checks = (self.checks, self.bounds);
+        let std = self.std_modules.iter().any(|m| *m == f.module);
+        self.checks = std || !self.unchecked;
+        self.bounds = std || !self.unchecked;
+        self.block(&body, true);
+        (self.checks, self.bounds) = checks;
+
+        self.scopes.pop();
+        for slot in mine {
+            self.clear_slot(slot);
+        }
+        self.slot_regs = saved_regs;
+        true
     }
 
     /// What `give` needs for `target = value`, if `handed_over` says so.
@@ -4966,6 +5041,101 @@ fn load_item(dst: &str, items: &str, idx: &str, byte: bool) -> String {
 }
 
 /// Whether a parameter of this declared type is reference counted.
+/// The `@inline` functions that `open_call` can write out: one calculation
+/// over the parameters, with nothing that changes or waits for anything.
+fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a Func> {
+    fn one(b: &Block) -> Option<&Expr> {
+        match b.as_slice() {
+            [Stmt {
+                kind: StmtKind::Expr(e),
+                ..
+            }] => Some(e),
+            _ => None,
+        }
+    }
+    /// How many expressions `e` is made of, or nothing when it isn't one of
+    /// these. Its own `@inline` calls are written out too, so they count.
+    fn size(chk: &Checked, all: &HashMap<String, &Func>, f: &Func, e: &Expr) -> Option<usize> {
+        if chk.fnrefs[e.id].is_some() || chk.json[e.id].is_some() || chk.auto_try.contains(&e.id) {
+            return None;
+        }
+        let call = |args: &[&Expr]| match &chk.callees[e.id] {
+            Some(Callee::Func {
+                sym, ext: false, ..
+            }) => {
+                let g = all.get(sym)?;
+                // One level: a function that calls itself would never end.
+                let inner = size(chk, &HashMap::new(), g, one(&g.body)?)?;
+                args.iter()
+                    .try_fold(inner, |n, a| Some(n + size(chk, all, f, a)?))
+            }
+            Some(
+                Callee::StrMethod(_)
+                | Callee::BytesMethod(_)
+                | Callee::IntMethod(_)
+                | Callee::FloatMethod(_),
+            ) => args
+                .iter()
+                .try_fold(1, |n, a| Some(n + size(chk, all, f, a)?)),
+            _ => None,
+        };
+        Some(match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => 1,
+            ExprKind::None => 1,
+            ExprKind::Var(n) if f.params.iter().any(|p| p.name == *n) => 1,
+            ExprKind::Field { base, .. } if matches!(chk.types[base.id], Type::Struct(_)) => {
+                1 + size(chk, all, f, base)?
+            }
+            ExprKind::Index { base, index } if matches!(chk.types[base.id], Type::List(_)) => {
+                1 + size(chk, all, f, base)? + size(chk, all, f, index)?
+            }
+            ExprKind::Unary(_, x) => 1 + size(chk, all, f, x)?,
+            ExprKind::Binary(_, l, r) if !chk.deep_eqs.contains_key(&e.id) => {
+                1 + size(chk, all, f, l)? + size(chk, all, f, r)?
+            }
+            ExprKind::If { cond, then, els } => {
+                let (t, o) = (one(then)?, one(els.as_ref()?)?);
+                1 + size(chk, all, f, cond)? + size(chk, all, f, t)? + size(chk, all, f, o)?
+            }
+            ExprKind::Method { recv, args, .. } => {
+                let ufcs = !matches!(
+                    &chk.callees[e.id],
+                    Some(Callee::Func { ufcs: false, .. })
+                );
+                let mut every: Vec<&Expr> = Vec::new();
+                if ufcs {
+                    every.push(recv);
+                }
+                every.extend(args.iter().map(|a| &a.value));
+                call(&every)?
+            }
+            ExprKind::Call { args, .. } => {
+                let every: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+                call(&every)?
+            }
+            _ => return None,
+        })
+    }
+    const MOST: usize = 40;
+    let asked = |f: &&Func| {
+        !f.is_extern && f.attr("inline").is_some() && f.attr("unchecked").is_none() && f.ret.is_some()
+    };
+    let all: HashMap<String, &Func> = prog
+        .funcs
+        .iter()
+        .filter(asked)
+        .map(|f| (symbol(&f.module, &f.name, false), f))
+        .collect();
+    all.iter()
+        .filter(|(_, f)| {
+            one(&f.body)
+                .and_then(|e| size(chk, &all, f, e))
+                .is_some_and(|n| n <= MOST)
+        })
+        .map(|(s, f)| (s.clone(), *f))
+        .collect()
+}
+
 fn param_is_ref(t: &TypeExpr) -> bool {
     match t {
         TypeExpr::Named(n, _) => !matches!(n.as_str(), "Int" | "Float" | "Bool"),
