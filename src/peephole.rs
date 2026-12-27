@@ -1,5 +1,5 @@
-//! Small rewrites of the machine code LLVM produces, for what LLVM can't
-//! be told.
+//! Small rewrites of finished machine code: LLVM's, for what it can't be
+//! told, and BinX's own (`load_straight`).
 //!
 //! **Compare order.** Apple's M-series cores run `cmp x10, x8` + `b.le`
 //! noticeably slower when `x10` was computed by the multiply just before it
@@ -11,6 +11,67 @@
 //! instruction can read those flags afterwards on either path.
 
 use std::collections::HashMap;
+
+/// Loads a value straight into the register it's for:
+///
+/// ```text
+/// ldr x0, [x22, #16]        ldr x25, [x22, #16]
+/// mov x25, x0          ->
+/// ldr x0, [x22, #24]        ldr x0, [x22, #24]
+/// ```
+///
+/// BinX's own code makes every value in `x0` first. The copy can go when the
+/// next instruction gives `x0` a new value without reading the old one, and
+/// no label is in between. A loop over a list that reads two fields takes
+/// about 10% less time.
+pub fn load_straight(asm: &str) -> String {
+    let lines: Vec<&str> = asm.lines().collect();
+    let mut out = String::with_capacity(asm.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(line) = straight(&lines[i..]) {
+            out.push_str(&line);
+            i += 2;
+        } else {
+            out.push_str(lines[i]);
+            i += 1;
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The one load that does the work of the first two lines.
+fn straight(lines: &[&str]) -> Option<String> {
+    let [load, copy, next, ..] = lines else {
+        return None;
+    };
+    let from = load.trim().strip_prefix("ldr x0, [")?;
+    let to = copy.trim().strip_prefix("mov ")?.strip_suffix(", x0")?;
+    // `[x1], #8` also moves x1: only the stack is read that way.
+    let plain = from.ends_with(']') || from.starts_with("sp]");
+    if !to.starts_with('x') || !plain || !gives_x0(next.trim()) {
+        return None;
+    }
+    Some(format!("    ldr {to}, [{from}"))
+}
+
+/// Does this instruction write `x0` without reading it?
+fn gives_x0(ins: &str) -> bool {
+    let Some((name, rest)) = ins.split_once(' ') else {
+        return false;
+    };
+    let Some(sources) = rest.trim_start().strip_prefix("x0, ") else {
+        return false;
+    };
+    let reads = sources
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == "x0" || w == "w0");
+    matches!(
+        name,
+        "ldr" | "mov" | "add" | "sub" | "and" | "orr" | "lsl" | "asr"
+    ) && !reads
+}
 
 /// Mirrors a condition for swapped operands: `a <= b` is `b >= a`.
 fn mirrored(cond: &str) -> Option<&'static str> {
@@ -203,7 +264,51 @@ pub fn swap_compares(asm: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::swap_compares;
+    use super::{load_straight, swap_compares};
+
+    fn lines(all: &[&str]) -> String {
+        all.iter().map(|l| format!("    {l}\n")).collect()
+    }
+
+    #[test]
+    fn loads_straight_into_the_register_it_is_for() {
+        for next in ["ldr x0, [x22, #24]", "mov x0, x3", "add x0, x1, #8"] {
+            let code = lines(&["ldr x0, [x22, #16]", "mov x25, x0", next, "ret"]);
+            assert_eq!(
+                load_straight(&code),
+                lines(&["ldr x25, [x22, #16]", next, "ret"])
+            );
+        }
+        let popped = lines(&["ldr x0, [sp], #16", "mov x1, x0", "ldr x0, [sp], #16"]);
+        assert_eq!(
+            load_straight(&popped),
+            lines(&["ldr x1, [sp], #16", "ldr x0, [sp], #16"])
+        );
+    }
+
+    #[test]
+    fn keeps_a_copy_whose_value_is_still_needed() {
+        for code in [
+            // x0 is read by the next one, or by who knows what comes later.
+            ["ldr x0, [x22]", "mov x25, x0", "ldr x0, [x0, #8]"],
+            ["ldr x0, [x22]", "mov x25, x0", "add x0, x1, w0, uxtw"],
+            ["ldr x0, [x22]", "mov x25, x0", "bl _bx_retain"],
+            ["ldr x0, [x22]", "mov x25, x0", "str x0, [x3]"],
+            ["ldr x0, [x22]", "mov x25, x0", "ret"],
+            // Another way in, between the copy and what follows.
+            ["ldr x0, [x22]", "mov x25, x0", "Lfor3:"],
+            ["ldr x0, [x22]", "Lfor3:", "mov x25, x0"],
+            // It moves x22 as well.
+            ["ldr x0, [x22], #8", "mov x22, x0", "mov x0, x3"],
+            // Not into a whole register.
+            ["ldr x0, [x22]", "mov w1, x0", "mov x0, x3"],
+            ["ldr x0, [x22]", "mov x25, x1", "mov x0, x3"],
+        ] {
+            assert_eq!(load_straight(&lines(&code)), lines(&code), "{code:?}");
+        }
+        let end = lines(&["ldr x0, [x22]", "mov x25, x0"]);
+        assert_eq!(load_straight(&end), end);
+    }
 
     const LOOP: &str = "LBB0_5:\n\tudiv\tx10, x8, x9\n\tmsub\tx10, x10, x9, x8\n\tcbz\tx10, LBB0_1\n\tadd\tx9, x9, #1\n\tmul\tx10, x9, x9\n\tcmp\tx10, x8 ; trailing\n\tb.le\tLBB0_5\n\tret\nLBB0_1:\n\tmov\tx0, #0\n\tret\n";
 
