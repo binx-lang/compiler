@@ -1888,7 +1888,10 @@ let word = r.next() ?? "nothing"
 return r.next()
 total += r.next_number()
 if r.skip() { ... }
-match r.next() { ... }
+match r.next() {
+  some(w) -> print(w)
+  none -> print("the end")
+}
 for line in r.lines() { ... }
 out.write(data) catch e { ... }
 ```

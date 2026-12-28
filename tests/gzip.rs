@@ -528,6 +528,7 @@ fn main() -> ! {
   out.write_text("first line\n")
   out.flush()
   out.flush()
+  live.flush()
   let sent = fs.read_raw("live.gz")
   let cut = gzip.decompress(sent) catch e {
     print("{sent.len() > 10} {e.message}")

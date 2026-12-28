@@ -985,9 +985,9 @@ let back = gzip.decompress(small)?          // the same bytes again
 ```
 let file = fs.create("orders.csv.gz")
 var out = gzip.writer(file.write_block)
-out.write_text("id,total\n")
+out.write_text("id\n")
 for o in orders {
-  out.write_text("{o.id},{o.total}\n")
+  out.write_text("{o.id}\n")
 }
 out.finish()
 file.close()
@@ -996,7 +996,7 @@ file.close()
 | On a `gzip.Writer` (a `var`) | |
 |---|---|
 | `out.write(data) -> !`, `out.write_text(text) -> !` | More data. It fails when your function fails (a full disk), and after `finish` |
-| `out.flush() -> !` | What was written so far goes out now, and can be unpacked already: for an answer read while it's made |
+| `out.flush() -> !` | What was written so far goes to your function now, and can be unpacked already: for an answer read while it's made. (A file keeps what it gets for a while too: `file.flush()` after it) |
 | `out.finish() -> !` | The end, with the checksum: without it the file is cut short. A second one does nothing |
 | `out.level = 9` | 0 to 9, as above (6) |
 | `out.part = 65_536` | How many bytes are collected before a piece goes out (262,144) |
