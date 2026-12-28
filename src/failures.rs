@@ -122,23 +122,59 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
             ExprKind::Catch { body, .. } => stmt_returns(body, &mut returned),
             _ => {}
         });
+        for e in &returned {
+            check::branch_tails(e, &mut tails);
+        }
         let returned_ids: HashSet<usize> = returned.iter().map(|e| e.id).collect();
+        let is_back = |e: &Expr| tails.contains(&e.id) || returned_ids.contains(&e.id);
+        // `return e`, for the `e` of a `catch e { ... }` or an `err(e)`:
+        // the failure of what was caught goes on.
+        let mut caught: HashMap<usize, Escape> = HashMap::new();
+        each_expr(&f.body, &mut |e: &Expr| {
+            let mut goes_on = |body, name: &str, of, mask| {
+                each_expr(body, &mut |x: &Expr| {
+                    if matches!(&x.kind, ExprKind::Var(n) if n == name) && is_back(x) {
+                        caught.insert(x.id, Escape { e: of, mask });
+                    }
+                })
+            };
+            match &e.kind {
+                ExprKind::Catch {
+                    value,
+                    kind,
+                    bind: Some((name, _)),
+                    body,
+                } => {
+                    let mask = kind.as_ref().map_or(ALL, |(k, _)| named_bit(k));
+                    goes_on(body, name, value, mask);
+                }
+                ExprKind::Match { scrut, arms } if is_result(&chk.types[scrut.id]) => {
+                    for a in arms {
+                        if let Some(name) = err_name(&a.pat) {
+                            goes_on(&a.body, name, scrut, ALL);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
         each_expr(&f.body, &mut |e: &Expr| {
             if auto.contains(&e.id) {
                 fu.escapes.push(Escape { e, mask: ALL });
             }
-            let given_back = tails.contains(&e.id) || returned_ids.contains(&e.id);
-            if given_back && can_fail && !auto.contains(&e.id) && is_result(&chk.types[e.id]) {
-                fu.escapes.push(Escape { e, mask: ALL });
+            if is_back(e) && can_fail && !auto.contains(&e.id) {
+                let t = &chk.types[e.id];
+                if let Some(of) = caught.remove(&e.id) {
+                    fu.escapes.push(of);
+                } else if is_result(t) || *t == Type::Struct(chk.error_sid) {
+                    fu.escapes.push(Escape { e, mask: ALL });
+                }
             }
             match &e.kind {
                 ExprKind::Try(x) => fu.escapes.push(Escape { e: x, mask: ALL }),
                 ExprKind::Catch { value, kind, .. } => match kind {
                     Some((k, _)) => {
-                        let bit = FAILURE_KINDS
-                            .iter()
-                            .position(|n| n == k)
-                            .map_or(0, |i| 1 << i);
+                        let bit = named_bit(k);
                         fu.escapes.push(Escape {
                             e: value,
                             mask: ALL & !bit,
@@ -172,14 +208,19 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
     // kinds, `NotFound(...)` its own; anything else can't be known here.
     let source = |e: &Expr, kinds: &[Kinds]| -> (Kinds, Option<usize>) {
         match chk.callees.get(e.id).and_then(|c| c.as_ref()) {
+            // An `Error` given back: whoever made it knows its kind.
+            c if chk.types[e.id] == Type::Struct(chk.error_sid) => match c {
+                Some(Callee::MakeError { kind, .. }) => (kind_bit(chk, *kind), None),
+                _ => match &e.kind {
+                    ExprKind::If { .. } | ExprKind::Match { .. } => (0, None),
+                    _ => (UNKNOWN, None),
+                },
+            },
             Some(Callee::Func { sym, .. }) => match syms.get(sym) {
                 Some(&g) if !prog.funcs[g].is_extern => (kinds[g], Some(g)),
                 _ => (UNKNOWN, None),
             },
-            Some(Callee::MakeError { kind, .. }) => {
-                let tag = chk.structs[*kind].case_of.map_or(6, |(_, t)| t);
-                (1 << tag, None)
-            }
+            Some(Callee::MakeError { kind, .. }) => (kind_bit(chk, *kind), None),
             _ => match &e.kind {
                 // Its branches are given back too, and counted there.
                 ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Catch { .. } => (0, None),
@@ -267,6 +308,25 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
         });
     }
     out
+}
+
+/// `e`, in the pattern `err(e)`.
+fn err_name(p: &Pattern) -> Option<&str> {
+    match p {
+        Pattern::Case(case, names) if case == "err" => names.first().map(String::as_str),
+        _ => None,
+    }
+}
+
+/// The bit of the kind called `name`.
+fn named_bit(name: &str) -> Kinds {
+    let at = FAILURE_KINDS.iter().position(|n| *n == name);
+    at.map_or(0, |i| 1 << i)
+}
+
+/// The bit of a failure's kind, from the case of `Failure` it is.
+fn kind_bit(chk: &Checked, kind: usize) -> Kinds {
+    1 << chk.structs[kind].case_of.map_or(6, |(_, tag)| tag)
 }
 
 /// `find` in its own module, `orders.find` from another.

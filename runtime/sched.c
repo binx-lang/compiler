@@ -3913,9 +3913,10 @@ void **bx_chan_table(void *chan) { return &((BxChan *)chan)->table; }
 static const BxDesc NUMBER_DESC = {K_CHAN, 0, 0};
 
 void *bx_number_new(int64_t first) {
-    BxChan *c = aligned_alloc(CACHE_LINE, CACHE_LINE);
-    if (!c) bx_fatal("out of memory");
-    memset(c, 0, CACHE_LINE);
+    void *line = aligned_alloc(CACHE_LINE, CACHE_LINE);
+    if (!line) bx_fatal("out of memory");
+    memset(line, 0, CACHE_LINE);
+    BxChan *c = line;
     c->h.rc = RC_SHARED;
     c->h.desc = &NUMBER_DESC;
     atomic_store(&c->refs, 1);

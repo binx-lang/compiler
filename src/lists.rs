@@ -853,7 +853,8 @@ fn can_not_stop(e: &Expr) -> bool {
         ExprKind::Method {
             recv, name, args, ..
         } => {
-            let known = ["len", "lower", "upper", "trim"].contains(&name.as_str());
+            let known = ["len", "lower", "upper", "trim", "trim_start", "trim_end"]
+                .contains(&name.as_str());
             known && args.is_empty() && can_not_stop(recv)
         }
         _ => false,

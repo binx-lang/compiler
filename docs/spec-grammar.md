@@ -514,9 +514,11 @@ where the string starts. `"""` text (below) also removes the indentation.
 | `\"` | double quote |
 | `\{` | `{` |
 | `\}` | `}` |
+| `\u{hex}` | the character with that Unicode number: one or more hexadecimal digits, from `0` to `10ffff` without `d800` to `dfff` |
 
-Any other character after `\` is an error ("unknown escape sequence"). There
-is no Unicode escape (no `\x` or `\u` forms): write the character itself.
+Any other character after `\` is an error ("unknown escape sequence"; there is
+no `\x` form), and so is `\u` without `{hex}` ("`\u` needs a number in
+braces") or with a number no character has.
 A lone `}` needs no escape.
 
 **Interpolation.** In a double-quoted string, an unescaped `{` starts an
@@ -1854,6 +1856,7 @@ Pattern = "_"
         | STRING                                   (* plain, either quote *)
         | [ "-" ] INT                              (* see below *)
         | "some" "(" ( IDENT | Pattern ) ")"       (* see below *)
+        | "ok" "(" Pattern ")"                     (* see below *)
         | "err" "(" CASE ")"                       (* one kind of failure *)
         | IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] ;
 ```
@@ -1867,6 +1870,8 @@ Pattern = "_"
   a lowercase letter, or `_`, is a new variable. Anything else is a pattern
   that the value must fit: `some("a")`, `some(-1)`, `some(true)`,
   `some(Paid)`, `some(Circle(r))`. `some(none)` and `some(some(x))` are errors.
+- **`ok(some(d))`**, `ok(none)`, `ok("a")`, `ok(Paid)`: what a result must
+  hold, as in `some(...)`. `ok(name)` binds the value.
 - **`err(NotFound)`**, a `CASE` being an identifier that starts with a capital,
   is a failure of that kind. `err(e)` binds the error.
 - **Cases.** `Name` matches an enum case without reading its fields, and

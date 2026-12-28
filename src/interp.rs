@@ -882,7 +882,7 @@ impl<'a> Comp<'a> {
                         self.expr(&args[0].value);
                         self.wrap_in(self.chk.err_sid);
                     }
-                    Callee::MakeError { kind, fields } => {
+                    Callee::MakeError { kind, fields, kept } => {
                         // Error { message, kind, fields }, inside the `err` case.
                         self.expr(&args[0].value);
                         let (_, tag) = self.chk.structs[kind].case_of.unwrap();
@@ -894,7 +894,9 @@ impl<'a> Comp<'a> {
                             self.emit(Op::MkMap(0));
                         }
                         self.emit(Op::MkStruct([0u32, 1, 2][..].into()));
-                        self.wrap_in(self.chk.err_sid);
+                        if !kept {
+                            self.wrap_in(self.chk.err_sid);
+                        }
                     }
                     Callee::Dump { stop } => {
                         for a in args {
@@ -3390,12 +3392,11 @@ fn list_edit(name: &str, l: &mut Vec<V>, mut a: Vec<V>) -> Result<V, String> {
             *l = at.into_iter().map(|i| l[i].clone()).collect();
         }
         "reverse" => l.reverse(),
-        "append" => {
-            let Some(V::Bytes(b)) = a.pop() else {
-                unreachable!("checked: Bytes")
-            };
-            l.extend(b.iter().map(|x| V::Int(*x as i64)));
-        }
+        "append" | "$append_bytes" => match a.pop() {
+            Some(V::Bytes(b)) => l.extend(b.iter().map(|x| V::Int(*x as i64))),
+            Some(V::List(more)) => l.extend(more.iter().cloned()),
+            _ => unreachable!("checked: a list or Bytes"),
+        },
         "pop" => return Ok(l.pop().unwrap_or(V::None)),
         "insert" => {
             if n < 0 || n > l.len() as i64 {
@@ -3465,13 +3466,13 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             };
             V::List(shared(parts))
         }
-        "trim" => {
+        "trim" | "trim_start" | "trim_end" => {
             let b = s.as_bytes();
             let (mut i, mut j) = (0, b.len());
-            while i < j && is_space(b[i]) {
+            while name != "trim_end" && i < j && is_space(b[i]) {
                 i += 1;
             }
-            while j > i && is_space(b[j - 1]) {
+            while name != "trim_start" && j > i && is_space(b[j - 1]) {
                 j -= 1;
             }
             V::Str(s[i..j].into())

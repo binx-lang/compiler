@@ -1,0 +1,21 @@
+-2: no customer -2
+-1: the database is down
+0: nothing
+7: 70
+-2: not found | the rest | -1 | not found
+-1: failed: the database is down | the rest | -1 | the rest
+0: none | none | -1 | the rest
+1: ten | the rest | 10 | a value
+2: twenty | twenty | 20 | a value
+3: another, 30 | the rest | 30 | a value
+-1: unknown, invalid
+0: no plan, nobody
+1: free, the first
+2: pro, customer 2
+3: no plan, customer 3
+no order
+already
+no order
+saved
+latte croissant 5
+saved

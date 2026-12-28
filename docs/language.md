@@ -612,11 +612,12 @@ Everything a List can do, besides `len`, `push` and `join`:
 | `xs.sort_with(before)` | Sorts by your own rule: does the first item go before the second? |
 | `xs.reverse()` | The same items, back to front |
 | `xs.pop()` | Takes the last item out and gives it (`T?`): `none` if the list is empty |
+| `xs.append(more)` | Adds all the items of another list of the same type at the end |
 | `xs.insert(i, v)` | Puts `v` at position `i`, and moves the rest along; `i` can be `xs.len()` |
 | `xs.remove_at(i)` | Takes the item at `i` out and gives it |
 | `xs.truncate(n)` | Keeps the first `n` items; a shorter list stays as it is |
 
-`sort` to `truncate` change the list itself, so it must be in a `var`. Copies made before keep what they had, as always. (In PHP: `in_array`, `array_search`, `array_slice`, `sort`, `usort`, `array_reverse`, `array_pop`, `array_splice`.)
+`sort` to `truncate`, and `append`, change the list itself, so it must be in a `var`. Copies made before keep what they had, as always. (In PHP: `in_array`, `array_search`, `array_merge` for `append`, `array_slice`, `sort`, `usort`, `array_reverse`, `array_pop`, `array_splice`.)
 
 ```binx
 fn main() {
@@ -627,6 +628,8 @@ fn main() {
   print(cities.find("Quebec") ?? -1)        // 2
 
   cities.insert(0, "Gatineau")
+  cities.append(["Lévis", "Granby"])        // both at the end
+  cities.truncate(4)
   print(cities.pop() ?? "nobody")           // Quebec
   print(cities.remove_at(1))                // Laval
   print(cities.join(", "))                  // Gatineau, Montreal
@@ -699,7 +702,7 @@ fn main() {
 
 - **What you read is an `Int`**, 0 to 255: `row[0] + row[1]` is 295. There's no `Byte` outside a list.
 - **What you store must fit in a byte.** `row[0] = 300` doesn't compile, and a number only known while the program runs stops it: `300 doesn't fit in a byte (0 to 255)`. To keep the lowest 8 bits of any number, write `n & 255`, which needs no check.
-- It has every [list tool](#the-list-tools), and three more: `xs.append(bytes)` adds `Bytes` at the end, `xs.to_bytes()` gives `Bytes`, to write to a file or send, and `b.to_list()` makes a `List[Byte]` from `Bytes`.
+- It has every [list tool](#the-list-tools), and three more: `xs.append(...)` takes `Bytes` as well as a list, `xs.to_bytes()` gives `Bytes`, to write to a file or send, and `b.to_list()` makes a `List[Byte]` from `Bytes`.
 - Literals and `List.filled` make one where a `List[Byte]` is expected; without that, `[1, 2]` is a `List[Int]`.
 - JSON has no bytes: `base64.encode(xs.to_bytes())` makes text of them.
 
@@ -896,7 +899,7 @@ print(["Montreal", "Quebec", "Laval"].join(", "))
 - **Bytes join with `+` too**: `header + body` gives new `Bytes` with both.
 - **Lists don't join with `+` yet** (that's on the [roadmap](roadmap.md)); add items with `push` in a loop.
 
-**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
+**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`, and `\u{a0}` for a character by its number, as in PHP: for those nobody sees in the code, like a space that doesn't break the line. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
 
@@ -924,6 +927,7 @@ To indent a text with the code around it without those spaces being part of it, 
 | `s.slice(a, b)` | `String`: bytes `a` up to (not including) `b` | `"abc".slice(1, 3)` is `"bc"` |
 | `s.split(sep)` | `List[String]` | `"a,b,,c".split(",")` has 4 items |
 | `s.trim()` | `String` without surrounding whitespace | |
+| `s.trim_start()`, `s.trim_end()` | `String` without the whitespace before it, or after it (PHP's `ltrim`, `rtrim`) | |
 | `s.lower()` / `s.upper()` | `String` (ASCII letters) | |
 | `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
 | `s.repeat(n)` | `String`: the text `n` times, empty for 0 or less | `"-".repeat(3)` is `"---"` |
@@ -1122,6 +1126,31 @@ fn to_pay_anyway(id: Int) -> Int {
 
 In a function that can't fail, `find_discount(id) ?? 0` is an error, because the failure has nowhere to go. When it really doesn't matter: `(find_discount(id) catch _ { none }) ?? 0`.
 
+To answer all three in one place, `match` has an arm for each:
+
+```binx
+fn find_discount(id: Int) -> Int?! {
+  if id == 0 {
+    return Unavailable("the database is down")
+  }
+  id == 1 ? 15 : none
+}
+
+fn said(id: Int) -> String {
+  match find_discount(id) {
+    ok(some(d)) -> "{d}% off"
+    ok(none) -> "no discount"
+    err(e) -> "ask again later: {e.message}"
+  }
+}
+
+fn main() {
+  print(said(1))    // 15% off
+  print(said(2))    // no discount
+  print(said(0))    // ask again later: the database is down
+}
+```
+
 ### `catch`: handle a failure where you choose
 
 | Write | Meaning |
@@ -1165,6 +1194,32 @@ fn checkout(cart: Cart) -> Receipt! {
 ```
 
 In a function that returns a result, any `Error` value returned this way becomes its failure: one kept from earlier, or received on a channel.
+
+**A failure is a value too.** Until something returns it, `Unavailable("...")` is an `Error` like any other value: keep it in a variable, a field or a list, send it on a channel, or write a function that makes it, so the same words are in one place:
+
+```binx
+fn lost(host: String) -> Error {
+  Unavailable("{host} doesn't answer")
+}
+
+fn stock(host: String) -> Int! {
+  if host == "" {
+    return lost("the shop in Laval")
+  }
+  12
+}
+
+fn main() {
+  let full = Conflict("no seats left")
+  print(full.message)
+  match stock("") {
+    ok(n) -> print("{n}")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+It's `return` that makes the function fail, as `throw` does in PHP: `new Exception("...")` alone stops nothing.
 
 `catch` is a word only after a value, so variables and functions named `catch` keep working.
 
@@ -1433,7 +1488,7 @@ A `match` must handle every possible value. For an optional, that means `some(..
 
 **The first arm that fits is the one that runs**, so an arm after `_`, or the same case twice, is an error. And a name inside a pattern is a new variable: `err(e)` calls the error `e`.
 
-**`some(...)` and `err(...)` can say what they must hold**: a text, a number, a Bool or a case in `some(...)`, and a [kind of failure](#errors-t-catch-and-failure-kinds) in `err(...)`. The arms below take the rest:
+**`some(...)`, `ok(...)` and `err(...)` can say what they must hold**: a text, a number, a Bool or a case in `some(...)` and `ok(...)`, and a [kind of failure](#errors-t-catch-and-failure-kinds) in `err(...)`. The arms below take the rest:
 
 ```binx
 fn discount(code: String?) -> Int {
@@ -1465,7 +1520,7 @@ fn main() {
 }
 ```
 
-A name in lowercase is a new variable, and one with a capital is a case: `some(Paid)`. Inside another case only names go: for `Order(Paid)`, write `Order(s) -> match s { Paid -> ... }`.
+A name in lowercase is a new variable, and one with a capital is a case: `some(Paid)`. For a function that gives a `T?!`, `ok(some(d))` and `ok(none)` tell a value from nothing ([below](#-and-failures)). Inside another case only names go: for `Order(Paid)`, write `Order(s) -> match s { Paid -> ... }`.
 
 ## Operators
 
@@ -1706,7 +1761,7 @@ fn main() {
 - It's written like an `import` with names in braces, folders included: `export parts.{Message}` takes `Message` from `parts/message.bx`. The names also work in the file itself, and not using one there is fine.
 - **What isn't in an `export` stays inside.** People can't reach a package's inner files, so everything you don't list can change without breaking anyone. A `private` function or type can't be exported.
 - Only names of your own files: a program that needs `http.Request` imports `http` itself.
-- One name, one meaning: a name exported twice, or also declared in the file, is an error.
+- One name, one meaning: a name exported twice, or also declared in the file, is an error. One file may have several `export` lines, each with its own names, so they can stand in groups under a comment.
 
 `export` is a word only at the start of a line outside functions. In other languages: `pub use` in Rust, `export { Message } from "./message"` in JavaScript. PHP needs nothing like it, because each class is found by its namespace, wherever its file is, and that's also why a PHP package can't keep a class to itself.
 

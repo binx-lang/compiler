@@ -332,10 +332,13 @@ pub enum Callee {
     /// `error(message)` or a failure kind like `NotFound(message)`: the
     /// `err` case of a result, holding an `Error`. `kind` is the struct of
     /// the `Failure` case; `fields` says a second argument gives the
-    /// error's `fields` map (otherwise it is empty).
+    /// error's `fields` map (otherwise it is empty). `kept` says it's
+    /// wanted as an `Error`, a value like any other: then it isn't inside
+    /// an `err`.
     MakeError {
         kind: usize,
         fields: bool,
+        kept: bool,
     },
     /// `$reraise(e)`, written by `lower_failures` for `catch NotFound`:
     /// another kind of failure goes on to the caller unchanged.
@@ -391,6 +394,8 @@ pub enum LP {
     Item,
     /// One key for each item (`$sort_by`).
     Keys,
+    /// Another list of the same type (`append`).
+    Items,
     Bytes,
 }
 
@@ -549,12 +554,21 @@ pub const LIST_TOOLS: &[ListTool] = &[
         "top.truncate(10)",
     ),
     list_tool(
-        ("append", "_bx_list_append"),
+        ("append", "_bx_list_add_all"),
+        true,
+        &[LP::Items],
+        LR::Unit,
+        LX::Kind,
+        "cities.append([\"Laval\", \"Gatineau\"])",
+    ),
+    // The same of a List[Byte], given Bytes.
+    list_tool(
+        ("$append_bytes", "_bx_list_append"),
         true,
         &[LP::Bytes],
         LR::Unit,
         LX::Nothing,
-        "out.append(\"Laval\".to_bytes())",
+        "",
     ),
     list_tool(
         ("to_bytes", "_bx_list_to_bytes"),
@@ -567,7 +581,7 @@ pub const LIST_TOOLS: &[ListTool] = &[
 ];
 
 /// The tools that only a `List[Byte]` has.
-pub const BYTE_TOOLS: &[&str] = &["append", "to_bytes"];
+pub const BYTE_TOOLS: &[&str] = &["to_bytes"];
 
 /// How values of `t` compare in runtime/list.c (its BY_...), if they have an
 /// order: numbers by size, text and Bytes byte by byte.
@@ -648,6 +662,18 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod {
         name: "trim",
         sym: "bx_str_trim",
+        params: &[],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
+        name: "trim_start",
+        sym: "bx_str_trim_start",
+        params: &[],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
+        name: "trim_end",
+        sym: "bx_str_trim_end",
         params: &[],
         ret: BT::Str,
     },
@@ -1081,6 +1107,12 @@ impl Checked {
     }
 
     /// Is this the standard library's `time.Time` (JSON writes it as text)?
+    /// Where `name` is declared, for the file `module`: another one, when an
+    /// `import` or `export` with braces brings it.
+    pub fn brought_from<'a>(&'a self, module: &'a str, name: &str) -> &'a str {
+        brought(&self.brought, module, name)
+    }
+
     pub fn is_time(&self, sid: usize) -> bool {
         is_time_struct(&self.structs[sid].name)
     }
@@ -1160,6 +1192,20 @@ pub fn conn_bit(name: &str) -> u64 {
 }
 
 /// `time.Time` by its display name.
+/// By file and name: the file that a name brought by an `import` with braces
+/// comes from.
+type Brought = HashMap<(String, String), String>;
+
+fn brought<'a>(all: &'a Brought, module: &'a str, name: &str) -> &'a str {
+    let mut at = module;
+    // (A file can bring what another one brought: never in a circle, which
+    // `imports` and `exports` refuse.)
+    while let Some(next) = all.get(&(at.to_string(), name.to_string())) {
+        at = next;
+    }
+    at
+}
+
 pub fn is_time_struct(name: &str) -> bool {
     name == "time.Time"
 }
@@ -1237,6 +1283,8 @@ pub struct Checked {
     /// inside the SQL, by expression: `rows::lower` rewrites both.
     pub rows: HashMap<usize, crate::rows::Filled>,
     pub valued: HashMap<usize, crate::rows::Valued>,
+    /// Where names brought by an `import` with braces are declared.
+    pub brought: Brought,
     /// What `extend` added: the functions of each type and method name.
     pub extended: HashMap<(Type, String), Vec<String>>,
     /// Those of them that are a part of the type, seen wherever it is.
@@ -2133,6 +2181,7 @@ struct Checker {
     /// Names each module takes bare (`import stats.{average}`): module,
     /// name -> the module as written there.
     named: HashMap<(String, String), String>,
+    brought: Brought,
 }
 
 /// What the checker knows about a closure, for `closures::lower`.
@@ -2224,6 +2273,17 @@ fn kinds_caught(body: &Block) -> (Vec<(String, Span)>, bool) {
     };
     let passes_up = arms.last().is_some_and(|a| a.body.first().is_some_and(up));
     (named.collect(), passes_up)
+}
+
+/// `(String) -> Value`, from `fn text(s: String) -> Value`.
+fn shape_of(written: &str) -> String {
+    let (_, rest) = written.split_once('(').expect("a function");
+    let (params, ret) = rest.split_once(')').expect("a function");
+    let types: Vec<&str> = params
+        .split(", ")
+        .map(|p| p.split_once(": ").map_or(p, |(_, t)| t))
+        .collect();
+    format!("({}){ret}", types.join(", "))
 }
 
 /// The call that fills a type in `e`: itself, or under a `?` or a `catch`.
@@ -2362,6 +2422,17 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             .flat_map(|(m, list)| {
                 list.iter()
                     .map(move |(n, w, _)| ((m.clone(), n.clone()), w.clone()))
+            })
+            .collect(),
+        brought: prog
+            .named
+            .iter()
+            .flat_map(|(m, list)| {
+                let aliases = prog.aliases.get(m);
+                list.iter().map(move |(n, w, _)| {
+                    let home = aliases.and_then(|a| a.get(w)).unwrap_or(w);
+                    ((m.clone(), n.clone()), home.clone())
+                })
             })
             .collect(),
         fn_head: String::new(),
@@ -2855,6 +2926,19 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         first.more = wrong;
         return Err(first);
     }
+    // What writes a driver's values, brought by name to the file of its
+    // connection, is used by the programs that send some (rows.rs).
+    let drivers: HashSet<String> = c.speaks.keys().filter_map(|t| c.home_of(t)).collect();
+    let for_programs = |module: &String, name: &String| {
+        drivers.contains(module) && crate::rows::WRITERS.iter().any(|(n, _)| n == name)
+    };
+    for (module, list) in &prog.named {
+        for (_, w, _) in list.iter().filter(|(n, ..)| for_programs(module, n)) {
+            c.used_imports
+                .borrow_mut()
+                .insert((module.clone(), w.clone()));
+        }
+    }
     // Imports a module never uses.
     let used = c.used_imports.borrow().clone();
     for (module, imps) in prog.import_spans.iter().filter(|_| !prog.only_generic) {
@@ -2882,6 +2966,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     // Names listed in an import's braces that the file never uses.
     for (module, name, span) in &prog.named_unused {
+        if for_programs(module, name) {
+            continue;
+        }
         c.unused.push(Unused {
             module: module.clone(),
             diag: Diag::new(format!("`{name}` is imported but never used"), *span).help(format!(
@@ -2938,6 +3025,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         queries: c.queries,
         rows: c.rows,
         valued: c.valued,
+        brought: c.brought,
         extended: c.extended,
         parts: c.parts,
         json: c.json,
@@ -3852,7 +3940,11 @@ impl Checker {
                     })?);
                 }
             }
-            let t = self.expr(&a.value, true)?;
+            let mut t = self.expr(&a.value, true)?;
+            // `keep(Unavailable("..."))`, for a `T`: an `Error`.
+            if !matches!(ty, TypeExpr::Res(..)) && self.made_kept(&a.value) {
+                t = self.types[a.value.id].clone();
+            }
             self.learn(ty, &t, params, &mut found);
             self.prechecked.insert(a.value.id, t);
         }
@@ -4688,9 +4780,17 @@ impl Checker {
         body: &Block,
         name: &str,
         name_span: Span,
-        body_ty: Type,
+        mut body_ty: Type,
         need_value: bool,
     ) -> R<()> {
+        // `fn lost(host: String) -> Error { Unavailable("...") }`
+        let error = Type::Struct(self.error_sid);
+        if self.ret == error || self.ret == Type::Opt(Box::new(error.clone())) {
+            let made = body_ty == Type::Enum(self.err_any);
+            if made && tail_of(body).is_some_and(|e| self.error_value(e)) {
+                body_ty = error;
+            }
+        }
         if self.result_of(&self.ret) == Some(&Type::Unit) {
             // `-> !`: the body may end with nothing (success), or with a
             // result of this type, which is returned.
@@ -4776,9 +4876,15 @@ impl Checker {
                             self.tn(&body_ty)
                         )
                     };
-                    return Err(Diag::new(msg, span).help(
-                        "the last expression of a function is its result; every `if` used as a result needs an `else`",
-                    ));
+                    let help = if body_ty == Type::Enum(self.err_any) {
+                        format!(
+                            "a function that can fail says so in its type: `-> {}!`",
+                            self.tn(&ret)
+                        )
+                    } else {
+                        "the last expression of a function is its result; every `if` used as a result needs an `else`".to_string()
+                    };
+                    return Err(Diag::new(msg, span).help(help));
                 }
             }
         }
@@ -5187,17 +5293,10 @@ impl Checker {
                         d
                     }
                     None => {
-                        let vt = self.expr(value, true)?;
-                        if vt == Type::Enum(self.err_any) {
-                            // Name what was written: `error(...)`, `Invalid(...)`, ...
-                            let made = match &value.kind {
-                                ExprKind::Call { name, .. } => name.clone(),
-                                _ => "error".to_string(),
-                            };
-                            return Err(Diag::new(
-                                format!("`{made}(...)` makes the error of a result, so it can't be stored on its own"),
-                                value.span,
-                            ).help(format!("return it from a function that returns a result: `return {made}(\"not found\")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it")));
+                        let mut vt = self.expr(value, true)?;
+                        // `let why = Unavailable("...")`: an `Error`.
+                        if self.made_kept(value) {
+                            vt = self.types[value.id].clone();
                         }
                         if vt == Type::Unit {
                             return Err(Diag::new(
@@ -5682,6 +5781,12 @@ impl Checker {
                 *made = (**item).clone();
             }
         }
+        // `let why: Error = Unavailable("...")`: a failure kept as a value.
+        let into = if let Type::Opt(x) = want { x } else { want };
+        let error = Type::Struct(self.error_sid);
+        if (*into == error || *into == Type::List(Box::new(error))) && self.error_value(e) {
+            t = into.clone();
+        }
         if self.fit_result(&t, want, Some(e.id)) || self.fits_function(e, &t, want) {
             return Ok(());
         }
@@ -5726,6 +5831,15 @@ impl Checker {
                     ),
                     e.span,
                 );
+                // `return Unavailable("...")`, in a function without a `!`.
+                if t == Type::Enum(self.err_any) {
+                    let want = self.tn(want);
+                    return Err(d.help(if what == "the return value" {
+                        format!("a function that can fail says so in its type: `-> {want}!`")
+                    } else {
+                        format!("this makes a failure, and a {want} goes here: `return` it instead, from a function that can fail")
+                    }));
+                }
                 let x = short_text(e).unwrap_or_else(|| "value".into());
                 let literal_text = matches!(e.kind, ExprKind::Str(_));
                 let help = match (&t, want) {
@@ -5960,11 +6074,77 @@ impl Checker {
         }
     }
 
+    /// `Unavailable("...")` where an `Error` goes, itself or at the end of
+    /// each branch of `e`: it's made as that value, and not as a failure to
+    /// give back. So is a list of them. False when `e` isn't one.
+    fn error_value(&mut self, e: &Expr) -> bool {
+        let error = Type::Struct(self.error_sid);
+        let t = &self.types[e.id];
+        if *t == error || *t == Type::Never {
+            return true;
+        }
+        let any = Type::Enum(self.err_any);
+        if let (ExprKind::List(items), Type::List(x)) = (&e.kind, t) {
+            let all = **x == any && items.iter().all(|x| self.error_value(x));
+            if all {
+                self.types[e.id] = Type::List(Box::new(error));
+            }
+            return all;
+        }
+        if *t != any {
+            return false;
+        }
+        let made = match &e.kind {
+            ExprKind::If {
+                then,
+                els: Some(els),
+                ..
+            } => self.error_block(then) && self.error_block(els),
+            ExprKind::Match { arms, .. } => arms.iter().all(|a| self.error_block(&a.body)),
+            _ => match &mut self.callees[e.id] {
+                Some(Callee::MakeError { kept, .. }) => {
+                    *kept = true;
+                    true
+                }
+                _ => false,
+            },
+        };
+        if made {
+            self.types[e.id] = error;
+        }
+        made
+    }
+
+    /// `e` makes a failure, or a list of them, and nothing says what for:
+    /// it's an `Error` (`error_value`).
+    fn made_kept(&mut self, e: &Expr) -> bool {
+        let any = Type::Enum(self.err_any);
+        let t = &self.types[e.id];
+        (*t == any || *t == Type::List(Box::new(any))) && self.error_value(e)
+    }
+
+    /// The same for what a block gives. (One without a value leaves the
+    /// function.)
+    fn error_block(&mut self, b: &Block) -> bool {
+        tail_of(b).is_none_or(|e| self.error_value(e))
+    }
+
     /// `[1, 2.5]`, `ready ? 0.5 : price`: among several values of which one
     /// is a Decimal or a Float, the number literals are of that type too.
     /// `each` holds the expression of every one of `branches`.
     fn numbers_agree(&mut self, each: &[Option<&Expr>], branches: &mut [(Type, Option<usize>)]) {
         let has = |t: Type| branches.iter().any(|(b, _)| *b == t);
+        // `lost ? Unavailable("...") : e`, with an `Error` caught earlier.
+        let error = Type::Struct(self.error_sid);
+        let made = Type::Enum(self.err_any);
+        if has(error.clone()) && has(made.clone()) {
+            for (e, b) in each.iter().zip(branches.iter_mut()) {
+                if b.0 == made && e.is_some_and(|e| self.error_value(e)) {
+                    b.0 = error.clone();
+                }
+            }
+            return;
+        }
         let (decimal, float) = (has(Type::Decimal), has(Type::Float));
         for (e, b) in each.iter().zip(branches.iter_mut()) {
             let Some(e) = e else { continue };
@@ -6766,6 +6946,8 @@ impl Checker {
                                 bad.help("Bytes join only with Bytes: turn text into Bytes with `s.to_bytes()`, or Bytes into text with `b.to_string()`")
                             } else if *op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
                                 bad.help("to combine text with other values, use interpolation: \"total: {n}\"")
+                            } else if *op == BinOp::Add && matches!(lt, Type::List(_)) && matches!(rt, Type::List(_)) {
+                                bad.help("lists don't join with `+`: `all.append(more)` puts one at the end of the other, with `all` a `var`")
                             } else if matches!(lt, Type::Opt(_)) || matches!(rt, Type::Opt(_)) {
                                 bad.help("an optional might be none: unwrap it with `match` or `??` first")
                             } else {
@@ -7067,6 +7249,7 @@ impl Checker {
                     self.callees[e.id] = Some(Callee::MakeError {
                         kind,
                         fields: false,
+                        kept: false,
                     });
                     if args.len() != 1 || args[0].name.is_some() {
                         return Err(Diag::new("`error` takes one message", *name_span)
@@ -7089,7 +7272,11 @@ impl Checker {
                     {
                         let kind = self.enums[self.failure_eid].cases[tag];
                         let fields = args.len() == 2;
-                        self.callees[e.id] = Some(Callee::MakeError { kind, fields });
+                        self.callees[e.id] = Some(Callee::MakeError {
+                            kind,
+                            fields,
+                            kept: false,
+                        });
                         if args.is_empty()
                             || args.len() > 2
                             || args.iter().any(|a| a.name.is_some())
@@ -8243,7 +8430,7 @@ impl Checker {
             let with = given
                 .params
                 .first()
-                .and_then(|on| self.method_name(on, &self.fills[key]))
+                .and_then(|on| self.method_or_part(on, &self.fills[key]))
                 .and_then(|k| self.sigs.get(&k))
                 .filter(|s| s.params == given.params);
             let Some((row, true)) = with.and_then(|s| self.row_given(&s.ret)) else {
@@ -8251,7 +8438,9 @@ impl Checker {
                     .help("write `@fills(blocks)` with a method `blocks` of the same type, that takes the same values and gives a `List[Block]!`: docs/databases.md shows a whole driver"));
             };
             for (name, params, ret) in crate::rows::NEEDS {
-                let sig = self.method_name(&row, name).and_then(|k| self.sigs.get(&k));
+                let sig = self
+                    .method_or_part(&row, name)
+                    .and_then(|k| self.sigs.get(&k));
                 if sig.is_some_and(|s| s.params[1..] == **params && self.tn(&s.ret) == *ret) {
                     continue;
                 }
@@ -8373,10 +8562,7 @@ impl Checker {
         // `@values(values, sqlite, query_with)`: that one's blocks.
         let with = self.valued.get(&e.id).and_then(|v| v.with.clone());
         let on = self.sigs[key].params[0].clone();
-        let of = |m: &str| {
-            self.method_name(&on, m)
-                .filter(|k| self.sigs.contains_key(k))
-        };
+        let of = |m: &str| self.method_or_part(&on, m);
         let blocks = with
             .and_then(|m| self.fills.get(&of(&m)?).cloned())
             .unwrap_or(blocks);
@@ -8396,6 +8582,62 @@ impl Checker {
             },
         );
         Ok(self.result_type(want))
+    }
+
+    /// The driver of the connection `recv` has the functions that write a `t`
+    /// for the database (`rows::WRITERS`).
+    fn written_by_driver(
+        &self,
+        recv: &Expr,
+        t: &Type,
+        dialect: crate::sql::Dialect,
+        span: Span,
+    ) -> R<()> {
+        let on = &self.types[recv.id];
+        let Some(home) = self.home_of(on) else {
+            return Ok(());
+        };
+        let is_time = |sid: usize| is_time_struct(&self.structs[sid].name);
+        let plain = |x: &Type| match x {
+            Type::Str | Type::Int | Type::Float | Type::Decimal | Type::Bool => true,
+            Type::Struct(sid) => is_time(*sid),
+            x => self.has_text(x),
+        };
+        for name in crate::rows::writers(t, dialect, &is_time, &plain) {
+            let from = brought(&self.brought, &home, name);
+            let sig = self.sigs.get(&qualify(from, name));
+            let (_, written) = crate::rows::WRITERS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .expect("it's in the list");
+            let as_wanted = sig.is_some_and(|s| {
+                let takes: Vec<String> = s.params.iter().map(|p| self.tn(p)).collect();
+                let gives = self.tn(&s.ret);
+                let gives = gives.rsplit('.').next().unwrap_or(&gives);
+                let shape = format!("({}) -> {gives}", takes.join(", "));
+                !s.private && shape == shape_of(written)
+            });
+            if !as_wanted {
+                return Err(Diag::new(
+                    format!("the driver of `{}` can't send {} yet", self.tn(on), self.tn(t)),
+                    span,
+                )
+                .help(format!(
+                    "in a driver, the file of the connection has `{written}`, or imports it by name: docs/databases.md, \"Writing a driver\""
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The method `name` of `t`, in its own file or in another one that's a
+    /// part of the type.
+    fn method_or_part(&self, t: &Type, name: &str) -> Option<String> {
+        let own = self.method_name(t, name);
+        own.filter(|k| self.sigs.contains_key(k)).or_else(|| {
+            let added = self.extended.get(&(t.clone(), name.to_string()))?;
+            added.iter().find(|k| self.parts.contains_key(*k)).cloned()
+        })
     }
 
     /// Can one column's value be a `t`? Err says what `t` is.
@@ -8468,6 +8710,7 @@ impl Checker {
                 Diag::new(format!("{bad} can't be a value in SQL"), x.span)
                     .help("a value is text, a number, Bool, Bytes, time.Time, an enum whose cases have no fields, an optional of those, or a list of them for `in ({ids})`; other types are sent as JSON text")
             })?;
+            self.written_by_driver(recv, &t, mark.dialect, x.span)?;
             holes.push(t);
         }
         let list = match mark.dialect {
@@ -9414,9 +9657,33 @@ impl Checker {
         args: &[Arg],
     ) -> R<Type> {
         no_named(args)?;
+        // `out.append(...)` of a List[Byte] takes Bytes as well.
+        let mut tool = name;
+        if let ("append", [a]) = (name, args) {
+            if *item == Type::Byte || matches!(a.value.kind, ExprKind::Str(_) | ExprKind::Int(_)) {
+                // `[72, 105]` is a List[Byte] here.
+                self.num_want = self.number_in(&Type::List(Box::new(item.clone())));
+                let t = self.expr(&a.value, true)?;
+                if t == read_as(item) {
+                    return Err(Diag::new(
+                        "`append` adds a whole list, and this is one item",
+                        a.value.span,
+                    )
+                    .help(format!(
+                        "for one item: `{}.push({})`",
+                        short_text(recv).unwrap_or("xs".into()),
+                        short_text(&a.value).unwrap_or("item".into())
+                    )));
+                }
+                if *item == Type::Byte && !matches!(t, Type::List(_)) {
+                    tool = "$append_bytes";
+                }
+                self.prechecked.insert(a.value.id, t);
+            }
+        }
         let idx = LIST_TOOLS
             .iter()
-            .position(|t| t.name == name)
+            .position(|t| t.name == tool)
             .expect("a tool");
         let tool = &LIST_TOOLS[idx];
         if tool.edits {
@@ -9467,6 +9734,10 @@ impl Checker {
                 // Looking for 300 among bytes finds nothing; it's no error.
                 LP::Item if !tool.edits => self.coerce(&a.value, &read_as(item), "the item")?,
                 LP::Item => self.coerce(&a.value, item, "the item")?,
+                LP::Items => {
+                    let list = Type::List(Box::new(item.clone()));
+                    self.coerce(&a.value, &list, "what to add")?
+                }
                 LP::Bytes => self.coerce(&a.value, &Type::Bytes, "what to add")?,
                 // Written by `lists::lower`: a list of keys.
                 LP::Keys => {
@@ -9762,14 +10033,23 @@ impl Checker {
                 pats[i] = Pattern::Case(case, Vec::new());
             }
         }
-        // What a `some(...)` holds, looked at one pattern after the other.
-        let held = |e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v.starts_with(HELD));
-        let within = match &scrut.kind {
-            _ if held(scrut) => "some",
-            ExprKind::Field { base, .. } if held(base) => "err",
-            _ => "",
-        };
+        // What a `some(...)`, `ok(...)` or `err(...)` holds, looked at one
+        // pattern after the other: `$held$ok$some$12` is in an `ok(some(...))`.
+        let within: Vec<&str> = match &scrut.kind {
+            ExprKind::Var(v) => v.strip_prefix(HELD),
+            ExprKind::Field { base, .. } => match &base.kind {
+                ExprKind::Var(v) => v.strip_prefix(HELD),
+                _ => None,
+            },
+            _ => None,
+        }
+        .map(|v| v.split('$').filter(|p| p.starts_with(char::is_alphabetic)))
+        .map_or(Vec::new(), |parts| parts.collect());
         let in_some = !within.is_empty();
+        let whole = |p: &str| {
+            let around = within.iter().rev();
+            around.fold(p.to_string(), |inner, of| format!("{of}({inner})"))
+        };
         let mut branches = Vec::new();
         for (i, arm) in arms.iter().enumerate() {
             let pat = &pats[i];
@@ -9834,7 +10114,7 @@ impl Checker {
                     d.help = d.help.map(|h| {
                         h.replace(
                             "`_`, which",
-                            &format!("an arm for any `{within}(...)`, which"),
+                            &format!("an arm for any `{}`, which", whole("...")),
                         )
                     });
                 }
@@ -9891,24 +10171,36 @@ impl Checker {
         if !exhaustive {
             let missing;
             let help = match st {
-                Type::Opt(_) => "handle both `some(value) -> ...` and `none -> ...`",
-                Type::Bool if in_some => "handle both `some(true)` and `some(false)`",
-                Type::Bool => "handle both `true` and `false`",
+                Type::Opt(_) => {
+                    missing = format!(
+                        "handle both `{} -> ...` and `{} -> ...`",
+                        whole("some(value)"),
+                        whole("none")
+                    );
+                    &missing
+                }
+                Type::Bool => {
+                    missing = format!("handle both `{}` and `{}`", whole("true"), whole("false"));
+                    &missing
+                }
                 Type::Enum(eid) => {
                     let as_texts = arms.iter().any(|a| matches!(a.pat, Pattern::Str(_)));
                     let mut names = self.missing_cases(eid, &pats, as_texts);
-                    let mut rest = "_".to_string();
-                    if in_some {
-                        names.iter_mut().for_each(|n| *n = format!("{within}({n})"));
-                        rest = format!("{within}(_)");
-                    }
+                    names.iter_mut().for_each(|n| *n = whole(n));
+                    let rest = whole("_");
                     missing = format!(
                         "add the missing case(s): {}, or `{rest} -> ...` for every other case",
                         names.join(", ")
                     );
                     &missing
                 }
-                _ if in_some => "add `some(_) -> ...` to handle every other value it can hold",
+                _ if in_some => {
+                    missing = format!(
+                        "add `{} -> ...` to handle every other value it can hold",
+                        whole("_")
+                    );
+                    &missing
+                }
                 _ => "add `_ -> ...` to handle every other value",
             };
             return Err(
@@ -10021,7 +10313,7 @@ pub fn tails(b: &Block, out: &mut HashSet<usize>) {
 }
 
 /// The expressions that give the value of `e`, when it's an `if` or a `match`.
-fn branch_tails(e: &Expr, out: &mut HashSet<usize>) {
+pub fn branch_tails(e: &Expr, out: &mut HashSet<usize>) {
     match &e.kind {
         // Without an `else`, an `if` gives no value: a failure in it
         // isn't returned, so it must pass up like on any other line.
@@ -10073,6 +10365,9 @@ fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
             &["lower"]
         }
         "strip" | "trimmed" | "Trim" => &["trim"],
+        "ltrim" | "trimStart" | "trimLeft" | "trim_left" | "lstrip" | "TrimLeft" => &["trim_start"],
+        "rtrim" | "trimEnd" | "trimRight" | "trim_right" | "rstrip" | "TrimRight" | "chop"
+        | "chomp" => &["trim_end"],
         "str_repeat" | "times" | "Repeat" => &["repeat"],
         "padLeft" | "padStart" | "str_pad" | "PadLeft" | "rjust" | "zfill" => &["pad_left"],
         "padRight" | "padEnd" | "PadRight" | "ljust" => &["pad_right"],
@@ -10083,6 +10378,9 @@ fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
         "endsWith" | "endswith" | "EndsWith" | "str_ends_with" => &["ends_with"],
         "replaceAll" | "str_replace" | "Replace" => &["replace"],
         "append" | "add" | "Add" | "array_push" => &["push"],
+        "array_merge" | "concat" | "extend" | "addAll" | "merge" | "extend_from_slice" => {
+            &["append"]
+        }
         "has_key" | "containsKey" | "ContainsKey" | "key_exists" | "array_key_exists"
         | "hasOwnProperty" => &["has"],
         "delete" | "unset" | "Remove" => &["remove"],

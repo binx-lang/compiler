@@ -10,8 +10,11 @@
 //   <scheme> <host> <port> <path>
 //
 // scheme: "http", "https" or "any"; port: 0 for any; path: "-" for any.
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 
 #include "bx.h"
 
@@ -95,4 +98,79 @@ int64_t bx_http_url_allowed(int64_t https, const BxStr *host, int64_t port, cons
     h[host->len] = 0;
     const char *q = memchr(target->data, '?', (size_t)target->len);
     return allowed(https ? "https" : "http", h, port, target->data, q ? q : target->data + target->len);
+}
+
+// ---------------------------------------------------------------- public addresses
+
+/*
+  Is this an address of the internet, that anybody may ask? For a server that
+  fetches what a visitor names (a webhook, a picture's address): the visitor
+  could name the server's own network, where a database or the cloud's
+  169.254.169.254 answers whoever asks. IANA's special-purpose registries, and
+  on the careful side of them: an address that carries another one (6to4,
+  Teredo) or is for many computers at once isn't public.
+*/
+static int public_v4(uint32_t a) {
+    static const struct {
+        uint32_t net;
+        int bits;
+    } not_public[] = {
+        {0x00000000, 8},  // "this network"
+        {0x0a000000, 8},  // private
+        {0x64400000, 10}, // shared, behind a provider
+        {0x7f000000, 8},  // this computer
+        {0xa9fe0000, 16}, // this link; the clouds' metadata
+        {0xac100000, 12}, // private
+        {0xc0000000, 24}, // protocols
+        {0xc0000200, 24}, // examples
+        {0xc0586300, 24}, // 6to4 relays
+        {0xc0a80000, 16}, // private
+        {0xc6120000, 15}, // measuring
+        {0xc6336400, 24}, // examples
+        {0xcb007100, 24}, // examples
+        {0xe0000000, 3},  // many at once, reserved, everybody
+    };
+    for (size_t i = 0; i < sizeof not_public / sizeof *not_public; i++)
+        if ((a ^ not_public[i].net) >> (32 - not_public[i].bits) == 0) return 0;
+    return 1;
+}
+
+static int public_v6(const uint8_t *a) {
+    static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    static const uint8_t nat64[12] = {0, 0x64, 0xff, 0x9b};
+    uint32_t last = (uint32_t)a[12] << 24 | (uint32_t)a[13] << 16 | (uint32_t)a[14] << 8 | a[15];
+    if (memcmp(a, mapped, 12) == 0 || memcmp(a, nat64, 12) == 0) return public_v4(last);
+    if ((a[0] & 0xe0) != 0x20) return 0;                              // the internet is 2000::/3
+    if (a[0] == 0x20 && a[1] == 0x01 && (a[2] & 0xfe) == 0) return 0; // 2001::/23: protocols, Teredo
+    if (a[0] == 0x20 && a[1] == 0x01 && a[2] == 0x0d && a[3] == 0xb8) return 0; // examples
+    if (a[0] == 0x20 && a[1] == 0x02) return 0;                       // 6to4: an IPv4 address inside
+    if (a[0] == 0x3f && a[1] == 0xff && (a[2] & 0xf0) == 0) return 0; // examples
+    return 1;
+}
+
+int bx_addr_public(const struct sockaddr *a) {
+    if (a->sa_family == AF_INET) {
+        struct sockaddr_in v4;
+        memcpy(&v4, a, sizeof v4);
+        return public_v4(ntohl(v4.sin_addr.s_addr));
+    }
+    if (a->sa_family == AF_INET6) {
+        struct sockaddr_in6 v6;
+        memcpy(&v6, a, sizeof v6);
+        return public_v6(v6.sin6_addr.s6_addr);
+    }
+    return 0;
+}
+
+// net.is_public: `text` as an address; false when it isn't one.
+int64_t bx_net_public(const BxStr *text) {
+    char h[64];
+    if (text->len >= (int64_t)sizeof h || memchr(text->data, 0, (size_t)text->len)) return 0;
+    memcpy(h, text->data, (size_t)text->len);
+    h[text->len] = 0;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, h, &v4) == 1) return public_v4(ntohl(v4.s_addr));
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, h, &v6) == 1) return public_v6(v6.s6_addr);
+    return 0;
 }

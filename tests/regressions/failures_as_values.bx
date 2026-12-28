@@ -1,0 +1,95 @@
+// A failure kept as a value: in a variable, a field, a list, a channel, and
+// given back by a function that makes it.
+
+fn keep[T](x: T) -> T {
+  x
+}
+
+type Kept {
+  why: Error?
+  all: List[Error] = []
+}
+
+fn lost(host: String) -> Error {
+  Unavailable("{host} is gone")
+}
+
+fn which(n: Int) -> Error {
+  if n == 0 {
+    NotFound("zero")
+  } else {
+    match n {
+      1 -> Conflict("one")
+      2 -> lost("two")
+      _ -> error("many")
+    }
+  }
+}
+
+fn maybe(n: Int) -> Error? {
+  if n > 0 {
+    return Forbidden("{n}")
+  }
+  none
+}
+
+fn go(n: Int) -> Int! {
+  if n == 0 {
+    return lost("Laval")
+  }
+  let r = go(n - 1) catch e {
+    return n > 5 ? Unauthorized("deep") : e
+  }
+  r
+}
+
+fn first(all: List[Error]) -> String {
+  match all.first() {
+    some(e) -> e.message
+    none -> "nothing"
+  }
+}
+
+fn main() {
+  let e: Error = NotFound("no")
+  print("{e.message}")
+  let plain = Invalid("bad", {"city": "missing"})
+  print("{plain.message} {plain.fields["city"] ?? "?"}")
+  for i in 0..4 {
+    let w = which(i)
+    let kind = match w.kind {
+      NotFound -> "404"
+      Conflict -> "409"
+      Unavailable -> "503"
+      _ -> "500"
+    }
+    print("{kind} {w.message}")
+  }
+  match maybe(3) {
+    some(x) -> print("maybe {x.message}")
+    none -> print("nothing")
+  }
+  match go(7) {
+    ok(n) -> print("{n}")
+    err(x) -> print("{x.message}")
+  }
+  match go(2) {
+    ok(n) -> print("{n}")
+    err(x) -> print("{x.message}")
+  }
+  var k = Kept(Failed("kept"), [NotFound("a"), lost("b")])
+  k.all.push(Conflict("c"))
+  print("{k.all.len()} {k.all[2].message} {first([Conflict("d")])}")
+  let some_of_them = [NotFound("x"), Conflict("y")]
+  print("{some_of_them.len()} {first(some_of_them)}")
+  let results: List[Int!] = [error("r"), 5]
+  print("{results.len()}")
+  match k.why {
+    some(x) -> print(x.message)
+    none -> print("nothing")
+  }
+  let ch: Channel[Error] = channel(2)
+  ch.send(Unavailable("sent"))
+  print("{(ch.receive() ?? lost("x")).message}")
+  print(keep(NotFound("generic")).message)
+}

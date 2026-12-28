@@ -534,6 +534,14 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
         Some(J::Obj(kv)) => {
             for (from, to) in kv {
                 let to = to.str().ok_or_else(wrong)?;
+                if let Some((_, whole)) = deps.iter().find(|(name, _)| name == from) {
+                    let address = parse_spec(whole, dir).map(|s| s.src.key());
+                    return Err(format!(
+                        "{}: \"replace\" takes a package's address, not its name: write \"{}\", not \"{from}\"",
+                        path.display(),
+                        address.unwrap_or_else(|_| whole.clone())
+                    ));
+                }
                 let spec = parse_spec(from, dir)?;
                 if let Some(req) = &spec.req {
                     return Err(format!(
@@ -2017,14 +2025,17 @@ fn missing(root: &Path, m: &Manifest, only: Option<&str>) -> Result<Wants, Strin
             }
             let next = match pkg.deps.get(&name).filter(|_| !own) {
                 Some(&j) => first(j),
-                None => match crate::imports::find(&import, &[&here, &pkg.dir], &|f| f.is_file()) {
-                    Ok(crate::imports::Found::File(f)) => (i, f),
-                    Ok(crate::imports::Found::Each(each)) => {
-                        waiting.extend(each);
-                        continue;
+                None => {
+                    match crate::imports::find(&import, &file, &[&here, &pkg.dir], &|f| f.is_file())
+                    {
+                        Ok(crate::imports::Found::File(f)) => (i, f),
+                        Ok(crate::imports::Found::Each(each)) => {
+                            waiting.extend(each);
+                            continue;
+                        }
+                        _ => continue,
                     }
-                    _ => continue,
-                },
+                }
             };
             if seen.insert(next.clone()) {
                 queue.push(next);

@@ -114,6 +114,12 @@ A small website or API should need nothing but BinX, and a framework should buil
 166. ✅ **A function with its file's name** ([docs](language.md)): `import providers.mailgun.{mailgun}`, then `mailgun(key)` is the function and `mailgun.LIMIT` the file's.
 167. ✅ **What a file is, copies, links and permissions** ([docs](stdlib.md#what-a-file-is-info)): `fs.info`, `fs.entries`, `fs.copy`, `fs.link`, `fs.set_permissions` and the rest, without C.
 168. ✅ **`??` never hides a failure** ([docs](language.md#-and-failures)): after a call that gives a value, nothing or a failure, the default is for nothing, and the failure passes up.
+169. ✅ **Dates and addresses from strangers** ([docs](http-client.md#an-address-from-a-stranger)): `public_only()` keeps a visitor's URL out of your own network, and `time.parse_date` fails where `time.date` stops the program.
+170. ✅ **Drivers in several files** ([docs](databases.md#writing-a-driver)): a database driver can be split by topic like any package, and the compiler says which function one lacks.
+171. ✅ **A failure as a value** ([docs](language.md#catch-handle-a-failure-where-you-choose)): `Conflict("...")` can be kept, put in a list, and made by a function that gives an `Error`.
+172. ✅ **A character by its number** ([docs](language.md)): `"\u{a0}"`.
+173. ✅ **Memory checks on any Mac** ([docs](testing.md#sanitizers-checking-the-c-runtime)): `binx test --sanitize address` finds a C compiler whose checks work.
+174. ✅ **A list at the end of another** ([docs](language.md#the-list-tools)): `all.append(more)`.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.

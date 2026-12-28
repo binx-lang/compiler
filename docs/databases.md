@@ -344,4 +344,16 @@ fn main() -> ! {
 
 The compiler finds each column once, and then reads every row by position. If your `Block` lacks a function, the build says which one.
 
+**Some values need a function of yours,** because each database writes them its own way. Put them in the file that declares the connection:
+
+| Function | When a program sends |
+|---|---|
+| `fn time_text(t: time.Time) -> String` | a `time.Time` |
+| `fn bytea(b: Bytes) -> String` | `Bytes`, to `postgres` |
+| `fn array(items: List[String?]) -> String` | a list, to `postgres`: `where id in ({ids})` |
+
+Without one of them, everything else works, and sending such a value is an error where it's written. A driver with `sqlite` placeholders gives typed values: its functions are `text`, `integer`, `real`, `blob` and `null_value`, each giving a type called `Value`.
+
+**A driver can span several files.** `blocks`, like any function of the connection, can be in an `extend Conn { ... }` of another file ([A type over several files](language.md#adding-methods-to-other-types-extend)), and the functions above can come from another file by name: `import rows.times.{time_text}`.
+
 **To make it fast,** keep the database's answer as it came, in one `Bytes`, and let `spot` say where each value starts in it. The `postgres`, `mysql` and `sqlite` drivers do this, and it's why they're quick. The three `_now` readers are for numbers that can be read straight from those bytes.

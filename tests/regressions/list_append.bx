@@ -1,0 +1,95 @@
+// `xs.append(more)`: a list at the end of another, whatever it holds.
+
+type Line {
+  item: String
+  cents: Int = 525
+}
+
+type Order {
+  lines: List[Line] = []
+  notes: List[String?] = []
+
+  var fn add(self, more: List[Line]) {
+    self.lines.append(more)
+  }
+}
+
+enum Paid {
+  Yes
+  No
+}
+
+let FIXED = ["Gatineau", "Sherbrooke"]
+
+fn names(n: Int) -> List[String] {
+  var all: List[String] = []
+  for i in 0..n {
+    all.push("city {i}")
+  }
+  all
+}
+
+fn joined[T](a: List[T], b: List[T]) -> List[T] {
+  var all = a
+  all.append(b)
+  all
+}
+
+fn main() {
+  // Numbers, into an empty list and a full one.
+  var n: List[Int] = []
+  n.append([1, 2])
+  n.append([])
+  n.append([3])
+  assert_eq(n, [1, 2, 3])
+
+  // Texts: made here (moved), kept by somebody else, and constant.
+  var all: List[String] = []
+  all.append(names(3))
+  let kept = names(2)
+  all.append(kept)
+  all.append(kept)
+  all.append(FIXED)
+  print("{all.len()} {all.join(", ")}")
+  print("{kept.join(", ")} {FIXED.join(", ")}")
+
+  // Itself, and a copy made before.
+  let before = all
+  all.append(all)
+  print("{before.len()} {all.len()} {all[16]}")
+
+  // Types, options, enums, Decimals, lists of lists, inside a type.
+  var o = Order()
+  o.add([Line("latte"), Line("croissant", 725)])
+  o.add([Line("mug", 1800)])
+  o.notes.append(["cold", none])
+  let copy = o
+  o.add(copy.lines)
+  print("{o.lines.len()} {copy.lines.len()} {o.lines[4].item} {o.notes[1] ?? "nothing"}")
+  assert_eq(joined([Yes], [No, Yes]), [Yes, No, Yes])
+  var prices: List[Decimal] = [1.5]
+  let dear: List[Decimal] = [123456789012345678.25, 0.1]
+  prices.append(dear)
+  print("{prices[0]} {prices[1]} {prices[2]}")
+  assert_eq(joined([[1]], [[2, 3], []]), [[1], [2, 3], []])
+  assert_eq(joined([true], [false]), [true, false])
+
+  // Bytes: a list of them, Bytes, and numbers written here.
+  var out: List[Byte] = []
+  out.append([72, 105])
+  out.append(" ".to_bytes())
+  let end: List[Byte] = List.filled(3, 33)
+  out.append(end)
+  out.append(end)
+  out.append(out)
+  print("{out.to_bytes().to_string() ?? "?"} {end.len()}")
+
+  // Many, in a list of a Map.
+  var by = {"a": names(1)}
+  for i in 0..300 {
+    var l = by["a"] ?? []
+    l.append(names(i % 5))
+    by["a"] = l
+  }
+  print("{(by["a"] ?? []).len()}")
+}

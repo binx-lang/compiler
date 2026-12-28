@@ -2918,6 +2918,79 @@ error: `x` would have a value only for one of these patterns
   = help: write `_` for the values you don't need, or give this pattern an arm of its own
 ```
 
+### `d` would have a value only for one of these patterns
+
+```binx
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(d)), ok(none) -> print("{d}")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: `d` would have a value only for one of these patterns
+ --> app.bx:7:5
+  |
+7 |     ok(some(d)), ok(none) -> print("{d}")
+  |     ^^^^^^^^^^^
+  = help: write `_` for the values you don't need, or give this pattern an arm of its own
+```
+
+### this `match` does not handle every possible value
+
+```binx
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(3)) -> print("three")
+    ok(none) -> print("nothing")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:7:8
+  |
+7 |     ok(some(3)) -> print("three")
+  |        ^^^^^^^
+  = help: add `ok(some(_)) -> ...` to handle every other value it can hold
+```
+
+### this `match` does not handle every possible value
+
+```binx
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(d)) -> print("{d}")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:7:5
+  |
+7 |     ok(some(d)) -> print("{d}")
+  |     ^^^^^^^^^^^
+  = help: handle both `ok(some(value)) -> ...` and `ok(none) -> ...`
+```
+
 ## Values, operators and calls
 
 ### `json.decode` takes one argument: the JSON text
@@ -3245,6 +3318,81 @@ error: `+` cannot be used with Int? and Int
 3 |   print(n + 1)
   |         ^^^^^
   = help: an optional might be none: unwrap it with `match` or `??` first
+```
+
+### `+` cannot be used with List[Int] and List[Int]
+
+```binx
+fn main() {
+  let all = [525, 725] + [350]
+  print("{all.len()}")
+}
+```
+
+```text
+error: `+` cannot be used with List[Int] and List[Int]
+ --> app.bx:2:13
+  |
+2 |   let all = [525, 725] + [350]
+  |             ^^^^^^^^^^^^^^^^^^
+  = help: lists don't join with `+`: `all.append(more)` puts one at the end of the other, with `all` a `var`
+```
+
+### `append` adds a whole list, and this is one item
+
+```binx
+fn main() {
+  var cities = ["Montreal"]
+  cities.append("Laval")
+  print(cities.join(", "))
+}
+```
+
+```text
+error: `append` adds a whole list, and this is one item
+ --> app.bx:3:17
+  |
+3 |   cities.append("Laval")
+  |                 ^^^^^^^
+  = help: for one item: `cities.push("Laval")`
+```
+
+### what to add must be List[String], but this is List[Int]
+
+```binx
+fn main() {
+  var cities = ["Montreal"]
+  cities.append([1, 2])
+  print(cities.join(", "))
+}
+```
+
+```text
+error: what to add must be List[String], but this is List[Int]
+ --> app.bx:3:17
+  |
+3 |   cities.append([1, 2])
+  |                 ^^^^^^
+  = help: BinX never converts types on its own: convert the value, or change the declared type to List[Int]
+```
+
+### what to add must be Bytes, but this is String
+
+```binx
+fn main() {
+  var out: List[Byte] = []
+  out.append("Laval")
+  print("{out.len()}")
+}
+```
+
+```text
+error: what to add must be Bytes, but this is String
+ --> app.bx:3:14
+  |
+3 |   out.append("Laval")
+  |              ^^^^^^^
+  = help: BinX never converts types on its own: convert the value, or change the declared type to String
 ```
 
 ### `+` cannot be used with Bool and Bool
@@ -3675,7 +3823,7 @@ error: String has no method `shout`
   |
 2 |   print("abc".shout())
   |               ^^^^^
-  = help: String methods: len, starts_with, ends_with, contains, find, byte, slice, split, trim, lower, upper, replace, repeat, pad_left, pad_right, to_int, to_float, to_decimal, to_bytes
+  = help: String methods: len, starts_with, ends_with, contains, find, byte, slice, split, trim, trim_start, trim_end, lower, upper, replace, repeat, pad_left, pad_right, to_int, to_float, to_decimal, to_bytes
 ```
 
 ### Int has no method `shout`
@@ -3709,7 +3857,7 @@ error: List[Int] has no method `shout`
   |
 2 |   print([1].shout())
   |             ^^^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, sort_by, sort_with, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
 ```
 
 ### Map[String, Int] has no method `shout`
@@ -5094,22 +5242,22 @@ error: String has no field `length`
   = help: `len` is a method, so it needs parentheses: `.len()`
 ```
 
-### List[String] has no method `append`
+### List[String] has no method `array_merge`
 
 ```binx
 fn main() {
   var cities = ["Montreal"]
-  cities.append("Laval")
+  cities.array_merge(["Laval"])
 }
 ```
 
 ```text
-error: List[String] has no method `append`
+error: List[String] has no method `array_merge`
  --> app.bx:3:10
   |
-3 |   cities.append("Laval")
-  |          ^^^^^^
-  = help: did you mean `push`? It's written `.push(...)` in BinX
+3 |   cities.array_merge(["Laval"])
+  |          ^^^^^^^^^^^
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
 ```
 
 ### String has no method `toUpperCase`
@@ -7762,7 +7910,7 @@ error: unknown escape sequence
   |
 2 |   print("a\qb")
   |           ^^
-  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}, and \u{e9} for a character by its number
 ```
 
 ### `{` in a string is never closed
@@ -8205,7 +8353,7 @@ error: unknown escape sequence
   |
 3 |     a \q b
   |       ^^
-  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}, and \u{e9} for a character by its number
 ```
 
 ### `{` in a string is never closed
@@ -8241,7 +8389,7 @@ error: unknown escape sequence
   |
 2 |   print("Bonjour \été")
   |                  ^^
-  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}, and \u{e9} for a character by its number
 ```
 
 ### unterminated string
@@ -8317,6 +8465,108 @@ error: unterminated string
 2 |   print("hello)
   |         ^^^^^^^
   = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
+```
+
+### `\u` needs a number in braces
+
+```binx
+fn main() {
+  print("caf\u00e9")
+}
+```
+
+```text
+error: `\u` needs a number in braces
+ --> app.bx:2:13
+  |
+2 |   print("caf\u00e9")
+  |             ^^
+  = help: write the character's number in hexadecimal: `\u{e9}` is é, `\u{a0}` a space that doesn't break the line
+```
+
+### `\u` needs a number in braces
+
+```binx
+fn main() {
+  print("caf\u{}")
+}
+```
+
+```text
+error: `\u` needs a number in braces
+ --> app.bx:2:13
+  |
+2 |   print("caf\u{}")
+  |             ^^^^
+  = help: write the character's number in hexadecimal: `\u{e9}` is é, `\u{a0}` a space that doesn't break the line
+```
+
+### `\u` needs a number in braces
+
+```binx
+fn main() {
+  print("caf\u{e9")
+}
+```
+
+```text
+error: `\u` needs a number in braces
+ --> app.bx:2:13
+  |
+2 |   print("caf\u{e9")
+  |             ^^^^^^
+  = help: write the character's number in hexadecimal: `\u{e9}` is é, `\u{a0}` a space that doesn't break the line
+```
+
+### no character has the number d83c
+
+```binx
+fn main() {
+  print("\u{d83c}\u{df41}")
+}
+```
+
+```text
+error: no character has the number d83c
+ --> app.bx:2:10
+  |
+2 |   print("\u{d83c}\u{df41}")
+  |          ^^^^^^^^
+  = help: they go from 0 to 10ffff, without d800 to dfff, which UTF-16 uses in pairs: one `\u{1f341}` here
+```
+
+### no character has the number 110000
+
+```binx
+fn main() {
+  print("\u{110000}")
+}
+```
+
+```text
+error: no character has the number 110000
+ --> app.bx:2:10
+  |
+2 |   print("\u{110000}")
+  |          ^^^^^^^^^^
+  = help: they go from 0 to 10ffff, without d800 to dfff, which UTF-16 uses in pairs: one `\u{1f341}` here
+```
+
+### no character has the number fffffffff
+
+```binx
+fn main() {
+  print("\u{fffffffff}")
+}
+```
+
+```text
+error: no character has the number fffffffff
+ --> app.bx:2:10
+  |
+2 |   print("\u{fffffffff}")
+  |          ^^^^^^^^^^^^^
+  = help: they go from 0 to 10ffff, without d800 to dfff, which UTF-16 uses in pairs: one `\u{1f341}` here
 ```
 
 ## list_tools
@@ -8678,7 +8928,7 @@ error: List[Int] has no method `map`
   |
 3 |   print(xs.map(1))
   |            ^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, sort_by, sort_with, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
 ```
 
 ### 300 doesn't fit in a byte
@@ -12334,40 +12584,70 @@ error: the value of `n` must be Int, but this is Int!, which can be an error
   = help: give a default for when it fails: `f() ?? 0`; or handle the failure: `f() catch e { ... }`
 ```
 
-### `error(...)` makes the error of a result, so it can't be stored on its own
+### the return value must be Int, but this is an error
 
 ```binx
+fn age(text: String) -> Int {
+  if text == "" {
+    return Invalid("no age")
+  }
+  text.len()
+}
+
 fn main() {
-  let e = error("x")
-  print("x")
+  print(age(""))
 }
 ```
 
 ```text
-error: `error(...)` makes the error of a result, so it can't be stored on its own
- --> app.bx:2:11
+error: the return value must be Int, but this is an error
+ --> app.bx:3:12
   |
-2 |   let e = error("x")
-  |           ^^^^^^^^^^
-  = help: return it from a function that returns a result: `return error("not found")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it
+3 |     return Invalid("no age")
+  |            ^^^^^^^^^^^^^^^^^
+  = help: a function that can fail says so in its type: `-> Int!`
 ```
 
-### `Invalid(...)` makes the error of a result, so it can't be stored on its own
+### `age` must return Int, but its body ends with a value of type an error
 
 ```binx
+fn age(text: String) -> Int {
+  Invalid("no age in {text}")
+}
+
 fn main() {
-  let bad = Invalid("check the date")
-  print("x")
+  print(age(""))
 }
 ```
 
 ```text
-error: `Invalid(...)` makes the error of a result, so it can't be stored on its own
- --> app.bx:2:13
+error: `age` must return Int, but its body ends with a value of type an error
+ --> app.bx:2:3
   |
-2 |   let bad = Invalid("check the date")
-  |             ^^^^^^^^^^^^^^^^^^^^^^^^^
-  = help: return it from a function that returns a result: `return Invalid("not found")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it
+2 |   Invalid("no age in {text}")
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: a function that can fail says so in its type: `-> Int!`
+```
+
+### argument 1 of `show` must be String, but this is an error
+
+```binx
+fn show(text: String) {
+  print(text)
+}
+
+fn main() {
+  show(NotFound("no order 5"))
+}
+```
+
+```text
+error: argument 1 of `show` must be String, but this is an error
+ --> app.bx:6:8
+  |
+6 |   show(NotFound("no order 5"))
+  |        ^^^^^^^^^^^^^^^^^^^^^^
+  = help: this makes a failure, and a String goes here: `return` it instead, from a function that can fail
 ```
 
 ### `error` takes one message

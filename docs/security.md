@@ -65,6 +65,7 @@ The `http` server protects your handler from malformed or oversized input:
 - A request whose end is ambiguous (two different lengths, a length and chunks, a line feed inside a header) gets `400` and its connection closes. Behind a proxy that reads it another way, such a request could otherwise hide a second one inside it (request smuggling).
 - A request head over 64 KB gets `431`, and a body over 16 MB gets `413`.
 - Each connection runs in its own process, so a crash while handling one request never affects the others.
+- A URL that came from a visitor can be kept out of your own network: [`http.request().public_only()`](http-client.md#an-address-from-a-stranger).
 - `json.decode` refuses anything that doesn't fit the expected type: wrong types, missing fields, numbers too big or with fractions, trailing text, and nesting over 200 levels. Your code then gets `none`, not half-filled data.
 
 ## Packages, and what a program may reach

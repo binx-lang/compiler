@@ -404,6 +404,23 @@ fn mistakes_say_what_to_do() {
     d.write("door.bx", &format!("export parts.a.{{A, Kind, make}}\n{X}"));
     let (ok, said) = d.check("main.bx");
     assert!(ok, "{said}");
+    // Two lines for one file: each group of names under its own heading.
+    d.write(
+        "door.bx",
+        &format!("export parts.a.{{A, Kind}}\n// The steps.\nexport parts.a.{{make}}\n{X}"),
+    );
+    let (ok, said) = d.check("main.bx");
+    assert!(ok, "{said}");
+    d.write(
+        "door.bx",
+        &format!("export parts.a.{{A, Kind, make}}\nexport parts.a.{{make}}\n{X}"),
+    );
+    let (ok, said) = d.check("main.bx");
+    assert!(
+        !ok && said.contains("`make` is listed twice")
+            && said.contains("remove one of them: `export parts.a.{make}`"),
+        "{said}"
+    );
     // `export` is a word only there.
     d.write("door.bx", &format!("let export = 5\n{X}"));
     let (ok, said) = d.check("main.bx");

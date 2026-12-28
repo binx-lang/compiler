@@ -1082,6 +1082,30 @@ void bx_list_append(BxList *l, BxStr *b) {
     bx_release(b);
 }
 
+// xs.append(more) (xs unique): the items of another list of the same type at
+// the end. Takes the caller's reference to `more`; when nobody else has it,
+// its items move over instead of being counted one by one.
+void bx_list_add_all(BxList *l, BxList *more, int64_t kind) {
+    int64_t n = more->len;
+    if (n) {
+        if (l->len == 0) l->h.desc = &LIST_DESCS[kind]; // as bx_list_push
+        size_t size = bx_item_size(l);
+        int64_t need = l->len + n;
+        if (need > l->cap) {
+            l->cap = l->cap * 2 > need ? l->cap * 2 : need;
+            l->items = bx_realloc(l->items, size * (size_t)l->cap);
+        }
+        memcpy((char *)l->items + size * (size_t)l->len, more->items, size * (size_t)n);
+        if (kind == LIST_REFS) {
+            if (more->h.rc == 1) more->len = 0; // moved
+            else
+                for (int64_t i = 0; i < n; i++) bx_retain(more->items[i]);
+        }
+        l->len = need;
+    }
+    bx_release(more);
+}
+
 // ---------------------------------------------------------------- strings
 
 BxStr *bx_str_alloc(int64_t len) {
@@ -1309,13 +1333,19 @@ void *bx_str_split(const BxStr *s, const BxStr *sep) {
     return l;
 }
 
-BxStr *bx_str_trim(const BxStr *s) {
+static BxStr *trimmed(const BxStr *s, int start, int end) {
     int64_t a = 0, b = s->len;
-    while (a < b && isspace((unsigned char)s->data[a])) a++;
-    while (b > a && isspace((unsigned char)s->data[b - 1])) b--;
+    while (start && a < b && isspace((unsigned char)s->data[a])) a++;
+    while (end && b > a && isspace((unsigned char)s->data[b - 1])) b--;
     if (b - a == s->len) return bx_retain((void *)s); // nothing to take off
     return bx_str_from(s->data + a, b - a);
 }
+
+BxStr *bx_str_trim(const BxStr *s) { return trimmed(s, 1, 1); }
+
+BxStr *bx_str_trim_start(const BxStr *s) { return trimmed(s, 1, 0); }
+
+BxStr *bx_str_trim_end(const BxStr *s) { return trimmed(s, 0, 1); }
 
 // The text with the letters from `first` on (26 of them) in the other case;
 // itself when it has none.
@@ -1755,9 +1785,6 @@ static const char *connect_reason(int e) {
     }
 }
 
-// A socket connecting to host:port (-1 on failure, -5 when binx.json's
-// "strict_network" doesn't allow it). bx_net_connected says
-// when it's done.
 /*
   The addresses a connection hasn't tried yet. A name often has several
   (localhost: ::1 and 127.0.0.1); a non-blocking connect learns only later
@@ -1819,8 +1846,24 @@ static int start_connect(struct sockaddr_storage *addr, socklen_t len) {
 }
 
 int bx_host_allowed(const char *host, int64_t port); // hosts.c
+int bx_addr_public(const struct sockaddr *a);        // hosts.c
+int64_t bx_net_public(const BxStr *text);            // hosts.c
 
-int64_t bx_net_connect(const BxStr *host, int64_t port) {
+// "localhost", by any of its names: no lookup is needed to know it's here.
+static int is_localhost(const char *h) {
+    size_t n = strlen(h);
+    if (n > 0 && h[n - 1] == '.') n--;
+    return n >= 9 && strncasecmp(h + n - 9, "localhost", 9) == 0 && (n == 9 || h[n - 10] == '.');
+}
+
+/*
+  A socket connecting to host:port: -1 on failure, -5 when it isn't allowed
+  (binx.json's "strict_network", or `only_public` and an address that isn't).
+  bx_net_connected says when it's done. The check for public addresses is
+  made on the very addresses the connection then uses: a name asked twice
+  can answer something else the second time.
+*/
+static int64_t connect_to(const BxStr *host, int64_t port, int only_public) {
     char h[256];
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
     memcpy(h, host->data, n);
@@ -1837,6 +1880,11 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
         net_err(h, port, bx_act_why());
         return -5;
     }
+    static const char *const private = "it isn't a public address";
+    if (only_public && is_localhost(h)) {
+        net_err(h, port, private);
+        return -5;
+    }
     int64_t sim = bx_simnet_connect(host, port);
     if (sim != -3) return bx_fd_opened(sim);
     signal(SIGPIPE, SIG_IGN);
@@ -1847,6 +1895,19 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
     if (naddrs == 0) {
         net_err(h, port, why);
         return -1;
+    }
+    if (only_public) {
+        int kept = 0;
+        for (int k = 0; k < naddrs; k++) {
+            if (!bx_addr_public((const struct sockaddr *)&addrs[k])) continue;
+            addrs[kept] = addrs[k];
+            lens[kept++] = lens[k];
+        }
+        naddrs = kept;
+        if (naddrs == 0) {
+            net_err(h, port, private);
+            return -5;
+        }
     }
     int fd = -1, err = 0, i = 0;
     for (; i < naddrs; i++) {
@@ -1862,6 +1923,10 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
     if (i + 1 < naddrs) pending_put(fd, addrs, lens, i + 1, naddrs);
     return bx_fd_opened(bx_fd_handle(fd));
 }
+
+int64_t bx_net_connect(const BxStr *host, int64_t port) { return connect_to(host, port, 0); }
+
+int64_t bx_net_connect_public(const BxStr *host, int64_t port) { return connect_to(host, port, 1); }
 
 /*
   The connection on `fd` failed: starts the next address it has, on the

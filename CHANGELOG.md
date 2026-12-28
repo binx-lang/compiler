@@ -4,9 +4,28 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Dates and addresses from strangers
+
+- **`http.request().public_only()`** ([docs](docs/http-client.md#an-address-from-a-stranger)): a server that fetches what a visitor names can't be sent to its own network, by an address, a name or a redirect. It checks the addresses it connects to, so a name that changes its answer gains nothing. Also `net.connect_public` and `net.is_public`.
+- **`time.parse_date(year, month, day)`** ([docs](docs/stdlib.md)): a date from a form fails with `Invalid` when it isn't in the calendar, or when no time can hold it. `time.date(2527, 1, 1)` stopped the program, and February 30 became March 2.
+- **Fixed: a refused certificate was tried again** ([docs](docs/http-client.md)): `http` gave `Unavailable` for every connection that didn't work, so `retry` asked again and again for the same refusal. Now `Unavailable` is for what another try may solve (`net` and `tls` say so too), `Forbidden` for what `strict_network` doesn't list, and `Failed` for a certificate or a setting that isn't right.
+
+### Databases
+
+- **A database driver can be split into files** ([docs](docs/databases.md#writing-a-driver)): `blocks`, which fills a type with rows, can be in an `extend` of another file, and the functions that write a value (`time_text`, `bytea`, `array`) can be brought by name. They were only looked for in the file of the connection.
+- **Fixed: a driver without a function for a value** ([docs](docs/databases.md#writing-a-driver)): sending a date through one that has no `time_text` said "function `rows$.time_text` is not defined". It says now which function the driver needs, and the guide lists them.
+
 ### Language
 
+- **`all.append(more)`** ([docs](docs/language.md#the-list-tools)): the items of one list at the end of another, as PHP's `array_merge`. Many bytes go in 45 times faster than one by one. `[1, 2] + [3]` and `cities.append("Laval")` say what to write.
+- **`"\u{a0}"`: a character by its number** ([docs](docs/language.md)), as in PHP, JavaScript, Rust and Swift: for spaces that don't break a line, and other characters nobody sees in the code.
+- **A failure can be kept as a value** ([docs](docs/language.md#catch-handle-a-failure-where-you-choose)): `let full = Conflict("no seats left")`, a `List[Error]`, or `fn lost(host: String) -> Error { Unavailable("...") }` with `return lost(host)` in a function that can fail. Each was refused. And a function that gives back a failure without a `!` in its type is told what to write.
+- **Fixed: `binx check --failures` missed a failure given back** ([docs](docs/cli.md)): with `catch e { ... return e }`, or a `return` of an `if`, the function was said not to fail.
+- **Fixed: a file with its folder's name imports its neighbours** ([docs](docs/language.md#files-in-folders-import-modelsorder)): in `stores/stores.bx`, `import stores.{wave}` was the file itself, "`stores` has no `wave`". It's the folder now.
+- **Several `export` lines for one file** ([docs](docs/language.md#offering-a-name-from-an-inner-file-export)): the names can stand in groups, each under its comment. The second line was refused.
 - **`??` never hides a failure behind "nothing there"** ([docs](docs/language.md#-and-failures)): `find_discount(7) ?? 0`, where the function gives an `Int?!`, was 0 for a customer without a discount, and also when the database was down. Now the default is only for the missing value, and the failure passes up. Where it can't (`fn main()`, `-> Int`), it's an error that shows what to write. `fs.read(path) ?? ""` stays as it is. **A program that counted on the old rule** writes `(find(7) catch _ { none }) ?? 0`.
+- **`ok(some(d)) -> ...` and `ok(none) -> ...`** ([docs](docs/language.md#-and-failures)): a `match` on something that gives a value, nothing or a failure has an arm for each of the three. It needed a second `match` inside. `ok("paid")` and `ok(Paid)` say what the value must be.
+- **`s.trim_start()` and `s.trim_end()`** ([docs](docs/language.md)): the spaces before a text, or after it, as PHP's `ltrim` and `rtrim`.
 - **`bytes.to_string_lossy()`** ([docs](docs/language.md#bytes)): always a text, with `�` for each letter that isn't UTF-8, for showing and logging. `to_string()` still says `none`. What a command wrote (`run.output()`) and what an address or a form held follow the same rule now, one `�` for a broken letter and not one for each of its bytes, as in browsers, PHP and Rust.
 - **Several `catch` in a row** ([docs](docs/language.md)): `find(id) catch NotFound { ... } catch Invalid(e) { ... } catch e { ... }`, as in PHP. Each handles what the ones before it left, and a failure inside one block isn't caught by the next. A second one was refused.
 - **Generic functions are as quick as ordinary ones** ([docs](docs/generics-and-interfaces.md)): the copy made for `Deque[Int]` didn't get two of the compiler's best steps. `line.first()` asked for a little memory at each call and takes 1.6 ns now instead of 10.4, and a loop in a generic function gets the fastest code.
@@ -384,6 +403,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`--sanitize address` finds a C compiler that can** ([docs](docs/testing.md#sanitizers-checking-the-c-runtime)): with the one of Xcode on macOS 27, even an empty C program freezes, so `binx test` waited for ever without a word. BinX tries it first, takes Homebrew's when that one works, or says what to install.
+- **A test program that freezes at its start is stopped** ([docs](docs/testing.md)): starting it once to warm up had no time limit, and killing `binx` left it running.
+- **`binx build` into a folder says so** ([docs](docs/cli.md)): `-o out`, when `out` is a folder, showed the linker's "errno=21" and called it a bug of the compiler.
 - **`run`, `test` and `check` no longer begin with the sandbox** ([docs](docs/sandbox.md)): every new project has one, so its line came before the program's own first words, each time. `binx build` still lists it, and a setting that weakens a check is still shown everywhere.
 - **`binx profile` says which loop could be faster** ([docs](docs/speed.md#loops-that-only-calculate)): when much of the time is in a loop that the fastest code can't take, the summary names the loop and what keeps it out. In the docs' example, following it makes the loop four times as fast.
 - **Fixed: `binx profile` called some of your functions `[system] bxl_...` or `... (inner part)`**: those that LLVM compiles, and those that only read what they're given. They have their own name now.

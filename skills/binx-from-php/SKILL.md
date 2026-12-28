@@ -27,7 +27,7 @@ BinX was designed to feel familiar to PHP developers, but it is compiled and typ
 | `function add(int $a, int $b): int { return $a + $b; }` | `fn add(a: Int, b: Int) -> Int { a + b }` |
 | `fn ($x) => $x * 2` | `fn(x: Int) => x * 2`; types can be left out where they're known: `keep(users, fn(u) => u.active)` |
 | `function ($x) use ($rate) { ... }` | `fn(x: Int) -> Int { ... }`: it copies `rate` by itself. `use (&$total)` has no equivalent: a closure can't change outside variables, so return the new value |
-| `str_contains`, `explode`, `trim`, `strtolower` | `s.contains(t)`, `s.split(sep)`, `s.trim()`, `s.lower()` |
+| `str_contains`, `explode`, `trim`, `ltrim`, `rtrim`, `strtolower` | `s.contains(t)`, `s.split(sep)`, `s.trim()`, `s.trim_start()`, `s.trim_end()`, `s.lower()` |
 | `intval("42")` | `"42".to_int() ?? 0` (an optional: the text might not be a number) |
 | `var_dump($x)`, `dd($x)` | `dump(x)`, `dd(x)` (a build refuses leftovers) |
 | `laravel new shop` | `binx new web shop` (also `cli`, `lib`) |

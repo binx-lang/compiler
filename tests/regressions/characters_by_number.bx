@@ -1,0 +1,19 @@
+// `\u{...}`: a character by its number, in every kind of text that has escapes.
+
+let SPACE = "\u{a0}"
+
+fn main() {
+  let city = "Montr\u{e9}al"
+  print(city)
+  print("{city == "Montréal"} {"\u{1F341}\u{1f341}"} {"\u{41}\u{0}".len()}")
+  print("inside: {"{"\u{2019}"}"} and {SPACE.len()} bytes")
+  print("""
+    \u{ab}\u{202f}{city}\u{202f}\u{bb}
+    """)
+  print('kept: \u{e9}')
+  match city {
+    "Montr\u{e9}al" -> print("the same")
+    _ -> print("another")
+  }
+  print("\u{0010ffff}".to_bytes().hex())
+}

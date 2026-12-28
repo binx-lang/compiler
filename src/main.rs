@@ -66,6 +66,7 @@ mod repl;
 mod report;
 mod routes;
 mod rows;
+mod sanitizers;
 mod sbom;
 mod schema;
 mod settings;
@@ -1617,7 +1618,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         while let Some(import) = waiting.pop() {
             let mut found = None;
             if !is_std && !(import.folders.is_empty() && named(&import.module)) {
-                match imports::find(&import, &[&here, &top], &is_file) {
+                match imports::find(&import, &file, &[&here, &top], &is_file) {
                     Ok(imports::Found::File(f)) => found = Some(f),
                     Ok(imports::Found::Each(each)) => {
                         waiting.extend(each.into_iter().rev());
@@ -1638,6 +1639,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             lines.push(import);
             places.push(found);
         }
+        let both = imports::joined(lines.into_iter().zip(places).collect());
+        let (mut lines, places): (Vec<_>, Vec<_>) = both.into_iter().unzip();
         let quiet = imports::quiet(&mut lines);
         if !quiet.is_empty() {
             prog.quiet.insert(name.clone(), quiet);
@@ -2496,11 +2499,15 @@ fn cannot_run_cc(cmd: &Command, e: &std::io::Error) -> String {
 }
 
 pub fn cc() -> String {
-    env::var("CC")
+    let chosen = env::var("CC")
         .ok()
         .map(|c| c.trim().to_string())
-        .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| "cc".to_string())
+        .filter(|c| !c.is_empty());
+    let names = c_sanitize();
+    if !names.is_empty() {
+        return sanitizers::compiler(&names, chosen);
+    }
+    chosen.unwrap_or_else(|| "cc".to_string())
 }
 
 /// On a Linux without clang 15 or newer, `binx build` still works, but
@@ -3635,7 +3642,22 @@ fn work() {
                 }
             }
             let file = file.unwrap_or_else(|| usage());
+            let named = out.is_some();
             let out = out.unwrap_or_else(|| PathBuf::from(file.file_stem().unwrap_or_default()));
+            if out.is_dir() {
+                let inside = out.join(file.file_stem().unwrap_or_default());
+                let why = if named {
+                    ""
+                } else {
+                    ", and the program would have its name"
+                };
+                fail(format!(
+                    "`{}` is a folder{why}: name the program's file, like `binx build {} -o {}`",
+                    out.display(),
+                    file.display(),
+                    inside.display()
+                ));
+            }
             // Settings that weaken safety are always shown, so a production
             // build made with them never goes unnoticed.
             let (unchecked, no_preempt) = (opts.unchecked, opts.no_preempt);

@@ -713,7 +713,8 @@ static void verify_err(Session *s) {
 }
 
 // The handshake: 0 when done, -2 when the caller must park and call again,
-// -1 on failure.
+// -1 on failure, -3 when the other side went away in the middle of it (worth
+// another try, which a refused certificate isn't).
 int64_t bx_ssl_handshake(int64_t sess) {
     Session *s = session_use(sess);
     if (!s) {
@@ -741,7 +742,9 @@ int64_t bx_ssl_handshake(int64_t sess) {
     else
         set_err("the TLS handshake with a client failed (%s)", why(r, e, sizeof e));
     session_done(s);
-    return -1;
+    int gone = r == MBEDTLS_ERR_SSL_CONN_EOF || r == MBEDTLS_ERR_NET_CONN_RESET || r == MBEDTLS_ERR_NET_RECV_FAILED ||
+               r == MBEDTLS_ERR_NET_SEND_FAILED || r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
+    return gone ? -3 : -1;
 }
 
 static _Thread_local unsigned char read_buf[65536];

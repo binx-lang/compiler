@@ -4887,7 +4887,7 @@ impl<'a> Gen<'a> {
                 self.expr(&args[0].value, true);
                 self.wrap_in(self.chk.err_sid);
             }
-            Callee::MakeError { kind, fields } => {
+            Callee::MakeError { kind, fields, kept } => {
                 // Error { message, kind, fields }, inside the `err` case.
                 self.expr(&args[0].value, true);
                 self.push_owned(true);
@@ -4908,7 +4908,9 @@ impl<'a> Gen<'a> {
                     self.pop("x1");
                     self.emit(format!("str x1, [x0, #{}]", 16 + 8 * fi));
                 }
-                self.wrap_in(self.chk.err_sid);
+                if !kept {
+                    self.wrap_in(self.chk.err_sid);
+                }
             }
             Callee::Func { sym, .. }
                 if crate::consts::is_hidden(&sym) && is_ref(&self.chk.types[e.id]) =>

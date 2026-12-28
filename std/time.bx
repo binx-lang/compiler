@@ -720,6 +720,17 @@ type Zone {
     from_local(civil_ns(year, month, day, hour, minute, second), Time(0, 0, self))
   }
 
+  // The same for numbers that came from outside: Invalid when there's no such
+  // date or time, or no Time can hold it.
+  fn parse_date_time_in(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time! {
+    let ns = checked_ns(year, month, day, hour, minute, second)
+    let secs = floor_div(ns, 1000000000)
+    match ns_within(secs - offset_when(self, secs), 0) {
+      some(at) -> moment(at, Time(0, 0, self))
+      none -> Invalid("{utc_moment(ns).iso().slice(0, 19)} in {self.name} is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
+    }
+  }
+
   // The offset in use at Unix second `secs`, east of UTC.
   fn offset_at(self, secs: Int) -> Int {
     let k = self.kind_at(secs)
@@ -1053,6 +1064,42 @@ fn date(year: Int, month: Int, day: Int) -> Time {
 // month 13 is January of the next year, day 0 is the last day of the month before.
 fn date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time {
   utc_moment(civil_ns(year, month, day, hour, minute, second))
+}
+
+/*
+  A date whose numbers came from outside (a form, a file): Invalid for one
+  that isn't in the calendar (February 30, month 13) or that no Time can hold,
+  where `date` carries over and stops the program.
+
+    let born = time.parse_date(year, month, day)
+*/
+fn parse_date(year: Int, month: Int, day: Int) -> Time! {
+  parse_date_time(year, month, day, 0, 0, 0)
+}
+
+// The same with the time of day, in UTC (a zone's: `montreal.parse_date_time_in`).
+fn parse_date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time! {
+  utc_moment(checked_ns(year, month, day, hour, minute, second))
+}
+
+// `civil_ns` for numbers nobody has checked.
+private fn checked_ns(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int! {
+  if month < 1 or month > 12 {
+    return Invalid("there's no month {month}")
+  }
+  if year < 1677 or year > 2262 {
+    return Invalid("the year {year} is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
+  }
+  if day < 1 or day > days_in_month(year, month) {
+    return Invalid("there's no day {day} in {year}-{pad(month, 2)}")
+  }
+  if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 {
+    return Invalid("there's no time {pad(hour, 2)}:{pad(minute, 2)}:{pad(second, 2)}")
+  }
+  match ns_within(civil_secs(year, month, day, hour, minute, second), 0) {
+    some(ns) -> ns
+    none -> Invalid("{year}-{pad(month, 2)}-{pad(day, 2)} is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
+  }
 }
 
 // A date and time as ns since 1970, as if in UTC (values carry over).

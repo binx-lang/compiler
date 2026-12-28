@@ -464,7 +464,7 @@ fn with_imports(f: &Path) -> Vec<PathBuf> {
             let here = out[i].parent().map(Path::to_path_buf).unwrap_or_default();
             let mut waiting = crate::imports::written_in(&toks);
             while let Some(import) = waiting.pop() {
-                match crate::imports::find(&import, &[&here, &dir], &|f| f.is_file()) {
+                match crate::imports::find(&import, &out[i], &[&here, &dir], &|f| f.is_file()) {
                     Ok(crate::imports::Found::File(p)) if !out.contains(&p) => out.push(p),
                     Ok(crate::imports::Found::Each(each)) => waiting.extend(each),
                     _ => {}
