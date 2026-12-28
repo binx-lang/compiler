@@ -1,0 +1,16 @@
+200 GET https://api.example.com/a type=- 0 bytes
+200 POST https://api.example.com/cities type=application/json 16 bytes
+200 PUT https://api.example.com/photo type=image/png 3 bytes
+no connection
+200 GET https://api.example.com/new type=- 0 bytes
+200 no connection
+200 GET https://api.example.com/other-process type=- 0 bytes
+sent GET https://api.example.com/a - body=0 data=0
+sent POST https://api.example.com/cities application/json body=16 data=16
+sent PUT https://api.example.com/photo image/png body=0 data=3
+sent GET https://api.example.com/down - body=0 data=0
+sent GET https://api.example.com/moved - body=0 data=0
+sent GET https://api.example.com/new - body=0 data=0
+sent GET https://api.example.com/again - body=0 data=0
+sent GET https://api.example.com/other-process - body=0 data=0
+not faking

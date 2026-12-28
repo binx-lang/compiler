@@ -423,6 +423,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **`http.fake_with(fn(sent) => ...)`** ([docs](docs/http-client.md#tests-faking-requests)): in tests, a function answers the program's requests, and a failure it returns is what the program gets: a server that can't be reached is one line. What a fake sees (`http.Sent`) has the body as bytes too, `data`.
+- **Fixed: what stands `around` routes didn't see the requests that no route takes** ([docs](docs/web.md#routes)): a 404, a 405 and a browser's question before a request went without the header that all answers were meant to have, and weren't in the log. Checks (`before`) are still only for routes.
+- **Fixed: `http.sent()` had no `Content-Type`** for a request with a body, so a test couldn't check it.
 - **`fs.info(path)`: what a file is** ([docs](docs/stdlib.md#what-a-file-is-info)): its kind, size, permissions, and when it changed. Also `fs.entries` (a folder's names with the kind of each), `fs.copy`, `fs.link`, `fs.read_link`, `fs.real_path`, `fs.set_permissions(path, "755")` and `fs.set_changed`. They needed a package with C.
 - **`math` has the bits of an Int** ([docs](docs/stdlib.md#the-bits-of-an-int)): `multiply_high` and `multiply_high_unsigned` (the half of a product that doesn't fit), `leading_zeros`, `trailing_zeros`, `count_ones`, `rotate_left` and `rotate_left32`. `float_bits` and `float_from_bits` cost nothing now in code that only computes.
 - **Fixed: dates far from 1970 stopped the program.** `add_days` with a large number, `add_date`, and `diff_in_days` and the others between two times more than 292 years apart went past what an Int of nanoseconds holds on the way to a right answer.
