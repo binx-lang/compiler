@@ -17,11 +17,14 @@
   that nobody's change is lost.
 */
 
-extern fn bx_table_new[K: Key, V](kind: Map[K, Bool]) -> Channel[Slot[V]]
-extern fn bx_table_get[K: Key, V](t: Channel[Slot[V]], key: K, quiet: Bool) -> Slot[V]?
+extern fn bx_table_new[V]() -> Channel[Slot[V]]
+extern fn bx_table_kind[K: Key, V](t: Channel[Slot[V]], keys: Map[K, Bool])
+extern fn bx_table_get[K: Key, V](t: Channel[Slot[V]], key: K) -> V?
+extern fn bx_table_peek[K: Key, V](t: Channel[Slot[V]], key: K) -> V?
+extern fn bx_table_slot[K: Key, V](t: Channel[Slot[V]], key: K) -> Slot[V]?
 extern fn bx_table_has[K: Key, V](t: Channel[Slot[V]], key: K) -> Bool
-extern fn bx_table_put[K: Key, V](t: Channel[Slot[V]], key: K, slot: Slot[V], ms: Int, idle: Int, was: Int) -> Bool
-extern fn bx_table_pull[K: Key, V](t: Channel[Slot[V]], key: K) -> Slot[V]?
+extern fn bx_table_put[K: Key, V](t: Channel[Slot[V]], key: K, slot: Slot[V], ms: Int, idle: Int, was: Int) -> Int
+extern fn bx_table_pull[K: Key, V](t: Channel[Slot[V]], key: K) -> V?
 extern fn bx_table_forget[K: Key, V](t: Channel[Slot[V]], key: K, was: Int) -> Bool
 extern fn bx_table_reads[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
 extern fn bx_table_clean[V](t: Channel[Slot[V]], all: Bool) -> Int
@@ -55,18 +58,12 @@ type Table[K: Key, V] {
 
   // The value of `key`, if there's one.
   fn get(self, key: K) -> V? {
-    match bx_table_get(self.inner, key, false) {
-      some(s) -> s.value
-      none -> none
-    }
+    bx_table_get(self.inner, key)
   }
 
   // The same, without counting as a read: an idle entry stays idle.
   fn peek(self, key: K) -> V? {
-    match bx_table_get(self.inner, key, true) {
-      some(s) -> s.value
-      none -> none
-    }
+    bx_table_peek(self.inner, key)
   }
 
   fn has(self, key: K) -> Bool {
@@ -75,7 +72,7 @@ type Table[K: Key, V] {
 
   // Writes a value, over the one that's there.
   fn put(self, key: K, value: V) {
-    let _ = bx_table_put(self.inner, key, Slot(value), 0, 0, ANY)
+    let _ = write(self.inner, key, Slot(value), 0, 0, ANY)
   }
 
   // Writes a value that is gone after `ms` milliseconds.
@@ -85,13 +82,13 @@ type Table[K: Key, V] {
 
   // Writes a value that ends as `life` says.
   fn put_with(self, key: K, value: V, life: Life) {
-    let _ = bx_table_put(self.inner, key, Slot(value), length(life.ms), length(life.idle), ANY)
+    let _ = write(self.inner, key, Slot(value), length(life.ms), length(life.idle), ANY)
   }
 
   // Writes a value only if `key` has none. Did it? Of several processes that
   // try at once, one gets `true`.
   fn add(self, key: K, value: V) -> Bool {
-    bx_table_put(self.inner, key, Slot(value), 0, 0, ABSENT)
+    write(self.inner, key, Slot(value), 0, 0, ABSENT)
   }
 
   /*
@@ -109,7 +106,7 @@ type Table[K: Key, V] {
     while true {
       var was = ABSENT
       var old: V? = none
-      match bx_table_get(self.inner, key, true) {
+      match bx_table_slot(self.inner, key) {
         some(s) -> {
           was = s.version
           old = s.value
@@ -118,7 +115,7 @@ type Table[K: Key, V] {
       }
       match change(old) {
         some(v) -> {
-          if bx_table_put(self.inner, key, Slot(v), 0, 0, was) {
+          if write(self.inner, key, Slot(v), 0, 0, was) {
             return v
           }
         }
@@ -133,10 +130,7 @@ type Table[K: Key, V] {
 
   // Takes a value out, and gives it. Only one process gets it.
   fn pull(self, key: K) -> V? {
-    match bx_table_pull(self.inner, key) {
-      some(s) -> s.value
-      none -> none
-    }
+    bx_table_pull(self.inner, key)
   }
 
   // Takes an entry out. Was it there?
@@ -181,9 +175,19 @@ type Table[K: Key, V] {
 // A new table, empty. Write its type where you keep it:
 // `let prices: shared.Table[String, Int] = shared.table()`.
 fn table[K: Key, V]() -> Table[K, V] {
-  let kind: Map[K, Bool] = {}
-  let inner: Channel[Slot[V]] = bx_table_new(kind)
+  let inner: Channel[Slot[V]] = bx_table_new()
   Table(inner)
+}
+
+// Writes an entry over the version `was`. The table's first write also tells
+// it whether keys are texts.
+private fn write[K: Key, V](t: Channel[Slot[V]], key: K, slot: Slot[V], ms: Int, idle: Int, was: Int) -> Bool {
+  let done = bx_table_put(t, key, slot, ms, idle, was)
+  if done >= 0 {
+    return done == 1
+  }
+  bx_table_kind(t, {key: true})
+  bx_table_put(t, key, slot, ms, idle, was) == 1
 }
 
 // A length of time for an entry: 0 (no end) or more.

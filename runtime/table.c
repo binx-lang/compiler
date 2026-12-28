@@ -47,21 +47,31 @@ typedef struct {
 } Shard;
 
 typedef struct {
-    int refs; // keys are Strings
+    // What keys are: 0 Ints, 1 Strings, UNTOLD before the first write, which
+    // says it (bx_table_kind). Nothing is in the table until then.
+    _Atomic int keys;
     Shard shard[SHARDS];
 } Table;
+#define UNTOLD 2
 
 static Table *of(void *chan) { return *bx_chan_table(chan); }
 
-void *bx_table_new(void *kind) {
+static inline int texts(const Table *t) { return atomic_load_explicit(&t->keys, memory_order_relaxed) == 1; }
+
+void *bx_table_new(void) {
     void *t = aligned_alloc(128, sizeof(Table));
     if (!t) bx_fatal("out of memory");
     memset(t, 0, sizeof(Table));
-    ((Table *)t)->refs = ((BxHdr *)kind)->desc->refmask & 1;
+    atomic_init(&((Table *)t)->keys, UNTOLD);
     for (int i = 0; i < SHARDS; i++) ((Table *)t)->shard[i].lock = BX_LOCK_INIT;
     void *chan = bx_chan_new();
     *bx_chan_table(chan) = t;
     return chan;
+}
+
+// Tells what keys are, by a Map that has one.
+void bx_table_kind(void *chan, void *map) {
+    atomic_store(&of(chan)->keys, (int)(((BxHdr *)map)->desc->refmask & 1));
 }
 
 // Lets go of an entry. Its memory was nobody's: whoever's turn this is isn't
@@ -77,9 +87,10 @@ static void unpin(Item *x, int refs) {
 // From bx_chan_free (sched.c): nothing refers to the table any more.
 void bx_table_free(void *table) {
     Table *t = table;
+    int refs = texts(t);
     for (int i = 0; i < SHARDS; i++) {
         for (int64_t k = 0; k < t->shard[i].cap; k++)
-            if (t->shard[i].at[k]) unpin(t->shard[i].at[k], t->refs);
+            if (t->shard[i].at[k]) unpin(t->shard[i].at[k], refs);
         free(t->shard[i].at);
     }
     free(t);
@@ -93,7 +104,7 @@ static inline int64_t home(const Shard *s, uint64_t h) { return (int64_t)(h & (u
 static int64_t place(const Table *t, const Shard *s, int64_t key, uint64_t h) {
     if (!s->cap) return -1;
     int64_t i = home(s, h);
-    while (s->at[i] && (s->at[i]->hash != h || !bx_same_key(t->refs, s->at[i]->key, key))) i = (i + 1) & (s->cap - 1);
+    while (s->at[i] && (s->at[i]->hash != h || !bx_same_key(texts(t), s->at[i]->key, key))) i = (i + 1) & (s->cap - 1);
     return i;
 }
 
@@ -147,39 +158,57 @@ static Item *live(const Table *t, const Shard *s, int64_t key, uint64_t h, int64
     return x;
 }
 
-// The value of `key`, as a shared.Slot of the reader's own, or NULL. `quiet`:
-// it doesn't count as a read.
-void *bx_table_get(void *chan, int64_t key, int64_t quiet) {
+// What a reader gets of an entry: the whole shared.Slot, or its value as an
+// optional (a number in a box of its own, or the value itself).
+static void *copied(const Item *x, int whole) {
+    if (whole) return bx_deep_copy(x->slot);
+    return bx_field_ref(x->slot->h.desc, 0) ? bx_deep_copy(x->slot->f[0]) : bx_box((int64_t)x->slot->f[0]);
+}
+
+static void *look_up(void *chan, int64_t key, int quiet, int whole) {
     bx_sim_yield();
     Table *t = of(chan);
-    uint64_t h = bx_hash_key(t->refs, key);
+    uint64_t h = bx_hash_key(texts(t), key);
     Shard *s = shard_of(t, h);
     int64_t i, now = 0;
     bx_lock(&s->lock);
     Item *x = live(t, s, key, h, &i, &now);
     if (!quiet) {
-        if (x) s->hits++;
-        else s->misses++;
-        if (x) x->reads++;
-        if (x && x->idle) x->last = now;
+        if (x) {
+            s->hits++;
+            x->reads++;
+            if (x->idle) x->last = now;
+        } else {
+            s->misses++;
+        }
     }
     if (!x || x->size <= SMALL) {
-        void *copy = x ? bx_deep_copy(x->slot) : NULL;
+        void *copy = x ? copied(x, whole) : NULL;
         bx_unlock(&s->lock);
         return copy;
     }
     atomic_fetch_add_explicit(&x->pins, 1, memory_order_relaxed);
     bx_unlock(&s->lock);
-    void *copy = bx_deep_copy(x->slot);
-    unpin(x, t->refs);
+    void *copy = copied(x, whole);
+    unpin(x, texts(t));
     return copy;
 }
+
+// The value of `key`, a copy of the reader's own, or NULL.
+void *bx_table_get(void *chan, int64_t key) { return look_up(chan, key, 0, 0); }
+
+// The same, without counting as a read.
+void *bx_table_peek(void *chan, int64_t key) { return look_up(chan, key, 1, 0); }
+
+// The same as a shared.Slot, with its version: for `update`.
+void *bx_table_slot(void *chan, int64_t key) { return look_up(chan, key, 1, 1); }
 
 // Is `key` there? Copies nothing, and doesn't count as a read.
 int64_t bx_table_has(void *chan, int64_t key) {
     bx_sim_yield();
     Table *t = of(chan);
-    uint64_t h = bx_hash_key(t->refs, key);
+    int refs = texts(t);
+    uint64_t h = bx_hash_key(refs, key);
     Shard *s = shard_of(t, h);
     int64_t i, now;
     bx_lock(&s->lock);
@@ -190,22 +219,26 @@ int64_t bx_table_has(void *chan, int64_t key) {
 
 // Writes a copy of `slot` under `key`, for `ms` (0: no end) and until nobody
 // reads it for `idle` ms (0: no such end). `was`: -1 whatever is there, 0
-// only if nothing is, else only over that version. Did it?
+// only if nothing is, else only over that version. 1: written, 0: not, -1:
+// tell what keys are first, then ask again.
 int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t idle, int64_t was) {
     bx_sim_yield();
     Table *t = of(chan);
+    int keys = atomic_load_explicit(&t->keys, memory_order_relaxed);
+    if (keys == UNTOLD) return -1;
+    int refs = keys;
     if (bx_holds_open(slot)) bx_panic_msg("a connection or an open file can't be in a shared table: it belongs to one process");
     // Both copies are made before locking, and belong to the table.
     int64_t before = bx_turn_used();
     Item *x = calloc(1, sizeof *x);
     if (!x) bx_fatal("out of memory");
-    x->key = t->refs ? (int64_t)bx_deep_copy((void *)key) : key;
+    x->key = refs ? (int64_t)bx_deep_copy((void *)key) : key;
     x->slot = bx_deep_copy(slot);
     x->size = bx_turn_used() - before;
     bx_turn_move(x->size);
-    if (t->refs) bx_own_give((void *)x->key);
+    if (refs) bx_own_give((void *)x->key);
     bx_own_give(x->slot);
-    x->hash = bx_hash_key(t->refs, key);
+    x->hash = bx_hash_key(refs, key);
     atomic_init(&x->pins, 1);
     int64_t start = bx_time_now_ms();
     x->until = ms ? start + ms : 0;
@@ -220,7 +253,7 @@ int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t id
     Item *old = live(t, s, key, x->hash, &i, &now);
     if (was >= 0 && was != (old ? (int64_t)old->slot->f[1] : 0)) {
         bx_unlock(&s->lock);
-        unpin(x, t->refs);
+        unpin(x, refs);
         return 0;
     }
     x->slot->f[1] = (void *)++s->version;
@@ -241,7 +274,7 @@ int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t id
         if (y && timed(y) && ended(y, start)) gone[ngone++] = take_out(s, s->look);
     }
     bx_unlock(&s->lock);
-    while (ngone) unpin(gone[--ngone], t->refs);
+    while (ngone) unpin(gone[--ngone], refs);
     return 1;
 }
 
@@ -249,7 +282,8 @@ int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t id
 void *bx_table_pull(void *chan, int64_t key) {
     bx_sim_yield();
     Table *t = of(chan);
-    uint64_t h = bx_hash_key(t->refs, key);
+    int refs = texts(t);
+    uint64_t h = bx_hash_key(refs, key);
     Shard *s = shard_of(t, h);
     int64_t i, now;
     bx_lock(&s->lock);
@@ -257,8 +291,8 @@ void *bx_table_pull(void *chan, int64_t key) {
     if (x) take_out(s, i);
     bx_unlock(&s->lock);
     if (!x) return NULL;
-    void *copy = bx_deep_copy(x->slot);
-    unpin(x, t->refs);
+    void *copy = copied(x, 0);
+    unpin(x, refs);
     return copy;
 }
 
@@ -266,7 +300,8 @@ void *bx_table_pull(void *chan, int64_t key) {
 int64_t bx_table_forget(void *chan, int64_t key, int64_t was) {
     bx_sim_yield();
     Table *t = of(chan);
-    uint64_t h = bx_hash_key(t->refs, key);
+    int refs = texts(t);
+    uint64_t h = bx_hash_key(refs, key);
     Shard *s = shard_of(t, h);
     int64_t i, now;
     bx_lock(&s->lock);
@@ -274,7 +309,7 @@ int64_t bx_table_forget(void *chan, int64_t key, int64_t was) {
     if (x && was >= 0 && was != (int64_t)x->slot->f[1]) x = NULL;
     if (x) take_out(s, i);
     bx_unlock(&s->lock);
-    if (x) unpin(x, t->refs);
+    if (x) unpin(x, refs);
     return x != NULL;
 }
 
@@ -282,7 +317,8 @@ int64_t bx_table_forget(void *chan, int64_t key, int64_t was) {
 int64_t bx_table_reads(void *chan, int64_t key) {
     bx_sim_yield();
     Table *t = of(chan);
-    uint64_t h = bx_hash_key(t->refs, key);
+    int refs = texts(t);
+    uint64_t h = bx_hash_key(refs, key);
     Shard *s = shard_of(t, h);
     int64_t i, now, n = 0;
     bx_lock(&s->lock);
@@ -299,6 +335,7 @@ int64_t bx_table_reads(void *chan, int64_t key) {
 int64_t bx_table_clean(void *chan, int64_t all) {
     bx_sim_yield();
     Table *t = of(chan);
+    int refs = texts(t);
     int64_t n = 0;
     for (int k = 0; k < SHARDS; k++) {
         Shard *s = &t->shard[k];
@@ -324,7 +361,7 @@ int64_t bx_table_clean(void *chan, int64_t all) {
         }
         bx_unlock(&s->lock);
         for (int64_t i = 0; i < cap; i++)
-            if (at[i]) unpin(at[i], t->refs);
+            if (at[i]) unpin(at[i], refs);
         free(at);
         n += over;
     }
@@ -336,14 +373,15 @@ int64_t bx_table_clean(void *chan, int64_t all) {
 void *bx_table_keys(void *chan) {
     bx_sim_yield();
     Table *t = of(chan);
-    BxList *l = bx_list_new(t->refs, 0);
+    int refs = texts(t);
+    BxList *l = bx_list_new(refs, 0);
     for (int k = 0; k < SHARDS; k++) {
         Shard *s = &t->shard[k];
         bx_lock(&s->lock);
         int64_t now = bx_time_now_ms();
         for (int64_t i = 0; i < s->cap; i++) {
             Item *x = s->at[i];
-            if (x && !(timed(x) && ended(x, now))) bx_list_push(l, t->refs ? bx_deep_copy((void *)x->key) : (void *)x->key, t->refs);
+            if (x && !(timed(x) && ended(x, now))) bx_list_push(l, refs ? bx_deep_copy((void *)x->key) : (void *)x->key, refs);
         }
         bx_unlock(&s->lock);
     }
