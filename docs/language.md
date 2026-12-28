@@ -55,7 +55,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing, 
 | `interface` | Declares what a type must be able to do, for [code that takes any type that can](generics-and-interfaces.md). |
 | `extern` | Declares a function implemented in C, in the folder `c` ([Using C libraries](c-libraries.md)). |
 
-Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type` or `enum` only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `implements`, which says that a type has the functions of an [interface](generics-and-interfaces.md#interfaces); `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
+Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type`, `enum` or field only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `implements`, which says that a type has the functions of an [interface](generics-and-interfaces.md#interfaces); `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this` (a method uses `self`), `async`/`await`, `try` and `throw` (a failure is a result, handled with `catch`: see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
@@ -1579,6 +1579,8 @@ fn main() {
 - Functions, types and constants can be listed. Methods aren't: they're called on a value, `r.area()`.
 - The module's name still works too: `shapes.square(3)` and `square(3)` are the same call.
 - **One name, one meaning.** A listed name can't also be a function, type, constant or variable of the file, two `import` lines can't bring the same name, and built-in names like `print` can't be listed. Each of these is an error on the `import` line, saying what to write instead.
+- **With braces, only the names in them count**: `import x.settings.{one}` and `import y.settings.{two}` can stand together, and so can a file called like a standard module, `import net.websocket.{frame}`. To write `settings.one()`, give the file a name of its own: `import x.settings as x_settings`.
+- **A function may have its file's name**: after `import providers.mailgun.{mailgun}`, `mailgun(key)` is the function, and `mailgun.LIMIT` is what the file `mailgun.bx` has. A constant can't, because `prices.len()` could mean either.
 - **A listed name you don't use is an error**, like an unused import: `` `median` is imported but never used``.
 - A long list can span lines:
 
@@ -1695,6 +1697,7 @@ private fn taxes(price: Int) -> Int {
 
 - `shop.total(100)` works anywhere; `shop.taxes(100)` in another file is an error that says it's private to `shop`, and editors don't offer it after `shop.`. So a package can change or remove its private steps without breaking anyone's code.
 - **Your tests can call it:** a test file (a name ending in `_test.bx`, like `shop_test.bx` or `tests/prices_test.bx`) calls `shop.taxes` like any function, as Go's tests can. That holds for all of your project's files, those in folders too. A package's private functions stay private even to your tests: you test a package through what it offers.
+- **A field can be private too**: [`private cents: Int`](#private-fields) in a type.
 - `private type` and `private enum` do the same for a type only this file needs: other files can't name it. A type's methods take `private` too: [`private fn`](#methods) inside a type is called only by that type's methods. Constants are always usable by the files that import them.
 
 In other languages: Go marks the same thing with a lowercase first letter, Rust with the absence of `pub`; in PHP it's like a `private` method of a class that only groups functions.
@@ -1759,6 +1762,39 @@ The rules, all checked when the program compiles:
 - **Enums have methods too**, written after the cases. `match self { ... }` reads the case.
 - **Many types can use the same method name**: `Order.total()` and `Invoice.total()` are separate, and the compiler picks the one of the value's type.
 - **No type-level variables, no inheritance.** A type holds data and its methods; to share behaviour, put one type inside another, or write a function that takes either.
+
+### Private fields
+
+`private` before a field keeps it for the type's own file:
+
+```
+// bank.bx
+type Account {
+  owner: String
+  private cents: Int = 0
+
+  fn balance(self) -> Int {
+    self.cents
+  }
+
+  var fn put(self, more: Int) {
+    self.cents += more
+  }
+}
+
+fn open(owner: String, first: Int) -> Account {
+  Account(owner, first)
+}
+```
+
+In another file, `account.owner` and `account.balance()` work, and `account.cents` is an error, to read it as much as to change it. So nobody makes a balance that your functions wouldn't, and you can change how it's kept without breaking anyone.
+
+- **Making one**: another file can't give the field a value. If it has a default, `bank.Account("Ana")` works and takes it; if not, only the type's file makes such a value, so offer a function that does, like `open`.
+- **Who may use it**: the whole file that declares the type (its functions too, not only its methods), the files that are [a part of the type](#adding-methods-to-other-types-extend), and your project's tests.
+- **JSON, forms and rows don't fill it, and `json.encode` doesn't write it**: a type with a private field is refused there, when the program compiles. Write a type with what others may see (`type AccountView { owner: String  balance: Int }`), and make one from the other.
+- `==`, `dump` and copies take the whole value, private fields included. To keep a password out of logs, use [`#[Sensitive]`](attributes.md).
+
+It's PHP's `private int $cents`, except that it belongs to the file and not only to the class, as in Go and Rust.
 
 Methods cost nothing extra: `order.total()` compiles to the same direct call as a plain function, with no table to look it up in.
 

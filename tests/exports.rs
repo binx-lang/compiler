@@ -520,3 +520,200 @@ fn the_formatter_and_the_upgrade_know_the_line() {
     let (ok, said) = d.binx(".", "1", &["upgrade"]);
     assert!(ok, "{said}");
 }
+
+/// `providers/mailgun.bx` offers `mailgun(...)`: with parentheses it's the
+/// function, before a dot the file. In the door, in another inner file and
+/// for the people who import the package.
+#[test]
+fn a_function_may_have_its_files_name() {
+    let d = Dir::new(&[
+        ("post/binx.json", r#"{"name": "post"}"#),
+        (
+            "post/post.bx",
+            "export providers.mailgun.{Kind, Mailer, mailgun}\n\n\
+             fn both() -> Int { mailgun(1).n + mailgun.LIMIT + mailgun.mailgun(2).n }\n\n\
+             fn slow() -> Mailer { mailgun.Mailer(9, kind: mailgun.Slow) }\n",
+        ),
+        (
+            "post/providers/mailgun.bx",
+            "import providers.other.{twice}\n\nlet LIMIT = 10\n\n\
+             enum Kind {\n  Fast = \"fast\"\n  Slow = \"slow\"\n}\n\n\
+             type Mailer {\n  n: Int\n  kind: Kind = Fast\n}\n\n\
+             fn mailgun(n: Int) -> Mailer { Mailer(twice(n)) }\n",
+        ),
+        (
+            "post/providers/other.bx",
+            "import providers.mailgun.{Mailer, mailgun}\n\n\
+             fn twice(n: Int) -> Int { n * 2 }\n\n\
+             fn made(ns: List[Int], how: fn(Int) -> Mailer) -> Int {\n  var sum = 0\n  \
+             for n in ns {\n    sum += how(n).n\n  }\n  sum\n}\n\n\
+             fn all() -> Int { made([1, 2], mailgun) + mailgun.LIMIT + mailgun(3).n }\n",
+        ),
+        (
+            "post/tests/post_test.bx",
+            "import post\nimport providers.{other}\n\n\
+             fn test_all() {\n  assert_eq(other.all(), 22)\n  assert_eq(post.both(), 16)\n}\n",
+        ),
+        (
+            "shop/binx.json",
+            r#"{"name": "shop", "dependencies": {"post": "../post"}}"#,
+        ),
+        (
+            "shop/shop.bx",
+            "import post.{mailgun}\n\nfn main() {\n  \
+             print(\"{mailgun(4).n} {post.both()} {post.slow().kind} {post.mailgun(5).kind == post.Fast}\")\n}\n",
+        ),
+    ]);
+    for llvm in ["1", "0"] {
+        let (ok, said) = d.binx("shop", llvm, &["run", "shop.bx"]);
+        assert!(ok && said.contains("8 16 slow true"), "{said}");
+    }
+    let (ok, said) = d.binx("post", "1", &["test", "tests"]);
+    assert!(ok && said.contains("1 passed"), "{said}");
+
+    // A value isn't called, so `prices.` could be either: still refused.
+    d.write(
+        "post/providers/prices.bx",
+        "let prices = {\"latte\": 525}\n",
+    );
+    d.write(
+        "post/wrong.bx",
+        "import providers.prices.{prices}\n\nfn main() { print(\"{prices.len()}\") }\n",
+    );
+    let (ok, said) = d.binx("post", "1", &["check", "wrong.bx"]);
+    let want = "`prices` is the name of a module imported here";
+    assert!(!ok && said.contains(want), "{said}");
+}
+
+/// `import kit.{Quotes}` and then only `kit.Double`: that uses `Quotes`,
+/// and it's what the compiler says to write.
+#[test]
+fn a_case_uses_the_enum_that_was_listed() {
+    let d = Dir::new(&[
+        (
+            "kit.bx",
+            "enum Quotes {\n  Single\n  Double\n}\n\nenum Size {\n  Big(n: Int)\n  Small\n}\n\n\
+             fn quoted(q: Quotes, s: Size) -> Int {\n  \
+             if q == Double and s == Small { 1 } else { 0 }\n}\n",
+        ),
+        (
+            "main.bx",
+            "import kit.{Quotes, Size, quoted}\n\nfn main() {\n  \
+             print(\"{quoted(kit.Double, kit.Small)} {quoted(kit.Single, kit.Big(3))}\")\n}\n",
+        ),
+    ]);
+    let (ok, said) = d.binx(".", "1", &["run", "main.bx"]);
+    assert!(ok && said.contains("1 0"), "{said}");
+    d.write(
+        "main.bx",
+        "import kit.{Quotes, Size, quoted}\n\nfn main() {\n  \
+         print(\"{quoted(kit.Double, kit.Small)}\")\n}\n",
+    );
+    let (ok, said) = d.check("main.bx");
+    assert!(ok, "{said}");
+    d.write(
+        "main.bx",
+        "import kit.{Quotes, Size}\n\nfn main() {\n  let _ = kit.Double\n}\n",
+    );
+    let (ok, said) = d.check("main.bx");
+    assert!(
+        !ok && said.contains("`Size` is imported but never used"),
+        "{said}"
+    );
+    assert!(!said.contains("`Quotes` is imported"), "{said}");
+}
+
+/// Only the names in braces are wanted, so two files may have one name, a
+/// file may be called like a standard module, or like a function that comes
+/// from another file. (Each was refused.)
+#[test]
+fn names_in_braces_dont_need_the_files_name() {
+    let d = Dir::new(&[
+        ("x/settings.bx", "fn one() -> Int { 1 }\n"),
+        ("y/settings.bx", "fn two() -> Int { 2 }\n\ntype Two {\n  n: Int = 20\n}\n"),
+        ("x/websocket.bx", "fn frame() -> Int { 4 }\n"),
+        ("x/dialing.bx", "fn connect() -> Int { 8 }\n"),
+        ("x/connect.bx", "fn names() -> Int { 16 }\n"),
+        (
+            "kit.bx",
+            "export x.dialing.{connect}\nexport x.connect.{names}\n",
+        ),
+        (
+            "main.bx",
+            "import kit\nimport x.connect.{names}\nimport x.dialing.{connect}\nimport x.settings.{one}\n\
+             import x.websocket.{frame}\nimport y.settings.{Two, two}\n\nfn main() {\n  \
+             let t: Two = Two()\n  \
+             print(\"{one() + two() + frame() + connect() + names()} {kit.connect() + kit.names()} {t.n}\")\n}\n",
+        ),
+    ]);
+    for llvm in ["1", "0"] {
+        let (ok, said) = d.binx(".", llvm, &["run", "main.bx"]);
+        assert!(ok && said.contains("31 24 20"), "{said}");
+    }
+
+    // With its name, it has to say which.
+    let which = |imports: &str, call: &str| {
+        d.write(
+            "which.bx",
+            &format!("{imports}\nfn main() {{\n  print(\"{{{call}}}\")\n}}\n"),
+        );
+        d.check("which.bx")
+    };
+    let both = "import x.settings.{one}\nimport y.settings.{two}\n";
+    let (ok, said) = which(both, "one() + two() + settings.one()");
+    assert!(
+        !ok && said.contains("`settings` could mean more than one thing here"),
+        "{said}"
+    );
+    assert!(said.contains("two files here have that name"), "{said}");
+    assert!(said.contains("`import x.settings as x_settings`"), "{said}");
+    // As it says.
+    let named = "import x.settings as x_settings\nimport y.settings.{two}\n";
+    let (ok, said) = which(named, "two() + x_settings.one()");
+    assert!(ok, "{said}");
+    // Without braces the name is all there is, so it counts.
+    let (ok, said) = which("import x.settings\nimport y.settings\n", "settings.one()");
+    assert!(
+        !ok && said.contains("`settings` is imported twice"),
+        "{said}"
+    );
+    let (ok, said) = which(
+        "import x.settings\nimport y.settings.{two}\n",
+        "settings.one() + two()",
+    );
+    assert!(ok, "{said}");
+    let (ok, said) = which(
+        "import x.websocket.{frame}\n",
+        "frame() + websocket.frame()",
+    );
+    assert!(
+        !ok && said.contains("also the name of something else"),
+        "{said}"
+    );
+}
+
+/// `replies.Nil`, where `replies` is a variable as well as a file.
+#[test]
+fn a_variable_called_like_a_file() {
+    let d = Dir::new(&[
+        (
+            "replies.bx",
+            "enum Reply {\n  Nil\n  Text(s: String)\n}\n\nfn none_yet() -> Reply { Nil }\n",
+        ),
+        (
+            "main.bx",
+            "import replies.{Reply}\n\nfn main() {\n  var replies: List[Reply] = []\n  \
+             replies.push(replies.Nil)\n}\n",
+        ),
+        (
+            "call.bx",
+            "import replies.{Reply}\n\nfn main() {\n  var replies: List[Reply] = []\n  \
+             replies.push(replies.none_yet())\n}\n",
+        ),
+    ]);
+    for file in ["main.bx", "call.bx"] {
+        let (ok, said) = d.check(file);
+        let want = "`replies` is the variable here, not the file: give the variable another name";
+        assert!(!ok && said.contains(want), "{said}");
+    }
+}

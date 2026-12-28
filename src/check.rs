@@ -1159,6 +1159,8 @@ pub fn is_time_struct(name: &str) -> bool {
 }
 
 pub struct Checked {
+    /// The private fields of each type that has any, for the editor's lists.
+    pub private_fields: HashMap<usize, Vec<String>>,
     /// Copies of generic code to make before the next check.
     pub asked: Asked,
     /// (module, import) pairs that the module uses.
@@ -1968,6 +1970,8 @@ struct Checker {
     struct_ids: HashMap<String, usize>,
     /// The `private` types and enums, and the cases of those: their module.
     private_types: HashMap<String, String>,
+    /// The private fields of each type that has any.
+    private_fields: HashMap<usize, Vec<String>>,
     enums: Vec<EnumInfo>,
     enum_ids: HashMap<String, usize>,
     /// Program-wide case name (`shapes.Circle`) -> its struct.
@@ -2020,6 +2024,7 @@ struct Checker {
     json_reveal: HashSet<usize>,
     hidden: Vec<Vec<bool>>,
     imports: HashMap<String, Vec<String>>,
+    quiet: HashMap<String, Vec<(String, String)>>,
     aliases: HashMap<String, HashMap<String, String>>,
     /// (module, import) pairs that the module actually uses.
     used_imports: std::cell::RefCell<HashSet<(String, String)>>,
@@ -2219,6 +2224,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         structs: Vec::new(),
         struct_ids: HashMap::new(),
         private_types: private_types(prog),
+        private_fields: HashMap::new(),
         enums: Vec::new(),
         enum_ids: HashMap::new(),
         case_ids: HashMap::new(),
@@ -2294,6 +2300,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         json_reveal: HashSet::new(),
         hidden: Vec::new(),
         imports: prog.imports.clone(),
+        quiet: prog.quiet.clone(),
         aliases: prog.aliases.clone(),
         used_imports: std::cell::RefCell::new(prog.used_by_marks.clone()),
         unused: Vec::new(),
@@ -2508,6 +2515,17 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             if let Some((_, Type::Struct(of))) = c.structs[sid].fields.first() {
                 c.structs[sid].same = Some(*of);
             }
+        }
+    }
+    for (i, t) in prog.types.iter().enumerate() {
+        let private: Vec<_> = t.fields.iter().filter(|f| f.private).collect();
+        if let (true, Some(f)) = (t.is_mark, private.first()) {
+            return Err(Diag::new("a mark's field can't be private", f.span)
+                .help("its values are written by others, above their types: take `private` out"));
+        }
+        if !private.is_empty() {
+            let names = private.iter().map(|f| f.name.clone()).collect();
+            c.private_fields.insert(i, names);
         }
     }
     // `#[Sensitive]`: a field marked, every field of a marked type, and a
@@ -2889,6 +2907,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         json: c.json,
         json_reveal: c.json_reveal,
         hidden: c.hidden,
+        private_fields: c.private_fields,
         unused,
         float_lits: c.float_lits,
         dec_lits: c.dec_lits,
@@ -3132,6 +3151,7 @@ impl Checker {
                     return Ok(());
                 }
                 seen.push(*sid);
+                self.all_open(*sid)?;
                 for (_, ft) in &self.structs[*sid].fields {
                     self.encodable(ft, seen)?;
                 }
@@ -6133,6 +6153,18 @@ impl Checker {
         Some(en.cases[at])
     }
 
+    /// `replies.Nil`, in a function where `replies` is a variable, and the
+    /// file replies.bx is imported too: what to do about it.
+    fn hides_a_file(&self, e: &Expr) -> Option<String> {
+        let ExprKind::Var(name) = &e.kind else {
+            return None;
+        };
+        let files = self.imports.get(&self.module)?;
+        files.contains(name).then(|| {
+            format!("`{name}` is the variable here, not the file: give the variable another name")
+        })
+    }
+
     /// The help for "this value might be none" on `e`: a value read from a
     /// Map (`m[k].x = 1`, `m[k].push(x)`) gets how to change it instead.
     fn none_help(&self, e: &Expr, default: &str) -> String {
@@ -6288,6 +6320,22 @@ impl Checker {
                     }
                     let locals: Vec<String> =
                         self.scopes.iter().flat_map(|s| s.keys().cloned()).collect();
+                    if let Some(files) = self.quiet.get(&self.module) {
+                        let mut its = files.iter().filter(|(n, _)| n == name);
+                        if let Some((_, line)) = its.next() {
+                            let why = match its.next() {
+                                Some(_) => "two files here have that name",
+                                None => "it's also the name of something else here",
+                            };
+                            return Err(Diag::new(
+                                format!("`{name}` could mean more than one thing here"),
+                                e.span,
+                            )
+                            .help(format!(
+                                "{why}. To use one with its name, import it by another, without braces: `{line}`"
+                            )));
+                        }
+                    }
                     if crate::stdlib::STD.iter().any(|(m, _)| *m == name) {
                         return Err(
                             Diag::new(format!("module `{name}` is not imported"), e.span)
@@ -7489,7 +7537,7 @@ impl Checker {
                                 Type::Chan(_) => {
                                     "Channel methods: send, send_within, receive, receive_within, close".to_string()
                                 }
-                                Type::Proc => "`import process` for `wait` and `watch`".to_string(),
+                                Type::Proc => "`import process`: what a process can be asked, like `wait`, `stop` and `watch`, comes from that module".to_string(),
                                 _ => self.no_method_help(&rt, name),
                             };
                             // A function of this name, which a dot doesn't reach.
@@ -7519,6 +7567,9 @@ impl Checker {
                                 None => help,
                             };
                             let help = match method_alias(&rt, name) {
+                                _ if self.hides_a_file(recv).is_some() => {
+                                    self.hides_a_file(recv).unwrap_or_default()
+                                }
                                 Some(m) => {
                                     format!("did you mean `{m}`? It's written `.{m}(...)` in BinX")
                                 }
@@ -7603,14 +7654,16 @@ impl Checker {
                 match &bt {
                     Type::Struct(sid) => {
                         match self.structs[*sid].fields.iter().find(|(n, _)| n == name) {
+                            Some(_) if self.closed(*sid, name) => {
+                                return Err(self.private_field(*sid, name, *name_span))
+                            }
                             Some((_, t)) => t.clone(),
                             None => {
-                                let names: Vec<_> = self.structs[*sid].fields.iter().map(|(n, _)| n.as_str()).collect();
                                 return Err(Diag::new(
                                     format!("`{}` has no field `{name}`", self.structs[*sid].name),
                                     *name_span,
                                 )
-                                .help(format!("its fields are: {}", names.join(", "))));
+                                .help(self.open_fields(*sid)));
                             }
                         }
                     }
@@ -7623,6 +7676,7 @@ impl Checker {
                     }
                     _ => {
                         let help = match method_alias(&bt, name).or(if is_builtin_method(&bt, name) { Some(name.as_str()) } else { None }) {
+                            _ if self.hides_a_file(base).is_some() => self.hides_a_file(base).unwrap_or_default(),
                             Some(m) => format!("`{m}` is a method, so it needs parentheses: `.{m}()`"),
                             None => "only your own types (declared with `type`) have fields".into(),
                         };
@@ -8212,6 +8266,10 @@ impl Checker {
         let mut defaults = Vec::new();
         match &item {
             Type::Struct(sid) if !is_time(*sid) && self.structs[*sid].case_of.is_none() => {
+                self.all_open(*sid).map_err(|bad| {
+                    Diag::new(format!("a row can't be read as {bad}"), e.span)
+                        .help("read a type with only the columns, and make yours from it")
+                })?;
                 let ty = &self.structs[*sid];
                 let short = ty.name.rsplit('.').next().unwrap_or(&ty.name);
                 for (name, t) in &ty.fields {
@@ -8377,6 +8435,96 @@ impl Checker {
 
     /// Code here may call `module`'s `private fn`s: its own, or the ones of
     /// the module this test file tests.
+    /// Is the field `name` of the type `sid` closed to the code being checked:
+    /// private, and this isn't the type's file, a part of the type (`extend`)
+    /// or a test of the same project?
+    fn closed(&self, sid: usize, name: &str) -> bool {
+        let Some(names) = self.private_fields.get(&sid) else {
+            return false;
+        };
+        let t = &self.structs[sid];
+        let own = qualify(&t.module, bare(&t.name));
+        names.iter().any(|n| n == name)
+            && !self.made
+            && !self.may_call_private(&t.module)
+            && self.method_owner.as_ref() != Some(&own)
+    }
+
+    /// The fields of `sid` that this code may use, for a help line.
+    fn open_fields(&self, sid: usize) -> String {
+        let names = self.structs[sid].fields.iter().map(|(n, _)| n.as_str());
+        let open: Vec<_> = names.filter(|n| !self.closed(sid, n)).collect();
+        match open.len() {
+            0 => "it has none that other files can use: call its functions".into(),
+            _ => format!("its fields are: {}", open.join(", ")),
+        }
+    }
+
+    /// An error when it has a private field: nothing but its own file makes
+    /// such a value, or takes it apart.
+    fn all_open(&self, sid: usize) -> Result<(), String> {
+        match self.private_fields.get(&sid) {
+            Some(names) => Err(format!(
+                "`{}` (its field `{}` is private)",
+                self.structs[sid].name, names[0]
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// `account.cents` in another file, when the field `cents` is private.
+    fn private_field(&self, sid: usize, field: &str, span: Span) -> Diag {
+        let t = &self.structs[sid];
+        let of = match t.module.rsplit('/').next().unwrap_or(&t.module) {
+            "" => "the file that declares it".to_string(),
+            m => format!("the `{m}` module"),
+        };
+        let shown = format!("the field `{field}` of `{}` is private to {of}", t.name);
+        Diag::new(shown, span).help(format!(
+            "it's a part that may change without notice: use the functions `{}` offers",
+            bare(&t.name)
+        ))
+    }
+
+    /// Another file can't give a private field its value, nor leave out one
+    /// without a default (defaults.rs wrote those that have one).
+    fn only_open_given(&self, sid: usize, args: &[Arg], span: Span) -> R<()> {
+        let fields = &self.structs[sid].fields;
+        if !fields.iter().any(|(n, _)| self.closed(sid, n)) {
+            return Ok(());
+        }
+        let mut given = HashSet::new();
+        for (i, a) in args.iter().enumerate() {
+            let field = match (&a.name, fields.get(i)) {
+                (Some((n, _)), _) | (None, Some((n, _))) => n.as_str(),
+                (None, None) => break, // too many: said later
+            };
+            given.insert(field);
+            let by_default = match &a.value.kind {
+                ExprKind::Call { name, .. } | ExprKind::Method { name, .. } => {
+                    crate::defaults::is_hidden(name)
+                }
+                _ => false,
+            };
+            if self.closed(sid, field) && !by_default {
+                let at = a.name.as_ref().map_or(a.value.span, |(_, s)| *s);
+                return Err(self.private_field(sid, field, at));
+            }
+        }
+        let mut names = fields.iter().map(|(n, _)| n.as_str());
+        let Some(n) = names.find(|n| self.closed(sid, n) && !given.contains(n)) else {
+            return Ok(());
+        };
+        let shown = &self.structs[sid].name;
+        Err(Diag::new(
+            format!("a `{shown}` can't be made here: its field `{n}` is private"),
+            span,
+        )
+        .help(format!(
+            "only its own file gives `{n}` a value: use a function there that makes one, or give the field a default, `private {n}: Type = value`"
+        )))
+    }
+
     fn may_call_private(&self, module: &str) -> bool {
         module == self.module || (self.module.is_empty() && self.open_privates.contains(module))
     }
@@ -9019,6 +9167,7 @@ impl Checker {
     fn construct(&mut self, sid: usize, args: &[Arg], span: Span) -> R<Type> {
         let fields = self.structs[sid].fields.clone();
         let name = self.structs[sid].name.clone();
+        self.only_open_given(sid, args, span)?;
         let named = args.iter().filter(|a| a.name.is_some()).count();
         if named != 0 && named != args.len() {
             return Err(Diag::new("the values with a name come last", span)
@@ -9073,16 +9222,8 @@ impl Checker {
                 Some((n, s)) => match fields.iter().position(|(f, _)| f == n) {
                     Some(fi) => fi,
                     None => {
-                        return Err(Diag::new(format!("`{name}` has no field `{n}`"), *s).help(
-                            format!(
-                                "its fields are: {}",
-                                fields
-                                    .iter()
-                                    .map(|(f, _)| f.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        ))
+                        return Err(Diag::new(format!("`{name}` has no field `{n}`"), *s)
+                            .help(self.open_fields(sid)))
                     }
                 },
             };
@@ -9750,6 +9891,8 @@ fn json_help(bad: &str) -> String {
         "an enum goes to and from JSON as the text of its case, so only when none of its cases has fields: convert this one to a type with fields first, using `match`".into()
     } else if bad.starts_with("interface ") {
         "it can be any type that implements it: give the interface a function for this, like `fn to_json(self) -> String`, and let each type answer with `json.encode(self)`".into()
+    } else if bad.ends_with(" is private)") {
+        "only its own file makes such a value or looks inside: write or read a type with what others may see, and make one from the other".into()
     } else {
         "JSON works with Int, Bool, String, lists, optionals and your own types made of those"
             .into()

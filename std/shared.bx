@@ -100,7 +100,7 @@ type Reads {
 
 // A copy of a Table leads to the same entries.
 type Table[K: Key, V] {
-  inner: Channel[Found[V]]
+  private inner: Channel[Found[V]]
 
   // The value of `key`, if there's one.
   fn get(self, key: K) -> V? {
@@ -414,7 +414,7 @@ fn table[K: Key, V]() -> Table[K, V] {
     sold.add(1)           // the new value
 */
 type Number {
-  inner: Channel[Int]
+  private inner: Channel[Int]
 
   fn get(self) -> Int {
     bx_number_get(self.inner)

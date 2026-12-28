@@ -105,6 +105,7 @@ pub fn fill(prog: &mut Program, all: &[Case], next_id: &mut usize) -> bool {
                 span,
                 ty: c.ty.clone(),
                 sensitive: false,
+                private: false,
                 default: None,
                 marks: Vec::new(),
             }],

@@ -707,6 +707,11 @@ impl<'p> Reach<'_, 'p> {
         }
     }
 
+    /// A private field, whose value only the type's own file gives.
+    pub fn closed(&self, t: &Target<'p>, f: &crate::ast::FieldDecl) -> bool {
+        matches!(t, Target::Make(t) if f.private && t.module != self.module)
+    }
+
     /// What's expected at `at`, where something starts to be written.
     pub fn wanted(&self, at: usize) -> Option<Wanted> {
         let (open, _, from) = self.around(at);

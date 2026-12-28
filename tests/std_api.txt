@@ -758,7 +758,6 @@ type shared.Reads
   shared.Reads.hits: Int
   shared.Reads.misses: Int
 type shared.Table
-  shared.Table.inner: Channel[Found[V]]
 fn shared.Table.get(self, key: K) -> V?
 fn shared.Table.peek(self, key: K) -> V?
 fn shared.Table.has(self, key: K) -> Bool
@@ -799,7 +798,6 @@ fn shared.Table.claimed(self, key: K) -> Claim?
 fn shared.Table.fill(self, key: K, value: V, life: Life, claim: Int) -> Filled
 fn shared.table[K: Key, V]() -> Table[K, V]
 type shared.Number
-  shared.Number.inner: Channel[Int]
 fn shared.Number.get(self) -> Int
 @ignorable fn shared.Number.set(self, n: Int) -> Int
 @ignorable fn shared.Number.add(self, n: Int) -> Int

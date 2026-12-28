@@ -80,7 +80,7 @@ fn public(module: &str, src: &str) -> Vec<String> {
                 let name = bare[4..].split(['=', ':']).next().unwrap().trim();
                 out.push(format!("let {module}.{name}"));
             }
-        } else if let Some((_, false)) = &inside {
+        } else if matches!(&inside, Some((_, false))) && !private {
             // A field, or an enum's case.
             let what = text
                 .split("//")

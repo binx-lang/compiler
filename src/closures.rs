@@ -368,6 +368,7 @@ fn around(
             span,
             ty,
             sensitive: false,
+            private: false,
             default: None,
             marks: Vec::new(),
         };
@@ -554,6 +555,7 @@ fn build(
             span,
             ty: TypeExpr::Named("Int".into(), span),
             sensitive: false,
+            private: false,
             default: None,
             marks: Vec::new(),
         }];
@@ -571,6 +573,7 @@ fn build(
                 span,
                 ty: known(t),
                 sensitive: false,
+                private: false,
                 default: None,
                 marks: Vec::new(),
             });

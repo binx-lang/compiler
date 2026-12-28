@@ -13824,7 +13824,7 @@ error: Process has no method `wait`
   |
 6 |   let _ = p.wait()
   |             ^^^^
-  = help: `import process` for `wait` and `watch`
+  = help: `import process`: what a process can be asked, like `wait`, `stop` and `watch`, comes from that module
 ```
 
 ### argument 1 of `process.wait` must be Process, but this is Int

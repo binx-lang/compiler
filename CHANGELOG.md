@@ -6,6 +6,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Two files of one name, when only names from them are listed** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import x.settings.{one}` beside `import y.settings.{two}` was refused, and so was a file in a folder called like a standard module. Only writing `settings.` needs to say which.
+- **`replies.Nil` where `replies` is also a variable** says so; it said that a List has no field `Nil`.
+- **A function may have its file's name** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import providers.mailgun.{mailgun}` was refused, so a file with one main function couldn't be named after it. `mailgun(key)` is the function, `mailgun.LIMIT` the file's.
+- **Fixed: `import kit.{Quotes}` was "never used" when only its cases were**, written `kit.Double`, as the compiler itself says to.
+- **Private fields** ([docs](docs/language.md#private-fields)): `private cents: Int = 0` in a type is read, changed and given a value only by the type's own file (and the project's tests), like PHP's `private int $cents`. Another file that tries is told so when it compiles, and the editor doesn't offer it. **Changed:** `inner` of `shared.Table` and `shared.Number` is private now; it was never documented.
 - **Fixed: a method with types of its own, added to another file's type** ([docs](docs/generics-and-interfaces.md)): `extend box.Box { fn plus[T: box.Sized](self, x: T) -> Int { ... } }` was accepted, and then `Box(1).plus(2)` said that `Box` has no such method.
 - **`shared.number(0)`: one number that every process changes** ([docs](docs/stdlib.md#one-number-for-everybody)): `sold.add(1)` takes 8 ns and loses nobody's change; `swap(was, now)` is for a calculation of your own. And `time.now_ns()`, the steady clock in nanoseconds.
 - **Fixed: a type that asks something of its types can be a field** ([docs](docs/generics-and-interfaces.md)): with `type Box[K: Shown]`, a field `box: Box[Own]` was refused, saying that `Own` doesn't implement `Shown` when it does.
@@ -466,6 +471,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **A number that may be missing needs no box** ([docs](docs/language.md)): a function that gives an `Int?` or an `Int!` (or a Float, or a Bool) made a small object for each answer. It answers in two registers now, the value and whether it's there: 15 ns became 2. `match prices[name]` on a Map of numbers went from 19 ns to 8 in the same way.
 - **A big value is copied in fewer places** ([docs](docs/memory.md)): a field taken out, changed and put back (`var xs = self.items`, `xs[i] = v`, `self.items = xs`), the same with a variable, and a variable given to a function for the last time (`lines = add(old, n)`, `ll[0] = add(ll[0], n)`) change the value where it is. With a list of a million numbers, each of these took about 270 µs.
 - **Numbers in a shared table are written where they stand**: `put` over an Int, a Float or a Bool copies nothing (33 ns, 86 before), and `look` makes one value instead of two (`look`, then `write` with an end: 104 ns, 205 before).
+- **A shared number takes 128 bytes**, 640 before: 200,000 of them, 36 MB instead of 112.
 - **`time.now_ms()` on macOS** reads the processor's counter: 14 ns, 28 before.
 - **A call that can fail costs much less when it succeeds**: a `T!` that gives a type, a text, a list, a Map, `Bytes` or an enum takes no memory of its own (9 ns before, 2.6 now), and neither does a bare `!` (10 ns before, 1.6 now). A Decimal or an optional still has its box.
 - **Texts made of short pieces are quicker**: `"{a},{b}"` takes 10 to 27% less time. A piece of a few bytes is copied without calling the system's library.

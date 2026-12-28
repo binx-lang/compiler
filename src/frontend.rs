@@ -41,6 +41,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         imports: HashMap::new(),
         import_spans: HashMap::new(),
         listed_spans: Default::default(),
+        quiet: Default::default(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
         templates: Default::default(),

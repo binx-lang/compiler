@@ -1,0 +1,24 @@
+// 200,000 shared numbers, sent to another process and let go of.
+import shared
+
+fn add(done: Channel[Int], all: List[shared.Number]) {
+  for n in all {
+    n.add(1)
+  }
+  done.send(all.len())
+}
+
+fn main() {
+  var all: List[shared.Number] = []
+  for i in 0..200_000 {
+    all.push(shared.number(i))
+  }
+  let done: Channel[Int] = channel()
+  spawn add(done, all)
+  let _ = done.receive()
+  var sum = 0
+  for n in all {
+    sum += n.get()
+  }
+  print("{all.len()} {sum}")
+}

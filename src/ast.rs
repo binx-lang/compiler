@@ -23,6 +23,10 @@ pub struct Program {
     pub import_spans: HashMap<String, Vec<(String, Span)>>,
     /// Those that came from a folder's braces, `import controllers.{orders}`.
     pub listed_spans: HashSet<Span>,
+    /// Files whose own name isn't used in a file that lists names of them,
+    /// because it means something else there too (`imports::quiet`): per
+    /// module, the name, and the `import` that would give it another one.
+    pub quiet: HashMap<String, Vec<(String, String)>>,
     /// Imports whose module has another name program-wide: inside package
     /// `money`, `import util` is module `money$util` (src/pkg.rs). Per
     /// module: name as written -> module name.
@@ -234,6 +238,9 @@ pub struct FieldDecl {
     pub ty: TypeExpr,
     /// `#[Sensitive]`: written as `[hidden]` by `json.encode`, `dump`, ...
     pub sensitive: bool,
+    /// `private cents: Int`: only the type's own file reads it, changes it or
+    /// gives it a value.
+    pub private: bool,
     /// `city: String = "Montreal"`: the value when a construction by name
     /// leaves the field out (src/defaults.rs). Types' fields only.
     pub default: Option<Expr>,
