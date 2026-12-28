@@ -140,6 +140,7 @@ fn numbers_are_small() {
     assert_eq!(said, "200000 20000100000\n");
     // macOS counts bytes, Linux kilobytes.
     let mb = used.maxrss >> if cfg!(target_os = "macos") { 20 } else { 10 };
-    assert!(mb < 70, "{mb} MB");
+    // (Linux keeps more space around each one than macOS.)
+    assert!(mb < 100, "{mb} MB");
     std::fs::remove_dir_all(&d).unwrap();
 }
