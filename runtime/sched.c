@@ -3295,6 +3295,7 @@ void *bx_proc_returned(void *r) {
 // hold a connection or a file (handed_on). They are deep-copied for the new
 // process, then released.
 static void handed_on(void *v);
+static int open_ones(void *v, int hand);
 static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref);
 
 void bx_spawn(void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
@@ -3821,6 +3822,7 @@ typedef struct {
     BxProc *proc;  // the process, until it ends (under stop_lock)
     int stopped;   // it ended because it was stopped: 1 process.stop, 2 a memory limit
     int named;     // registered under a name (process.register)
+    void *table;   // a shared table hangs on it (table.c), or NULL
 } BxChan;
 
 // A channel's lock. How long the worker stood in line for it is counted: see
@@ -3878,6 +3880,8 @@ void *bx_chan_new_max(int64_t n) {
 // `later`; all of those are searched together once the steps they used up add
 // up to what the last such search spent on channels that were alive, or once
 // the program has nothing else to do.
+
+void **bx_chan_table(void *chan) { return &((BxChan *)chan)->table; }
 
 // A channel for messages whose type can lead back to the channel.
 void *bx_chan_loops(void *o) {
@@ -3984,17 +3988,28 @@ static void each_link(void *v, int what, Loop *l, Pile *live) {
 
 // `v` goes to another process, by `spawn` or a channel: the connections and
 // files in it aren't this process's alone any more (bx_fd_forgotten).
-static void handed_on(void *v) {
+static void handed_on(void *v) { (void)open_ones(v, 1); }
+
+// Is there a connection or an open file anywhere in `v`?
+int bx_holds_open(void *v) { return open_ones(v, 0); }
+
+// How many connections and files `v` holds; `hand`: they are handed on.
+static int open_ones(void *v, int hand) {
     void *few[32];
     Pile todo = {few, 0, 32, 1};
+    int n = 0;
     for (;;) {
         BxHdr *h = v;
         if (h && !((uintptr_t)v & 1) && h->rc != RC_IMMORTAL && h->rc != RC_SHARED) {
             BxStruct *s = v;
             if (h->desc->kind == K_STRUCT) {
-                if (h->desc->nfields <= 2 && h->desc->refmask & (CONN_NET | OPEN_OTHER)) not_alone(bx_fd_of((int64_t)s->f[0]));
-                else if (h->desc->nfields <= 2 && h->desc->refmask & CONN_TLS && bx_tls_socket) not_alone(bx_fd_of(bx_tls_socket((int64_t)s->f[0])));
-                else
+                if (h->desc->nfields <= 2 && h->desc->refmask & (CONN_NET | OPEN_OTHER)) {
+                    n++;
+                    if (hand) not_alone(bx_fd_of((int64_t)s->f[0]));
+                } else if (h->desc->nfields <= 2 && h->desc->refmask & CONN_TLS && bx_tls_socket) {
+                    n++;
+                    if (hand) not_alone(bx_fd_of(bx_tls_socket((int64_t)s->f[0])));
+                } else
                     for (int64_t i = 0; i < h->desc->nfields; i++)
                         if (bx_field_ref(h->desc, i)) pile_add(&todo, s->f[i]);
             } else if (h->desc->kind == K_LIST && h->desc->refmask == LIST_REFS) {
@@ -4008,6 +4023,7 @@ static void handed_on(void *v) {
         v = todo.v[--todo.n];
     }
     if (!todo.borrowed) free(todo.v);
+    return n;
 }
 
 // Every channel that `c` holds: in its messages, and in the arguments a
@@ -4182,6 +4198,7 @@ void bx_chan_free(void *o, int depth, BxDying *later) {
         }
         links_of(c, LINK_OUTSIDE, NULL, NULL);
     }
+    if (c->table) bx_table_free(c->table);
     free(c->swait);
     for (int64_t i = 0; i < c->len; i++)
         if (c->item_refs) {

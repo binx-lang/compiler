@@ -22,4 +22,5 @@ pub const STD: &[(&str, &str)] = &[
     ("traps", include_str!("../std/traps.bx")),
     ("websocket", include_str!("../std/websocket.bx")),
     ("url", include_str!("../std/url.bx")),
+    ("shared", include_str!("../std/shared.bx")),
 ];

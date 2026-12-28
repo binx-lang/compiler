@@ -283,6 +283,15 @@ void *bx_dec_parse(const char *p, int64_t n);    // NULL if it doesn't fit
 void *bx_deep_copy(void *o);
 void *bx_deep_copy_inside(void *o, int64_t *links);
 void bx_chan_free(void *o, int depth, BxDying *later);
+void *bx_chan_new(void);
+// Shared tables (runtime/table.c): each hangs on a channel.
+void **bx_chan_table(void *chan);
+void bx_table_free(void *table);
+void bx_sim_yield(void); // seeded runs: another process may run now
+int64_t bx_time_now_ms(void);
+int bx_holds_open(void *v); // a connection or an open file, anywhere in it?
+uint64_t bx_hash_key(int refs, int64_t key);
+int bx_same_key(int refs, int64_t a, int64_t b);
 // `--sanitize owner`: whose is this value? (runtime.c, "owners"). Nothing in
 // a normal build.
 #ifdef BX_OWNER

@@ -70,9 +70,10 @@ static inline uint64_t mix(uint64_t x) { // splitmix64's finalizer
     return x;
 }
 
-static uint64_t hash_key(const BxMap *m, int64_t key) {
+// `refs`: the key is a String. Tables (table.c) use it too.
+uint64_t bx_hash_key(int refs, int64_t key) {
     uint64_t h;
-    if (key_ref(m)) {
+    if (refs) {
         const BxStr *s = (const BxStr *)key;
         h = seed ^ 0xcbf29ce484222325ull;
         int64_t i = 0;
@@ -90,11 +91,14 @@ static uint64_t hash_key(const BxMap *m, int64_t key) {
     return h & ~REMOVED;
 }
 
-static int same_key(const BxMap *m, int64_t a, int64_t b) {
-    if (!key_ref(m)) return a == b;
+int bx_same_key(int refs, int64_t a, int64_t b) {
+    if (!refs) return a == b;
     const BxStr *x = (const BxStr *)a, *y = (const BxStr *)b;
     return x == y || (x->len == y->len && bx_same(x->data, y->data, x->len));
 }
+
+static inline uint64_t hash_key(const BxMap *m, int64_t key) { return bx_hash_key(key_ref(m), key); }
+static inline int same_key(const BxMap *m, int64_t a, int64_t b) { return bx_same_key(key_ref(m), a, b); }
 
 void *bx_map_new(int64_t kind) {
     BxMap *m = bx_alloc(sizeof(BxMap));

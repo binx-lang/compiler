@@ -140,6 +140,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("float.c", include_str!("../runtime/float.c")),
     ("decimal.c", include_str!("../runtime/decimal.c")),
     ("map.c", include_str!("../runtime/map.c")),
+    ("table.c", include_str!("../runtime/table.c")),
     ("list.c", include_str!("../runtime/list.c")),
     ("fs.c", include_str!("../runtime/fs.c")),
     ("deflate.c", include_str!("../runtime/deflate.c")),

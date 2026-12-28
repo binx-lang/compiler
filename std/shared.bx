@@ -1,0 +1,195 @@
+/*
+  shared: a table that every process of a program reads and writes, without
+  sending a message.
+
+    import shared
+
+    let prices: shared.Table[String, Int] = shared.table()
+
+    prices.put("latte", 525)
+    spawn serve(prices)          // the same table, not a copy of it
+
+    prices.get("latte")          // Int?: a copy of the value
+    prices.put_for("special", 495, 60_000)    // gone after a minute
+
+  Processes still share no memory: what goes in is a copy, and what comes out
+  is another. When a new value depends on the old one, `update` makes sure
+  that nobody's change is lost.
+*/
+
+extern fn bx_table_new[K: Key, V](kind: Map[K, Bool]) -> Channel[Slot[V]]
+extern fn bx_table_get[K: Key, V](t: Channel[Slot[V]], key: K, quiet: Bool) -> Slot[V]?
+extern fn bx_table_has[K: Key, V](t: Channel[Slot[V]], key: K) -> Bool
+extern fn bx_table_put[K: Key, V](t: Channel[Slot[V]], key: K, slot: Slot[V], ms: Int, idle: Int, was: Int) -> Bool
+extern fn bx_table_pull[K: Key, V](t: Channel[Slot[V]], key: K) -> Slot[V]?
+extern fn bx_table_forget[K: Key, V](t: Channel[Slot[V]], key: K, was: Int) -> Bool
+extern fn bx_table_reads[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
+extern fn bx_table_clean[V](t: Channel[Slot[V]], all: Bool) -> Int
+extern fn bx_table_keys[K: Key, V](t: Channel[Slot[V]]) -> List[K]
+extern fn bx_table_count[V](t: Channel[Slot[V]], what: Int) -> Int
+
+let ANY = -1 // whatever is there
+let ABSENT = 0
+
+// A value, and which write put it there (runtime/table.c fills `version`).
+type Slot[V] {
+  value: V
+  version: Int = 0
+}
+
+// How long an entry stays, in milliseconds (0: no such end).
+type Life {
+  ms: Int = 0   // from when it's written
+  idle: Int = 0 // from when it was last read
+}
+
+// Reads that found a value, and those that didn't.
+type Reads {
+  hits: Int
+  misses: Int
+}
+
+// A copy of a Table leads to the same entries.
+type Table[K: Key, V] {
+  inner: Channel[Slot[V]]
+
+  // The value of `key`, if there's one.
+  fn get(self, key: K) -> V? {
+    match bx_table_get(self.inner, key, false) {
+      some(s) -> s.value
+      none -> none
+    }
+  }
+
+  // The same, without counting as a read: an idle entry stays idle.
+  fn peek(self, key: K) -> V? {
+    match bx_table_get(self.inner, key, true) {
+      some(s) -> s.value
+      none -> none
+    }
+  }
+
+  fn has(self, key: K) -> Bool {
+    bx_table_has(self.inner, key)
+  }
+
+  // Writes a value, over the one that's there.
+  fn put(self, key: K, value: V) {
+    let _ = bx_table_put(self.inner, key, Slot(value), 0, 0, ANY)
+  }
+
+  // Writes a value that is gone after `ms` milliseconds.
+  fn put_for(self, key: K, value: V, ms: Int) {
+    self.put_with(key, value, Life(ms: ms))
+  }
+
+  // Writes a value that ends as `life` says.
+  fn put_with(self, key: K, value: V, life: Life) {
+    let _ = bx_table_put(self.inner, key, Slot(value), length(life.ms), length(life.idle), ANY)
+  }
+
+  // Writes a value only if `key` has none. Did it? Of several processes that
+  // try at once, one gets `true`.
+  fn add(self, key: K, value: V) -> Bool {
+    bx_table_put(self.inner, key, Slot(value), 0, 0, ABSENT)
+  }
+
+  /*
+    Changes a value according to what it is, and gives the new one:
+
+      visits.update("/menu", fn(n) => (n ?? 0) + 1)
+
+    `none` from `change` takes the entry out. When another process writes the
+    same key meanwhile, `change` is asked again with the newer value: it may
+    run more than once, so it should only calculate. The entry then has no
+    end: see `put_with`.
+  */
+  @ignorable
+  fn update(self, key: K, change: fn(V?) -> V?) -> V? {
+    while true {
+      var was = ABSENT
+      var old: V? = none
+      match bx_table_get(self.inner, key, true) {
+        some(s) -> {
+          was = s.version
+          old = s.value
+        }
+        none -> {}
+      }
+      match change(old) {
+        some(v) -> {
+          if bx_table_put(self.inner, key, Slot(v), 0, 0, was) {
+            return v
+          }
+        }
+        none -> {
+          if was == ABSENT or bx_table_forget(self.inner, key, was) {
+            return none
+          }
+        }
+      }
+    }
+  }
+
+  // Takes a value out, and gives it. Only one process gets it.
+  fn pull(self, key: K) -> V? {
+    match bx_table_pull(self.inner, key) {
+      some(s) -> s.value
+      none -> none
+    }
+  }
+
+  // Takes an entry out. Was it there?
+  @ignorable
+  fn forget(self, key: K) -> Bool {
+    bx_table_forget(self.inner, key, ANY)
+  }
+
+  // Takes every entry out.
+  fn clear(self) {
+    let _ = bx_table_clean(self.inner, true)
+  }
+
+  // Frees the entries that have ended, and says how many. They are never
+  // given, and writes free some as they go: this frees the rest.
+  @ignorable
+  fn clean(self) -> Int {
+    bx_table_clean(self.inner, false)
+  }
+
+  // How many entries there are. It looks at all of them.
+  fn len(self) -> Int {
+    bx_table_count(self.inner, 0)
+  }
+
+  // Every key, in no order. What others write meanwhile may be missing.
+  fn keys(self) -> List[K] {
+    bx_table_keys(self.inner)
+  }
+
+  // How often `key` was read since this was last asked.
+  fn reads_of(self, key: K) -> Int {
+    bx_table_reads(self.inner, key)
+  }
+
+  // Reads since the table was made.
+  fn reads(self) -> Reads {
+    Reads(bx_table_count(self.inner, 1), bx_table_count(self.inner, 2))
+  }
+}
+
+// A new table, empty. Write its type where you keep it:
+// `let prices: shared.Table[String, Int] = shared.table()`.
+fn table[K: Key, V]() -> Table[K, V] {
+  let kind: Map[K, Bool] = {}
+  let inner: Channel[Slot[V]] = bx_table_new(kind)
+  Table(inner)
+}
+
+// A length of time for an entry: 0 (no end) or more.
+private fn length(ms: Int) -> Int {
+  if ms < 0 {
+    panic("shared: an entry can't last {ms} ms")
+  }
+  ms
+}
