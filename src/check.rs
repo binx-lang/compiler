@@ -2032,6 +2032,8 @@ struct Checker {
     struct_ids: HashMap<String, usize>,
     /// The `private` types and enums, and the cases of those: their module.
     private_types: HashMap<String, String>,
+    /// What each module that isn't BinX's own offers (imports.rs).
+    offers: HashMap<String, Vec<String>>,
     /// The private fields of each type that has any.
     private_fields: HashMap<usize, Vec<String>>,
     enums: Vec<EnumInfo>,
@@ -2320,6 +2322,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         structs: Vec::new(),
         struct_ids: HashMap::new(),
         private_types: private_types(prog),
+        offers: crate::imports::offers(prog),
         private_fields: HashMap::new(),
         enums: Vec::new(),
         enum_ids: HashMap::new(),
@@ -3376,6 +3379,34 @@ impl Checker {
         self.import_target(m)
     }
 
+    /// Help for `tar.nope`, where `tar` (as this file writes it) has no such
+    /// name: one that is nearly it, or all of them.
+    fn what_it_offers(&self, written: &str, name: &str, types: bool) -> String {
+        /// More than these is a list that nobody reads.
+        const MOST: usize = 24;
+        let module = self.import_target(written);
+        let Some(names) = module.and_then(|m| self.offers.get(&m)) else {
+            return format!("check the spelling; docs/stdlib.md lists what `{written}` offers");
+        };
+        // `GB` is a constant, `Entry` a type.
+        let constant = |n: &str| n.len() > 1 && !n.contains(char::is_lowercase);
+        let fits = |n: &&str| !types || n.starts_with(char::is_uppercase) && !constant(n);
+        let names: Vec<&str> = names.iter().map(String::as_str).filter(fits).collect();
+        if let Some(close) = did_you_mean(name, names.iter().copied()) {
+            return format!("did you mean `{written}.{close}`?");
+        }
+        let kind = if types { "types" } else { "names" };
+        match names.len() {
+            0 => format!("`{written}` has no {kind} for other files"),
+            n if n > MOST => format!(
+                "`{written}` offers {}, and {} more",
+                names[..MOST].join(", "),
+                n - MOST
+            ),
+            _ => format!("`{written}` offers {}", names.join(", ")),
+        }
+    }
+
     /// A local name can't be a constant's: one name, one meaning.
     fn not_a_constant(&self, name: &str, span: Span) -> R<()> {
         if self
@@ -3495,11 +3526,13 @@ impl Checker {
         if let Some(why) = no_text {
             return why;
         }
+        // (Not the private ones, which this file can't use.)
         let fields: Vec<String> = match t {
             Type::Struct(sid) => self.structs[*sid]
                 .fields
                 .iter()
                 .map(|(n, _)| n.clone())
+                .filter(|n| !self.closed(*sid, n))
                 .collect(),
             _ => Vec::new(),
         };
@@ -4737,7 +4770,10 @@ impl Checker {
                         "bool" | "boolean" => d.help("did you mean `Bool`?"),
                         "string" | "str" => d.help("did you mean `String`?"),
                         "array" | "Array" | "list" => d.help("did you mean `List[...]`?"),
-                        _ => d.help("built-in types are Int, Bool, String and List[T]; declare your own with `type`"),
+                        _ => match other.rsplit_once('.') {
+                            Some((m, name)) => d.help(self.what_it_offers(m, name, true)),
+                            None => d.help("built-in types are Int, Bool, String and List[T]; declare your own with `type`"),
+                        },
                     })
                 }
             },
@@ -7971,9 +8007,7 @@ impl Checker {
                             format!("module `{m}` has no function `{name}`"),
                             *name_span,
                         )
-                        .help(format!(
-                            "check the spelling; docs/stdlib.md lists what `{m}` offers"
-                        )));
+                        .help(self.what_it_offers(m, name, false)));
                     }
                 }
                 // `Order.find`, used as a value.
@@ -8225,7 +8259,10 @@ impl Checker {
                 (None, None) if mine => format!(
                     "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`"
                 ),
-                (None, None) => format!("docs/stdlib.md lists what `{module}` offers"),
+                (None, None) => {
+                    let written = shown.rsplit_once('.').map_or(module, |(m, _)| m);
+                    self.what_it_offers(written, bare, false)
+                }
             };
             return Err(
                 Diag::new(format!("function `{shown}` is not defined"), name_span).help(help),

@@ -595,6 +595,42 @@ pub fn declared(prog: &Program, module: &str, name: &str) -> Option<&'static str
     None
 }
 
+/// What each module offers other files, but for BinX's own (docs/stdlib.md
+/// lists those): its functions first, then its types and constants, with
+/// what it passes on from another (exports.rs).
+pub fn offers(prog: &Program) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    let mut add = |module: &String, name: &String| {
+        let own = crate::stdlib::STD.iter().any(|(m, _)| m == module);
+        if !own && !name.contains('$') {
+            out.entry(module.clone()).or_default().push(name.clone());
+        }
+    };
+    let generic = prog.templates.funcs.values();
+    for f in prog.funcs.iter().chain(generic) {
+        if f.method.is_none() && !f.is_extern && !f.private {
+            add(&f.module, &f.name);
+        }
+    }
+    let generic = prog.templates.types.values();
+    for t in prog.types.iter().chain(generic) {
+        if !t.private && t.of.is_none() {
+            add(&t.module, &t.name);
+        }
+    }
+    for c in &prog.consts {
+        add(&c.module, &c.name);
+    }
+    for x in &prog.exports {
+        add(&x.module, &x.name);
+    }
+    for names in out.values_mut() {
+        names.sort_by_key(|n| (n.starts_with(char::is_uppercase), n.clone()));
+        names.dedup();
+    }
+    out
+}
+
 /// `name` isn't something `written` offers.
 pub fn not_in(prog: &Program, global: &str, written: &str, name: &str, span: Span) -> Diag {
     let offered = prog

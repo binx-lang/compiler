@@ -18,6 +18,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Language
 
 - **Fixed: a failure in one branch and `none` in another** ([docs](docs/language.md#-and-failures)): a `match` or an `if` that gives `Unavailable("...")`, and elsewhere `none`, `[]` or `{}`, was refused at the end of a function that gives an `Int?!` or a `List[String]!`.
+- **A name that a package doesn't have**: the message lists what it offers (`` `tar` offers open, writer, Entry, Reading ``), or the name that is nearly it. It pointed to the page of BinX's own library. And the fields listed for a type leave out the private ones, which you can't use.
 - **A package can offer names of another one** ([docs](docs/language.md#offering-a-name-from-an-inner-file-export)): `export glob.{Matching}` in `files.bx`. Whoever used a function that takes such a type had to add the second package just to write its name.
 - **`all.append(more)`** ([docs](docs/language.md#the-list-tools)): the items of one list at the end of another, as PHP's `array_merge`. Many bytes go in 45 times faster than one by one. `[1, 2] + [3]` and `cities.append("Laval")` say what to write.
 - **`"\u{a0}"`: a character by its number** ([docs](docs/language.md)), as in PHP, JavaScript, Rust and Swift: for spaces that don't break a line, and other characters nobody sees in the code.

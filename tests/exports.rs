@@ -427,6 +427,48 @@ fn mistakes_say_what_to_do() {
     assert!(ok, "{said}");
 }
 
+/// A wrong name of a package pointed to docs/stdlib.md, which is about
+/// BinX's own modules, and a type's private fields were listed.
+#[test]
+fn a_wrong_name_lists_what_the_package_offers() {
+    let d = Dir::new(&[
+        ("parcel/binx.json", r#"{"name": "parcel"}"#),
+        (
+            "parcel/parcel.bx",
+            "export parts.{Weight}\n\nlet MOST = 30\n\ntype Parcel {\n  city: String\n  private grams: Int = 0\n\n  fn heavy(self) -> Bool {\n    self.grams > MOST\n  }\n}\n\nfn wrap(city: String) -> Parcel {\n  Parcel(city)\n}\n\nfn first_of[T](all: List[T]) -> T? {\n  all.first()\n}\n\nprivate fn step() -> Int {\n  1\n}\n",
+        ),
+        (
+            "parcel/parts/weight.bx",
+            "type Weight {\n  grams: Int\n}\n\nfn inside() -> Int {\n  1\n}\n",
+        ),
+        (
+            "app/binx.json",
+            r#"{"name": "app", "dependencies": {"parcel": "../parcel"}}"#,
+        ),
+    ]);
+    let all = "`parcel` offers first_of, wrap, MOST, Parcel, Weight\n";
+    for (line, help) in [
+        ("let p = parcel.send(1)", all),
+        ("let p = parcel.send", all),
+        (
+            "let p: parcel.Letter = 1",
+            "`parcel` offers Parcel, Weight\n",
+        ),
+        ("let p = parcel.warp(\"Laval\")", "did you mean `wrap`?"),
+        ("let p = parcel.warp", "did you mean `parcel.wrap`?"),
+        ("let p: parcel.Parcl = 1", "did you mean `parcel.Parcel`?"),
+        (
+            "parcel.wrap(\"Laval\").open()",
+            "parcel.Parcel's methods: heavy; its fields: city\n",
+        ),
+    ] {
+        let text = format!("import parcel\n\nfn main() {{\n  {line}\n}}\n");
+        d.write("app/app.bx", &text);
+        let (ok, said) = d.binx("app", "1", &["check", "app.bx"]);
+        assert!(!ok && said.contains(help), "{line}: {said}");
+    }
+}
+
 /// `files` takes a rule of `glob`: whoever used it had to add `glob` too, just
 /// to write the type's name.
 #[test]

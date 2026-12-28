@@ -6107,7 +6107,7 @@ error: function `fs.read_file` is not defined
   |
 4 |   print(fs.read_file("notes.txt") ?? "")
   |            ^^^^^^^^^
-  = help: docs/stdlib.md lists what `fs` offers
+  = help: check the spelling; docs/stdlib.md lists what `fs` offers
 ```
 
 ### the value of `url` must be String, but this is String?
