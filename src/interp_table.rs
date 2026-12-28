@@ -244,7 +244,10 @@ impl Table {
                 let V::Struct(slot) = &args[2] else {
                     unreachable!("checked: a shared.Slot")
                 };
-                let (ms, was) = (int(3), int(6));
+                let V::Int(was) = &slot[1] else {
+                    unreachable!("checked: a shared.Slot")
+                };
+                let (ms, was) = (int(3), *was);
                 let key = MKey::of(&args[1]);
                 let there = self.items.get(&key);
                 let old = there.filter(|x| x.there(now));

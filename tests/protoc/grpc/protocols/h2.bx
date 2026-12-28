@@ -24,7 +24,7 @@ import net
 import tls
 import time
 import process
-import hpack
+import protocols.hpack
 
 // ---------------------------------------------------------------- frames
 

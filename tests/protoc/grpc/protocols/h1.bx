@@ -2,7 +2,7 @@
   HTTP/1.1 (RFC 9112) for the calls HTTP/2 carries: Connect and gRPC-Web
   work over it, as browsers, curl and many proxies need.
 
-  It speaks to the rest of the package the way h2.bx does, with the same
+  It speaks to the rest of the package the way protocols/h2.bx does, with the same
   events, so a call doesn't know which one carries it:
 
   - a server connection hands each request over as an `h2.Arrival`, and
@@ -20,7 +20,7 @@
 
 import time
 import process
-import h2
+import protocols.h2
 
 // ---------------------------------------------------------------- settings
 

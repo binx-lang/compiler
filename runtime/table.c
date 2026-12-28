@@ -660,12 +660,14 @@ void bx_table_limit(void *chan, int64_t limit, int64_t chances) {
 
 // Writes a copy of `slot` under `key`, for `ms` (0: no end; -1: with the ends
 // of the entry it's written over), until nobody reads it for `idle` ms (0: no
-// such end), old after `fresh` ms (0: never). `was`: -1 whatever is there, 0
-// only if nothing is, else only over that version (an entry's, or a claim's).
+// such end), old after `fresh` ms (0: never). The version in `slot` says over
+// what: -1 whatever is there, 0 only if nothing is, else only that version (an
+// entry's, or a claim's).
 // Gives the new version; 0: not written, -1: tell what keys are first, then
 // ask again; -1 - version: written over a claim that somebody waits for.
-int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t idle, int64_t fresh, int64_t was) {
+int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t idle, int64_t fresh) {
     bx_sim_yield();
+    int64_t was = (int64_t)((BxStruct *)slot)->f[1]; // not a parameter: C gets six at most
     Table *t = of(chan);
     int refs = atomic_load_explicit(&t->keys, memory_order_relaxed);
     if (refs == UNTOLD) return -1;
