@@ -154,6 +154,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("deflate.c", include_str!("../runtime/deflate.c")),
     ("dns.c", include_str!("../runtime/dns.c")),
     ("udp.c", include_str!("../runtime/udp.c")),
+    ("descriptor.c", include_str!("../runtime/descriptor.c")),
     ("signal.c", include_str!("../runtime/signal.c")),
     ("simnet.c", include_str!("../runtime/simnet.c")),
     ("sandbox.c", include_str!("../runtime/sandbox.c")),

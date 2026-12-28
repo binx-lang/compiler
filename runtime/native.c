@@ -131,6 +131,8 @@ void bx_c_register(BxCLib *lib) {
     libs = lib;
 }
 
+int bx_c_isolated(void) { return libs != NULL; }
+
 void bx_wire_start(BxWire *w) {
     w->p = w->small;
     w->cap = sizeof w->small;

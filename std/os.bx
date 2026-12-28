@@ -150,3 +150,98 @@ private fn signal_name(n: Int) -> String {
     _ -> "{n}"
   }
 }
+
+extern fn bx_os_descriptor(fd: Int) -> Int
+extern fn bx_os_descriptor_ready(h: Int, writing: Bool) -> Int
+extern fn bx_net_open(h: Int) -> Bool
+extern fn bx_net_close(h: Int)
+extern fn bx_io_limit(ms: Int)
+extern fn bx_io_unlimit()
+extern fn bx_io_timed_out() -> Bool
+extern fn bx_os_take_error() -> String
+
+/*
+  For a package whose C has a file descriptor (inotify, a serial port, the socket of a
+  library): the process sleeps until the system says something about it, and costs
+  nothing meanwhile. The C opens it, reads it and closes it; this only waits.
+
+    let events = os.descriptor(watch_open())?
+    while events.readable() {
+      take(watch_read())        // your `extern fn`, which doesn't wait
+    }
+
+  Invalid when `fd` isn't open, when the system can't wait for it, or when the C runs in
+  a program of its own ("c": "isolated"): the number means nothing in this one.
+*/
+fn descriptor(fd: Int) -> Descriptor! {
+  let h = bx_os_descriptor(fd)
+  if h < 0 {
+    return Invalid("file descriptor {fd}: {bx_os_take_error()}")
+  }
+  Descriptor(h)
+}
+
+// A file descriptor of a package's C to wait for: see `os.descriptor`.
+type Descriptor {
+  private handle: Int
+
+  // Waits until there is something to read, or the other side has closed: then a read
+  // doesn't wait. false once `close` was called here.
+  fn readable(self) -> Bool {
+    self.wait(false)
+  }
+
+  // `readable`, waiting at most `ms` milliseconds: also false when nothing came in time.
+  fn readable_within(self, ms: Int) -> Bool {
+    self.wait_within(false, ms)
+  }
+
+  // Waits until there is room to write, or the other side has closed. false once `close`
+  // was called here.
+  fn writable(self) -> Bool {
+    self.wait(true)
+  }
+
+  // `writable`, waiting at most `ms` milliseconds: also false when the time is up.
+  fn writable_within(self, ms: Int) -> Bool {
+    self.wait_within(true, ms)
+  }
+
+  // Whether `close` wasn't called yet.
+  fn is_open(self) -> Bool {
+    bx_net_open(self.handle)
+  }
+
+  // Ends the waiting, that of other processes too. The descriptor itself stays open: it's
+  // the C's to close, before or after.
+  fn close(self) {
+    bx_net_close(self.handle)
+  }
+
+  private fn wait(self, writing: Bool) -> Bool {
+    while true {
+      let ready = bx_os_descriptor_ready(self.handle, writing)
+      if ready >= 0 {
+        return ready == 1
+      }
+      bx_park()
+    }
+    false
+  }
+
+  private fn wait_within(self, writing: Bool, ms: Int) -> Bool {
+    bx_io_limit(ms)
+    while true {
+      let ready = bx_os_descriptor_ready(self.handle, writing)
+      if ready >= 0 {
+        bx_io_unlimit()
+        return ready == 1
+      }
+      bx_park()
+      if bx_io_timed_out() {
+        return false
+      }
+    }
+    false
+  }
+}

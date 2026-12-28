@@ -1,0 +1,96 @@
+import os
+import pipe
+import time
+
+fn listen(d: os.Descriptor, n: Int, heard: Channel[Int]) {
+  while d.readable() {
+    let got = pipe.take(n, 65536)
+    if got == 0 {
+      break
+    }
+    if got > 0 {
+      heard.send(got)
+    }
+  }
+  heard.send(-1)
+}
+
+fn wait_for(d: os.Descriptor, said: Channel[String]) {
+  said.send("{d.readable()} {d.is_open()}")
+}
+
+fn main() -> ! {
+  // Nothing yet: the time is up. What isn't emptied stays ready.
+  let one = pipe.open(1)?
+  let before = time.now_ms()
+  print("{one.readable_within(50)} {time.now_ms() - before >= 50}")
+  pipe.say(1, "bonjour")
+  print("{one.readable_within(1000)} {one.readable()} {pipe.take(1, 3)} {one.readable()} {pipe.take(1, 9)}")
+  print("{one.readable_within(10)}")
+
+  // A process that sleeps until something comes, 1,000 times, and costs nothing when
+  // nothing does.
+  let two = pipe.open(2)?
+  let heard: Channel[Int] = channel()
+  spawn listen(two, 2, heard)
+  var total = 0
+  for i in 0..1000 {
+    pipe.say(2, "x".repeat(i % 7 + 1))
+    total += heard.receive() ?? 0
+  }
+  print(total)
+  let used = os.usage()
+  time.sleep(300)
+  let now = os.usage()
+  let ms = (now.cpu_user_ns + now.cpu_system_ns - used.cpu_user_ns - used.cpu_system_ns) / 1_000_000
+  print(ms < 100 ? "quiet" : "{ms} ms of work while nothing came")
+
+  // The other side closes: ready, and the read says so.
+  pipe.close(2, 1)
+  print(heard.receive() ?? 0)
+
+  // Several wait for one, and closing it here ends them all.
+  let three = pipe.open(3)?
+  let said: Channel[String] = channel()
+  for _ in 0..3 {
+    spawn wait_for(three, said)
+  }
+  time.sleep(50)
+  three.close()
+  for _ in 0..3 {
+    print(said.receive() ?? "")
+  }
+  print("{three.readable()} {three.writable()} {three.readable_within(10)}")
+  three.close()
+
+  // The C's own is still open, and can be waited for again.
+  let four = os.descriptor(pipe.number(3))?
+  pipe.say(3, "again")
+  print("{four.readable()} {pipe.take(3, 9)}")
+
+  // Room to write: until the pipe is full, and again after somebody read.
+  let room = pipe.other(1)?
+  print(room.writable())
+  while pipe.say(1, "x".repeat(4096)) > 0 {
+  }
+  print(room.writable_within(30))
+  spawn empty_later()
+  print(room.writable())
+
+  // A file on the disk is always ready.
+  let file = pipe.file("binx.json")?
+  print("{file.readable()} {file.writable()}")
+
+  for fd in [-1, 900, 5_000_000_000] {
+    match os.descriptor(fd) {
+      ok(_) -> print("{fd} is open?")
+      err(e) -> print(e.message)
+    }
+  }
+}
+
+fn empty_later() {
+  time.sleep(30)
+  while pipe.take(1, 65536) > 0 {
+  }
+}

@@ -890,6 +890,9 @@ typedef struct {
     // signals arrive on (os.signals, http.serve's shutdown). Under a seed,
     // a process waiting on it doesn't make real time pass (sim_idle).
     int quiet;
+    // A copy of a descriptor that a package's C has (descriptor.c). Closing it
+    // doesn't close the file, and epoll would go on reporting it.
+    int borrowed;
     // http.serve's time limit on the current wait for data: when it ends
     // (http_clock), 0 without one, LATE_NOW while it's being enforced,
     // LATE once it was.
@@ -1048,6 +1051,7 @@ int64_t bx_fd_register(int64_t fd) {
     // ThreadSanitizer can't see.
     SET(s->drained, 0);
     SET(s->quiet, 0);
+    SET(s->borrowed, 0);
     atomic_store_explicit(&s->until, 0, memory_order_relaxed);
     SET(s->owner, bx_proc_now_serial() | OWNER_UNUSED);
     int64_t hi = atomic_load(&fd_hi);
@@ -1099,6 +1103,10 @@ static int extra_take(FdSlot *s, int dir, BxProc ***out) {
     e->cap = 0;
     extra_unlock(s);
     return n;
+}
+
+void bx_fd_borrowed(int64_t fd) {
+    if (fd >= 0 && fd < nfds) SET(fds[fd].borrowed, 1);
 }
 
 // Marks a registered descriptor quiet (see FdSlot.quiet).
@@ -1231,6 +1239,12 @@ void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
     if (atomic_load_explicit(&bx_ws_any, memory_order_relaxed)) bx_ws_forget(fd);
     limit_end(&fds[fd]);
+#ifdef __linux__
+    if (PEEK(fds[fd].borrowed)) {
+        epoll_ctl(gkq, EPOLL_CTL_DEL, (int)fd, NULL);
+        epoll_ctl(uq, EPOLL_CTL_DEL, (int)fd, NULL);
+    }
+#endif
     for (int d = 0; d < 2; d++) {
         BxProc *q = atomic_exchange(&fds[fd].waiter[d], NULL);
         if (q) {

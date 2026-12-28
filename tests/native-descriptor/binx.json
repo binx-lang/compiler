@@ -1,0 +1,1 @@
+{"name": "app", "edition": "2027", "dependencies": {"pipe": "./pipe"}, "permissions": {"pipe": ["c"]}}

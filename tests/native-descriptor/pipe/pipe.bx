@@ -1,0 +1,38 @@
+import os
+
+extern fn pipe_open(n: Int) -> Int
+extern fn pipe_number(n: Int) -> Int
+extern fn pipe_other(n: Int) -> Int
+extern fn pipe_say(n: Int, text: String) -> Int
+extern fn pipe_take(n: Int, most: Int) -> Int
+extern fn pipe_close(n: Int, end: Int)
+extern fn file_open(path: String) -> Int
+
+fn open(n: Int) -> os.Descriptor! {
+  os.descriptor(pipe_open(n))
+}
+
+fn number(n: Int) -> Int {
+  pipe_number(n)
+}
+
+fn other(n: Int) -> os.Descriptor! {
+  os.descriptor(pipe_other(n))
+}
+
+fn file(path: String) -> os.Descriptor! {
+  os.descriptor(file_open(path))
+}
+
+@ignorable
+fn say(n: Int, text: String) -> Int {
+  pipe_say(n, text)
+}
+
+fn take(n: Int, most: Int) -> Int {
+  pipe_take(n, most)
+}
+
+fn close(n: Int, end: Int) {
+  pipe_close(n, end)
+}
