@@ -254,6 +254,7 @@ unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t 
 
 // Floats (runtime/float.c).
 int bx_fmt_float(char *out, double x);
+int64_t bx_find(const char *text, int64_t n, const char *word, int64_t m); // find.c: where, or -1
 int bx_float_syntax(const char *p, int64_t n);
 int bx_float_parse(const char *p, int64_t n, double *out);
 void *bx_struct_new(const BxDesc *desc);

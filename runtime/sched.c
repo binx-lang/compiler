@@ -3504,7 +3504,9 @@ static void *worker_loop(void *arg) {
             commit_park(p);
             break;
         case ACT_YIELD: // its turn was over: what woke meanwhile runs first
-            poll_io(w, &NO_WAIT);
+            // (A seeded run yields at one message in three, and its network is
+            // simulated: a look every 61 turns, above, is enough.)
+            if (!sim_on) poll_io(w, &NO_WAIT);
             enqueue(p);
             break;
         case ACT_CRASH: { // bx_crash already released what it held

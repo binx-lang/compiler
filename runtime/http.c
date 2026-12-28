@@ -323,8 +323,8 @@ BxStr *bx_http_response(int64_t code, const BxStr *reason, const BxStr *ctype, c
 // Where `what` begins in `data`, from `from` on; -1 when it isn't there.
 int64_t bx_http_find(const BxStr *data, const BxStr *what, int64_t from) {
     if (from < 0 || from > data->len) return -1;
-    const char *p = memmem(data->data + from, (size_t)(data->len - from), what->data, (size_t)what->len);
-    return p ? p - data->data : -1;
+    int64_t i = bx_find(data->data + from, data->len - from, what->data, what->len);
+    return i < 0 ? -1 : from + i;
 }
 
 // Bytes from..to of s (clamped), without the UTF-8 boundary check of

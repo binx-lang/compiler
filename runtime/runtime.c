@@ -1175,15 +1175,8 @@ BxStr *bx_str_from(const char *p, int64_t n) {
 
 // Position of `needle` in `s`, or -1.
 static int64_t str_index(const BxStr *s, const BxStr *needle, int64_t from) {
-    if (needle->len == 0) return from;
-    // Where its first byte is, then the rest.
-    for (int64_t i = from; i + needle->len <= s->len; i++) {
-        const char *p = memchr(s->data + i, needle->data[0], (size_t)(s->len - needle->len - i + 1));
-        if (!p) return -1;
-        i = p - s->data;
-        if (bx_same(p + 1, needle->data + 1, needle->len - 1)) return i;
-    }
-    return -1;
+    int64_t i = bx_find(s->data + from, s->len - from, needle->data, needle->len);
+    return i < 0 ? -1 : from + i;
 }
 
 int64_t bx_str_starts_with(const BxStr *s, const BxStr *p) {

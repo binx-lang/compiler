@@ -879,6 +879,8 @@ A `"..."` or `'...'` string must start and end on the same line. Longer text goe
 
 `slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
 
+**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `contains`, `split` and `replace`, and Bytes' `find`, look at each byte a few times at most, whatever the text.
+
 **Making a string from bytes.** `String.from_bytes(list)` turns a `List[Int]` of bytes into a `String?`. The result is `none` if an item isn't from 0 to 255, or if the bytes aren't valid UTF-8 text (a cut-off `é`, say): every `String` is valid text. With `s.byte(i)`, it's how text is transformed byte by byte:
 
 ```

@@ -134,6 +134,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("dump.c", include_str!("../runtime/dump.c")),
     ("http.c", include_str!("../runtime/http.c")),
     ("url.c", include_str!("../runtime/url.c")),
+    ("find.c", include_str!("../runtime/find.c")),
     ("float.c", include_str!("../runtime/float.c")),
     ("decimal.c", include_str!("../runtime/decimal.c")),
     ("map.c", include_str!("../runtime/map.c")),
