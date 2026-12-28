@@ -882,7 +882,7 @@ impl<'a> Comp<'a> {
                         self.expr(&args[0].value);
                         self.wrap_in(self.chk.err_sid);
                     }
-                    Callee::MakeError { kind, fields } => {
+                    Callee::MakeError { kind, fields, kept } => {
                         // Error { message, kind, fields }, inside the `err` case.
                         self.expr(&args[0].value);
                         let (_, tag) = self.chk.structs[kind].case_of.unwrap();
@@ -894,7 +894,9 @@ impl<'a> Comp<'a> {
                             self.emit(Op::MkMap(0));
                         }
                         self.emit(Op::MkStruct([0u32, 1, 2][..].into()));
-                        self.wrap_in(self.chk.err_sid);
+                        if !kept {
+                            self.wrap_in(self.chk.err_sid);
+                        }
                     }
                     Callee::Dump { stop } => {
                         for a in args {

@@ -1367,6 +1367,74 @@ fn a_failing_main_exits_with_the_code_for_its_kind() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The report follows an `Error` that a function gives back: one it caught,
+/// one it makes itself, and one somebody else made.
+#[test]
+fn check_failures_follows_an_error_given_back() {
+    let d = temp("failures-back");
+    let text = r#"fn find(id: Int) -> Int! {
+  if id < 0 {
+    return Invalid("ids are positive")
+  }
+  id
+}
+
+fn again(id: Int) -> Int! {
+  let n = find(id) catch e {
+    print(e.message)
+    return e
+  }
+  n
+}
+
+fn matched(id: Int) -> Int! {
+  match find(id) {
+    ok(n) -> n
+    err(e) -> {
+      print(e.message)
+      return e
+    }
+  }
+}
+
+fn only(id: Int) -> Int! {
+  find(id) catch NotFound(e) {
+    return id > 5 ? Conflict("taken") : e
+  }
+}
+
+fn lost(host: String) -> Error {
+  Unavailable("{host} is gone")
+}
+
+fn ask(host: String) -> Int! {
+  if host == "" {
+    return lost(host)
+  }
+  5
+}
+
+fn main() {
+  print((again(1) ?? 0) + (matched(1) ?? 0) + (only(1) ?? 0) + (ask("a") ?? 0))
+}
+"#;
+    fs::write(d.join("main.bx"), text).unwrap();
+    let o = binx(&d, &["check", "--failures", "main.bx"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    for want in [
+        "again    can fail           Invalid  (from find, line 9)",
+        "matched  can fail           Invalid  (from find, line 17)",
+        "only     can fail           Invalid  (from find, line 27)",
+        "         can fail           Conflict  (line 28)",
+        "ask      can fail           some other failure  (line 38)",
+        "5 function(s) can fail",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in:\n{out}");
+    }
+    assert!(!out.contains("lost"), "it gives a value:\n{out}");
+}
+
 /// `binx check --failures`: what each function can fail with and from
 /// where, what is handled, what reaches `fn main() -> !`; `--strict` fails
 /// when something can stop the program; `--since` shows what a change added.

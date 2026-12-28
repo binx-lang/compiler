@@ -17,6 +17,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A failure can be kept as a value** ([docs](docs/language.md#catch-handle-a-failure-where-you-choose)): `let full = Conflict("no seats left")`, a `List[Error]`, or `fn lost(host: String) -> Error { Unavailable("...") }` with `return lost(host)` in a function that can fail. Each was refused. And a function that gives back a failure without a `!` in its type is told what to write.
+- **Fixed: `binx check --failures` missed a failure given back** ([docs](docs/cli.md)): with `catch e { ... return e }`, or a `return` of an `if`, the function was said not to fail.
 - **Fixed: a file with its folder's name imports its neighbours** ([docs](docs/language.md#files-in-folders-import-modelsorder)): in `stores/stores.bx`, `import stores.{wave}` was the file itself, "`stores` has no `wave`". It's the folder now.
 - **Several `export` lines for one file** ([docs](docs/language.md#offering-a-name-from-an-inner-file-export)): the names can stand in groups, each under its comment. The second line was refused.
 - **`??` never hides a failure behind "nothing there"** ([docs](docs/language.md#-and-failures)): `find_discount(7) ?? 0`, where the function gives an `Int?!`, was 0 for a customer without a discount, and also when the database was down. Now the default is only for the missing value, and the failure passes up. Where it can't (`fn main()`, `-> Int`), it's an error that shows what to write. `fs.read(path) ?? ""` stays as it is. **A program that counted on the old rule** writes `(find(7) catch _ { none }) ?? 0`.

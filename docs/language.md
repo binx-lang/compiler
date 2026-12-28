@@ -1192,6 +1192,32 @@ fn checkout(cart: Cart) -> Receipt! {
 
 In a function that returns a result, any `Error` value returned this way becomes its failure: one kept from earlier, or received on a channel.
 
+**A failure is a value too.** Until something returns it, `Unavailable("...")` is an `Error` like any other value: keep it in a variable, a field or a list, send it on a channel, or write a function that makes it, so the same words are in one place:
+
+```binx
+fn lost(host: String) -> Error {
+  Unavailable("{host} doesn't answer")
+}
+
+fn stock(host: String) -> Int! {
+  if host == "" {
+    return lost("the shop in Laval")
+  }
+  12
+}
+
+fn main() {
+  let full = Conflict("no seats left")
+  print(full.message)
+  match stock("") {
+    ok(n) -> print("{n}")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+It's `return` that makes the function fail, as `throw` does in PHP: `new Exception("...")` alone stops nothing.
+
 `catch` is a word only after a value, so variables and functions named `catch` keep working.
 
 ### `fn main() -> !`: let the program fail cleanly

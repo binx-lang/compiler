@@ -332,10 +332,13 @@ pub enum Callee {
     /// `error(message)` or a failure kind like `NotFound(message)`: the
     /// `err` case of a result, holding an `Error`. `kind` is the struct of
     /// the `Failure` case; `fields` says a second argument gives the
-    /// error's `fields` map (otherwise it is empty).
+    /// error's `fields` map (otherwise it is empty). `kept` says it's
+    /// wanted as an `Error`, a value like any other: then it isn't inside
+    /// an `err`.
     MakeError {
         kind: usize,
         fields: bool,
+        kept: bool,
     },
     /// `$reraise(e)`, written by `lower_failures` for `catch NotFound`:
     /// another kind of failure goes on to the caller unchanged.
@@ -3926,7 +3929,11 @@ impl Checker {
                     })?);
                 }
             }
-            let t = self.expr(&a.value, true)?;
+            let mut t = self.expr(&a.value, true)?;
+            // `keep(Unavailable("..."))`, for a `T`: an `Error`.
+            if !matches!(ty, TypeExpr::Res(..)) && self.made_kept(&a.value) {
+                t = self.types[a.value.id].clone();
+            }
             self.learn(ty, &t, params, &mut found);
             self.prechecked.insert(a.value.id, t);
         }
@@ -4762,9 +4769,17 @@ impl Checker {
         body: &Block,
         name: &str,
         name_span: Span,
-        body_ty: Type,
+        mut body_ty: Type,
         need_value: bool,
     ) -> R<()> {
+        // `fn lost(host: String) -> Error { Unavailable("...") }`
+        let error = Type::Struct(self.error_sid);
+        if self.ret == error || self.ret == Type::Opt(Box::new(error.clone())) {
+            let made = body_ty == Type::Enum(self.err_any);
+            if made && tail_of(body).is_some_and(|e| self.error_value(e)) {
+                body_ty = error;
+            }
+        }
         if self.result_of(&self.ret) == Some(&Type::Unit) {
             // `-> !`: the body may end with nothing (success), or with a
             // result of this type, which is returned.
@@ -4850,9 +4865,15 @@ impl Checker {
                             self.tn(&body_ty)
                         )
                     };
-                    return Err(Diag::new(msg, span).help(
-                        "the last expression of a function is its result; every `if` used as a result needs an `else`",
-                    ));
+                    let help = if body_ty == Type::Enum(self.err_any) {
+                        format!(
+                            "a function that can fail says so in its type: `-> {}!`",
+                            self.tn(&ret)
+                        )
+                    } else {
+                        "the last expression of a function is its result; every `if` used as a result needs an `else`".to_string()
+                    };
+                    return Err(Diag::new(msg, span).help(help));
                 }
             }
         }
@@ -5261,17 +5282,10 @@ impl Checker {
                         d
                     }
                     None => {
-                        let vt = self.expr(value, true)?;
-                        if vt == Type::Enum(self.err_any) {
-                            // Name what was written: `error(...)`, `Invalid(...)`, ...
-                            let made = match &value.kind {
-                                ExprKind::Call { name, .. } => name.clone(),
-                                _ => "error".to_string(),
-                            };
-                            return Err(Diag::new(
-                                format!("`{made}(...)` makes the error of a result, so it can't be stored on its own"),
-                                value.span,
-                            ).help(format!("return it from a function that returns a result: `return {made}(\"not found\")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it")));
+                        let mut vt = self.expr(value, true)?;
+                        // `let why = Unavailable("...")`: an `Error`.
+                        if self.made_kept(value) {
+                            vt = self.types[value.id].clone();
                         }
                         if vt == Type::Unit {
                             return Err(Diag::new(
@@ -5756,6 +5770,12 @@ impl Checker {
                 *made = (**item).clone();
             }
         }
+        // `let why: Error = Unavailable("...")`: a failure kept as a value.
+        let into = if let Type::Opt(x) = want { x } else { want };
+        let error = Type::Struct(self.error_sid);
+        if (*into == error || *into == Type::List(Box::new(error))) && self.error_value(e) {
+            t = into.clone();
+        }
         if self.fit_result(&t, want, Some(e.id)) || self.fits_function(e, &t, want) {
             return Ok(());
         }
@@ -5800,6 +5820,15 @@ impl Checker {
                     ),
                     e.span,
                 );
+                // `return Unavailable("...")`, in a function without a `!`.
+                if t == Type::Enum(self.err_any) {
+                    let want = self.tn(want);
+                    return Err(d.help(if what == "the return value" {
+                        format!("a function that can fail says so in its type: `-> {want}!`")
+                    } else {
+                        format!("this makes a failure, and a {want} goes here: `return` it instead, from a function that can fail")
+                    }));
+                }
                 let x = short_text(e).unwrap_or_else(|| "value".into());
                 let literal_text = matches!(e.kind, ExprKind::Str(_));
                 let help = match (&t, want) {
@@ -6034,11 +6063,77 @@ impl Checker {
         }
     }
 
+    /// `Unavailable("...")` where an `Error` goes, itself or at the end of
+    /// each branch of `e`: it's made as that value, and not as a failure to
+    /// give back. So is a list of them. False when `e` isn't one.
+    fn error_value(&mut self, e: &Expr) -> bool {
+        let error = Type::Struct(self.error_sid);
+        let t = &self.types[e.id];
+        if *t == error || *t == Type::Never {
+            return true;
+        }
+        let any = Type::Enum(self.err_any);
+        if let (ExprKind::List(items), Type::List(x)) = (&e.kind, t) {
+            let all = **x == any && items.iter().all(|x| self.error_value(x));
+            if all {
+                self.types[e.id] = Type::List(Box::new(error));
+            }
+            return all;
+        }
+        if *t != any {
+            return false;
+        }
+        let made = match &e.kind {
+            ExprKind::If {
+                then,
+                els: Some(els),
+                ..
+            } => self.error_block(then) && self.error_block(els),
+            ExprKind::Match { arms, .. } => arms.iter().all(|a| self.error_block(&a.body)),
+            _ => match &mut self.callees[e.id] {
+                Some(Callee::MakeError { kept, .. }) => {
+                    *kept = true;
+                    true
+                }
+                _ => false,
+            },
+        };
+        if made {
+            self.types[e.id] = error;
+        }
+        made
+    }
+
+    /// `e` makes a failure, or a list of them, and nothing says what for:
+    /// it's an `Error` (`error_value`).
+    fn made_kept(&mut self, e: &Expr) -> bool {
+        let any = Type::Enum(self.err_any);
+        let t = &self.types[e.id];
+        (*t == any || *t == Type::List(Box::new(any))) && self.error_value(e)
+    }
+
+    /// The same for what a block gives. (One without a value leaves the
+    /// function.)
+    fn error_block(&mut self, b: &Block) -> bool {
+        tail_of(b).is_none_or(|e| self.error_value(e))
+    }
+
     /// `[1, 2.5]`, `ready ? 0.5 : price`: among several values of which one
     /// is a Decimal or a Float, the number literals are of that type too.
     /// `each` holds the expression of every one of `branches`.
     fn numbers_agree(&mut self, each: &[Option<&Expr>], branches: &mut [(Type, Option<usize>)]) {
         let has = |t: Type| branches.iter().any(|(b, _)| *b == t);
+        // `lost ? Unavailable("...") : e`, with an `Error` caught earlier.
+        let error = Type::Struct(self.error_sid);
+        let made = Type::Enum(self.err_any);
+        if has(error.clone()) && has(made.clone()) {
+            for (e, b) in each.iter().zip(branches.iter_mut()) {
+                if b.0 == made && e.is_some_and(|e| self.error_value(e)) {
+                    b.0 = error.clone();
+                }
+            }
+            return;
+        }
         let (decimal, float) = (has(Type::Decimal), has(Type::Float));
         for (e, b) in each.iter().zip(branches.iter_mut()) {
             let Some(e) = e else { continue };
@@ -7141,6 +7236,7 @@ impl Checker {
                     self.callees[e.id] = Some(Callee::MakeError {
                         kind,
                         fields: false,
+                        kept: false,
                     });
                     if args.len() != 1 || args[0].name.is_some() {
                         return Err(Diag::new("`error` takes one message", *name_span)
@@ -7163,7 +7259,11 @@ impl Checker {
                     {
                         let kind = self.enums[self.failure_eid].cases[tag];
                         let fields = args.len() == 2;
-                        self.callees[e.id] = Some(Callee::MakeError { kind, fields });
+                        self.callees[e.id] = Some(Callee::MakeError {
+                            kind,
+                            fields,
+                            kept: false,
+                        });
                         if args.is_empty()
                             || args.len() > 2
                             || args.iter().any(|a| a.name.is_some())
@@ -10172,7 +10272,7 @@ pub fn tails(b: &Block, out: &mut HashSet<usize>) {
 }
 
 /// The expressions that give the value of `e`, when it's an `if` or a `match`.
-fn branch_tails(e: &Expr, out: &mut HashSet<usize>) {
+pub fn branch_tails(e: &Expr, out: &mut HashSet<usize>) {
     match &e.kind {
         // Without an `else`, an `if` gives no value: a failure in it
         // isn't returned, so it must pass up like on any other line.

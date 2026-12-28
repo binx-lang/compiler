@@ -740,7 +740,7 @@ Making a failure:
 | `NotFound(message)` (and every other kind) | that kind | empty |
 | `Invalid(message, fields)` (any kind, two arguments) | that kind | `fields` (`Map[String, String]`) |
 
-These expressions have a special type ("an error") that fits any result type. They are allowed only where their value becomes a result: in `return`, as the value a function returns (its last expression, or the last expression of an `if` or `match` arm that is), or where a result is expected. Anywhere else, the error is a compile error, because it would be dropped (`this makes an error and drops it: ...`). An error cannot be stored on its own in a variable (`` `error(...)` makes the error of a result, so it can't be stored on its own``).
+These expressions have a special type ("an error") that fits any result type. They are allowed only where their value becomes a result: in `return`, as the value a function returns (its last expression, or the last expression of an `if` or `match` arm that is), or where a result is expected. Where an `Error` or `Error?` is expected, and where nothing says what is (`let why = NotFound("...")`, an item of a list, an argument for a `T`), they give an `Error` value, which is kept like any other and fails nothing by itself. As a statement on a line of its own it is a compile error, because it would be dropped (`this makes an error and drops it: ...`).
 
 **Handling a result.** An expression of type `T!` is handled when it is:
 

@@ -12407,40 +12407,70 @@ error: the value of `n` must be Int, but this is Int!, which can be an error
   = help: give a default for when it fails: `f() ?? 0`; or handle the failure: `f() catch e { ... }`
 ```
 
-### `error(...)` makes the error of a result, so it can't be stored on its own
+### the return value must be Int, but this is an error
 
 ```binx
+fn age(text: String) -> Int {
+  if text == "" {
+    return Invalid("no age")
+  }
+  text.len()
+}
+
 fn main() {
-  let e = error("x")
-  print("x")
+  print(age(""))
 }
 ```
 
 ```text
-error: `error(...)` makes the error of a result, so it can't be stored on its own
- --> app.bx:2:11
+error: the return value must be Int, but this is an error
+ --> app.bx:3:12
   |
-2 |   let e = error("x")
-  |           ^^^^^^^^^^
-  = help: return it from a function that returns a result: `return error("not found")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it
+3 |     return Invalid("no age")
+  |            ^^^^^^^^^^^^^^^^^
+  = help: a function that can fail says so in its type: `-> Int!`
 ```
 
-### `Invalid(...)` makes the error of a result, so it can't be stored on its own
+### `age` must return Int, but its body ends with a value of type an error
 
 ```binx
+fn age(text: String) -> Int {
+  Invalid("no age in {text}")
+}
+
 fn main() {
-  let bad = Invalid("check the date")
-  print("x")
+  print(age(""))
 }
 ```
 
 ```text
-error: `Invalid(...)` makes the error of a result, so it can't be stored on its own
- --> app.bx:2:13
+error: `age` must return Int, but its body ends with a value of type an error
+ --> app.bx:2:3
   |
-2 |   let bad = Invalid("check the date")
-  |             ^^^^^^^^^^^^^^^^^^^^^^^^^
-  = help: return it from a function that returns a result: `return Invalid("not found")` in `fn find(id: Int) -> User!`; to reuse one, write a function that returns it
+2 |   Invalid("no age in {text}")
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: a function that can fail says so in its type: `-> Int!`
+```
+
+### argument 1 of `show` must be String, but this is an error
+
+```binx
+fn show(text: String) {
+  print(text)
+}
+
+fn main() {
+  show(NotFound("no order 5"))
+}
+```
+
+```text
+error: argument 1 of `show` must be String, but this is an error
+ --> app.bx:6:8
+  |
+6 |   show(NotFound("no order 5"))
+  |        ^^^^^^^^^^^^^^^^^^^^^^
+  = help: this makes a failure, and a String goes here: `return` it instead, from a function that can fail
 ```
 
 ### `error` takes one message

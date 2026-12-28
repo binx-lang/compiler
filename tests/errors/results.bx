@@ -58,16 +58,34 @@ fn main() {
   print(n)
 }
 
-// case: `error(...)` makes the error of a result, so it can't be stored on its own
-fn main() {
-  let e = error("x")
-  print("x")
+// case: the return value must be Int, but this is an error
+fn age(text: String) -> Int {
+  if text == "" {
+    return Invalid("no age")
+  }
+  text.len()
 }
 
-// case: `Invalid(...)` makes the error of a result, so it can't be stored on its own
 fn main() {
-  let bad = Invalid("check the date")
-  print("x")
+  print(age(""))
+}
+
+// case: `age` must return Int, but its body ends with a value of type an error
+fn age(text: String) -> Int {
+  Invalid("no age in {text}")
+}
+
+fn main() {
+  print(age(""))
+}
+
+// case: argument 1 of `show` must be String, but this is an error
+fn show(text: String) {
+  print(text)
+}
+
+fn main() {
+  show(NotFound("no order 5"))
 }
 
 // case: `error` takes one message
