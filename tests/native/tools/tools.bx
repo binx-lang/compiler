@@ -8,6 +8,7 @@ extern fn root(x: Float) -> Float?
 extern fn flag(n: Int) -> Bool?
 extern fn after(text: String, sep: String) -> String?
 extern fn seen(n: Int?, x: Float?, b: Bool?, s: String?, d: Bytes?) -> String
+extern fn eight(a: Int, b: Float, c: Bool, d: String, e: Bytes, f: Int?, g: String, h: Int) -> String
 extern fn count_up()
 extern fn counted() -> Int
 extern fn bad_text() -> String
@@ -26,6 +27,8 @@ fn all() {
   print("{after("city=Laval", "=") ?? "none"} {after("city", "=") ?? "none"}")
   print(seen(1, 2.5, true, "hi", "xyz".to_bytes()))
   print(seen(none, none, none, none, none))
+  print(eight(1, 2.5, true, "four", "five".to_bytes(), 6, "seven", 8))
+  print(eight(-1, -2.5, false, "", "".to_bytes(), none, "7", -8))
   print("{shout("x".repeat(100_000)).len()}")
   for i in 0..1000 {
     count_up()

@@ -468,6 +468,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Platforms
 
+- **Fixed on Intel and AMD: a package's C function with 7 or 8 parameters got nonsense in the last ones** ([docs](docs/c-libraries.md)), without a word. ARM was right. The standard library's own functions have at most six.
 - **Building for another system: `binx build --target linux-x86_64`** (or `linux-arm64`) on a Mac gives the Linux server's program directly, ready to copy, like `GOOS=linux go build`. The first build for a target asks before downloading what it needs, once: LLVM's linker and musl, a small C library (about 18 MB in all), built by BinX from the projects' own sources (`kits/build.sh`) and checked against checksums written inside BinX. `binx toolchain add` downloads them in advance for CI and offline computers; `binx toolchain list` and `remove` manage them. See [Deploying](docs/deploying.md#building-on-your-mac-for-a-linux-server---target).
 - **Intel and AMD processors (x86-64) on Linux:** most cloud servers and PCs. The code generator's ARM64 assembly is translated into x86-64 instruction by instruction, so both processors share one code generator; compute functions are compiled by LLVM for x86-64 directly. Processes, preemption, growable stacks, crash cleanup and graceful shutdown work as on ARM, and the whole test suite passes on x86-64 Linux (`ci/linux/test.sh --amd64`).
 

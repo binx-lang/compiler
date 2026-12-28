@@ -42,6 +42,11 @@ binx_result seen(const int64_t *n, const double *x, const bool *b, binx_text s, 
     int k = snprintf(out, sizeof out, "%lld %.1f %d %s %zu", n ? (long long)*n : -1LL, x ? *x : -1.0, b ? *b : -1, s.data ? s.data : "none", d.data ? d.len : 99);
     return binx_give(out, (size_t)k);
 }
+binx_result eight(int64_t a, double b, bool c, binx_text d, binx_bytes e, const int64_t *f, binx_text g, int64_t h) {
+    char out[200];
+    int k = snprintf(out, sizeof out, "%lld %.1f %d [%s] %zu %lld %s %lld", (long long)a, b, c, d.data, e.len, f ? (long long)*f : 0LL, g.data, (long long)h);
+    return binx_give(out, (size_t)k);
+}
 static int64_t total;
 void count_up(void) { total++; }
 int64_t counted(void) { return total; }
