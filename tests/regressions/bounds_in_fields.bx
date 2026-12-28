@@ -1,0 +1,93 @@
+/*
+  A type that asks something of its types (`Box[K: Shown]`) as a field, in a
+  type, in an enum's case and inside another such type. It was refused: "Own
+  doesn't implement `Shown`", though it does.
+*/
+
+interface Shown {
+  fn shown(self) -> String
+}
+
+interface Sortable[T] {
+  fn before(self, other: T) -> Bool
+}
+
+type Own implements Shown, Sortable[Own] {
+  n: Int = 0
+
+  fn shown(self) -> String {
+    "own {self.n}"
+  }
+
+  fn before(self, other: Own) -> Bool {
+    self.n < other.n
+  }
+}
+
+extend Int implements Shown {
+  fn shown(self) -> String {
+    "int {self}"
+  }
+}
+
+type Box[K: Shown] {
+  items: List[K] = []
+
+  fn all(self) -> String {
+    var out = ""
+    for x in self.items {
+      out += x.shown() + ";"
+    }
+    out
+  }
+}
+
+type Line[K: Sortable[K]] {
+  items: List[K] = []
+
+  fn in_order(self) -> Bool {
+    for i in 1..self.items.len() {
+      if self.items[i].before(self.items[i - 1]) {
+        return false
+      }
+    }
+    true
+  }
+}
+
+type Pair[K: Shown] {
+  one: Box[K] = Box()
+  two: Box[Int] = Box()
+}
+
+type Shelf {
+  box: Box[Own] = Box()
+  line: Line[Own] = Line()
+  pair: Pair[Own] = Pair()
+  maybe: Box[Int]? = none
+  many: Map[String, Box[Own]] = {}
+}
+
+enum Found {
+  Nothing
+  Boxed(box: Box[Own])
+}
+
+fn main() {
+  let own = [Own(1), Own(2)]
+  let s = Shelf(box: Box(own), line: Line(own), pair: Pair(Box(own), Box([7])), maybe: Box([8]), many: {"a": Box(own)})
+  print("{s.box.all()} {s.line.in_order()} {s.pair.one.all()} {s.pair.two.all()}")
+  match s.maybe {
+    some(b) -> print(b.all())
+    none -> print("none")
+  }
+  match s.many["a"] {
+    some(b) -> print(b.all())
+    none -> print("none")
+  }
+  match Boxed(Box([Own(3)])) {
+    Boxed(b) -> print(b.all())
+    Nothing -> print("nothing")
+  }
+  print(Shelf().box.all().len())
+}

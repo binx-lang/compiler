@@ -1,0 +1,9 @@
+// A shared number doesn't go past the last Int in silence.
+
+import shared
+
+fn main() {
+  let n = shared.number(9_223_372_036_854_775_800)
+  print(n.add(7))
+  print(n.add(1))
+}

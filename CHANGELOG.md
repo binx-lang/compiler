@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`shared.number(0)`: one number that every process changes** ([docs](docs/stdlib.md#one-number-for-everybody)): `sold.add(1)` takes 8 ns and loses nobody's change; `swap(was, now)` is for a calculation of your own. And `time.now_ns()`, the steady clock in nanoseconds.
+- **Fixed: a type that asks something of its types can be a field** ([docs](docs/generics-and-interfaces.md)): with `type Box[K: Shown]`, a field `box: Box[Own]` was refused, saying that `Own` doesn't implement `Shown` when it does.
 - **Fixed: numbers where a Decimal is expected** ([docs](docs/language.md)): `let tax: Decimal = 0.05 + 0.09975`, `discount ?? 1.5 + 1`, `price * (0.1 + 0.2)` and `ready ? 0.5 : price` were refused as Floats. They are Decimals now, exact.
 - **A route whose `{slug}` was filled in by accident is refused** ([docs](docs/web.md)): with a variable called `slug`, `.get("/posts/{slug}", show)` in double quotes answered only that one address, and `req.param("slug")` was always missing. It's an error now when the function reads that part. A value in a path on purpose stays allowed.
 - **`"..."` and `'...'` can go on over several lines**, as in PHP, Ruby and Rust: the text is kept exactly as written. `"""` stays for text indented with the code, whose indentation is removed. A forgotten quote is still reported at the line where the text started. And `"/posts/{slug}"` in double quotes now says that a route's path goes in single quotes.
@@ -459,6 +461,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **Numbers in a shared table are written where they stand**: `put` over an Int, a Float or a Bool copies nothing (33 ns, 86 before), and `look` makes one value instead of two (`look`, then `write` with an end: 104 ns, 205 before).
+- **`time.now_ms()` on macOS** reads the processor's counter: 14 ns, 28 before.
 - **A call that can fail costs much less when it succeeds**: a `T!` that gives a type, a text, a list, a Map, `Bytes` or an enum takes no memory of its own (9 ns before, 2.6 now), and neither does a bare `!` (10 ns before, 1.6 now). A number, a Decimal or an optional still has its box.
 - **Texts made of short pieces are quicker**: `"{a},{b}"` takes 10 to 27% less time. A piece of a few bytes is copied without calling the system's library.
 - **Reading a field and using it later takes one step less**, on every system. In the tightest loops (one small method, called for each item of a list) that's 10% of the time.

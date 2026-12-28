@@ -751,7 +751,7 @@ type shared.Reads
   shared.Reads.hits: Int
   shared.Reads.misses: Int
 type shared.Table
-  shared.Table.inner: Channel[Slot[V]]
+  shared.Table.inner: Channel[Found[V]]
 fn shared.Table.get(self, key: K) -> V?
 fn shared.Table.peek(self, key: K) -> V?
 fn shared.Table.has(self, key: K) -> Bool
@@ -791,6 +791,13 @@ fn shared.Table.claim(self, key: K, who: Process, ms: Int) -> Int
 fn shared.Table.claimed(self, key: K) -> Claim?
 fn shared.Table.fill(self, key: K, value: V, life: Life, claim: Int) -> Filled
 fn shared.table[K: Key, V]() -> Table[K, V]
+type shared.Number
+  shared.Number.inner: Channel[Int]
+fn shared.Number.get(self) -> Int
+@ignorable fn shared.Number.set(self, n: Int) -> Int
+@ignorable fn shared.Number.add(self, n: Int) -> Int
+fn shared.Number.swap(self, was: Int, now: Int) -> Bool
+fn shared.number(first: Int) -> Number
 type sim.Node
   sim.Node.name: String
   sim.Node.id: Int
@@ -1074,6 +1081,7 @@ type time.RuleDay
 fn time.RuleDay.rule_local(self, year: Int) -> Int
 fn time.now() -> Time
 fn time.now_ms() -> Int
+fn time.now_ns() -> Int
 fn time.sleep(ms: Int)
 fn time.moment(ns: Int, like: Time) -> Time
 fn time.utc_moment(ns: Int) -> Time
