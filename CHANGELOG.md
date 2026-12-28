@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: numbers where a Decimal is expected** ([docs](docs/language.md)): `let tax: Decimal = 0.05 + 0.09975`, `discount ?? 1.5 + 1`, `price * (0.1 + 0.2)` and `ready ? 0.5 : price` were refused as Floats. They are Decimals now, exact.
 - **A route whose `{slug}` was filled in by accident is refused** ([docs](docs/web.md)): with a variable called `slug`, `.get("/posts/{slug}", show)` in double quotes answered only that one address, and `req.param("slug")` was always missing. It's an error now when the function reads that part. A value in a path on purpose stays allowed.
 - **`"..."` and `'...'` can go on over several lines**, as in PHP, Ruby and Rust: the text is kept exactly as written. `"""` stays for text indented with the code, whose indentation is removed. A forgotten quote is still reported at the line where the text started. And `"/posts/{slug}"` in double quotes now says that a route's path goes in single quotes.
 - **`binx check` shows the first mistake of every function** ([docs](docs/cli.md)), up to ten at once, and the editor shows them all. It stopped at the first one of the program, so five mistakes took five rounds.
@@ -458,6 +459,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **Texts made of short pieces are quicker**: `"{a},{b}"` takes 10 to 27% less time. A piece of a few bytes is copied without calling the system's library.
 - **Reading a field and using it later takes one step less**, on every system. In the tightest loops (one small method, called for each item of a list) that's 10% of the time.
 - **Calling a function costs much less** ([how](docs/development.md)): the smallest functions are written out where they're called, without `@inline`, and a function that only looks at a value borrows it instead of counting it. So do loops over lists. A function that calls nothing else skips looking at the stack's room and saving registers. 100 million calls of a small method took 350 ms, and take 91 (Rust: 60, Go: 34); of a medium one, 608 and 141 (Rust: 205, Go: 137). `if a > b { n += 100 }` is computed without a jump. Through an interface: 207 (Rust and Go: about 260).
 - **Dropping a big value no longer holds up the other processes** ([docs](docs/memory.md#big-values-are-freed-little-by-little)): a list of a million orders is freed little by little, between their turns. On one core, another process waited 11.8 ms; now 0.2 at most. A memory limit never stops a process for what it already let go of. `"processes": {"free_at_once": 4096}` in `binx.json` sets the size of a slice.

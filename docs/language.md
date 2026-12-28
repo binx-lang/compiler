@@ -822,7 +822,7 @@ print("total: {subtotal + gst + qst}")         // total: 68.65
 
 **The scale is kept.** `19.90` prints as `19.90`, `price * 3` as `59.70`, and JSON writes `19.90`. Comparisons ignore trailing zeros: `1.50 == 1.5` is `true`.
 
-**Mixing types.** `Decimal` never mixes with `Int` or `Float` silently. `price * qty` is an error; write `price * qty.to_decimal()`. A literal is fine: `price * 3`.
+**Mixing types.** `Decimal` never mixes with `Int` or `Float` silently. `price * qty` is an error; write `price * qty.to_decimal()`. A literal is fine: `price * 3`, `ready ? 0.5 : price`. So is a calculation of literals with a decimal point in it: `let tax: Decimal = 0.05 + 0.09975` is exact, with no `Float` on the way. `1 / 4` stays a division of whole numbers, which is 0: write `1.0 / 4`.
 
 | Method | Result |
 |---|---|

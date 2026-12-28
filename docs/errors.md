@@ -5458,6 +5458,62 @@ error: the value of `x` must be Float, but this is Int
   = help: `n.to_float()`
 ```
 
+### the default after `??` must be Decimal, but this is Int
+
+```binx
+fn main() {
+  let discount: Decimal? = none
+  print("{discount ?? 1 / 4}")
+}
+```
+
+```text
+error: the default after `??` must be Decimal, but this is Int
+ --> app.bx:3:23
+  |
+3 |   print("{discount ?? 1 / 4}")
+  |                       ^^^^^
+  = help: `value.to_decimal()`
+```
+
+### the default after `??` must be Decimal, but this is Float
+
+```binx
+fn main() {
+  let discount: Decimal? = none
+  let half = 0.5
+  print("{discount ?? half + 1}")
+}
+```
+
+```text
+error: the default after `??` must be Decimal, but this is Float
+ --> app.bx:4:23
+  |
+4 |   print("{discount ?? half + 1}")
+  |                       ^^^^^^^^
+  = help: BinX never converts types on its own: convert the value, or change the declared type to Float
+```
+
+### the branches of this `if` have different types: Float and Decimal
+
+```binx
+fn main() {
+  let price: Decimal = 2.0
+  let half = 0.5
+  print("{price > 1 ? half : price}")
+}
+```
+
+```text
+error: the branches of this `if` have different types: Float and Decimal
+ --> app.bx:4:11
+  |
+4 |   print("{price > 1 ? half : price}")
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: every branch must give a value of the same type: convert one of them (text from a number: "{n}"; a number from text: `s.to_int()`)
+```
+
 ### the value of `x` must be Decimal, but this is Int
 
 ```binx

@@ -1,0 +1,38 @@
+// A calculation of numbers only, where a Decimal is expected, is a Decimal:
+// exact, and not a Float that is refused.
+type P {
+  d: Decimal
+}
+
+fn take(d: Decimal) -> Decimal {
+  d
+}
+
+fn main() {
+  let none_yet: Decimal? = none
+  let x: Decimal = 2.0
+  print("{none_yet ?? 1.5 + 1} {none_yet ?? -(0.1 + 0.2)} {none_yet ?? 0.5}")
+  let sum: Decimal = 0.1 + 0.2
+  print("{sum} {take(0.1 + 0.2)} {P(0.1 * 3).d} {x * (0.1 + 0.2)} {x + 0.1 * 3} {(1.5 - 1) * x}")
+  let several: List[Decimal] = [0.1 + 0.2, 1, 7.5 / 2]
+  print("{several[0]} {several[1]} {several[2]} {true ? 0.1 + 0.2 : x} {sum == 0.1 + 0.2} {0.1 + 0.2 == sum}")
+  let named = {"tax": 0.05 + 0.09975, "none": x}
+  print("{named["tax"] ?? x}")
+  let nothing: Float? = none
+  print("{nothing ?? 0.5 + 1} {0.1 + 0.2}")
+
+  // The sides of an `if`, and the arms of a `match`.
+  let half = 0.5
+  let city = "Laval"
+  print("{x > 1 ? 0.5 : x} {x > 5 ? x : 3} {x > 5 ? half : 3}")
+  let rate = match city {
+    "Montreal" -> x
+    "Laval" -> 0.05 + 0.09975
+    _ -> 0
+  }
+  let weight = match city {
+    "Laval" -> 2
+    _ -> half
+  }
+  print("{rate} {weight}")
+}
