@@ -1,0 +1,111 @@
+/*
+  `find(id) ?? 0`, where `find` can answer "nothing there" (none) and can also
+  fail: the default is only for nothing there. A failure took it too, so a
+  database that was down looked like a customer without a discount.
+*/
+
+fn find(id: Int) -> Int?! {
+  if id == 0 {
+    return Unavailable("the database is down")
+  }
+  if id == 1 {
+    return 15
+  }
+  none
+}
+
+fn name(id: Int) -> String?! {
+  let found = find(id)
+  match found {
+    some(n) -> "customer {n}"
+    none -> none
+  }
+}
+
+// The failure passes up, wherever the `??` stands.
+fn price(id: Int) -> Int! {
+  100 - (find(id) ?? 0)
+}
+
+fn said(id: Int) -> String! {
+  "{name(id) ?? "nobody"}, {find(id) ?? -1}"
+}
+
+fn first(ids: List[Int]) -> Int! {
+  var sum = 0
+  for id in ids {
+    sum += find(id) ?? 1000
+  }
+  sum
+}
+
+fn chained(id: Int) -> Int! {
+  let other: Int? = 7
+  find(id) ?? (other ?? 0)
+}
+
+// Kept in a variable first, or chosen by an `if`.
+fn kept(id: Int) -> Int! {
+  let r: Int?! = find(id)
+  r ?? 0
+}
+
+fn chosen(id: Int) -> Int! {
+  (if id > 5 { find(2) } else { find(id) }) ?? 0
+}
+
+// The default is only worked out when it's needed.
+fn loud() -> Int {
+  print("  (the default)")
+  0
+}
+
+fn lazy(id: Int) -> Int! {
+  find(id) ?? loud()
+}
+
+// Handled here, in a function that can't fail.
+fn or_zero(id: Int) -> Int {
+  let found = find(id) catch e {
+    print("  {e.message}")
+    none
+  }
+  found ?? 0
+}
+
+// Only a failure, nothing that may be missing: `??` is for the failure.
+fn read(id: Int) -> String! {
+  if id == 0 {
+    return NotFound("no file")
+  }
+  "text"
+}
+
+fn show(label: String, r: Int!) {
+  match r {
+    ok(n) -> print("{label}: {n}")
+    err(Unavailable) -> print("{label}: unavailable")
+    err(e) -> print("{label}: {e.message}")
+  }
+}
+
+fn main() {
+  for id in [1, 2, 0] {
+    print("== {id}")
+    show("price", price(id))
+    show("chained", chained(id))
+    show("kept", kept(id))
+    show("chosen", chosen(id))
+    show("lazy", lazy(id))
+    print("or_zero: {or_zero(id)}")
+    print("said: {said(id) catch e { "failed, {e.message}" }}")
+    print("read: {read(id) ?? "empty"}")
+  }
+  show("first", first([1, 2, 1]))
+  show("first", first([1, 0, 2]))
+  let inside = fn(id: Int) -> Int! {
+    find(id) ?? 3
+  }
+  show("inside", inside(2))
+  show("inside", inside(0))
+}

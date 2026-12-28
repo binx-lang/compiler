@@ -1,0 +1,19 @@
+host: [a:80]
+HOST: [a:80]
+x-a: [two]
+X-A: [two]
+X-AB: [longer]
+x-abc: -
+x: -
+empty: []
+spaces: []
+last: [z]
+body: -
+: -
+Host: a: -
+host:: -
+GET /orders HTTP/1.1: -
+a-name-that-is-longer-than-all-that-is-left-of-the-request: -
+[1] [2] -
+-
+18000 the same

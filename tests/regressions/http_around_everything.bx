@@ -1,0 +1,52 @@
+/*
+  What stands `around` routes also sees the requests that no route takes: a
+  404, a 405, and a browser's question before a request (OPTIONS). It didn't, so
+  a header for every answer was missing from those. A `before` check is only for
+  routes: a login must not stop that question.
+*/
+
+import http
+
+fn menu(_req: http.Request) -> http.Response! {
+  http.text("menu")
+}
+
+fn seen(req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
+  let res = next(req)
+  res.with_header("X-Seen", "{req.method} {req.route}")
+}
+
+fn inner(req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
+  let res = next(req)
+  res.with_header("X-Inner", "yes")
+}
+
+fn closed(_req: http.Request) -> ! {
+  return Unauthorized("log in first")
+}
+
+fn ask(app: http.Routes, method: String, path: String) {
+  let res = app.answer(http.incoming(method, path))
+  print("{method} {path}: {res.code} seen={res.header_of("X-Seen") ?? "-"} inner={res.header_of("X-Inner") ?? "-"} allow={res.header_of("Allow") ?? "-"}")
+}
+
+fn main() {
+  let admin = http.routes().delete("/orders", menu).around(inner).before(closed)
+  let app = http.routes().get("/menu", menu).group("/admin", admin).around(seen)
+  for a in [app, app.in_order()] {
+    ask(a, "GET", "/menu")
+    ask(a, "GET", "/nothing")
+    ask(a, "POST", "/menu")
+    ask(a, "OPTIONS", "/menu")
+
+    // The address is the group's, so what is around the group sees it too, and
+    // its check doesn't stop it.
+    ask(a, "OPTIONS", "/admin/orders")
+    ask(a, "GET", "/admin/orders")
+    ask(a, "DELETE", "/admin/orders")
+  }
+
+  // A wrap that answers by itself does so for an address without a route too.
+  let shut = http.routes().get("/menu", menu).around(fn(req, next) => http.text("closed").status(503))
+  ask(shut, "GET", "/nothing")
+}

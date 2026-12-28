@@ -11,6 +11,7 @@ mod audit;
 mod behaviour;
 mod bench;
 mod calc;
+mod casetable;
 mod check;
 mod child;
 mod closures;
@@ -472,6 +473,8 @@ struct Compiled {
     /// Your functions' symbols and their BinX names (`bx_money__split`,
     /// `money.split`), for `binx profile`.
     names: Vec<(String, String)>,
+    /// The loops LLVM doesn't compile, for `binx profile`.
+    slow_loops: Vec<profile::SlowLoop>,
     /// The C code that comes with it (src/native.rs).
     natives: Vec<native::Library>,
 }
@@ -830,7 +833,10 @@ fn for_the_check(a: &ast::Attr) -> bool {
 /// is fast is its own business.
 const SPEED_HINTS: [&str; 3] = ["inline", "noinline", "cold"];
 
-fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
+/// `ship`: for `binx build`, which lists everything. The others leave out the
+/// sandbox: every new project has one, it only makes the program safer, and
+/// what comes first on the screen should be the program's own.
+fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -> Vec<String> {
     let mut lines = Vec::new();
     if !sanitize().is_empty() {
         lines.push(format!(
@@ -931,7 +937,7 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             ));
         }
     }
-    if let Some(sb) = &l.sandbox {
+    if let Some(sb) = l.sandbox.as_ref().filter(|_| ship || l.critical.is_some()) {
         let mut can = vec![if sb.network {
             "the network"
         } else {
@@ -1006,8 +1012,8 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
     lines
 }
 
-fn print_settings(l: &Loaded, strict: bool, profile: Option<&str>) {
-    let lines = settings_lines(l, strict, profile);
+fn print_settings(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) {
+    let lines = settings_lines(l, strict, profile, ship);
     if !lines.is_empty() {
         eprintln!("settings:");
         for x in lines {
@@ -1092,7 +1098,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     // `--profile` wins over binx.json's.
     let profile = opts.profile.or(l.profile);
     if !opts.quiet {
-        print_settings(&l, opts.strict, profile);
+        print_settings(&l, opts.strict, profile, opts.release);
     }
     let profile = profile.filter(|p| *p != "safe" && !opts.strict);
     // Your own `@unchecked` settings, before the profile adds its own (for
@@ -1252,7 +1258,19 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             ir
         }
     });
-    let names = prog
+    // What `binx profile` says about the loops of your functions.
+    let slow_loops = outlined
+        .left
+        .iter()
+        .filter(|l| opts.profiling && !std_names.contains(&l.module.as_str()))
+        .map(|l| profile::SlowLoop {
+            sym: l.sym.trim_start_matches('_').to_string(),
+            place: sm.file_line(l.at.start),
+            why: sm.file_line(l.why.start).1,
+            code: profile::one_line(sm.text(l.why)),
+        })
+        .collect();
+    let names: Vec<(String, String)> = prog
         .funcs
         .iter()
         .filter(|f| !f.is_extern)
@@ -1297,6 +1315,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         flags: flags.join(", "),
         profiling: opts.profiling,
         names,
+        slow_loops,
         natives,
     }
 }
@@ -3496,7 +3515,7 @@ fn work() {
                     l.unused
                         .retain(|u| l.sm.file_line(u.diag.span.start).0 != wrapper);
                 }
-                print_settings(&l, false, l.profile);
+                print_settings(&l, false, l.profile, false);
                 enforce_rules(&l);
                 if !l.unused.is_empty() {
                     report_unused(&l, &file);

@@ -1,0 +1,9 @@
+// More milliseconds than a time can hold.
+// test-panic: 9223372036855 milliseconds since 1970 is outside the times BinX can hold
+
+import time
+
+fn main() {
+  print(time.from_unix_ms(9_223_372_036_854).iso())
+  print(time.from_unix_ms(9_223_372_036_855).iso())
+}

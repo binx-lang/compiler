@@ -1,0 +1,347 @@
+/*
+  Descriptors: what a .proto file says, read from protobuf's own bytes.
+*/
+
+import base64
+import protocols.h2
+
+type Varint {
+  value: Int
+  next: Int
+}
+
+private fn read_varint(b: Bytes, at: Int) -> Varint {
+  var v = 0
+  var shift = 0
+  var i = at
+  while i < b.len() and shift < 64 {
+    let x = b.byte(i)
+    v = v | (x & 127) << shift
+    i += 1
+    if x < 128 {
+      return Varint(v, i)
+    }
+    shift += 7
+  }
+  Varint(0, -1)
+}
+
+/*
+  The descriptors of gRPC's own grpc/health/v1/health.proto and
+  grpc/reflection/v1/reflection.proto (Apache-2.0, from grpc/grpc-proto),
+  so reflection describes these services too. Made with
+  `protoc --descriptor_set_out`; see NOTICE.
+*/
+fn health_descriptor() -> Bytes {
+  base64.decode(
+    "ChtncnBjL2hlYWx0aC92MS9oZWFsdGgucHJvdG8SDmdycGMuaGVhbHRoLnYxIi4KEkhlYWx0aENoZWNrUmVxdWVzdB" +
+    "IYCgdzZXJ2aWNlGAEgASgJUgdzZXJ2aWNlIrEBChNIZWFsdGhDaGVja1Jlc3BvbnNlEkkKBnN0YXR1cxgBIAEoDjIx" +
+    "LmdycGMuaGVhbHRoLnYxLkhlYWx0aENoZWNrUmVzcG9uc2UuU2VydmluZ1N0YXR1c1IGc3RhdHVzIk8KDVNlcnZpbm" +
+    "dTdGF0dXMSCwoHVU5LTk9XThAAEgsKB1NFUlZJTkcQARIPCgtOT1RfU0VSVklORxACEhMKD1NFUlZJQ0VfVU5LTk9X" +
+    "ThADIhMKEUhlYWx0aExpc3RSZXF1ZXN0IsQBChJIZWFsdGhMaXN0UmVzcG9uc2USTAoIc3RhdHVzZXMYASADKAsyMC" +
+    "5ncnBjLmhlYWx0aC52MS5IZWFsdGhMaXN0UmVzcG9uc2UuU3RhdHVzZXNFbnRyeVIIc3RhdHVzZXMaYAoNU3RhdHVz" +
+    "ZXNFbnRyeRIQCgNrZXkYASABKAlSA2tleRI5CgV2YWx1ZRgCIAEoCzIjLmdycGMuaGVhbHRoLnYxLkhlYWx0aENoZW" +
+    "NrUmVzcG9uc2VSBXZhbHVlOgI4ATL9AQoGSGVhbHRoElAKBUNoZWNrEiIuZ3JwYy5oZWFsdGgudjEuSGVhbHRoQ2hl" +
+    "Y2tSZXF1ZXN0GiMuZ3JwYy5oZWFsdGgudjEuSGVhbHRoQ2hlY2tSZXNwb25zZRJNCgRMaXN0EiEuZ3JwYy5oZWFsdG" +
+    "gudjEuSGVhbHRoTGlzdFJlcXVlc3QaIi5ncnBjLmhlYWx0aC52MS5IZWFsdGhMaXN0UmVzcG9uc2USUgoFV2F0Y2gS" +
+    "Ii5ncnBjLmhlYWx0aC52MS5IZWFsdGhDaGVja1JlcXVlc3QaIy5ncnBjLmhlYWx0aC52MS5IZWFsdGhDaGVja1Jlc3" +
+    "BvbnNlMAFCcAoRaW8uZ3JwYy5oZWFsdGgudjFCC0hlYWx0aFByb3RvUAFaLGdvb2dsZS5nb2xhbmcub3JnL2dycGMv" +
+    "aGVhbHRoL2dycGNfaGVhbHRoX3YxogIMR3JwY0hlYWx0aFYxqgIOR3JwYy5IZWFsdGguVjFiBnByb3RvMw=="
+  ) ?? h2.empty()
+}
+
+fn reflection_descriptor() -> Bytes {
+  base64.decode(
+    "CiNncnBjL3JlZmxlY3Rpb24vdjEvcmVmbGVjdGlvbi5wcm90bxISZ3JwYy5yZWZsZWN0aW9uLnYxIvMCChdTZXJ2ZX" +
+    "JSZWZsZWN0aW9uUmVxdWVzdBISCgRob3N0GAEgASgJUgRob3N0EioKEGZpbGVfYnlfZmlsZW5hbWUYAyABKAlIAFIO" +
+    "ZmlsZUJ5RmlsZW5hbWUSNgoWZmlsZV9jb250YWluaW5nX3N5bWJvbBgEIAEoCUgAUhRmaWxlQ29udGFpbmluZ1N5bW" +
+    "JvbBJiChlmaWxlX2NvbnRhaW5pbmdfZXh0ZW5zaW9uGAUgASgLMiQuZ3JwYy5yZWZsZWN0aW9uLnYxLkV4dGVuc2lv" +
+    "blJlcXVlc3RIAFIXZmlsZUNvbnRhaW5pbmdFeHRlbnNpb24SQgodYWxsX2V4dGVuc2lvbl9udW1iZXJzX29mX3R5cG" +
+    "UYBiABKAlIAFIZYWxsRXh0ZW5zaW9uTnVtYmVyc09mVHlwZRIlCg1saXN0X3NlcnZpY2VzGAcgASgJSABSDGxpc3RT" +
+    "ZXJ2aWNlc0IRCg9tZXNzYWdlX3JlcXVlc3QiZgoQRXh0ZW5zaW9uUmVxdWVzdBInCg9jb250YWluaW5nX3R5cGUYAS" +
+    "ABKAlSDmNvbnRhaW5pbmdUeXBlEikKEGV4dGVuc2lvbl9udW1iZXIYAiABKAVSD2V4dGVuc2lvbk51bWJlciKuBAoY" +
+    "U2VydmVyUmVmbGVjdGlvblJlc3BvbnNlEh0KCnZhbGlkX2hvc3QYASABKAlSCXZhbGlkSG9zdBJWChBvcmlnaW5hbF" +
+    "9yZXF1ZXN0GAIgASgLMisuZ3JwYy5yZWZsZWN0aW9uLnYxLlNlcnZlclJlZmxlY3Rpb25SZXF1ZXN0Ug9vcmlnaW5h" +
+    "bFJlcXVlc3QSZgoYZmlsZV9kZXNjcmlwdG9yX3Jlc3BvbnNlGAQgASgLMiouZ3JwYy5yZWZsZWN0aW9uLnYxLkZpbG" +
+    "VEZXNjcmlwdG9yUmVzcG9uc2VIAFIWZmlsZURlc2NyaXB0b3JSZXNwb25zZRJyCh5hbGxfZXh0ZW5zaW9uX251bWJl" +
+    "cnNfcmVzcG9uc2UYBSABKAsyKy5ncnBjLnJlZmxlY3Rpb24udjEuRXh0ZW5zaW9uTnVtYmVyUmVzcG9uc2VIAFIbYW" +
+    "xsRXh0ZW5zaW9uTnVtYmVyc1Jlc3BvbnNlEl8KFmxpc3Rfc2VydmljZXNfcmVzcG9uc2UYBiABKAsyJy5ncnBjLnJl" +
+    "ZmxlY3Rpb24udjEuTGlzdFNlcnZpY2VSZXNwb25zZUgAUhRsaXN0U2VydmljZXNSZXNwb25zZRJKCg5lcnJvcl9yZX" +
+    "Nwb25zZRgHIAEoCzIhLmdycGMucmVmbGVjdGlvbi52MS5FcnJvclJlc3BvbnNlSABSDWVycm9yUmVzcG9uc2VCEgoQ" +
+    "bWVzc2FnZV9yZXNwb25zZSJMChZGaWxlRGVzY3JpcHRvclJlc3BvbnNlEjIKFWZpbGVfZGVzY3JpcHRvcl9wcm90bx" +
+    "gBIAMoDFITZmlsZURlc2NyaXB0b3JQcm90byJqChdFeHRlbnNpb25OdW1iZXJSZXNwb25zZRIkCg5iYXNlX3R5cGVf" +
+    "bmFtZRgBIAEoCVIMYmFzZVR5cGVOYW1lEikKEGV4dGVuc2lvbl9udW1iZXIYAiADKAVSD2V4dGVuc2lvbk51bWJlci" +
+    "JUChNMaXN0U2VydmljZVJlc3BvbnNlEj0KB3NlcnZpY2UYASADKAsyIy5ncnBjLnJlZmxlY3Rpb24udjEuU2Vydmlj" +
+    "ZVJlc3BvbnNlUgdzZXJ2aWNlIiUKD1NlcnZpY2VSZXNwb25zZRISCgRuYW1lGAEgASgJUgRuYW1lIlMKDUVycm9yUm" +
+    "VzcG9uc2USHQoKZXJyb3JfY29kZRgBIAEoBVIJZXJyb3JDb2RlEiMKDWVycm9yX21lc3NhZ2UYAiABKAlSDGVycm9y" +
+    "TWVzc2FnZTKJAQoQU2VydmVyUmVmbGVjdGlvbhJ1ChRTZXJ2ZXJSZWZsZWN0aW9uSW5mbxIrLmdycGMucmVmbGVjdG" +
+    "lvbi52MS5TZXJ2ZXJSZWZsZWN0aW9uUmVxdWVzdBosLmdycGMucmVmbGVjdGlvbi52MS5TZXJ2ZXJSZWZsZWN0aW9u" +
+    "UmVzcG9uc2UoATABQmYKFWlvLmdycGMucmVmbGVjdGlvbi52MUIVU2VydmVyUmVmbGVjdGlvblByb3RvUAFaNGdvb2" +
+    "dsZS5nb2xhbmcub3JnL2dycGMvcmVmbGVjdGlvbi9ncnBjX3JlZmxlY3Rpb25fdjFiBnByb3RvMw=="
+  ) ?? h2.empty()
+}
+
+/*
+  What reflection answers from: every file's descriptor (a serialized
+  google.protobuf.FileDescriptorProto), its name, the files it imports,
+  and the full names it declares (messages, enums, services, methods) and
+  the extensions it adds.
+*/
+type ReflectFile {
+  name: String
+  bytes: Bytes
+  imports: List[String]
+  symbols: List[String]
+  // Extended message (full name), field number: for extension lookups.
+  extendees: List[String]
+  numbers: List[Int]
+}
+
+type Reflection {
+  files: List[ReflectFile]
+  services: List[String]
+}
+
+fn reflection_files(descriptors: List[Bytes]) -> Reflection! {
+  var files: List[ReflectFile] = []
+  var services: List[String] = []
+  for d in descriptors {
+    let f = read_file_descriptor(d)?
+    files.push(f)
+  }
+  // The services, in the order the files declare them.
+  for d in descriptors {
+    for name in file_services(d)? {
+      services.push(name)
+    }
+  }
+  Reflection(files, services)
+}
+
+// One field of a protobuf message, as read.
+type PbField {
+  number: Int
+  wire: Int
+  value: Int
+  bytes: Bytes
+  next: Int
+}
+
+// The field at `at`; next is -1 when it's broken.
+private fn pb_field(b: Bytes, at: Int) -> PbField {
+  let bad = PbField(0, 0, 0, h2.empty(), -1)
+  let key = read_varint(b, at)
+  if key.next < 0 {
+    return bad
+  }
+  let wire = key.value & 7
+  let number = key.value >> 3
+  if wire == 0 {
+    let v = read_varint(b, key.next)
+    if v.next < 0 {
+      return bad
+    }
+    return PbField(number, wire, v.value, h2.empty(), v.next)
+  }
+  if wire == 2 {
+    let n = read_varint(b, key.next)
+    if n.next < 0 or n.value < 0 or n.next + n.value > b.len() {
+      return bad
+    }
+    return PbField(number, wire, 0, b.slice(n.next, n.next + n.value), n.next + n.value)
+  }
+  if wire == 1 and key.next + 8 <= b.len() {
+    return PbField(number, wire, 0, h2.empty(), key.next + 8)
+  }
+  if wire == 5 and key.next + 4 <= b.len() {
+    return PbField(number, wire, 0, h2.empty(), key.next + 4)
+  }
+  bad
+}
+
+// Every field of a message; fails when it's broken.
+fn pb_fields(b: Bytes, what: String) -> List[PbField]! {
+  var out: List[PbField] = []
+  var at = 0
+  while at < b.len() {
+    let f = pb_field(b, at)
+    if f.next < 0 {
+      return Invalid("a broken {what}")
+    }
+    out.push(f)
+    at = f.next
+  }
+  out
+}
+
+fn pb_text(b: Bytes) -> String {
+  b.to_string() ?? ""
+}
+
+private fn read_file_descriptor(d: Bytes) -> ReflectFile! {
+  var name = ""
+  var package = ""
+  var imports: List[String] = []
+  let fields = pb_fields(d, "file descriptor")?
+  for f in fields {
+    if f.number == 1 and f.wire == 2 {
+      name = pb_text(f.bytes)
+    } else if f.number == 2 and f.wire == 2 {
+      package = pb_text(f.bytes)
+    } else if f.number == 3 and f.wire == 2 {
+      imports.push(pb_text(f.bytes))
+    }
+  }
+  if name == "" {
+    return Invalid("a file descriptor without its file's name")
+  }
+  let prefix = if package == "" { "" } else { "{package}." }
+  var found = Found()
+  for f in fields {
+    if f.wire != 2 {
+      continue
+    }
+    if f.number == 4 {
+      found.message(f.bytes, prefix)
+    } else if f.number == 5 {
+      found.add(prefix + named(f.bytes)?)
+    } else if f.number == 6 {
+      let service = prefix + named(f.bytes)?
+      found.add(service)
+      for m in pb_fields(f.bytes, "service")? {
+        if m.number == 2 and m.wire == 2 {
+          found.add("{service}.{named(m.bytes)?}")
+        }
+      }
+    } else if f.number == 7 {
+      found.extension(f.bytes, prefix)
+    }
+  }
+  if found.problem != "" {
+    return Invalid(found.problem)
+  }
+  ReflectFile(name, d, imports, found.symbols, found.extendees, found.numbers)
+}
+
+// The `name` (field 1) of a descriptor.
+private fn named(b: Bytes) -> String! {
+  for f in pb_fields(b, "descriptor")? {
+    if f.number == 1 and f.wire == 2 {
+      return pb_text(f.bytes)
+    }
+  }
+  Invalid("a descriptor without a name")
+}
+
+// The full names a file declares, and its extensions.
+type Found {
+  symbols: List[String] = []
+  extendees: List[String] = []
+  numbers: List[Int] = []
+  problem: String = ""
+
+  var fn add(self, name: String) {
+    self.symbols.push(name)
+  }
+
+  // A message, its nested messages and enums, and its extensions.
+  var fn message(self, b: Bytes, prefix: String) {
+    let full = match named(b) {
+      ok(n) -> prefix + n
+      err(e) -> {
+        self.problem = e.message
+        return
+      }
+    }
+    self.symbols.push(full)
+    // `named` read every field already: they read.
+    for f in pb_fields(b, "message") ?? [] {
+      if f.wire != 2 {
+        continue
+      }
+      if f.number == 3 {
+        self.message(f.bytes, "{full}.")
+      } else if f.number == 4 {
+        match named(f.bytes) {
+          ok(n) -> self.symbols.push("{full}.{n}")
+          err(e) -> self.problem = e.message
+        }
+      } else if f.number == 6 {
+        self.extension(f.bytes, "{full}.")
+      }
+    }
+  }
+
+  // An extension field: its full name, what it extends, and its number.
+  var fn extension(self, b: Bytes, prefix: String) {
+    var extendee = ""
+    var number = 0
+    var name = ""
+    let fields = match pb_fields(b, "extension") {
+      ok(x) -> x
+      err(e) -> {
+        self.problem = e.message
+        return
+      }
+    }
+    for f in fields {
+      if f.number == 1 and f.wire == 2 {
+        name = pb_text(f.bytes)
+      } else if f.number == 2 and f.wire == 2 {
+        extendee = pb_text(f.bytes)
+      } else if f.number == 3 and f.wire == 0 {
+        number = f.value
+      }
+    }
+    if extendee.starts_with(".") {
+      extendee = extendee.slice(1, extendee.len())
+    }
+    self.symbols.push(prefix + name)
+    self.extendees.push(extendee)
+    self.numbers.push(number)
+  }
+}
+
+private fn file_services(d: Bytes) -> List[String]! {
+  var package = ""
+  var out: List[String] = []
+  let fields = pb_fields(d, "file descriptor")?
+  for f in fields {
+    if f.number == 2 and f.wire == 2 {
+      package = pb_text(f.bytes)
+    }
+  }
+  for f in fields {
+    if f.number == 6 and f.wire == 2 {
+      out.push(if package == "" { named(f.bytes)? } else { "{package}.{named(f.bytes)?}" })
+    }
+  }
+  out
+}
+
+private fn pb_varint(v: Int) -> Bytes {
+  var out: List[Int] = []
+  var x = v
+  while true {
+    if x >= 0 and x < 128 {
+      out.push(x)
+      break
+    }
+    out.push((x & 127) | 128)
+    // A logical shift, so negative numbers end too (in 10 bytes).
+    x = (x >> 7) & 144115188075855871
+  }
+  Bytes.from_list(out) ?? h2.empty()
+}
+
+fn pb_bytes(number: Int, b: Bytes) -> Bytes {
+  pb_varint(number << 3 | 2) + pb_varint(b.len()) + b
+}
+
+fn pb_string(number: Int, text: String) -> Bytes {
+  pb_bytes(number, text.to_bytes())
+}
+
+fn pb_int(number: Int, v: Int) -> Bytes {
+  pb_varint(number << 3) + pb_varint(v)
+}

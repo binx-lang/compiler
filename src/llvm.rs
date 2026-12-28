@@ -40,7 +40,7 @@ use std::fmt::Write;
 
 use crate::ast::*;
 use crate::check::{symbol, Callee, Checked, Type};
-use crate::diag::SourceMap;
+use crate::diag::{SourceMap, Span};
 
 /// The `math` module's C functions (runtime/float.c) and the C library
 /// function each wraps: compute functions call the library directly.
@@ -186,21 +186,18 @@ impl K {
 
     fn of_te(t: &TypeExpr) -> Option<K> {
         match t {
-            TypeExpr::Named(n, _) if n == "Int" => Some(K::Int),
-            TypeExpr::Named(n, _) if n == "Bool" => Some(K::Bool),
-            TypeExpr::Named(n, _) if n == "Float" => Some(K::Float),
-            TypeExpr::Named(n, _) if n == "Decimal" => Some(K::Dec),
-            TypeExpr::Named(n, _) if n == "String" || n == "Bytes" => Some(K::Str),
-            TypeExpr::List(i, _) if matches!(&**i, TypeExpr::Named(n, _) if n == "Byte") => {
-                Some(K::List(Item::Byte))
-            }
+            TypeExpr::List(i, _) if i.plain() == Some(Type::Byte) => Some(K::List(Item::Byte)),
             TypeExpr::List(i, _) => match K::of_te(i)? {
                 K::Int => Some(K::List(Item::Int)),
                 K::Bool => Some(K::List(Item::Bool)),
                 K::Float => Some(K::List(Item::Float)),
                 K::List(_) | K::Str | K::Dec => None,
             },
-            _ => None,
+            // (One byte alone is an Int.)
+            _ => match t.plain()? {
+                Type::Byte => Some(K::Int),
+                t => K::of_type(&t),
+            },
         }
     }
 
@@ -438,11 +435,16 @@ enum Var {
 struct Scan<'a> {
     chk: &'a Checked,
     calls: Vec<String>,
+    /// Where each of `calls` is made.
+    places: Vec<Span>,
     scopes: Vec<HashMap<String, Var>>,
     loop_depth: usize,
     ret: Option<K>,
     /// Functions known to return a list (fresh, owned by the caller).
     list_fns: &'a HashSet<String>,
+    /// The first thing refused, for `binx profile`. The scan goes from the
+    /// outside in and stops at once, so it's the innermost piece of code.
+    refused: Option<Span>,
 }
 
 impl Scan<'_> {
@@ -535,6 +537,14 @@ impl Scan<'_> {
     }
 
     fn stmt(&mut self, s: &Stmt) -> bool {
+        let ok = self.takes_stmt(s);
+        if !ok {
+            self.refused.get_or_insert(s.span);
+        }
+        ok
+    }
+
+    fn takes_stmt(&mut self, s: &Stmt) -> bool {
         match &s.kind {
             StmtKind::Let {
                 name, value, ty, ..
@@ -628,6 +638,14 @@ impl Scan<'_> {
     }
 
     fn expr(&mut self, e: &Expr) -> bool {
+        let ok = self.takes(e);
+        if !ok {
+            self.refused.get_or_insert(e.span);
+        }
+        ok
+    }
+
+    fn takes(&mut self, e: &Expr) -> bool {
         // A value changed on its way (boxed, wrapped as a result...) is
         // left to the native back end.
         if self.chk.wrap[e.id]
@@ -774,6 +792,7 @@ impl Scan<'_> {
             }
         }
         self.calls.push(sym.clone());
+        self.places.push(e.span);
         args.iter()
             .all(|a| a.name.is_none() && arg_ok(self, &a.value))
     }
@@ -1037,7 +1056,8 @@ fn signature(f: &Func) -> Option<(Vec<K>, Option<K>)> {
 }
 
 fn scan<'a>(f: &Func, chk: &'a Checked, list_fns: &'a HashSet<String>) -> Option<Vec<String>> {
-    scan_with(f, chk, list_fns, &HashSet::new())
+    let (calls, _) = scan_with(f, chk, list_fns, &HashSet::new()).ok()?;
+    Some(calls)
 }
 
 /// The most statements a function (or loop) can have and still go through
@@ -1048,17 +1068,18 @@ fn scan<'a>(f: &Func, chk: &'a Checked, list_fns: &'a HashSet<String>) -> Option
 /// through BinX's own back end, whose time grows with the size.
 const MAX_LLVM_STMTS: usize = 10_000;
 
-/// `scan`, where the list parameters named in `muts` may have items written.
+/// `scan`, where the list parameters named in `muts` may have items written:
+/// the functions it calls and where, or the code that LLVM can't take.
 fn scan_with<'a>(
     f: &Func,
     chk: &'a Checked,
     list_fns: &'a HashSet<String>,
     muts: &HashSet<String>,
-) -> Option<Vec<String>> {
+) -> Result<(Vec<String>, Vec<Span>), Span> {
     if stmt_count(&f.body) > MAX_LLVM_STMTS {
-        return None;
+        return Err(f.name_span);
     }
-    let (params, ret) = signature(f)?;
+    let (params, ret) = signature(f).ok_or(f.name_span)?;
     let mut top = HashMap::new();
     for (p, k) in f.params.iter().zip(&params) {
         top.insert(
@@ -1074,12 +1095,18 @@ fn scan_with<'a>(
     let mut s = Scan {
         chk,
         calls: Vec::new(),
+        places: Vec::new(),
         scopes: vec![top],
         loop_depth: 0,
         ret,
         list_fns,
+        refused: None,
     };
-    s.block(&f.body).then_some(s.calls)
+    if s.block(&f.body) {
+        Ok((s.calls, s.places))
+    } else {
+        Err(s.refused.unwrap_or(f.name_span))
+    }
 }
 
 /// The functions LLVM compiles, by symbol.
@@ -1134,8 +1161,11 @@ pub fn outlines(
         .map(func_sym)
         .collect();
     crate::outline::find(prog, chk, compute, &|f, muts| {
-        scan_with(f, chk, &list_fns, muts)
-            .is_some_and(|calls| calls.iter().all(|c| compute.contains(c)))
+        let (calls, places) = scan_with(f, chk, &list_fns, muts)?;
+        match calls.iter().position(|c| !compute.contains(c)) {
+            Some(i) => Err(places[i]),
+            None => Ok(()),
+        }
     })
 }
 
@@ -1573,7 +1603,7 @@ fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
         let sym = func_sym(f);
         let int_only = !opaque.contains(&sym) && !f.is_extern;
         for (i, p) in f.params.iter().enumerate() {
-            let int = matches!(&p.ty, crate::ast::TypeExpr::Named(n, _) if n == "Int");
+            let int = p.ty.plain() == Some(Type::Int);
             bits.insert((sym.clone(), i), if int && int_only { 0 } else { 64 });
         }
     }

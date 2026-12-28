@@ -1,5 +1,6 @@
 // Time zones, checked against Go's time package (LoadLocation, In, Date,
-// AddDate) for the same zones and moments: every line is what Go prints.
+// AddDate) for the same zones and moments: every line is what Go prints,
+// but the three with an hour the clocks skip or repeat (see changes.bx).
 import time
 
 fn iso(t: time.Time) -> String {

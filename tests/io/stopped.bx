@@ -5,7 +5,10 @@ import process
 import time
 
 fn waits(got: Channel[String]) {
-  got.send(io.read_line() ?? "")
+  let line = io.read_line() catch _ {
+    none
+  }
+  got.send(line ?? "")
 }
 
 fn main() -> ! {

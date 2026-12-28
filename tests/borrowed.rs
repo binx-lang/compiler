@@ -310,3 +310,55 @@ fn main() {
     }
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The copy of a generic function is made like a function written for that
+/// type: it answers in two registers, and its loop is LLVM's.
+#[test]
+fn a_generic_copy_is_as_quick_as_the_function_itself() {
+    let d = dir("copies");
+    let file = d.join("box.bx");
+    std::fs::write(
+        &file,
+        r#"type Few[T] {
+  held: List[T] = []
+
+  fn first(self) -> T? {
+    if self.held.len() == 0 {
+      return none
+    }
+    self.held[0]
+  }
+}
+
+fn count[T](xs: List[T], x: T) -> Int {
+  var n = 0
+  for y in xs {
+    if y == x {
+      n += 1
+    }
+  }
+  n
+}
+
+fn main() {
+  let few = Few([4, 9, 4])
+  print("{few.first() ?? 0} {count(few.held, 4)}")
+}
+"#,
+    )
+    .unwrap();
+    let exe = d.join("box");
+    let paths = [file.to_str().unwrap(), exe.to_str().unwrap()];
+    binx(&["build", "--emit-asm", paths[0], "-o", paths[1]]);
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "4 2\n");
+
+    let asm = std::fs::read_to_string(d.join("box.s")).unwrap();
+    let first = asm.lines().find(|l| l.contains("$first$look$bare:"));
+    assert!(first.is_some(), "Few[Int].first() makes a box");
+    // (Without clang there's no fast code to look at.)
+    if let Ok(ir) = std::fs::read_to_string(d.join("box.ll")) {
+        assert!(ir.contains("@bxl_0count$5bInt$5d"), "{ir}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

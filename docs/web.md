@@ -111,7 +111,7 @@ What it answers:
 | `.on(method, path, f)` | A method by its name, like `"PURGE"` |
 | `.group(prefix, routes)` | Every route of `routes`, under a prefix, with the checks that go with them |
 | `.before(check)` | Runs `check(req)` before every route here. If it fails, that's the answer |
-| `.around(wrap)` | Runs `wrap(req, next)` around every route here |
+| `.around(wrap)` | Runs `wrap(req, next)` around every route here, and around the answers to requests that no route takes: a 404, a 405, and the 204 to a browser that asks first (`OPTIONS`) |
 | `.in_order()` | The first route that fits wins, instead of the fixed ones |
 | `.serve(port)` | Serves them, as [`http.serve`](stdlib.md#serving) does |
 | `.answer(req)` | The answer to one request: for tests, and for the other ways to serve: `http.serve_tls(443, cert, key, app.answer)` |

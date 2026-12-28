@@ -1649,37 +1649,90 @@ int64_t bx_fs_rename(const BxStr *from, const BxStr *to) {
     return 1;
 }
 
+// Which folder it is, to know it again.
+typedef struct {
+    dev_t disk;
+    ino_t number;
+} FolderId;
+
+// Removes what it can from the open folder `d`, up to the first folder in it
+// that has something: gives that one, open, or -1. Then errno is 0 when
+// nothing is left in `d`, or the reason it couldn't go on.
+static int remove_names(DIR *d) {
+    struct dirent *e;
+    while (errno = 0, (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        int folder = e->d_type == DT_DIR;
+        struct stat st;
+        // Some disks don't say it with the name.
+        if (e->d_type == DT_UNKNOWN)
+            folder = fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
+        if (unlinkat(dirfd(d), e->d_name, folder ? AT_REMOVEDIR : 0) == 0 || errno == ENOENT) continue;
+        if (!folder || (errno != ENOTEMPTY && errno != EEXIST)) return -1;
+        // Never through a link that somebody put there meanwhile.
+        int inside = openat(dirfd(d), e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (inside >= 0 || errno != ENOENT) return inside;
+    }
+    return -1;
+}
+
 // Removes `p` and, if it is a folder, everything in it. Symbolic links are
-// removed, never followed, so nothing outside the folder is touched.
-int bx_remove_tree(char *p, size_t len, size_t cap); // temp.c too
-int bx_remove_tree(char *p, size_t len, size_t cap) {
+// removed, never followed, so nothing outside the folder is touched, also
+// when another program puts a link in the place of a folder while this runs:
+// each folder is opened from the one above it, and names are removed from the
+// open folder, not by their whole path. However deep it goes, two folders are
+// open: the way back is `..`, when that's still the folder it came from.
+// There it reads the names again, and finds an empty folder where it was.
+int bx_remove_tree(const char *p); // temp.c too
+int bx_remove_tree(const char *p) {
     struct stat st;
     if (lstat(p, &st) < 0) return errno == ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return unlink(p) < 0 && errno != ENOENT ? -1 : 0;
-    DIR *d = opendir(p);
-    if (!d) return -1;
-    struct dirent *e;
-    int r = 0;
-    while (r == 0 && (e = readdir(d))) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        size_t n = strlen(e->d_name);
-        if (len + 1 + n >= cap) {
-            errno = ENAMETOOLONG;
-            r = -1;
+    int here = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (here < 0) return errno == ENOENT ? 0 : -1;
+    FolderId *above = NULL, left = {0};
+    size_t depth = 0, room = 0;
+    int err = 0, again = 0;
+    for (;;) {
+        DIR *d = fdopendir(here);
+        if (!d) {
+            err = errno;
+            close(here);
             break;
         }
-        p[len] = '/';
-        memcpy(p + len + 1, e->d_name, n + 1);
-        r = bx_remove_tree(p, len + 1 + n, cap);
-        p[len] = 0;
+        int next = remove_names(d);
+        err = next < 0 ? errno : 0;
+        if (next >= 0) {
+            // A folder that is emptied and never goes away (a file somebody
+            // has open on a network disk) isn't tried for ever.
+            if (fstat(next, &st) < 0) err = errno;
+            again = !err && st.st_dev == left.disk && st.st_ino == left.number ? again + 1 : 0;
+            if (again > 8) err = ENOTEMPTY;
+            if (!err && depth == room) {
+                room = room * 2 + 64;
+                FolderId *more = realloc(above, room * sizeof *more);
+                if (more) above = more;
+                else err = ENOMEM;
+            }
+            if (!err && fstat(dirfd(d), &st) < 0) err = errno;
+            if (!err) above[depth++] = (FolderId){st.st_dev, st.st_ino};
+        } else if (!err && depth > 0) {
+            if (fstat(dirfd(d), &st) < 0) err = errno;
+            left = (FolderId){st.st_dev, st.st_ino};
+            next = openat(dirfd(d), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (next < 0 || fstat(next, &st) < 0) err = errno;
+            // Somebody moved the folder while this was in it.
+            else if (st.st_dev != above[--depth].disk || st.st_ino != above[depth].number) err = ENOENT;
+        }
+        closedir(d);
+        if (err && next >= 0) close(next);
+        if (err || next < 0) break;
+        here = next;
     }
-    int saved = errno;
-    closedir(d);
-    if (r < 0) {
-        errno = saved;
-        return -1;
-    }
-    return rmdir(p) < 0 && errno != ENOENT ? -1 : 0;
+    free(above);
+    if (!err && rmdir(p) < 0 && errno != ENOENT) err = errno;
+    errno = err;
+    return err ? -1 : 0;
 }
 
 // A file or a folder with everything in it (like `rm -rf`). Nothing there
@@ -1694,7 +1747,7 @@ int64_t bx_fs_remove_all(const BxStr *path) {
         set_err("remove", p, "refusing to remove this path");
         return 0;
     }
-    if (bx_remove_tree(p, n, sizeof p) < 0) {
+    if (bx_remove_tree(p) < 0) {
         int e = errno;
         set_errno("remove", p, e);
         return 0;

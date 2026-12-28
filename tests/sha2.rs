@@ -130,18 +130,38 @@ fn a_made_up_state_is_refused() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// runtime/sha2/sha256_x86.c: a million random blocks both ways. A processor
-/// without the instructions (and other kinds) only has one way.
+/// runtime/sha2: a million random blocks both ways. A processor without the
+/// instructions only has one way.
 #[test]
 fn the_processors_instructions_agree_with_plain_code() {
+    let intel = cfg!(target_arch = "x86_64");
+    let both = &["both the same\n", "plain only\n"][..];
+    let sha256 = if intel {
+        both
+    } else {
+        &["not for this processor\n"]
+    };
+    // (Every Apple Silicon has them.)
+    let sha1 = if cfg!(target_os = "macos") {
+        &both[..1]
+    } else {
+        both
+    };
+    for (file, fine) in [("compare.c", sha256), ("compare_sha1.c", sha1)] {
+        compare(file, fine);
+    }
+}
+
+fn compare(file: &str, fine: &[&str]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let dir = temp("compare");
+    let dir = temp(file);
     let o = Command::new("clang")
         .current_dir(root.join("runtime"))
         .args(["-O2", "-Wall", "-Werror", "-I."])
         .args(["-Imbedtls/include", "-Imbedtls/library"])
         .arg("-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"")
-        .args(["../tests/sha2/compare.c", "-o"])
+        .arg(format!("../tests/sha2/{file}"))
+        .arg("-o")
         .arg(dir.join("compare"))
         .output()
         .unwrap();
@@ -155,15 +175,55 @@ fn the_processors_instructions_agree_with_plain_code() {
         .output()
         .unwrap();
     let said = text(&o);
-    let fine: &[&str] = if cfg!(target_arch = "x86_64") {
-        &["both the same\n", "plain only\n"]
-    } else {
-        &["not for this processor\n"]
-    };
-    println!("{said}");
+    println!("{file}: {said}");
     assert!(
         o.status.success() && fine.contains(&said.as_str()),
-        "seed {seed}: {said}"
+        "{file}, seed {seed}: {said}"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// SHA-1 of every length around the blocks' edges, as `openssl` says it, and
+/// HMAC with the vectors of RFC 2202.
+#[test]
+fn sha1_is_what_others_say() {
+    let dir = temp("sha1");
+    let src = r#"import crypto
+import fs
+
+fn main() -> ! {
+  var list: List[Int] = []
+  for i in 0..1000 {
+    list.push((i * 7 + i / 256) % 256)
+  }
+  let data = Bytes.from_list(list) ?? "".to_bytes()
+  for size in [0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 1000] {
+    fs.write_bytes("{size}.bin", data.slice(0, size))
+    print("{crypto.sha1(data.slice(0, size)).hex()} *{size}.bin")
+  }
+  print(crypto.hmac_sha1("Jefe".to_bytes(), "what do ya want for nothing?".to_bytes()).hex())
+  let long = Bytes.from_list([0xaa]) ?? "".to_bytes()
+  var key: List[Byte] = []
+  for _i in 0..80 {
+    key.append(long)
+  }
+  print(crypto.hmac_sha1(key.to_bytes(), "Test Using Larger Than Block-Size Key - Hash Key First".to_bytes()).hex())
+}
+"#;
+    let out = text(&run(&dir, src));
+    let (ours, macs) = out.split_at(out.len().saturating_sub(82));
+    assert_eq!(
+        macs,
+        "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79\naa4ae5e15272d00e95705637ce8a3b55ed402112\n",
+        "{out}"
+    );
+    let files = [0, 1, 55, 56, 63, 64, 65, 119, 120, 128, 1000].map(|n| format!("{n}.bin"));
+    let o = Command::new("openssl")
+        .args(["dgst", "-sha1", "-r"])
+        .args(&files)
+        .current_dir(&dir)
+        .output()
+        .expect("openssl");
+    assert_eq!(ours, text(&o));
     let _ = fs::remove_dir_all(&dir);
 }

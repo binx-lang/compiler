@@ -85,11 +85,19 @@ pub fn inline(prog: &mut Program, chk: &Checked) {
     });
 }
 
-/// A constant's value as a literal, if it's simple: numbers, text without
-/// parts, true/false, and Int arithmetic that can't fail.
+/// The longest text put together while compiling, in bytes.
+const MOST_TEXT: usize = 1 << 20;
+
+/// A constant's value as a literal, if it's simple: numbers, true/false,
+/// arithmetic that can't fail, and text, also when it's put together from
+/// other constants (`BASE + "/v2"`, `"{BASE}/v2"`).
 pub fn value(e: &Expr, bodies: &HashMap<String, &Expr>, chk: &Checked) -> Option<ExprKind> {
     let int = |e: &Expr| match value(e, bodies, chk) {
         Some(ExprKind::Int(v)) => Some(v),
+        _ => None,
+    };
+    let text = |e: &Expr| match value(e, bodies, chk) {
+        Some(ExprKind::Str(s)) => Some(s),
         _ => None,
     };
     let v = match &e.kind {
@@ -103,6 +111,25 @@ pub fn value(e: &Expr, bodies: &HashMap<String, &Expr>, chk: &Checked) -> Option
             ExprKind::Float(bits) => ExprKind::Float((-f64::from_bits(bits)).to_bits()),
             _ => return None,
         },
+        ExprKind::Binary(BinOp::Add, l, r) if chk.types[l.id] == Type::Str => {
+            let mut all = text(l)?;
+            all.push_str(&text(r)?);
+            (all.len() <= MOST_TEXT).then_some(ExprKind::Str(all))?
+        }
+        ExprKind::Interp(parts) => {
+            let mut all = String::new();
+            for p in parts {
+                match p {
+                    InterpPart::Lit(s) => all.push_str(s),
+                    InterpPart::Expr(x) => match value(x, bodies, chk)? {
+                        ExprKind::Str(s) => all.push_str(&s),
+                        ExprKind::Int(n) => all.push_str(&n.to_string()),
+                        _ => return None,
+                    },
+                }
+            }
+            (all.len() <= MOST_TEXT).then_some(ExprKind::Str(all))?
+        }
         ExprKind::Binary(op, l, r) => {
             let (l, r) = (int(l)?, int(r)?);
             ExprKind::Int(match op {

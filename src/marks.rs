@@ -1107,6 +1107,7 @@ impl Copy<'_> {
                             arms: vec![Arm {
                                 pat: Pattern::Wildcard,
                                 pat_span: e.span,
+                                as_next: false,
                                 body,
                             }],
                         }

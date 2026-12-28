@@ -42,7 +42,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
    | `Int` | `to_float`, `to_decimal` (no `abs`, `min` or `max`: `n < 0 ? -n : n`) |
    | `Float` | `abs`, `ceil`, `floor`, `round`, `trunc`, `sqrt`, `min`, `max`, `fixed`, `is_nan`, `to_int`, `to_decimal` |
    | `Decimal` | `round(n)`, `round_even(n)`, `trunc(n)`, `floor(n)`, `ceil(n)`, `abs`, `places`, `to_float`, `to_int` |
-   | `Bytes` | `len`, `byte`, `slice`, `records`, `find`, `to_string` (gives `String?`), `to_list`, `hex`, `int16_be`/`int32_be`/`int64_be`, `uint16_be`/`uint32_be`, and the same ending in `_le` |
+   | `Bytes` | `len`, `byte`, `slice`, `records`, `find`, `to_string` (gives `String?`), `to_string_lossy` (always a `String`, with `�` for what isn't UTF-8), `to_list`, `hex`, `int16_be`/`int32_be`/`int64_be`, `uint16_be`/`uint32_be`, and the same ending in `_le` |
    | `Channel[T]` | `send`, `send_within(x, ms)` (gives `Bool`), `receive`, `receive_within(ms)`, `close` |
 6. **Strings interpolate with `"{expr}"`;** `"a" + 5` and `5.to_string()` are errors: write `"{n}"`.
 7. **Check before you answer:** `binx check file.bx`. Every error has a `help:` line saying exactly what to write.
@@ -274,6 +274,7 @@ More:
 - **Numbers:** `Int` (64-bit, overflow stops the program), `Float`, `Decimal` (exact, for money: `19.99`). Both sides of an operator have the same type. `+%` `-%` `*%` wrap on purpose (hashes).
 - **`match` must cover every case**; finish Int or String matches with `_ -> ...`.
 - **The short if** needs a space before `?`: `n > 0 ? "yes" : "no"`. A `?` stuck to a value passes an error up: `read(f)?`.
+- **`??` never hides a failure of a `T?!`** (a value, nothing, or a failure): `find(id) ?? 0` is 0 when there is nothing, and the failure passes up, so the function must be able to fail. To ignore it: `(find(id) catch _ { none }) ?? 0`. After a plain `T!`, `??` is for the failure: `fs.read(path) ?? ""`.
 - **`?:`** gives a default for an empty String, List or Map: `name ?: "Anonymous"`. `??` is for `none`.
 - **`@` vs `#[...]`:** `@name` above a function changes how the compiler builds it (`@inline`, `@unchecked(overflow)`, `@checked`); `#[Name]` above a type or field changes what the code does with the value (`#[Sensitive]`).
 - **Tags:** `#[Tag(sql, payments, title: "...", description: "...")]` on its own line above a function, type, field, constant or any single statement labels it; it changes nothing in the program. `binx tags` lists every tag, `binx tags sql` every place tagged sql (`--json` for tools). Tag SQL queries, payment steps and other code people will want to find; names are lowercase.
@@ -292,7 +293,7 @@ More:
 
 - `T!` is a `T` or an error; `!` alone is "nothing, or an error".
 - Inside a function that returns `T!` or `!`, **a failing call passes its error up by itself**: no `?` or `try` on every line.
-- Handle a failure where you choose: `x catch fallback`, `x catch e { ... }`, `x catch NotFound { ... }` (other kinds pass up), `x ?? fallback`, or `match x { ok(v) -> ..., err(e) -> ... }`.
+- Handle a failure where you choose: `x catch fallback`, `x catch e { ... }`, `x catch NotFound { ... }` (other kinds pass up), several in a row (`x catch NotFound { ... } catch e { ... }`), `x ?? fallback`, or `match x { ok(v) -> ..., err(e) -> ... }`.
 - Clean up and pass the same failure up: `x catch e {`, then `undo()` and `return e` each on its own line, then `}`. The kind and fields stay, so a web server still answers with the right status. Use it for rollbacks and releases; never rebuild the error with `error(e.message)`, which turns every kind into `Failed`.
 - In a function that can't fail (a plain `fn main()`), the compiler makes you handle each failure. `fn main() -> !` prints `error: message` and exits with a code for the kind instead.
 - Failure kinds say what went wrong: `NotFound(msg)`, `Invalid(msg, fields)`, `Unauthorized`, `Forbidden`, `Conflict`, `Unavailable`, `Failed` (`error(msg)` is a `Failed`). A web server turns them into 404, 422, 401, 403, 409, 503, 500 through `http.answer`. In a `match`, one kind is `err(e) -> match e.kind { NotFound -> ...  _ -> ... }`; `err(NotFound)` is an error.

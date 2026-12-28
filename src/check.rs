@@ -764,6 +764,12 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
         ret: BT::OptStr,
     },
     BuiltinMethod {
+        name: "to_string_lossy",
+        sym: "bx_bytes_to_string_lossy",
+        params: &[],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
         name: "to_list",
         sym: "bx_bytes_to_list",
         params: &[],
@@ -1337,6 +1343,7 @@ fn lower_main(prog: &mut Program, next_id: &mut usize) -> bool {
         arms.push(Arm {
             pat: Pattern::Case((*k).into(), Vec::new()),
             pat_span: span,
+            as_next: false,
             body: vec![stmt(StmtKind::Expr(n))],
         });
     }
@@ -1364,11 +1371,13 @@ fn lower_main(prog: &mut Program, next_id: &mut usize) -> bool {
             Arm {
                 pat: Pattern::Case("ok".into(), Vec::new()),
                 pat_span: span,
+                as_next: false,
                 body: Vec::new(),
             },
             Arm {
                 pat: Pattern::Case("err".into(), vec!["_$main_err".into()]),
                 pat_span: span,
+                as_next: false,
                 body: vec![stmt(StmtKind::Expr(failed))],
             },
         ],
@@ -1528,6 +1537,7 @@ pub fn lower_failures(prog: &mut Program, checked: &Checked, next_id: &mut usize
                 },
             ),
             pat_span: span,
+            as_next: false,
             body: if unit {
                 Vec::new()
             } else {
@@ -1538,6 +1548,7 @@ pub fn lower_failures(prog: &mut Program, checked: &Checked, next_id: &mut usize
             None => Arm {
                 pat: Pattern::Case("err".into(), vec![bind.map_or("_".into(), |(b, _)| b)]),
                 pat_span: span,
+                as_next: false,
                 body,
             },
             Some((k, ks)) => {
@@ -1586,11 +1597,13 @@ pub fn lower_failures(prog: &mut Program, checked: &Checked, next_id: &mut usize
                             Arm {
                                 pat: Pattern::Case(k, Vec::new()),
                                 pat_span: ks,
+                                as_next: false,
                                 body: handled,
                             },
                             Arm {
                                 pat: Pattern::Wildcard,
                                 pat_span: span,
+                                as_next: false,
                                 body: vec![stmt(StmtKind::Return(Some(again)))],
                             },
                         ],
@@ -1600,6 +1613,7 @@ pub fn lower_failures(prog: &mut Program, checked: &Checked, next_id: &mut usize
                 Arm {
                     pat: Pattern::Case("err".into(), vec![err_name]),
                     pat_span: span,
+                    as_next: false,
                     body: vec![stmt(StmtKind::Expr(by_kind))],
                 }
             }
@@ -2188,6 +2202,28 @@ fn calls_in(e: &Expr, out: &mut Vec<usize>) {
         ExprKind::Match { arms, .. } => arms.iter().for_each(|a| last(&a.body)),
         _ => {}
     }
+}
+
+/// The kinds that several `catch` in a row name (`catch_each` in the parser
+/// made them the arms of a `match`), and whether what they leave goes up to
+/// the caller.
+fn kinds_caught(body: &Block) -> (Vec<(String, Span)>, bool) {
+    let Some(StmtKind::Expr(e)) = body.first().map(|s| &s.kind) else {
+        return (Vec::new(), false);
+    };
+    let ExprKind::Match { arms, .. } = &e.kind else {
+        return (Vec::new(), false);
+    };
+    let named = arms.iter().filter_map(|a| match &a.pat {
+        Pattern::Case(k, _) => Some((k.clone(), a.pat_span)),
+        _ => None,
+    });
+    let up = |s: &Stmt| {
+        matches!(&s.kind, StmtKind::Return(Some(x))
+            if matches!(&x.kind, ExprKind::Var(n) if n.starts_with(CAUGHT)))
+    };
+    let passes_up = arms.last().is_some_and(|a| a.body.first().is_some_and(up));
+    (named.collect(), passes_up)
 }
 
 /// The call that fills a type in `e`: itself, or under a `?` or a `catch`.
@@ -5188,7 +5224,8 @@ impl Checker {
                 let diverges = self.types[value.id] == Type::Never;
                 // `some(n)` beside a `some("a")`: a name in a pattern, which
                 // nobody has to use.
-                let in_pattern = matches!(&value.kind, ExprKind::Var(v) if v.starts_with(HELD));
+                let in_pattern = matches!(&value.kind, ExprKind::Var(n) if n.starts_with(CAUGHT))
+                    || matches!(&value.kind, ExprKind::Var(v) if v.starts_with(HELD));
                 if in_pattern {
                     self.not_a_case(name, &declared, *name_span)?;
                 }
@@ -6274,6 +6311,38 @@ impl Checker {
         Ok(t)
     }
 
+    /// The left of `l ?? r` when it gives a `T?!`: its type once the failure
+    /// has passed up, `T?`. An error where nothing can pass up.
+    fn only_missing(&mut self, l: &Expr, r: &Expr, lt: &Type) -> R<Type> {
+        let inner = self.result_of(lt).cloned().expect("a result");
+        let call = call_text(l);
+        if self.result_of(&self.ret).is_none() {
+            return Err(Diag::new(
+                format!("`{call}` can fail, and `??` is only for a value that isn't there"),
+                l.span,
+            )
+            .help(format!(
+                "let the failure pass up: {}; or, to go on without the value when it fails, `({call} catch _ {{ none }}) ?? ...` (`catch e` names the failure, to look at it)",
+                match &self.ret {
+                    Type::Unit => "write `-> !` before this function's `{`".to_string(),
+                    t => format!("this function then gives `{}!`, not `{0}`", self.tn(t)),
+                }
+            )));
+        }
+        if matches!(r.kind, ExprKind::None) {
+            return Err(Diag::new(
+                format!("`?? none` changes nothing: `{call}` gives none by itself when there is no value"),
+                r.span,
+            )
+            .help(format!(
+                "take `?? none` away, and a failure passes up; to go on without the value when it fails: `{call} catch _ {{ none }}`"
+            )));
+        }
+        self.auto_try.push(l.id);
+        self.types[l.id] = inner.clone();
+        Ok(inner)
+    }
+
     /// Checks `e` keeping its result type (`T!`): the caller handles it.
     fn expr_result(&mut self, e: &Expr, need_value: bool) -> R<Type> {
         self.allow_result = true;
@@ -6432,7 +6501,7 @@ impl Checker {
                             let help = if let Some(help) = &forgot {
                                 help
                             } else if t == Type::Bytes {
-                                "Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? \"?\"}`"
+                                "Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string_lossy()}`"
                             } else {
                                 "only numbers, Bool and String values can go inside text; for a List of String: `{names.join(\", \")}`; for your own type, one field at a time: `{user.name}`"
                             };
@@ -6811,7 +6880,19 @@ impl Checker {
                         _ => d.help("`catch` goes after something that can fail (`T!`), like `fs.read(path) catch e { ... }`"),
                     });
                 };
-                if let Some((k, ks)) = kind {
+                // (Several in a row are one, with a `match` on the kind.)
+                let (each, passes_up) = match bind {
+                    Some((n, _)) if n.starts_with(CAUGHT) => kinds_caught(body),
+                    _ => (kind.iter().cloned().collect(), kind.is_some()),
+                };
+                for (i, (k, ks)) in each.iter().enumerate() {
+                    if each[..i].iter().any(|(other, _)| other == k) {
+                        return Err(Diag::new(
+                            format!("another `catch` before this one handles `{k}` already"),
+                            *ks,
+                        )
+                        .help("remove one of them"));
+                    }
                     if !FAILURE_KINDS.contains(&k.as_str()) {
                         let d = Diag::new(format!("`{k}` is not a kind of failure"), *ks);
                         return Err(match did_you_mean(k, FAILURE_KINDS.iter().copied()) {
@@ -6819,7 +6900,7 @@ impl Checker {
                             None => d.help(format!("the kinds are: {}", FAILURE_KINDS.join(", "))),
                         });
                     }
-                    if self.result_of(&self.ret).is_none() {
+                    if passes_up && self.result_of(&self.ret).is_none() {
                         let d = Diag::new(
                             format!("`catch {k}` passes other kinds of failure on to the caller, but `{}` doesn't return a result", self.fn_name),
                             *ks,
@@ -6836,7 +6917,8 @@ impl Checker {
                     self.declare(b, *bs, Type::Struct(self.error_sid), false)?;
                 }
                 let unit = inner == Type::Unit;
-                self.num_want = num;
+                // `price(id) catch _ { 0.5 }`: a Decimal, like the price.
+                self.num_want = num.or_else(|| self.number_in(&inner));
                 let bt = self.block(body, need_value && !unit)?;
                 self.end_scope();
                 self.catches.push((e.id, unit));
@@ -6924,7 +7006,13 @@ impl Checker {
                 lt
             }
             ExprKind::Coalesce(l, r) => {
-                let lt = self.expr_result(l, true)?;
+                let mut lt = self.expr_result(l, true)?;
+                // `find(id) ?? 0` where `find` gives a `T?!`: the default is
+                // for "nothing there". The failure passes up, as from any
+                // other call; it's never taken for a missing value.
+                if let Some(Type::Opt(_)) = self.result_of(&lt) {
+                    lt = self.only_missing(l, r, &lt)?;
+                }
                 let inner = match &lt {
                     Type::Opt(x) if **x != Type::Never => (**x).clone(),
                     t if self.result_of(t).is_some_and(|i| *i != Type::Unit) => {
@@ -6946,18 +7034,7 @@ impl Checker {
                     }
                 };
                 self.coerce(r, &inner, "the default after `??`")?;
-                match inner {
-                    // `cache.get(key) ?? "x"`, a `String?!`: no value, for
-                    // either reason. Read as `(cache.get(key) ?? none) ?? "x"`.
-                    Type::Opt(x)
-                        if self.result_of(&lt).is_some()
-                            && !matches!(self.types[r.id], Type::Opt(_)) =>
-                    {
-                        self.asked.defaults.insert(e.id);
-                        *x
-                    }
-                    inner => inner,
-                }
+                inner
             }
             ExprKind::Call {
                 name,
@@ -9848,7 +9925,14 @@ impl Checker {
         }
         let each: Vec<Option<&Expr>> = arms.iter().map(|a| tail_of(&a.body)).collect();
         self.numbers_agree(&each, &mut branches);
-        self.join(&branches, e.span, "the arms of this `match`")
+        let caught = matches!(&scrut.kind, ExprKind::Field { base, .. }
+            if matches!(&base.kind, ExprKind::Var(n) if n.starts_with(CAUGHT)));
+        let what = if caught {
+            "the values these `catch` give"
+        } else {
+            "the arms of this `match`"
+        };
+        self.join(&branches, e.span, what)
     }
 }
 

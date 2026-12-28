@@ -1,0 +1,164 @@
+/*
+  What a handler gets: the call's context, and a stream's messages.
+*/
+
+import time
+import protocols.h2
+import client.streams.{Outcome, RECEIVE, SEND, SEND_HEADERS, SET_HEADER, SET_TRAILER, ask, pair_bytes, tell}
+import messages.codecs.{Codec}
+import messages.codes.{UNIMPLEMENTED, failure}
+import messages.metadata.{Metadata, check_metadata}
+
+// What a handler knows about its call.
+type Context {
+  method: String
+  metadata: Metadata
+  // The client's deadline (time.now_ms()), or 0 for none.
+  deadline: Int
+  authority: String
+  /*
+    Who the client's certificate names, like "CN=montreal-payments" (the
+    server's client_ca makes clients show one): "" without TLS. Go's
+    peer.FromContext, for deciding what a caller may do.
+  */
+  peer: String = ""
+  // Set by interceptors, for the handler.
+  values: Map[String, String] = {}
+  // The protocol (GRPC, GRPC_WEB or CONNECT), the HTTP method, and a
+  // Connect GET's query (name, value pairs).
+  protocol: Int = 0
+  http_method: String = "POST"
+  query: List[String] = []
+  // A unary call's answer headers and trailers, set with set_header and
+  // set_trailer while the handler runs.
+  extra: Channel[List[String]]? = none
+
+  /*
+    A header for a unary call's answer, from its handler or an
+    interceptor (Go's grpc.SetHeader). Streaming handlers use their
+    stream's set_header.
+  */
+  fn set_header(self, name: String, value: String) -> ! {
+    self.set_extra("header", name, value)?
+  }
+
+  // A trailer for a unary call's answer (Go's grpc.SetTrailer).
+  fn set_trailer(self, name: String, value: String) -> ! {
+    self.set_extra("trailer", name, value)?
+  }
+
+  private fn set_extra(self, which: String, name: String, value: String) -> ! {
+    check_metadata(name, value)?
+    match self.extra {
+      some(ch) -> ch.send([which, name, value])
+      none -> return Invalid("set_{which} is for unary calls: a streaming handler sets them on its stream")
+    }
+  }
+
+  // A copy with `name` set to `value`.
+  fn with(self, name: String, value: String) -> Context {
+    var c = self
+    c.values[name] = value
+    c
+  }
+
+  fn value(self, name: String) -> String? {
+    self.values[name]
+  }
+
+  // Milliseconds left until the deadline, or -1 when there's none.
+  fn left_ms(self) -> Int {
+    if self.deadline == 0 {
+      return -1
+    }
+    let left = self.deadline - time.now_ms()
+    if left < 0 { 0 } else { left }
+  }
+}
+
+// A unary handler's answer, with headers and trailers of its own.
+type Answer {
+  message: Bytes
+  headers: Metadata = Metadata()
+  trailers: Metadata = Metadata()
+}
+
+/*
+  A server's side of a streaming call: `receive` the client's messages
+  (none when it sent all), `send` answers. Headers go with the first
+  message, or earlier with `send_headers`; trailers at the end, when the
+  handler returns.
+*/
+type ServerStream {
+  notes: Channel[h2.Note]
+  sends: Channel[Outcome]
+  reads: Channel[Outcome]
+  context: Context
+  codec: Codec
+  // A server-streaming method (the registry says so): exactly one
+  // request, checked when it is read.
+  single: Bool
+
+  fn receive(self) -> Bytes?! {
+    let o = ask(self.notes, self.reads, RECEIVE, h2.empty())
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+    if self.single {
+      let none_left = match o.message {
+        some(_) -> {
+          let next = ask(self.notes, self.reads, RECEIVE, h2.empty())
+          match next.message {
+            some(_) -> false
+            none -> next.ok
+          }
+        }
+        none -> false
+      }
+      if not none_left {
+        let text = match o.message {
+          some(_) -> "a server-streaming call takes exactly one request, and got more"
+          none -> "a server-streaming call takes exactly one request, and got none"
+        }
+        failure(UNIMPLEMENTED, text, "")?
+      }
+    }
+    match o.message {
+      some(m) -> {
+        let back = self.codec.back(self.codec.input, m) catch e {
+          return Invalid("the request can't be read: {e.message}")
+        }
+        return back
+      }
+      none -> none
+    }
+  }
+
+  fn send(self, message: Bytes) -> ! {
+    tell(self.notes, self.sends, SEND, self.codec.out(self.codec.output, message)?)?
+  }
+
+  // A header for the answer: before the first message.
+  fn set_header(self, name: String, value: String) -> ! {
+    check_metadata(name, value)?
+    tell(self.notes, self.sends, SET_HEADER, pair_bytes(name, value))?
+  }
+
+  // Sends the headers now, before any message.
+  fn send_headers(self) -> ! {
+    tell(self.notes, self.sends, SEND_HEADERS, h2.empty())?
+  }
+
+  // A trailer, sent when the handler returns.
+  fn set_trailer(self, name: String, value: String) -> ! {
+    check_metadata(name, value)?
+    tell(self.notes, self.sends, SET_TRAILER, pair_bytes(name, value))?
+  }
+
+  // The same stream, with another Context: for stream interceptors.
+  fn with_context(self, c: Context) -> ServerStream {
+    var s = self
+    s.context = c
+    s
+  }
+}

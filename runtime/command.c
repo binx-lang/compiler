@@ -499,47 +499,6 @@ void bx_cmd_release(int64_t id) {
     pthread_mutex_unlock(&lock);
 }
 
-// ---------------------------------------------------------------- text
-
-// `data` as text: each byte that doesn't start valid UTF-8 becomes U+FFFD,
-// as Rust's String::from_utf8_lossy does.
-void *bx_cmd_text(const BxStr *data) {
-    const unsigned char *s = (const unsigned char *)data->data;
-    int64_t n = data->len, i = 0, o = 0;
-    int bad = 0;
-    char *buf = malloc((size_t)n * 3 + 1);
-    if (!buf) bx_fatal("out of memory");
-    while (i < n) {
-        unsigned char c = s[i];
-        int64_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 0;
-        int ok = len > 0 && i + len <= n;
-        for (int64_t k = 1; ok && k < len; k++) ok = (s[i + k] & 0xC0) == 0x80;
-        if (ok && len == 2) ok = c >= 0xC2;
-        if (ok && len == 3) {
-            unsigned cp = ((c & 0x0Fu) << 12) | ((s[i + 1] & 0x3Fu) << 6) | (s[i + 2] & 0x3Fu);
-            ok = cp >= 0x800 && (cp < 0xD800 || cp > 0xDFFF);
-        }
-        if (ok && len == 4) {
-            unsigned cp = ((c & 0x07u) << 18) | ((s[i + 1] & 0x3Fu) << 12) | ((s[i + 2] & 0x3Fu) << 6) |
-                          (s[i + 3] & 0x3Fu);
-            ok = cp >= 0x10000 && cp <= 0x10FFFF;
-        }
-        if (ok) {
-            memcpy(buf + o, s + i, (size_t)len);
-            o += len;
-            i += len;
-        } else {
-            memcpy(buf + o, "\xEF\xBF\xBD", 3);
-            o += 3;
-            i += 1;
-            bad = 1;
-        }
-    }
-    void *out = bad ? bx_str_from(buf, o) : bx_str_from(data->data, n);
-    free(buf);
-    return out;
-}
-
 // The reason a start failed, from its errno.
 void *bx_cmd_reason(int64_t err) {
     const char *s = strerror((int)err);

@@ -1,0 +1,9 @@
+// Milliseconds given as seconds: the message says what they'd be.
+// test-panic: use time.from_unix_ms
+
+import time
+
+fn main() {
+  print(time.from_unix_ms(1_767_225_600_123).iso())
+  print(time.from_unix(1_767_225_600_123).iso())
+}

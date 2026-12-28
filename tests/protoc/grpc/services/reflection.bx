@@ -1,0 +1,156 @@
+/*
+  Reflection (grpc.reflection.v1 and v1alpha): what grpcurl asks to know
+  a server's services.
+*/
+
+import protocols.h2
+import messages.codes.{INVALID_ARGUMENT, NOT_FOUND}
+import server.contexts.{ServerStream}
+import server.servers.{Server}
+import services.descriptors.{Reflection, pb_bytes, pb_fields, pb_int, pb_string, pb_text}
+
+fn with_reflection_routes(s: Server, r: Reflection) -> Server {
+  let run = fn(stream: ServerStream) -> ! {
+    reflect(stream, r)?
+  }
+  s.stream("/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", run)
+    .stream("/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo", run)
+}
+
+// Answers each question of a reflection stream, until the client ends it.
+private fn reflect(stream: ServerStream, r: Reflection) -> ! {
+  while true {
+    let request = match stream.receive()? {
+      some(b) -> b
+      none -> return
+    }
+    var host = ""
+    var answer = h2.empty()
+    // Every question is a text or a message (length-delimited).
+    for f in pb_fields(request, "reflection request")? {
+      if f.wire != 2 {
+        continue
+      }
+      if f.number == 1 {
+        host = pb_text(f.bytes)
+      } else if f.number == 3 {
+        answer = files_answer(r, file_named(r, pb_text(f.bytes)), "file {pb_text(f.bytes)}")
+      } else if f.number == 4 {
+        answer = files_answer(r, file_declaring(r, pb_text(f.bytes)), "symbol {pb_text(f.bytes)}")
+      } else if f.number == 5 {
+        answer = extension_answer(r, f.bytes)?
+      } else if f.number == 6 {
+        answer = numbers_answer(r, pb_text(f.bytes))
+      } else if f.number == 7 {
+        var list = h2.empty()
+        for name in r.services {
+          list = list + pb_bytes(1, pb_string(1, name))
+        }
+        answer = pb_bytes(6, list)
+      }
+    }
+    if answer.len() == 0 {
+      answer = reflect_error(INVALID_ARGUMENT, "the request asks nothing this server answers")
+    }
+    stream.send(pb_string(1, host) + pb_bytes(2, request) + answer)?
+  }
+}
+
+private fn reflect_error(code: Int, text: String) -> Bytes {
+  pb_bytes(7, pb_int(1, code) + pb_string(2, text))
+}
+
+private fn file_named(r: Reflection, name: String) -> Int {
+  for i in 0..r.files.len() {
+    if r.files[i].name == name {
+      return i
+    }
+  }
+  -1
+}
+
+private fn file_declaring(r: Reflection, symbol: String) -> Int {
+  for i in 0..r.files.len() {
+    for x in r.files[i].symbols {
+      if x == symbol {
+        return i
+      }
+    }
+  }
+  // A method's service: "pkg.Service.Method" is in the same file as
+  // "pkg.Service".
+  for i in 0..r.files.len() {
+    for x in r.files[i].symbols {
+      if symbol.starts_with("{x}.") {
+        return i
+      }
+    }
+  }
+  -1
+}
+
+// A file and every file it needs, each once, the file first.
+private fn files_answer(r: Reflection, i: Int, what: String) -> Bytes {
+  if i < 0 {
+    return reflect_error(NOT_FOUND, "{what} isn't known to this server")
+  }
+  var order: List[Int] = [i]
+  var at = 0
+  while at < order.len() {
+    for name in r.files[order[at]].imports {
+      let j = file_named(r, name)
+      var seen = false
+      for k in order {
+        if k == j {
+          seen = true
+        }
+      }
+      if j >= 0 and not seen {
+        order.push(j)
+      }
+    }
+    at += 1
+  }
+  var list = h2.empty()
+  for k in order {
+    list = list + pb_bytes(1, r.files[k].bytes)
+  }
+  pb_bytes(4, list)
+}
+
+// ExtensionRequest: containing_type (1) and extension_number (2).
+private fn extension_answer(r: Reflection, b: Bytes) -> Bytes! {
+  var type_name = ""
+  var number = 0
+  for f in pb_fields(b, "extension request")? {
+    if f.number == 1 and f.wire == 2 {
+      type_name = pb_text(f.bytes)
+    } else if f.number == 2 and f.wire == 0 {
+      number = f.value
+    }
+  }
+  for i in 0..r.files.len() {
+    let f = r.files[i]
+    for k in 0..f.extendees.len() {
+      if f.extendees[k] == type_name and f.numbers[k] == number {
+        return files_answer(r, i, "")
+      }
+    }
+  }
+  reflect_error(NOT_FOUND, "no extension {number} of {type_name} is known to this server")
+}
+
+private fn numbers_answer(r: Reflection, type_name: String) -> Bytes {
+  if file_declaring(r, type_name) < 0 {
+    return reflect_error(NOT_FOUND, "type {type_name} isn't known to this server")
+  }
+  var numbers = h2.empty()
+  for f in r.files {
+    for k in 0..f.extendees.len() {
+      if f.extendees[k] == type_name {
+        numbers = numbers + pb_int(2, f.numbers[k])
+      }
+    }
+  }
+  pb_bytes(5, pb_string(1, type_name) + numbers)
+}

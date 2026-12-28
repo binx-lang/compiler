@@ -1,0 +1,45 @@
+/*
+  `price(id) catch _ { 0.5 }`: the other value is read as what is caught, as
+  after `??`: a Decimal, a Float, or the text of an enum.
+*/
+
+enum Status {
+  Paid = "paid"
+  Draft = "draft"
+}
+
+fn price(ok: Bool) -> Decimal! {
+  if not ok {
+    return NotFound("no price")
+  }
+  5.25
+}
+
+fn half(ok: Bool) -> Float! {
+  if not ok {
+    return NotFound("no half")
+  }
+  0.5
+}
+
+fn whole(ok: Bool) -> Int! {
+  if not ok {
+    return NotFound("no whole")
+  }
+  5
+}
+
+fn status(ok: Bool) -> Status! {
+  if not ok {
+    return NotFound("no status")
+  }
+  Paid
+}
+
+fn main() {
+  print("{price(false) catch _ { 0.10 }} {price(true) catch _ { 0 }} {half(false) catch _ { 2 }}")
+  let twice = (price(false) catch e { e.message.len() > 3 ? 1.5 : 2 }) * 2
+  print("{twice} {whole(false) catch _ { 7 }}")
+  let s = status(false) catch _ { "draft" }
+  print("{s} {s == Draft}")
+}

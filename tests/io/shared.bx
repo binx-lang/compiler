@@ -4,7 +4,10 @@ import io
 fn read(done: Channel[List[String]]) {
   var got: List[String] = []
   while true {
-    match io.read_line() ?? none {
+    let line = io.read_line() catch _ {
+      none
+    }
+    match line {
       some(l) -> got.push(l)
       none -> break
     }

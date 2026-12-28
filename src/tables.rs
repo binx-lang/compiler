@@ -220,6 +220,20 @@ mod tests {
         assert_eq!(quick(src), ["_bx_0before", "_bx_0hex", "main$loop0"]);
     }
 
+    /// A constant text made of others was a call, which kept its loop out.
+    #[test]
+    fn a_text_put_together_is_a_table_too() {
+        let src = "let HEX = \"01\" + \"23\"\nlet ALL = \"{HEX}{4 + 1}\"\n\
+            fn hex(n: Int) -> Int {\n  var x = 0\n  for i in 0..n {\n    x += ALL.byte(i & 3)\n  }\n  x\n}\n\
+            fn main() {\n  print(hex(2))\n}\n";
+        let mut l = crate::frontend::load("t.bx", src).unwrap_or_else(|(_, d)| panic!("{}", d.msg));
+        crate::consts::inline(&mut l.prog, &l.checked);
+        let t = name(&l.prog, &l.checked).expect("it has tables");
+        assert!(t.all.values().any(|t| *t == Table::Text("01235".into())));
+        let compute = crate::llvm::compute_functions(&t.prog, &l.checked, false, &[]);
+        assert!(compute.contains("_bx_0hex"), "{compute:?}");
+    }
+
     /// A text of more than 65,536 bytes kept its function out of LLVM.
     #[test]
     fn a_long_text_is_a_table_and_has_one_name() {

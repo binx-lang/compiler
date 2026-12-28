@@ -176,6 +176,33 @@ void *bx_http_header(const BxStr *head, const BxStr *name) {
     return bx_str_from(f.val, f.vlen);
 }
 
+// The same for the head of a request that this server took: bx_http_meta has
+// read every line of it already, so here a line that isn't the one is only
+// skipped. (With a browser's 15 headers: 126 ns instead of 475.)
+void *bx_http_request_header(const BxStr *head, const BxStr *name) {
+    const int64_t n = name->len;
+    // "Host: a" isn't a name, but it would fit the line "Host: a:80".
+    for (int64_t i = 0; i < n; i++)
+        if (!is_token((unsigned char)name->data[i])) return NULL;
+    if (n == 0) return NULL;
+    const unsigned char first = lower((unsigned char)name->data[0]);
+    const char *p = head->data, *e = p + head->len;
+    while ((p = find_crlf(p, e)) != NULL) {
+        p += 2;
+        if (e - p <= n || *p == '\r') return NULL; // too short for it, or the blank line at the end
+        if (p[n] != ':' || lower((unsigned char)*p) != first) continue;
+        int64_t i = 1;
+        while (i < n && lower((unsigned char)p[i]) == lower((unsigned char)name->data[i])) i++;
+        if (i < n) continue;
+        const char *v = p + n + 1, *ve = find_crlf(v, e);
+        if (!ve) ve = e;
+        while (v < ve && (*v == ' ' || *v == '\t')) v++;
+        while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) ve--;
+        return bx_str_from(v, ve - v);
+    }
+    return NULL;
+}
+
 typedef struct {
     int has_len, has_conn, has_te;
     int bad; // two answers to how long the body is

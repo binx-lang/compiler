@@ -134,7 +134,7 @@ error: this program uses the network (`import net`), which binx.json's sandbox d
 
 The same goes for packages: a package that imports `net` in a project whose sandbox has no network is a build error, naming the package. That's on top of [package permissions](packages.md#permissions-what-a-package-can-reach). Permissions limit what each package's code may *ask for*. The sandbox limits what the whole program *can do*, enforced by the system.
 
-`binx build` lists the sandbox with the other settings:
+`binx build` lists the sandbox with the other settings (`run`, `test` and `check` don't: it only makes the program safer):
 
 ```
 settings:

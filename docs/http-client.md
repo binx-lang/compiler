@@ -246,7 +246,21 @@ fn test_shows_the_city() {
 - A request matching no pattern **fails** ("http.fake has no response for ..."), so a test never calls a real server by accident.
 - Write patterns without `https://`. The part after `?` counts too: end the pattern with `*` to accept any. The first pattern that matches answers.
 - Fakes cover the process that called `http.fake` and every process it starts.
-- `http.sent()` lists every faked request (`method`, `url`, `headers`, `body`), oldest first.
+- `http.sent()` lists every faked request, oldest first: `method`, `url`, `headers` (the `Content-Type` too), `body` as text, and `data`, the same as bytes.
+
+**When the answer depends on the request**, give a function. A failure it returns is what your program gets, so this is also how to test a server that can't be reached:
+
+```
+http.fake_with(fn(s: http.Sent) => s.method == "GET" ? http.json(City("Montreal", 1_762_949)) : http.text("").status(405))
+
+fn unreachable(_s: http.Sent) -> http.Response! {
+  Unavailable("can't connect")
+}
+
+http.fake_with(unreachable)
+```
+
+What the function itself asks goes to real servers. For rules, counting, connections that drop halfway and recording real servers, there's the package [`httpmock`](https://github.com/binx-packages/httpmock).
 
 The real client is tested in the compiler's `tests/http_client.rs`: against BinX's own server, a hand-written server (chunks, kept connections, closed connections), HTTPS with a client certificate, a proxy, and the [simulated failing network](network-faults.md).
 
@@ -265,3 +279,4 @@ The real client is tested in the compiler's `tests/http_client.rs`: against BinX
 | `$response->throw()` | `r.or_fail()?` |
 | `Http::pool(fn ($pool) => [...])` | `http.pool([...])` |
 | `Http::fake([...])`, `Http::assertSent(...)` | `http.fake({...})`, `http.assert_sent(...)` |
+| `Http::fake(function ($request) { ... })` | `http.fake_with(fn(s) => ...)` |

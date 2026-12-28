@@ -1,0 +1,152 @@
+/*
+  Metadata: the headers and trailers of a call, text and binary.
+*/
+
+import base64
+
+/*
+  Metadata: a call's headers or trailers, name and value pairs, in order.
+  Names are lowercase. A name ending in `-bin` holds bytes (sent as
+  base64): read it with `bytes`.
+*/
+type Metadata {
+  pairs: List[String] = []
+
+  // The first value of `name`, or none.
+  fn get(self, name: String) -> String? {
+    var i = 0
+    while i + 1 < self.pairs.len() {
+      if self.pairs[i] == name {
+        return self.pairs[i + 1]
+      }
+      i += 2
+    }
+    none
+  }
+
+  // Every value of `name`, in order.
+  fn all(self, name: String) -> List[String] {
+    var out: List[String] = []
+    var i = 0
+    while i + 1 < self.pairs.len() {
+      if self.pairs[i] == name {
+        out.push(self.pairs[i + 1])
+      }
+      i += 2
+    }
+    out
+  }
+
+  // A binary value (`name` ends in -bin), decoded; none if it's missing
+  // or isn't base64.
+  fn bytes(self, name: String) -> Bytes? {
+    match self.get(name) {
+      some(text) -> unbase64(text)
+      none -> none
+    }
+  }
+
+  // Every name, once each, in order.
+  fn names(self) -> List[String] {
+    var seen: Map[String, Bool] = {}
+    var out: List[String] = []
+    var i = 0
+    while i + 1 < self.pairs.len() {
+      if not seen.has(self.pairs[i]) {
+        seen[self.pairs[i]] = true
+        out.push(self.pairs[i])
+      }
+      i += 2
+    }
+    out
+  }
+
+  fn len(self) -> Int {
+    self.pairs.len() / 2
+  }
+}
+
+// The headers gRPC itself uses: never metadata of the program's.
+private fn reserved(name: String) -> Bool {
+  if name.starts_with(":") or name.starts_with("connect-") {
+    return true
+  }
+  match name {
+    "te" -> true
+    "content-type" -> true
+    "content-length" -> true
+    "content-encoding" -> true
+    "accept-encoding" -> true
+    "grpc-timeout" -> true
+    "grpc-encoding" -> true
+    "grpc-accept-encoding" -> true
+    "grpc-status" -> true
+    "grpc-message" -> true
+    "grpc-status-details-bin" -> true
+    "x-grpc-web" -> true
+    _ -> false
+  }
+}
+
+// What a program may send: a lowercase name of letters, digits, `-`,
+// `_` and `.`, not gRPC's own, and a value of visible text (or any bytes,
+// for a -bin name).
+fn check_metadata(name: String, value: String) -> ! {
+  if name == "" {
+    return Invalid("a metadata name can't be empty")
+  }
+  for i in 0..name.len() {
+    let c = name.byte(i)
+    // a-z, 0-9, - _ .
+    let ok = (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45 or c == 95 or c == 46
+    if not ok {
+      return Invalid("metadata names are lowercase letters, digits, - _ and .: `{name}` isn't")
+    }
+  }
+  if reserved(name) or name.starts_with("grpc-") {
+    return Invalid("`{name}` is gRPC's own header, not metadata")
+  }
+  if not name.ends_with("-bin") {
+    for i in 0..value.len() {
+      let x = value.byte(i)
+      if x < 32 or x > 126 {
+        return Invalid("metadata `{name}`: a text value is visible ASCII; use a name ending in -bin for bytes")
+      }
+    }
+  }
+}
+
+// Metadata from a header block: without the headers gRPC uses itself.
+fn metadata_from(fields: List[String]) -> Metadata {
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < fields.len() {
+    if not reserved(fields[i]) {
+      out.push(fields[i])
+      out.push(fields[i + 1])
+    }
+    i += 2
+  }
+  Metadata(out)
+}
+
+// A header's value in a block, or "".
+fn field(fields: List[String], name: String) -> String {
+  var i = 0
+  while i + 1 < fields.len() {
+    if fields[i] == name {
+      return fields[i + 1]
+    }
+    i += 2
+  }
+  ""
+}
+
+// base64 with or without its padding (gRPC peers send either).
+fn unbase64(text: String) -> Bytes? {
+  var t = text
+  while t.len() % 4 != 0 {
+    t = t + "="
+  }
+  base64.decode(t)
+}

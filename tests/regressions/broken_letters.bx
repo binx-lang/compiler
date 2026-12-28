@@ -1,0 +1,28 @@
+// Text from bytes that aren't all UTF-8: one `�` for each broken letter. The
+// four rows are the examples of the Unicode standard (section 3.9).
+
+fn show(list: List[Int]) {
+  let b = Bytes.from_list(list) ?? "".to_bytes()
+  let whole = match b.to_string() { some(_) -> "whole", none -> "broken" }
+  let t = b.to_string_lossy()
+  print("{t} {t.len()} {whole}")
+}
+
+fn main() {
+  // Letters written too long.
+  show([0xC0, 0xAF, 0xE0, 0x80, 0xBF, 0xF0, 0x81, 0x82, 0x41])
+
+  // Halves of UTF-16 pairs.
+  show([0xED, 0xA0, 0x80, 0xED, 0xBF, 0xBF, 0xED, 0xAF, 0x41])
+
+  // Past the last letter, and bytes that begin nothing.
+  show([0xF4, 0x91, 0x92, 0x93, 0xFF, 0x41, 0x80, 0xBF, 0x42])
+
+  // Cut letters.
+  show([0xE1, 0x80, 0xE2, 0xF0, 0x91, 0x92, 0xF1, 0xBF, 0x41])
+
+  // Whole ones stay, the last ones of each size too, and a cut one at the end.
+  show([0x4D, 0xC3, 0xA9, 0xDF, 0xBF, 0xEF, 0xBF, 0xBF, 0xF4, 0x8F, 0xBF, 0xBF, 0xE2, 0x82])
+  show([])
+  print("Montréal".to_bytes().to_string_lossy())
+}

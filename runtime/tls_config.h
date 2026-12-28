@@ -98,6 +98,9 @@
 #define MBEDTLS_SHA512_USE_A64_CRYPTO_IF_PRESENT
 #endif
 
+/* SHA-1, on both: sha2/sha1.c. */
+#define MBEDTLS_SHA1_PROCESS_ALT
+
 /* The same for SHA-256 on Intel and AMD: sha2/sha256_x86.c. */
 #if defined(__x86_64__)
 #define MBEDTLS_SHA256_PROCESS_ALT

@@ -327,6 +327,14 @@ fn the_build_refuses_code_that_needs_what_the_sandbox_denies() {
         "{}",
         text(&o)
     );
+    // Only `build` does: on the others the program's own words come first
+    // (every new project has a sandbox).
+    fs::write(d.join("a_test.bx"), "fn test_a() {\n  assert(true)\n}\n").unwrap();
+    for args in [&["run", "main.bx"][..], &["check", "main.bx"], &["test"]] {
+        let o = binx(&d, args);
+        assert!(o.status.success(), "{args:?}: {}", text(&o));
+        assert!(!text(&o).contains("settings:"), "{args:?}: {}", text(&o));
+    }
     let _ = fs::remove_dir_all(&d);
 }
 

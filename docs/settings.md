@@ -10,7 +10,7 @@ Everything in BinX you can change, in one place: what it does, how to set it, an
 
 Three rules hold for all of them:
 
-- **A setting that weakens a check is always shown.** `binx build`, `run`, `test` and `check` list the ones in `binx.json` and in the code under `settings:`, with where each is written, and that list can't be turned off. For a flag such as `--unchecked`, `binx build` prints a note.
+- **A setting that weakens a check is always shown.** `binx build`, `run`, `test` and `check` list the ones in `binx.json` and in the code under `settings:`, with where each is written, and that list can't be turned off. The sandbox, which adds a check, is listed by `binx build` only. For a flag such as `--unchecked`, `binx build` prints a note.
 - **A setting BinX doesn't know stops the build** and says what it expects, instead of being ignored. A typo never silently does nothing.
 - **The narrowest one wins.** A function's `@checked` wins over the project's profile; a command-line `--profile` wins over `binx.json`; `--strict` turns every check back on over everything.
 

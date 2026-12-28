@@ -1,0 +1,66 @@
+// native
+/*
+  http.fake_with: a function answers, and its failures are what the program
+  gets. And what a fake sees of a request: its Content-Type was missing, and a
+  body that isn't text was "".
+*/
+
+import http
+import process
+
+type City {
+  name: String
+}
+
+fn said(r: http.Response!) -> String {
+  match r {
+    ok(res) -> "{res.code} {res.body}"
+    err(Unavailable) -> "no connection"
+    err(e) -> e.message
+  }
+}
+
+fn answer(s: http.Sent) -> http.Response! {
+  if s.url.ends_with("/down") {
+    return Unavailable("can't connect")
+  }
+  if s.url.ends_with("/moved") {
+    return http.redirect("/new")
+  }
+  if s.url.ends_with("/again") {
+    // From inside, requests aren't faked: this one has nowhere to go.
+    return http.text(said(http.request().connect_timeout(200).get("http://127.0.0.1:1/x")))
+  }
+  http.text("{s.method} {s.url} type={s.headers["Content-Type"] ?? "-"} {s.data.len()} bytes")
+}
+
+fn elsewhere(done: Channel[String]) {
+  done.send(said(http.get("https://api.example.com/other-process")))
+}
+
+fn main() {
+  http.fake_with(answer)
+  print(said(http.get("https://api.example.com/a")))
+  print(said(http.post("https://api.example.com/cities", City("Laval"))))
+  print(said(http.request().with_bytes(Bytes.from_list([255, 0, 254]) ?? "".to_bytes(), "image/png").send("PUT", "https://api.example.com/photo")))
+  print(said(http.get("https://api.example.com/down")))
+  print(said(http.get("https://api.example.com/moved")))
+  print(said(http.get("https://api.example.com/again")))
+
+  // Still faked afterwards, and in processes started now.
+  let done: Channel[String] = channel()
+  let _ = spawn elsewhere(done)
+  print(done.receive() ?? "")
+
+  for s in http.sent() {
+    print("sent {s.method} {s.url} {s.headers["Content-Type"] ?? "-"} body={s.body.len()} data={s.data.len()}")
+  }
+  http.assert_sent(fn(s) => s.data.len() == 3 and s.data.byte(0) == 255)
+
+  // A plain fake shows the same.
+  http.fake({"*": http.text("ok")})
+  let _ = http.post("https://api.example.com/x", City("Lévis")) catch _ { http.text("") }
+  http.assert_sent(fn(s) => (s.headers["Content-Type"] ?? "") == "application/json" and s.body.contains("Lévis"))
+  http.stop_faking()
+  print(process.get("http.fake") ?? "not faking")
+}

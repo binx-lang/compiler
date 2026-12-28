@@ -26,7 +26,7 @@
 //!   [x29 + 0]  saved x29     [x29 + 8]  saved x30 (return address)
 //!   [x29 + 16 + 8*k]  local slot k
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::ast::*;
@@ -119,6 +119,7 @@ pub fn generate(
         string_ids: HashMap::new(),
         kept: HashMap::new(),
         decimals: Vec::new(),
+        text_tables: String::new(),
         label_n: 0,
         body: String::new(),
         scopes: Vec::new(),
@@ -270,6 +271,7 @@ pub fn generate(
     // Descriptors and the frame table hold pointers, which must live in a
     // relocatable section.
     data.push_str(".section __DATA,__const\n");
+    data.push_str(&g.text_tables);
     data.push_str(&g.json_data);
     // `dump` of a `#[Sensitive]` field: "[hidden]" (runtime/dump.c).
     data.push_str(".p2align 3\nLdumphidden:\n    .quad 15\n");
@@ -392,6 +394,11 @@ pub fn generate(
     text + "\n" + &data
 }
 
+/// From how many numbers, and texts, a `match` finds its arm (`find_arm`)
+/// instead of asking each in turn: measured where both take as long.
+const MANY_NUMBERS: usize = 5;
+const MANY_TEXTS: usize = 5;
+
 /// Escape bytes for an `.ascii` directive.
 fn escape(s: &str) -> String {
     let mut out = String::new();
@@ -428,6 +435,8 @@ struct Gen<'a> {
     kept: HashMap<String, usize>,
     /// Decimal literals: immortal objects in the binary (`Ldec{i}`).
     decimals: Vec<crate::decimal::Dec>,
+    /// The tables of the big `match`es on a text (`find_text`).
+    text_tables: String,
     label_n: usize,
     // per function
     body: String,
@@ -815,6 +824,9 @@ impl<'a> Gen<'a> {
         self.body.push_str(":\n");
     }
 
+    /// A place in the code: `L`, what it's for, and a number of its own. What
+    /// it's for can't be a word that names data too (`Lcase7`): there the
+    /// number means something else, and some day both are 7.
     fn label(&mut self, prefix: &str) -> String {
         self.label_n += 1;
         format!("L{prefix}{}", self.label_n)
@@ -1890,13 +1902,10 @@ impl<'a> Gen<'a> {
             TypeExpr::Res(Some(x), _) => (x, true),
             _ => return None,
         };
-        let TypeExpr::Named(name, _) = &**x else {
-            return None;
-        };
-        let t = match name.as_str() {
-            "Int" => Type::Int,
-            "Float" => Type::Float,
-            "Bool" => Type::Bool,
+        let t = match x.plain()? {
+            t @ (Type::Int | Type::Float | Type::Bool) => t,
+            // (One byte alone is an Int.)
+            Type::Byte => Type::Int,
             _ => return None,
         };
         if !fails {
@@ -4391,7 +4400,7 @@ impl<'a> Gen<'a> {
                     self.place(&sent);
                     if gives {
                         // 2: taken, so there's nothing left to release here.
-                        let kept = self.label("kept");
+                        let kept = self.label("holds");
                         self.emit("cmp x0, #2");
                         self.emit(format!("b.ne {kept}"));
                         match from {
@@ -5647,6 +5656,82 @@ impl<'a> Gen<'a> {
         }
     }
 
+    /// For a `match` of many numbers or texts on the value in slot `h`: goes
+    /// to the arm that fits, instead of asking each in turn. Gives the label
+    /// of each arm; none for a small one, which is quicker as it's written.
+    fn find_arm(&mut self, h: usize, arms: &[Arm]) -> Vec<String> {
+        // (The last arm takes everything else: the checker made sure.)
+        let mut numbers: BTreeMap<i64, usize> = BTreeMap::new();
+        let mut texts: Vec<&str> = Vec::new();
+        for (i, arm) in arms.iter().enumerate() {
+            match &arm.pat {
+                Pattern::Int(v) => {
+                    numbers.entry(*v).or_insert(i);
+                }
+                Pattern::Str(s) => texts.push(s),
+                Pattern::Wildcard if i == arms.len() - 1 => {}
+                _ => return Vec::new(),
+            }
+        }
+        if numbers.len() < MANY_NUMBERS && texts.len() < MANY_TEXTS {
+            return Vec::new();
+        }
+
+        let to: Vec<String> = arms.iter().map(|_| self.label("is")).collect();
+        self.load_slot(h);
+        if texts.is_empty() {
+            let numbers: Vec<(i64, usize)> = numbers.into_iter().collect();
+            self.go_to(&numbers, &to);
+            return to;
+        }
+        let table = self.label("texts");
+        let labels: Vec<String> = texts.iter().map(|s| self.string_label(s)).collect();
+        crate::casetable::write(&mut self.text_tables, &table, &texts, &labels);
+        self.load_addr("x1", &table);
+        self.call("bx_find_text");
+        self.go_between(0, texts.len(), &to);
+        to
+    }
+
+    /// To the arm of the number in x0, halving what's left at each step.
+    fn go_to(&mut self, numbers: &[(i64, usize)], to: &[String]) {
+        let Some(&(v, arm)) = numbers.get(numbers.len() / 2) else {
+            self.emit(format!("b {}", to[to.len() - 1]));
+            return;
+        };
+        let (below, above) = (
+            &numbers[..numbers.len() / 2],
+            &numbers[numbers.len() / 2 + 1..],
+        );
+        self.load_imm("x1", v);
+        self.emit("cmp x0, x1");
+        self.emit(format!("b.eq {}", to[arm]));
+        if !below.is_empty() {
+            let less = self.label("less");
+            self.emit(format!("b.lt {less}"));
+            self.go_to(above, to);
+            self.place(&less);
+            return self.go_to(below, to);
+        }
+        self.go_to(above, to);
+    }
+
+    /// To arm number x0, from `first` to `last`.
+    fn go_between(&mut self, first: usize, last: usize, to: &[String]) {
+        if first == last {
+            self.emit(format!("b {}", to[first]));
+            return;
+        }
+        let half = first + (last - first) / 2;
+        let more = self.label("more");
+        self.load_imm("x1", half as i64);
+        self.emit("cmp x0, x1");
+        self.emit(format!("b.gt {more}"));
+        self.go_between(first, half, to);
+        self.place(&more);
+        self.go_between(half + 1, last, to);
+    }
+
     fn match_expr(&mut self, scrut: &Expr, arms: &[Arm], want: bool) {
         let st = self.ty(scrut);
         let scrut_ref = self.counted(st);
@@ -5657,11 +5742,19 @@ impl<'a> Gen<'a> {
         let h = self.new_slot(scrut_ref);
         self.store_slot(h);
         let end = self.label("mend");
-        for arm in arms {
+        let found = self.find_arm(h, arms);
+        for (i, arm) in arms.iter().enumerate() {
+            // `"sat", "sun" -> x` is two arms with one body: written once.
+            if !found.is_empty() && arm.as_next {
+                self.place(&found[i]);
+                continue;
+            }
             let next = self.label("arm");
             let saved_regs = self.slot_regs;
             self.scopes.push(HashMap::new());
             match &arm.pat {
+                // The way here is found already.
+                _ if !found.is_empty() => self.place(&found[i]),
                 Pattern::Wildcard => {}
                 Pattern::None => {
                     self.load_slot(h);
@@ -7096,5 +7189,31 @@ fn dump_opaque_name(t: &Type) -> &'static str {
         Type::Proc => "<process>",
         Type::Func(..) => "<function>",
         _ => "<value>",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// The words after `before` in the source, up to `after`.
+    fn words(before: &str, after: char) -> BTreeSet<&'static str> {
+        let code = include_str!("codegen.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        code.split(before)
+            .skip(1)
+            .filter_map(|rest| rest.split(after).next())
+            .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()))
+            .collect()
+    }
+
+    /// A big program had enum case 36 and jump 36, both `Lcase36`.
+    #[test]
+    fn places_and_data_never_share_a_name() {
+        let places = words("label(\"", '"');
+        let data = words("L", '{');
+        assert!(places.contains("mend") && data.contains("case"), "{data:?}");
+        let both: Vec<_> = places.intersection(&data).collect();
+        assert!(both.is_empty(), "used for a place and for data: {both:?}");
     }
 }

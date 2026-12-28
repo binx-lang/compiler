@@ -9,5 +9,7 @@ true false true
 Laval none
 1 2.5 1 hi 3
 -1 -1.0 -1 none 99
+1 2.5 1 [four] 4 6 seven 8
+-1 -2.5 0 [] 0 0 7 -8
 100000
 1000

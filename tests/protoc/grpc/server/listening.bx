@@ -1,0 +1,324 @@
+/*
+  A server running: its ports, which protocol a connection speaks, and
+  stopping without losing a call.
+*/
+
+import net
+import os
+import process
+import time
+import tls
+import protocols.h1
+import protocols.h2
+import server.answering.{answer}
+import server.servers.{Server}
+import services.descriptors.{health_descriptor, reflection_descriptor, reflection_files}
+import services.health_checks.{HealthAsk, NOT_SERVING, SERVING, health_registry, with_health_routes}
+import services.reflection.{with_reflection_routes}
+
+// Where connections come from: plain TCP or TLS.
+type Listen {
+  plain: net.Listener? = none
+  secure: tls.Listener? = none
+
+  fn accept(self) -> h2.Link? {
+    match self.secure {
+      some(l) -> {
+        match l.accept() {
+          some(c) -> return h2.Link(secure: c)
+          none -> {}
+        }
+      }
+      none -> {
+        match self.plain {
+          some(l) -> {
+            match l.accept() {
+              some(c) -> return h2.Link(plain: c)
+              none -> {}
+            }
+          }
+          none -> {}
+        }
+      }
+    }
+    // Accepting failed: a TLS handshake that didn't work, or too many
+    // open files.
+    none
+  }
+
+  fn close(self) {
+    match self.secure {
+      some(l) -> l.close_listener()
+      none -> {}
+    }
+    match self.plain {
+      some(l) -> l.close_listener()
+      none -> {}
+    }
+  }
+}
+
+// A running server.
+type Running {
+  port: Int
+  inbox: Channel[h2.Event]
+  done: Channel[Bool]
+  health: Channel[HealthAsk]?
+
+  // Stops taking calls and lets the ones under way end (within the
+  // grace period), then returns.
+  fn stop(self) {
+    self.inbox.send(h2.Shut(false))
+    self.wait()
+  }
+
+  // Stops now: calls under way end with an error.
+  fn stop_now(self) {
+    self.inbox.send(h2.Shut(true))
+    self.wait()
+  }
+
+  // Waits until the server has stopped.
+  fn wait(self) {
+    self.done.receive()
+  }
+
+  // Stops (gracefully) when the program gets TERM or INT.
+  fn stop_on_signal(self) {
+    spawn stop_when_told(os.listen_signals(6), self.inbox)
+  }
+
+  // A service's health: SERVING or NOT_SERVING (with .health()). "" is
+  // the whole server.
+  fn set_serving(self, service: String, serving: Bool) {
+    match self.health {
+      some(h) -> h.send(health_checks.SetHealth(service, if serving { SERVING } else { NOT_SERVING }))
+      none -> {}
+    }
+  }
+}
+
+private fn stop_when_told(signals: Channel[String], inbox: Channel[h2.Event]) {
+  match signals.receive() {
+    some(_) -> inbox.send(h2.Shut(false))
+    none -> {}
+  }
+}
+
+fn start_on(s: Server, l: Listen, port: Int) -> Running! {
+  let inbox: Channel[h2.Event] = channel()
+  let done: Channel[Bool] = channel()
+  var server = s
+  var health: Channel[HealthAsk]? = none
+  if s.descriptors.len() > 0 {
+    var all = s.descriptors
+    all.push(reflection_descriptor())
+    if s.health_on {
+      all.push(health_descriptor())
+    }
+    let files = reflection_files(all) catch e {
+      // Nothing started: the port is free again.
+      l.close()
+      return error(e.message)
+    }
+    server = with_reflection_routes(server, files)
+  }
+  if s.health_on {
+    let h: Channel[HealthAsk] = channel()
+    spawn health_registry(h)
+    health = h
+    server = with_health_routes(server, h)
+  }
+  spawn run_server(server, l, inbox, done, port, health)
+  Running(port, inbox, done, health)
+}
+
+// The server's own process: it takes the connections the acceptor hands
+// it, and stops them all when it's told to stop.
+private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Channel[Bool], port: Int, health: Channel[HealthAsk]?) {
+  let acceptor = spawn accept_loop(l, inbox)
+  var conns: Map[Int, Channel[h2.Event]] = {}
+  var gen = 0
+  var stopping = false
+  var stop_at = 0
+
+  while true {
+    if stopping and conns.len() == 0 {
+      break
+    }
+    var got: h2.Event? = none
+    if stopping {
+      let left = stop_at - time.now_ms()
+      if left <= 0 {
+        for k in conns.keys() {
+          match conns[k] {
+            some(c) -> c.send(h2.Shut(true))
+            none -> {}
+          }
+        }
+        break
+      }
+      got = inbox.receive_within(left).value()
+    } else {
+      got = inbox.receive()
+    }
+
+    match got {
+      none -> {}
+      some(e) -> {
+        match e {
+          Accepted(link) -> {
+            if stopping {
+              link.close()
+            } else {
+              gen += 1
+              let arrivals: Channel[h2.Arrival] = channel()
+              let conn: Channel[h2.Event] = channel()
+              conns[gen] = conn
+              spawn serve_conn(s, link.patient(s.ping_limit), conn, inbox, gen, arrivals)
+              spawn dispatch(s, arrivals)
+            }
+          }
+          // A closed HTTP/2 connection waits to be forgotten (for the
+          // calls a client pool may still send it): nothing more comes.
+          Ended(g) -> {
+            let gone: Channel[h2.Event] = conns[g] ?? channel()
+            gone.send(h2.Forgotten)
+            conns.remove(g)
+          }
+          Shut(now) -> {
+            if not stopping {
+              stopping = true
+              stop_at = time.now_ms() + if now { 0 } else { s.grace }
+              match health {
+                some(h) -> h.send(health_checks.AllNotServing)
+                none -> {}
+              }
+              // The acceptor waits in accept: a connection wakes it.
+              acceptor.stop()
+              match net.connect_within("127.0.0.1", port, 1000) {
+                ok(c) -> c.close()
+                err(_) -> {}
+              }
+              acceptor.wait_within(1000)
+              l.close()
+              for k in conns.keys() {
+                match conns[k] {
+                  some(c) -> c.send(h2.Shut(now))
+                  none -> {}
+                }
+              }
+            }
+          }
+          _ -> {}
+        }
+      }
+    }
+  }
+  done.close()
+}
+
+/*
+  One connection: HTTP/2 or HTTP/1.1, by what TLS agreed (ALPN), or by
+  its first bytes (HTTP/2 starts with "PRI * HTTP/2.0").
+*/
+private fn serve_conn(s: Server, link: h2.Link, conn: Channel[h2.Event], report: Channel[h2.Event], gen: Int, arrivals: Channel[h2.Arrival]) {
+  var options = h2.Options(
+    server: true,
+    max_streams: s.streams_limit,
+    ping_every_ms: s.ping_every,
+    ping_timeout_ms: s.ping_limit,
+    max_idle_ms: s.idle_limit,
+    max_age_ms: s.age_limit,
+    grace_ms: s.grace,
+    report: report,
+    generation: gen,
+  )
+  if s.h1_on {
+    sniff(s, link, conn, options, arrivals)
+  } else {
+    h2.run(link, conn, options, arrivals)
+  }
+  // The connection is over: its dispatcher ends too.
+  arrivals.close()
+}
+
+// HTTP/2 or HTTP/1.1, by the first bytes (TLS too: ALPN is read lazily).
+private fn sniff(s: Server, link: h2.Link, conn: Channel[h2.Event], o2: h2.Options, arrivals: Channel[h2.Arrival]) {
+  let report = o2.report ?? conn
+  let gen = o2.generation
+  let secure = match link.secure {
+    some(_) -> true
+    none -> false
+  }
+
+  // Until two bytes came, or the first isn't the preface's `P`.
+  var first = h2.empty()
+  let deadline = time.now_ms() + s.h1_idle
+  while first.len() < 2 and (first.len() == 0 or first.byte(0) == 80) {
+    // A server stopping meanwhile ends it.
+    match conn.receive_within(0).value() {
+      some(_) -> {
+        link.close()
+        report.send(h2.Ended(gen))
+        return
+      }
+      none -> {}
+    }
+    let left = deadline - time.now_ms()
+    var lost = left <= 0
+    if not lost {
+      match link.read_within(if left < 100 { left } else { 100 }) {
+        ok(got) -> {
+          match got {
+            some(b) -> first = first + b
+            none -> lost = true
+          }
+        }
+        err(_) -> {}
+      }
+    }
+    if lost {
+      link.close()
+      report.send(h2.Ended(gen))
+      return
+    }
+  }
+  if first.len() >= 2 and first.slice(0, 2) == "PR".to_bytes() {
+    var options = o2
+    options.first = first
+    h2.run(link, conn, options, arrivals)
+  } else {
+    serve_h1(s, link, first, conn, o2, secure, arrivals)
+  }
+}
+
+private fn serve_h1(s: Server, link: h2.Link, first: Bytes, conn: Channel[h2.Event], o2: h2.Options, secure: Bool, arrivals: Channel[h2.Arrival]) {
+  let o = h1.Options(
+    idle_ms: s.h1_idle,
+    head_ms: s.h1_head_ms,
+    head_limit: s.h1_head_limit,
+    report: o2.report,
+    generation: o2.generation,
+    scheme: if secure { "https" } else { "http" },
+    peer: link.peer(),
+  )
+  h1.serve(link, first, conn, o, arrivals)
+}
+
+private fn accept_loop(l: Listen, inbox: Channel[h2.Event]) {
+  while true {
+    match l.accept() {
+      some(link) -> inbox.send(h2.Accepted(link))
+      // Accepting failed (too many open files, say): a moment, then again.
+      none -> time.sleep(50)
+    }
+  }
+}
+
+// Every new call on a connection gets a process of its own.
+private fn dispatch(s: Server, arrivals: Channel[h2.Arrival]) {
+  for a in arrivals {
+    spawn answer(s, a)
+  }
+}

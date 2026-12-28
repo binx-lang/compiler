@@ -21,16 +21,7 @@ fn int(v: &V) -> i64 {
     }
 }
 
-/// Bytes that aren't UTF-8 become U+FFFD, one each, as in runtime/url.c.
-fn text(b: &[u8]) -> V {
-    let mut out = String::new();
-    for part in b.utf8_chunks() {
-        out.push_str(part.valid());
-        out.extend(part.invalid().iter().map(|_| '\u{fffd}'));
-    }
-    string(out.as_bytes())
-}
-
+/// A letter that isn't UTF-8 becomes U+FFFD, as in runtime/url.c.
 fn string(b: &[u8]) -> V {
     V::Str(Rc::from(String::from_utf8_lossy(b).as_ref()))
 }
@@ -129,8 +120,8 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 };
                 Some(V::List(shared(vec![
                     string(&line[..sp1]),
-                    text(path),
-                    text(query),
+                    string(path),
+                    string(query),
                     string(ver),
                 ])))
             })();
@@ -217,12 +208,12 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 .max(from.min(b.len()));
             let part = &b[from.min(b.len())..to];
             if name == "bx_http_text" {
-                text(part)
+                string(part)
             } else {
                 string(part)
             }
         }
-        "bx_http_header" => {
+        "bx_http_header" | "bx_http_request_header" => {
             let b = bytes(&args[0]);
             let want = bytes(&args[1]);
             let found = headers(b, head_end_of(b))
@@ -301,20 +292,9 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
 
 /// The values in an address, a form or a Cookie header: runtime/url.c.
 mod url {
-    /// Bytes as text; each one that isn't UTF-8 becomes `\u{fffd}`.
-    pub fn readable(mut b: &[u8]) -> String {
-        let mut out = String::new();
-        loop {
-            match std::str::from_utf8(b) {
-                Ok(s) => return out + s,
-                Err(e) => {
-                    let (good, rest) = b.split_at(e.valid_up_to());
-                    out += &String::from_utf8_lossy(good);
-                    out.push('\u{fffd}');
-                    b = &rest[1..];
-                }
-            }
-        }
+    /// Bytes as text; a letter that isn't UTF-8 becomes `\u{fffd}`.
+    pub fn readable(b: &[u8]) -> String {
+        String::from_utf8_lossy(b).into_owned()
     }
 
     pub fn decoded(b: &[u8], plus: bool) -> String {

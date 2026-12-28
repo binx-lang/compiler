@@ -46,6 +46,7 @@ extern fn bx_http_raw(data: Bytes) -> String
 extern fn bx_http_text(data: String, from: Int, to: Int) -> String
 extern fn bx_list_join(parts: List[Bytes], between: Bytes) -> Bytes
 extern fn bx_http_header(head: String, name: String) -> String?
+extern fn bx_http_request_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
 extern fn bx_http_chunk(data: String, at: Int) -> Int
@@ -301,7 +302,7 @@ type Request {
 
   // The value of header `name` (any case), or none.
   fn header(self, name: String) -> String? {
-    bx_http_header(self.head, name)
+    bx_http_request_header(self.head, name)
   }
 
   // Every header, names lowercased, in the order they came.
@@ -1485,7 +1486,8 @@ type Routes {
 
   // Runs `wrap` around every route here. It gets the request and `next`,
   // which goes on to the route: it can change the request, the answer, or
-  // answer itself.
+  // answer itself. It also sees the requests that no route takes, whose answer
+  // is a 404, a 405 or, to a browser that asks first (OPTIONS), a 204.
   //
   //   fn timed(req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
   //     let start = time.now_ms()
@@ -1513,7 +1515,7 @@ type Routes {
   fn answer(self, req: Request) -> Response {
     let at = if self.ordered { -1 } else { self.exact[req.path] ?? self.walk(0, req.path.to_bytes(), 0) }
     if at < 0 and not self.ordered {
-      return refusal(req, [])
+      return self.refuse(req, [], self.steps)
     }
     let fitting = if self.ordered { self.fitting(req.path) } else { self.places[at].routes }
 
@@ -1539,7 +1541,8 @@ type Routes {
         allowed.push(self.list[i].method)
       }
     }
-    refusal(req, allowed)
+    let steps = if fitting.len() == 0 { self.steps } else { joined(self.steps, self.list[fitting[0]].steps) }
+    self.refuse(req, allowed, steps)
   }
 
   // Every route that `path` fits, in the order they were added.
@@ -1568,6 +1571,22 @@ type Routes {
   }
 
   // ---- inside
+
+  // No route takes it. What is around them still sees the request and the
+  // answer (for a log, or a header that all answers have); checks are for routes.
+  private fn refuse(self, req: Request, allowed: List[String], steps: List[Step]) -> Response {
+    var wraps: List[Step] = []
+    for step in steps {
+      match step {
+        Around(_) -> wraps.push(step)
+        Check(_) -> {}
+      }
+    }
+    if wraps.len() == 0 {
+      return refusal(req, allowed)
+    }
+    answer(through(wraps, 0, fn(q: Request) => refused(q, allowed), req))
+  }
 
   private fn run(self, r: Route, req: Request) -> Response {
     var q = req
@@ -1688,6 +1707,11 @@ private fn refusal(req: Request, methods: List[String]) -> Response {
   }
   let res = if req.method == "OPTIONS" { text("").status(204) } else { text("Method Not Allowed").status(405) }
   res.with_header("Allow", allowed.join(", "))
+}
+
+// The same, where a route's function stands.
+private fn refused(req: Request, methods: List[String]) -> Response! {
+  refusal(req, methods)
 }
 
 private fn joined(a: List[Step], b: List[Step]) -> List[Step] {
@@ -2891,7 +2915,7 @@ type Pending {
     let started = time.now().ns
     var out = with_trace(headers)
     let span = out["traceparent"] ?? ""
-    match faked(method, url, out, body)? {
+    match faked(method, url, self.with_type(out), body)? {
       some(r) -> return self.target.deliver(r)
       none -> {}
     }
@@ -2903,6 +2927,21 @@ type Pending {
     let result: Response! = self.exchange(method, u, out, body)
     report_span(span, method, url, started, result)
     result
+  }
+
+  // The headers with the body's Content-Type, as `exchange` writes it.
+  private fn with_type(self, headers: Map[String, String]) -> Map[String, String] {
+    if self.body_type == "" {
+      return headers
+    }
+    for name in headers.keys() {
+      if name.lower() == "content-type" {
+        return headers
+      }
+    }
+    var out = headers
+    out["Content-Type"] = self.body_type
+    out
   }
 
   // The URL with the base and the query added.
@@ -3095,12 +3134,17 @@ type Call {
   }
 }
 
-// One request seen by `fake` (for `sent` and `assert_sent`).
+// One request seen by `fake` or `fake_with` (for `sent` and `assert_sent`).
 type Sent {
   method: String
   url: String
+
+  // As the server would get them, the Content-Type included.
   headers: Map[String, String]
+
+  // As text, "" when it isn't UTF-8; `data` has the bytes themselves.
   body: String
+  data: Bytes
 }
 
 // An empty request with the default settings: 30 s in all, 10 s to
@@ -3319,9 +3363,20 @@ type Numbered {
     })
 */
 fn fake(responses: Map[String, Response]) {
+  fake_with(fn(s: Sent) => fake_answer(responses, s))
+}
+
+/*
+  The same, with a function that answers. A failure it gives is what the program
+  gets: `Unavailable` is a server that can't be reached. It runs in the process
+  that sends the request, and what it asks itself goes to real servers.
+
+    http.fake_with(fn(s: http.Sent) => s.method == "GET" ? http.json(order) : http.text("").status(405))
+*/
+fn fake_with(answer: fn(Sent) -> Response!) {
   let name = "binx.http.fake.{time.now().ns}"
   let book: Channel[FakeAsk] = channel_named(name)
-  spawn fake_book(responses, book)
+  spawn fake_book(answer, book)
   process.put("http.fake", name)
 }
 
@@ -3337,7 +3392,7 @@ fn stop_faking() {
   }
 }
 
-// Every request answered by `fake` so far, in order.
+// Every request answered by `fake` or `fake_with` so far, in order.
 fn sent() -> List[Sent] {
   match process.get("http.fake") {
     some(name) -> {
@@ -3377,26 +3432,25 @@ private fn sent_list() -> String {
   if out == "" { "nothing" } else { out }
 }
 
-// A question to the fake's process: answer this request, or list them.
-type FakeAsk {
+// A question to the fake's process: who answers this request, or list them.
+private type FakeAsk {
   request: Sent?
   list_to: Channel[List[Sent]]
   answer_to: Channel[FakeAnswer]?
 }
 
-// Its answer: none when it has no response for that address.
-type FakeAnswer {
-  response: Response?
+private type FakeAnswer {
+  answer: fn(Sent) -> Response!
 }
 
-private fn fake_book(responses: Map[String, Response], book: Channel[FakeAsk]) {
+private fn fake_book(answer: fn(Sent) -> Response!, book: Channel[FakeAsk]) {
   var seen: List[Sent] = []
   for ask in book {
     match ask.request {
       some(s) -> {
         seen.push(s)
         match ask.answer_to {
-          some(to) -> to.send(FakeAnswer(fake_answer(responses, s.url)))
+          some(to) -> to.send(FakeAnswer(answer))
           none -> {}
         }
       }
@@ -3405,14 +3459,17 @@ private fn fake_book(responses: Map[String, Response], book: Channel[FakeAsk]) {
   }
 }
 
-private fn fake_answer(responses: Map[String, Response], url: String) -> Response? {
-  let bare = without_scheme(url)
+private fn fake_answer(responses: Map[String, Response], s: Sent) -> Response! {
+  let bare = without_scheme(s.url)
   for pattern in responses.keys() {
     if matches(pattern, bare) {
-      return responses[pattern]
+      match responses[pattern] {
+        some(res) -> return res
+        none -> {}
+      }
     }
   }
-  none
+  return NotFound("http.fake has no response for {s.method} {s.url}")
 }
 
 private fn without_scheme(url: String) -> String {
@@ -3445,21 +3502,27 @@ fn matches(pattern: String, text: String) -> Bool {
 }
 
 // The fake's answer to this request, when faking; none otherwise.
-fn faked(method: String, url: String, headers: Map[String, String], body: Bytes) -> Response?! {
+private fn faked(method: String, url: String, headers: Map[String, String], body: Bytes) -> Response?! {
   let name = process.get("http.fake") ?? ""
   if name == "" {
     return none
   }
   let book: Channel[FakeAsk] = channel_named(name)
   let reply: Channel[FakeAnswer] = channel()
-  let s = Sent(method, url, headers, body.to_string() ?? "")
+  let s = Sent(method, url, headers, body.to_string() ?? "", body)
   let unused: Channel[List[Sent]] = channel()
   book.send(FakeAsk(s, unused, reply))
-  let answer = reply.receive() ?? FakeAnswer(none)
-  match answer.response {
-    some(_) -> answer.response
-    none -> NotFound("http.fake has no response for {method} {url}")
+  let who = match reply.receive() {
+    some(w) -> w
+    none -> return NotFound("http.fake has no response for {method} {url}")
   }
+
+  // What the function asks itself is for real servers.
+  process.remove("http.fake")
+  let r: Response! = who.answer(s)
+  process.put("http.fake", name)
+  let res = r?
+  res
 }
 
 // ---------------------------------------------------------------- sending

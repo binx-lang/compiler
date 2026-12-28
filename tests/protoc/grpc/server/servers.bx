@@ -1,0 +1,297 @@
+/*
+  A server: its settings, and the functions that answer.
+*/
+
+import net
+import protobuf
+import tls
+import server.contexts.{Answer, Context, ServerStream}
+import server.listening.{Listen, Running, start_on}
+
+/*
+  A server: its methods, and how it runs.
+
+      grpc.server()
+        .unary("/shop.v1.Orders/Get", get_order)
+        .stream("/shop.v1.Orders/Watch", watch_orders)
+        .health()
+        .serve(50051)?
+
+  Each call runs in a process of its own. A handler that fails answers
+  with the failure's status (see `code`); one that crashes answers
+  INTERNAL, and the server goes on; one still running at the client's
+  deadline is stopped.
+*/
+type Server {
+  routes: Map[String, Handler] = {}
+  max_in: Int = 4194304
+  max_out: Int = -1
+  streams_limit: Int = 100
+  ping_every: Int = 0
+  ping_limit: Int = 20000
+  idle_limit: Int = 0
+  age_limit: Int = 0
+  grace: Int = 10000
+  gzip_on: Bool = false
+  client_ca_file: String = ""
+  health_on: Bool = false
+  descriptors: List[Bytes] = []
+  unary_wrap: List[fn(Context, Bytes, fn(Context, Bytes) -> Answer!) -> Answer!] = []
+  stream_wrap: List[fn(ServerStream, fn(ServerStream) -> !) -> !] = []
+  // The .proto files' types, for JSON; the protocols served besides gRPC.
+  types: protobuf.Registry? = none
+  connect_on: Bool = true
+  web_on: Bool = true
+  h1_on: Bool = true
+  connect_header: Bool = false
+  gzip_min: Int = 0
+  // HTTP/1.1 connections: idle time, the time and size of a request head.
+  h1_idle: Int = 120000
+  h1_head_ms: Int = 30000
+  h1_head_limit: Int = 65536
+
+  /*
+    The .proto files' types (protobuf.registry of the generated modules'
+    file_descriptor()): clients may then send JSON (Connect's
+    application/json, gRPC's +json), and Connect's GET is refused for
+    methods that have side effects.
+  */
+  fn registry(self, r: protobuf.Registry) -> Server {
+    var s = self
+    s.types = r
+    s
+  }
+
+  // Only gRPC and gRPC-Web: Connect's requests get 415.
+  fn without_connect(self) -> Server {
+    var s = self
+    s.connect_on = false
+    s
+  }
+
+  fn without_grpc_web(self) -> Server {
+    var s = self
+    s.web_on = false
+    s
+  }
+
+  // Only HTTP/2 on the port (gRPC alone needs nothing else).
+  fn without_http1(self) -> Server {
+    var s = self
+    s.h1_on = false
+    s
+  }
+
+  // Connect requests must say `Connect-Protocol-Version: 1` (GET:
+  // `connect=v1`), as connect-go's WithRequireConnectProtocolHeader.
+  fn require_connect_header(self) -> Server {
+    var s = self
+    s.connect_header = true
+    s
+  }
+
+  // With compress(): smaller answers go uncompressed.
+  fn compress_min(self, bytes: Int) -> Server {
+    var s = self
+    s.gzip_min = bytes
+    s
+  }
+
+  // HTTP/1.1: how long a kept-alive connection waits for its next request
+  // (2 minutes without it).
+  fn http1_idle(self, ms: Int) -> Server {
+    var s = self
+    s.h1_idle = ms
+    s
+  }
+
+  // HTTP/1.1: how long a request's head may take (30 s), and how big it
+  // may be (64 KB).
+  fn http1_head_limits(self, ms: Int, bytes: Int) -> Server {
+    var s = self
+    s.h1_head_ms = ms
+    s.h1_head_limit = bytes
+    s
+  }
+
+  /*
+    Runs `f` around every unary call: it gets the call's Context and
+    request, and `next` to go on, or not (checking a token and failing
+    with Unauthorized, say). It may give `next` a Context with values of
+    its own (`c.with("user", id)`). Go's UnaryServerInterceptor; the first
+    added runs outermost.
+  */
+  fn intercept(self, f: fn(Context, Bytes, fn(Context, Bytes) -> Answer!) -> Answer!) -> Server {
+    var s = self
+    s.unary_wrap.push(f)
+    s
+  }
+
+  // `intercept` for streaming calls (`stream.with_context(...)` passes
+  // values on).
+  fn intercept_stream(self, f: fn(ServerStream, fn(ServerStream) -> !) -> !) -> Server {
+    var s = self
+    s.stream_wrap.push(f)
+    s
+  }
+
+  /*
+    Server reflection (grpc.reflection.v1 and v1alpha), so tools like
+    grpcurl, Postman and Evans list the methods and call them without the
+    .proto files. `descriptors` are the files' descriptors: each
+    generated `_pb` module's `file_descriptor()`, dependencies included.
+  */
+  fn reflection(self, descriptors: List[Bytes]) -> Server {
+    var s = self
+    for d in descriptors {
+      s.descriptors.push(d)
+    }
+    s
+  }
+
+  // A unary method: one message in, one out.
+  fn unary(self, method: String, handler: fn(Context, Bytes) -> Bytes!) -> Server {
+    var s = self
+    s.routes[method] = Unary(fn(c: Context, request: Bytes) -> Answer! {
+      let message = handler(c, request)?
+      Answer(message: message)
+    })
+    s
+  }
+
+  // A unary method that also sets its answer's headers or trailers.
+  fn unary_full(self, method: String, handler: fn(Context, Bytes) -> Answer!) -> Server {
+    var s = self
+    s.routes[method] = Unary(handler)
+    s
+  }
+
+  // A streaming method, of any kind: from the client, from the server,
+  // or both.
+  fn stream(self, method: String, handler: fn(ServerStream) -> !) -> Server {
+    var s = self
+    s.routes[method] = Streaming(handler)
+    s
+  }
+
+  // The largest message a call may send to the server (4 MB without it).
+  fn max_receive(self, bytes: Int) -> Server {
+    var s = self
+    s.max_in = bytes
+    s
+  }
+
+  // The largest message the server sends (no limit without it).
+  fn max_send(self, bytes: Int) -> Server {
+    var s = self
+    s.max_out = bytes
+    s
+  }
+
+  // At most this many calls at once on one connection (100 without it).
+  fn max_streams(self, n: Int) -> Server {
+    var s = self
+    s.streams_limit = n
+    s
+  }
+
+  // A ping when a connection is quiet for `every_ms` (0: never); it's
+  // closed when the answer doesn't come within `timeout_ms`, or when the
+  // client takes nothing of what's sent to it for that long (20 seconds,
+  // also without pings; 0: no limit).
+  fn keepalive(self, every_ms: Int, timeout_ms: Int) -> Server {
+    var s = self
+    s.ping_every = every_ms
+    s.ping_limit = timeout_ms
+    s
+  }
+
+  // A connection with no calls for `ms` is closed (gracefully).
+  fn max_idle(self, ms: Int) -> Server {
+    var s = self
+    s.idle_limit = ms
+    s
+  }
+
+  // A connection open for `ms` is closed (gracefully), so clients
+  // reconnect and spread over new servers.
+  fn max_age(self, ms: Int) -> Server {
+    var s = self
+    s.age_limit = ms
+    s
+  }
+
+  // How long calls get to end when the server stops (10 s without it).
+  fn grace_period(self, ms: Int) -> Server {
+    var s = self
+    s.grace = ms
+    s
+  }
+
+  // Answers gzipped, to clients that accept gzip.
+  fn compress(self) -> Server {
+    var s = self
+    s.gzip_on = true
+    s
+  }
+
+  /*
+    Mutual TLS for start_tls and serve_tls: every client must show a
+    certificate signed by an authority in `path` (PEM), or it's refused
+    during the handshake. Each call's Context.peer then says who it is.
+  */
+  fn client_ca(self, path: String) -> Server {
+    var s = self
+    s.client_ca_file = path
+    s
+  }
+
+  /*
+    The standard health service (grpc.health.v1.Health: Check and
+    Watch), as load balancers and Kubernetes ask. The server is SERVING
+    until it stops; set a service's status with `running.set_serving`.
+  */
+  fn health(self) -> Server {
+    var s = self
+    s.health_on = true
+    s
+  }
+
+  // Starts serving plain HTTP/2 (h2c) on `port`, and returns at once.
+  fn start(self, port: Int) -> Running! {
+    match net.listen(port) {
+      some(l) -> start_on(self, Listen(plain: l), port)
+      none -> Unavailable("can't listen on port {port}: it's taken or not allowed")
+    }
+  }
+
+  // Starts serving with TLS (`cert` and `key` are PEM files).
+  fn start_tls(self, port: Int, cert: String, key: String) -> Running! {
+    let l = tls.listen_using(port, cert, key, self.client_ca_file, if self.h1_on { ["h2", "http/1.1"] } else { ["h2"] })?
+    start_on(self, Listen(secure: l), port)
+  }
+
+  // `start`, then serves until the program gets TERM or INT: then it
+  // stops taking calls and lets the ones under way end (grace_period).
+  fn serve(self, port: Int) -> ! {
+    let r = self.start(port)?
+    r.stop_on_signal()
+    r.wait()
+  }
+
+  fn serve_tls(self, port: Int, cert: String, key: String) -> ! {
+    let r = self.start_tls(port, cert, key)?
+    r.stop_on_signal()
+    r.wait()
+  }
+}
+
+fn server() -> Server {
+  Server()
+}
+
+// A method's handler.
+enum Handler {
+  Unary(run: fn(Context, Bytes) -> Answer!)
+  Streaming(run: fn(ServerStream) -> !)
+}

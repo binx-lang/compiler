@@ -1,0 +1,389 @@
+/*
+  The answer of a unary call, in each protocol: its message, or the
+  failure it says.
+*/
+
+import gzip
+import protobuf
+import time
+import protocols.h2
+import client.calls.{Call, Reply}
+import client.dialing.{CALL_CANCELLED, CLIENT_CLOSED, CONNECT, GRPC, GRPC_WEB}
+import client.unary.{Attempt, attempt_failed}
+import messages.codecs.{Codec, content_type_code, media_type}
+import messages.codes.{CANCELLED, DEADLINE_EXCEEDED, INTERNAL, OK, RESOURCE_EXHAUSTED, UNAVAILABLE, UNIMPLEMENTED, UNKNOWN, code_of, http_code}
+import messages.metadata.{Metadata, field, metadata_from}
+import protocols.connect_rpc.{connect_http_code, read_connect_error}
+import protocols.framing.{framed, percent_decode, read_trailer_block, split, unpack}
+
+/*
+  A Connect or gRPC-Web unary call: the whole answer (head, body,
+  trailers), then what it means for the protocol.
+*/
+fn finish_other(c: Call, notes: Channel[h2.Note], deadline: Int, codec: Codec) -> Attempt {
+  let max_in = c.client.dial.max_in
+  var id = 0
+  var inbox: Channel[h2.Event]? = none
+  var headers: List[String] = []
+  var trailers: List[String] = []
+  var got_headers = false
+  var buf = h2.empty()
+
+  while true {
+    var got: h2.Note? = none
+    if deadline > 0 {
+      let left = deadline - time.now_ms()
+      if left <= 0 {
+        cancel_stream(inbox, id)
+        return attempt_failed(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", 0)
+      }
+      got = notes.receive_within(left).value()
+    } else {
+      got = notes.receive()
+    }
+    var ended = false
+    match got {
+      none -> {}
+      some(n) -> {
+        match n {
+          Opened(sid, mgr) -> {
+            id = sid
+            inbox = mgr
+          }
+          Headers(fields, end) -> {
+            if not got_headers {
+              got_headers = true
+              headers = fields
+            } else {
+              trailers = fields
+            }
+            ended = end
+          }
+          Data(bytes, end) -> {
+            buf = buf + bytes
+            match inbox {
+              some(mgr) -> mgr.send(h2.Took(id, bytes.len()))
+              none -> {}
+            }
+            if max_in >= 0 and buf.len() > max_in + 65536 {
+              cancel_stream(inbox, id)
+              return attempt_failed(RESOURCE_EXHAUSTED, "the answer is over the {max_in} bytes this client accepts", 0)
+            }
+            ended = end
+          }
+          Reset(code) -> {
+            if code == h2.REFUSED_STREAM and not got_headers {
+              return attempt_failed(UNAVAILABLE, "the server refused the call before starting it", 1)
+            }
+            if code == h2.CANCEL {
+              return attempt_failed(CANCELLED, "the server cancelled the call", 0)
+            }
+            return attempt_failed(INTERNAL, "the server ended the call with HTTP/2 error {code}", 0)
+          }
+          Gone(why, unprocessed) -> {
+            if why == CALL_CANCELLED {
+              cancel_stream(inbox, id)
+              return attempt_failed(CANCELLED, why, 0)
+            }
+            if why == CLIENT_CLOSED {
+              return attempt_failed(CANCELLED, why, 0)
+            }
+            if unprocessed and not got_headers {
+              return attempt_failed(UNAVAILABLE, why, 1)
+            }
+            if id == 0 {
+              return attempt_failed(UNAVAILABLE, why, 2)
+            }
+            return attempt_failed(UNAVAILABLE, why, 0)
+          }
+          _ -> {}
+        }
+      }
+    }
+    if ended {
+      if c.client.dial.proto_kind == CONNECT {
+        return connect_answer(headers, trailers, buf, codec, max_in)
+      }
+      return web_answer(headers, buf, codec, max_in)
+    }
+  }
+}
+
+// The headers of an answer as metadata, without Connect's `trailer-`
+// ones; and those, as trailers.
+private fn connect_metadata(fields: List[String], prefixed: Bool) -> Metadata {
+  var out: List[String] = []
+  let all = metadata_from(fields).pairs
+  var i = 0
+  while i + 1 < all.len() {
+    let n = all[i]
+    if n.starts_with("trailer-") == prefixed {
+      out.push(if prefixed { n.slice(8, n.len()) } else { n })
+      out.push(all[i + 1])
+    }
+    i += 2
+  }
+  Metadata(out)
+}
+
+// A Connect unary answer: the message, or the JSON error and its status.
+private fn connect_answer(headers: List[String], trailers: List[String], buf: Bytes, codec: Codec, max_in: Int) -> Attempt {
+  let status = field(headers, ":status").to_int() ?? 0
+  var more = headers
+  for x in trailers {
+    more.push(x)
+  }
+  let head = connect_metadata(headers, false)
+  let tail = connect_metadata(more, true)
+  var body = buf
+  let encoding = field(headers, "content-encoding")
+  if encoding == "gzip" {
+    body = match gzip.decompress(buf) {
+      ok(b) -> b
+      err(e) -> return attempt_failed(INTERNAL, "an answer gzip can't read: {e.message}", 0)
+    }
+  } else if encoding != "" and encoding != "identity" {
+    return attempt_failed(INTERNAL, "an answer compressed with {encoding}, which isn't supported (gzip is)", 0)
+  }
+  let ct = media_type(field(headers, "content-type"))
+  if status != 200 {
+    var a = attempt_failed(connect_http_code(status), "the server answered HTTP {status}", 0)
+    if ct == "application/json" {
+      match body.to_string() {
+        some(text) -> {
+          match protobuf.parse_json(text) {
+            ok(doc) -> {
+              match read_connect_error(doc, doc.root(), connect_http_code(status)) {
+                some(ce) -> {
+                  a = attempt_failed(ce.code, ce.text, 0)
+                  a.details = ce.details
+                }
+                none -> {}
+              }
+            }
+            err(_) -> {}
+          }
+        }
+        none -> {}
+      }
+    }
+    a.reply = Reply(h2.empty(), head, tail)
+    return a
+  }
+  let ct_code = content_type_code(CONNECT, field(headers, "content-type"), codec.json, false)
+  if ct_code != OK {
+    return attempt_failed(ct_code, "the server answered with content-type `{field(headers, "content-type")}`, not application/{codec.name()}", 0)
+  }
+  if max_in >= 0 and body.len() > max_in {
+    return attempt_failed(RESOURCE_EXHAUSTED, "an answer of {body.len()} bytes, over the {max_in} this client accepts", 0)
+  }
+  match codec.back(codec.output, body) {
+    ok(m) -> Attempt(Reply(m, head, tail), OK, "", "", 0)
+    err(e) -> attempt_failed(INTERNAL, "the answer can't be read: {e.message}", 0)
+  }
+}
+
+// A gRPC-Web unary answer: one message and the trailers, in the body (or
+// a status alone, in the headers).
+private fn web_answer(headers: List[String], buf: Bytes, codec: Codec, max_in: Int) -> Attempt {
+  let status = field(headers, ":status").to_int() ?? 0
+  if status != 200 {
+    return attempt_failed(http_code(status), "the server answered HTTP {status}, not gRPC-Web", 0)
+  }
+  let ct_code = content_type_code(GRPC_WEB, field(headers, "content-type"), codec.json, false)
+  if ct_code != OK {
+    return attempt_failed(ct_code, "the server answered with content-type `{field(headers, "content-type")}`, not application/grpc-web+{codec.name()}", 0)
+  }
+  // The status in the headers counts only without a body.
+  if field(headers, "grpc-status") != "" and buf.len() == 0 {
+    return unary_status_codec([], headers, h2.empty(), max_in, codec, GRPC_WEB)
+  }
+  let parts = split(buf, 0, max_in, 129)
+  if parts.broken {
+    return attempt_failed(INTERNAL, "a message with a broken flag", 0)
+  }
+  if parts.too_big >= 0 {
+    return attempt_failed(RESOURCE_EXHAUSTED, "a message of {parts.too_big} bytes, over the {max_in} this client accepts", 0)
+  }
+  var messages = h2.empty()
+  var count = 0
+  var trailers: List[String] = []
+  var got_trailers = false
+  for i in 0..parts.messages.len() {
+    if parts.flags[i] & 128 != 0 {
+      let block = match unpack(parts.messages[i], parts.flags[i] & 1 == 1, field(headers, "grpc-encoding")) {
+        ok(b) -> b
+        err(e) -> return attempt_failed(code_of(e), e.message, 0)
+      }
+      trailers = read_trailer_block(block)
+      got_trailers = true
+    } else {
+      messages = framed(parts.messages[i], parts.flags[i] & 1 == 1)
+      count += 1
+    }
+  }
+  if not got_trailers or parts.next != buf.len() {
+    return attempt_failed(INTERNAL, "the server ended the call without its trailers", 0)
+  }
+  if count > 1 {
+    return attempt_failed(UNIMPLEMENTED, "a unary call needs exactly one message back, and got {count}", 0)
+  }
+  unary_status_codec(headers, trailers, messages, max_in, codec, GRPC_WEB)
+}
+
+// unary_status, then the codec: the answer in the binary format.
+private fn unary_status_codec(headers: List[String], trailers: List[String], buf: Bytes, max_in: Int, codec: Codec, kind: Int) -> Attempt {
+  var a = unary_status_with(headers, trailers, buf, max_in, kind)
+  if a.code != OK {
+    return a
+  }
+  match codec.back(codec.output, a.reply.message) {
+    ok(m) -> a.reply.message = m
+    err(e) -> return attempt_failed(INTERNAL, "the answer can't be read: {e.message}", 0)
+  }
+  a
+}
+
+// Sends the request on a stream being opened, and reads the answer.
+fn finish_unary(c: Call, notes: Channel[h2.Note], deadline: Int) -> Attempt {
+  let max_in = c.client.dial.max_in
+  var id = 0
+  var inbox: Channel[h2.Event]? = none
+  var headers: List[String] = []
+  var got_headers = false
+  var buf = h2.empty()
+
+  while true {
+    var got: h2.Note? = none
+    if deadline > 0 {
+      let left = deadline - time.now_ms()
+      if left <= 0 {
+        cancel_stream(inbox, id)
+        return attempt_failed(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", 0)
+      }
+      got = notes.receive_within(left).value()
+    } else {
+      got = notes.receive()
+    }
+
+    match got {
+      none -> {}
+      some(n) -> {
+        match n {
+          Opened(sid, mgr) -> {
+            id = sid
+            inbox = mgr
+          }
+          Headers(fields, end) -> {
+            if not got_headers {
+              got_headers = true
+              headers = fields
+              let status = field(fields, ":status").to_int() ?? 0
+              if status != 200 {
+                cancel_stream(inbox, id)
+                return attempt_failed(http_code(status), "the server answered HTTP {status}, not gRPC", 0)
+              }
+              let ct_code = content_type_code(GRPC, field(fields, "content-type"), c.client.dial.json_on, false)
+              if ct_code != OK {
+                cancel_stream(inbox, id)
+                return attempt_failed(ct_code, "the server answered with content-type `{field(fields, "content-type")}`, not gRPC's", 0)
+              }
+              if end {
+                // Trailers-only: a status and no message; its metadata
+                // is the trailers.
+                return unary_status(c, [], fields, buf, max_in)
+              }
+            } else {
+              return unary_status(c, headers, fields, buf, max_in)
+            }
+          }
+          Data(bytes, end) -> {
+            buf = buf + bytes
+            match inbox {
+              some(mgr) -> mgr.send(h2.Took(id, bytes.len()))
+              none -> {}
+            }
+            if max_in >= 0 and buf.len() > max_in + 5 {
+              cancel_stream(inbox, id)
+              return attempt_failed(RESOURCE_EXHAUSTED, "the answer is over the {max_in} bytes this client accepts", 0)
+            }
+            if end {
+              return attempt_failed(INTERNAL, "the server ended the call without a status", 0)
+            }
+          }
+          Reset(code) -> {
+            if code == h2.REFUSED_STREAM and not got_headers {
+              return attempt_failed(UNAVAILABLE, "the server refused the call before starting it", 1)
+            }
+            if code == h2.CANCEL {
+              return attempt_failed(CANCELLED, "the server cancelled the call", 0)
+            }
+            return attempt_failed(INTERNAL, "the server ended the call with HTTP/2 error {code}", 0)
+          }
+          Gone(why, unprocessed) -> {
+            if why == CALL_CANCELLED {
+              cancel_stream(inbox, id)
+              return attempt_failed(CANCELLED, why, 0)
+            }
+            if why == CLIENT_CLOSED {
+              return attempt_failed(CANCELLED, why, 0)
+            }
+            // The server never started it: again at once, on another
+            // connection (gRPC's transparent retry).
+            if unprocessed and not got_headers {
+              return attempt_failed(UNAVAILABLE, why, 1)
+            }
+            // No connection to send it on yet.
+            if id == 0 {
+              return attempt_failed(UNAVAILABLE, why, 2)
+            }
+            return attempt_failed(UNAVAILABLE, why, 0)
+          }
+          _ -> {}
+        }
+      }
+    }
+  }
+}
+
+private fn cancel_stream(inbox: Channel[h2.Event]?, id: Int) {
+  match inbox {
+    some(mgr) -> mgr.send(h2.Cancel(id, h2.CANCEL))
+    none -> {}
+  }
+}
+
+// The end of a unary call: its status from the trailers, then its one
+// message.
+private fn unary_status(c: Call, headers: List[String], trailers: List[String], buf: Bytes, max_in: Int) -> Attempt {
+  unary_status_with(headers, trailers, buf, max_in, c.client.dial.proto_kind)
+}
+
+private fn unary_status_with(headers: List[String], trailers: List[String], buf: Bytes, max_in: Int, _kind: Int) -> Attempt {
+  let status_text = field(trailers, "grpc-status")
+  if status_text == "" {
+    return attempt_failed(INTERNAL, "the server ended the call without a grpc-status", 0)
+  }
+  let status = status_text.to_int() ?? UNKNOWN
+  if status != OK {
+    var a = attempt_failed(status, percent_decode(field(trailers, "grpc-message")), 0)
+    a.details = field(trailers, "grpc-status-details-bin")
+    a.reply = Reply(h2.empty(), metadata_from(headers), metadata_from(trailers))
+    return a
+  }
+
+  let parts = split(buf, 0, max_in, 1)
+  if parts.broken {
+    return attempt_failed(INTERNAL, "a message with a broken compression flag", 0)
+  }
+  if parts.too_big >= 0 {
+    return attempt_failed(RESOURCE_EXHAUSTED, "a message of {parts.too_big} bytes, over the {max_in} this client accepts", 0)
+  }
+  if parts.messages.len() != 1 or parts.next != buf.len() {
+    return attempt_failed(UNIMPLEMENTED, "a unary call needs exactly one message back, and got {parts.messages.len()}", 0)
+  }
+  match unpack(parts.messages[0], parts.compressed[0], field(headers, "grpc-encoding")) {
+    ok(m) -> Attempt(Reply(m, metadata_from(headers), metadata_from(trailers)), OK, "", "", 0)
+    err(e) -> attempt_failed(INTERNAL, e.message, 0)
+  }
+}

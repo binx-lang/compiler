@@ -31,18 +31,14 @@ fn src() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/protoc")
 }
 
-/// The packages generated code imports, next to it: protobuf, and grpc
-/// (with its HTTP/1.1, HTTP/2 and HPACK) for files with services.
+/// The packages generated code imports, next to it: protobuf, and all the
+/// files of grpc for files with services.
 fn packages_into(dir: &Path) {
     fs::copy(src().join("protobuf.bx"), dir.join("protobuf.bx")).unwrap();
-    fs::create_dir_all(dir.join("protocols")).unwrap();
-    for f in [
-        "grpc.bx",
-        "protocols/h1.bx",
-        "protocols/h2.bx",
-        "protocols/hpack.bx",
-    ] {
-        fs::copy(src().join("grpc").join(f), dir.join(f)).unwrap();
+    for f in bx_files(&src().join("grpc")) {
+        let to = dir.join(&f);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(src().join("grpc").join(&f), to).unwrap();
     }
 }
 
@@ -117,19 +113,41 @@ fn published(package: &str, name: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// The `.bx` files under `dir`, by their paths from there.
+fn bx_files(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(d) = left.pop() {
+        for entry in fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+            } else if path.extension().is_some_and(|e| e == "bx") {
+                let name = path.strip_prefix(dir).unwrap();
+                found.push(name.to_string_lossy().into_owned());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// The copies of the protobuf and grpc packages used here are the published
 /// ones, so these tests run what users get.
 #[test]
 fn the_copies_are_the_published_packages() {
-    for (package, name, copy) in [
-        ("protobuf", "protobuf.bx", "protobuf.bx"),
-        ("grpc", "grpc.bx", "grpc/grpc.bx"),
-        ("grpc", "protocols/h1.bx", "grpc/protocols/h1.bx"),
-        ("grpc", "protocols/h2.bx", "grpc/protocols/h2.bx"),
-        ("grpc", "protocols/hpack.bx", "grpc/protocols/hpack.bx"),
-    ] {
-        if let Some(theirs) = published(package, name) {
-            let ours = fs::read_to_string(src().join(copy)).unwrap();
+    let mut all = vec![(
+        "protobuf",
+        "protobuf.bx".to_string(),
+        "protobuf.bx".to_string(),
+    )];
+    for name in bx_files(&src().join("grpc")) {
+        all.push(("grpc", name.clone(), format!("grpc/{name}")));
+    }
+    assert!(all.len() > 20, "the files of grpc: {all:?}");
+    for (package, name, copy) in all {
+        if let Some(theirs) = published(package, &name) {
+            let ours = fs::read_to_string(src().join(&copy)).unwrap();
             assert!(
                 ours == theirs,
                 "tests/protoc/{copy} differs from the published {package} package: copy it again"
