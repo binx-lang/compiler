@@ -1,0 +1,119 @@
+// native
+// What a name on the disk is, copies, links, permissions and dates.
+import fs
+import time
+
+fn said(e: Error) -> String {
+  e.message
+}
+
+fn main() -> ! {
+  fs.make_dir("box/inner")
+  fs.write("box/b.txt", "Montreal\n")
+  fs.write("box/a.txt", "")
+  fs.link("b.txt", "box/c")
+  fs.link("nowhere", "box/lost")
+
+  // Sorted by name, whatever the kind, and a longer name after a shorter.
+  fs.write("box/a.txt2", "")
+  for e in fs.entries("box") {
+    print("{e.name} {e.kind}")
+  }
+  print("{fs.entries("box/inner").len()}")
+
+  let b = fs.info("box/b.txt")
+  print("{b.kind} {b.size} {b.permissions()}")
+  print("{fs.info("box").kind} {fs.info("box/c").kind} {fs.link_info("box/c").kind} {fs.info("/dev/null").kind}")
+  print("{fs.info("box/c").same_file(b)} {fs.link_info("box/c").same_file(b)}")
+  let age = time.now().unix_ms() - b.changed.unix_ms()
+  print("{age > 0 - 1000 and age < 60_000}")
+
+  // Dates, before 1970 too.
+  fs.set_changed("box/b.txt", time.from_unix_ms(1_767_225_600_123))
+  print("{fs.info("box/b.txt").changed.iso()}")
+  fs.set_changed("box/b.txt", time.from_unix_ms(0 - 1))
+  print("{fs.info("box/b.txt").changed.unix_ms()}")
+
+  // Permissions.
+  for p in ["755", "600", "1644", "000", "644"] {
+    fs.set_permissions("box/b.txt", p)
+    print(fs.info("box/b.txt").permissions())
+  }
+  for p in ["", "64", "648", "rwx", "06444", "-644"] {
+    fs.set_permissions("box/b.txt", p) catch e {
+      print(said(e))
+    }
+  }
+
+  // Copies: a gzip file stays as it is, and a new file can be run like the old.
+  fs.write_bytes("box/raw.gz", Bytes.from_list([31, 139, 0, 255, 10]) ?? "".to_bytes())
+  fs.set_permissions("box/raw.gz", "700")
+  fs.copy("box/raw.gz", "box/copy.gz")
+  print("{fs.read_raw("box/copy.gz").hex()} {fs.info("box/copy.gz").permissions()}")
+  // One that was there keeps its own permissions, and nothing of its text.
+  fs.write("box/long.txt", "a much longer text")
+  fs.set_permissions("box/long.txt", "600")
+  fs.copy("box/b.txt", "box/long.txt")
+  print("{fs.read("box/long.txt").trim()} {fs.info("box/long.txt").permissions()}")
+  // More than one block.
+  fs.write("box/big", "0123456789abcdef".repeat(200_000))
+  fs.copy("box/big", "box/big2")
+  print("{fs.read("box/big2") == fs.read("box/big")} {fs.size("box/big2")}")
+  fs.copy("box/a.txt", "box/empty")
+  print("{fs.size("box/empty")}")
+
+  print(fs.read_link("box/c"))
+  let real = fs.real_path("box/inner/../c")
+  print("{real.starts_with("/")} {real.ends_with("/box/b.txt")}")
+
+  // Copying a file on itself would empty it.
+  fs.copy("box/b.txt", "box/c") catch e {
+    print(said(e))
+  }
+  print(fs.read("box/b.txt").trim())
+  fs.copy("box", "box2") catch e {
+    print(said(e))
+  }
+  fs.copy("box/b.txt", "box/no/b.txt") catch e {
+    print(said(e))
+  }
+  fs.copy("box/gone", "box/x") catch e {
+    print(said(e))
+  }
+  let _ = fs.info("box/lost") catch e {
+    print(said(e))
+    b
+  }
+  let _ = fs.link_info("") catch e {
+    print(said(e))
+    b
+  }
+  let _ = fs.entries("box/b.txt") catch e {
+    print(said(e))
+    []
+  }
+  let _ = fs.read_link("box/b.txt") catch e {
+    print(said(e))
+    ""
+  }
+  let _ = fs.read_link("box/gone") catch e {
+    print(said(e))
+    ""
+  }
+  let _ = fs.real_path("box/lost") catch e {
+    print(said(e))
+    ""
+  }
+  fs.link("b.txt", "box/c") catch e {
+    print(said(e))
+  }
+  fs.link("", "box/d") catch e {
+    print(said(e))
+  }
+  fs.set_permissions("box/gone", "644") catch e {
+    print(said(e))
+  }
+  fs.set_changed("box/gone", time.now()) catch e {
+    print(said(e))
+  }
+}

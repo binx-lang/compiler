@@ -142,13 +142,51 @@ fn main() {
 | `fs.exists(path) -> Bool` | Whether a file or folder is there |
 | `fs.is_dir(path) -> Bool` | Whether it is a folder |
 | `fs.size(path) -> Int!` | The size in bytes |
+| `fs.info(path) -> fs.Info!` | [What it is](#what-a-file-is-info), its size, when it changed, its permissions |
+| `fs.link_info(path) -> fs.Info!` | The same, but of a link it says what the link itself is |
 | `fs.list(path) -> List[String]!` | The names in a folder, sorted |
+| `fs.entries(path) -> List[fs.Entry]!` | The names in a folder, sorted, with the `kind` of each: `Entry(name, kind)`. Quicker than `is_dir` for each one |
+| `fs.copy(from, to) -> !` | Copies one file, as it is (a gzip file stays packed), replacing what `to` holds. A new file gets the same permissions; one that was there keeps its own |
+| `fs.set_permissions(path, "755") -> !` | Who may read, write and run it, as `chmod` writes it. In a [sandbox](sandbox.md) on Linux it's refused |
+| `fs.set_changed(path, time.now()) -> !` | Changes when the file says it changed last (PHP's `touch`). In a sandbox on Linux it's refused |
+| `fs.link(target, path) -> !` | Creates a symbolic link at `path` that leads to `target`. A `target` that doesn't start with `/` is looked for from the link's own folder |
+| `fs.read_link(path) -> String!` | Where a link leads, as it's written in it |
+| `fs.real_path(path) -> String!` | The whole path from `/`, without links, `.` or `..`. It has to exist |
 | `fs.make_dir(path) -> !` | Creates a folder and any missing folders above it |
 | `fs.rename(from, to) -> !` | Gives a file or folder another name, on the same disk. A file already at `to` is replaced in one step: write to another name, then rename, and nobody reads half a file |
 | `fs.sync(path) -> !` | The same as `file.sync()`, for a file by its name; for a folder, the names in it are [really on the disk](#safe-from-a-power-cut-sync) |
 | `fs.remove(path) -> !` | Removes a file or an empty folder |
 | `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched. `/`, `.` and `..` are refused. |
 | `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for. It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
+
+### What a file is: `info`
+
+```binx
+import fs
+
+fn main() -> ! {
+  fs.write("invoice.txt", "total: 14.37\n")
+  let file = fs.info("invoice.txt")
+  print("{file.kind}, {file.size} bytes, changed {file.changed.ago()}")
+  print(file.permissions())
+
+  for entry in fs.entries(".") {
+    match entry.kind {
+      Folder -> print("{entry.name}/")
+      _ -> print(entry.name)
+    }
+  }
+}
+```
+
+| Of an `fs.Info` | Meaning |
+|---|---|
+| `kind` | `fs.Regular` (an ordinary file, `"file"` as a text), `fs.Folder`, `fs.Link` (only from `link_info` and `entries`) or `fs.Other` (a socket, a device) |
+| `size` | In bytes |
+| `changed` | When it changed last, a [`time.Time`](#time-clock-dates-and-sleeping) in UTC |
+| `permissions()` | As `chmod` writes them: `"644"`, `"755"`. `mode` has them as a number |
+| `owner`, `group` | The numbers of the user and the group it belongs to |
+| `same_file(other)` | Whether both are one file under two names. `disk` and `number` are what it compares |
 
 **Errors say what happened**, in the error's `message`: `could not open "data.csv": no such file or folder`, `could not remove "out": the folder is not empty`, `could not create "/etc/app.log": permission denied`. Each is a result (`T!`), so the compiler won't let you ignore one. Their kind is `Failed`, also when the file doesn't exist: to answer 404 in a web server, ask `fs.exists(path)` first.
 

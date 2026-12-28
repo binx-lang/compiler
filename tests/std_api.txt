@@ -210,6 +210,34 @@ fn fs.remove(path: String) -> !
 fn fs.remove_all(path: String) -> !
 fn fs.make_dir(path: String) -> !
 fn fs.list(path: String) -> List[String]!
+enum fs.Kind
+  fs.Kind.Regular = "file"
+  fs.Kind.Folder = "folder"
+  fs.Kind.Link = "link"
+  fs.Kind.Other = "other"
+type fs.Entry
+  fs.Entry.name: String
+  fs.Entry.kind: Kind
+type fs.Info
+  fs.Info.kind: Kind
+  fs.Info.size: Int
+  fs.Info.changed: time.Time
+  fs.Info.mode: Int
+  fs.Info.owner: Int
+  fs.Info.group: Int
+  fs.Info.disk: Int
+  fs.Info.number: Int
+fn fs.Info.permissions(self) -> String
+fn fs.Info.same_file(self, other: Info) -> Bool
+fn fs.info(path: String) -> Info!
+fn fs.link_info(path: String) -> Info!
+fn fs.entries(path: String) -> List[Entry]!
+fn fs.copy(from: String, to: String) -> !
+fn fs.set_permissions(path: String, permissions: String) -> !
+fn fs.set_changed(path: String, moment: time.Time) -> !
+fn fs.link(target: String, path: String) -> !
+fn fs.read_link(path: String) -> String!
+fn fs.real_path(path: String) -> String!
 fn fs.opened(path: String, mode: Int) -> File!
 fn fs.open(path: String) -> File!
 fn fs.open_raw(path: String) -> File!

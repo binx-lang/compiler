@@ -303,6 +303,8 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `fopen` + `fgets` in a loop | `let f = fs.open(path)?`, then `f.read_line()?` gives each line, `none` at the end |
 | `gzopen('reads.fq.gz', 'r')` | `fs.open("reads.fq.gz")?`: gzip is read transparently |
 | `file_exists`, `is_dir`, `mkdir($p, 0755, true)`, `unlink` | `fs.exists`, `fs.is_dir`, `fs.make_dir`, `fs.remove` |
+| `copy`, `chmod($p, 0755)`, `touch`, `symlink`, `readlink`, `realpath` | `fs.copy`, `fs.set_permissions(p, "755")`, `fs.set_changed(p, time.now())`, `fs.link`, `fs.read_link`, `fs.real_path` |
+| `filemtime`, `fileperms`, `stat` | `fs.info(p).changed`, `fs.info(p).permissions()`, `fs.info(p)` |
 | `getenv('DB_HOST')`, `.env` with `vlucas/phpdotenv` | `env.get("DB_HOST")` gives a `String?`; `env.load()?` reads `.env` (after `import env`) |
 | `$argv`, `exit(2)` | `os.args()` (without the program's name) and `os.exit(2)` |
 

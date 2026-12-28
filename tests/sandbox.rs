@@ -97,6 +97,81 @@ fn main() {
 }
 "#;
 
+/// What changes a file without opening it: copies, links, permissions,
+/// dates.
+const CHANGES: &str = r#"import fs
+import time
+
+fn tried(what: String, done: !) {
+  done catch e {
+    print("{what}: refused {e.message.contains("sandbox")}")
+    return
+  }
+  print("{what}: done")
+}
+
+fn main() -> ! {
+  // Inside.
+  tried("copy in", fs.copy("data/run.sh", "out/run.sh"))
+  print("{fs.info("out/run.sh").permissions()} {fs.entries("out").len()}")
+  tried("link in", fs.link("../../outside.txt", "out/way"))
+  // A link leads nowhere new.
+  tried("read by the link", through("out/way"))
+  tried("copy by the link", fs.copy("out/way", "out/stolen.txt"))
+  tried("write by the link", fs.write("out/way", "changed"))
+  tried("copy onto the link", fs.copy("data/run.sh", "out/way"))
+
+  // Outside.
+  tried("copy out", fs.copy("data/run.sh", "../copy.sh"))
+  tried("link out", fs.link("outside.txt", "../link"))
+  tried("permissions out", fs.set_permissions("../outside.txt", "777"))
+  tried("permissions by the link", fs.set_permissions("out/way", "777"))
+  tried("date out", fs.set_changed("../outside.txt", time.now()))
+  // A folder that is only read.
+  tried("permissions of what is read", fs.set_permissions("data/run.sh", "777"))
+}
+
+fn through(path: String) -> ! {
+  let _ = fs.read(path)
+}
+"#;
+
+#[test]
+fn copies_links_and_permissions_stay_inside_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp("changes");
+    let w = d.join("app");
+    fs::create_dir_all(w.join("data")).unwrap();
+    fs::create_dir_all(w.join("out")).unwrap();
+    fs::write(w.join("data/run.sh"), "echo").unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    fs::set_permissions(w.join("data/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(d.join("outside.txt"), "secret").unwrap();
+    fs::set_permissions(d.join("outside.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+    project(&w, r#"{"read": ["data"], "write": ["out"]}"#, CHANGES);
+    let exe = build(&w);
+    let o = run(&exe, &w, false);
+    if enforced(&o) {
+        let t = String::from_utf8_lossy(&o.stdout).into_owned();
+        let (inside, outside) = t.split_at(t.find("read by the link").unwrap_or(0));
+        assert_eq!(
+            inside,
+            "copy in: done\n755 1\nlink in: done\n",
+            "{}",
+            text(&o)
+        );
+        assert_eq!(outside.lines().count(), 10, "{t}");
+        assert!(
+            outside.lines().all(|l| l.ends_with(": refused true")),
+            "{t}"
+        );
+        assert_eq!(fs::read_to_string(d.join("outside.txt")).unwrap(), "secret");
+        assert_eq!(mode(&d.join("outside.txt")), 0o600);
+        assert_eq!(mode(&w.join("data/run.sh")), 0o755);
+        assert!(!d.join("copy.sh").exists() && d.join("link").symlink_metadata().is_err());
+    }
+}
+
 #[test]
 fn files_outside_the_listed_folders_are_refused() {
     let d = temp("files");

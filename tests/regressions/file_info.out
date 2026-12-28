@@ -1,0 +1,45 @@
+a.txt file
+a.txt2 file
+b.txt file
+c link
+inner folder
+lost link
+0
+file 9 644
+folder file link other
+true false
+true
+2026-01-01T00:00:00.123Z
+-1
+755
+600
+1644
+000
+644
+"" aren't permissions: write three digits from 0 to 7, like "644"
+"64" aren't permissions: write three digits from 0 to 7, like "644"
+"648" aren't permissions: write three digits from 0 to 7, like "644"
+"rwx" aren't permissions: write three digits from 0 to 7, like "644"
+"06444" aren't permissions: write three digits from 0 to 7, like "644"
+"-644" aren't permissions: write three digits from 0 to 7, like "644"
+1f8b00ff0a 700
+Montreal 600
+true 3200000
+0
+b.txt
+true true
+could not copy "box/b.txt": "box/c" is the same file
+Montreal
+could not copy "box": it isn't a file
+could not create "box/no/b.txt": no such file or folder
+could not read about "box/gone": no such file or folder
+could not read about "box/lost": no such file or folder
+the path is empty
+could not list the folder "box/b.txt": a part of the path is not a folder
+could not read the link "box/b.txt": it isn't a link
+could not read the link "box/gone": no such file or folder
+could not find "box/lost": no such file or folder
+could not create the link "box/c": it already exists
+could not create the link "box/d": what it leads to isn't a path
+could not change the permissions of "box/gone": no such file or folder
+could not change the date of "box/gone": no such file or folder
