@@ -8665,6 +8665,86 @@ error: `==` cannot be used with List[unknown] and List[unknown]
   = help: both sides are empty, and nothing says what they would hold: compare with a list or a Map that has a type
 ```
 
+## many
+
+### Int has no method `twice` (in `doubled[Int]`)
+
+```binx
+type Order {
+  id: Int
+  city: String
+
+  fn label(self) -> String {
+    self.town
+  }
+}
+
+fn total(prices: List[Int]) -> Int {
+  var sum = 0
+  for p in prices {
+    sum += price
+  }
+  sum
+}
+
+fn doubled[T: Number](x: T) -> T {
+  x.twice()
+}
+
+fn each(xs: List[Int]) -> List[Int] {
+  while true {
+    let f = fn(x: Int) => x + "a"
+    return [f(1)]
+  }
+}
+
+fn right(n: Int) -> Int {
+  n + 1
+}
+
+fn main() {
+  let o = Order(1, 5)
+  print("{o.label()} {total([1])} {doubled(2)} {doubled(1.5)} {right(1)}")
+}
+```
+
+```text
+error: Int has no method `twice` (in `doubled[Int]`)
+  --> app.bx:19:5
+   |
+19 |   x.twice()
+   |     ^^^^^
+   = help: Int methods: to_float, to_decimal
+
+error: `Order` has no field `town`
+ --> app.bx:6:10
+  |
+6 |     self.town
+  |          ^^^^
+  = help: its fields are: id, city
+
+error: `price` is not declared
+  --> app.bx:13:12
+   |
+13 |     sum += price
+   |            ^^^^^
+   = help: did you mean `prices`?
+
+error: `+` cannot be used with Int and String
+  --> app.bx:24:27
+   |
+24 |     let f = fn(x: Int) => x + "a"
+   |                           ^^^^^^^
+   = help: to combine text with other values, use interpolation: "total: {n}"
+
+error: field `city` must be String, but this is Int
+  --> app.bx:34:20
+   |
+34 |   let o = Order(1, 5)
+   |                    ^
+   = help: turn it into text: `"{5}"`
+```
+
 ## marks
 
 ### BinX has no attribute `#[Modle]`
@@ -12306,6 +12386,13 @@ error: the message of `Invalid` must be String, but this is Int
 2 |   return Invalid(42)
   |                  ^^
   = help: turn it into text: `"{42}"`
+
+error: `??` needs an optional on its left, but this is !
+ --> app.bx:6:9
+  |
+6 |   print(check() ?? 0)
+  |         ^^^^^^^
+  = help: `a ?? b` gives the value inside `a`, or `b` when `a` is none (or an error)
 ```
 
 ### the fields of `Invalid` must be Map[String, String], but this is List[String]
@@ -14725,6 +14812,13 @@ error: `validated` needs to know which type to fill
 4 |   let order = req.validated()
   |                   ^^^^^^^^^
   = help: say it where the value goes: `let order: NewOrder = req.validated()`, with `NewOrder` a type of yours that has a field for each value
+
+error: http.Response! has no field `code`
+ --> app.bx:9:42
+  |
+9 |   print(store(http.incoming("GET", "/")).code)
+  |                                          ^^^^
+  = help: only your own types (declared with `type`) have fields
 ```
 
 ### `query_values` fills a type of yours, but this must be Int
@@ -14781,4 +14875,11 @@ error: enum Size can't be filled from a form or JSON
 13 |   req.validated()
    |       ^^^^^^^^^
    = help: its fields can be text, numbers, Bool, time.Time, enums whose cases have no fields, other types made of those, and lists and optionals of them
+
+error: a NewOrder can't be printed directly
+  --> app.bx:17:9
+   |
+17 |   print(store(http.incoming("GET", "/")) catch e { return })
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: print one field: `print(....name)`, or put several in a string: `print("{....name}")`; to see it all while debugging: `dump(...)`
 ```

@@ -100,6 +100,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 152. ✅ **Only the enum cases a program uses** ([docs](language.md#an-enum-as-text)): the arms of a `match` that no call can reach aren't in the program. One language of `inflect` weighs 480 KB instead of 1,221.
 153. ✅ **Constant tables in the fastest code** ([docs](language.md#constants-let-outside-functions)): a function that looks things up in a constant list of numbers, or in a text written in the code, is compiled by LLVM like one that gets them as parameters, with every item known.
 154. ✅ **`some("a")` and `err(NotFound)`** ([docs](language.md#match)): in a `match`, what an optional must hold, or the kind of a failure, stands in the pattern. It took a second `match` inside.
+155. ✅ **Every wrong function at once** ([docs](cli.md)): `binx check` and the editor show the first mistake of each function, not only the program's first one.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.

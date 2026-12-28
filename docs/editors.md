@@ -6,7 +6,7 @@ BinX's editor support comes from the compiler itself: `binx lsp` is a language s
 
 | | |
 |---|---|
-| **Errors as you type** | The same errors as `binx check`, on the text you haven't saved yet. Unused names show faded. An error in another file of the program shows on that file. |
+| **Errors as you type** | The same errors as `binx check`, on the text you haven't saved yet. The first mistake of every function shows, not only the first of the file. Unused names show faded. An error in another file of the program shows on that file. |
 | **Autocomplete** | What fits where you're writing comes first: an enum's cases where one is expected, the fields of a type you're making. Then names in scope, fields and methods after a `.` (after a call too), a module's functions and cases after `time.`, keywords, and the values some text takes, like time zone names inside `time.zone("...")`. [Details below](#autocomplete). |
 | **Help with a call** | Inside the parentheses: what the function takes, which value you're writing, and its documentation. |
 | **Warnings** | Things that compile but probably aren't what you meant, like a time zone your computer doesn't have. [Details below](#warnings). |

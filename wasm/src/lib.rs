@@ -204,7 +204,14 @@ fn diag_json(sm: &SourceMap, src: &str, d: &Diag, kind: &str) -> String {
 /// Loads and checks `src`: the program, or its diagnostics as JSON.
 fn load(src: &str) -> Result<frontend::Loaded, String> {
     match frontend::load(FILE, src) {
-        Err((sm, d)) => Err(format!("[{}]", diag_json(&sm, src, &d, "error"))),
+        Err((sm, mut d)) => {
+            let more = std::mem::take(&mut d.more);
+            let all: Vec<String> = std::iter::once(&d)
+                .chain(&more)
+                .map(|d| diag_json(&sm, src, d, "error"))
+                .collect();
+            Err(format!("[{}]", all.join(",")))
+        }
         Ok(l) if !l.unused.is_empty() => {
             let ds: Vec<String> = l
                 .unused

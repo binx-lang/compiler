@@ -1,0 +1,39 @@
+// Mistakes in several functions are all shown: the first one of each.
+
+// case: Int has no method `twice` (in `doubled[Int]`)
+type Order {
+  id: Int
+  city: String
+
+  fn label(self) -> String {
+    self.town
+  }
+}
+
+fn total(prices: List[Int]) -> Int {
+  var sum = 0
+  for p in prices {
+    sum += price
+  }
+  sum
+}
+
+fn doubled[T: Number](x: T) -> T {
+  x.twice()
+}
+
+fn each(xs: List[Int]) -> List[Int] {
+  while true {
+    let f = fn(x: Int) => x + "a"
+    return [f(1)]
+  }
+}
+
+fn right(n: Int) -> Int {
+  n + 1
+}
+
+fn main() {
+  let o = Order(1, 5)
+  print("{o.label()} {total([1])} {doubled(2)} {doubled(1.5)} {right(1)}")
+}

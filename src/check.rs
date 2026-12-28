@@ -2693,12 +2693,15 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         }
     }
 
+    // Each function is read even when one before it has an error, to show
+    // the first error of each at once.
+    let mut wrong: Vec<Diag> = Vec::new();
     for f in &prog.funcs {
         let copy = f.name.contains('[');
         if !f.is_extern && (copy || !prog.only_generic) {
             let warned = c.unused.len();
             c.in_mark = f.method.as_ref().and_then(|m| m.mark);
-            c.check_func(f).map_err(|d| match c.in_mark {
+            let checked = c.check_func(f).map_err(|d| match c.in_mark {
                 Some(i) => crate::marks::said_of(d, &prog.marked[i]),
                 // Said once for any `T`, or for the types that don't do.
                 None if copy && !f.name.contains(generics::UNSHOWN) => {
@@ -2706,12 +2709,24 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                     Diag { msg, ..d }
                 }
                 None => d,
-            })?;
+            });
+            if let Err(d) = checked {
+                // (Once for all the types a generic function is used with.)
+                if !wrong.iter().any(|w| w.span == d.span) {
+                    wrong.push(d);
+                }
+                c.leave_function();
+            }
             // A copy's warnings are its generic function's, said once.
             if copy && !prog.only_generic {
                 c.unused.truncate(warned);
             }
         }
+    }
+    if !wrong.is_empty() {
+        let mut first = wrong.remove(0);
+        first.more = wrong;
+        return Err(first);
     }
     // Imports a module never uses.
     let used = c.used_imports.borrow().clone();
@@ -4453,6 +4468,24 @@ impl Checker {
             Type::Struct(j) => *j == target || self.contains_itself(target, *j, seen),
             _ => false,
         })
+    }
+
+    /// Forgets where an error left the reading of a function.
+    fn leave_function(&mut self) {
+        self.scopes.clear();
+        self.frames.borrow_mut().clear();
+        self.bound.clear();
+        self.loops = 0;
+        self.allow_result = false;
+        self.ends_missing = false;
+        self.closure_infer = false;
+        self.closure_takes = None;
+        self.tail_want = None;
+        self.fill_want = None;
+        self.closure_want = None;
+        self.item_want = None;
+        self.num_want = None;
+        self.stmt_expr = None;
     }
 
     fn check_func(&mut self, f: &Func) -> R<()> {
@@ -9393,7 +9426,12 @@ impl Checker {
             }
             if let Some(mut d) = never_runs(&pats[..i], pat, arm.pat_span) {
                 if in_some {
-                    d.help = d.help.map(|h| h.replace("`_`, which", &format!("an arm for any `{within}(...)`, which")));
+                    d.help = d.help.map(|h| {
+                        h.replace(
+                            "`_`, which",
+                            &format!("an arm for any `{within}(...)`, which"),
+                        )
+                    });
                 }
                 return Err(d);
             }

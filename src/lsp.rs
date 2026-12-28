@@ -271,7 +271,10 @@ impl Server {
                     }
                 }
             }
-            Ok(Err(LoadError::Diag(sm, d))) => add(&sm, &d, 0),
+            Ok(Err(LoadError::Diag(sm, d))) => {
+                add(&sm, &d, 0);
+                d.more.iter().for_each(|d| add(&sm, d, 0));
+            }
             Ok(Err(LoadError::Reserved(sm, uses, ed))) => {
                 for u in &uses {
                     let d = crate::reserved_diag(u, ed, &format!("{}_", u.word));
