@@ -1,0 +1,36 @@
+// Ends while other processes change the terminal's mode: tests/io.rs looks at
+// how the terminal was left. The second word says how long after, in
+// microseconds.
+import io
+import os
+import time
+
+fn flips(ready: Channel[Int]) {
+  ready.send(1)
+  while true {
+    let _ = io.keys_on()
+    io.keys_off()
+  }
+}
+
+fn main() {
+  let ready: Channel[Int] = channel()
+  for _ in 0..3 {
+    spawn flips(ready)
+    let _ = ready.receive()
+  }
+
+  let words = os.args()
+  let wait = words[1].to_int() ?? 0
+  let end = time.now().ns + wait * 1_000
+  while time.now().ns < end {
+  }
+  if words[0] == "exit" {
+    os.exit(0)
+  }
+  // A signal comes from outside.
+  if words[0] == "wait" {
+    print("here")
+    time.sleep(20_000)
+  }
+}

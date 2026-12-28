@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: a program could leave the terminal silent** ([docs](docs/stdlib.md#io-the-keyboard-the-screen-and-pipes)): it ended while another of its processes changed how keys are read, for a question or a password, and what one typed in the shell afterwards didn't show.
 - **`binx test --seeds` is up to 40 times faster on macOS** ([docs](docs/testing.md#races---seeds-and---seed)): a million messages with a seed take 0.2 seconds instead of 8.5. At one message in three, the program asked the system for news from the network, which a seeded run simulates.
 - **No text makes a search slow** ([docs](docs/language.md#strings)): `find`, `contains`, `split` and `replace`, and Bytes' `find`. A million `a`, looked through for 50,000 `a` and a `b`, kept a core busy for 2 seconds, and a visitor could send it again and again; now it takes less than a millisecond. Everyday searches take about what they did, and long texts up to 70 times less.
 - **Several patterns with one answer** ([docs](docs/language.md#match)): `"sat", "sun" -> "weekend"`, as in PHP's `match`. Each needed an arm of its own, with the same code.
