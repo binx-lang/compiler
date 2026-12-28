@@ -11,6 +11,7 @@ use crate::ast::{Func, TypeDecl, TypeExpr};
 use crate::check::{self, Type};
 use crate::generics::UNSHOWN;
 use crate::ide::{case_text, funcs_written, types_written, Binding, Loaded};
+use std::collections::HashSet;
 
 /// The text up to the cursor, byte for byte, with what's inside finished
 /// strings and comments blanked: a parenthesis in there means nothing.
@@ -26,6 +27,9 @@ pub fn code_before(text: &str) -> Option<Vec<u8>> {
     let b = text.as_bytes();
     let mut out = b.to_vec();
     let mut open: Vec<In> = Vec::new();
+    // Where the texts known to go on over several lines start: looked for
+    // once each, not again at every line of theirs.
+    let mut long: HashSet<usize> = HashSet::new();
     let mut i = 0;
     while i < b.len() {
         match open.last_mut() {
@@ -48,7 +52,10 @@ pub fn code_before(text: &str) -> Option<Vec<u8>> {
                 match b[i] {
                     b'\\' => i += 1,
                     b'{' if quote == b'"' => open.push(In::Code(0)),
-                    b'\n' if !three && crate::lexer::text_over_lines(b, start).is_some() => {}
+                    b'\n' if !three && long.contains(&start) => {}
+                    b'\n' if !three && crate::lexer::text_over_lines(b, start).is_some() => {
+                        long.insert(start);
+                    }
                     // The cursor is in a text that starts on the next line.
                     b'\n' if !three && b[start + 1..i].trim_ascii().is_empty() => return None,
                     // A text that was never finished: only its own line.
@@ -963,6 +970,18 @@ mod tests {
         ] {
             assert_eq!(code(text).as_deref(), want, "{text}");
         }
+    }
+
+    /// The end of a long text was looked for again at each of its lines.
+    #[test]
+    fn a_text_of_many_lines_is_read_once() {
+        let text = format!(
+            "let page = \"{}\"\npage.",
+            "one line of it\n".repeat(100_000)
+        );
+        let start = std::time::Instant::now();
+        assert!(code_before(&text).unwrap().ends_with(b"\npage."));
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 
     #[test]
