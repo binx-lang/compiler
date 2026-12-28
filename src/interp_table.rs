@@ -139,7 +139,10 @@ impl Table {
                 let V::Struct(slot) = &args[2] else {
                     unreachable!("checked: a shared.Slot")
                 };
-                let (ms, was) = (int(3), int(6));
+                let V::Int(was) = &slot[1] else {
+                    unreachable!("checked: a shared.Slot")
+                };
+                let (ms, was) = (int(3), *was);
                 let old = self.live(&args[1], now);
                 if was >= 0 && was != old.as_ref().map_or(0, |x| x.version) {
                     return V::Int(0);
