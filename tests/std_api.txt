@@ -613,6 +613,13 @@ fn math.float_bits(x: Float) -> Int
 fn math.float_from_bits(bits: Int) -> Float
 fn math.float32_bits(x: Float) -> Int
 fn math.float32_from_bits(bits: Int) -> Float
+fn math.multiply_high(a: Int, b: Int) -> Int
+fn math.multiply_high_unsigned(a: Int, b: Int) -> Int
+fn math.leading_zeros(n: Int) -> Int
+fn math.trailing_zeros(n: Int) -> Int
+fn math.count_ones(n: Int) -> Int
+fn math.rotate_left(n: Int, by: Int) -> Int
+fn math.rotate_left32(n: Int, by: Int) -> Int
 fn math.random() -> Float
 fn math.random_int(lo: Int, hi: Int) -> Int
 type net.Listener

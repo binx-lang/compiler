@@ -1065,6 +1065,20 @@ let dist = 2.0 * 6371.0 * math.asin(math.sin(dlat * rad / 2).sqrt())
 
 The results come from the system's math library, which is correct to within one unit in the last digit. A different machine (or the playground in your browser) can occasionally differ in that last digit. Print with `x.fixed(n)` when output must match exactly across machines. In compute-only functions (the LLVM back end), the calls go straight to the C library, so `math.sin` in a loop runs at C speed.
 
+### The bits of an Int
+
+For checksums, hashes, compression, and numbers longer than 64 bits. In compute-only functions each is one or two instructions of the processor.
+
+| Function | Result |
+|---|---|
+| `math.multiply_high(a, b)` | The high half of a product: the 64 bits above those that `a *% b` keeps, so the two together are the whole product. Its sign is the product's |
+| `math.multiply_high_unsigned(a, b)` | The same with `a` and `b` read as numbers from 0 to 2^64 - 1, where `-1` is the largest |
+| `math.leading_zeros(n)` | How many 0 bits come before the highest 1: 63 for 1, 0 for a number below zero, 64 for 0 |
+| `math.trailing_zeros(n)` | How many come after the lowest 1, which is how often `n` divides by 2; 64 for 0 |
+| `math.count_ones(n)` | How many of the 64 bits are 1 |
+| `math.rotate_left(n, by)` | The bits moved `by` places to the left, those that fall off coming back on the right. `by` counts modulo 64: `-1` is one place to the right |
+| `math.rotate_left32(n, by)` | The same with the low 32 bits of `n`, giving a number from 0 to 4294967295 |
+
 ### Random numbers
 
 | Function | Result |

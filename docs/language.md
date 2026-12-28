@@ -1861,6 +1861,7 @@ Every file that imports `web` can then write `req.expects_json()` and `"Old Port
   A file that imports only `order` can write `o.title()`.
 - With `implements`, it also says that the type has an [interface](generics-and-interfaces.md#types-from-other-files): `extend redis.Client implements Cache { ... }`.
 - It takes one exact type: `extend List[Int]` adds to lists of `Int` and no others. For a type of your own file, write the method inside it.
+- The method can have types of its own: `extend box.Box { fn pairs[T](self, x: T) -> List[T] { ... } }`.
 
 `extend` is a word only at the start of a line outside functions: a variable can still be called `extend`.
 

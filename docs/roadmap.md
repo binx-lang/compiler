@@ -108,6 +108,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 160. ✅ **Calculations of numbers are Decimals where one is expected** ([docs](language.md)): `let tax: Decimal = 0.05 + 0.09975` is exact, without writing the type of each number.
 161. ✅ **One number for every process** ([docs](stdlib.md#one-number-for-everybody)): `shared.number(0)` with `add` and `swap`, and `time.now_ns()`.
 162. ✅ **Fewer copies of big values** ([docs](memory.md)): a field, or a variable, taken out, changed and put back is changed where it is, and so is a variable given to a function for the last time.
+163. ✅ **The bits of an Int** ([docs](stdlib.md#math)): `math.multiply_high`, `leading_zeros`, `count_ones`, `rotate_left` and their like, each one or two instructions of the processor in code that only computes.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.

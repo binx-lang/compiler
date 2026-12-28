@@ -1,0 +1,7 @@
+// Sees the `plus` of other.bx, not the one of more.bx.
+import box
+import other
+
+fn minus(b: box.Box) -> Int {
+  b.plus("abc")
+}

@@ -1981,6 +1981,27 @@ impl Vm {
                 self.procs[pid].as_mut().unwrap().stack.push(V::Int(r));
                 Ok(Stop::Go)
             }
+            Some(Native::Math(name)) if matches!(args.first(), Some(V::Int(_))) && !name.contains("float") => {
+                let int = |i: usize| match args.get(i) {
+                    Some(V::Int(n)) => *n,
+                    _ => unreachable!("checked: an Int"),
+                };
+                let a = int(0);
+                let r = match name.as_str() {
+                    "bx_math_mul_high" => (a as i128 * int(1) as i128 >> 64) as i64,
+                    "bx_math_umul_high" => {
+                        (a as u64 as u128 * int(1) as u64 as u128 >> 64) as i64
+                    }
+                    "bx_math_clz" => a.leading_zeros() as i64,
+                    "bx_math_ctz" => a.trailing_zeros() as i64,
+                    "bx_math_ones" => a.count_ones() as i64,
+                    "bx_math_rotl" => a.rotate_left((int(1) & 63) as u32),
+                    "bx_math_rotl32" => (a as u32).rotate_left((int(1) & 31) as u32) as i64,
+                    _ => unreachable!("math {name}"),
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(V::Int(r));
+                Ok(Stop::Go)
+            }
             Some(Native::Math(name)) if name.starts_with("bx_math_float") => {
                 let r = match (name.as_str(), args.first()) {
                     ("bx_math_float_bits", Some(V::Float(x))) => V::Int(x.to_bits() as i64),

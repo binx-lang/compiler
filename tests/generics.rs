@@ -54,6 +54,36 @@ fn across_files() {
     prints("files/main", false);
 }
 
+/// `extend box.Box { fn plus[T: box.Sized](self, x: T) }` wasn't found from
+/// another file.
+#[test]
+fn methods_with_their_own_types_added_by_another_file() {
+    prints("added/main", false);
+    for (file, says, help) in [
+        (
+            "both",
+            "`times` could be two methods: `one` and `two` both add one to box.Box",
+            "import only one of the two in this file",
+        ),
+        (
+            "taken",
+            "`box.Box` has a method named `plus` already",
+            "`extend` adds methods and never replaces one",
+        ),
+        (
+            "unseen",
+            "box.Box has no method `times` here",
+            "`one` adds one: `import one` at the top of this file",
+        ),
+    ] {
+        let (_, err) = binx(
+            &["check", &format!("tests/generics/added_wrong/{file}.bx")],
+            "1",
+        );
+        assert!(err.contains(says) && err.contains(help), "{file}: {err}");
+    }
+}
+
 /// A long line of Maps inside Maps took a time that grew with its square.
 #[test]
 fn a_long_line_is_read_once() {

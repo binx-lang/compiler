@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Fixed: a method with types of its own, added to another file's type** ([docs](docs/generics-and-interfaces.md)): `extend box.Box { fn plus[T: box.Sized](self, x: T) -> Int { ... } }` was accepted, and then `Box(1).plus(2)` said that `Box` has no such method.
 - **`shared.number(0)`: one number that every process changes** ([docs](docs/stdlib.md#one-number-for-everybody)): `sold.add(1)` takes 8 ns and loses nobody's change; `swap(was, now)` is for a calculation of your own. And `time.now_ns()`, the steady clock in nanoseconds.
 - **Fixed: a type that asks something of its types can be a field** ([docs](docs/generics-and-interfaces.md)): with `type Box[K: Shown]`, a field `box: Box[Own]` was refused, saying that `Own` doesn't implement `Shown` when it does.
 - **Fixed: numbers where a Decimal is expected** ([docs](docs/language.md)): `let tax: Decimal = 0.05 + 0.09975`, `discount ?? 1.5 + 1`, `price * (0.1 + 0.2)` and `ready ? 0.5 : price` were refused as Floats. They are Decimals now, exact.
@@ -413,6 +414,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **`math` has the bits of an Int** ([docs](docs/stdlib.md#the-bits-of-an-int)): `multiply_high` and `multiply_high_unsigned` (the half of a product that doesn't fit), `leading_zeros`, `trailing_zeros`, `count_ones`, `rotate_left` and `rotate_left32`. `float_bits` and `float_from_bits` cost nothing now in code that only computes.
 - **Fixed: dates far from 1970 stopped the program.** `add_days` with a large number, `add_date`, and `diff_in_days` and the others between two times more than 292 years apart went past what an Int of nanoseconds holds on the way to a right answer.
 - **`file.flush()` and `file.moved()`** ([docs](docs/stdlib.md#files-and-folders-import-fs)): hand what's written to the system without closing the file, and notice that somebody renamed it (`logrotate`). A write that a full disk stopped halfway goes on where it stopped, where another try wrote the first half twice.
 - **`file.sync()` and `fs.sync(path)`** ([docs](docs/stdlib.md#safe-from-a-power-cut-sync)) wait until what was written is really on the disk, safe from a power cut. Other processes run meanwhile, also on one core. Under a seed they don't wait for the real disk, so tests of programs that sync a lot stay fast.

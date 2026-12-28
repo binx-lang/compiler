@@ -1,0 +1,17 @@
+// Methods with types of their own that `extend` adds, called from a third file.
+import box
+import minus
+import more
+
+fn main() {
+  let b = box.Box(5)
+  print("{b.plus(2)} {b.plus("abc")}")
+  print("{b.twice(3)} {b.twice("four")} {b.or_else("small", "big")}")
+  print("{b.pairs("x").join("")} {b.pairs(2).len()}")
+  print(box.Round(1).pick("round", "flat"))
+  print(box.Flat.pick(1, 2))
+  print([1, 2, 3].into("", fn(out: String, n: Int) => "{out}{n}"))
+  print([1, 2, 3].into(0.5, fn(out: Float, n: Int) => out + n.to_float()))
+  print("{0.or_zero("yes", "no")} {7.or_zero(1, 2)}")
+  print(minus.minus(b))
+}

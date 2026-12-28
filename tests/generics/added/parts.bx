@@ -1,0 +1,16 @@
+import box
+
+extend box.Box {
+  // Of the type itself, so it's there without importing this file.
+  fn or_else[T](self, other: T, big: T) -> T {
+    self.n > 10 ? big : other
+  }
+
+  private fn times[T: box.Sized](self, x: T) -> Int {
+    self.n * x.size()
+  }
+
+  fn twice[T: box.Sized](self, x: T) -> Int {
+    self.times(x) * 2
+  }
+}

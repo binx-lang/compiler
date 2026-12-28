@@ -1,0 +1,11 @@
+import box
+
+extend box.Box {
+  fn plus[T](self, x: T) -> Int {
+    self.n
+  }
+}
+
+fn main() {
+  print(box.Box(2).plus("x").len())
+}

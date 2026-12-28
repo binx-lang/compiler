@@ -1,0 +1,7 @@
+type Box {
+  n: Int
+
+  fn plus[T](self, x: T) -> List[T] {
+    List.filled(self.n, x)
+  }
+}

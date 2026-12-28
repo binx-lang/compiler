@@ -2277,6 +2277,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         own_methods: prog
             .funcs
             .iter()
+            .chain(prog.templates.funcs.values())
             .filter(|f| match &f.method {
                 Some(m) => !m.extends,
                 None => f.module == "process", // Process's (std/process.bx)
@@ -7424,12 +7425,25 @@ impl Checker {
                             Type::Proc if self.imports_as("process") => "process.".into(),
                             _ => String::new(),
                         };
-                        let generic = Some(format!("{of}{name}"))
+                        let mut generic = Some(format!("{of}{name}"))
                             .filter(|_| !of.is_empty())
                             .filter(|k| found.is_none() && self.templates.funcs.contains_key(k));
+                        if found.is_none() && generic.is_none() {
+                            generic = self.added_template(&rt, name, *name_span)?;
+                        }
                         let found = match generic {
                             Some(k) => {
-                                Some(self.copy_for(e, &k, name, *name_span, Some(recv), args)?)
+                                let copy =
+                                    self.copy_for(e, &k, name, *name_span, Some(recv), args)?;
+                                // One that a part of the type adds is the type's.
+                                let module = &self.sigs[&copy].module;
+                                if self
+                                    .home_of(&rt)
+                                    .is_some_and(|h| self.import_of(&h, module).is_some())
+                                {
+                                    self.parts.insert(copy.clone(), self.tn(&rt));
+                                }
+                                Some(copy)
                             }
                             None => found,
                         };
@@ -8572,6 +8586,74 @@ impl Checker {
         Ok(here.first().map(|k| k.to_string()))
     }
 
+    /// The file that declares `t`.
+    fn home_of(&self, t: &Type) -> Option<String> {
+        match t {
+            Type::Struct(sid) => Some(self.structs[*sid].module.clone()),
+            Type::Enum(eid) => Some(self.enums[*eid].module.clone()),
+            _ => None,
+        }
+    }
+
+    /// The method `name`, with types of its own, that an `extend` this file
+    /// sees adds to `t`. (Its copies are found as the others are: this is for
+    /// the first call with these types.)
+    fn added_template(&mut self, t: &Type, name: &str, span: Span) -> R<Option<String>> {
+        let templates = self.templates.clone();
+        let home = self.home_of(t);
+        let mut found: Vec<&String> = Vec::new();
+        let mut unseen = None;
+        for (key, f) in &templates.funcs {
+            let Some(m) = f.method.as_ref() else { continue };
+            if !m.extends || m.on_type || m.name != name {
+                continue;
+            }
+            let part = home
+                .as_ref()
+                .is_some_and(|h| self.import_of(h, &f.module).is_some());
+            let seen = f.module == self.module || part || !m.private && self.imports_as(&f.module);
+            if !seen && (m.private || f.module.is_empty()) {
+                continue;
+            }
+            let unknown = vec![Type::Never; f.generics.len()];
+            let on = self.in_template(&f.module, &f.generics, &unknown, |c| {
+                c.resolve(&f.params[0].ty)
+            })?;
+            if on != *t {
+                continue;
+            }
+            if seen {
+                found.push(key);
+            } else {
+                unseen = unseen.max(Some(&f.module));
+            }
+        }
+        if let (true, Some(m)) = (found.is_empty(), unseen) {
+            let d = Diag::new(format!("{} has no method `{name}` here", self.tn(t)), span);
+            return Err(d.help(format!(
+                "`{m}` adds one: `import {m}` at the top of this file"
+            )));
+        }
+        found.sort();
+        if let [one, two, ..] = found[..] {
+            let of = |k: &String| match templates.funcs[k].module.as_str() {
+                "" => "this file".to_string(),
+                m => format!("`{m}`"),
+            };
+            return Err(Diag::new(
+                format!(
+                    "`{name}` could be two methods: {} and {} both add one to {}",
+                    of(one),
+                    of(two),
+                    self.tn(t)
+                ),
+                span,
+            )
+            .help("import only one of the two in this file, or rename one of the methods"));
+        }
+        Ok(found.first().map(|k| k.to_string()))
+    }
+
     /// `web.wants_json(req)`: the method that `module` adds with `extend`,
     /// said with the module's name. It's how to choose when two add one
     /// under the same name.
@@ -8695,25 +8777,27 @@ impl Checker {
                 m.name
             )));
         }
-        let field = shown.iter().any(|(n, _)| *n == m.name);
-        let own = is_builtin_method(t, &m.name)
+        // (`plus`, of the copy `plus[Int]`.)
+        let name = m.name.split('[').next().unwrap_or_default();
+        let field = shown.iter().any(|(n, _)| n == name);
+        let own = is_builtin_method(t, name)
             || match t {
                 Type::List(_) => {
-                    matches!(m.name.as_str(), "sort_by" | "sort_with")
-                        || LIST_TOOLS.iter().any(|tool| tool.name == m.name)
+                    matches!(name, "sort_by" | "sort_with")
+                        || LIST_TOOLS.iter().any(|tool| tool.name == name)
                 }
                 Type::Chan(_) => matches!(
-                    m.name.as_str(),
+                    name,
                     "send" | "send_within" | "receive" | "receive_within" | "close"
                 ),
-                Type::Proc => self.own_methods.contains(&format!("process.{}", m.name)),
+                Type::Proc => self.own_methods.contains(&format!("process.{name}")),
                 _ => self
-                    .method_name(t, &m.name)
+                    .method_name(t, name)
                     .is_some_and(|k| self.own_methods.contains(&k)),
             };
         if field || own {
             return Err(Diag::new(
-                format!("`{}` has a {} named `{}` already", m.owner, if field { "field" } else { "method" }, m.name),
+                format!("`{}` has a {} named `{name}` already", m.owner, if field { "field" } else { "method" }),
                 f.name_span,
             )
             .help("`extend` adds methods and never replaces one, so what a type does can't change from outside: pick another name"));
