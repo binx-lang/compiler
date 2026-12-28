@@ -1,0 +1,171 @@
+// A limit and claims, with several processes: under a seed, another one can
+// run between any two steps.
+import process
+import shared
+import time
+
+fn write(t: shared.Table[Int, Int], me: Int, done: Channel[Bool]) {
+  for i in 0..20 {
+    t.put(me * 10 + i, i)
+    let _ = t.get(me * 10 + i % 3)
+    if i % 7 == 0 {
+      t.forget(me * 10 + i)
+    }
+    if i % 9 == 0 {
+      t.put_for(me * 10 + i, i, 1)
+    }
+  }
+  done.send(true)
+}
+
+fn all(t: shared.Table[Int, Int], writers: Int) {
+  let done: Channel[Bool] = channel()
+  for me in 0..writers {
+    spawn write(t, me, done)
+  }
+  for _ in 0..writers {
+    let _ = done.receive()
+  }
+}
+
+fn test_never_more_than_its_limit() {
+  for limit in [1, 5, 5_000] {
+    let t: shared.Table[Int, Int] = shared.table()
+    t.limit(limit, 100)
+    all(t, 4)
+    assert(t.len() <= limit, "{t.len()} of {limit}")
+    assert_eq(t.leaving(0).len(), t.len())
+
+    // The count of entries is right: there's room for exactly so many.
+    time.sleep(5)
+    t.clean()
+    for i in 1_000..1_000 + limit {
+      t.put(i, i)
+    }
+    assert_eq(t.len(), limit)
+  }
+}
+
+// A limit that comes while others write.
+fn test_a_limit_while_others_write() {
+  let t: shared.Table[Int, Int] = shared.table()
+  let done: Channel[Bool] = channel()
+  for me in 0..4 {
+    spawn write(t, me, done)
+  }
+  t.limit(7, 100)
+  for _ in 0..4 {
+    let _ = done.receive()
+  }
+  assert(t.len() <= 7)
+  for i in 100..107 {
+    t.put(i, i)
+  }
+  assert_eq(t.len(), 7)
+}
+
+// Each write left once, or is still there.
+fn test_everything_that_leaves_is_kept_once() {
+  let t: shared.Table[Int, Int] = shared.table()
+  t.limit(3, 100)
+  t.follow()
+  let done: Channel[Bool] = channel()
+  for me in 0..4 {
+    spawn fill(t, me, done)
+  }
+  for _ in 0..4 {
+    let _ = done.receive()
+  }
+  var evicted = 0
+  let left = t.left()
+  for x in left {
+    evicted += x.evicted ? 1 : 0
+  }
+  assert_eq(left.len() + t.len(), t.writes())
+  assert_eq(evicted, t.gone().evicted)
+}
+
+fn fill(t: shared.Table[Int, Int], me: Int, done: Channel[Bool]) {
+  for i in 0..10 {
+    t.put((me + i) % 6, i)
+  }
+  done.send(true)
+}
+
+type Said {
+  claimed: Int
+  wanted: Bool
+}
+
+fn compute(t: shared.Table[Int, Int], me: Int, said: Channel[Said]) {
+  let claim = t.claim(1, process.current(), 60_000)
+  if claim == 0 {
+    // Too late: somebody computes it, or did.
+    match t.claimed(1) {
+      some(_) -> said.send(Said(0, true))
+      none -> said.send(Said(0, false))
+    }
+    return
+  }
+  let done = t.fill(1, me, shared.Life(), claim)
+  assert(done.version > claim)
+  said.send(Said(1, done.wanted))
+}
+
+// One computes; it hears of those who saw its claim.
+fn test_one_claims_it() {
+  let t: shared.Table[Int, Int] = shared.table()
+  let said: Channel[Said] = channel()
+  for me in 0..6 {
+    spawn compute(t, me, said)
+  }
+  var claims = 0
+  var waited = false
+  var told = false
+  for _ in 0..6 {
+    let s = said.receive() ?? Said(0, false)
+    claims += s.claimed
+    if s.claimed == 1 {
+      told = s.wanted
+    } else {
+      waited = waited or s.wanted
+    }
+  }
+  assert_eq(claims, 1)
+  assert_eq(told, waited)
+}
+
+// A value from before a forget is never there after it.
+fn slow(t: shared.Table[Int, Int], began: Channel[Bool], done: Channel[Int]) {
+  let claim = t.claim(1, process.current(), 60_000)
+  began.send(true)
+  done.send(t.fill(1, 7, shared.Life(), claim).version)
+}
+
+fn test_a_forget_and_a_claim() {
+  let t: shared.Table[Int, Int] = shared.table()
+  let began: Channel[Bool] = channel()
+  let done: Channel[Int] = channel()
+  spawn slow(t, began, done)
+  let _ = began.receive()
+  t.forget(1)
+  assert(not t.has(1))
+  let _ = done.receive()
+  assert(not t.has(1))
+}
+
+// Claims and writes of all keys have versions of their own.
+fn test_no_version_comes_twice() {
+  let t: shared.Table[Int, Int] = shared.table()
+  var seen: Map[Int, Bool] = {}
+  for i in 0..1_000 {
+    let claim = t.claim(i, process.current(), 60_000)
+    let done = t.fill(i, i, shared.Life(), claim)
+    let next = t.write(i % 100, i, shared.Life(), -1)
+    for version in [claim, done.version, next] {
+      assert(version > 0 and not seen.has(version))
+      seen[version] = true
+    }
+  }
+  assert_eq(t.writes(), 2_000)
+}

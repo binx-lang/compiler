@@ -1520,9 +1520,37 @@ A `Table[K, V]` has Int or String keys and any values. Give it to a `spawn` or s
 | `t.reads_of(key) -> Int` | How often it was read since this was last asked. |
 | `t.reads() -> Reads` | Reads since the table was made: `hits` and `misses`. |
 
+### Never more than so many entries
+
+`t.limit(10_000, 100)` keeps a table at 10,000 entries: when a new key needs room, the one that nobody wrote or read for the longest leaves.
+
+```binx
+import shared
+
+fn main() {
+  let names: shared.Table[Int, String] = shared.table()
+  names.limit(2, 100)
+  names.put(1, "Zoé")
+  names.put(2, "Noah")
+  let _ = names.get(1)
+  names.put(3, "Léa")
+
+  print("{names.has(1)} {names.has(2)} {names.has(3)}")    // true false true
+}
+```
+
+| | |
+|---|---|
+| `t.limit(entries, chances)` | At most so many from now on (`0`: any number). A read is looked at only when it's the entry's turn to leave: one that was read goes to the end of the line instead, at most `chances` in a row. With `0` chances the entry that came first leaves, whatever was read or written since. |
+| `t.leaving(most) -> List[K]` | The keys that would leave first, at most so many (`0`: all). It looks at all entries. |
+| `t.gone() -> Gone` | How many entries left on their own since the table was made: `evicted` (it was full) and `ended`. |
+
+- Up to 4,096 entries, the one that leaves is the first of the whole table. In a bigger table it's the first of one of its 64 parts, the one the new key goes to: nearly the same, and no process waits for another part.
+- Entries that were there before the first `limit` stand in line in no order.
+
 ### For a cache or a pool of your own
 
-A process that remembers something about an entry needs to know later whether it's still the same one. Each write has a **version**: a number that is higher than the one of any earlier write of that key, also when the key was taken out in between. With it, a process never takes out or writes over a value that is newer than the one it knows:
+A process that remembers something about an entry needs to know later whether it's still the same one. Each write has a **version**: a number that is higher than the one of any earlier write of that key, also when the key was taken out in between. No two writes of a table have the same one. With it, a process never takes out or writes over a value that is newer than the one it knows:
 
 ```binx
 import shared
@@ -1548,13 +1576,19 @@ fn main() {
 | `t.expires_in(key) -> Int?` | The milliseconds it has left: `-1` without an end, `none` when it isn't there. |
 | `t.take(key, was) -> V?` | Takes out the version `was`, and gives it. Unlike the other functions, it also finds an entry that has ended and isn't freed yet. |
 | `t.drop(key, was) -> Bool` | The same, without giving the value. |
-| `t.follow()` | From now on, keeps the entries that writes take out: those they're written over, and those that had ended. |
-| `t.left() -> List[Left[K, V]]` | Those entries, the first one first: `key`, `value`, `version`, and `ended`. Each is given once, however many processes ask. |
+| `t.follow()` | From now on, keeps the entries that leave on their own: those that are written over, that have ended (once a write or `clean` comes across them), and that a `limit` takes out. |
+| `t.left() -> List[Left[K, V]]` | Those entries, the first one first: `key`, `value`, `version`, `ended` and `evicted`. Each is given once, however many processes ask. |
+| `t.news() -> Bool` | Whether somebody should look: something is kept for `left` where there was nothing, or an entry has a time where none had. It says so once. Ask after a write, and tell the process that cleans. |
+| `t.alarm()` | From now on `news` says yes to everybody, each time: before the process that looks after the table ends, for one. |
+| `t.timed() -> Int` | How many entries have a time: while there are some, `clean` has work. |
+| `t.claim(key, who, ms) -> Int` | Says that the process `who` computes the value. After `ms` another one may claim it. Of several that try, one gets the claim's version, the others `0`. For `get` and `has` there's still nothing. |
+| `t.fill(key, value, life, claim) -> Filled` | Writes the value of a claim. `version` is `0` when the claim was over: somebody wrote the key, forgot it, or cleared the table meanwhile. `wanted`: somebody asked `claimed`. |
+| `t.claimed(key) -> Claim?` | Who computes it (`who`, a `Process`) and the claim's `version`. |
 | `t.writes() -> Int` | Writes since the table was made. |
 | `t.bytes() -> Int` | What all entries take in memory. |
 
 - `shared.Life(fresh: 60_000)` marks a value as old after a minute. It's still given, and `find` says `old: true`: time to compute a new one, without making anybody wait.
-- **After `follow`, somebody has to call `left` from time to time.** The table keeps what left until then, or until the table itself is gone, and no limit stops it. What `pull`, `forget`, `take`, `drop`, `update` (giving `none`) and `clear` take out isn't in it: who calls those knows.
+- **After `follow`, somebody has to call `left` from time to time.** The table keeps what left until then, or until the table itself is gone: `limit` doesn't count it. What `pull`, `forget`, `take`, `drop`, `update` (giving `none`) and `clear` take out isn't in it: who calls those knows.
 
 ## `sim`: several machines in one test
 

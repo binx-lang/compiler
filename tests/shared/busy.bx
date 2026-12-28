@@ -1,6 +1,7 @@
 // Eight processes write, read and take out the same few keys. Each value is
 // a list whose items are all the same: a reader that saw one half written, or
 // after it was freed, would find two. What writes take out is asked for by all.
+import process
 import shared
 
 fn whole(xs: List[Int]) -> Bool {
@@ -22,7 +23,7 @@ fn work(t: shared.Table[String, List[Int]], me: Int, done: Channel[Int]) {
     for _ in 0..size {
       xs.push(i * 8 + me)
     }
-    match i % 11 {
+    match i % 14 {
       0 -> t.put_for(key, xs, 1)
       1 -> t.put(key, xs)
       2 -> {
@@ -61,7 +62,21 @@ fn work(t: shared.Table[String, List[Int]], me: Int, done: Channel[Int]) {
           bad += whole(x.value) ? 0 : 1
         }
       }
-      9 -> bad += t.write(key, xs, shared.Life(fresh: 1), 0) >= 0 and t.bytes() >= 0 and t.writes() > 0 ? 0 : 1
+      9 -> {
+        // One computes it while others write, forget and wait.
+        let claim = t.claim(key, process.current(), 5)
+        match t.claimed(key) {
+          some(x) -> bad += x.version > 0 ? 0 : 1
+          none -> {}
+        }
+        bad += t.fill(key, xs, shared.Life(), claim).version >= 0 ? 0 : 1
+      }
+      10 -> {
+        bad += t.leaving(5).len() <= 5 and t.gone().evicted >= 0 ? 0 : 1
+        let _ = t.news()
+      }
+      11 -> t.limit(20 + i % 30, i % 3)
+      12 -> bad += t.write(key, xs, shared.Life(fresh: 1), 0) >= 0 and t.bytes() >= 0 and t.writes() > 0 ? 0 : 1
       _ -> {
         for k in t.keys() {
           match t.get(k) {
@@ -71,6 +86,38 @@ fn work(t: shared.Table[String, List[Int]], me: Int, done: Channel[Int]) {
         }
         t.clean()
       }
+    }
+  }
+  done.send(bad)
+}
+
+// A table big enough to make room in the shard it writes.
+fn crowd(t: shared.Table[Int, List[Int]], me: Int, done: Channel[Int]) {
+  var bad = 0
+  for i in 0..3_000 {
+    t.put(me * 3_000 + i, [i, i, i])
+    bad += whole(t.get((i * 7 + me) % 24_000) ?? []) ? 0 : 1
+    if i % 50 == 0 {
+      t.forget(me * 3_000 + i)
+    }
+  }
+  done.send(bad)
+}
+
+// Plain values: an entry that leaves is written over by the next one to come,
+// while others may still read it.
+fn plain(t: shared.Table[Int, Int], me: Int, done: Channel[Int]) {
+  var bad = 0
+  for i in 0..5_000 {
+    let key = (i * 7 + me * 13) % 300
+    t.put(key, key * 1_000_000 + i)
+    let other = (i * 11 + me) % 300
+    bad += (t.get(other) ?? other * 1_000_000) / 1_000_000 == other ? 0 : 1
+    match i % 20 {
+      0 -> t.forget(key)
+      1 -> t.put_for(other, other * 1_000_000, 1)
+      2 -> bad += (t.pull(other) ?? other * 1_000_000) / 1_000_000 == other ? 0 : 1
+      _ -> {}
     }
   }
   done.send(bad)
@@ -92,6 +139,26 @@ fn main() {
   }
   t.clear()
   print("{bad} broken, {t.len()} left, {t.bytes()} bytes")
+
+  let big: shared.Table[Int, List[Int]] = shared.table()
+  big.limit(5_000, 100)
+  for me in 0..8 {
+    spawn crowd(big, me, done)
+  }
+  for _ in 0..8 {
+    bad += done.receive() ?? 1
+  }
+  print("{bad} broken, {big.len() <= 5_000}")
+
+  let numbers: shared.Table[Int, Int] = shared.table()
+  numbers.limit(100, 5)
+  for me in 0..8 {
+    spawn plain(numbers, me, done)
+  }
+  for _ in 0..8 {
+    bad += done.receive() ?? 1
+  }
+  print("{bad} broken, {numbers.len() <= 100}")
 
   // A thousand tables, each freed with its last holder, entries and all.
   var entries = 0

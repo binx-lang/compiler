@@ -119,5 +119,7 @@ fn main() {
   time.sleep(700)
   print("{prices.get("special") ?? -1} {prices.get("rare") ?? -1} {prices.get("both") ?? -1} {prices.len()} {prices.keys().len()}")
   print("{prices.add("special", 500)} {prices.get("special") ?? -1}")
-  print("{prices.clean()} {prices.clean()} {prices.len()}")
+  // A write may have freed "rare" already, if it was next to it.
+  let freed = prices.clean()
+  print("{freed <= 1} {prices.clean()} {prices.gone().ended} {prices.len()}")
 }
