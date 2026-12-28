@@ -16,6 +16,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -136,7 +137,8 @@ static int cpath(const BxStr *s, char *out, size_t cap, const char *what) {
     out[s->len] = 0;
     bx_trap_file(out);
     // The words of the messages that only look.
-    int looks = !strcmp(what, "open") || !strncmp(what, "read", 4) || !strncmp(what, "list", 4);
+    int looks = !strcmp(what, "open") || !strncmp(what, "read", 4) || !strncmp(what, "list", 4) ||
+                !strncmp(what, "find", 4);
     if (!bx_act(looks ? ACT_READ : ACT_WRITE, out)) {
         set_err(what, out, bx_act_why());
         return 0;
@@ -1023,15 +1025,19 @@ static size_t write_some(int fd, const char *p, size_t n) {
 static int write_all(int fd, const char *p, size_t n) { return write_some(fd, p, n) == n ? 0 : -1; }
 
 // Opens `path`: mode 0 to read, 1 to create (or empty) and write, 2 to
-// append, 3 to read a gzip file as it is, still packed. The file's number, or -1.
+// append, 3 to read a gzip file as it is, still packed. A new file has the
+// permissions in the bits after the first three, if there are any. The
+// file's number, or -1.
 int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     clear_err();
     char p[1024];
+    mode_t perms = mode >> 3 ? (mode_t)(mode >> 3) & 0777 : 0644;
+    mode &= 7;
     int reading = mode == 0 || mode == 3;
     const char *what = reading ? "open" : "create";
     if (!cpath(path, p, sizeof p, what)) return -1;
     int flags = reading ? O_RDONLY : mode == 1 ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY | O_CREAT | O_APPEND;
-    int fd = open(p, flags | O_CLOEXEC, 0644);
+    int fd = open(p, flags | O_CLOEXEC, perms);
     if (fd < 0) {
         set_errno(what, p, errno);
         return -1;
@@ -1727,6 +1733,13 @@ static int by_name(const void *a, const void *b) {
     return c ? c : (x->len > y->len) - (x->len < y->len);
 }
 
+static int by_name_after_kind(const void *a, const void *b) {
+    const BxStr *x = *(BxStr *const *)a, *y = *(BxStr *const *)b;
+    int64_t n = x->len < y->len ? x->len : y->len;
+    int c = memcmp(x->data + 1, y->data + 1, (size_t)n - 1);
+    return c ? c : (x->len > y->len) - (x->len < y->len);
+}
+
 // The names in a folder, sorted, without "." and "..". NULL on an error.
 void *bx_fs_list(const BxStr *path) {
     clear_err();
@@ -1746,6 +1759,140 @@ void *bx_fs_list(const BxStr *path) {
     closedir(d);
     if (l->len > 1) qsort(l->items, (size_t)l->len, sizeof(void *), by_name);
     return l;
+}
+
+// The kind of a name: 0 a file, 1 a folder, 2 a link, 3 something else (a
+// socket, a device). The order of `Kind` in std/fs.bx.
+static int kind_of(mode_t m) { return S_ISREG(m) ? 0 : S_ISDIR(m) ? 1 : S_ISLNK(m) ? 2 : 3; }
+
+// In nanoseconds since 1970; the nearest an Int holds for a date further
+// than the year 2262 (some disks give a file without a date one).
+static int64_t date_ns(struct timespec t) {
+    int64_t ns;
+    if (__builtin_mul_overflow((int64_t)t.tv_sec, (int64_t)1000000000, &ns) || __builtin_add_overflow(ns, (int64_t)t.tv_nsec, &ns))
+        return t.tv_sec < 0 ? INT64_MIN : INT64_MAX;
+    return ns;
+}
+
+// What the system knows of `path`, in the order `known` in std/fs.bx reads
+// it. NULL on an error. `follow`: of what a link leads to, not of the link.
+void *bx_fs_info(const BxStr *path, int64_t follow) {
+    clear_err();
+    char p[1024];
+    struct stat st;
+    if (!cpath(path, p, sizeof p, "read about")) return NULL;
+    if ((follow ? stat(p, &st) : lstat(p, &st)) < 0) {
+        set_errno("read about", p, errno);
+        return NULL;
+    }
+#ifdef __APPLE__
+    struct timespec t = st.st_mtimespec;
+#else
+    struct timespec t = st.st_mtim;
+#endif
+    int64_t v[] = {kind_of(st.st_mode), st.st_size, date_ns(t),         st.st_mode & 07777,
+                   (int64_t)st.st_uid,  (int64_t)st.st_gid, (int64_t)st.st_dev, (int64_t)st.st_ino};
+    int64_t n = (int64_t)(sizeof v / sizeof v[0]);
+    BxList *l = bx_list_new(LIST_VALS, n);
+    memcpy(l->items, v, sizeof v);
+    return l;
+}
+
+// As bx_fs_list, with the kind of each before its name: "0notes.txt".
+void *bx_fs_entries(const BxStr *path) {
+    clear_err();
+    char p[1024];
+    if (!cpath(path, p, sizeof p, "list the folder")) return NULL;
+    DIR *d = opendir(p);
+    if (!d) {
+        set_errno("list the folder", p, errno);
+        return NULL;
+    }
+    BxList *l = bx_list_new(1, 0);
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        int kind = e->d_type == DT_REG ? 0 : e->d_type == DT_DIR ? 1 : e->d_type == DT_LNK ? 2 : 3;
+        struct stat st;
+        // Some disks don't say it with the name.
+        if (e->d_type == DT_UNKNOWN && fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0)
+            kind = kind_of(st.st_mode);
+        char name[sizeof e->d_name + 2];
+        int n = snprintf(name, sizeof name, "%d%s", kind, e->d_name);
+        bx_list_push(l, bx_text_from(name, n), LIST_REFS);
+    }
+    closedir(d);
+    // By name: the kind in front doesn't count.
+    if (l->len > 1) qsort(l->items, (size_t)l->len, sizeof(void *), by_name_after_kind);
+    return l;
+}
+
+int64_t bx_fs_set_permissions(const BxStr *path, int64_t mode) {
+    clear_err();
+    char p[1024];
+    if (!cpath(path, p, sizeof p, "change the permissions of")) return 0;
+    if (chmod(p, (mode_t)mode) < 0) {
+        set_errno("change the permissions of", p, errno);
+        return 0;
+    }
+    return 1;
+}
+
+// The date of its last change, in nanoseconds since 1970.
+int64_t bx_fs_set_changed(const BxStr *path, int64_t ns) {
+    clear_err();
+    char p[1024];
+    if (!cpath(path, p, sizeof p, "change the date of")) return 0;
+    int64_t secs = ns / 1000000000, rest = ns % 1000000000;
+    if (rest < 0) secs--, rest += 1000000000;
+    struct timespec t[2] = {{.tv_nsec = UTIME_OMIT}, {.tv_sec = (time_t)secs, .tv_nsec = (long)rest}};
+    if (utimensat(AT_FDCWD, p, t, 0) < 0) {
+        set_errno("change the date of", p, errno);
+        return 0;
+    }
+    return 1;
+}
+
+// A link at `path` that leads to `target`, which is kept as it's written.
+int64_t bx_fs_link(const BxStr *target, const BxStr *path) {
+    clear_err();
+    char to[1024], p[1024];
+    if (!cpath(path, p, sizeof p, "create the link")) return 0;
+    if (target->len == 0 || (size_t)target->len >= sizeof to || memchr(target->data, 0, (size_t)target->len)) {
+        set_err("create the link", p, "what it leads to isn't a path");
+        return 0;
+    }
+    memcpy(to, target->data, (size_t)target->len);
+    to[target->len] = 0;
+    if (symlink(to, p) < 0) {
+        set_errno("create the link", p, errno);
+        return 0;
+    }
+    return 1;
+}
+
+BxStr *bx_fs_read_link(const BxStr *path) {
+    clear_err();
+    char p[1024], to[PATH_MAX];
+    if (!cpath(path, p, sizeof p, "read the link")) return NULL;
+    ssize_t n = readlink(p, to, sizeof to);
+    if (n < 0) {
+        if (errno == EINVAL) set_err("read the link", p, "it isn't a link");
+        else set_errno("read the link", p, errno);
+        return NULL;
+    }
+    return text_of(p, (unsigned char *)to, (size_t)n, "the name it leads to can't be a String");
+}
+
+BxStr *bx_fs_real_path(const BxStr *path) {
+    clear_err();
+    char p[1024], real[PATH_MAX];
+    if (!cpath(path, p, sizeof p, "find")) return NULL;
+    if (!realpath(p, real)) {
+        set_errno("find", p, errno);
+        return NULL;
+    }
+    return text_of(p, (unsigned char *)real, strlen(real), "its whole name can't be a String");
 }
 
 // ---------------------------------------------------------------- env, os

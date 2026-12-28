@@ -1420,6 +1420,8 @@ pub struct Options<'a> {
     /// overflow never happens (`nsw`), instead of wrapping.
     pub c_overflow: bool,
     pub std_modules: &'a [&'a str],
+    /// The long texts that BinX's own code has in it (`tables::label`).
+    pub kept: HashSet<String>,
 }
 
 /// LLVM IR for the compute functions of `prog`.
@@ -2623,7 +2625,10 @@ pub fn generate(
     let consts = constant_params(prog, chk, false);
     let pbits = param_bits(prog, chk);
     let list_lens = constant_params(prog, chk, true);
-    let mut globals = Globals::default();
+    let mut globals = Globals {
+        kept: opt.kept.clone(),
+        ..Globals::default()
+    };
     let mut funcs = String::new();
     // Taken from the whole functions, so it covers their outlined loops
     // too (an outlined loop's expressions keep their ids).
@@ -2810,6 +2815,8 @@ pub fn generate(
 struct Globals {
     text: String,
     strings: HashMap<String, String>,
+    /// The long texts that the rest of the program holds (`tables::label`).
+    kept: HashSet<String>,
     /// Per-loop metadata (see `Fg::for_loop`), numbered from 100.
     meta: String,
     next_meta: usize,
@@ -2846,13 +2853,25 @@ impl Globals {
         if let Some(n) = self.strings.get(name) {
             return n.clone();
         }
-        let global = format!("@.{}", name.trim_start_matches('$'));
+        // A long text that BinX's own code holds: what's in it helps here, and
+        // it isn't written into the program again.
+        let kept = match t {
+            Table::Text(s) => crate::tables::label(s).filter(|n| self.kept.contains(n)),
+            _ => None,
+        };
+        let (global, how) = match kept {
+            Some(n) => (format!("@{n}"), "available_externally hidden constant"),
+            None => {
+                let own = format!("@.{}", name.trim_start_matches('$'));
+                (own, "private unnamed_addr constant")
+            }
+        };
         let bytes = |b: &[u8]| -> String { b.iter().map(|b| format!("\\{b:02X}")).collect() };
         let (n, items) = match t {
             Table::Text(s) => {
                 let _ = writeln!(
                     self.text,
-                    "{global} = private unnamed_addr constant {{ i64, ptr, i64, [{} x i8] }} \
+                    "{global} = {how} {{ i64, ptr, i64, [{} x i8] }} \
                      {{ i64 -1, ptr null, i64 {}, [{0} x i8] c\"{}\\00\" }}, align 8",
                     s.len() + 1,
                     s.len(),

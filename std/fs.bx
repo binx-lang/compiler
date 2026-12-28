@@ -17,6 +17,8 @@
 // Everything that can fail returns a result (`T!` or `!`) whose error says
 // what went wrong: `could not open "notes.txt": no such file or folder`.
 
+import time
+
 extern fn bx_fs_read(path: String) -> String?
 extern fn bx_fs_write(path: String, data: String, append: Bool) -> Bool
 extern fn bx_fs_exists(path: String) -> Bool
@@ -27,6 +29,13 @@ extern fn bx_fs_rename(from: String, to: String) -> Bool
 extern fn bx_fs_remove_all(path: String) -> Bool
 extern fn bx_fs_make_dir(path: String) -> Bool
 extern fn bx_fs_list(path: String) -> List[String]?
+extern fn bx_fs_info(path: String, follow: Bool) -> List[Int]?
+extern fn bx_fs_entries(path: String) -> List[String]?
+extern fn bx_fs_set_permissions(path: String, mode: Int) -> Bool
+extern fn bx_fs_set_changed(path: String, ns: Int) -> Bool
+extern fn bx_fs_link(target: String, path: String) -> Bool
+extern fn bx_fs_read_link(path: String) -> String?
+extern fn bx_fs_real_path(path: String) -> String?
 extern fn bx_fs_open(path: String, mode: Int) -> Int
 extern fn bx_fs_read_line(fd: Int) -> String?
 extern fn bx_fs_read_chunk(fd: Int, max: Int) -> String?
@@ -337,6 +346,189 @@ fn make_dir(path: String) -> ! {
 fn list(path: String) -> List[String]! {
   match bx_fs_list(path) {
     some(names) -> names
+    none -> error(bx_os_take_error())
+  }
+}
+
+// What a name on the disk is. `Regular` is an ordinary file.
+enum Kind {
+  Regular = "file"
+  Folder = "folder"
+  Link = "link"
+  Other = "other"
+}
+
+// A name in a folder, from `entries`.
+type Entry {
+  name: String
+  kind: Kind
+}
+
+// What the system knows of a file or a folder, from `info`.
+type Info {
+  kind: Kind
+  // In bytes.
+  size: Int
+  // When it changed last.
+  changed: time.Time
+  // The permissions as a number: `permissions()` writes them as chmod does.
+  mode: Int
+  // The numbers of the user and the group it belongs to.
+  owner: Int
+  group: Int
+  // Its disk, and its number there.
+  disk: Int
+  number: Int
+
+  // As chmod writes them: "644", "755", "1777".
+  fn permissions(self) -> String {
+    let last = "{self.mode / 64 % 8}{self.mode / 8 % 8}{self.mode % 8}"
+    self.mode < 512 ? last : "{self.mode / 512}{last}"
+  }
+
+  // Whether both are one file, under two names.
+  fn same_file(self, other: Info) -> Bool {
+    self.disk == other.disk and self.number == other.number
+  }
+}
+
+private fn kind_of(n: Int) -> Kind {
+  match n {
+    0 -> Regular
+    1 -> Folder
+    2 -> Link
+    _ -> Other
+  }
+}
+
+private fn known(path: String, follow: Bool) -> Info! {
+  match bx_fs_info(path, follow) {
+    some(n) -> Info(kind_of(n[0]), n[1], time.utc_moment(n[2]), n[3], n[4], n[5], n[6], n[7])
+    none -> error(bx_os_take_error())
+  }
+}
+
+/*
+  What a file or a folder is, its size, when it changed, who may do what:
+
+    let file = fs.info("invoice.pdf")
+    print("{file.size} bytes, {file.changed.ago()}")
+    print(file.permissions())     // 644
+
+  Of a link, it says what the link leads to: see `link_info`.
+*/
+fn info(path: String) -> Info! {
+  known(path, true)
+}
+
+// `info`, but of a link it says what the link itself is.
+fn link_info(path: String) -> Info! {
+  known(path, false)
+}
+
+// The names in a folder, sorted, with what each is: quicker than asking
+// `is_dir` for each one. A link is a `Link`, wherever it leads.
+fn entries(path: String) -> List[Entry]! {
+  match bx_fs_entries(path) {
+    some(names) -> {
+      var out: List[Entry] = []
+      for n in names {
+        out.push(Entry(n.slice(1, n.len()), kind_of(n.byte(0) - 48)))
+      }
+      out
+    }
+    none -> error(bx_os_take_error())
+  }
+}
+
+// Copies one file, replacing what `to` holds. A new file gets the same
+// permissions; one that was there keeps its own.
+fn copy(from: String, to: String) -> ! {
+  let source = info(from)
+  if source.kind != Regular {
+    return error("could not copy \"{from}\": it isn't a file")
+  }
+  // Emptying `to` first would lose the only one there is.
+  if exists(to) and info(to).same_file(source) {
+    return error("could not copy \"{from}\": \"{to}\" is the same file")
+  }
+  let input = open_raw(from)
+  let output = opened(to, (source.mode % 512 + 512) * 8 + 1) catch e {
+    input.close() catch _ {}
+    return e
+  }
+  copy_all(input, output) catch e {
+    input.close() catch _ {}
+    output.close() catch _ {}
+    return e
+  }
+  input.close()
+  output.close()
+}
+
+private fn copy_all(input: File, output: File) -> ! {
+  while true {
+    match input.read_block(1_048_576)? {
+      some(data) -> output.write_block(data)
+      none -> return
+    }
+  }
+}
+
+/*
+  Who may read, write and run a file, as chmod writes it: three digits, for
+  its owner, its group and everybody else.
+
+    fs.set_permissions("deploy.sh", "755")
+    fs.set_permissions("secrets.env", "600")
+*/
+fn set_permissions(path: String, permissions: String) -> ! {
+  var mode = 0
+  for i in 0..permissions.len() {
+    let digit = permissions.byte(i) - 48
+    if digit < 0 or digit > 7 {
+      mode = 0 - 1
+      break
+    }
+    mode = mode * 8 + digit
+  }
+  if mode < 0 or permissions.len() < 3 or permissions.len() > 4 {
+    return error("\"{permissions}\" aren't permissions: write three digits from 0 to 7, like \"644\"")
+  }
+  if not bx_fs_set_permissions(path, mode) {
+    return error(bx_os_take_error())
+  }
+}
+
+// Changes when the file says it changed last: set_changed("a.txt",
+// time.now()).
+fn set_changed(path: String, moment: time.Time) -> ! {
+  if not bx_fs_set_changed(path, moment.ns) {
+    return error(bx_os_take_error())
+  }
+}
+
+// Creates a link at `path` that leads to `target`: link("releases/42",
+// "current"). A `target` that doesn't start with "/" is looked for from the
+// link's own folder. Nothing may be at `path` yet.
+fn link(target: String, path: String) -> ! {
+  if not bx_fs_link(target, path) {
+    return error(bx_os_take_error())
+  }
+}
+
+// Where a link leads, as it's written in it.
+fn read_link(path: String) -> String! {
+  match bx_fs_read_link(path) {
+    some(target) -> target
+    none -> error(bx_os_take_error())
+  }
+}
+
+// The whole path from "/", without links, "." or "..". It has to exist.
+fn real_path(path: String) -> String! {
+  match bx_fs_real_path(path) {
+    some(real) -> real
     none -> error(bx_os_take_error())
   }
 }

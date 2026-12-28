@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A long constant text is in the program once**: a table of 56,000 letters was there twice when a fast loop read it, so the program is 49 KB smaller. One over 65,536 bytes kept its loops out of the fastest code, without a word; now up to 4 MB.
 - **Two files of one name, when only names from them are listed** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import x.settings.{one}` beside `import y.settings.{two}` was refused, and so was a file in a folder called like a standard module. Only writing `settings.` needs to say which.
 - **`replies.Nil` where `replies` is also a variable** says so; it said that a List has no field `Nil`.
 - **A function may have its file's name** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import providers.mailgun.{mailgun}` was refused, so a file with one main function couldn't be named after it. `mailgun(key)` is the function, `mailgun.LIMIT` the file's.
@@ -419,6 +420,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **`fs.info(path)`: what a file is** ([docs](docs/stdlib.md#what-a-file-is-info)): its kind, size, permissions, and when it changed. Also `fs.entries` (a folder's names with the kind of each), `fs.copy`, `fs.link`, `fs.read_link`, `fs.real_path`, `fs.set_permissions(path, "755")` and `fs.set_changed`. They needed a package with C.
 - **`math` has the bits of an Int** ([docs](docs/stdlib.md#the-bits-of-an-int)): `multiply_high` and `multiply_high_unsigned` (the half of a product that doesn't fit), `leading_zeros`, `trailing_zeros`, `count_ones`, `rotate_left` and `rotate_left32`. `float_bits` and `float_from_bits` cost nothing now in code that only computes.
 - **Fixed: dates far from 1970 stopped the program.** `add_days` with a large number, `add_date`, and `diff_in_days` and the others between two times more than 292 years apart went past what an Int of nanoseconds holds on the way to a right answer.
 - **`file.flush()` and `file.moved()`** ([docs](docs/stdlib.md#files-and-folders-import-fs)): hand what's written to the system without closing the file, and notice that somebody renamed it (`logrotate`). A write that a full disk stopped halfway goes on where it stopped, where another try wrote the first half twice.
