@@ -1,0 +1,92 @@
+// A `match` or an `if` that gives a failure in one branch, and `none`, `[]` or
+// `{}` in another: what it is depends on where it goes.
+
+fn matched(id: Int) -> Int?! {
+  match id {
+    0 -> Unavailable("down")
+    1 -> NotFound("gone")
+    _ -> none
+  }
+}
+
+fn chosen(id: Int) -> Int?! {
+  if id == 0 {
+    Unavailable("down")
+  } else {
+    none
+  }
+}
+
+fn short(id: Int) -> String?! {
+  id == 0 ? none : Unavailable("down")
+}
+
+fn lines(id: Int) -> List[String]! {
+  match id {
+    0 -> Unavailable("down")
+    1 -> ["latte"]
+    _ -> []
+  }
+}
+
+fn empty(id: Int) -> List[String]! {
+  id == 0 ? Unavailable("down") : []
+}
+
+fn ages(id: Int) -> Map[String, Int]! {
+  id == 0 ? Unavailable("down") : {}
+}
+
+fn deep(id: Int) -> Int?! {
+  if id < 3 {
+    match id {
+      0 -> Unavailable("down")
+      1 -> none
+      _ -> id == 2 ? none : NotFound("never")
+    }
+  } else {
+    id
+  }
+}
+
+fn back(id: Int) -> Int?! {
+  if id == 9 {
+    return id == 0 ? none : Conflict("nine")
+  }
+  let x: Int?! = id == 0 ? Unavailable("down") : none
+  x
+}
+
+fn say(x: Int?!) -> String {
+  match x {
+    ok(some(n)) -> "{n}"
+    ok(none) -> "nothing"
+    err(e) -> e.message
+  }
+}
+
+fn say_list(x: List[String]!) -> String {
+  match x {
+    ok(l) -> "{l.len()}"
+    err(e) -> e.message
+  }
+}
+
+fn main() {
+  print("{say(matched(0))}, {say(matched(1))}, {say(matched(2))}")
+  print("{say(chosen(0))}, {say(chosen(1))}")
+  match short(0) {
+    ok(s) -> print(s ?? "nothing")
+    err(e) -> print(e.message)
+  }
+  print("{say_list(lines(0))}, {say_list(lines(1))}, {say_list(lines(2))}")
+  print("{say_list(empty(0))}, {say_list(empty(1))}")
+  match ages(1) {
+    ok(m) -> print("{m.len()}")
+    err(e) -> print(e.message)
+  }
+  print("{say(deep(0))}, {say(deep(1))}, {say(deep(2))}, {say(deep(7))}")
+  print("{say(back(9))}, {say(back(0))}, {say(back(1))}")
+  let work = fn(id: Int) -> Int?! { id == 0 ? Unavailable("down") : none }
+  print("{say(work(0))}, {say(work(1))}")
+}

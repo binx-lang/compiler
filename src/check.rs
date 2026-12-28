@@ -3202,6 +3202,67 @@ impl Checker {
         }
     }
 
+    /// `down ? Unavailable("...") : none`: a failure or nothing, so far of no
+    /// type in particular. Where an `Int?!` is wanted, it's one: every branch
+    /// is told so. The same for `[]` and `{}` beside a failure.
+    fn result_becomes(&mut self, e: &Expr, want: &Type) -> bool {
+        let t = self.types[e.id].clone();
+        if t == *want || t == Type::Enum(self.err_any) {
+            return true;
+        }
+        let (Some(x), Some(y)) = (self.result_of(&t), self.result_of(want)) else {
+            // A branch with the value itself, or an `Error` caught earlier.
+            let Type::Enum(eid) = want else {
+                return false;
+            };
+            if self.okwrap[e.id].is_some_and(|sid| sid != self.err_sid) {
+                self.okwrap[e.id] = Some(self.enums[*eid].cases[0]);
+            }
+            return true;
+        };
+        if !contains_never(x) || compat(x, y) != Some(false) {
+            return false;
+        }
+        let ends: Vec<&Block> = match &e.kind {
+            ExprKind::If {
+                then,
+                els: Some(els),
+                ..
+            } => vec![then, els],
+            ExprKind::Match { arms, .. } => arms.iter().map(|a| &a.body).collect(),
+            _ => return false,
+        };
+        self.types[e.id] = want.clone();
+        ends.into_iter()
+            .filter_map(tail_of)
+            .all(|x| self.result_becomes(x, want))
+    }
+
+    /// The same among branches: `5`, and `down ? Unavailable("...") : none`.
+    fn results_agree(&mut self, each: &[Option<&Expr>], branches: &mut [(Type, Option<usize>)]) {
+        let open = |c: &Self, t: &Type| c.result_of(t).is_some_and(contains_never);
+        if !branches.iter().any(|(t, _)| open(self, t)) {
+            return;
+        }
+        let made = Type::Enum(self.err_any);
+        let mut all = Type::Never;
+        for (t, _) in branches.iter().filter(|(t, _)| *t != made) {
+            let Some(j) = join2(&all, self.result_of(t).unwrap_or(t)) else {
+                return;
+            };
+            all = j;
+        }
+        if contains_never(&all) {
+            return;
+        }
+        let want = self.result_type(all);
+        for (e, b) in each.iter().zip(branches.iter_mut()) {
+            if open(self, &b.0) && e.is_some_and(|e| self.result_becomes(e, &want)) {
+                b.0 = want.clone();
+            }
+        }
+    }
+
     /// A parameter's type: like `resolve`, but `Json` is allowed.
     fn resolve_param(&mut self, t: &TypeExpr) -> R<Type> {
         match t {
@@ -4838,6 +4899,11 @@ impl Checker {
             }
         } else if need_value && self.fit_result(&body_ty, &self.ret.clone(), tail_id(body)) {
             // A value, or an error, for a `T!` result.
+        } else if need_value
+            && self.result_of(&body_ty).is_some_and(contains_never)
+            && tail_of(body).is_some_and(|e| self.result_becomes(e, &self.ret.clone()))
+        {
+            // A failure or `none`, for a `T?!`.
         } else if need_value {
             let ret = self.ret.clone();
             match compat(&body_ty, &ret) {
@@ -5790,6 +5856,9 @@ impl Checker {
         if self.fit_result(&t, want, Some(e.id)) || self.fits_function(e, &t, want) {
             return Ok(());
         }
+        if self.result_of(&t).is_some_and(contains_never) && self.result_becomes(e, want) {
+            return Ok(());
+        }
         if *want == Type::Byte && t == Type::Int {
             return self.fits_byte(e);
         }
@@ -6133,6 +6202,7 @@ impl Checker {
     /// is a Decimal or a Float, the number literals are of that type too.
     /// `each` holds the expression of every one of `branches`.
     fn numbers_agree(&mut self, each: &[Option<&Expr>], branches: &mut [(Type, Option<usize>)]) {
+        self.results_agree(each, branches);
         let has = |t: Type| branches.iter().any(|(b, _)| *b == t);
         // `lost ? Unavailable("...") : e`, with an `Error` caught earlier.
         let error = Type::Struct(self.error_sid);
