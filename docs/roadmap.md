@@ -103,6 +103,9 @@ A small website or API should need nothing but BinX, and a framework should buil
 155. ✅ **Every wrong function at once** ([docs](cli.md)): `binx check` and the editor show the first mistake of each function, not only the program's first one.
 156. ✅ **Ordinary texts over several lines** ([docs](language.md#strings)): `"..."` and `'...'` can hold line breaks, as in PHP, and a forgotten quote is still reported where the text started.
 157. ✅ **A route's path that lost its `{slug}`** ([docs](web.md)): a variable of that name in double quotes, while the function reads `req.param("slug")`, is an error.
+158. ✅ **Calls that can fail, without a box** ([docs](language.md#errors-t-catch-and-failure-kinds)): a `T!` that gives a type, a text, a list, a Map, `Bytes` or an enum is that value itself, and a bare `!` takes no memory. A successful call went from 9 ns to 2.6. Next: the same for numbers.
+159. ✅ **A shared table with a limit** ([docs](concurrency.md#a-table-that-every-process-reads)): `limit` keeps a `shared.Table` at so many entries, and `claim` lets one process compute a missing value while the others wait.
+160. ✅ **Calculations of numbers are Decimals where one is expected** ([docs](language.md)): `let tax: Decimal = 0.05 + 0.09975` is exact, without writing the type of each number.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.
