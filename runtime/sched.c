@@ -869,6 +869,11 @@ typedef struct {
     _Atomic int ready[2];
     _Atomic int reg; // directions registered with gkq: bit 0 read, bit 1 write
     int drained; // the last read emptied it (only its owner reads this)
+    // Messages (udp.c): who received last, whether several do, and whether
+    // it's an IPv4 socket.
+    _Atomic uint64_t receiver;
+    _Atomic int several;
+    int ipv4;
     // Serial of the process that last read or wrote it (closed if that one
     // crashes). With OWNER_UNUSED, nobody has yet: the one it was given to.
     uint64_t owner;
@@ -1439,6 +1444,37 @@ static int socket_ready(int64_t fd, int dir) {
     }
     free(others);
     return woke;
+}
+
+/*
+  Messages (udp.c). Several processes may receive from one socket, and then
+  whoever takes a message must say that more may be there, as bx_fd_more
+  explains. A lone receiver needn't: it comes back by itself, and saying so
+  would cost it one more try after every message.
+*/
+void bx_fd_messages(int64_t fd, int ipv4) {
+    if (fd < 0 || fd >= nfds) return;
+    atomic_store(&fds[fd].receiver, 0);
+    atomic_store(&fds[fd].several, 0);
+    SET(fds[fd].ipv4, ipv4);
+}
+
+int bx_fd_ipv4(int64_t fd) { return fd >= 0 && fd < nfds && PEEK(fds[fd].ipv4); }
+
+// The running process is about to receive from `fd`. (Before it tries: so
+// one that takes a message after this one found none knows about it.)
+void bx_fd_receiving(int64_t fd) {
+    if (fd < 0 || fd >= nfds) return;
+    atomic_store(&fds[fd].ready[0], 0); // events from now on: see bx_fd_before_read
+    uint64_t me = bx_proc_now_serial();
+    if (atomic_load_explicit(&fds[fd].receiver, memory_order_relaxed) == me) return;
+    uint64_t was = atomic_exchange(&fds[fd].receiver, me);
+    if (was) atomic_store(&fds[fd].several, 1);
+}
+
+// It took a message.
+void bx_fd_received(int64_t fd) {
+    if (fd < 0 || fd >= nfds || atomic_load(&fds[fd].several)) bx_fd_more(fd);
 }
 
 // A process registered to wait on `fd`, then found its handle closed

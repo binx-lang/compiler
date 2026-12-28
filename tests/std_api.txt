@@ -671,6 +671,7 @@ fn net.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
 @ignorable fn net.Conn.write_bytes(self, data: Bytes) -> Bool
 fn net.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
 fn net.Conn.keep(self) -> Bool
+fn net.Conn.address(self) -> String
 fn net.Conn.close(self)
 fn net.listen(port: Int) -> Listener?
 fn net.listen_at(port: Int) -> Listener!
@@ -679,6 +680,35 @@ fn net.connect(host: String, port: Int) -> Conn!
 fn net.connect_within(host: String, port: Int, ms: Int) -> Conn!
 fn net.connect_public(host: String, port: Int, ms: Int) -> Conn!
 fn net.is_public(address: String) -> Bool
+type net.Peer
+fn net.Peer.address(self) -> String
+fn net.Peer.port(self) -> Int
+fn net.Peer.text(self) -> String
+type net.Packet
+  net.Packet.from: Peer
+  net.Packet.data: Bytes
+type net.Udp
+  net.Udp.fd: Int
+  net.Udp.port: Int
+fn net.Udp.receive(self) -> Packet?
+fn net.Udp.receive_within(self, ms: Int) -> Packet?!
+fn net.Udp.send(self, to: Peer, data: Bytes) -> !
+@ignorable fn net.Udp.room(self, bytes: Int) -> Int
+fn net.Udp.allow_broadcast(self) -> !
+fn net.Udp.close(self)
+type net.UdpConn
+  net.UdpConn.fd: Int
+fn net.UdpConn.send(self, data: Bytes) -> !
+fn net.UdpConn.receive(self) -> Bytes!
+fn net.UdpConn.receive_within(self, ms: Int) -> Bytes!
+fn net.UdpConn.address(self) -> String
+fn net.UdpConn.port(self) -> Int
+fn net.UdpConn.close(self)
+fn net.udp(port: Int) -> Udp!
+fn net.udp_on(address: String, port: Int) -> Udp!
+fn net.udp_group(group: String, port: Int) -> Udp!
+fn net.peer(host: String, port: Int) -> Peer!
+fn net.udp_connect(host: String, port: Int) -> UdpConn!
 fn os.args() -> List[String]
 fn os.cores() -> Int
 fn os.exit(code: Int)
@@ -1179,6 +1209,7 @@ type tls.Conn
   tls.Conn.config: Int
 fn tls.Conn.peer_subject(self) -> String
 fn tls.Conn.peer_certificate(self) -> Certificate?
+fn tls.Conn.address(self) -> String
 fn tls.Conn.version(self) -> String
 fn tls.Conn.cipher(self) -> String
 fn tls.Conn.server_name(self) -> String

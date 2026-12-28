@@ -1475,7 +1475,7 @@ void bx_simnet_close(int64_t fd);
 // Why a port can't be listened on, for net.listen_at.
 enum { PORT_IN_USE = -1, PORT_NOT_ALLOWED = -2, PORT_INVALID = -3, PORT_FAILED = -4, PORT_REFUSED = -5, NOT_AN_ADDRESS = -6 };
 
-static int64_t listen_failed(int e) {
+int64_t bx_socket_failed(int e) {
     if (e == EADDRINUSE) return PORT_IN_USE;
     if (e == EACCES || e == EPERM) return PORT_NOT_ALLOWED;
     BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
@@ -1519,7 +1519,7 @@ static int port_used_elsewhere(const struct sockaddr_storage *a, int64_t port) {
 
 // `address` as a socket address: "" is every one of the computer's (IPv4 and
 // IPv6), "localhost" 127.0.0.1. Its length, or 0 when it isn't one.
-static socklen_t listen_address(const BxStr *address, int64_t port, struct sockaddr_storage *out) {
+socklen_t bx_socket_address(const BxStr *address, int64_t port, struct sockaddr_storage *out) {
     struct sockaddr_in *v4 = (struct sockaddr_in *)out;
     struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)out;
     memset(out, 0, sizeof *out);
@@ -1549,7 +1549,7 @@ static int is_loopback(const struct sockaddr_storage *a) {
 static int64_t raw_listen(const BxStr *address, int64_t port) {
     if (port < 0 || port > 65535) return PORT_INVALID;
     struct sockaddr_storage addr;
-    socklen_t len = listen_address(address, port, &addr);
+    socklen_t len = bx_socket_address(address, port, &addr);
     if (!len) return NOT_AN_ADDRESS;
     if (bx_simnet_active()) return bx_simnet_listen(port, is_loopback(&addr));
     signal(SIGPIPE, SIG_IGN); // a client hanging up must not kill the server
@@ -1557,12 +1557,12 @@ static int64_t raw_listen(const BxStr *address, int64_t port) {
     if (port != 0 && port_used_elsewhere(&addr, port)) return PORT_IN_USE;
 #endif
     int fd = tcp_socket(addr.ss_family);
-    if (fd < 0) return listen_failed(errno);
+    if (fd < 0) return bx_socket_failed(errno);
     int on = 1, off = 0;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
     if (addr.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
     if (bind(fd, (struct sockaddr *)&addr, len) < 0 || listen(fd, 4096) < 0) {
-        int64_t why = listen_failed(errno);
+        int64_t why = bx_socket_failed(errno);
         close(fd);
         return why;
     }
@@ -1653,6 +1653,7 @@ static int64_t raw_accept(int64_t fd) {
 // Up to `max` bytes as a String?; none on end of stream, error, or when the
 // caller must park and retry (bx_io_wait_needed() tells which).
 static _Thread_local char read_buf[65536]; // per worker thread, reused
+char *bx_socket_buffer(void) { return read_buf; } // for udp.c
 
 // Sockets come in and go out as handles (sched.c, "handles"): a closed
 // one finds nothing, so reads and writes on it fail as on a closed socket.

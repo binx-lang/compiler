@@ -81,6 +81,8 @@ const WAITS: &[(&str, &str, &str)] = &[
     ("net", "Conn$read", "read_within(5_000)"),
     ("net", "Conn$read_bytes", "read_bytes_within(5_000)"),
     ("net", "Conn$read_bytes_up_to", "read_bytes_within(5_000)"),
+    ("net", "Udp$receive", "receive_within(5_000)"),
+    ("net", "UdpConn$receive", "receive_within(5_000)"),
     ("tls", "Conn$read", "read_within(5_000)"),
     ("tls", "Conn$read_bytes", "read_bytes_within(5_000)"),
     ("process", "wait", "process.wait_within(p, 5_000)"),

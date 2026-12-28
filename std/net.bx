@@ -1,4 +1,4 @@
-// net: TCP networking.
+// net: TCP connections, and messages without one (UDP).
 //
 //   import net
 //
@@ -28,6 +28,19 @@ extern fn bx_net_connect(host: String, port: Int) -> Int
 extern fn bx_net_connect_public(host: String, port: Int) -> Int
 extern fn bx_net_public(address: String) -> Bool
 extern fn bx_net_connected(fd: Int, host: String, port: Int) -> Int
+extern fn bx_net_peer(fd: Int) -> String
+extern fn bx_udp_open(address: String, port: Int, group: Bool) -> Int
+extern fn bx_udp_connect(host: String, port: Int) -> Int
+extern fn bx_udp_lookup(host: String, port: Int) -> Bytes?
+extern fn bx_udp_code() -> Int
+extern fn bx_udp_send(fd: Int, data: Bytes) -> Int
+extern fn bx_udp_send_to(fd: Int, to: Bytes, data: Bytes) -> Int
+extern fn bx_udp_receive(fd: Int, connected: Bool) -> Bytes?
+extern fn bx_udp_from() -> Bytes
+extern fn bx_udp_peer_address(peer: Bytes) -> String
+extern fn bx_udp_peer_port(peer: Bytes) -> Int
+extern fn bx_udp_room(fd: Int, bytes: Int) -> Int
+extern fn bx_udp_broadcast(fd: Int) -> Bool
 extern fn bx_os_take_error() -> String
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
@@ -211,6 +224,11 @@ type Conn {
     bx_net_keep(self.fd)
   }
 
+  // The IP address at the other end, "" when the connection is gone.
+  fn address(self) -> String {
+    bx_net_peer(self.fd)
+  }
+
   fn close(self) {
     bx_net_close(self.fd)
   }
@@ -248,6 +266,11 @@ fn listen_on(address: String, port: Int) -> Listener! {
   if fd >= 0 {
     return listener(fd, port)
   }
+  not_listening(fd, address, port)
+}
+
+// Why a port of this computer couldn't be had, for listen_on and udp_on.
+private fn not_listening(fd: Int, address: String, port: Int) -> Error {
   let which = {"port": "{port}"}
   match fd {
     -1 -> Unavailable("port {port} is already in use: stop the program that uses it, or choose another port", which)
@@ -345,4 +368,274 @@ private fn connected_within(fd: Int, host: String, port: Int, ms: Int) -> Conn! 
     }
   }
   error("unreachable")
+}
+
+// ================================================================ messages (UDP)
+
+/*
+  UDP sends messages, not a stream: each arrives whole or not at all, now and
+  then twice, or after one that was sent later. Name servers, QUIC, metrics
+  and games use it. A message that must arrive is sent again until an answer
+  comes.
+
+    let socket = net.udp(5300)?
+
+    while true {
+      match socket.receive() {
+        some(packet) -> socket.send(packet.from, packet.data)?
+        none -> return
+      }
+    }
+*/
+
+// Who sent a message, or gets one: an address and a port. `peer` finds one by
+// name, and a message brings its sender's.
+type Peer {
+  private raw: Bytes
+
+  // The IP address: "203.0.113.7", or "2001:db8::7".
+  fn address(self) -> String {
+    bx_udp_peer_address(self.raw)
+  }
+
+  fn port(self) -> Int {
+    bx_udp_peer_port(self.raw)
+  }
+
+  // Both: "203.0.113.7:53", "[2001:db8::7]:53". Good as a map's key.
+  fn text(self) -> String {
+    let address = self.address()
+    address.contains(":") ? "[{address}]:{self.port()}" : "{address}:{self.port()}"
+  }
+}
+
+// A message that came, and who sent it. Anybody can write any sender's
+// address on a message: an answer larger than the question helps somebody
+// flood that address, so give strangers short ones.
+type Packet {
+  from: Peer
+  data: Bytes
+}
+
+// A socket that anybody may send to. It belongs to the process that opened
+// it, as a listener does; several may receive from it, each message going to
+// one of them.
+type Udp {
+  fd: Int
+  // The port it has; when 0 was asked for, the free one it got.
+  port: Int
+
+  // Waits for the next message, at most 65,507 bytes. none once the socket
+  // is closed.
+  fn receive(self) -> Packet? {
+    while true {
+      let data = bx_udp_receive(self.fd, false)
+      if not bx_io_wait_needed() {
+        return packet(data)
+      }
+      bx_park()
+    }
+    none
+  }
+
+  // `receive`, waiting at most `ms` milliseconds: Unavailable when nothing
+  // came in time, none once the socket is closed.
+  fn receive_within(self, ms: Int) -> Packet?! {
+    bx_io_limit(ms)
+    while true {
+      let data = bx_udp_receive(self.fd, false)
+      if not bx_io_wait_needed() {
+        bx_io_unlimit()
+        return packet(data)
+      }
+      bx_park()
+      if bx_io_timed_out() {
+        return Unavailable("no message came in {ms} ms")
+      }
+    }
+    none
+  }
+
+  // Sends one message. That it worked says it left, not that it arrived.
+  // Invalid when it's too large.
+  fn send(self, to: Peer, data: Bytes) -> ! {
+    while true {
+      let sent = bx_udp_send_to(self.fd, to.raw, data)
+      if not bx_io_wait_needed() {
+        return left(sent, data.len(), to.address())
+      }
+      bx_park()
+    }
+  }
+
+  // Asks the system for room for `bytes` of messages that came and wait to be
+  // received (it drops what doesn't fit), and says how much it gave. For
+  // servers that get many at once: 1 to 8 MB.
+  @ignorable
+  fn room(self, bytes: Int) -> Int {
+    bx_udp_room(self.fd, bytes)
+  }
+
+  // Lets it send to every computer of the network at once, by the address
+  // 255.255.255.255 or the network's own (192.168.1.255).
+  fn allow_broadcast(self) -> ! {
+    if not bx_udp_broadcast(self.fd) {
+      return Unavailable("this socket can't send to every computer: it's closed")
+    }
+  }
+
+  // Whoever waits in `receive` gets none.
+  fn close(self) {
+    bx_net_close(self.fd)
+  }
+}
+
+// A socket that exchanges messages with one server only: the system drops
+// what anybody else sends.
+type UdpConn {
+  fd: Int
+
+  // Sends one message. Unavailable when the server's computer has said that
+  // nothing listens there (it says so after an earlier message, if at all).
+  fn send(self, data: Bytes) -> ! {
+    while true {
+      let sent = bx_udp_send(self.fd, data)
+      if not bx_io_wait_needed() {
+        return left(sent, data.len(), "it")
+      }
+      bx_park()
+    }
+  }
+
+  // Waits for the server's next message, for ever if it never comes: better
+  // `receive_within`. Unavailable when nothing listens there, or the socket
+  // is closed.
+  fn receive(self) -> Bytes! {
+    while true {
+      let data = bx_udp_receive(self.fd, true)
+      if not bx_io_wait_needed() {
+        return came(data)
+      }
+      bx_park()
+    }
+    error("unreachable")
+  }
+
+  // `receive`, waiting at most `ms` milliseconds: Unavailable when nothing
+  // came in time. Send the question again then: either may have been lost.
+  fn receive_within(self, ms: Int) -> Bytes! {
+    bx_io_limit(ms)
+    while true {
+      let data = bx_udp_receive(self.fd, true)
+      if not bx_io_wait_needed() {
+        bx_io_unlimit()
+        return came(data)
+      }
+      bx_park()
+      if bx_io_timed_out() {
+        return Unavailable("no answer came in {ms} ms")
+      }
+    }
+    error("unreachable")
+  }
+
+  // The server's IP address.
+  fn address(self) -> String {
+    bx_net_peer(self.fd)
+  }
+
+  // The port on this side.
+  fn port(self) -> Int {
+    bx_net_port(self.fd)
+  }
+
+  // Whoever waits in `receive` gets a failure.
+  fn close(self) {
+    bx_net_close(self.fd)
+  }
+}
+
+private fn packet(data: Bytes?) -> Packet? {
+  match data {
+    some(data) -> Packet(from: Peer(raw: bx_udp_from()), data: data)
+    none -> none
+  }
+}
+
+private fn came(data: Bytes?) -> Bytes! {
+  match data {
+    some(data) -> data
+    none -> {
+      let why = bx_os_take_error()
+      Unavailable(why == "" ? "the socket is closed" : "no answer: {why}")
+    }
+  }
+}
+
+private fn left(sent: Int, size: Int, to: String) -> ! {
+  match sent {
+    0 -> return
+    -2 -> return Invalid("a message of {size} bytes is too large to send: 65507 is the most, and what fits in one piece on every network is about 1200")
+    -3 -> return Invalid("can't send to {to}: this socket has an IPv4 address, and that one is IPv6")
+    _ -> return Unavailable("the message couldn't be sent: {bx_os_take_error()}")
+  }
+}
+
+// A socket for messages on `port` of every address of this computer; 0 takes
+// any free one, which its `port` then says. Fails as `listen_at` does.
+fn udp(port: Int) -> Udp! {
+  udp_on("", port)
+}
+
+// `udp`, on one of this computer's addresses only: "127.0.0.1" is for
+// programs on this computer.
+fn udp_on(address: String, port: Int) -> Udp! {
+  udp_opened(bx_udp_open(address, port, false), address, port)
+}
+
+// A socket that gets what is sent to a group of computers (multicast), such
+// as "224.0.0.251" on port 5353, where printers and televisions say their
+// names. Other programs of this computer may be in the same group.
+fn udp_group(group: String, port: Int) -> Udp! {
+  let fd = bx_udp_open(group, port, true)
+  if fd == -6 {
+    return Invalid("\"{group}\" isn't a group's address: they go from 224.0.0.0 to 239.255.255.255, and begin with ff in IPv6", {"address": group})
+  }
+  udp_opened(fd, group, port)
+}
+
+private fn udp_opened(fd: Int, address: String, port: Int) -> Udp! {
+  if fd < 0 {
+    return not_listening(fd, address, port)
+  }
+  Udp(fd: fd, port: port == 0 ? bx_net_port(fd) : port)
+}
+
+// Where to send: `host` is a name or an IP address. Look a name up once and
+// keep the answer: it waits on the thread. A name with several addresses
+// gives an IPv4 one, if it has any.
+fn peer(host: String, port: Int) -> Peer! {
+  match bx_udp_lookup(host, port) {
+    some(raw) -> Peer(raw: raw)
+    none -> return not_found(host, port)
+  }
+}
+
+// A socket to exchange messages with `host` on `port` only. Nothing is sent
+// yet, so this works also when nobody is there.
+fn udp_connect(host: String, port: Int) -> UdpConn! {
+  let fd = bx_udp_connect(host, port)
+  if fd < 0 {
+    return not_found(host, port)
+  }
+  UdpConn(fd)
+}
+
+private fn not_found(host: String, port: Int) -> Error {
+  let why = "can't send to {host}:{port}: {bx_os_take_error()}"
+  match bx_udp_code() {
+    -5 -> Forbidden(why)
+    -6 -> Invalid(why)
+    _ -> Unavailable(why)
+  }
 }

@@ -4,6 +4,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Messages without a connection
+
+- **UDP in `net`** ([docs](docs/stdlib.md#messages-without-a-connection-udp)): `net.udp(5300)` takes messages from anybody, and `net.udp_connect(host, port)` talks with one server. For name servers, metrics, games and QUIC. Seeded tests simulate it, and `--faults` has two new ones, `lose` and `twice`.
+- **`conn.address()`** ([docs](docs/stdlib.md#net-tcp-and-udp)): the IP address at the other end of a `net` or `tls` connection.
+
 ### Dates and addresses from strangers
 
 - **`binx test --timeout 2m`** ([docs](docs/testing.md#how-it-works)): a time with its unit. A plain number is still seconds, and one of an hour or more is refused: `60000` was meant as a minute, and gave 16 hours.

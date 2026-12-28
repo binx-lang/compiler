@@ -123,6 +123,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 175. ✅ **A package offers names of another** ([docs](language.md#offering-a-name-from-an-inner-file-export)): `export glob.{Matching}`.
 176. ✅ **A method that changes and answers** ([docs](language.md#a-method-that-changes-and-answers)): `let word = r.next() ?? "nothing"`, and `gzip.writer`, which needed one that can fail.
 177. ✅ **Tests that can't take the whole computer** ([docs](testing.md#how-it-works)): `binx test` sets a memory limit from what the machine has
+178. ✅ **UDP** ([docs](stdlib.md#messages-without-a-connection-udp)): `net.udp` and `net.udp_connect`, on the simulated network of seeded tests too.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.
