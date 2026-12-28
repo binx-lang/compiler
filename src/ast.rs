@@ -626,6 +626,9 @@ pub enum UnOp {
     Not,
     /// `~x`: every bit flipped.
     BitNot,
+    /// Which case of its enum a value is, as an Int that only `==` looks at.
+    /// Written only by `lists::lower`.
+    Case,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

@@ -795,6 +795,8 @@ impl<'a> Comp<'a> {
                     UnOp::Neg => self.emit(Op::Neg(e.span.start as u32)),
                     UnOp::Not => self.emit(Op::Not),
                     UnOp::BitNot => self.emit(Op::BitNot),
+                    // A case value holds its position in the enum first.
+                    UnOp::Case => self.emit(Op::Field(0)),
                 };
             }
             ExprKind::Binary(op, l, r) => {

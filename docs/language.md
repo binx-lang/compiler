@@ -434,7 +434,7 @@ fn describe(p: Payment) -> String {
 - **Compare them with `==`:** `status == Waiting`, or `payment == Card("4242", 1250)` (see [Comparing](#comparing-with-)).
 - **An enum whose cases have no fields has a text**, for strings, JSON and databases: see [the next section](#an-enum-as-text).
 
-Enums cost little: a value is one pointer, the case is told apart by the value's own type descriptor (no extra tag field), and `match` checks the case with a single comparison. A full example is `examples/enums.bx`.
+Enums cost little: a value is one pointer, the case is told apart by the value's own type descriptor (no extra tag field), and `match` checks the case with a single comparison. `==` does too, when no case has fields or the one you name has none (`order.status == Paid`); a value of an enum whose cases have no fields is never copied or counted. A full example is `examples/enums.bx`.
 
 ### An enum as text
 

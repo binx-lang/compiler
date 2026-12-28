@@ -6228,6 +6228,10 @@ impl Checker {
                     self.fits(inner, t, &Type::Int, "the operand of `~`")?;
                     Type::Int
                 }
+                UnOp::Case => {
+                    self.expr(inner, true)?;
+                    Type::Int
+                }
             },
             ExprKind::Binary(op, l, r) => {
                 let mut lt = self.expr(l, true)?;

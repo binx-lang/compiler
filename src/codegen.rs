@@ -645,7 +645,15 @@ impl<'a> Gen<'a> {
     fn val_ref(&self, e: &Expr) -> bool {
         let made =
             self.chk.wrap[e.id] || self.chk.okwrap[e.id].is_some() || self.chk.json[e.id].is_some();
-        made || is_ref(self.ty(e))
+        made || self.counted(self.ty(e))
+    }
+
+    /// Is a value of this type reference counted? The cases of an enum that
+    /// holds nothing are there for as long as the program (`Lcase{sid}`).
+    /// (What the runtime is told about a type stays `is_ref`: it may look
+    /// into them.)
+    fn counted(&self, t: &Type) -> bool {
+        is_ref(t) && self.chk.texts(t).is_none()
     }
 
     /// x0 (owned) becomes the only field of a new value of struct `sid`:
@@ -901,8 +909,10 @@ impl<'a> Gen<'a> {
         self.emit("str x16, [x0]");
         self.place(&skip);
         let site = self.call_site();
+        // A count of -1 is a literal's, never counted: here it's -2 already.
+        let literal = self.uncounted(-2, &skip);
         self.slow_paths.push(format!(
-            "{slow}:\n{}    b {skip}\n",
+            "{slow}:\n{literal}{}    b {skip}\n",
             ccall_text_at("_bx_release", &site)
         ));
     }
@@ -926,10 +936,20 @@ impl<'a> Gen<'a> {
         }
         self.place(&skip);
         let site = self.call_site();
+        let literal = self.uncounted(-1, &skip);
         self.slow_paths.push(format!(
-            "{slow}:\n{}    b {skip}\n",
+            "{slow}:\n{literal}{}    b {skip}\n",
             ccall_text_at("_bx_retain", &site)
         ));
+    }
+
+    /// On the way to the runtime: a literal, whose count in x16 is `is`, goes
+    /// to `skip` at once. (With `--sanitize owner` the runtime sees them all.)
+    fn uncounted(&self, is: i64, skip: &str) -> String {
+        if self.owner_checks {
+            return String::new();
+        }
+        format!("    cmn x16, #{}\n    b.eq {skip}\n", -is)
     }
 
     /// A loop's back edge: yields if the monitor thread says this process's
@@ -1221,7 +1241,7 @@ impl<'a> Gen<'a> {
             .iter()
             .position(|(n, _)| n == name)
             .expect("checked field");
-        (i, is_ref(&fields[i].1))
+        (i, self.counted(&fields[i].1))
     }
 
     /// A pure Int/Bool operand that can be loaded straight into a register,
@@ -1426,6 +1446,10 @@ impl<'a> Gen<'a> {
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Bool(_) => true,
             ExprKind::Var(_) => matches!(self.ty(e), Type::Int | Type::Bool),
+            ExprKind::Unary(UnOp::Case, x) => {
+                self.named_case(x).is_some()
+                    || matches!(x.kind, ExprKind::Var(_)) && self.can_borrow(x)
+            }
             ExprKind::Unary(_, x) => {
                 matches!(self.ty(e), Type::Int | Type::Bool) && self.call_free(x)
             }
@@ -1691,6 +1715,31 @@ impl<'a> Gen<'a> {
         self.emit("ldr x0, [x0, #16]");
     }
 
+    /// Which case `x` is: the address of the case's descriptor, which every
+    /// value of it starts with. A case that's written there needs no value.
+    fn case_of(&mut self, x: &Expr) {
+        if let Some(sid) = self.named_case(x) {
+            return self.load_addr("x0", &format!("Ldesc{sid}"));
+        }
+        if self.can_borrow(x) {
+            let at = self.borrowed_reg(x);
+            self.emit(format!("ldr x0, [{at}, #8]"));
+            return;
+        }
+        let owned = self.base(x);
+        self.push_owned(owned);
+        self.emit("ldr x0, [x0, #8]");
+        self.drop_base(owned);
+    }
+
+    /// The case that `x` names (`Paid`), when it holds nothing.
+    fn named_case(&self, x: &Expr) -> Option<usize> {
+        match &self.chk.callees[x.id] {
+            Some(Callee::Ctor(sid)) if self.chk.structs[*sid].fields.is_empty() => Some(*sid),
+            _ => None,
+        }
+    }
+
     /// Is `e` a constant that kept_constant reads? It's never freed, so never
     /// counted either.
     fn is_kept(&self, e: &Expr) -> bool {
@@ -1754,7 +1803,7 @@ impl<'a> Gen<'a> {
             return false;
         }
         let owned = self.base(e);
-        owned && is_ref(self.ty(e))
+        owned && self.counted(self.ty(e))
     }
 
     /// Stack top holds a base from `base()`, x0 holds the result. Drops the base
@@ -2363,7 +2412,7 @@ impl<'a> Gen<'a> {
                 self.store_slot_dead(root);
             }
             StmtKind::Assign { target, value }
-                if !is_ref(self.ty(target)) && self.simple(value).is_some() =>
+                if !self.counted(self.ty(target)) && self.simple(value).is_some() =>
             {
                 // `xs[i] = 0`, `p.x = n`: no stack traffic, nothing to release.
                 let sv = self.simple(value).unwrap();
@@ -2385,7 +2434,7 @@ impl<'a> Gen<'a> {
                 }
             }
             StmtKind::Assign { target, value }
-                if !is_ref(self.ty(target)) && self.compound(target, value).is_some() =>
+                if !self.counted(self.ty(target)) && self.compound(target, value).is_some() =>
             {
                 // `xs[i] = xs[i] + v`: find the cell once, then read,
                 // compute and write it.
@@ -2418,7 +2467,7 @@ impl<'a> Gen<'a> {
                     format!("str x0, [{addr}]")
                 });
             }
-            StmtKind::Assign { target, value } if !is_ref(self.ty(target)) => {
+            StmtKind::Assign { target, value } if !self.counted(self.ty(target)) => {
                 // An Int or Bool into a list item or field: value first,
                 // kept in a register while the cell is found.
                 let mark = self.settle_indexes(target);
@@ -2450,7 +2499,7 @@ impl<'a> Gen<'a> {
                     self.emit("ldr x0, [x1]");
                     self.emit("str x2, [x1]");
                 }
-                if is_ref(self.ty(target)) {
+                if self.counted(self.ty(target)) {
                     self.release_x0();
                 }
                 self.drop_settled(mark);
@@ -2675,7 +2724,7 @@ impl<'a> Gen<'a> {
                 let Type::Chan(item) = self.ty(list) else {
                     unreachable!()
                 };
-                let item_ref = is_ref(item);
+                let item_ref = self.counted(item);
                 self.expr(list, true);
                 let ch = self.new_slot(true);
                 self.store_slot(ch);
@@ -3352,7 +3401,7 @@ impl<'a> Gen<'a> {
             self.emit(format!("bl {}", d.sym));
             let site = self.call_site();
             self.body.push_str(&site);
-            let o = is_ref(&self.chk.structs[d.sid].fields[d.field].1);
+            let o = self.counted(&self.chk.structs[d.sid].fields[d.field].1);
             self.push_owned(o);
             given.push(o);
         }
@@ -3522,7 +3571,7 @@ impl<'a> Gen<'a> {
                 self.load_slot(slot);
                 if self.slots[slot] && (self.ends.contains(&e.id) || self.given.contains(&e.id)) {
                     self.slot_op("str", "xzr", slot);
-                } else if is_ref(self.ty(e)) {
+                } else if self.counted(self.ty(e)) {
                     self.retain_x0();
                 }
             }
@@ -3591,6 +3640,7 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+            ExprKind::Unary(UnOp::Case, x) => self.case_of(x),
             ExprKind::Unary(op, inner) => {
                 self.expr(inner, true);
                 match op {
@@ -3607,6 +3657,7 @@ impl<'a> Gen<'a> {
                     }
                     UnOp::Not => self.emit("eor x0, x0, #1"),
                     UnOp::BitNot => self.emit("mvn x0, x0"),
+                    UnOp::Case => unreachable!("case_of"),
                 }
             }
             ExprKind::Binary(op, l, r) => self.binary(*op, l, r, e),
@@ -4233,7 +4284,7 @@ impl<'a> Gen<'a> {
                     &idx,
                     self.byte_items(base.id),
                 ));
-                if is_ref(self.ty(e)) {
+                if self.counted(self.ty(e)) {
                     self.retain_x0();
                 }
             }
@@ -4265,7 +4316,7 @@ impl<'a> Gen<'a> {
             ExprKind::Index { base, index } if self.can_borrow(base) => {
                 // A list in a variable: borrow it in a register, no stack
                 // traffic.
-                let item_ref = is_ref(self.ty(e));
+                let item_ref = self.counted(self.ty(e));
                 let owned = self.base(base);
                 debug_assert!(!owned);
                 let (obj, idx) = if let Some(si) = self.simple(index) {
@@ -4295,7 +4346,7 @@ impl<'a> Gen<'a> {
                 }
             }
             ExprKind::Index { base, index } => {
-                let item_ref = is_ref(self.ty(e));
+                let item_ref = self.counted(self.ty(e));
                 let owned = self.base(base);
                 self.push_owned(owned);
                 self.expr(index, true);
@@ -4515,7 +4566,7 @@ impl<'a> Gen<'a> {
                 let mut owned = Vec::new();
                 for a in args {
                     let v = &a.value;
-                    let o = if is_ref(self.ty(v)) || self.chk.wrap[v.id] {
+                    let o = if self.counted(self.ty(v)) || self.chk.wrap[v.id] {
                         self.base(v)
                     } else {
                         self.expr(v, true);
@@ -4942,7 +4993,7 @@ impl<'a> Gen<'a> {
 
     /// What `give` needs for `target = value`, if `handed_over` says so.
     fn handed_over(&self, target: &Expr, value: &Expr) -> Option<(Expr, *const Expr)> {
-        if !is_ref(self.ty(target)) {
+        if !self.counted(self.ty(target)) {
             return None;
         }
         crate::check::handed_over(self.chk, target, value)
@@ -5261,7 +5312,7 @@ impl<'a> Gen<'a> {
 
     fn match_expr(&mut self, scrut: &Expr, arms: &[Arm], want: bool) {
         let st = self.ty(scrut);
-        let scrut_ref = is_ref(st);
+        let scrut_ref = self.counted(st);
         self.expr(scrut, true);
         let h = self.new_slot(scrut_ref);
         self.store_slot(h);
@@ -5337,7 +5388,7 @@ impl<'a> Gen<'a> {
                         if same.is_none() {
                             self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * i));
                         }
-                        let r = is_ref(ft);
+                        let r = self.counted(ft);
                         if r {
                             self.retain_x0();
                         }
@@ -6002,6 +6053,7 @@ fn only_in_place_expr(chk: &Checked, name: &str, e: &Expr) -> bool {
         }),
         ExprKind::List(items) => items.iter().all(ok),
         ExprKind::Map(entries) => entries.iter().all(|(k, v)| ok(k) && ok(v)),
+        ExprKind::Unary(UnOp::Case, x) => is_it(x) || ok(x),
         ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => {
             ok(x)
         }

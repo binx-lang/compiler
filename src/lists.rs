@@ -95,6 +95,17 @@ impl Made<'_> {
             let ExprKind::Binary(op, l, r) = std::mem::replace(&mut e.kind, ExprKind::None) else {
                 unreachable!("a comparison")
             };
+            if self.by_case(t, &l, &r) {
+                let case = |x: Box<Expr>, id: usize| Expr {
+                    id,
+                    span: x.span,
+                    kind: ExprKind::Unary(UnOp::Case, x),
+                };
+                let (l, r) = (case(l, self.id()), case(r, self.id()));
+                e.kind = ExprKind::Binary(op, Box::new(l), Box::new(r));
+                e.id = self.id();
+                return true;
+            }
             let name = self.equal(t, span);
             let call = self.call(name, vec![*l, *r], span);
             e.kind = if op == BinOp::Ne {
@@ -137,6 +148,21 @@ impl Made<'_> {
         e.kind = self.call(name, given, span).kind;
         e.id = self.id();
         true
+    }
+
+    /// Are two values of `t` equal as soon as they are the same case? So it
+    /// is when no case holds anything, or when one side names a case that
+    /// doesn't: `order.status == Paid`.
+    fn by_case(&self, t: &Type, l: &Expr, r: &Expr) -> bool {
+        let Type::Enum(eid) = t else {
+            return false;
+        };
+        let bare = |sid: usize| {
+            let case = &self.chk.structs[sid];
+            case.fields.is_empty() && case.same.is_none()
+        };
+        let names = |x: &Expr| matches!(self.chk.callees.get(x.id), Some(Some(Callee::Ctor(sid))) if bare(*sid));
+        self.chk.enums[*eid].cases.iter().all(|&sid| bare(sid)) || names(l) || names(r)
     }
 
     fn id(&mut self) -> usize {
