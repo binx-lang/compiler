@@ -394,6 +394,8 @@ pub enum LP {
     Item,
     /// One key for each item (`$sort_by`).
     Keys,
+    /// Another list of the same type (`append`).
+    Items,
     Bytes,
 }
 
@@ -552,12 +554,21 @@ pub const LIST_TOOLS: &[ListTool] = &[
         "top.truncate(10)",
     ),
     list_tool(
-        ("append", "_bx_list_append"),
+        ("append", "_bx_list_add_all"),
+        true,
+        &[LP::Items],
+        LR::Unit,
+        LX::Kind,
+        "cities.append([\"Laval\", \"Gatineau\"])",
+    ),
+    // The same of a List[Byte], given Bytes.
+    list_tool(
+        ("$append_bytes", "_bx_list_append"),
         true,
         &[LP::Bytes],
         LR::Unit,
         LX::Nothing,
-        "out.append(\"Laval\".to_bytes())",
+        "",
     ),
     list_tool(
         ("to_bytes", "_bx_list_to_bytes"),
@@ -570,7 +581,7 @@ pub const LIST_TOOLS: &[ListTool] = &[
 ];
 
 /// The tools that only a `List[Byte]` has.
-pub const BYTE_TOOLS: &[&str] = &["append", "to_bytes"];
+pub const BYTE_TOOLS: &[&str] = &["to_bytes"];
 
 /// How values of `t` compare in runtime/list.c (its BY_...), if they have an
 /// order: numbers by size, text and Bytes byte by byte.
@@ -6936,7 +6947,7 @@ impl Checker {
                             } else if *op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
                                 bad.help("to combine text with other values, use interpolation: \"total: {n}\"")
                             } else if *op == BinOp::Add && matches!(lt, Type::List(_)) && matches!(rt, Type::List(_)) {
-                                bad.help("lists don't join with `+`: put one at the end of the other in a loop, `for x in more { all.push(x) }`, with `all` a `var`")
+                                bad.help("lists don't join with `+`: `all.append(more)` puts one at the end of the other, with `all` a `var`")
                             } else if matches!(lt, Type::Opt(_)) || matches!(rt, Type::Opt(_)) {
                                 bad.help("an optional might be none: unwrap it with `match` or `??` first")
                             } else {
@@ -9646,9 +9657,33 @@ impl Checker {
         args: &[Arg],
     ) -> R<Type> {
         no_named(args)?;
+        // `out.append(...)` of a List[Byte] takes Bytes as well.
+        let mut tool = name;
+        if let ("append", [a]) = (name, args) {
+            if *item == Type::Byte || matches!(a.value.kind, ExprKind::Str(_) | ExprKind::Int(_)) {
+                // `[72, 105]` is a List[Byte] here.
+                self.num_want = self.number_in(&Type::List(Box::new(item.clone())));
+                let t = self.expr(&a.value, true)?;
+                if t == read_as(item) {
+                    return Err(Diag::new(
+                        "`append` adds a whole list, and this is one item",
+                        a.value.span,
+                    )
+                    .help(format!(
+                        "for one item: `{}.push({})`",
+                        short_text(recv).unwrap_or("xs".into()),
+                        short_text(&a.value).unwrap_or("item".into())
+                    )));
+                }
+                if *item == Type::Byte && !matches!(t, Type::List(_)) {
+                    tool = "$append_bytes";
+                }
+                self.prechecked.insert(a.value.id, t);
+            }
+        }
         let idx = LIST_TOOLS
             .iter()
-            .position(|t| t.name == name)
+            .position(|t| t.name == tool)
             .expect("a tool");
         let tool = &LIST_TOOLS[idx];
         if tool.edits {
@@ -9699,6 +9734,10 @@ impl Checker {
                 // Looking for 300 among bytes finds nothing; it's no error.
                 LP::Item if !tool.edits => self.coerce(&a.value, &read_as(item), "the item")?,
                 LP::Item => self.coerce(&a.value, item, "the item")?,
+                LP::Items => {
+                    let list = Type::List(Box::new(item.clone()));
+                    self.coerce(&a.value, &list, "what to add")?
+                }
                 LP::Bytes => self.coerce(&a.value, &Type::Bytes, "what to add")?,
                 // Written by `lists::lower`: a list of keys.
                 LP::Keys => {
@@ -10339,6 +10378,9 @@ fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
         "endsWith" | "endswith" | "EndsWith" | "str_ends_with" => &["ends_with"],
         "replaceAll" | "str_replace" | "Replace" => &["replace"],
         "append" | "add" | "Add" | "array_push" => &["push"],
+        "array_merge" | "concat" | "extend" | "addAll" | "merge" | "extend_from_slice" => {
+            &["append"]
+        }
         "has_key" | "containsKey" | "ContainsKey" | "key_exists" | "array_key_exists"
         | "hasOwnProperty" => &["has"],
         "delete" | "unset" | "Remove" => &["remove"],

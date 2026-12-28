@@ -119,6 +119,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 171. ✅ **A failure as a value** ([docs](language.md#catch-handle-a-failure-where-you-choose)): `Conflict("...")` can be kept, put in a list, and made by a function that gives an `Error`.
 172. ✅ **A character by its number** ([docs](language.md)): `"\u{a0}"`.
 173. ✅ **Memory checks on any Mac** ([docs](testing.md#sanitizers-checking-the-c-runtime)): `binx test --sanitize address` finds a C compiler whose checks work.
+174. ✅ **A list at the end of another** ([docs](language.md#the-list-tools)): `all.append(more)`.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.

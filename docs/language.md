@@ -612,11 +612,12 @@ Everything a List can do, besides `len`, `push` and `join`:
 | `xs.sort_with(before)` | Sorts by your own rule: does the first item go before the second? |
 | `xs.reverse()` | The same items, back to front |
 | `xs.pop()` | Takes the last item out and gives it (`T?`): `none` if the list is empty |
+| `xs.append(more)` | Adds all the items of another list of the same type at the end |
 | `xs.insert(i, v)` | Puts `v` at position `i`, and moves the rest along; `i` can be `xs.len()` |
 | `xs.remove_at(i)` | Takes the item at `i` out and gives it |
 | `xs.truncate(n)` | Keeps the first `n` items; a shorter list stays as it is |
 
-`sort` to `truncate` change the list itself, so it must be in a `var`. Copies made before keep what they had, as always. (In PHP: `in_array`, `array_search`, `array_slice`, `sort`, `usort`, `array_reverse`, `array_pop`, `array_splice`.)
+`sort` to `truncate`, and `append`, change the list itself, so it must be in a `var`. Copies made before keep what they had, as always. (In PHP: `in_array`, `array_search`, `array_merge` for `append`, `array_slice`, `sort`, `usort`, `array_reverse`, `array_pop`, `array_splice`.)
 
 ```binx
 fn main() {
@@ -627,6 +628,8 @@ fn main() {
   print(cities.find("Quebec") ?? -1)        // 2
 
   cities.insert(0, "Gatineau")
+  cities.append(["Lévis", "Granby"])        // both at the end
+  cities.truncate(4)
   print(cities.pop() ?? "nobody")           // Quebec
   print(cities.remove_at(1))                // Laval
   print(cities.join(", "))                  // Gatineau, Montreal
@@ -699,7 +702,7 @@ fn main() {
 
 - **What you read is an `Int`**, 0 to 255: `row[0] + row[1]` is 295. There's no `Byte` outside a list.
 - **What you store must fit in a byte.** `row[0] = 300` doesn't compile, and a number only known while the program runs stops it: `300 doesn't fit in a byte (0 to 255)`. To keep the lowest 8 bits of any number, write `n & 255`, which needs no check.
-- It has every [list tool](#the-list-tools), and three more: `xs.append(bytes)` adds `Bytes` at the end, `xs.to_bytes()` gives `Bytes`, to write to a file or send, and `b.to_list()` makes a `List[Byte]` from `Bytes`.
+- It has every [list tool](#the-list-tools), and three more: `xs.append(...)` takes `Bytes` as well as a list, `xs.to_bytes()` gives `Bytes`, to write to a file or send, and `b.to_list()` makes a `List[Byte]` from `Bytes`.
 - Literals and `List.filled` make one where a `List[Byte]` is expected; without that, `[1, 2]` is a `List[Int]`.
 - JSON has no bytes: `base64.encode(xs.to_bytes())` makes text of them.
 

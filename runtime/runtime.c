@@ -1082,6 +1082,30 @@ void bx_list_append(BxList *l, BxStr *b) {
     bx_release(b);
 }
 
+// xs.append(more) (xs unique): the items of another list of the same type at
+// the end. Takes the caller's reference to `more`; when nobody else has it,
+// its items move over instead of being counted one by one.
+void bx_list_add_all(BxList *l, BxList *more, int64_t kind) {
+    int64_t n = more->len;
+    if (n) {
+        if (l->len == 0) l->h.desc = &LIST_DESCS[kind]; // as bx_list_push
+        size_t size = bx_item_size(l);
+        int64_t need = l->len + n;
+        if (need > l->cap) {
+            l->cap = l->cap * 2 > need ? l->cap * 2 : need;
+            l->items = bx_realloc(l->items, size * (size_t)l->cap);
+        }
+        memcpy((char *)l->items + size * (size_t)l->len, more->items, size * (size_t)n);
+        if (kind == LIST_REFS) {
+            if (more->h.rc == 1) more->len = 0; // moved
+            else
+                for (int64_t i = 0; i < n; i++) bx_retain(more->items[i]);
+        }
+        l->len = need;
+    }
+    bx_release(more);
+}
+
 // ---------------------------------------------------------------- strings
 
 BxStr *bx_str_alloc(int64_t len) {

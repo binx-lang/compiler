@@ -1357,6 +1357,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
                 method(out, "join", "join(separator: String) -> String".into());
             }
             let item = type_name(c, x);
+            let list = format!("List[{item}]");
             for t in check::LIST_TOOLS {
                 let bytes_only = check::BYTE_TOOLS.contains(&t.name);
                 if t.name.starts_with('$') || (bytes_only && **x != Type::Byte) {
@@ -1368,6 +1369,8 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
                     .map(|p| match p {
                         check::LP::Int => "Int",
                         check::LP::Item | check::LP::Keys => item.as_str(),
+                        check::LP::Items if **x == Type::Byte => "Bytes or List[Byte]",
+                        check::LP::Items => list.as_str(),
                         check::LP::Bytes => "Bytes",
                     })
                     .collect();

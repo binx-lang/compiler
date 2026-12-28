@@ -3335,7 +3335,64 @@ error: `+` cannot be used with List[Int] and List[Int]
   |
 2 |   let all = [525, 725] + [350]
   |             ^^^^^^^^^^^^^^^^^^
-  = help: lists don't join with `+`: put one at the end of the other in a loop, `for x in more { all.push(x) }`, with `all` a `var`
+  = help: lists don't join with `+`: `all.append(more)` puts one at the end of the other, with `all` a `var`
+```
+
+### `append` adds a whole list, and this is one item
+
+```binx
+fn main() {
+  var cities = ["Montreal"]
+  cities.append("Laval")
+  print(cities.join(", "))
+}
+```
+
+```text
+error: `append` adds a whole list, and this is one item
+ --> app.bx:3:17
+  |
+3 |   cities.append("Laval")
+  |                 ^^^^^^^
+  = help: for one item: `cities.push("Laval")`
+```
+
+### what to add must be List[String], but this is List[Int]
+
+```binx
+fn main() {
+  var cities = ["Montreal"]
+  cities.append([1, 2])
+  print(cities.join(", "))
+}
+```
+
+```text
+error: what to add must be List[String], but this is List[Int]
+ --> app.bx:3:17
+  |
+3 |   cities.append([1, 2])
+  |                 ^^^^^^
+  = help: BinX never converts types on its own: convert the value, or change the declared type to List[Int]
+```
+
+### what to add must be Bytes, but this is String
+
+```binx
+fn main() {
+  var out: List[Byte] = []
+  out.append("Laval")
+  print("{out.len()}")
+}
+```
+
+```text
+error: what to add must be Bytes, but this is String
+ --> app.bx:3:14
+  |
+3 |   out.append("Laval")
+  |              ^^^^^^^
+  = help: BinX never converts types on its own: convert the value, or change the declared type to String
 ```
 
 ### `+` cannot be used with Bool and Bool
@@ -3800,7 +3857,7 @@ error: List[Int] has no method `shout`
   |
 2 |   print([1].shout())
   |             ^^^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, sort_by, sort_with, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
 ```
 
 ### Map[String, Int] has no method `shout`
@@ -5185,22 +5242,22 @@ error: String has no field `length`
   = help: `len` is a method, so it needs parentheses: `.len()`
 ```
 
-### List[String] has no method `append`
+### List[String] has no method `array_merge`
 
 ```binx
 fn main() {
   var cities = ["Montreal"]
-  cities.append("Laval")
+  cities.array_merge(["Laval"])
 }
 ```
 
 ```text
-error: List[String] has no method `append`
+error: List[String] has no method `array_merge`
  --> app.bx:3:10
   |
-3 |   cities.append("Laval")
-  |          ^^^^^^
-  = help: did you mean `push`? It's written `.push(...)` in BinX
+3 |   cities.array_merge(["Laval"])
+  |          ^^^^^^^^^^^
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
 ```
 
 ### String has no method `toUpperCase`
@@ -8871,7 +8928,7 @@ error: List[Int] has no method `map`
   |
 3 |   print(xs.map(1))
   |            ^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, sort_by, sort_with, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
 ```
 
 ### 300 doesn't fit in a byte

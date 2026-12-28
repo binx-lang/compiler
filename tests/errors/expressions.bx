@@ -123,10 +123,31 @@ fn main() {
   print(n + 1)
 }
 
-// case: lists don't join with `+`: put one at the end of the other in a loop
+// case: lists don't join with `+`: `all.append(more)` puts one at the end of the other
 fn main() {
   let all = [525, 725] + [350]
   print("{all.len()}")
+}
+
+// case: for one item: `cities.push("Laval")`
+fn main() {
+  var cities = ["Montreal"]
+  cities.append("Laval")
+  print(cities.join(", "))
+}
+
+// case: what to add must be List[String], but this is List[Int]
+fn main() {
+  var cities = ["Montreal"]
+  cities.append([1, 2])
+  print(cities.join(", "))
+}
+
+// case: what to add must be Bytes, but this is String
+fn main() {
+  var out: List[Byte] = []
+  out.append("Laval")
+  print("{out.len()}")
 }
 
 // case: arithmetic works on Int values
@@ -788,10 +809,10 @@ fn main() {
   print(city.length)
 }
 
-// case: List[String] has no method `append`
+// case: List[String] has no method `array_merge`
 fn main() {
   var cities = ["Montreal"]
-  cities.append("Laval")
+  cities.array_merge(["Laval"])
 }
 
 // case: String has no method `toUpperCase`

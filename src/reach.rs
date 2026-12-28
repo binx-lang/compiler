@@ -926,6 +926,7 @@ fn built_in(t: &Type, name: &str) -> Option<(Vec<Type>, Type)> {
         (Type::List(x), "push") => (vec![(**x).clone()], unit),
         (Type::List(x), "contains") => (vec![(**x).clone()], Type::Bool),
         (Type::List(x), "find") => (vec![(**x).clone()], opt(&int)),
+        (Type::List(_), "append") => (vec![t.clone()], unit),
         (Type::List(x), "insert") => (vec![int, (**x).clone()], unit),
         (Type::List(x), "first" | "last" | "pop") => (vec![], opt(x)),
         (Type::List(_), "slice") => (vec![int.clone(), int], t.clone()),
