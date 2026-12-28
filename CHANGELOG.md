@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A long constant text is in the program once**: a table of 56,000 letters was there twice when a fast loop read it, so the program is 49 KB smaller. One over 65,536 bytes kept its loops out of the fastest code, without a word; now up to 4 MB.
 - **Two files of one name, when only names from them are listed** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import x.settings.{one}` beside `import y.settings.{two}` was refused, and so was a file in a folder called like a standard module. Only writing `settings.` needs to say which.
 - **`replies.Nil` where `replies` is also a variable** says so; it said that a List has no field `Nil`.
 - **A function may have its file's name** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import providers.mailgun.{mailgun}` was refused, so a file with one main function couldn't be named after it. `mailgun(key)` is the function, `mailgun.LIMIT` the file's.

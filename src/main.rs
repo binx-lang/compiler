@@ -1232,6 +1232,13 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             preempt: !opts.no_preempt,
             c_overflow: opts.like_c,
             std_modules: &std_names,
+            kept: tables.as_ref().map_or(HashSet::new(), |t| {
+                let texts = t.all.values().filter_map(|t| match t {
+                    tables::Table::Text(s) => tables::label(s),
+                    _ => None,
+                });
+                texts.filter(|n| asm.contains(&format!("_{n}:"))).collect()
+            }),
         };
         let known = tables.as_ref().map(|t| &t.all);
         let ir = llvm::generate(quick, &checked, &sm, &compute, &outlined, known, &o);

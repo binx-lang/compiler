@@ -10,7 +10,8 @@
 //! known, so a check against them often folds away.
 //!
 //! BinX's own code for the rest of the program still reads the constant where
-//! it's kept. They're two copies of numbers that never change.
+//! it's kept. They're two copies of numbers that never change; a long text is
+//! kept once, by its `label`.
 
 use std::collections::HashMap;
 
@@ -20,6 +21,23 @@ use crate::check::{symbol, Callee, Checked, Type};
 /// The most items a table has here. (LLVM's text form of a longer one takes
 /// longer to read than it saves.)
 const MOST: usize = 1 << 16;
+
+/// The longest text, in bytes: LLVM reads one quickly.
+const MOST_TEXT: usize = 1 << 22;
+
+/// From how many bytes a text is worth a name that both sides know.
+const LONG: usize = 1024;
+
+/// The name of a long text in the program's data, so that LLVM's code and
+/// BinX's own read the same copy.
+pub fn label(s: &str) -> Option<String> {
+    // FNV-1a, in 128 bits: the name says what's in it.
+    let sum = |h: u128, b: u8| (h ^ b as u128).wrapping_mul(0x0000000001000000000000000000013B);
+    (s.len() >= LONG).then(|| {
+        let h = s.bytes().fold(0x6c62272e07bb014262b821756295c58d, sum);
+        format!("bx_text_{h:032x}")
+    })
+}
 
 /// What a table holds, as the runtime keeps it.
 #[derive(Clone, PartialEq, Debug)]
@@ -94,7 +112,7 @@ pub fn name(prog: &Program, chk: &Checked) -> Option<Tables> {
                 return;
             }
             let (key, kind, table) = match (&e.kind, &chk.callees[e.id]) {
-                (ExprKind::Str(s), _) if chk.types[e.id] == Type::Str && s.len() <= MOST => {
+                (ExprKind::Str(s), _) if chk.types[e.id] == Type::Str && s.len() <= MOST_TEXT => {
                     (format!("\"{s}"), "$text", Table::Text(s.clone()))
                 }
                 (_, Some(Callee::Func { sym, .. })) => match lists.get(sym.as_str()) {
@@ -200,6 +218,22 @@ mod tests {
             fn named(n: Int) -> Int {\n  var x = 0\n  for i in 0..n {\n    x += NAMES[0].len()\n  }\n  x\n}\n\
             fn main() {\n  print(before(2), hex(2), named(1))\n  var x = 0\n  for i in 0..9 {\n    x += DAYS[i & 1]\n  }\n  print(x)\n}\n";
         assert_eq!(quick(src), ["_bx_0before", "_bx_0hex", "main$loop0"]);
+    }
+
+    /// A text of more than 65,536 bytes kept its function out of LLVM.
+    #[test]
+    fn a_long_text_is_a_table_and_has_one_name() {
+        let text = "Montreal ".repeat(20_000);
+        let src = format!(
+            "let LONG = '{text}'\nfn sum() -> Int {{\n  var x = 0\n  for i in 0..LONG.len() {{\n    x += LONG.byte(i)\n  }}\n  x\n}}\n\
+             fn main() {{\n  print(\"{{sum()}}\")\n}}\n"
+        );
+        let l = crate::frontend::load("t.bx", &src).unwrap_or_else(|(_, d)| panic!("{}", d.msg));
+        let t = name(&l.prog, &l.checked).expect("a table");
+        assert!(t.all.values().any(|t| *t == Table::Text(text.clone())));
+        assert_eq!(label(&text), label(&text.clone()));
+        assert_ne!(label(&text), label(&text[1..]));
+        assert_eq!(label("Laval"), None);
     }
 
     #[test]

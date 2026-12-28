@@ -200,9 +200,11 @@ pub fn generate(
     data.push_str(".section __TEXT,__const\n");
     let mut emit_str = |label: &str, s: &str| {
         // Immortal string: rc = -1, no descriptor.
+        let shared =
+            crate::tables::label(s).map_or(String::new(), |n| format!(".globl _{n}\n_{n}:\n"));
         let _ = writeln!(
             data,
-            ".p2align 3\n{label}:\n    .quad -1, 0, {}\n    .ascii \"{}\"",
+            ".p2align 3\n{shared}{label}:\n    .quad -1, 0, {}\n    .ascii \"{}\"",
             s.len(),
             escape(s)
         );
