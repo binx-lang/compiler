@@ -92,7 +92,9 @@ fn main() {
   t.clear()
   print("[{left(t)}]")
 
-  // With numbers as keys and values too.
+  // With numbers as keys and values too. (5 has ended: a write that happened
+  // to meet it would take it out too.)
+  numbers.clean()
   numbers.follow()
   numbers.put(1, 12)
   for x in numbers.left() {
