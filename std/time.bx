@@ -1003,14 +1003,47 @@ fn utc_moment(ns: Int) -> Time {
   Time(ns, 0, none)
 }
 
-// From seconds since 1970-01-01 UTC (a Unix timestamp).
+// From seconds since 1970-01-01 UTC (a Unix timestamp). A number from outside
+// the program goes to `parse_unix`: one no time can hold stops this one.
 fn from_unix(seconds: Int) -> Time {
-  utc_moment(seconds * 1000000000)
+  match ns_within(seconds, 0) {
+    some(ns) -> utc_moment(ns)
+    none -> panic(too_far(seconds, "seconds", "time.from_unix_ms"))
+  }
 }
 
 // From milliseconds since 1970-01-01 UTC (JavaScript's Date.now()).
 fn from_unix_ms(ms: Int) -> Time {
-  utc_moment(ms * 1000000)
+  match ns_within(floor_div(ms, 1000), floor_mod(ms, 1000) * 1000000) {
+    some(ns) -> utc_moment(ns)
+    none -> panic(too_far(ms, "milliseconds", ""))
+  }
+}
+
+// The same for a number that came from outside (a web request, a file, a
+// table): fails with Invalid when it's too far away to be a time.
+fn parse_unix(seconds: Int) -> Time! {
+  match ns_within(seconds, 0) {
+    some(ns) -> utc_moment(ns)
+    none -> Invalid(too_far(seconds, "seconds", "time.parse_unix_ms"))
+  }
+}
+
+fn parse_unix_ms(ms: Int) -> Time! {
+  match ns_within(floor_div(ms, 1000), floor_mod(ms, 1000) * 1000000) {
+    some(ns) -> utc_moment(ns)
+    none -> Invalid(too_far(ms, "milliseconds", ""))
+  }
+}
+
+// What's wrong with a number too far away. One that would be a day of this
+// century in milliseconds probably is.
+private fn too_far(n: Int, unit: String, for_ms: String) -> String {
+  let said = "{n} {unit} since 1970 is outside the times BinX can hold (1677-09-21 to 2262-04-11)"
+  if for_ms != "" and n > 946684800000 and n < 4102444800000 {
+    return "{said}; in milliseconds it's {from_unix_ms(n).iso()}: use {for_ms}"
+  }
+  said
 }
 
 // Midnight UTC of a day: `time.date(2026, 12, 17)`.

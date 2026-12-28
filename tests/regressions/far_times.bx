@@ -1,0 +1,43 @@
+// native
+// A number no time can hold: a row of a table with one stopped the program
+// ("integer overflow" inside std/time.bx).
+import sqlite
+import time
+
+type Visit {
+  id: Int
+  at: time.Time
+}
+
+fn said(t: time.Time!) -> String {
+  match t {
+    ok(v) -> v.iso()
+    err(e) -> e.message
+  }
+}
+
+fn main() -> ! {
+  // The first and the last second, and one past each.
+  for n in [0, -1, 9_223_372_036, 9_223_372_037, -9_223_372_036, -9_223_372_037, 9_223_372_036_854_775_807] {
+    print(said(time.parse_unix(n)))
+  }
+
+  // Milliseconds given as seconds are told so.
+  print(said(time.parse_unix(1_767_225_600_123)))
+
+  for n in [0, -1, 1_767_225_600_123, 9_223_372_036_854, 9_223_372_036_855, -9_223_372_036_854, -9_223_372_036_855] {
+    print(said(time.parse_unix_ms(n)))
+  }
+  print("{time.from_unix(-1).iso()} {time.from_unix_ms(-1).iso()}")
+
+  let db = sqlite.open(":memory:")
+  db.exec("create table visits (id integer, at integer)")
+  db.exec("insert into visits values (1, 1767225600), (2, 1767225600123), (3, null)")
+  for id in 1..4 {
+    let one: Visit = db.one("select id, at from visits where id = {id}") catch e {
+      print("{id}: {e.message}")
+      continue
+    }
+    print("{id}: {one.at.iso()}")
+  }
+}

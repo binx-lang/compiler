@@ -931,7 +931,7 @@ fn main() {
 }
 ```
 
-Nearly all of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers). BinX has three parts of its own, for speed or for old data: signing and checking with P-256 (it follows BoringSSL's method, with arithmetic from fiat-crypto and secp256k1, and is compared with fiat-crypto's proven code in the tests), the inner step of SHA-256 on Intel and AMD processors (their own SHA instructions), and checking old bcrypt password hashes. Programs that don't use cryptography don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
+Nearly all of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers). BinX has a few parts of its own, for speed or for old data: signing and checking with P-256 (it follows BoringSSL's method, with arithmetic from fiat-crypto and secp256k1, and is compared with fiat-crypto's proven code in the tests), the inner steps of SHA-1, and of SHA-256 on Intel and AMD (the processors' own SHA instructions; SHA-256 on ARM uses them through mbedTLS), and checking old bcrypt password hashes. Programs that don't use cryptography don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
 
 ```binx
 import crypto
@@ -1868,6 +1868,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` (`z.date_in(y, m, d)` for a zone) |
 | `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over, as in Go: month 13 is January of the next year, day 0 the last day of the month before |
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
+| `time.parse_unix(seconds)` / `time.parse_unix_ms(ms)` | The same for a number from outside (a request, a file, a table): fails with `Invalid` when no time can hold it, where `from_unix` stops the program |
 | `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`, `1850-01-01T00:00:00-05:17:32`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
 | `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970. Outside the range above: `Invalid` |
 
