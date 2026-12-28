@@ -1420,6 +1420,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         imports: HashMap::new(),
         import_spans: HashMap::new(),
         listed_spans: HashSet::new(),
+        quiet: HashMap::new(),
         aliases: HashMap::new(),
         twins: HashMap::new(),
         templates: Default::default(),
@@ -1584,8 +1585,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         let mut globals: HashMap<String, String> = HashMap::new();
         let mut waiting: Vec<ast::Import> = module.imports;
         waiting.reverse();
+        let named = |n: &str| STD.iter().any(|(s, _)| *s == n) || deps.contains_key(n);
+        let mut lines: Vec<ast::Import> = Vec::new();
+        let mut places: Vec<Option<PathBuf>> = Vec::new();
         while let Some(import) = waiting.pop() {
-            let named = |n: &str| STD.iter().any(|(s, _)| *s == n) || deps.contains_key(n);
             let mut found = None;
             if !is_std && !(import.folders.is_empty() && named(&import.module)) {
                 match imports::find(&import, &[&here, &top], &is_file) {
@@ -1606,6 +1609,14 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                     Err(d) => return Err(LoadError::Diag(sm, d)),
                 }
             }
+            lines.push(import);
+            places.push(found);
+        }
+        let quiet = imports::quiet(&mut lines);
+        if !quiet.is_empty() {
+            prog.quiet.insert(name.clone(), quiet);
+        }
+        for (import, found) in lines.into_iter().zip(places) {
             if let Err(d) = imports::once(&import, &imports) {
                 return Err(LoadError::Diag(sm, d));
             }

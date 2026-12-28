@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Two files of one name, when only names from them are listed** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import x.settings.{one}` beside `import y.settings.{two}` was refused, and so was a file in a folder called like a standard module. Only writing `settings.` needs to say which.
+- **`replies.Nil` where `replies` is also a variable** says so; it said that a List has no field `Nil`.
 - **A function may have its file's name** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import providers.mailgun.{mailgun}` was refused, so a file with one main function couldn't be named after it. `mailgun(key)` is the function, `mailgun.LIMIT` the file's.
 - **Fixed: `import kit.{Quotes}` was "never used" when only its cases were**, written `kit.Double`, as the compiler itself says to.
 - **Private fields** ([docs](docs/language.md#private-fields)): `private cents: Int = 0` in a type is read, changed and given a value only by the type's own file (and the project's tests), like PHP's `private int $cents`. Another file that tries is told so when it compiles, and the editor doesn't offer it. **Changed:** `inner` of `shared.Table` and `shared.Number` is private now; it was never documented.

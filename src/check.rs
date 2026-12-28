@@ -2024,6 +2024,7 @@ struct Checker {
     json_reveal: HashSet<usize>,
     hidden: Vec<Vec<bool>>,
     imports: HashMap<String, Vec<String>>,
+    quiet: HashMap<String, Vec<(String, String)>>,
     aliases: HashMap<String, HashMap<String, String>>,
     /// (module, import) pairs that the module actually uses.
     used_imports: std::cell::RefCell<HashSet<(String, String)>>,
@@ -2299,6 +2300,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         json_reveal: HashSet::new(),
         hidden: Vec::new(),
         imports: prog.imports.clone(),
+        quiet: prog.quiet.clone(),
         aliases: prog.aliases.clone(),
         used_imports: std::cell::RefCell::new(prog.used_by_marks.clone()),
         unused: Vec::new(),
@@ -6151,6 +6153,18 @@ impl Checker {
         Some(en.cases[at])
     }
 
+    /// `replies.Nil`, in a function where `replies` is a variable, and the
+    /// file replies.bx is imported too: what to do about it.
+    fn hides_a_file(&self, e: &Expr) -> Option<String> {
+        let ExprKind::Var(name) = &e.kind else {
+            return None;
+        };
+        let files = self.imports.get(&self.module)?;
+        files.contains(name).then(|| {
+            format!("`{name}` is the variable here, not the file: give the variable another name")
+        })
+    }
+
     /// The help for "this value might be none" on `e`: a value read from a
     /// Map (`m[k].x = 1`, `m[k].push(x)`) gets how to change it instead.
     fn none_help(&self, e: &Expr, default: &str) -> String {
@@ -6306,6 +6320,22 @@ impl Checker {
                     }
                     let locals: Vec<String> =
                         self.scopes.iter().flat_map(|s| s.keys().cloned()).collect();
+                    if let Some(files) = self.quiet.get(&self.module) {
+                        let mut its = files.iter().filter(|(n, _)| n == name);
+                        if let Some((_, line)) = its.next() {
+                            let why = match its.next() {
+                                Some(_) => "two files here have that name",
+                                None => "it's also the name of something else here",
+                            };
+                            return Err(Diag::new(
+                                format!("`{name}` could mean more than one thing here"),
+                                e.span,
+                            )
+                            .help(format!(
+                                "{why}. To use one with its name, import it by another, without braces: `{line}`"
+                            )));
+                        }
+                    }
                     if crate::stdlib::STD.iter().any(|(m, _)| *m == name) {
                         return Err(
                             Diag::new(format!("module `{name}` is not imported"), e.span)
@@ -7507,7 +7537,7 @@ impl Checker {
                                 Type::Chan(_) => {
                                     "Channel methods: send, send_within, receive, receive_within, close".to_string()
                                 }
-                                Type::Proc => "`import process` for `wait` and `watch`".to_string(),
+                                Type::Proc => "`import process`: what a process can be asked, like `wait`, `stop` and `watch`, comes from that module".to_string(),
                                 _ => self.no_method_help(&rt, name),
                             };
                             // A function of this name, which a dot doesn't reach.
@@ -7537,6 +7567,9 @@ impl Checker {
                                 None => help,
                             };
                             let help = match method_alias(&rt, name) {
+                                _ if self.hides_a_file(recv).is_some() => {
+                                    self.hides_a_file(recv).unwrap_or_default()
+                                }
                                 Some(m) => {
                                     format!("did you mean `{m}`? It's written `.{m}(...)` in BinX")
                                 }
@@ -7643,6 +7676,7 @@ impl Checker {
                     }
                     _ => {
                         let help = match method_alias(&bt, name).or(if is_builtin_method(&bt, name) { Some(name.as_str()) } else { None }) {
+                            _ if self.hides_a_file(base).is_some() => self.hides_a_file(base).unwrap_or_default(),
                             Some(m) => format!("`{m}` is a method, so it needs parentheses: `.{m}()`"),
                             None => "only your own types (declared with `type`) have fields".into(),
                         };

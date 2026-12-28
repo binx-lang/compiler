@@ -86,6 +86,44 @@ pub fn once(import: &Import, so_far: &[String]) -> Result<(), Diag> {
     Ok(())
 }
 
+/// `import x.settings.{one}` and `import y.settings.{two}`: only `one` and
+/// `two` are wanted, so it doesn't matter that both files are called
+/// `settings`, nor that `net.websocket.{frame}` has a standard module's name.
+/// Such a file gets a name nobody has to know; `settings.` alone is refused
+/// (check.rs), with the line that gives the file a name to write. Returns
+/// those files: the name, and that line.
+pub fn quiet(imports: &mut [Import]) -> Vec<(String, String)> {
+    let hidden = |i: &Import| !i.folders.is_empty() && i.alias.is_none() && !i.names.is_empty();
+    let clash = |i: &Import| {
+        let m = &i.module;
+        let other = |o: &Import| {
+            // Another file of that name, or a name listed from one.
+            o.path() != i.path() && (o.written() == m || o.names.iter().any(|(n, _)| n == m))
+        };
+        STD.iter().any(|(n, _)| n == m) || imports.iter().any(other)
+    };
+    let which: Vec<usize> = (0..imports.len())
+        .filter(|&i| hidden(&imports[i]) && clash(&imports[i]))
+        .collect();
+    let mut out = Vec::new();
+    for i in which {
+        let (module, path) = (imports[i].module.clone(), imports[i].path());
+        let last = imports[i].folders.last().expect("it's in a folder");
+        let mut name = format!("{last}_{module}");
+        let taken = |n: &str| {
+            let has = |o: &Import| o.written() == n || o.names.iter().any(|(x, _)| x == n);
+            imports.iter().any(has)
+        };
+        while taken(&name) {
+            name.push('_');
+        }
+        out.push((module, format!("import {path} as {name}")));
+        let span = imports[i].span;
+        imports[i].alias = Some((name, span));
+    }
+    out
+}
+
 /// Where an import of your own files leads.
 pub enum Found {
     File(PathBuf),

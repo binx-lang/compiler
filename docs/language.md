@@ -1579,6 +1579,7 @@ fn main() {
 - Functions, types and constants can be listed. Methods aren't: they're called on a value, `r.area()`.
 - The module's name still works too: `shapes.square(3)` and `square(3)` are the same call.
 - **One name, one meaning.** A listed name can't also be a function, type, constant or variable of the file, two `import` lines can't bring the same name, and built-in names like `print` can't be listed. Each of these is an error on the `import` line, saying what to write instead.
+- **With braces, only the names in them count**: `import x.settings.{one}` and `import y.settings.{two}` can stand together, and so can a file called like a standard module, `import net.websocket.{frame}`. To write `settings.one()`, give the file a name of its own: `import x.settings as x_settings`.
 - **A function may have its file's name**: after `import providers.mailgun.{mailgun}`, `mailgun(key)` is the function, and `mailgun.LIMIT` is what the file `mailgun.bx` has. A constant can't, because `prices.len()` could mean either.
 - **A listed name you don't use is an error**, like an unused import: `` `median` is imported but never used``.
 - A long list can span lines:
