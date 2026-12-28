@@ -85,6 +85,69 @@ pub struct Valued {
     pub ret: Type,
 }
 
+/// The functions that write a value for the database, which a driver has in
+/// the file of its connection, or brings there by name (`import
+/// values.{time_text}`): how each is written. The last five are for a driver
+/// whose values have types (`sqlite`).
+pub const WRITERS: [(&str, &str); 8] = [
+    ("time_text", "fn time_text(t: time.Time) -> String"),
+    ("bytea", "fn bytea(b: Bytes) -> String"),
+    ("array", "fn array(items: List[String?]) -> String"),
+    ("text", "fn text(s: String) -> Value"),
+    ("integer", "fn integer(n: Int) -> Value"),
+    ("real", "fn real(x: Float) -> Value"),
+    ("blob", "fn blob(b: Bytes) -> Value"),
+    ("null_value", "fn null_value() -> Value"),
+];
+
+/// Which of those a value of type `t` needs. `plain` says whether a list of
+/// such items goes as a list, and `is_time` whether a type is `time.Time`.
+pub fn writers(
+    t: &Type,
+    dialect: Dialect,
+    is_time: &dyn Fn(usize) -> bool,
+    plain: &dyn Fn(&Type) -> bool,
+) -> Vec<&'static str> {
+    let lite = dialect == Dialect::Sqlite;
+    let mut out = Vec::new();
+    match t {
+        Type::Opt(x) => {
+            out.extend(writers(x, dialect, is_time, plain));
+            if lite {
+                out.push("null_value");
+            }
+        }
+        Type::List(x) if plain(x) => {
+            let time = matches!(**x, Type::Struct(_));
+            match dialect {
+                Dialect::Postgres => {
+                    out.extend(writers(x, dialect, is_time, plain));
+                    out.push("array");
+                }
+                _ if time => out.push("time_text"),
+                _ => {}
+            }
+            if lite {
+                out.push("text");
+            }
+        }
+        Type::Bytes if dialect == Dialect::Postgres => out.push("bytea"),
+        Type::Bytes if lite => out.push("blob"),
+        Type::Int | Type::Bool if lite => out.push("integer"),
+        Type::Float if lite => out.push("real"),
+        Type::Bytes => {}
+        t => {
+            if matches!(t, Type::Struct(sid) if is_time(*sid)) {
+                out.push("time_text");
+            }
+            if lite {
+                out.push("text");
+            }
+        }
+    }
+    out
+}
+
 /// The methods a driver's `Block` needs: name, parameters, result. Those
 /// that read take the row (0 is the block's first) and the column.
 pub const NEEDS: &[(&str, &[Type], &str)] = &[
@@ -161,6 +224,11 @@ fn one_value(t: &Type, chk: &Checked) -> bool {
         Type::Struct(sid) => chk.is_time(*sid),
         t => chk.texts(t).is_some(),
     }
+}
+
+/// The driver's function `name` (`WRITERS`), or its type `Value`, for `c`.
+fn writer(chk: &Checked, v: &Valued, name: &str, c: &mut Code) -> String {
+    format!("{}.{name}", c.module(chk.brought_from(&v.driver, name)))
 }
 
 /// Rewrites both; true if anything changed.
@@ -784,8 +852,7 @@ impl Made<'_> {
         let mut c = Code::default();
         let ty = c.ty(t);
         let lite = v.dialect == Dialect::Sqlite;
-        let driver = c.module(&v.driver);
-        let value = format!("{driver}.Value");
+        let value = writer(self.chk, v, "Value", &mut c);
         let ret = if lite { &value } else { "String?" };
         match t {
             Type::List(i) if one_value(i, self.chk) => {
@@ -797,18 +864,22 @@ impl Made<'_> {
                 let made = if array {
                     let item = self.converted("y", i, v, &mut c);
                     c.line(&format!("var items: List[String?] = []\nfor y in x {{\nlet item: String? = {item}\nitems.push(item)\n}}"));
-                    format!("{driver}.array(items)")
+                    format!("{}(items)", writer(self.chk, v, "array", &mut c))
                 } else if time {
-                    c.line(&format!("var items: List[String] = []\nfor y in x {{\nitems.push({driver}.time_text(y))\n}}"));
+                    let f = writer(self.chk, v, "time_text", &mut c);
+                    c.line(&format!(
+                        "var items: List[String] = []\nfor y in x {{\nitems.push({f}(y))\n}}"
+                    ));
                     format!("{json}.encode(items)")
                 } else {
                     format!("{json}.encode(x)")
                 };
-                c.line(&if lite {
-                    format!("{driver}.text({made})")
+                let made = if lite {
+                    format!("{}({made})", writer(self.chk, v, "text", &mut c))
                 } else {
                     made
-                });
+                };
+                c.line(&made);
             }
             _ => {
                 c.line(&format!("fn f(x: {ty}) -> {ret} {{"));
@@ -834,38 +905,44 @@ impl Made<'_> {
     /// PostgreSQL and MySQL, its own `Value` for SQLite.
     fn converted(&mut self, x: &str, t: &Type, v: &Valued, c: &mut Code) -> String {
         let lite = v.dialect == Dialect::Sqlite;
-        let driver = c.module(&v.driver);
-        let text = |s: String| {
+        let chk = self.chk;
+        let own = |name: &str, c: &mut Code| writer(chk, v, name, c);
+        let text = |s: String, c: &mut Code| {
             if lite {
-                format!("{driver}.text({s})")
+                format!("{}({s})", own("text", c))
             } else {
                 s
             }
         };
         match t {
-            Type::Str => text(x.into()),
-            Type::Int if lite => format!("{driver}.integer({x})"),
-            Type::Float if lite => format!("{driver}.real({x})"),
-            Type::Int | Type::Float | Type::Decimal => text(format!("\"{{{x}}}\"")),
-            Type::Bool if lite => format!("{driver}.integer(if {x} {{ 1 }} else {{ 0 }})"),
+            Type::Str => text(x.into(), c),
+            Type::Int if lite => format!("{}({x})", own("integer", c)),
+            Type::Float if lite => format!("{}({x})", own("real", c)),
+            Type::Int | Type::Float | Type::Decimal => text(format!("\"{{{x}}}\""), c),
+            Type::Bool if lite => {
+                format!("{}(if {x} {{ 1 }} else {{ 0 }})", own("integer", c))
+            }
             Type::Bool if v.dialect == Dialect::MySql => {
                 format!("if {x} {{ \"1\" }} else {{ \"0\" }}")
             }
             Type::Bool => format!("\"{{{x}}}\""),
             Type::Bytes => match v.dialect {
-                Dialect::Sqlite => format!("{driver}.blob({x})"),
+                Dialect::Sqlite => format!("{}({x})", own("blob", c)),
                 Dialect::MySql => format!("{x}.hex()"),
-                Dialect::Postgres => format!("{driver}.bytea({x})"),
+                Dialect::Postgres => format!("{}({x})", own("bytea", c)),
             },
-            Type::Struct(sid) if self.is_time(*sid) => text(format!("{driver}.time_text({x})")),
+            Type::Struct(sid) if self.is_time(*sid) => {
+                let f = own("time_text", c);
+                text(format!("{f}({x})"), c)
+            }
             Type::Enum(eid) => {
                 let f = self.of_enum(*eid, "text", c);
-                text(format!("{f}({x})"))
+                text(format!("{f}({x})"), c)
             }
             Type::Opt(i) => {
                 let some = self.converted("v", i, v, c);
                 let nothing = if lite {
-                    format!("{driver}.null_value()")
+                    format!("{}()", own("null_value", c))
                 } else {
                     "none".into()
                 };
@@ -877,7 +954,7 @@ impl Made<'_> {
             }
             _ => {
                 let json = c.module("json");
-                text(format!("{json}.encode({x})"))
+                text(format!("{json}.encode({x})"), c)
             }
         }
     }

@@ -425,3 +425,174 @@ fn a_driver_is_told_what_it_misses() {
         );
     }
 }
+
+/// The driver of docs/databases.md, in several files: `blocks` in an
+/// `extend` of another one, and what writes the values brought by name.
+fn split_driver(dialect: &str) -> Vec<(&'static str, String)> {
+    let doc = include_str!("../docs/databases.md");
+    let from = doc.find("```binx\nimport time\n\ntype Row {").unwrap() + 8;
+    let whole = &doc[from..from + doc[from..].find("type Client {").unwrap()];
+    let cut = whole.find("  // Here a driver sends").unwrap();
+    let block = whole.find("// Many rows, their").unwrap();
+    let row = whole.find("type Conn {").unwrap();
+    let blocks = whole[cut..block].trim_end().trim_end_matches('}');
+    let conn = whole[row..cut].replace("(params, postgres)", &format!("(params, {dialect})"));
+    vec![
+        (
+            "inner/conn.bx",
+            format!(
+                "import inner.rows.{{Row}}\nimport inner.{{sending}}\nimport inner.values.{{time_text, bytea, array}}\n\n{conn}}}\n"
+            ),
+        ),
+        (
+            "inner/sending.bx",
+            format!(
+                "import inner.conn.{{Conn}}\nimport inner.rows.{{Block}}\n\nextend Conn {{\n{}}}\n",
+                blocks.replace("{params.len()} values", "{params.len()}: {shown(params)}")
+            ) + "
+private fn shown(params: List[String?]) -> String {
+  var out: List[String] = []
+  for p in params {
+    out.push(p ?? \"nothing\")
+  }
+  out.join(\" | \")
+}
+",
+        ),
+        (
+            "inner/rows.bx",
+            whole[..row].to_string() + &whole[block..],
+        ),
+        (
+            "inner/values.bx",
+            "import time
+
+fn time_text(t: time.Time) -> String {
+  \"at {t.unix()}\"
+}
+
+fn bytea(b: Bytes) -> String {
+  \"bytes {b.hex()}\"
+}
+
+fn array(items: List[String?]) -> String {
+  var out: List[String] = []
+  for i in items {
+    out.push(i ?? \"-\")
+  }
+  \"[{out.join(\", \")}]\"
+}
+"
+            .to_string(),
+        ),
+        (
+            "door.bx",
+            "// What people use.\nexport inner.conn.{Conn}\nexport inner.values.{time_text}\n\n// The rest.\nexport inner.values.{bytea}\n".to_string(),
+        ),
+        (
+            "main.bx",
+            "import door
+import time
+
+type Client {
+  id: Int
+  city: String?
+}
+
+fn main() -> ! {
+  let db = door.Conn(\"example\")
+  let at = time.from_unix(5)
+  let days = [at, time.from_unix(6)]
+  let photo = \"hi\".to_bytes()
+  let maybe: time.Time? = none
+  let city = \"Laval\"
+  let clients: List[Client] = db.query(\"select id, city from clients where a = {at} and b in ({days}) and c = {photo} and d = {maybe} and city = {city}\")
+  for c in clients {
+    print(\"{c.id} {c.city ?? \"somewhere\"}\")
+  }
+  print(\"{door.time_text(at)} {door.bytea(photo)}\")
+}
+"
+            .to_string(),
+        ),
+    ]
+}
+
+#[test]
+fn a_driver_in_several_files() {
+    let p = Project::new("split-driver", "", &[]);
+    for (dialect, sent) in [
+        (
+            "postgres",
+            "where a = $1 and b = any($2) and c = $3 and d = $4 and city = $5 with 5: at 5 | [at 5, at 6] | bytes 6869 | nothing | Laval",
+        ),
+        ("mysql", "where a = ? and b in (?, ?) and c = unhex(?) and d = ? and city = ? with 6: at 5 | at 5 | at 6 | 6869 | nothing | Laval"),
+    ] {
+        for (file, text) in split_driver(dialect) {
+            p.write(file, &text);
+        }
+        let (ok, out, err) = p.binx(&["run", "main.bx"]);
+        assert!(ok, "{err}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].ends_with(sent), "{out}");
+        assert_eq!(lines[1..], ["1 Laval", "2 somewhere", "at 5 bytes 6869"]);
+    }
+}
+
+/// A driver without the function that writes a value: said where the value
+/// is, with the function to add. Those it has work.
+#[test]
+fn a_driver_that_cannot_send_a_value() {
+    let p = Project::new("driver-values", "", &[]);
+    for (file, text) in split_driver("postgres") {
+        p.write(file, &text);
+    }
+    let conn = fs::read_to_string(p.0.join("inner/conn.bx")).unwrap();
+    let values = fs::read_to_string(p.0.join("inner/values.bx")).unwrap();
+    let lacks = |text: &str, wrong: &str, help: &str| {
+        let (ok, _, err) = p.binx(&["check", "main.bx"]);
+        assert!(
+            !ok && err.contains(wrong) && err.contains(help),
+            "{text}\n{err}"
+        );
+    };
+    for (name, wrong, help) in [
+        (
+            "time_text",
+            "can't send time.Time yet",
+            "`fn time_text(t: time.Time) -> String`",
+        ),
+        (
+            "bytea",
+            "can't send Bytes yet",
+            "`fn bytea(b: Bytes) -> String`",
+        ),
+        (
+            "array",
+            "can't send List[time.Time] yet",
+            "`fn array(items: List[String?]) -> String`",
+        ),
+    ] {
+        let list = "{time_text, bytea, array}";
+        let without: Vec<&str> = ["time_text", "bytea", "array"]
+            .into_iter()
+            .filter(|n| *n != name)
+            .collect();
+        p.write(
+            "inner/conn.bx",
+            &conn.replace(list, &format!("{{{}}}", without.join(", "))),
+        );
+        lacks(name, wrong, help);
+    }
+    p.write("inner/conn.bx", &conn);
+    // It's there, with another shape.
+    p.write(
+        "inner/values.bx",
+        &values.replace("fn bytea(b: Bytes)", "fn bytea(b: Bytes, _n: Int)"),
+    );
+    lacks(
+        "bytea",
+        "can't send Bytes yet",
+        "`fn bytea(b: Bytes) -> String`",
+    );
+}

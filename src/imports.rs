@@ -79,11 +79,34 @@ pub fn once(import: &Import, so_far: &[String]) -> Result<(), Diag> {
     let mut seen = HashSet::new();
     for (n, span) in &import.names {
         if !seen.insert(n) {
-            return Err(Diag::new(format!("`{n}` is listed twice"), *span)
-                .help(format!("remove one of them: `import {m}.{{{n}}}`")));
+            let word = if import.exported { "export" } else { "import" };
+            return Err(
+                Diag::new(format!("`{n}` is listed twice"), *span).help(format!(
+                    "remove one of them: `{word} {}.{{{n}}}`",
+                    import.path()
+                )),
+            );
         }
     }
     Ok(())
+}
+
+/// Two `export` lines of one file, `export parts.a.{Message}` under one
+/// heading and `export parts.a.{Step}` under another, are one: the names of
+/// the second join the first's.
+pub fn joined<T>(lines: Vec<(Import, T)>) -> Vec<(Import, T)> {
+    let mut out: Vec<(Import, T)> = Vec::new();
+    for (line, place) in lines {
+        let same = |o: &&mut (Import, T)| {
+            let names = !o.0.names.is_empty() && !line.names.is_empty();
+            o.0.exported && line.exported && names && o.0.path() == line.path()
+        };
+        match out.iter_mut().find(same) {
+            Some(first) => first.0.names.extend(line.names),
+            None => out.push((line, place)),
+        }
+    }
+    out
 }
 
 /// `import x.settings.{one}` and `import y.settings.{two}`: only `one` and

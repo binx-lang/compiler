@@ -1638,6 +1638,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             lines.push(import);
             places.push(found);
         }
+        let both = imports::joined(lines.into_iter().zip(places).collect());
+        let (mut lines, places): (Vec<_>, Vec<_>) = both.into_iter().unzip();
         let quiet = imports::quiet(&mut lines);
         if !quiet.is_empty() {
             prog.quiet.insert(name.clone(), quiet);

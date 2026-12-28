@@ -10,8 +10,14 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`time.parse_date(year, month, day)`** ([docs](docs/stdlib.md)): a date from a form fails with `Invalid` when it isn't in the calendar, or when no time can hold it. `time.date(2527, 1, 1)` stopped the program, and February 30 became March 2.
 - **Fixed: a refused certificate was tried again** ([docs](docs/http-client.md)): `http` gave `Unavailable` for every connection that didn't work, so `retry` asked again and again for the same refusal. Now `Unavailable` is for what another try may solve (`net` and `tls` say so too), `Forbidden` for what `strict_network` doesn't list, and `Failed` for a certificate or a setting that isn't right.
 
+### Databases
+
+- **A database driver can be split into files** ([docs](docs/databases.md#writing-a-driver)): `blocks`, which fills a type with rows, can be in an `extend` of another file, and the functions that write a value (`time_text`, `bytea`, `array`) can be brought by name. They were only looked for in the file of the connection.
+- **Fixed: a driver without a function for a value** ([docs](docs/databases.md#writing-a-driver)): sending a date through one that has no `time_text` said "function `rows$.time_text` is not defined". It says now which function the driver needs, and the guide lists them.
+
 ### Language
 
+- **Several `export` lines for one file** ([docs](docs/language.md#offering-a-name-from-an-inner-file-export)): the names can stand in groups, each under its comment. The second line was refused.
 - **`??` never hides a failure behind "nothing there"** ([docs](docs/language.md#-and-failures)): `find_discount(7) ?? 0`, where the function gives an `Int?!`, was 0 for a customer without a discount, and also when the database was down. Now the default is only for the missing value, and the failure passes up. Where it can't (`fn main()`, `-> Int`), it's an error that shows what to write. `fs.read(path) ?? ""` stays as it is. **A program that counted on the old rule** writes `(find(7) catch _ { none }) ?? 0`.
 - **`ok(some(d)) -> ...` and `ok(none) -> ...`** ([docs](docs/language.md#-and-failures)): a `match` on something that gives a value, nothing or a failure has an arm for each of the three. It needed a second `match` inside. `ok("paid")` and `ok(Paid)` say what the value must be.
 - **`s.trim_start()` and `s.trim_end()`** ([docs](docs/language.md)): the spaces before a text, or after it, as PHP's `ltrim` and `rtrim`.

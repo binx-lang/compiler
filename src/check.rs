@@ -1093,6 +1093,12 @@ impl Checked {
     }
 
     /// Is this the standard library's `time.Time` (JSON writes it as text)?
+    /// Where `name` is declared, for the file `module`: another one, when an
+    /// `import` or `export` with braces brings it.
+    pub fn brought_from<'a>(&'a self, module: &'a str, name: &str) -> &'a str {
+        brought(&self.brought, module, name)
+    }
+
     pub fn is_time(&self, sid: usize) -> bool {
         is_time_struct(&self.structs[sid].name)
     }
@@ -1172,6 +1178,20 @@ pub fn conn_bit(name: &str) -> u64 {
 }
 
 /// `time.Time` by its display name.
+/// By file and name: the file that a name brought by an `import` with braces
+/// comes from.
+type Brought = HashMap<(String, String), String>;
+
+fn brought<'a>(all: &'a Brought, module: &'a str, name: &str) -> &'a str {
+    let mut at = module;
+    // (A file can bring what another one brought: never in a circle, which
+    // `imports` and `exports` refuse.)
+    while let Some(next) = all.get(&(at.to_string(), name.to_string())) {
+        at = next;
+    }
+    at
+}
+
 pub fn is_time_struct(name: &str) -> bool {
     name == "time.Time"
 }
@@ -1249,6 +1269,8 @@ pub struct Checked {
     /// inside the SQL, by expression: `rows::lower` rewrites both.
     pub rows: HashMap<usize, crate::rows::Filled>,
     pub valued: HashMap<usize, crate::rows::Valued>,
+    /// Where names brought by an `import` with braces are declared.
+    pub brought: Brought,
     /// What `extend` added: the functions of each type and method name.
     pub extended: HashMap<(Type, String), Vec<String>>,
     /// Those of them that are a part of the type, seen wherever it is.
@@ -2145,6 +2167,7 @@ struct Checker {
     /// Names each module takes bare (`import stats.{average}`): module,
     /// name -> the module as written there.
     named: HashMap<(String, String), String>,
+    brought: Brought,
 }
 
 /// What the checker knows about a closure, for `closures::lower`.
@@ -2236,6 +2259,17 @@ fn kinds_caught(body: &Block) -> (Vec<(String, Span)>, bool) {
     };
     let passes_up = arms.last().is_some_and(|a| a.body.first().is_some_and(up));
     (named.collect(), passes_up)
+}
+
+/// `(String) -> Value`, from `fn text(s: String) -> Value`.
+fn shape_of(written: &str) -> String {
+    let (_, rest) = written.split_once('(').expect("a function");
+    let (params, ret) = rest.split_once(')').expect("a function");
+    let types: Vec<&str> = params
+        .split(", ")
+        .map(|p| p.split_once(": ").map_or(p, |(_, t)| t))
+        .collect();
+    format!("({}){ret}", types.join(", "))
 }
 
 /// The call that fills a type in `e`: itself, or under a `?` or a `catch`.
@@ -2374,6 +2408,17 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             .flat_map(|(m, list)| {
                 list.iter()
                     .map(move |(n, w, _)| ((m.clone(), n.clone()), w.clone()))
+            })
+            .collect(),
+        brought: prog
+            .named
+            .iter()
+            .flat_map(|(m, list)| {
+                let aliases = prog.aliases.get(m);
+                list.iter().map(move |(n, w, _)| {
+                    let home = aliases.and_then(|a| a.get(w)).unwrap_or(w);
+                    ((m.clone(), n.clone()), home.clone())
+                })
             })
             .collect(),
         fn_head: String::new(),
@@ -2867,6 +2912,19 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         first.more = wrong;
         return Err(first);
     }
+    // What writes a driver's values, brought by name to the file of its
+    // connection, is used by the programs that send some (rows.rs).
+    let drivers: HashSet<String> = c.speaks.keys().filter_map(|t| c.home_of(t)).collect();
+    let for_programs = |module: &String, name: &String| {
+        drivers.contains(module) && crate::rows::WRITERS.iter().any(|(n, _)| n == name)
+    };
+    for (module, list) in &prog.named {
+        for (_, w, _) in list.iter().filter(|(n, ..)| for_programs(module, n)) {
+            c.used_imports
+                .borrow_mut()
+                .insert((module.clone(), w.clone()));
+        }
+    }
     // Imports a module never uses.
     let used = c.used_imports.borrow().clone();
     for (module, imps) in prog.import_spans.iter().filter(|_| !prog.only_generic) {
@@ -2894,6 +2952,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     // Names listed in an import's braces that the file never uses.
     for (module, name, span) in &prog.named_unused {
+        if for_programs(module, name) {
+            continue;
+        }
         c.unused.push(Unused {
             module: module.clone(),
             diag: Diag::new(format!("`{name}` is imported but never used"), *span).help(format!(
@@ -2950,6 +3011,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         queries: c.queries,
         rows: c.rows,
         valued: c.valued,
+        brought: c.brought,
         extended: c.extended,
         parts: c.parts,
         json: c.json,
@@ -8255,7 +8317,7 @@ impl Checker {
             let with = given
                 .params
                 .first()
-                .and_then(|on| self.method_name(on, &self.fills[key]))
+                .and_then(|on| self.method_or_part(on, &self.fills[key]))
                 .and_then(|k| self.sigs.get(&k))
                 .filter(|s| s.params == given.params);
             let Some((row, true)) = with.and_then(|s| self.row_given(&s.ret)) else {
@@ -8263,7 +8325,9 @@ impl Checker {
                     .help("write `@fills(blocks)` with a method `blocks` of the same type, that takes the same values and gives a `List[Block]!`: docs/databases.md shows a whole driver"));
             };
             for (name, params, ret) in crate::rows::NEEDS {
-                let sig = self.method_name(&row, name).and_then(|k| self.sigs.get(&k));
+                let sig = self
+                    .method_or_part(&row, name)
+                    .and_then(|k| self.sigs.get(&k));
                 if sig.is_some_and(|s| s.params[1..] == **params && self.tn(&s.ret) == *ret) {
                     continue;
                 }
@@ -8385,10 +8449,7 @@ impl Checker {
         // `@values(values, sqlite, query_with)`: that one's blocks.
         let with = self.valued.get(&e.id).and_then(|v| v.with.clone());
         let on = self.sigs[key].params[0].clone();
-        let of = |m: &str| {
-            self.method_name(&on, m)
-                .filter(|k| self.sigs.contains_key(k))
-        };
+        let of = |m: &str| self.method_or_part(&on, m);
         let blocks = with
             .and_then(|m| self.fills.get(&of(&m)?).cloned())
             .unwrap_or(blocks);
@@ -8408,6 +8469,62 @@ impl Checker {
             },
         );
         Ok(self.result_type(want))
+    }
+
+    /// The driver of the connection `recv` has the functions that write a `t`
+    /// for the database (`rows::WRITERS`).
+    fn written_by_driver(
+        &self,
+        recv: &Expr,
+        t: &Type,
+        dialect: crate::sql::Dialect,
+        span: Span,
+    ) -> R<()> {
+        let on = &self.types[recv.id];
+        let Some(home) = self.home_of(on) else {
+            return Ok(());
+        };
+        let is_time = |sid: usize| is_time_struct(&self.structs[sid].name);
+        let plain = |x: &Type| match x {
+            Type::Str | Type::Int | Type::Float | Type::Decimal | Type::Bool => true,
+            Type::Struct(sid) => is_time(*sid),
+            x => self.has_text(x),
+        };
+        for name in crate::rows::writers(t, dialect, &is_time, &plain) {
+            let from = brought(&self.brought, &home, name);
+            let sig = self.sigs.get(&qualify(from, name));
+            let (_, written) = crate::rows::WRITERS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .expect("it's in the list");
+            let as_wanted = sig.is_some_and(|s| {
+                let takes: Vec<String> = s.params.iter().map(|p| self.tn(p)).collect();
+                let gives = self.tn(&s.ret);
+                let gives = gives.rsplit('.').next().unwrap_or(&gives);
+                let shape = format!("({}) -> {gives}", takes.join(", "));
+                !s.private && shape == shape_of(written)
+            });
+            if !as_wanted {
+                return Err(Diag::new(
+                    format!("the driver of `{}` can't send {} yet", self.tn(on), self.tn(t)),
+                    span,
+                )
+                .help(format!(
+                    "in a driver, the file of the connection has `{written}`, or imports it by name: docs/databases.md, \"Writing a driver\""
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The method `name` of `t`, in its own file or in another one that's a
+    /// part of the type.
+    fn method_or_part(&self, t: &Type, name: &str) -> Option<String> {
+        let own = self.method_name(t, name);
+        own.filter(|k| self.sigs.contains_key(k)).or_else(|| {
+            let added = self.extended.get(&(t.clone(), name.to_string()))?;
+            added.iter().find(|k| self.parts.contains_key(*k)).cloned()
+        })
     }
 
     /// Can one column's value be a `t`? Err says what `t` is.
@@ -8480,6 +8597,7 @@ impl Checker {
                 Diag::new(format!("{bad} can't be a value in SQL"), x.span)
                     .help("a value is text, a number, Bool, Bytes, time.Time, an enum whose cases have no fields, an optional of those, or a list of them for `in ({ids})`; other types are sent as JSON text")
             })?;
+            self.written_by_driver(recv, &t, mark.dialect, x.span)?;
             holes.push(t);
         }
         let list = match mark.dialect {

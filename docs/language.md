@@ -1732,7 +1732,7 @@ fn main() {
 - It's written like an `import` with names in braces, folders included: `export parts.{Message}` takes `Message` from `parts/message.bx`. The names also work in the file itself, and not using one there is fine.
 - **What isn't in an `export` stays inside.** People can't reach a package's inner files, so everything you don't list can change without breaking anyone. A `private` function or type can't be exported.
 - Only names of your own files: a program that needs `http.Request` imports `http` itself.
-- One name, one meaning: a name exported twice, or also declared in the file, is an error.
+- One name, one meaning: a name exported twice, or also declared in the file, is an error. One file may have several `export` lines, each with its own names, so they can stand in groups under a comment.
 
 `export` is a word only at the start of a line outside functions. In other languages: `pub use` in Rust, `export { Message } from "./message"` in JavaScript. PHP needs nothing like it, because each class is found by its namespace, wherever its file is, and that's also why a PHP package can't keep a class to itself.
 
