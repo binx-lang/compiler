@@ -528,6 +528,8 @@ The text is what the enum is everywhere outside the program: in [JSON](stdlib.md
 
 It costs nothing in a program that doesn't use it. Where it's used, reading the text of a case is one step, and JSON with an enum is a little faster than with a `String`: nothing is escaped or copied.
 
+**A program holds only the cases it uses.** With a package that knows many languages, `inflect.language("fr")` brings the French words, and no others: the compiler follows each case written in your code through the functions it's given to, and leaves out the arms of a `match` that none of them reaches. When a case is only known while the program runs (`Locale.from(text)`), or the function is used as a value, every arm stays.
+
 ## Types and functions for any type: `[T]`
 
 `List[Int]` and `List[City]` are one type with a blank filled in, and you can write your own: `T` is the blank, and each use says or shows what it is.

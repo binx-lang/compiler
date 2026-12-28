@@ -38,6 +38,7 @@ mod interp_http;
 mod interp_table;
 mod jsonv;
 mod kits;
+mod known;
 mod lexer;
 mod lists;
 mod llvm;
@@ -1145,6 +1146,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     // constant as run when something asks for it.
     if !opts.coverage {
         consts::inline(&mut prog, &checked);
+        known::cases(&mut prog, &checked);
         reachable_only(&mut prog, &checked);
     }
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();

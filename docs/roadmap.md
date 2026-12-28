@@ -97,6 +97,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 149. ✅ **The editor offers what fits** ([docs](editors.md#what-fits-there)): the values of the enum that's expected, the fields of a type being made, what a call gives after its dot, and help with the call being written.
 150. ✅ **`inflect.language("pt-BR")`** ([docs](language.md#an-enum-as-text)): the text of an enum's case, written where the enum is expected, is that case. A wrong one doesn't compile, and the editor offers them inside the quotes.
 151. ✅ **`shared`: a table that every process reads** ([docs](concurrency.md#a-table-that-every-process-reads)): a lookup takes no message, so many readers don't wait for one process. Values are copied in and out: processes still share no memory.
+152. ✅ **Only the enum cases a program uses** ([docs](language.md#an-enum-as-text)): the arms of a `match` that no call can reach aren't in the program. One language of `inflect` weighs 480 KB instead of 1,221.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.
