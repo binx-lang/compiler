@@ -21,28 +21,50 @@ extern fn bx_table_new[V]() -> Channel[Slot[V]]
 extern fn bx_table_kind[K: Key, V](t: Channel[Slot[V]], keys: Map[K, Bool])
 extern fn bx_table_get[K: Key, V](t: Channel[Slot[V]], key: K) -> V?
 extern fn bx_table_peek[K: Key, V](t: Channel[Slot[V]], key: K) -> V?
-extern fn bx_table_slot[K: Key, V](t: Channel[Slot[V]], key: K) -> Slot[V]?
+extern fn bx_table_find[K: Key, V](t: Channel[Slot[V]], key: K, quiet: Bool) -> Slot[V]?
+extern fn bx_table_version[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
+extern fn bx_table_ends[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
+extern fn bx_table_touch[K: Key, V](t: Channel[Slot[V]], key: K, ms: Int, idle: Int, fresh: Int) -> Bool
+extern fn bx_table_follow[V](t: Channel[Slot[V]])
+extern fn bx_table_aside[V](t: Channel[Slot[V]]) -> Int
+extern fn bx_table_aside_key[K: Key, V](t: Channel[Slot[V]], id: Int) -> K?
+extern fn bx_table_aside_take[V](t: Channel[Slot[V]], id: Int) -> Slot[V]?
 extern fn bx_table_has[K: Key, V](t: Channel[Slot[V]], key: K) -> Bool
-extern fn bx_table_put[K: Key, V](t: Channel[Slot[V]], key: K, slot: Slot[V], ms: Int, idle: Int, was: Int) -> Int
-extern fn bx_table_pull[K: Key, V](t: Channel[Slot[V]], key: K) -> V?
+extern fn bx_table_put[K: Key, V](t: Channel[Slot[V]], key: K, slot: Slot[V], ms: Int, idle: Int, fresh: Int, was: Int) -> Int
+extern fn bx_table_pull[K: Key, V](t: Channel[Slot[V]], key: K, was: Int) -> V?
 extern fn bx_table_forget[K: Key, V](t: Channel[Slot[V]], key: K, was: Int) -> Bool
 extern fn bx_table_reads[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
 extern fn bx_table_clean[V](t: Channel[Slot[V]], all: Bool) -> Int
 extern fn bx_table_keys[K: Key, V](t: Channel[Slot[V]]) -> List[K]
 extern fn bx_table_count[V](t: Channel[Slot[V]], what: Int) -> Int
 
-// A value, and which write put it there (runtime/table.c fills `version`).
-// `was`, above: write only over that version; 0, only if there's none; -1,
-// over whatever is there.
+// A value, and which write put it there. Each write of a key has a higher
+// version than the ones before, also when the key was taken out in between.
+type Found[V] {
+  value: V
+  version: Int
+  old: Bool // older than its Life.fresh
+}
+
+// What the table keeps. In what it gives, a version below 0 marks an old value.
 private type Slot[V] {
   value: V
   version: Int = 0
 }
 
+// An entry that a write took out: see `follow`.
+type Left[K: Key, V] {
+  key: K
+  value: V
+  version: Int
+  ended: Bool // its time was over; else another value was written over it
+}
+
 // How long an entry stays, in milliseconds (0: no such end).
 type Life {
-  ms: Int = 0   // from when it's written
-  idle: Int = 0 // from when it was last read
+  ms: Int = 0    // from when it's written
+  idle: Int = 0  // from when it was last read
+  fresh: Int = 0 // after this it's still given, and `find` says that it's old
 }
 
 // Reads that found a value, and those that didn't.
@@ -71,7 +93,7 @@ type Table[K: Key, V] {
 
   // Writes a value, over the one that's there.
   fn put(self, key: K, value: V) {
-    let _ = write(self.inner, key, Slot(value), 0, 0, -1)
+    let _ = write(self.inner, key, Slot(value), 0, 0, 0, -1)
   }
 
   // Writes a value that is gone after `ms` milliseconds.
@@ -81,13 +103,13 @@ type Table[K: Key, V] {
 
   // Writes a value that ends as `life` says.
   fn put_with(self, key: K, value: V, life: Life) {
-    let _ = write(self.inner, key, Slot(value), length(life.ms), length(life.idle), -1)
+    let _ = self.write(key, value, life, -1)
   }
 
   // Writes a value only if `key` has none. Did it? Of several processes that
   // try at once, one gets `true`.
   fn add(self, key: K, value: V) -> Bool {
-    write(self.inner, key, Slot(value), 0, 0, 0)
+    write(self.inner, key, Slot(value), 0, 0, 0, 0) > 0
   }
 
   /*
@@ -105,7 +127,7 @@ type Table[K: Key, V] {
     while true {
       var was = 0
       var old: V? = none
-      match bx_table_slot(self.inner, key) {
+      match bx_table_find(self.inner, key, true) {
         some(s) -> {
           was = s.version
           old = s.value
@@ -114,7 +136,7 @@ type Table[K: Key, V] {
       }
       match change(old) {
         some(v) -> {
-          if write(self.inner, key, Slot(v), 0, 0, was) {
+          if write(self.inner, key, Slot(v), 0, 0, 0, was) > 0 {
             return v
           }
         }
@@ -129,7 +151,7 @@ type Table[K: Key, V] {
 
   // Takes a value out, and gives it. Only one process gets it.
   fn pull(self, key: K) -> V? {
-    bx_table_pull(self.inner, key)
+    bx_table_pull(self.inner, key, -1)
   }
 
   // Takes an entry out. Was it there?
@@ -169,6 +191,103 @@ type Table[K: Key, V] {
   fn reads(self) -> Reads {
     Reads(bx_table_count(self.inner, 1), bx_table_count(self.inner, 2))
   }
+
+  /*
+    For a cache or a pool of your own: entries by their version, so that what
+    a process remembers of an entry never touches a newer one.
+  */
+
+  // As `get`, with the version, and whether it's old.
+  fn find(self, key: K) -> Found[V]? {
+    found(bx_table_find(self.inner, key, false))
+  }
+
+  // As `find`, without counting as a read.
+  fn look(self, key: K) -> Found[V]? {
+    found(bx_table_find(self.inner, key, true))
+  }
+
+  // The version of an entry, 0 when there's none.
+  fn version_of(self, key: K) -> Int {
+    bx_table_version(self.inner, key)
+  }
+
+  // The milliseconds an entry has left: -1 without an end, none when it isn't there.
+  fn expires_in(self, key: K) -> Int? {
+    let left = bx_table_ends(self.inner, key)
+    if left == -2 {
+      return none
+    }
+    left
+  }
+
+  // Writes only over the version `was`. 0: only if there's none; -1: over
+  // anything. Gives the new version, or 0 when it wrote nothing.
+  fn write(self, key: K, value: V, life: Life, was: Int) -> Int {
+    write(self.inner, key, Slot(value), length(life.ms), length(life.idle), length(life.fresh), was)
+  }
+
+  // The same over an entry of version `was`, whose ends stay as they are.
+  fn swap(self, key: K, value: V, was: Int) -> Int {
+    was < 1 ? 0 : write(self.inner, key, Slot(value), -1, 0, 0, was)
+  }
+
+  // Gives an entry other ends, from now on. Was it there?
+  @ignorable
+  fn touch(self, key: K, life: Life) -> Bool {
+    bx_table_touch(self.inner, key, length(life.ms), length(life.idle), length(life.fresh))
+  }
+
+  // Takes out the version `was`, also when it has ended, and gives its value.
+  fn take(self, key: K, was: Int) -> V? {
+    was < 1 ? none : bx_table_pull(self.inner, key, was)
+  }
+
+  // The same without giving the value. Was it there?
+  @ignorable
+  fn drop(self, key: K, was: Int) -> Bool {
+    was > 0 and bx_table_forget(self.inner, key, was)
+  }
+
+  /*
+    From now on, the entries that a write takes out are kept for `left`: those
+    it's written over, and those that had ended. Somebody has to ask for them,
+    or they pile up until the table is gone.
+  */
+  fn follow(self) {
+    bx_table_follow(self.inner)
+  }
+
+  // What writes took out since `follow`, the first one first. Each entry is
+  // given once, however many processes ask.
+  fn left(self) -> List[Left[K, V]] {
+    var out: List[Left[K, V]] = []
+    while true {
+      let id = bx_table_aside(self.inner)
+      if id == 0 {
+        break
+      }
+      let key: K? = bx_table_aside_key(self.inner, id)
+      match key {
+        some(k) -> match bx_table_aside_take(self.inner, id) {
+          some(x) -> out.push(Left(k, x.value, size(x.version), x.version < 0))
+          none -> {} // another process was faster
+        }
+        none -> {}
+      }
+    }
+    out
+  }
+
+  // Writes since the table was made.
+  fn writes(self) -> Int {
+    bx_table_count(self.inner, 3)
+  }
+
+  // What all entries take in memory, in bytes.
+  fn bytes(self) -> Int {
+    bx_table_count(self.inner, 4)
+  }
 }
 
 // A new table, empty. Write its type where you keep it:
@@ -178,15 +297,34 @@ fn table[K: Key, V]() -> Table[K, V] {
   Table(inner)
 }
 
-// Writes an entry over the version `was`. The table's first write also tells
-// it whether keys are texts.
-private fn write[K: Key, V](t: Channel[Slot[V]], key: K, slot: Slot[V], ms: Int, idle: Int, was: Int) -> Bool {
-  let done = bx_table_put(t, key, slot, ms, idle, was)
-  if done >= 0 {
-    return done == 1
+private fn size(version: Int) -> Int {
+  version < 0 ? -version : version
+}
+
+private fn found[V](slot: Slot[V]?) -> Found[V]? {
+  match slot {
+    some(x) -> Found(x.value, size(x.version), x.version < 0)
+    none -> none
+  }
+}
+
+// Writes an entry over the version `was` (see bx_table_put). The table's first
+// write also tells it whether keys are texts.
+private fn write[K: Key, V](
+  t: Channel[Slot[V]],
+  key: K,
+  found: Slot[V],
+  ms: Int,
+  idle: Int,
+  fresh: Int,
+  was: Int
+) -> Int {
+  let version = bx_table_put(t, key, found, ms, idle, fresh, was)
+  if version >= 0 {
+    return version
   }
   bx_table_kind(t, {key: true})
-  bx_table_put(t, key, slot, ms, idle, was) == 1
+  bx_table_put(t, key, found, ms, idle, fresh, was)
 }
 
 // A length of time for an entry: 0 (no end) or more.

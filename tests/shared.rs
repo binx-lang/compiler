@@ -40,7 +40,7 @@ fn values_are_whole() {
         assert!(out.status.success(), "{}", text(&out.stderr));
         assert_eq!(
             text(&out.stdout),
-            "0 broken, 0 left\n1000 tables\n",
+            "0 broken, 0 left, 0 bytes\n1000 tables\n",
             "{workers} cores"
         );
     }
@@ -79,11 +79,17 @@ fn what_a_table_refuses() {
 }
 
 /// Under a seed, another process can run between any two steps: still no
-/// change is lost.
+/// change is lost, and a version is taken out, written over or given once.
 #[test]
-fn updates_under_seeds() {
+fn under_seeds() {
+    seeds("updates_test");
+    seeds("versions_test");
+}
+
+fn seeds(name: &str) {
     let out = Command::new(env!("CARGO_BIN_EXE_binx"))
-        .args(["test", "--seeds", "60", "tests/shared/updates_test.bx"])
+        .args(["test", "--seeds", "60"])
+        .arg(format!("tests/shared/{name}.bx"))
         .output()
         .unwrap();
     assert!(
