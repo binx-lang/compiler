@@ -13,12 +13,12 @@
 //! generators see nothing new. (Numbers and text go straight to
 //! runtime/list.c: see `check::LIST_TOOLS`.)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::check::{order_of, Callee, Checked, Type, LIST_TOOLS};
 use crate::diag::Span;
-use crate::lexer::{lex, Tok};
+use crate::lexer::{lex, Tok, Token};
 
 /// Is `name` one of these hidden functions?
 pub fn is_hidden(name: &str) -> bool {
@@ -542,6 +542,7 @@ impl Made<'_> {
         // coverage, and a failure inside points at the call.
         let here = Span::new(span.start, span.start);
         let mut toks = lex(&code, 0).expect("the compiler's own code");
+        hide_locals(&mut toks);
         for t in &mut toks {
             t.span = here;
             if let Tok::Ident(n) = &mut t.tok {
@@ -575,13 +576,13 @@ impl Made<'_> {
             let mut next = self.next_id;
             each_expr_in_mut(&mut f.body, &mut |e| {
                 if let ExprKind::Call { name, args, .. } = &mut e.kind {
-                    if name == "call" {
+                    if name == "$call" {
                         // As closures.rs does for calls through a value.
                         args.push(Arg {
                             name: Some(("$env".into(), here)),
                             value: Expr {
                                 id: next,
-                                kind: ExprKind::Var("call".into()),
+                                kind: ExprKind::Var("$call".into()),
                                 span: here,
                             },
                         });
@@ -591,6 +592,34 @@ impl Made<'_> {
             });
             self.next_id = next;
             self.funcs.push(f);
+        }
+    }
+}
+
+/// Gives the variables and parameters of the compiler's own code names that
+/// nobody can write: the file it's put in may have a constant `at`, or have
+/// imported a `j`.
+pub fn hide_locals(toks: &mut [Token]) {
+    let mut locals = HashSet::new();
+    for i in 1..toks.len() {
+        let Tok::Ident(name) = &toks[i].tok else {
+            continue;
+        };
+        let declared = matches!(toks[i - 1].tok, Tok::Let | Tok::Var | Tok::For);
+        // `(a: TY0, b: TY0)`
+        let param = matches!(toks[i - 1].tok, Tok::LParen | Tok::Comma)
+            && toks.get(i + 1).is_some_and(|t| t.tok == Tok::Colon);
+        if (declared || param) && name != "_" && !name.starts_with("hidden_") {
+            locals.insert(name.clone());
+        }
+    }
+    for i in 0..toks.len() {
+        // (Not a field, a method or a function's own name.)
+        let field = i > 0 && matches!(toks[i - 1].tok, Tok::Dot | Tok::Fn);
+        if let Tok::Ident(name) = &mut toks[i].tok {
+            if !field && locals.contains(name) {
+                name.insert(0, '$');
+            }
         }
     }
 }

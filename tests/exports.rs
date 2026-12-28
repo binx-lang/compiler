@@ -469,6 +469,112 @@ fn a_wrong_name_lists_what_the_package_offers() {
     }
 }
 
+/// The code BinX writes itself (sorting, comparing lists, an enum's texts) had
+/// variables called `j`, `at` and `text`: a file that imported such a name, or
+/// had a constant of it, was refused for a variable nobody could see.
+#[test]
+fn names_of_yours_never_meet_those_of_the_compiler() {
+    let d = Dir::new(&[
+        ("binx.json", r#"{"name": "clash"}"#),
+        (
+            "names.bx",
+            r#"fn j(t: String) -> String { t + "!" }
+fn n(t: String) -> String { t + "!" }
+fn call(t: String) -> String { t + "!" }
+fn xs(t: String) -> String { t + "!" }
+fn v(t: String) -> String { t + "!" }
+fn text(t: String) -> String { t + "!" }
+fn value(t: String) -> String { t + "!" }
+"#,
+        ),
+        (
+            "shop.bx",
+            r#"import names.{text, value}
+
+enum Status {
+  Paid = "paid"
+  Open = "open"
+}
+
+type Line {
+  city: String
+  at: Int
+}
+
+fn less(a: Int, b: Int) -> Bool {
+  a < b
+}
+
+fn sorted(all: List[Line]) -> List[Line] {
+  var out = all
+  out.sort_with(fn(a, b) => less(a.at, b.at))
+  out
+}
+
+fn by_city(all: List[Line]) -> List[Line] {
+  var out = all
+  out.sort_with(fn(a, b) => a.city < b.city)
+  out.sort_by(fn(l) => l.at / 10)
+  out
+}
+
+fn status(from: String) -> Status! {
+  Status.from(from)
+}
+
+fn both() -> String {
+  text("a") + value("b")
+}
+"#,
+        ),
+        (
+            "main.bx",
+            r#"import names.{j, n, call, xs, v}
+import shop
+
+let a = 1
+let b = 2
+let i = 3
+let at = 4
+let start = 5
+let out = 6
+
+fn main() -> ! {
+  let all = [shop.Line("Laval", 12), shop.Line("Gatineau", 7), shop.Line("Laval", 3)]
+  for l in shop.sorted(all) {
+    print("{l.city} {l.at}")
+  }
+  for l in shop.by_city(all) {
+    print("{l.city} {l.at}")
+  }
+  var many: List[shop.Line] = []
+  for k in 0..20 {
+    many.push(shop.Line("Longueuil", k * 7 % 20))
+  }
+  var last = -1
+  for l in shop.sorted(many) {
+    if l.at < last {
+      print("not sorted")
+    }
+    last = l.at
+  }
+  print("{all == shop.sorted(all)} {all.contains(shop.Line("Laval", 3))} {all.find(shop.Line("Laval", 3)) ?? -1}")
+  print("{shop.status("paid")} {shop.Status.all().len()} {shop.both()}")
+  print(j("j") + n("n") + call("c") + xs("x") + v("v") + "{a + b + i + at + start + out}")
+}
+"#,
+        ),
+    ]);
+    for llvm in ["1", "0"] {
+        let (ok, said) = d.binx("", llvm, &["run", "main.bx"]);
+        assert!(ok, "{said}");
+        assert_eq!(
+            said,
+            "Laval 3\nGatineau 7\nLaval 12\nGatineau 7\nLaval 3\nLaval 12\nfalse true 2\npaid 2 a!b!\nj!n!c!x!v!21\n"
+        );
+    }
+}
+
 /// The hint offered `import node.{Literal}`, and that is refused: a case comes
 /// with its enum.
 #[test]
