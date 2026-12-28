@@ -1,0 +1,96 @@
+// The text of a case, written where its enum is expected, is that case.
+
+enum Status {
+  Draft
+  Paid = "paid"
+  InTransit = "in transit"
+  Quoted = "a \"b\" \{c}"
+}
+
+type Order {
+  id: Int
+  status: Status = "paid"
+  before: Status? = none
+  steps: List[Status] = ["Draft", "paid"]
+
+  fn moved(self, to: Status) -> Order {
+    var o = self
+    o.before = self.status
+    o.status = to
+    o
+  }
+}
+
+let FIRST: Status = "Draft"
+let ALL: List[Status] = ["paid", "in transit"]
+
+fn pick(paid: Bool) -> Status {
+  if paid {
+    return "paid"
+  }
+  "in transit"
+}
+
+fn may_fail(n: Int) -> Status! {
+  match n {
+    1 -> "Draft"
+    2 -> "paid"
+    _ -> Invalid("no {n}")
+  }
+}
+
+fn first_or[T](items: List[T], other: T) -> T {
+  items.first() ?? other
+}
+
+fn word(s: Status) -> String {
+  match s {
+    "Draft", "paid" -> "here"
+    InTransit -> "on its way"
+    "a \"b\" \{c}" -> "odd"
+  }
+}
+
+fn main() -> ! {
+  // Given to a function, in a type, as a default.
+  print("{Order(1).status} {Order(2, "in transit").status} {Order(id: 3, status: "Draft").status}")
+  print("{Order(1).moved("in transit").before ?? "Draft"}")
+  print("{FIRST} {ALL[1]} {Order(1).steps[0]}")
+
+  // What an `if`, a `match`, a function gives.
+  print("{pick(true)} {pick(false)} {may_fail(1)} {may_fail(9) ?? "paid"}")
+  let short: Status = Order(1).id == 1 ? "paid" : "Draft"
+  print(short)
+  let caught: Status = may_fail(7) catch _ {
+    "in transit"
+  }
+  print(caught)
+
+  // Compared, from both sides, and assigned.
+  var s = pick(true)
+  print("{s == "paid"} {"paid" == s} {s != "paid"} {s == "Draft" or s == "paid"}")
+  s = "a \"b\" \{c}"
+  print("{s} {word(s)} {word("Draft")} {word("in transit")}")
+
+  // In lists, Maps, channels, functions for any type and closures.
+  var list: List[Status] = []
+  list.push("paid")
+  list.push("Draft")
+  print("{list.contains("Draft")} {list.contains("in transit")} {list == ["paid", "Draft"]}")
+  var by_city: Map[String, Status] = {"Laval": "paid", "Quebec": "in transit"}
+  by_city["Montreal"] = "Draft"
+  print("{by_city["Quebec"] ?? "paid"} {by_city["Montreal"] ?? "paid"} {by_city["Gatineau"] ?? "paid"}")
+  let ch: Channel[Status] = channel(1)
+  ch.send("in transit")
+  print("{ch.receive() ?? "paid"}")
+  print(first_or(ALL, "Draft"))
+  let next: fn(Int) -> Status = fn(n) => n > 1 ? "paid" : "Draft"
+  print("{next(1)} {next(2)}")
+
+  // A text for text stays one.
+  let plain = "paid"
+  print("{plain == "paid"} {Status.from(plain)}")
+  assert_eq(Order(1).status, "paid")
+  assert_eq(Order(1).moved("Draft").before, "paid")
+  assert_eq(list, ["paid", "Draft"])
+}

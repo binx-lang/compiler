@@ -2409,11 +2409,7 @@ fn a_case_of_another_files_enum() {
     for (import, written, help) in [
         ("kit.{Quotes}", "Double", "write `kit.Double`"),
         ("kit.{Quotes}", "Quotes.Double", "write `kit.Double`"),
-        (
-            "kit.{Quotes}",
-            "\"double\"",
-            "write the case itself: `kit.Double`",
-        ),
+        ("kit.{Quotes}", "\"doubel\"", "did you mean \"double\"?"),
         ("models.{Status}", "Paid", "write `status.Paid`"),
         ("models.{Status}", "Status.Paid", "write `status.Paid`"),
     ] {

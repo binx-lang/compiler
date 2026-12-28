@@ -1952,7 +1952,7 @@ error: argument 1 of `show` must be Status, but this is String
    = help: read it from the text: `Status.from(text)`, which fails with any text that isn't one of its own
 ```
 
-### argument 1 of `show` must be Status, but this is String
+### "payd" isn't a Status
 
 ```binx
 enum Status {
@@ -1965,20 +1965,20 @@ fn show(status: Status) {
 }
 
 fn main() {
-  show("paid")
+  show("payd")
 }
 ```
 
 ```text
-error: argument 1 of `show` must be Status, but this is String
+error: "payd" isn't a Status
   --> app.bx:11:8
    |
-11 |   show("paid")
+11 |   show("payd")
    |        ^^^^^^
-   = help: write the case itself: `Paid`
+   = help: did you mean "paid"?
 ```
 
-### `==` cannot be used with Status and String
+### "lost" isn't a Status
 
 ```binx
 enum Status {
@@ -1987,17 +1987,199 @@ enum Status {
 }
 
 fn main() {
-  print("{Paid == "paid"}")
+  print("{Paid == "lost"}")
 }
 ```
 
 ```text
-error: `==` cannot be used with Status and String
- --> app.bx:7:11
+error: "lost" isn't a Status
+ --> app.bx:7:19
   |
-7 |   print("{Paid == "paid"}")
-  |           ^^^^^^^^^^^^^^
-  = help: write the case itself: `Paid`
+7 |   print("{Paid == "lost"}")
+  |                   ^^^^^^
+  = help: it can be "pending", "paid"
+```
+
+### "lost" isn't a Status
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  let all: List[Status] = ["paid", "lost"]
+  print("{all.len()}")
+}
+```
+
+```text
+error: "lost" isn't a Status
+ --> app.bx:7:36
+  |
+7 |   let all: List[Status] = ["paid", "lost"]
+  |                                    ^^^^^^
+  = help: it can be "pending", "paid"
+```
+
+### "lost" isn't a Status
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  let last: Status? = "lost"
+  print("{last ?? Paid}")
+}
+```
+
+```text
+error: "lost" isn't a Status
+ --> app.bx:7:23
+  |
+7 |   let last: Status? = "lost"
+  |                       ^^^^^^
+  = help: it can be "pending", "paid"
+```
+
+### "lost" isn't a Status
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  match Status.all()[0] {
+    "paid" -> print("thanks")
+    "lost" -> print("sorry")
+    _ -> print("soon")
+  }
+}
+```
+
+```text
+error: "lost" isn't a Status
+ --> app.bx:9:5
+  |
+9 |     "lost" -> print("sorry")
+  |     ^^^^^^
+  = help: it can be "pending", "paid"
+```
+
+### this `match` does not handle every possible value
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  match Status.all()[0] {
+    "pending" -> print("soon")
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:7:3
+  |
+7 |   match Status.all()[0] {
+  |   ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: add the missing case(s): "paid", or `_ -> ...` for every other case
+```
+
+### this arm never runs
+
+```binx
+enum Status {
+  Pending = "pending"
+  Paid = "paid"
+}
+
+fn main() {
+  match Status.all()[0] {
+    "paid" -> print("thanks")
+    Paid -> print("again")
+    _ -> print("soon")
+  }
+}
+```
+
+```text
+error: this arm never runs
+ --> app.bx:9:5
+  |
+9 |     Paid -> print("again")
+  |     ^^^^
+  = help: another `Paid` is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`
+```
+
+### "shift" isn't a Key
+
+```binx
+enum Key {
+  A = "a"
+  B = "b"
+  C = "c"
+  D = "d"
+  E = "e"
+  F = "f"
+  G = "g"
+  H = "h"
+  I = "i"
+  J = "j"
+  K = "k"
+  L = "l"
+  M = "m"
+  N = "n"
+}
+
+fn main() {
+  let key: Key = "shift"
+  print(key)
+}
+```
+
+```text
+error: "shift" isn't a Key
+  --> app.bx:19:18
+   |
+19 |   let key: Key = "shift"
+   |                  ^^^^^^^
+   = help: it can be "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" and 2 more
+```
+
+### this pattern cannot match a value of type Card
+
+```binx
+enum Card {
+  Visa(last: String)
+  Cash
+}
+
+fn main() {
+  match Visa("1234") {
+    "Cash" -> print("cash")
+    _ -> print("card")
+  }
+}
+```
+
+```text
+error: this pattern cannot match a value of type Card
+ --> app.bx:8:5
+  |
+8 |     "Cash" -> print("cash")
+  |     ^^^^^^
+  = help: it's one of its cases, by name: Visa, Cash
 ```
 
 ### `==` cannot be used with String and Status

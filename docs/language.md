@@ -476,6 +476,48 @@ fn main() -> ! {
 | `Status.from(text)` | a `Status!`: the case with exactly that text, or an `Invalid` that says what it can be (`Status must be one of pending, in_transit, Lost`) |
 | `Status.all()` | a `List[Status]` of every case, in the order written |
 
+**Write the text where the enum is expected**, and it's that case. The compiler checks it, and the editor offers the texts as soon as you open the quotes:
+
+```binx
+enum Locale {
+  English = "en"
+  BrazilianPortuguese = "pt-BR"
+  CanadianFrench = "fr-CA"
+}
+
+fn greeting(locale: Locale) -> String {
+  match locale {
+    "pt-BR" -> "Olá"
+    "fr-CA" -> "Allô"
+    "en" -> "Hello"
+  }
+}
+
+fn main() {
+  print(greeting("fr-CA"))                       // the same as greeting(CanadianFrench)
+  let mine: Locale = "pt-BR"
+  print("{mine == "pt-BR"} {mine == "en"}")      // true false
+}
+```
+
+```binx-error
+// error: "pt-BT" isn't a Locale
+enum Locale {
+  English = "en"
+  BrazilianPortuguese = "pt-BR"
+}
+
+fn greeting(locale: Locale) -> String {
+  "{locale}"
+}
+
+fn main() {
+  print(greeting("pt-BT"))                       // help: did you mean "pt-BR"?
+}
+```
+
+It works wherever the type is known: an argument, a field, a `let` with its type, a list or a Map of them, a result, a comparison and the arms of a `match`. It costs nothing: the compiler puts the case there. Only a text written in the code does it. One that arrives while the program runs (a visitor's, a file's) may be anything, so it's read with `Locale.from(text)`, which can fail.
+
 The text is what the enum is everywhere outside the program: in [JSON](stdlib.md#json), in [forms and addresses](web.md#filling-a-type), in [SQL and database rows](databases.md#enums), and in [settings from variables](stdlib.md#env-environment-variables-and-the-programs-arguments). A text that isn't one of its own never gets in.
 
 - **Rename a case freely.** With `= "paid"` written, what's in your database and in other people's JSON stays the same. Without it, the name is the text, and renaming the case changes it.

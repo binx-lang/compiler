@@ -1430,7 +1430,9 @@ fn labels(answer: &str, first: bool) -> Vec<String> {
     let mut out = Vec::new();
     for item in answer.split("\"label\": \"").skip(1) {
         if !first || item.contains("\"sortText\": \"0") {
-            out.push(item[..item.find('"').unwrap()].to_string());
+            let item = item.replace("\\\"", "\u{1}");
+            let label = &item[..item.find('"').unwrap()];
+            out.push(label.replace('\u{1}', "\""));
         }
     }
     out
@@ -1536,7 +1538,7 @@ fn uses_inflect(name: &str) -> Typing {
 #[test]
 fn an_enums_cases_where_one_is_expected() {
     let mut t = uses_inflect("expected");
-    let locales = ["inflect.En", "inflect.Pt", "inflect.PtBR"];
+    let locales = [r#""en""#, r#""pt""#, r#""pt-BR""#];
     for typed in [
         "inflect.language(|",
         "inflect.language(Pt|",
@@ -1607,8 +1609,9 @@ fn an_enums_cases_where_one_is_expected() {
 
     // What an editor needs to put it in place of what's typed.
     let r = t.ask("completion", "inflect.language(Pt|", "");
-    assert!(r.contains("\"filterText\": \"PtBR inflect.PtBR\""), "{r}");
-    assert!(r.contains("\"newText\": \"inflect.PtBR\""), "{r}");
+    let find = r#""filterText": "PtBR inflect.PtBR \"pt-BR\"""#;
+    assert!(r.contains(find), "{r}");
+    assert!(r.contains(r#""newText": "\"pt-BR\"""#), "{r}");
     assert!(r.contains("Locale.PtBR = \\\"pt-BR\\\""), "{r}");
 
     // By itself after a parenthesis or a space: only when something fits.
@@ -1618,6 +1621,46 @@ fn an_enums_cases_where_one_is_expected() {
     assert!(r.contains("\"isIncomplete\": true"), "{r}");
     let r = t.ask("completion", "print(|", by_itself);
     assert_eq!(labels(&r, false), Vec::<String>::new(), "{r}");
+}
+
+/// `inflect.language("`: the texts of the enum that's expected.
+#[test]
+fn the_texts_inside_quotes() {
+    let mut t = uses_inflect("in-quotes");
+    for typed in [
+        "inflect.language(\"|",
+        "inflect.language(\"|\")",
+        "let l: inflect.Locale = \"|\"",
+        "let l: List[inflect.Locale] = [\"en\", \"|",
+        "if o.code == \"|",
+        "print(\"é {inflect.language(\"|",
+        "let l = Order(1, code: \"|",
+    ] {
+        assert_eq!(t.first(typed), ["en", "pt", "pt-BR"], "{typed}");
+    }
+
+    // What's typed narrows it, capitals or not; a wrong one offers nothing.
+    assert_eq!(t.first("inflect.language(\"PT|\")"), ["pt", "pt-BR"]);
+    assert_eq!(t.first("inflect.language(\"pt-|\")"), ["pt-BR"]);
+    assert_eq!(t.first("inflect.language(\"xx|\")"), [""; 0]);
+
+    // An enum with no texts of its own: its cases' names.
+    assert_eq!(t.first("let s = pick(\"|"), ["Draft", "Paid"]);
+
+    // In a `match`, those that aren't there yet.
+    let rest = t.first("match o.code {\n    \"en\" -> 1\n    \"pt\", \"|");
+    assert_eq!(rest, ["pt-BR"]);
+
+    // Text that isn't an enum's, and an enum with values in its cases.
+    for typed in ["print(\"|", "let x = \"|", "inflect.fit(\"|", "\"|"] {
+        assert_eq!(t.first(typed), [""; 0], "{typed}");
+    }
+
+    // The quotes stay: only what's between them is replaced.
+    let quote = r#","context":{"triggerKind":2,"triggerCharacter":"\""}"#;
+    let r = t.ask("completion", "inflect.language(\"pt-|\")", quote);
+    assert!(r.contains(r#""newText": "pt-BR""#), "{r}");
+    assert!(r.contains("\"isIncomplete\": true"), "{r}");
 }
 
 /// An enum imported by its name: its cases keep the file's name.

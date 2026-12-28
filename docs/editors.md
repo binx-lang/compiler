@@ -53,12 +53,13 @@ Suggestions appear as you type a name, and right after a `.`. Press **Ctrl+Space
 
 ### What fits there
 
-Where only some values make sense, they come first, written the way your file has to write them. The list opens by itself after a `(`, a `,` or a space:
+Where only some values make sense, they come first, written the way your file has to write them. The list opens by itself after a `(`, a `,`, a `"` or a space:
 
 | Where | Offered first |
 |---|---|
-| A parameter that takes an enum: `inflect.language(` | `inflect.En`, `inflect.PtBR`... |
-| A list of them: `mime.only([` | each case |
+| A parameter that takes an enum: `inflect.language(` | its [texts](language.md#an-enum-as-text): `"en"`, `"pt-BR"`...; a case that has no text of its own by its name, `kit.Small` |
+| Inside the quotes: `inflect.language("` | the same texts; `"br` finds `pt-BR` too |
+| A list of them: `mime.only([` | each one |
 | A field: `Order(status: `, `order.status = ` | the cases of its enum |
 | A comparison: `if order.status == ` | the same |
 | `let status: Status = `, and `return ` | the same |

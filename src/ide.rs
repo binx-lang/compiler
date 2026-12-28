@@ -1544,10 +1544,13 @@ pub fn complete_text(good: Option<(&Loaded, &str, usize)>, text: &str, here: usi
     let line = &before[before.rfind('\n').map_or(0, |p| p + 1)..];
     if let Some(open) = open_quote(line) {
         let start = here - (line.len() - open - 1);
+        let typed = &before[start..];
         return Completions {
             from: start,
-            items: text_values(&line[..open], &before[start..]),
-            first: Vec::new(),
+            items: text_values(&line[..open], typed),
+            first: reach(good, text, start - 1)
+                .map(|r| case_texts(&r, &before[..start - 1], typed, start))
+                .unwrap_or_default(),
         };
     }
     let from = before
@@ -1619,6 +1622,35 @@ fn reach<'a, 'p>(
     })
 }
 
+/// Inside quotes where an enum with texts is expected, those texts:
+/// `inflect.language("` offers `pt-BR`. `before`: the text up to the quote,
+/// `from`: where what's inside it starts.
+fn case_texts(r: &crate::reach::Reach, before: &str, typed: &str, from: usize) -> Vec<First> {
+    let Some(w) = r.wanted(before.len()) else {
+        return Vec::new();
+    };
+    let low = typed.to_lowercase();
+    let mut out = Vec::new();
+    for (text, detail) in r.texts(&w, before) {
+        if !text.to_lowercase().contains(&low) {
+            continue;
+        }
+        // As it's written between quotes: `\"` and `\{` for a quote and a brace.
+        let quoted = crate::rows::literal(&text);
+        out.push(First {
+            text: quoted[1..quoted.len() - 1].to_string(),
+            from,
+            find: text.clone(),
+            item: Item {
+                label: text,
+                kind: 20,
+                detail,
+            },
+        });
+    }
+    out
+}
+
 /// The cases of the enum that's expected at the cursor, and the fields of
 /// the type that's being made there. `word`: where the word being typed
 /// starts.
@@ -1627,26 +1659,27 @@ fn expected(r: &crate::reach::Reach, before: &str, word: usize) -> Vec<First> {
     let typed = &before[start..word];
     let mut out = Vec::new();
     if let Some(w) = r.wanted(start) {
-        for (module, case, detail) in r.cases(&w) {
+        for c in r.cases(&w) {
             // After `inflect.`, only its own.
-            if !typed.is_empty() && typed != module {
+            if !typed.is_empty() && typed != c.before {
                 continue;
             }
-            let label = match typed.is_empty() {
-                true => format!("{module}{case}"),
-                false => case.clone(),
+            let full = format!("{}{}", c.before, c.name);
+            let (label, find) = match (typed.is_empty(), &c.text) {
+                (false, _) => (c.name.clone(), c.name),
+                // Found by the case's name too.
+                (true, Some(text)) => (text.clone(), format!("{} {full} {text}", c.name)),
+                (true, None) if c.before.is_empty() => (full, c.name),
+                (true, None) => (full.clone(), format!("{} {full}", c.name)),
             };
             out.push(First {
                 text: label.clone(),
                 from: if typed.is_empty() { start } else { word },
-                find: match module.is_empty() || !typed.is_empty() {
-                    true => case,
-                    false => format!("{case} {module}{case}"),
-                },
+                find,
                 item: Item {
                     label,
                     kind: 20,
-                    detail,
+                    detail: c.detail,
                 },
             });
         }

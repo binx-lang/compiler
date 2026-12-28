@@ -478,8 +478,8 @@ impl Parser {
         ))
     }
 
-    /// A copy, with new ids, of a literal or a variable (`-2.5` included); `None`
-    /// for anything that does work when evaluated.
+    /// A copy, with new ids, of a literal or a variable (`-2.5` and a list of
+    /// literals included); `None` for anything that does work when evaluated.
     fn fresh(&mut self, e: &Expr) -> Option<Expr> {
         let kind = match &e.kind {
             ExprKind::Int(_)
@@ -495,6 +495,27 @@ impl Parser {
                 ) =>
             {
                 ExprKind::Unary(UnOp::Neg, Box::new(self.fresh(x)?))
+            }
+            // `["paid", "sent"]`: its items are read as what the other side's are.
+            ExprKind::List(items)
+                if !items.is_empty()
+                    && items.iter().all(|x| {
+                        let x = if let ExprKind::Unary(UnOp::Neg, x) = &x.kind {
+                            x
+                        } else {
+                            x
+                        };
+                        matches!(
+                            x.kind,
+                            ExprKind::Int(_)
+                                | ExprKind::Float(_)
+                                | ExprKind::BigInt
+                                | ExprKind::Str(_)
+                        )
+                    }) =>
+            {
+                let copies: Option<Vec<Expr>> = items.iter().map(|x| self.fresh(x)).collect();
+                ExprKind::List(copies?)
             }
             _ => return None,
         };

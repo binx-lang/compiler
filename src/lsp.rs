@@ -352,7 +352,7 @@ impl Server {
                         "completionProvider",
                         obj(vec![(
                             "triggerCharacters",
-                            J::Arr([".", "(", "[", ",", " "].map(s).into()),
+                            J::Arr([".", "(", "[", ",", " ", "\""].map(s).into()),
                         )]),
                     ),
                     (

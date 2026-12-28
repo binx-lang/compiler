@@ -236,6 +236,16 @@ pub struct Wanted {
     from: usize,
 }
 
+/// A case that fits at the cursor.
+pub struct Case {
+    /// What goes before its name in this file: nothing, or `inflect.`.
+    pub before: String,
+    pub name: String,
+    /// Its text between quotes, when that's how it's offered.
+    pub text: Option<String>,
+    pub detail: String,
+}
+
 /// The call the cursor is inside.
 pub struct Calling<'p> {
     pub target: Target<'p>,
@@ -783,30 +793,48 @@ impl<'p> Reach<'_, 'p> {
 
     // ------------------------------------------------------------ what's offered
 
-    /// The cases of the enum that's expected, as this file writes them:
-    /// what goes before the case (`inflect.`), the case, and what it is.
-    pub fn cases(&self, w: &Wanted) -> Vec<(String, String, String)> {
+    /// The enum that's expected, if the program wrote it (a result's and an
+    /// interface's are the compiler's own).
+    fn enum_wanted(&self, w: &Wanted) -> Option<(usize, &'p TypeDecl)> {
         let ty = match &w.ty {
             Type::Opt(x) if !w.pattern => &**x,
             t => t,
         };
         let Type::Enum(eid) = ty else {
+            return None;
+        };
+        let name = &self.l.checked.enums[*eid].name;
+        types_written(self.l)
+            .find(|t| t.interface.is_none() && check::qualify(&t.module, &t.name) == *name)
+            .map(|t| (*eid, t))
+    }
+
+    /// The texts of the enum that's expected, each with the case it is; in a
+    /// `match`, those no arm above has. `before`: the text up to the cursor.
+    pub fn texts(&self, w: &Wanted, before: &str) -> Vec<(String, String)> {
+        let Some((eid, t)) = self.enum_wanted(w) else {
             return Vec::new();
         };
-        let c = self.l.checked;
-        let e = &c.enums[*eid];
-        let decl = types_written(self.l)
-            .find(|t| t.interface.is_none() && check::qualify(&t.module, &t.name) == e.name);
-        let Some(t) = decl else {
-            return Vec::new(); // a result's, or an interface
-        };
-        let Some(before) = (if w.pattern {
-            Some(String::new())
-        } else {
-            self.written(t)
-        }) else {
+        let texts = &self.l.checked.enums[eid].texts;
+        let above = if w.pattern { &before[w.from..] } else { "" };
+        texts
+            .iter()
+            .zip(t.cases.iter().flatten())
+            .filter(|(text, _)| !above.contains(&crate::rows::literal(text)))
+            .map(|(text, c)| (text.clone(), format!("{}.{}", t.name, case_text(c))))
+            .collect()
+    }
+
+    /// The cases of the enum that's expected, as this file writes them.
+    pub fn cases(&self, w: &Wanted) -> Vec<Case> {
+        let Some((eid, t)) = self.enum_wanted(w) else {
             return Vec::new();
         };
+        let before = match w.pattern {
+            true => Some(String::new()),
+            false => self.written(t),
+        };
+        let texts = &self.l.checked.enums[eid].texts;
         let done = String::from_utf8_lossy(&self.code[w.from..]).into_owned();
         let mut words = done.split(|c: char| !(c.is_alphanumeric() || c == '_'));
         let words: std::collections::HashSet<&str> = words.by_ref().collect();
@@ -815,10 +843,24 @@ impl<'p> Reach<'_, 'p> {
         t.cases
             .iter()
             .flatten()
-            .filter(|c| !w.pattern || c.name == typing || !words.contains(&*c.name))
-            .map(|c| {
-                let what = format!("{}.{}", t.name, case_text(c));
-                (before.clone(), c.name.clone(), what)
+            .enumerate()
+            .filter(|(_, c)| !w.pattern || c.name == typing || !words.contains(&*c.name))
+            .filter_map(|(i, c)| {
+                // The text people know, `"pt-BR"`, instead of `inflect.PtBR`;
+                // a case with no text of its own (`Small`) by its name.
+                let text = texts.get(i).filter(|text| match &before {
+                    Some(b) => !b.is_empty() && **text != c.name,
+                    None => true,
+                });
+                if before.is_none() && text.is_none() {
+                    return None;
+                }
+                Some(Case {
+                    before: before.clone().unwrap_or_default(),
+                    name: c.name.clone(),
+                    text: text.map(|text| crate::rows::literal(text)),
+                    detail: format!("{}.{}", t.name, case_text(c)),
+                })
             })
             .collect()
     }
