@@ -138,6 +138,7 @@ pub fn generate(
         loops: Vec::new(),
         restless: HashSet::new(),
         given: HashSet::new(),
+        passed: HashSet::new(),
         small: small_functions(prog, chk),
         opened: 0,
         looks: HashMap::new(),
@@ -453,6 +454,9 @@ struct Gen<'a> {
     restless: HashSet<String>,
     /// The sends that may take their variable's value (see moves.rs).
     given: HashSet<usize>,
+    /// Variables that are a function's argument for their last time: moved into
+    /// it (moves.rs).
+    passed: HashSet<usize>,
     /// `@inline` functions that are one small calculation, by symbol: written
     /// out where they're called (see `open_call`).
     small: HashMap<String, &'a Func>,
@@ -1912,7 +1916,7 @@ impl<'a> Gen<'a> {
         self.loops.clear();
         self.settled.clear();
         self.restless = restless_names(self.chk, &f.body);
-        self.given = crate::moves::given_away(self.chk, f);
+        (self.given, self.passed) = crate::moves::given_away(self.chk, f);
         self.taken = crate::takes::taken(self.chk, f);
         self.depth = 0;
         self.max_depth = 0;
@@ -3589,7 +3593,8 @@ impl<'a> Gen<'a> {
             ExprKind::Var(name) => {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
-                if self.slots[slot] && (self.ends.contains(&e.id) || self.given.contains(&e.id)) {
+                let last = [&self.ends, &self.given, &self.passed];
+                if self.slots[slot] && last.iter().any(|x| x.contains(&e.id)) {
                     self.slot_op("str", "xzr", slot);
                 } else if self.counted(self.ty(e)) {
                     self.retain_x0();
@@ -4257,6 +4262,12 @@ impl<'a> Gen<'a> {
                     unreachable!()
                 }
             },
+            ExprKind::Index { .. } | ExprKind::Field { .. } if self.taken.contains(&e.id) => {
+                self.place_addr(e);
+                self.emit("ldr x1, [x0]");
+                self.emit("str xzr, [x0]");
+                self.emit("mov x0, x1");
+            }
             ExprKind::Field { base, name, .. } if self.can_borrow(base) => {
                 let at = self.borrowed_reg(base);
                 let (fi, fref) = self.field_index(self.ty(base), name);
@@ -4274,12 +4285,6 @@ impl<'a> Gen<'a> {
                     self.retain_x0();
                 }
                 self.drop_base(owned);
-            }
-            ExprKind::Index { .. } if self.taken.contains(&e.id) => {
-                self.place_addr(e);
-                self.emit("ldr x1, [x0]");
-                self.emit("str xzr, [x0]");
-                self.emit("mov x0, x1");
             }
             ExprKind::Index { base, index }
                 if !self.chk.wrap[base.id] && self.items_regs_expr(base).is_some() =>
@@ -5906,7 +5911,7 @@ fn wanted_names(chk: &Checked, f: &Func) -> HashSet<String> {
     let mut ends = HashSet::new();
     crate::check::tails(&f.body, &mut ends);
     returned(&f.body, &mut ends);
-    let given = crate::moves::given_away(chk, f);
+    let (given, _) = crate::moves::given_away(chk, f);
     let mut wanted = HashSet::new();
     // `var fn`: `self` is the value it changes. (No other parameter can.)
     if f.method.as_ref().is_some_and(|m| m.var) {

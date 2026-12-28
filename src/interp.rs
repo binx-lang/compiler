@@ -1085,6 +1085,12 @@ impl<'a> Comp<'a> {
                     c => panic!("interp: unexpected callee {c:?} for a method"),
                 }
             }
+            ExprKind::Index { .. } | ExprKind::Field { .. } if self.taken.contains(&e.id) => {
+                let p = as_place(e).expect("an entry is a place");
+                let root = self.slot(p.root);
+                let steps = self.place_steps(&p);
+                self.emit(Op::TakePath(root, steps));
+            }
             ExprKind::Field { base, name, .. } => match &self.chk.fnrefs[e.id] {
                 Some(sym) => {
                     let f = self.func(sym);
@@ -1103,12 +1109,6 @@ impl<'a> Comp<'a> {
                     self.emit(Op::Field(fi as u32));
                 }
             },
-            ExprKind::Index { .. } if self.taken.contains(&e.id) => {
-                let p = as_place(e).expect("an entry is a place");
-                let root = self.slot(p.root);
-                let steps = self.place_steps(&p);
-                self.emit(Op::TakePath(root, steps));
-            }
             ExprKind::Index { base, index } => {
                 self.expr(base);
                 self.expr(index);
@@ -1152,6 +1152,9 @@ impl<'a> Comp<'a> {
                                 let v = self.new_local(name);
                                 self.emit(Op::Load(s));
                                 self.emit(Op::Store(v));
+                                // The name has it now, alone: a change
+                                // needn't copy.
+                                self.emit(Op::Give(s));
                             }
                             Some(j)
                         }
@@ -1181,6 +1184,7 @@ impl<'a> Comp<'a> {
                                     self.emit(Op::Store(v));
                                 }
                             }
+                            self.emit(Op::Give(s));
                             Some(j)
                         }
                     };
@@ -1312,7 +1316,10 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             loops: Vec::new(),
             held: 0,
             giving: None,
-            given: crate::moves::given_away(chk, f),
+            given: {
+                let (given, passed) = crate::moves::given_away(chk, f);
+                &given | &passed
+            },
             taken: crate::takes::taken(chk, f),
             unit_ok: chk.unit_ok_of(&f.ret),
             wrap: f.unchecked("overflow"),

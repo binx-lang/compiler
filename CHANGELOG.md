@@ -461,6 +461,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **A big value is copied in fewer places** ([docs](docs/memory.md)): a field taken out, changed and put back (`var xs = self.items`, `xs[i] = v`, `self.items = xs`), the same with a variable, and a variable given to a function for the last time (`lines = add(old, n)`, `ll[0] = add(ll[0], n)`) change the value where it is. With a list of a million numbers, each of these took about 270 µs.
 - **Numbers in a shared table are written where they stand**: `put` over an Int, a Float or a Bool copies nothing (33 ns, 86 before), and `look` makes one value instead of two (`look`, then `write` with an end: 104 ns, 205 before).
 - **`time.now_ms()` on macOS** reads the processor's counter: 14 ns, 28 before.
 - **A call that can fail costs much less when it succeeds**: a `T!` that gives a type, a text, a list, a Map, `Bytes` or an enum takes no memory of its own (9 ns before, 2.6 now), and neither does a bare `!` (10 ns before, 1.6 now). A number, a Decimal or an optional still has its box.
