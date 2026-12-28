@@ -11,6 +11,7 @@ mod audit;
 mod behaviour;
 mod bench;
 mod calc;
+mod casetable;
 mod check;
 mod child;
 mod closures;

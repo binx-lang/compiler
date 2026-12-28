@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A `match` on many texts or numbers finds its arm in one step** instead of asking each case in turn: with 400 texts 9 ns (it was 372), with 24 the same (29). Patterns that share an answer, `"sat", "sun" -> ...`, share its code too. One with fewer than 5 cases stays as it was.
 - **A long constant text is in the program once**: a table of 56,000 letters was there twice when a fast loop read it, so the program is 49 KB smaller. One over 65,536 bytes kept its loops out of the fastest code, without a word; now up to 4 MB.
 - **Two files of one name, when only names from them are listed** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import x.settings.{one}` beside `import y.settings.{two}` was refused, and so was a file in a folder called like a standard module. Only writing `settings.` needs to say which.
 - **`replies.Nil` where `replies` is also a variable** says so; it said that a List has no field `Nil`.

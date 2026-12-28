@@ -1096,6 +1096,41 @@ int64_t bx_str_eq(const BxStr *a, const BxStr *b) {
     return a->len == b->len && bx_same(a->data, b->data, a->len);
 }
 
+// The number of the arm that has the text `s` in a big `match`, or how many
+// there are when none has it. `t` is the table src/casetable.rs wrote: a shift,
+// a count, and places of three words. The hash here is `hash` there.
+int64_t bx_find_text(const BxStr *s, const uint64_t *t) {
+    const char *p = s->data;
+    uint64_t n = (uint64_t)s->len, a = 0, b = 0;
+    if (n >= 8) {
+        memcpy(&a, p, 8);
+        memcpy(&b, p + n - 8, 8);
+        if (n > 16) {
+            uint64_t c;
+            memcpy(&c, p + n / 2 - 4, 8);
+            a ^= c << 23 | c >> 41;
+        }
+    } else if (n >= 4) {
+        uint32_t x, y;
+        memcpy(&x, p, 4);
+        memcpy(&y, p + n - 4, 4);
+        a = x;
+        b = y;
+    } else if (n > 0) {
+        a = (uint64_t)(uint8_t)p[0] | (uint64_t)(uint8_t)p[n / 2] << 8 | (uint64_t)(uint8_t)p[n - 1] << 16;
+    }
+    uint64_t h = (a ^ n) * 0x9E3779B97F4A7C15u;
+    h = ((h << 31 | h >> 33) ^ b) * 0xD6E8FEB86659FD93u;
+    h ^= h >> 32;
+
+    uint64_t last = ((uint64_t)1 << (64 - t[0])) - 1; // half of the places are empty: it ends
+    for (uint64_t at = h >> t[0];; at = (at + 1) & last) {
+        const uint64_t *place = t + 2 + 3 * at;
+        if (!place[0]) return (int64_t)t[1];
+        if (place[1] == h && bx_str_eq(s, (const BxStr *)place[0])) return (int64_t)place[2];
+    }
+}
+
 // Most pieces of a text are a few bytes long, "," or "234", for which calling
 // the library's memcpy costs more than the copy. Two copies of one size cover
 // every length up to twice that size: they may overlap.

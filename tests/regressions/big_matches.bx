@@ -1,0 +1,125 @@
+// A big `match` finds its arm in one step (src/casetable.rs, bx_find_text)
+// instead of asking each in turn: every arm must still be the right one.
+fn of_text(s: String) -> String {
+  match s {
+    "" -> "arm 0"
+    "a" -> "arm 1"
+    "b" -> "arm 2"
+    "ab" -> "arm 3"
+    "ba" -> "arm 4"
+    "aba" -> "arm 5"
+    "abb" -> "arm 6"
+    "bab" -> "arm 7"
+    "abcd" -> "arm 8"
+    "abce" -> "arm 9"
+    "bbcd" -> "arm 10"
+    "abcdefg" -> "arm 11"
+    "abcdefh" -> "arm 12"
+    "abcdefgh" -> "arm 13"
+    "abcdefgi" -> "arm 14"
+    "12345678" -> "arm 15"
+    "1234567890123456" -> "arm 16"
+    "1234567890123457" -> "arm 17"
+    "0234567890123456" -> "arm 18"
+    "start678-AAAAAAAA-BBBBBBBB-CCCCCCCC-end45678" -> "arm 19"
+    "start678-AAAAAAAA-BBBBBBBC-CCCCCCCC-end45678" -> "arm 20"
+    "start678-AAAAAAAB-BBBBBBBB-CCCCCCCC-end45678" -> "arm 21"
+    "start678-BAAAAAAA-BBBBBBBB-CCCCCCCC-end45678" -> "arm 22"
+    "Montréal" -> "arm 23"
+    "Montreal" -> "arm 24"
+    "Québec" -> "arm 25"
+    "Trois-Rivières" -> "arm 26"
+    "\n" -> "arm 27"
+    "\0" -> "arm 28"
+    "a\0" -> "arm 29"
+    "😀" -> "arm 30"
+    "application/json" -> "arm 31"
+    "application/pdf" -> "arm 32"
+    "text/html; charset=utf-8" -> "arm 33"
+    _ -> "none of them"
+  }
+}
+
+fn of_number(n: Int) -> String {
+  match n {
+    -5 -> "is -5"
+    7 -> "is 7"
+    1 -> "is 1"
+    9223372036854775806 -> "is 9223372036854775806"
+    4096 -> "is 4096"
+    -1 -> "is -1"
+    65536 -> "is 65536"
+    -4294967296 -> "is -4294967296"
+    2 -> "is 2"
+    4294967296 -> "is 4294967296"
+    0 -> "is 0"
+    -9223372036854775807 -> "is -9223372036854775807"
+    1000 -> "is 1000"
+    9223372036854775807 -> "is 9223372036854775807"
+    -65537 -> "is -65537"
+    3 -> "is 3"
+    4095 -> "is 4095"
+    4294967295 -> "is 4294967295"
+    _ -> "none of them"
+  }
+}
+
+// Several patterns with one answer, and arms that leave, go on, change a
+// variable and hold a `match` of their own.
+fn days(names: List[String]) -> List[String] {
+  var out: List[String] = []
+  var worked = 0
+  for name in names {
+    let kind = match name {
+      "mon", "tue", "wed", "thu", "fri" -> {
+        worked += 1
+        "work"
+      }
+      "sat", "sun" -> "rest"
+      "skip" -> continue
+      "stop" -> break
+      "deep" -> match worked {
+        0, 1 -> "early"
+        2, 3 -> "midway"
+        4, 5, 6 -> "late"
+        _ -> "over"
+      }
+      _ -> "?{name}"
+    }
+    out.push("{name}:{kind}")
+  }
+  out.push("{worked} worked")
+  out
+}
+
+// The value is used again inside the arm, and an arm may give a failure.
+fn again(s: String) -> String! {
+  match s {
+    "one", "two", "three" -> "{s}, {s.len()}"
+    "four" -> return Invalid("not {s}")
+    "five" -> s.upper()
+    "six" -> {
+      let t = s + s
+      t
+    }
+    _ -> NotFound("{s}?")
+  }
+}
+
+fn main() {
+  let texts = ["", "a", "b", "ab", "ba", "aba", "abb", "bab", "abcd", "abce", "bbcd", "abcdefg", "abcdefh", "abcdefgh", "abcdefgi", "12345678", "1234567890123456", "1234567890123457", "0234567890123456", "start678-AAAAAAAA-BBBBBBBB-CCCCCCCC-end45678", "start678-AAAAAAAA-BBBBBBBC-CCCCCCCC-end45678", "start678-AAAAAAAB-BBBBBBBB-CCCCCCCC-end45678", "start678-BAAAAAAA-BBBBBBBB-CCCCCCCC-end45678", "Montréal", "Montreal", "Québec", "Trois-Rivières", "\n", "\0", "a\0", "😀", "application/json", "application/pdf", "text/html; charset=utf-8", "c", "aa", "abc", "abcdefgj", "1234567890123458", "start678-AAAAAAAC-BBBBBBBB-CCCCCCCC-end45678", "Montreaux", "\0\0", "text/html; charset=utf-9", "application/xml"]
+  for t in texts {
+    print("{t.to_bytes().hex()} {of_text(t)} {of_text(t + "")}")
+  }
+  let numbers = [-9223372036854775807, -4294967296, -65537, -5, -1, 0, 1, 2, 3, 7, 1000, 4095, 4096, 65536, 4294967295, 4294967296, 9223372036854775806, 9223372036854775807, -9223372036854775806, -2, 4, 5, 999, 1001, 4294967297]
+  for n in numbers {
+    print("{n} {of_number(n)}")
+  }
+  print(days(["mon", "deep", "sat", "tue", "deep", "skip", "wed", "holiday", "thu", "deep", "fri", "sun", "stop", "mon"]).join(" "))
+  for s in ["one", "two", "three", "four", "five", "six", "seven"] {
+    match again(s) {
+      ok(v) -> print(v)
+      err(e) -> print("failed: {e.message}")
+    }
+  }
+}
