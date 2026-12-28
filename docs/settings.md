@@ -132,7 +132,7 @@ For `binx test` only:
 | Flag | What it does | Details |
 |---|---|---|
 | `--filter <text>` | Only tests or files whose name contains the text | [`binx test`](cli.md#binx-test) |
-| `--timeout <seconds>` | Stop a test after this long (default 10) | |
+| `--timeout <time>` | Stop a test after this long, like `30s` or `2m` (default 10 seconds; a plain number is seconds) | |
 | `--memory <size>` | Stop a test that takes more memory than this, like `"4 GB"`, or `none`. From the start: a quarter of the machine's, and half for all the tests that run at once | [How it works](testing.md#how-it-works) |
 | `--coverage` | Report which lines of your code the tests ran | [Testing](testing.md) |
 | `--min <percent>` | Fail when coverage is below this | |

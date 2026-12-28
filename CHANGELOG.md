@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Dates and addresses from strangers
 
+- **`binx test --timeout 2m`** ([docs](docs/testing.md#how-it-works)): a time with its unit. A plain number is still seconds, and one of an hour or more is refused: `60000` was meant as a minute, and gave 16 hours.
 - **`binx test` limits its memory by itself** ([docs](docs/testing.md#how-it-works)): it looks at how much memory the machine has, or the container, and stops a test that takes more than a quarter of it, or the largest when all together take more than half. A test that filled a list without end froze a whole Mac. `--memory "8 GB"` and `--memory none` change it.
 - **`http.request().public_only()`** ([docs](docs/http-client.md#an-address-from-a-stranger)): a server that fetches what a visitor names can't be sent to its own network, by an address, a name or a redirect. It checks the addresses it connects to, so a name that changes its answer gains nothing. Also `net.connect_public` and `net.is_public`.
 - **`time.parse_date(year, month, day)`** ([docs](docs/stdlib.md)): a date from a form fails with `Invalid` when it isn't in the calendar, or when no time can hold it. `time.date(2527, 1, 1)` stopped the program, and February 30 became March 2.

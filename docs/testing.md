@@ -125,7 +125,7 @@ binx test                      # every *_test.bx in this folder and below
 binx test money_test.bx        # one file
 binx test src/billing          # one folder
 binx test --filter taxes       # tests (or files) whose name contains "taxes"
-binx test --timeout 30         # allow 30 s per test instead of 10
+binx test --timeout 30s        # allow 30 s per test instead of 10
 binx test --memory "8 GB"      # allow 8 GB per test (from the start: a quarter of the machine's memory)
 binx test --unchecked          # run the tests with and without the checks, and compare
 binx test --coverage           # also show which lines of your code the tests ran
@@ -319,7 +319,7 @@ Change your code and run it again, and each line says how it moved since the las
 - **Each test runs as its own program, in its own process.** A test that crashes, panics or never ends fails on its own; it can't stop or slow down the others, or leave anything behind for the next test.
 - **Tests run in parallel**, one per CPU core, so the whole suite takes about as long as the slowest few tests.
 - **Each test file is compiled once,** with a `fn main()` added at its end that runs the test it's asked for. Line numbers in messages are the ones in your file.
-- **Time limit:** a test still running after 10 seconds is stopped and reported as failed. Change it with `--timeout`.
+- **Time limit:** a test still running after 10 seconds is stopped and reported as failed. Change it with `--timeout 30s` or `--timeout 2m`.
 - **Memory limit:** `binx test` looks at how much memory the machine has (or the container it runs in). A test that takes more than a quarter of it is stopped and reported as failed, and all the tests that run at the same time may take half. Without this, a test that fills a list without end takes the whole computer with it: a Mac with 16 GB froze that way. `--memory "8 GB"` gives each test more, `--memory none` takes the limit away. What counts is the test's own program, C code included, and not other programs that it starts.
 - **Nothing is left running:** if `binx test` itself is stopped, even by `kill -9`, the test it was running ends too. The same goes for `binx run`, `bench`, `watch` and `profile`.
 

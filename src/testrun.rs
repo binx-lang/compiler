@@ -77,6 +77,31 @@ fn sim_flags() -> String {
     v
 }
 
+/// `--timeout`: `30s`, `2m`, or a number of seconds. A plain number of an hour
+/// or more was meant in milliseconds: `60000`, for a minute, gave a test that
+/// ate the memory 16 hours to do it in.
+fn time_limit(text: &str) -> Result<Duration, String> {
+    let (number, each) = match (text.strip_suffix('s'), text.strip_suffix('m')) {
+        (Some(n), _) => (n, 1),
+        (_, Some(n)) => (n, 60),
+        _ => (text, 1),
+    };
+    let secs = number
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(each))
+        .ok_or("expected a time, like 30s or 2m (a plain number is seconds)")?;
+    if number == text && secs >= 3600 {
+        return Err(format!(
+            "a plain number is seconds, so that's {} minutes. Write {}s if you meant milliseconds, or {}m if you do want that long",
+            secs / 60,
+            (secs / 1000).max(1),
+            secs / 60
+        ));
+    }
+    Ok(Duration::from_secs(secs.max(1)))
+}
+
 pub fn test_cmd(args: &[String]) {
     let mut opts = Opts::default();
     let mut filter: Option<String> = None;
@@ -105,11 +130,8 @@ pub fn test_cmd(args: &[String]) {
             "--timeout" => {
                 let s = it
                     .next()
-                    .unwrap_or_else(|| fail("--timeout needs a number of seconds"));
-                let secs: u64 = s.parse().unwrap_or_else(|_| {
-                    fail(format!("--timeout {s}: expected a whole number of seconds"))
-                });
-                timeout = Duration::from_secs(secs.max(1));
+                    .unwrap_or_else(|| fail("--timeout needs a time, like --timeout 30s or 2m"));
+                timeout = time_limit(s).unwrap_or_else(|why| fail(format!("--timeout {s}: {why}")));
             }
             "--memory" => {
                 let s = it.next().unwrap_or_else(|| {
@@ -979,4 +1001,36 @@ fn run_one(
         }
     };
     Ran { outcome, time }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_limit_says_its_unit() {
+        let secs = |t: &str| time_limit(t).map(|d| d.as_secs());
+        assert_eq!(secs("30"), Ok(30));
+        assert_eq!(secs("30s"), Ok(30));
+        assert_eq!(secs("2m"), Ok(120));
+        assert_eq!(secs("0"), Ok(1));
+        assert_eq!(secs("3599"), Ok(3599));
+        // Meant as a minute, in milliseconds; and with a unit it's allowed.
+        let why = secs("60000").unwrap_err();
+        assert!(why.contains("that's 1000 minutes. Write 60s"), "{why}");
+        assert_eq!(secs("90m"), Ok(5400));
+        for wrong in [
+            "",
+            "x",
+            "s",
+            "-1",
+            "1.5",
+            "2h",
+            "30 s",
+            "99999999999999999999",
+            "999999999999999999m",
+        ] {
+            assert!(secs(wrong).is_err(), "{wrong}");
+        }
+    }
 }

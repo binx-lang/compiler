@@ -2363,8 +2363,9 @@ fn test_and_upgrade_mistakes() {
     let d = temp("mistakes");
     for (args, want) in [
         (&["test", "--filter"][..], "--filter needs some text"),
-        (&["test", "--timeout"], "--timeout needs a number of seconds"),
-        (&["test", "--timeout", "x"], "--timeout x: expected a whole number of seconds"),
+        (&["test", "--timeout"], "--timeout needs a time, like --timeout 30s or 2m"),
+        (&["test", "--timeout", "x"], "--timeout x: expected a time, like 30s or 2m"),
+        (&["test", "--timeout", "60000"], "--timeout 60000: a plain number is seconds, so that's 1000 minutes. Write 60s if you meant milliseconds"),
         (&["test", "--memory"], "--memory needs a size, like --memory \"4 GB\", or none"),
         (&["test", "--memory", "much"], "--memory much: expected a size, like \"4 GB\" or 500MB, or none"),
         (&["test", "--min"], "--min needs a percentage, like --min 80"),
