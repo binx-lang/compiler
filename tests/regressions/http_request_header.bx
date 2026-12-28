@@ -1,0 +1,66 @@
+/*
+  One header of a request is found without reading all the others again. It must
+  give what the whole list gives: the first of two, any case, no spaces around,
+  and nothing for a name that only starts like another or isn't a name at all.
+*/
+
+import http
+
+fn first_of(req: http.Request, name: String) -> String {
+  for h in req.headers() {
+    if h.name == name.lower() {
+      return "[{h.value}]"
+    }
+  }
+  "-"
+}
+
+fn one(req: http.Request, name: String) -> String {
+  match req.header(name) {
+    some(value) -> "[{value}]"
+    none -> "-"
+  }
+}
+
+// Numbers that jump around, the same ones every time.
+fn next(seed: Int) -> Int {
+  (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+}
+
+fn main() {
+  var req = http.incoming("GET", "/orders?Origin:x")
+  req.head = "GET /orders HTTP/1.1\r\nHost: a:80\r\nX-A:  \t two  \r\nX-Ab: longer\r\nx-a: second\r\nEmpty:\r\nSpaces:   \r\nLast: z\r\n\r\nBody: no\r\n"
+  for name in ["host", "HOST", "x-a", "X-A", "X-AB", "x-abc", "x", "empty", "spaces", "last", "body", "", "Host: a", "host:", "GET /orders HTTP/1.1", "a-name-that-is-longer-than-all-that-is-left-of-the-request"] {
+    print("{name}: {one(req, name)}")
+  }
+
+  // Without the blank line at the end, and with nothing at all.
+  req.head = "GET / HTTP/1.1\r\nA: 1\r\nB: 2"
+  print("{one(req, "a")} {one(req, "b")} {one(req, "c")}")
+  req.head = ""
+  print(one(req, "a"))
+
+  // Random heads: the same as the whole list, for every name and near miss.
+  var seed = 7
+  let names = ["a", "A", "ab", "aB-c", "host", "Cookie", "cookie2", "x-1", "X_1"]
+  let values = ["", "1", "a: b", "  x  ", "é", "\t", "gzip, br", "=;,"]
+  var same = 0
+  for _ in 0..2000 {
+    var head = "GET / HTTP/1.1\r\n"
+    seed = next(seed)
+    for _ in 0..seed / 65_536 % 8 {
+      seed = next(seed)
+      let name = names[seed / 65_536 % names.len()]
+      seed = next(seed)
+      head = "{head}{name}:{values[seed / 65_536 % values.len()]}\r\n"
+    }
+    req.head = head + "\r\n"
+    for name in names {
+      if one(req, name) != first_of(req, name) {
+        panic("{name} in {req.head}: {one(req, name)}, and the list says {first_of(req, name)}")
+      }
+      same += 1
+    }
+  }
+  print("{same} the same")
+}

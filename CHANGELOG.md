@@ -423,6 +423,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **`req.header(name)` is almost four times as fast**: 126 ns instead of 475 with the 15 headers that a browser sends. It checked every line again, which the server had already done.
 - **`http.fake_with(fn(sent) => ...)`** ([docs](docs/http-client.md#tests-faking-requests)): in tests, a function answers the program's requests, and a failure it returns is what the program gets: a server that can't be reached is one line. What a fake sees (`http.Sent`) has the body as bytes too, `data`.
 - **Fixed: what stands `around` routes didn't see the requests that no route takes** ([docs](docs/web.md#routes)): a 404, a 405 and a browser's question before a request went without the header that all answers were meant to have, and weren't in the log. Checks (`before`) are still only for routes.
 - **Fixed: `http.sent()` had no `Content-Type`** for a request with a body, so a test couldn't check it.

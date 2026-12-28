@@ -46,6 +46,7 @@ extern fn bx_http_raw(data: Bytes) -> String
 extern fn bx_http_text(data: String, from: Int, to: Int) -> String
 extern fn bx_list_join(parts: List[Bytes], between: Bytes) -> Bytes
 extern fn bx_http_header(head: String, name: String) -> String?
+extern fn bx_http_request_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
 extern fn bx_http_chunk(data: String, at: Int) -> Int
@@ -301,7 +302,7 @@ type Request {
 
   // The value of header `name` (any case), or none.
   fn header(self, name: String) -> String? {
-    bx_http_header(self.head, name)
+    bx_http_request_header(self.head, name)
   }
 
   // Every header, names lowercased, in the order they came.

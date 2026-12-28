@@ -222,7 +222,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 string(part)
             }
         }
-        "bx_http_header" => {
+        "bx_http_header" | "bx_http_request_header" => {
             let b = bytes(&args[0]);
             let want = bytes(&args[1]);
             let found = headers(b, head_end_of(b))
