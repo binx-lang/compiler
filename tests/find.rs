@@ -1,0 +1,164 @@
+//! Searching in a text (runtime/find.c): what `find`, `contains`, `split`,
+//! `replace` and Bytes' `find` give is what a search place by place gives, and
+//! no text, however it is made, takes them more than a moment.
+
+use std::process::Command;
+
+fn run(name: &str, program: &str, llvm: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("binx-find-{name}{llvm}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("find.bx");
+    std::fs::write(&file, program).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("run")
+        .arg(&file)
+        .env("NO_COLOR", "1")
+        .env("BINX_LLVM", llvm)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// Texts of one, two or three letters, with or without a pattern that repeats,
+/// and words cut out of them, whole or with one letter changed: most places
+/// look right for a while, so both ways of searching are used.
+const SAME: &str = r#"
+type Dice {
+  seed: Int
+
+  var fn roll(self) {
+    var s = self.seed
+    s = s ^ (s << 13)
+    s = s ^ ((s >> 7) & 144115188075855871)
+    s = s ^ (s << 17)
+    self.seed = s
+  }
+
+  fn below(self, n: Int) -> Int {
+    ((self.seed >> 8) & 1048575) % n
+  }
+}
+
+// Place by place: slow, and easy to believe.
+fn plain(text: Bytes, word: Bytes, from: Int) -> Int {
+  var at = from
+  while at + word.len() <= text.len() {
+    var i = 0
+    while i < word.len() and text.byte(at + i) == word.byte(i) {
+      i += 1
+    }
+    if i == word.len() {
+      return at
+    }
+    at += 1
+  }
+  -1
+}
+
+fn main() {
+  var d = Dice(88172645463325252)
+  var found = 0
+  var wrong = 0
+  for round in 0..6000 {
+    d.roll()
+    let long = round % 20 == 0
+    let size = d.below(if long { 5000 } else { 200 })
+    d.roll()
+    let letters = 1 + d.below(3)
+    d.roll()
+    let period = 1 + d.below(if long { 700 } else { 9 })
+    d.roll()
+    let repeats = d.below(3) > 0
+    var text: List[Byte] = []
+    for i in 0..size {
+      d.roll()
+      if repeats and i >= period {
+        text.push(text[i - period])
+      } else {
+        text.push(97 + d.below(letters))
+      }
+    }
+    d.roll()
+    let from = d.below(size + 1)
+    d.roll()
+    let len = d.below(size - from + 1)
+    var word = text.slice(from, from + len)
+    d.roll()
+    if len > 0 and d.below(2) == 0 {
+      d.roll()
+      let changed = d.below(len)
+      word[changed] = 97 + d.below(4)
+    }
+
+    let t = text.to_bytes()
+    let w = word.to_bytes()
+    let want = plain(t, w, 0)
+    let s = t.to_string() ?? ""
+    let p = w.to_string() ?? ""
+    if (t.find(w) ?? -1) != want or (s.find(p) ?? -1) != want or s.contains(p) != (want >= 0) {
+      wrong += 1
+    }
+    if want >= 0 {
+      found += 1
+    }
+
+    // Every place it is, one after the other.
+    if len > 0 {
+      var parts = 1
+      var at = plain(t, w, 0)
+      while at >= 0 {
+        parts += 1
+        at = plain(t, w, at + len)
+      }
+      let cut = s.split(p)
+      if cut.len() != parts or cut.join(p) != s or s.replace(p, "<>") != cut.join("<>") {
+        wrong += 1
+      }
+    }
+  }
+  print("wrong: {wrong}, found and not found: {found > 1000 and found < 5900}")
+}
+"#;
+
+#[test]
+fn it_finds_what_a_plain_search_finds() {
+    for llvm in ["1", "0"] {
+        assert_eq!(
+            run("same", SAME, llvm),
+            "wrong: 0, found and not found: true\n"
+        );
+    }
+}
+
+/// 1 MB where every place looks right for up to 50,000 letters. Each of the
+/// five took 2 seconds, on every core a visitor cared to send it to.
+const HOSTILE: &str = r#"
+import time
+
+fn main() {
+  let half = "a".repeat(25_000)
+  let words = ["{half}{half}b", "b{half}{half}", "{half}b{half}", "{"ab".repeat(20_000)}b"]
+  let texts = ["a".repeat(1_000_000), "ab".repeat(500_000)]
+  let start = time.now().ns
+  var found = 0
+  for text in texts {
+    let bytes = text.to_bytes()
+    for word in words {
+      if text.contains(word) or (bytes.find(word.to_bytes()) ?? -1) >= 0 {
+        found += 1
+      }
+      found += (text.find(word) ?? 0) + text.split(word).len() - 1
+      found += text.replace(word, "").len() - text.len()
+    }
+  }
+  let ms = (time.now().ns - start) / 1_000_000
+  print("{found} {if ms < 2_000 { "quick" } else { "slow: {ms} ms" }}")
+}
+"#;
+
+#[test]
+fn no_text_makes_it_slow() {
+    assert_eq!(run("hostile", HOSTILE, "1"), "0 quick\n");
+}

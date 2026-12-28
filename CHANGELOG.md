@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **No text makes a search slow** ([docs](docs/language.md#strings)): `find`, `contains`, `split` and `replace`, and Bytes' `find`. A million `a`, looked through for 50,000 `a` and a `b`, kept a core busy for 2 seconds, and a visitor could send it again and again; now it takes less than a millisecond. Everyday searches take about what they did, and long texts up to 70 times less.
 - **Several patterns with one answer** ([docs](docs/language.md#match)): `"sat", "sun" -> "weekend"`, as in PHP's `match`. Each needed an arm of its own, with the same code.
 - **Values in order, then by name** ([docs](docs/language.md#your-own-types)): `Order(5, city: "Laval")`, as in PHP. It was all with names, or none.
 - **A constant can hold a value of your own type** ([docs](docs/language.md#constants-let-outside-functions)): `let SHOP = Address("Montreal", zip: "H2X")`, an enum's case, `none`. Like a list, it's made once and every process reads the same one.

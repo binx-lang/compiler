@@ -117,6 +117,8 @@ What it answers:
 
 If you know Laravel, `Invalid(...)` with fields is what a failed validation gives you.
 
+**Searching in what they sent can't be made slow:** `find`, `contains`, `split` and `replace` take time for the length of the text, even when both the text and the word were made to be the worst there is.
+
 **What stays your job:** the meaning of the data. The type says `email` is text; whether it's a real address, or whether this customer may see that order, only your code can know. For the second one, return `Forbidden("...")` or `NotFound("...")`, and `http.answer` turns it into a 403 or a 404.
 
 ## 2. Keep data and commands apart
