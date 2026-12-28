@@ -364,3 +364,47 @@ let A = B
 fn main() {
   print(A)
 }
+
+// case: the default of `Address.other` needs itself, without end
+type Address {
+  city: String
+  other: Address? = HOME
+}
+
+let HOME = Address("Laval")
+
+fn main() {
+  print(HOME.city)
+}
+
+// case: the default of `Truck.driver` needs itself, without end
+type Truck {
+  driver: Driver? = Driver()
+}
+
+type Driver {
+  truck: Truck? = Truck()
+}
+
+fn main() {
+  let t = Truck()
+  print("{t == t}")
+}
+
+// case: can't tell the type of this constant from `none`
+let LIMIT = none
+
+fn main() {
+  print("{LIMIT ?? 5}")
+}
+
+// case: can't tell the type of this constant from this value
+type Page[T] {
+  items: List[T]
+}
+
+let EMPTY = Page([1])
+
+fn main() {
+  print("{EMPTY.items.len()}")
+}

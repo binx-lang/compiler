@@ -190,13 +190,16 @@ fn main() {
 
 **Constants.** `let NAME = value` at the top level declares a constant of
 the module, used as `NAME` in it and as `m.NAME` elsewhere. Its value is
-restricted to literals, other constants, lists and maps of them, string
-interpolation of them, and unary and binary operators; its type is written,
-or read from the value (an empty list or map, and whole numbers too large
-for an `Int`, need it written). Constants form no cycle. No local, parameter,
+restricted to literals, `none`, other constants, enum cases, values of
+declared types, lists and maps of them, string interpolation of them, and
+unary and binary operators; its type is written, or read from the value (an
+empty list or map, `none`, a value of a generic type, and whole numbers too
+large for an `Int`, need it written). Constants form no cycle, through the
+defaults of fields either. No local, parameter,
 loop variable or binding of the module may take a constant's name, and a
-constant can't be assigned. Each use evaluates the value where it appears
-(the compiler folds it).
+constant can't be assigned. Numbers, texts and Bools are folded where they're
+used; any other value is made once, at its first use, and shared by every
+process.
 
 ```binx
 let CITY = "Montreal"
@@ -936,7 +939,7 @@ fn main() {
 
 ### 2.13 Records (`type`), enums and `Json`
 
-**Records.** `type Name { field: Type ... }` declares a record with named fields, any number of them. A value is made with its fields given, either all positionally, in declaration order (`City("Laval", 438366)`), or all by name in any order (`City(people: 438366, name: "Laval")`). Mixing is an error. A field may have a default (`city: String = "Montreal"`), a fixed value: by name, any field with a default may be left out; positionally, the last fields may be, when every field left out has a default. Leaving a field out is the same as giving its default. `r.field` reads a field. `r.field = v` and compound assignments need the root variable to be a `var`. A record type must not contain itself through non-optional record fields (`type `Node` contains itself, so it could never be created`); `next: Node?` and `children: List[Node]` are allowed.
+**Records.** `type Name { field: Type ... }` declares a record with named fields, any number of them. A value is made with its fields given, positionally, in declaration order (`City("Laval", 438366)`), by name in any order (`City(people: 438366, name: "Laval")`), or the first ones positionally and the rest by name (`City("Laval", people: 438366)`). A value without a name after a named one is an error (`the values with a name come last`), and so is a field given twice. A field may have a default (`city: String = "Montreal"`), a fixed value: by name, any field with a default may be left out; positionally, the last fields may be, when every field left out has a default. Leaving a field out is the same as giving its default. `r.field` reads a field. `r.field = v` and compound assignments need the root variable to be a `var`. A record type must not contain itself through non-optional record fields (`type `Node` contains itself, so it could never be created`); `next: Node?` and `children: List[Node]` are allowed.
 
 **Enums.** `enum Name { Case ... Case(field: Type, ...) }` declares a type whose values are one of its cases. A case with fields is made like a record (`Card("4242", 1250)`, or with names). A case without fields is written as a bare name (`Cash`, or `module.Cash`). Case names share the module's namespace with types and functions. An enum may refer to itself in a case's fields, as long as at least one of its cases can be made without a value of the enum (directly or through records): otherwise no value could ever be created, and it is an error (`` every case of `Chain` needs a `Chain` value, so none could ever be created``).
 
@@ -1762,6 +1765,7 @@ If a crashed process was expected to send something, its receivers may wait fore
 | `p.wait()` | waits until `p` ends; gives `Finished`, `Crashed(message)` or `Stopped(reason)` (`process.Exit`). Any number of processes may wait; a process that ended long ago answers at once |
 | `p.wait_within(ms)` | as `wait`, or `none` after `ms` milliseconds (the process keeps running) |
 | `p.watch(ch)` | sends the `Exit` on `ch` once `p` ends |
+| `p.watch_as(who, ch)` | sends `Exited(who, how)` on `ch` once `p` ends, `how` being its `Exit` |
 | `p.stop()`, `p.stop_with(reason)` | asks `p` to stop; `wait` then gives `Stopped(reason)` (`asked to stop` by default). Stopping an ended process does nothing |
 | `process.current()` | the calling process |
 | `process.link(p)` | links the caller and `p`: if either crashes or is stopped, the other is stopped with `a linked process crashed: ...`; a normal finish stops nobody |

@@ -1363,10 +1363,12 @@ fn lower_methods_and_consts(prog: &mut Program, checked: &Checked, next_id: &mut
         *next_id += 1;
         Expr { id, kind, span }
     };
+    let mut renamed: HashMap<usize, usize> = HashMap::new();
     crate::ast::each_expr_mut(prog, &mut |e| {
         if !consts.contains(&e.id) {
             return;
         }
+        let old = e.id;
         let span = e.span;
         e.kind = match std::mem::replace(&mut e.kind, ExprKind::None) {
             ExprKind::Var(name) => ExprKind::Call {
@@ -1388,7 +1390,12 @@ fn lower_methods_and_consts(prog: &mut Program, checked: &Checked, next_id: &mut
         };
         // A new id: the call gets its own entries when checked again.
         e.id = fresh(ExprKind::None, span).id;
+        renamed.insert(old, e.id);
     });
+    // `assert_eq(DAYS, ["mon"])`: its message still knows its copy of `DAYS`.
+    let now = |id: usize| renamed.get(&id).copied().unwrap_or(id);
+    let twins = std::mem::take(&mut prog.twins);
+    prog.twins = twins.into_iter().map(|(c, o)| (now(c), now(o))).collect();
     let calls: HashSet<usize> = checked.var_calls.iter().copied().collect();
     if !calls.is_empty() {
         for f in &mut prog.funcs {
@@ -1833,6 +1840,9 @@ pub enum Fix {
     Delete(Vec<Span>),
     /// Delete the `import` line naming this module.
     DeleteImport(Span),
+    /// Delete this name from the braces of its `import` line, and the line
+    /// when no name is left.
+    DeleteName(Span),
     /// Rename the variable (its value has a call that must still run, or
     /// could stop the program).
     Rename { span: Span, to: String },
@@ -2682,8 +2692,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                     c.unused.push(Unused {
                         module: module.clone(),
                         diag: Diag::new(format!("module `{m}` is imported but never used"), *span)
-                            .help(format!("remove `{m}` from the braces of the `import` line")),
-                        fix: Fix::Manual,
+                            .help(format!("remove `{m}` from the braces of the `import` line (`binx check --fix` can do this)")),
+                        fix: Fix::DeleteName(*span),
                     });
                     continue;
                 }
@@ -2703,9 +2713,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         c.unused.push(Unused {
             module: module.clone(),
             diag: Diag::new(format!("`{name}` is imported but never used"), *span).help(format!(
-                "remove `{name}` from the braces of the `import` line"
+                "remove `{name}` from the braces of the `import` line (`binx check --fix` can do this)"
             )),
-            fix: Fix::Manual,
+            fix: Fix::DeleteName(*span),
         });
     }
     // Whole numbers too large for an Int that didn't become Decimals.
@@ -2721,7 +2731,10 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
             ));
         }
     }
-    let unused = std::mem::take(&mut c.unused);
+    // An arm with several patterns is checked once per pattern: say it once.
+    let mut unused = std::mem::take(&mut c.unused);
+    let mut said = HashSet::new();
+    unused.retain(|u| said.insert((u.diag.span, u.diag.msg.clone())));
     Ok(Checked {
         asked: std::mem::take(&mut c.asked),
         used_imports: used,
@@ -4308,6 +4321,14 @@ impl Checker {
                 .help(
                     "a `Json` parameter accepts any value and receives it as JSON text (a String)",
                 )),
+                // The type of a constant, worked out in consts.rs.
+                n if n.starts_with(ABSOLUTE) => {
+                    let key = &n[ABSOLUTE.len_utf8()..];
+                    Ok(match self.enum_ids.get(key) {
+                        Some(&id) => Type::Enum(id),
+                        None => Type::Struct(self.struct_ids[key]),
+                    })
+                }
                 "Int" => Ok(Type::Int),
                 "Float" => Ok(Type::Float),
                 "Decimal" => Ok(Type::Decimal),
@@ -4366,6 +4387,7 @@ impl Checker {
                     }
                     let d = Diag::new(format!("unknown type `{other}`"), *span);
                     Err(match other {
+                        "process.Process" => d.help("it's written without the module: `Process`"),
                         "int" | "integer" | "i64" | "number" => d.help("did you mean `Int`?"),
                         "bool" | "boolean" => d.help("did you mean `Bool`?"),
                         "string" | "str" => d.help("did you mean `String`?"),
@@ -6004,6 +6026,13 @@ impl Checker {
                             "to use the value it's called on, give it `self` first: `fn {f}(self)`; without it, `{f}` is a function of the type"
                         )));
                     }
+                    if FAILURE_KINDS.contains(&name.as_str()) {
+                        return Err(Diag::new(
+                            format!("`{name}` is a kind of failure: look at it with `match`"),
+                            e.span,
+                        )
+                        .help(format!("`match e.kind {{ {name} -> ...  _ -> ... }}`, or handle only that kind where it happens: `find(id) catch {name} {{ ... }}`")));
+                    }
                     let known = match name.as_str() {
                         "True" => Some("BinX writes `true` in lowercase"),
                         "False" => Some("BinX writes `false` in lowercase"),
@@ -7084,12 +7113,14 @@ impl Checker {
                         };
                         // A method with types of its own: `page.map(...)`.
                         let of = match &rt {
-                            Type::Struct(sid) => Some(&self.structs[*sid].name),
-                            Type::Enum(eid) => Some(&self.enums[*eid].name),
-                            _ => None,
+                            Type::Struct(sid) => format!("{}$", self.structs[*sid].name),
+                            Type::Enum(eid) => format!("{}$", self.enums[*eid].name),
+                            // `worker.watch_as(5, ended)`
+                            Type::Proc if self.imports_as("process") => "process.".into(),
+                            _ => String::new(),
                         };
-                        let generic = of
-                            .map(|of| format!("{of}${name}"))
+                        let generic = Some(format!("{of}{name}"))
+                            .filter(|_| !of.is_empty())
                             .filter(|k| found.is_none() && self.templates.funcs.contains_key(k));
                         let found = match generic {
                             Some(k) => {
@@ -7137,7 +7168,7 @@ impl Checker {
                                     "Map methods: len, has, remove, keys, values".to_string()
                                 }
                                 Type::Chan(_) => {
-                                    "Channel methods: send, receive, close".to_string()
+                                    "Channel methods: send, send_within, receive, receive_within, close".to_string()
                                 }
                                 Type::Proc => "`import process` for `wait` and `watch`".to_string(),
                                 _ => self.no_method_help(&rt, name),
@@ -7405,6 +7436,21 @@ impl Checker {
                 .help(format!("say so: `{owner}.{bare}(...)`")));
             }
             if let Some((owner, _)) = owner {
+                // `time.unix(5)`: the module may have a function for it.
+                let ends = format!("_{bare}");
+                let meant = self
+                    .sigs
+                    .keys()
+                    .filter_map(|k| k.strip_prefix(&format!("{module}.")))
+                    .filter(|n| n.ends_with(&ends) && !n.contains(['.', '$']))
+                    .min();
+                if let Some(meant) = meant.filter(|_| !args.is_empty()) {
+                    return Err(Diag::new(
+                        format!("`{bare}` is a method of `{owner}`, not a function"),
+                        name_span,
+                    )
+                    .help(format!("did you mean `{module}.{meant}(...)`?")));
+                }
                 let first = args
                     .first()
                     .and_then(|a| short_text(&a.value))
@@ -7505,6 +7551,37 @@ impl Checker {
                 let shown = format!("{}.{}", m.owner, m.name);
                 let mut ps = vec!["self".to_string()];
                 ps.extend(params[1..].iter().map(|p| self.tn(p)));
+                // `db.execute("... {id}")`: others take the values like that.
+                let in_text = args.first().is_some_and(|a| match &a.value.kind {
+                    ExprKind::Interp(parts) => {
+                        parts.iter().any(|p| matches!(p, InterpPart::Expr(_)))
+                    }
+                    _ => false,
+                });
+                if in_text && params.len() == given + 1 {
+                    let family = &key[..key.len() - m.name.len()];
+                    let mut others: Vec<&str> = self
+                        .takes_values
+                        .keys()
+                        .filter_map(|k| k.strip_prefix(family))
+                        .filter(|n| !n.contains(['.', '$']))
+                        .collect();
+                    others.sort_unstable();
+                    if !others.is_empty() {
+                        return Err(Diag::new(
+                            format!("`{shown}` takes its values in a list, not inside the text"),
+                            e.span,
+                        )
+                        .help(format!(
+                            "these take them inside the text, and send them apart: {}",
+                            others
+                                .iter()
+                                .map(|n| format!("`{n}`"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )));
+                    }
+                }
                 return Err(Diag::new(
                     format!(
                         "`{shown}` takes {} argument(s), but {} were given",
@@ -8520,7 +8597,8 @@ impl Checker {
         let name = self.structs[sid].name.clone();
         let named = args.iter().filter(|a| a.name.is_some()).count();
         if named != 0 && named != args.len() {
-            return Err(Diag::new("use either all named arguments or none", span).help("name every field, like User(name: \"Ana\", age: 31), or none, like User(\"Ana\", 31)"));
+            return Err(Diag::new("the values with a name come last", span)
+                .help("first the ones in order, then the named ones: `User(\"Ana\", age: 31)`"));
         }
         if named > 0 && args.len() < fields.len() {
             let missing: Vec<&str> = fields
@@ -8561,28 +8639,13 @@ impl Checker {
                 )));
             }
         }
-        if args.len() != fields.len() {
-            let list: Vec<_> = fields.iter().map(|(n, _)| n.as_str()).collect();
-            return Err(Diag::new(
-                format!(
-                    "`{name}` has {} field(s), but {} value(s) were given",
-                    fields.len(),
-                    args.len()
-                ),
-                span,
-            )
-            .help(format!(
-                "give every field a value: {name}({}); fields with a default can be left out: the last ones, or any when the others are named",
-                list.iter()
-                    .map(|n| format!("{n}: ..."))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )));
-        }
+        // Which field each value is for: a wrong name is said before a wrong count.
         let mut seen = vec![false; fields.len()];
+        let mut places = Vec::new();
         for (i, a) in args.iter().enumerate() {
             let fi = match &a.name {
-                None => i,
+                None if i < fields.len() => i,
+                None => break,
                 Some((n, s)) => match fields.iter().position(|(f, _)| f == n) {
                     Some(fi) => fi,
                     None => {
@@ -8607,6 +8670,27 @@ impl Checker {
                 .help("give each field one value"));
             }
             seen[fi] = true;
+            places.push(fi);
+        }
+        if args.len() != fields.len() {
+            let list: Vec<_> = fields.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(Diag::new(
+                format!(
+                    "`{name}` has {} field(s), but {} value(s) were given",
+                    fields.len(),
+                    args.len()
+                ),
+                span,
+            )
+            .help(format!(
+                "give every field a value: {name}({}); fields with a default can be left out: the last ones, or any when the others are named",
+                list.iter()
+                    .map(|n| format!("{n}: ..."))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        for (a, fi) in args.iter().zip(places) {
             self.coerce(
                 &a.value,
                 &fields[fi].1,
@@ -9025,7 +9109,10 @@ impl Checker {
                 _ => false,
             };
             if !ok {
-                if let Pattern::Case(name, _) = &arm.pat {
+                if let Pattern::Case(name, binds) = &arm.pat {
+                    if let Some(d) = the_rest(name, binds, scrut, arm.pat_span) {
+                        return Err(d);
+                    }
                     return Err(Diag::new(
                         format!("`{name}` cannot match a value of type {}", self.tn(&st)),
                         arm.pat_span,
@@ -9043,6 +9130,14 @@ impl Checker {
                 } else {
                     d
                 });
+            }
+            if let (Pattern::Case(name, binds), Type::Enum(eid)) = (&arm.pat, &st) {
+                let cases = &self.enums[*eid].cases;
+                if !cases.iter().any(|&s| self.structs[s].name == *name) {
+                    if let Some(d) = the_rest(name, binds, scrut, arm.pat_span) {
+                        return Err(d);
+                    }
+                }
             }
             if let Some(d) = never_runs(&arms[..i], arm) {
                 return Err(d);
@@ -9168,6 +9263,22 @@ fn json_help(bad: &str) -> String {
         "JSON works with Int, Bool, String, lists, optionals and your own types made of those"
             .into()
     }
+}
+
+/// `v -> ...` in a `match`: other languages give a name to everything else.
+fn the_rest(name: &str, binds: &[String], scrut: &Expr, at: Span) -> Option<Diag> {
+    let plain = binds.is_empty() && !matches!(name, "ok" | "err" | "some");
+    if !plain || !name.starts_with(|c: char| c.is_lowercase()) {
+        return None;
+    }
+    let value = match &scrut.kind {
+        ExprKind::Var(v) => format!(", and the value itself is still `{v}`"),
+        _ => format!("; to use the value there, keep it first: `let {name} = ...`"),
+    };
+    Some(
+        Diag::new(format!("`{name}` is not a pattern"), at)
+            .help(format!("everything else is `_ -> ...`{value}")),
+    )
 }
 
 fn no_named(args: &[Arg]) -> R<()> {

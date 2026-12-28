@@ -3,7 +3,8 @@
 //! A type built by name can leave out the fields that have a default:
 //! `Order(total: 1200)` gives `city` its default. Built in order (without
 //! names), the fields at the end can be left out when all of them have a
-//! default: `Response(200, "saved")`. So a type can get a new field, with a
+//! default: `Response(200, "saved")`. The first in order and others by name
+//! works too: `Order(5, city: "Laval")`. So a type can get a new field, with a
 //! default and at the end, without breaking the code that builds it.
 //!
 //! A default is a fixed value, the same every time: literals, constants,
@@ -41,8 +42,11 @@ pub fn is_hidden(name: &str) -> bool {
 pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     // (module, type) -> its fields in order, with whether each has a default.
     let mut types: HashMap<(String, String), Vec<(String, bool)>> = HashMap::new();
-    let mut any = false;
     for t in &prog.types {
+        for c in t.cases.iter().flatten() {
+            let fields = c.fields.iter().map(|f| (f.name.clone(), false));
+            types.insert((t.module.clone(), c.name.clone()), fields.collect());
+        }
         if t.cases.is_some() {
             continue;
         }
@@ -51,34 +55,13 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
             .iter()
             .map(|f| (f.name.clone(), f.default.is_some()))
             .collect();
-        any |= fields.iter().any(|(_, d)| *d);
         types.insert((t.module.clone(), t.name.clone()), fields);
-    }
-    if !any {
-        return Ok(());
     }
 
     // What a default may name: the module's constants, types and enum cases.
-    let mut fixed_names: HashSet<(String, String)> = HashSet::new();
-    let mut builders: HashSet<(String, String)> = HashSet::new();
+    let (mut fixed_names, builders) = cases_and_types(prog);
     for c in &prog.consts {
         fixed_names.insert((c.module.clone(), c.name.clone()));
-    }
-    for t in &prog.types {
-        match &t.cases {
-            Some(cases) => {
-                for c in cases {
-                    if c.fields.is_empty() {
-                        fixed_names.insert((t.module.clone(), c.name.clone()));
-                    } else {
-                        builders.insert((t.module.clone(), c.name.clone()));
-                    }
-                }
-            }
-            None => {
-                builders.insert((t.module.clone(), t.name.clone()));
-            }
-        }
     }
     let scope = Scope {
         fixed: &fixed_names,
@@ -129,9 +112,15 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     // The left-out fields, added to each construction by name.
     let imports = prog.imports.clone();
     let aliases = prog.aliases.clone();
-    for func in &mut prog.funcs {
-        let module = func.module.clone();
-        each_expr_in_mut(&mut func.body, &mut |e: &mut Expr| {
+    let mut consts: Vec<(String, Block)> = Vec::new();
+    for c in &prog.consts {
+        let kind = StmtKind::Expr(c.value.clone());
+        let span = c.value.span;
+        consts.push((c.module.clone(), vec![Stmt { kind, span }]));
+    }
+    let bodies = prog.funcs.iter_mut().map(|f| (&f.module, &mut f.body));
+    for (module, body) in bodies.chain(consts.iter_mut().map(|(m, b)| (&*m, b))) {
+        each_expr_in_mut(body, &mut |e: &mut Expr| {
             let span = e.span;
             match &mut e.kind {
                 ExprKind::Call { name, args, .. } => {
@@ -154,7 +143,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                     let ExprKind::Var(written) = &recv.kind else {
                         return;
                     };
-                    let Some(target) = module_of(written, &module, &imports, &aliases) else {
+                    let Some(target) = module_of(written, module, &imports, &aliases) else {
                         return;
                     };
                     if let Some(fields) = types.get(&(target, name.clone())) {
@@ -181,8 +170,36 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
             }
         });
     }
+    for (c, (_, mut body)) in prog.consts.iter_mut().zip(consts) {
+        if let Some(StmtKind::Expr(value)) = body.pop().map(|s| s.kind) {
+            c.value = value;
+        }
+    }
     Ok(())
 }
+
+/// What a fixed value is made of besides literals, as (module, name): the
+/// enum cases without fields, and what builds a value (types, other cases).
+pub fn cases_and_types(prog: &Program) -> (Names, Names) {
+    let (mut plain, mut builders) = (Names::new(), Names::new());
+    for t in &prog.types {
+        let Some(cases) = &t.cases else {
+            builders.insert((t.module.clone(), t.name.clone()));
+            continue;
+        };
+        for c in cases {
+            let names = if c.fields.is_empty() {
+                &mut plain
+            } else {
+                &mut builders
+            };
+            names.insert((t.module.clone(), c.name.clone()));
+        }
+    }
+    (plain, builders)
+}
+
+pub type Names = HashSet<(String, String)>;
 
 /// Adds the default of each defaulted field `args` leaves out: any of them
 /// when the construction is by name (or has no values at all), those at the
@@ -195,6 +212,15 @@ fn fill(
     next_id: &mut usize,
     make: impl Fn(usize, String) -> Expr,
 ) {
+    // Some in order, then others by name, `Order(5, city: "Laval")`, as PHP
+    // has it: the first ones get their names here.
+    if let Some(k) = args.iter().position(|a| a.name.is_some()) {
+        if k <= fields.len() && args[k..].iter().all(|a| a.name.is_some()) {
+            for (a, (field, _)) in args[..k].iter_mut().zip(fields) {
+                a.name = Some((field.clone(), a.value.span));
+            }
+        }
+    }
     if !fields.iter().any(|(_, d)| *d) {
         return;
     }
@@ -234,7 +260,7 @@ fn fill(
 }
 
 /// The module `written` names inside `module`, if it's one of its imports.
-fn module_of(
+pub fn module_of(
     written: &str,
     module: &str,
     imports: &HashMap<String, Vec<String>>,

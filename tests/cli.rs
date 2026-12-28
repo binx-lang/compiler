@@ -407,6 +407,81 @@ fn main() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Names listed in an import's braces: `--fix` takes out the unused ones,
+/// and the whole line when none is left.
+#[test]
+fn check_fix_names_in_braces() {
+    let d = temp("fixnames");
+    fs::create_dir_all(d.join("models")).unwrap();
+    for (file, name) in [("order", "Order"), ("line", "Line"), ("city", "City")] {
+        fs::write(
+            d.join(format!("models/{file}.bx")),
+            format!("type {name} {{\n  id: Int\n}}\n"),
+        )
+        .unwrap();
+    }
+    fs::create_dir_all(d.join("tools")).unwrap();
+    for file in ["paint", "print", "tape"] {
+        fs::write(
+            d.join(format!("tools/{file}.bx")),
+            "fn use_it() -> Int {\n  1\n}\n",
+        )
+        .unwrap();
+    }
+    let fixed = |imports: &str, uses: &str| {
+        let main = format!("{imports}\nfn main() {{\n  print(\"{{{uses}}}\")\n}}\n");
+        fs::write(d.join("app.bx"), &main).unwrap();
+        let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+        let now = fs::read_to_string(d.join("app.bx")).unwrap();
+        let end = now.find("fn main").unwrap();
+        (o.status.success(), now[..end].to_string(), err(&o))
+    };
+    let two = "Line(1).id + City(2).id";
+    for (imports, uses, want) in [
+        (
+            "import models.{Order, Line, City}\n",
+            two,
+            "import models.{Line, City}\n\n",
+        ),
+        (
+            "import models.{Line, Order, City}\n",
+            two,
+            "import models.{Line, City}\n\n",
+        ),
+        (
+            "import models.{Line, City, Order}\n",
+            two,
+            "import models.{Line, City}\n\n",
+        ),
+        (
+            "import models.{Order, Line, City}\n",
+            "Line(1).id",
+            "import models.{Line}\n\n",
+        ),
+        ("import models.{Order, City}\n", "1", ""),
+        (
+            "import models.{\n  Order,\n  Line,\n  City\n}\n",
+            two,
+            "import models.{\n  Line,\n  City\n}\n\n",
+        ),
+        (
+            "import tools.{paint, tape, print}\n",
+            "tape.use_it()",
+            "import tools.{tape}\n\n",
+        ),
+    ] {
+        let (ok, now, said) = fixed(imports, uses);
+        assert!(ok, "{imports}{said}");
+        assert_eq!(now, want, "{imports}");
+    }
+    // Whose comment is it? That one is left to the person.
+    let list = "import models.{\n  Order, // the old one\n  Line,\n  City\n}\n";
+    let (ok, now, said) = fixed(list, two);
+    assert!(!ok && said.contains("remove `Order`"), "{said}");
+    assert_eq!(now, format!("{list}\n"));
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// A package's module and its test file have no `main`: `--fix` checks them
 /// as `binx check` does (through a wrapper, or with the tests' `main`), and
 /// never writes either.

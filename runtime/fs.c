@@ -1529,6 +1529,27 @@ static int64_t seek_to(File *f, int64_t pos) {
     return 1;
 }
 
+// file.position: how many bytes from the file's start the next read or write
+// is; -1 on failure.
+int64_t bx_fs_position(int64_t fd) {
+    clear_err();
+    File *f = file_of(fd, -1);
+    if (!f) return -1;
+    int64_t at = -1;
+    if (f->gz) {
+        set_err_text("a gzip file has no positions: it can only be read from its start", 64);
+    } else {
+        // What's written to the end goes there, wherever the system stands.
+        int to_end = f->writing && (fcntl(f->fd, F_GETFL) & O_APPEND);
+        at = (int64_t)lseek(f->fd, 0, to_end ? SEEK_END : SEEK_CUR);
+        if (at < 0) set_errno("find the position in", f->path, errno);
+        else if (f->writing) at += (int64_t)f->len; // not handed over yet
+        else at -= (int64_t)(f->len - f->pos);      // read ahead
+    }
+    file_done(f);
+    return at;
+}
+
 int64_t bx_fs_seek(int64_t fd, int64_t pos) {
     clear_err();
     File *f = file_of(fd, 0);

@@ -3104,9 +3104,18 @@ impl Parser {
                     self.span(),
                 ));
             }
-            let pat_start = self.span();
-            let pat = self.pattern()?;
-            let pat_span = pat_start.to(self.prev_span());
+            // One pattern, or several with the same answer: `"sat", "sun" ->`.
+            let mut pats = Vec::new();
+            loop {
+                let pat_start = self.span();
+                let pat = self.pattern()?;
+                pats.push((pat, pat_start.to(self.prev_span())));
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+                self.skip_newlines();
+            }
+            self.several_patterns(&pats)?;
             self.expect(Tok::Arrow, "after the pattern")?;
             let body = if self.at(&Tok::LBrace) {
                 let b = self.braced_block("this arm")?;
@@ -3122,13 +3131,82 @@ impl Parser {
                 body
             };
             self.eat(&Tok::Comma);
-            arms.push(Arm {
-                pat,
-                pat_span,
-                body,
-            });
+            // Each pattern gets an arm of its own, with a copy of the body:
+            // nothing after the parser knows that they were written together.
+            let last = pats.len() - 1;
+            for (i, (pat, pat_span)) in pats.into_iter().enumerate() {
+                let body = if i < last {
+                    self.copy_of(&body)
+                } else {
+                    body.clone()
+                };
+                arms.push(Arm {
+                    pat,
+                    pat_span,
+                    body,
+                });
+            }
         }
         Ok(arms)
+    }
+
+    /// Several patterns in one arm can't give names: which value would the
+    /// name have?
+    fn several_patterns(&self, pats: &[(Pattern, Span)]) -> R<()> {
+        if matches!(self.peek(), Tok::Pipe) {
+            return Err(
+                Diag::new("several patterns are separated by commas", self.span())
+                    .help("write `\"sat\", \"sun\" -> ...`"),
+            );
+        }
+        if let (Some((Pattern::Case(name, binds), at)), Tok::Dot) = (pats.last(), self.peek()) {
+            if binds.is_empty() {
+                return Err(Diag::new(
+                    format!("a `match` names a case without `{name}.`"),
+                    at.to(self.span()),
+                )
+                .help("write only the case: `Circle(r) -> ...`. The value says which enum it is"));
+            }
+        }
+        if pats.len() < 2 {
+            return Ok(());
+        }
+        for (pat, at) in pats {
+            let name = match pat {
+                Pattern::Some(n) if n != "_" => Some(n),
+                Pattern::Case(_, binds) => binds.iter().find(|b| *b != "_"),
+                _ => None,
+            };
+            if let Some(n) = name {
+                return Err(Diag::new(
+                    format!("`{n}` would have a value only for one of these patterns"),
+                    *at,
+                )
+                .help("write `_` for the values you don't need, or give this pattern an arm of its own"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The same code again, its expressions with numbers of their own.
+    fn copy_of(&mut self, body: &Block) -> Block {
+        let mut copy = body.clone();
+        let mut ids = std::collections::HashMap::new();
+        let (next, depths, first) = (&mut self.next_id, &mut self.depths, self.first_id);
+        each_expr_in_mut(&mut copy, &mut |e| {
+            e.id = *ids.entry(e.id).or_insert_with(|| {
+                depths.push(depths[e.id - first]); // as deep as the original
+                *next += 1;
+                *next - 1
+            });
+        });
+        let known: Vec<(usize, usize)> = self
+            .twins
+            .iter()
+            .filter_map(|(c, o)| Some((*ids.get(c)?, *ids.get(o)?)))
+            .collect();
+        self.twins.extend(known);
+        copy
     }
 
     /// After an arm's `}`: a new line, a `,`, or the match's `}`.

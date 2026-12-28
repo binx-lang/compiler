@@ -2002,15 +2002,9 @@ impl Vm {
             // Wake sleepers whose time has come.
             if !self.sleepers.is_empty() {
                 let t = (self.now)();
-                let mut i = 0;
-                while i < self.sleepers.len() {
-                    if self.sleepers[i].0 <= t {
-                        let (_, pid) = self.sleepers.swap_remove(i);
-                        if self.procs[pid].is_some() {
-                            self.ready.push_back(pid);
-                        }
-                    } else {
-                        i += 1;
+                for (_, pid) in take_due(&mut self.sleepers, t, |s| s.0) {
+                    if self.procs[pid].is_some() {
+                        self.ready.push_back(pid);
                     }
                 }
             }
@@ -2018,22 +2012,16 @@ impl Vm {
             // waiters, and run again (they find no message and give none).
             if !self.timers.is_empty() {
                 let t = (self.now)();
-                let mut i = 0;
-                while i < self.timers.len() {
-                    if self.timers[i].0 <= t {
-                        let (_, pid, c) = self.timers.swap_remove(i);
-                        let ch = &mut self.chans[c];
-                        if let Some(k) = ch.waiters.iter().position(|&w| w == pid) {
-                            ch.waiters.remove(k);
-                            self.ready.push_back(pid);
-                        }
-                        // send_within: the same, among those waiting for room.
-                        if let Some(k) = ch.senders.iter().position(|&(_, w)| w == pid) {
-                            ch.senders.remove(k);
-                            self.ready.push_back(pid);
-                        }
-                    } else {
-                        i += 1;
+                for (_, pid, c) in take_due(&mut self.timers, t, |w| w.0) {
+                    let ch = &mut self.chans[c];
+                    if let Some(k) = ch.waiters.iter().position(|&w| w == pid) {
+                        ch.waiters.remove(k);
+                        self.ready.push_back(pid);
+                    }
+                    // send_within: the same, among those waiting for room.
+                    if let Some(k) = ch.senders.iter().position(|&(_, w)| w == pid) {
+                        ch.senders.remove(k);
+                        self.ready.push_back(pid);
                     }
                 }
             }
@@ -3086,6 +3074,20 @@ fn binop(op: BinOp, l: V, r: V) -> Result<V, &'static str> {
         },
         _ => unreachable!(),
     })
+}
+
+/// Takes out what is due at `now`: the earliest first, and those due together
+/// in the order they came.
+fn take_due<T>(waiting: &mut Vec<T>, now: i64, at: impl Fn(&T) -> i64) -> Vec<T> {
+    if !waiting.iter().any(|w| at(w) <= now) {
+        return Vec::new();
+    }
+    let (mut due, later): (Vec<T>, Vec<T>) = std::mem::take(waiting)
+        .into_iter()
+        .partition(|w| at(w) <= now);
+    *waiting = later;
+    due.sort_by_key(|w| at(w));
+    due
 }
 
 /// A Float as BinX writes it (runtime/float.c, bx_fmt_float: the same rule).

@@ -54,3 +54,12 @@ fn main() -> ! {
   let db = sqlite.open("shop.db")
   let _ = db.exec("delete from orders where id = ?")
 }
+
+// case: `Conn.execute` takes its values in a list, not inside the text
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let id = 5
+  let _ = db.execute("delete from orders where id = {id}")
+}

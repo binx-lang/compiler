@@ -374,6 +374,27 @@ error: the SQL has a `?`, but `exec` got no list of values
   = help: put the value where it goes, `where city = {city}`, or give the list after the SQL
 ```
 
+### `Conn.execute` takes its values in a list, not inside the text
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let id = 5
+  let _ = db.execute("delete from orders where id = {id}")
+}
+```
+
+```text
+error: `Conn.execute` takes its values in a list, not inside the text
+ --> app.bx:6:11
+  |
+6 |   let _ = db.execute("delete from orders where id = {id}")
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: these take them inside the text, and send them apart: `exec`, `insert`, `one`, `query`
+```
+
 ## Types and functions
 
 ### this number doesn't fit in a Decimal
@@ -2551,6 +2572,143 @@ error: this arm never runs
   = help: the same value is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`
 ```
 
+### `other` is not a pattern
+
+```binx
+enum Pay {
+  Cash
+  Card(last: String)
+}
+
+fn main() {
+  let p = Cash
+  match p {
+    Cash -> print("cash")
+    other -> print("{other}")
+  }
+}
+```
+
+```text
+error: `other` is not a pattern
+  --> app.bx:10:5
+   |
+10 |     other -> print("{other}")
+   |     ^^^^^
+   = help: everything else is `_ -> ...`, and the value itself is still `p`
+```
+
+### `n` is not a pattern
+
+```binx
+fn main() {
+  match 2 + 3 {
+    1 -> print("one")
+    n -> print("{n}")
+  }
+}
+```
+
+```text
+error: `n` is not a pattern
+ --> app.bx:4:5
+  |
+4 |     n -> print("{n}")
+  |     ^
+  = help: everything else is `_ -> ...`; to use the value there, keep it first: `let n = ...`
+```
+
+### a `match` names a case without `shop.`
+
+```binx
+import shop
+
+fn name(p: shop.Pay) -> String {
+  match p {
+    shop.Cash -> "cash"
+    _ -> "card"
+  }
+}
+
+fn main() {
+  print(name(shop.Cash))
+}
+```
+
+```text
+error: a `match` names a case without `shop.`
+ --> app.bx:5:5
+  |
+5 |     shop.Cash -> "cash"
+  |     ^^^^^
+  = help: write only the case: `Circle(r) -> ...`. The value says which enum it is
+```
+
+### several patterns are separated by commas
+
+```binx
+fn main() {
+  match "sat" {
+    "sat" | "sun" -> print("weekend")
+    _ -> print("a day")
+  }
+}
+```
+
+```text
+error: several patterns are separated by commas
+ --> app.bx:3:11
+  |
+3 |     "sat" | "sun" -> print("weekend")
+  |           ^
+  = help: write `"sat", "sun" -> ...`
+```
+
+### `last` would have a value only for one of these patterns
+
+```binx
+enum Pay {
+  Cash
+  Card(last: String)
+}
+
+fn main() {
+  let p = Cash
+  match p {
+    Card(last), Cash -> print(last)
+  }
+}
+```
+
+```text
+error: `last` would have a value only for one of these patterns
+ --> app.bx:9:5
+  |
+9 |     Card(last), Cash -> print(last)
+  |     ^^^^^^^^^^
+  = help: write `_` for the values you don't need, or give this pattern an arm of its own
+```
+
+### `x` would have a value only for one of these patterns
+
+```binx
+fn main() {
+  let n = [5].first()
+  match n {
+    some(x), none -> print("{x}")
+  }
+}
+```
+
+```text
+error: `x` would have a value only for one of these patterns
+ --> app.bx:4:5
+  |
+4 |     some(x), none -> print("{x}")
+  |     ^^^^^^^
+  = help: write `_` for the values you don't need, or give this pattern an arm of its own
+```
+
 ## Values, operators and calls
 
 ### `json.decode` takes one argument: the JSON text
@@ -3377,7 +3535,7 @@ error: Channel[Int] has no method `shout`
   |
 3 |   c.shout()
   |     ^^^^^
-  = help: Channel methods: send, receive, close
+  = help: Channel methods: send, send_within, receive, receive_within, close
 ```
 
 ### Bool has no method `shout`
@@ -3674,7 +3832,7 @@ error: this produces no value to convert to JSON
   = help: JSON works with Int, Bool, String, lists, optionals and your own types made of those
 ```
 
-### use either all named arguments or none
+### the values with a name come last
 
 ```binx
 type User {
@@ -3689,12 +3847,12 @@ fn main() {
 ```
 
 ```text
-error: use either all named arguments or none
+error: the values with a name come last
  --> app.bx:7:11
   |
 7 |   let u = User(name: "Ana", 31)
   |           ^^^^^^^^^^^^^^^^^^^^^
-  = help: name every field, like User(name: "Ana", age: 31), or none, like User("Ana", 31)
+  = help: first the ones in order, then the named ones: `User("Ana", age: 31)`
 ```
 
 ### `User` has 2 field(s), but 1 value(s) were given
@@ -5321,6 +5479,125 @@ error: Truck has no method `drive`
   = help: write it inside `type Truck`: `fn drive(self) {`
 ```
 
+### field `id` is given twice
+
+```binx
+type Order {
+  id: Int
+  city: String = "Montreal"
+}
+
+fn main() {
+  let o = Order(5, id: 6)
+  print(o.city)
+}
+```
+
+```text
+error: field `id` is given twice
+ --> app.bx:7:24
+  |
+7 |   let o = Order(5, id: 6)
+  |                        ^
+  = help: give each field one value
+```
+
+### `Order` has no field `town`
+
+```binx
+type Order {
+  id: Int
+  city: String = "Montreal"
+}
+
+fn main() {
+  let o = Order(5, "Laval", town: "Longueuil")
+  print(o.city)
+}
+```
+
+```text
+error: `Order` has no field `town`
+ --> app.bx:7:29
+  |
+7 |   let o = Order(5, "Laval", town: "Longueuil")
+  |                             ^^^^
+  = help: its fields are: id, city
+```
+
+### `Invalid` is a kind of failure: look at it with `match`
+
+```binx
+fn read(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("below zero")
+  }
+  n
+}
+
+fn main() {
+  let n = read(-1) catch e {
+    if e.kind == Invalid {
+      print("no")
+    }
+    0
+  }
+  print("{n}")
+}
+```
+
+```text
+error: `Invalid` is a kind of failure: look at it with `match`
+  --> app.bx:10:18
+   |
+10 |     if e.kind == Invalid {
+   |                  ^^^^^^^
+   = help: `match e.kind { Invalid -> ...  _ -> ... }`, or handle only that kind where it happens: `find(id) catch Invalid { ... }`
+```
+
+### `unix` is a method of `Time`, not a function
+
+```binx
+import time
+
+fn main() {
+  let t = time.unix(5)
+  print("{t.unix()}")
+}
+```
+
+```text
+error: `unix` is a method of `Time`, not a function
+ --> app.bx:4:16
+  |
+4 |   let t = time.unix(5)
+  |                ^^^^
+  = help: did you mean `time.from_unix(...)`?
+```
+
+### unknown type `process.Process`
+
+```binx
+import process
+
+fn wait(p: process.Process) {
+  let _ = p.wait()
+}
+
+fn main() {
+  wait(process.self())
+}
+```
+
+```text
+error: unknown type `process.Process`
+ --> app.bx:3:12
+  |
+3 | fn wait(p: process.Process) {
+  |            ^^^^^^^^^^^^^^^
+  = help: it's written without the module: `Process`
+```
+
 ## files
 
 ### `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
@@ -6238,9 +6515,9 @@ error: `tau` is imported but never used
   |
 1 | import math.{pi, tau}
   |                  ^^^
-  = help: remove `tau` from the braces of the `import` line
+  = help: remove `tau` from the braces of the `import` line (`binx check --fix` can do this)
 
-1 piece of unused or unreachable code to fix by hand
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
 ```
 
 ### `encode` is imported from both `base64` and `json`
@@ -9578,7 +9855,7 @@ error: a constant's value must be known when the program compiles, and calling `
   |
 3 | let STARTED = time.now()
   |               ^^^^^^^^^^
-  = help: constants hold numbers, text, true/false, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
+  = help: constants hold numbers, text, true/false, values of your own types, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
 ```
 
 ### `MAX` is a constant of this file
@@ -9776,7 +10053,7 @@ error: a constant's value must be known when the program compiles, and calling `
   |
 1 | let A = [1, 2].len()
   |         ^^^^^^^^^^^^
-  = help: constants hold numbers, text, true/false, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
+  = help: constants hold numbers, text, true/false, values of your own types, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one
 ```
 
 ### can't tell the type of this constant from a number this large (only a Decimal holds it)
@@ -9834,6 +10111,98 @@ error: `B` isn't a constant
 1 | let A = B
   |         ^
   = help: a constant can use other constants (`let B = A * 2`), not variables or functions
+```
+
+### the default of `Address.other` needs itself, without end
+
+```binx
+type Address {
+  city: String
+  other: Address? = HOME
+}
+
+let HOME = Address("Laval")
+
+fn main() {
+  print(HOME.city)
+}
+```
+
+```text
+error: the default of `Address.other` needs itself, without end
+ --> app.bx:3:3
+  |
+3 |   other: Address? = HOME
+  |   ^^^^^
+  = help: Address.other uses HOME uses Address.other: give one of them another default, like `none` or `[]`
+```
+
+### the default of `Truck.driver` needs itself, without end
+
+```binx
+type Truck {
+  driver: Driver? = Driver()
+}
+
+type Driver {
+  truck: Truck? = Truck()
+}
+
+fn main() {
+  let t = Truck()
+  print("{t == t}")
+}
+```
+
+```text
+error: the default of `Truck.driver` needs itself, without end
+ --> app.bx:2:3
+  |
+2 |   driver: Driver? = Driver()
+  |   ^^^^^^
+  = help: Truck.driver uses Driver.truck uses Truck.driver: give one of them another default, like `none` or `[]`
+```
+
+### can't tell the type of this constant from `none`
+
+```binx
+let LIMIT = none
+
+fn main() {
+  print("{LIMIT ?? 5}")
+}
+```
+
+```text
+error: can't tell the type of this constant from `none`
+ --> app.bx:1:13
+  |
+1 | let LIMIT = none
+  |             ^^^^
+  = help: write its type: `let LIMIT: Int? = none`
+```
+
+### can't tell the type of this constant from this value
+
+```binx
+type Page[T] {
+  items: List[T]
+}
+
+let EMPTY = Page([1])
+
+fn main() {
+  print("{EMPTY.items.len()}")
+}
+```
+
+```text
+error: can't tell the type of this constant from this value
+ --> app.bx:5:13
+  |
+5 | let EMPTY = Page([1])
+  |             ^^^^^^^^^
+  = help: write its type: `let FIRST: Page[Int] = Page([1, 2])`
 ```
 
 ## own_text

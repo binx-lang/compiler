@@ -184,3 +184,62 @@ fn now_is_the_computers_clock() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The interpreter (and so the playground) wakes processes in the order they
+/// are due, and those due together in the order they went to sleep. It used to
+/// move the last one into the place of each it woke: 1 6 5 4 3 2.
+#[test]
+fn the_interpreter_wakes_in_order() {
+    let dir = std::env::temp_dir().join(format!("binx-wake-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("wake.bx");
+    std::fs::write(
+        &file,
+        r#"import time
+
+fn asleep(id: Int, ch: Channel[Int]) {
+  time.sleep(20)
+  ch.send(id)
+}
+
+fn waiting(id: Int, ch: Channel[Int]) {
+  let quiet: Channel[Int] = channel()
+  let _ = quiet.receive_within(20)
+  ch.send(id)
+}
+
+fn show(ch: Channel[Int]) {
+  var line = ""
+  for _ in 0..6 {
+    line = "{line}{ch.receive() ?? 0} "
+  }
+  print(line.trim())
+}
+
+fn main() {
+  let ch: Channel[Int] = channel()
+  for id in 1..7 {
+    spawn asleep(id, ch)
+  }
+  show(ch)
+  for id in 1..7 {
+    spawn waiting(id, ch)
+  }
+  show(ch)
+}
+"#,
+    )
+    .unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("interp")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "1 2 3 4 5 6\n1 2 3 4 5 6\n",
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}

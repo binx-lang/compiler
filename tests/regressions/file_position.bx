@@ -1,0 +1,57 @@
+// native: it reads and writes files
+/*
+  `file.position()`: where the next read or write is, whatever was read ahead
+  or not handed to the system yet.
+*/
+
+import fs
+import gzip
+
+fn main() -> ! {
+  let out = fs.create("lines.txt")
+  print("{out.position()}")
+  out.write_line("Montréal")
+  print("{out.position()}")
+  for i in 0..100_000 {
+    out.write_line("line {i}")
+  }
+  let size = out.position()
+  out.close()
+  print("{size} {fs.size("lines.txt") == size}")
+
+  // Where each line starts, to come back to it.
+  let f = fs.open("lines.txt")
+  var starts: List[Int] = []
+  while true {
+    let at = f.position()
+    let line = f.read_line()
+    match line {
+      some(_) -> starts.push(at)
+      none -> break
+    }
+  }
+  print("{starts.len()} {starts[1]} {f.position() == size}")
+  f.seek(starts[90_001])
+  print(f.read_line() ?? "")
+  print("{f.position() == starts[90_002]}")
+  f.close()
+
+  // Added at the end of what's there.
+  let more = fs.open_append("lines.txt")
+  print("{more.position() == size}")
+  more.write_text("é")
+  print("{more.position() - size}")
+  more.close()
+
+  let gone = more.position() catch e {
+    print(e.message)
+    -1
+  }
+  fs.write_bytes("lines.gz", gzip.compress("text".to_bytes()))
+  let zip = fs.open("lines.gz")
+  let at = zip.position() catch e {
+    print(e.message)
+    gone
+  }
+  print("{at}")
+}

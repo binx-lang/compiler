@@ -1,9 +1,10 @@
 //! Constants: `let NAME = value` written outside functions.
 //!
 //! A constant's value must be known when the program compiles: number,
-//! text and true/false literals, lists and maps of them, arithmetic and
-//! comparisons on them, text with `{...}` parts made of them, and other
-//! constants. No calls: `let STARTED = time.now()` is an error, since that
+//! text and true/false literals, `none`, lists and maps of them, arithmetic and
+//! comparisons on them, text with `{...}` parts made of them, other
+//! constants, enum cases, and values of your own types made of all these
+//! (`let SHOP = Address("Montreal", "H2X")`). No function calls: `let STARTED = time.now()` is an error, since that
 //! is only known while the program runs.
 //!
 //! How it works: each constant becomes a hidden function `NAME$let()` that
@@ -11,8 +12,8 @@
 //! and the checker turns each use of `NAME` (or `module.NAME`) into a call
 //! of it, after checking the name isn't a local variable. Once everything is
 //! checked, `inline` puts a number, a text or true/false in place of the
-//! call, so a constant costs what its value costs; lists, maps and the rest
-//! stay calls.
+//! call, so a constant costs what its value costs; for lists, maps and the
+//! rest it's made at the first use and kept (kept_constant in codegen.rs).
 //!
 //! The rules that keep one name with one meaning:
 //! - a constant's name can't also be a function or type of its module, or
@@ -24,8 +25,10 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::check::{symbol, Callee, Checked, Type};
+use crate::check::{qualify, symbol, Callee, Checked, Type};
+use crate::defaults::Names;
 use crate::diag::{Diag, Span};
+use crate::generics::ABSOLUTE;
 
 /// The hidden function holding constant `name`.
 pub fn hidden(name: &str) -> String {
@@ -124,7 +127,7 @@ fn value(e: &Expr, bodies: &HashMap<String, &Expr>, chk: &Checked) -> Option<Exp
 /// Checks the program's constants and adds their hidden functions.
 pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
     if prog.consts.is_empty() {
-        return Ok(());
+        return endless(prog);
     }
 
     // Names: unique per module, and not a function's or a type's.
@@ -155,52 +158,30 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
         }
     }
 
-    // Values: fixed when compiling, and no circles.
-    let names: HashSet<(String, String)> = seen.keys().cloned().collect();
-    let mut refs: HashMap<(String, String), Vec<((String, String), Span)>> = HashMap::new();
+    // Values: fixed when compiling.
+    let (plain, builders) = crate::defaults::cases_and_types(prog);
+    let known = Known {
+        consts: seen.keys().cloned().collect(),
+        plain,
+        builders,
+        imports: &prog.imports,
+        aliases: &prog.aliases,
+    };
     for c in &prog.consts {
-        let mut uses = Vec::new();
-        fixed(
-            &c.value,
-            &c.module,
-            &names,
-            &prog.imports,
-            &prog.aliases,
-            &mut uses,
-        )?;
-        refs.insert((c.module.clone(), c.name.clone()), uses);
-    }
-    for c in &prog.consts {
-        let start = (c.module.clone(), c.name.clone());
-        let mut path = vec![c.name.clone()];
-        circle(&start, &start, &refs, &mut path, &mut HashSet::new()).map_err(|chain| {
-            Diag::new(
-                format!("constant `{}` is defined through itself", c.name),
-                c.span,
-            )
-            .help(format!("{}: give one of them a value of its own", chain))
-        })?;
+        known.fixed(&c.value, &c.module)?;
     }
 
     // The hidden functions.
-    let mut types: HashMap<(String, String), TypeExpr> = HashMap::new();
+    // (Their types come after the circles, which would never end there.)
+    let first = prog.funcs.len();
     for c in &prog.consts {
-        let ty = match &c.ty {
-            Some(t) => t.clone(),
-            None => infer(&c.value, &c.module, prog, &mut types, &mut HashSet::new())?,
-        };
-        types.insert((c.module.clone(), c.name.clone()), ty);
-    }
-    let mut funcs = Vec::new();
-    for c in &prog.consts {
-        let ty = types[&(c.module.clone(), c.name.clone())].clone();
-        funcs.push(Func {
+        prog.funcs.push(Func {
             module: c.module.clone(),
             is_extern: false,
             name: hidden(&c.name),
             name_span: c.span,
             params: Vec::new(),
-            ret: Some(ty),
+            ret: c.ty.clone(),
             body: vec![Stmt {
                 kind: StmtKind::Expr(c.value.clone()),
                 span: c.value.span,
@@ -215,100 +196,221 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
             generics: Vec::new(),
         });
     }
-    prog.funcs.extend(funcs);
+    endless(prog)?;
+    let mut types: HashMap<(String, String), TypeExpr> = HashMap::new();
+    for (i, c) in prog.consts.iter().enumerate() {
+        if c.ty.is_none() {
+            let ty = infer(&c.value, &c.module, prog, &mut types)?;
+            prog.funcs[first + i].ret = Some(ty.clone());
+            types.insert((c.module.clone(), c.name.clone()), ty);
+        }
+    }
     Ok(())
 }
 
-/// Checks `e` is known when compiling, collecting the constants it uses.
-fn fixed(
-    e: &Expr,
-    module: &str,
-    names: &HashSet<(String, String)>,
-    imports: &HashMap<String, Vec<String>>,
-    aliases: &HashMap<String, HashMap<String, String>>,
-    uses: &mut Vec<((String, String), Span)>,
-) -> Result<(), Diag> {
-    let not_fixed = |what: &str| {
-        Diag::new(format!("a constant's value must be known when the program compiles, and {what} isn't"), e.span)
-            .help("constants hold numbers, text, true/false, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one")
-    };
-    match &e.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::BigInt
-        | ExprKind::Decimal(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_) => Ok(()),
-        ExprKind::Var(n) => {
-            let key = (module.to_string(), n.clone());
-            if names.contains(&key) {
-                uses.push((key, e.span));
-                Ok(())
-            } else {
-                Err(Diag::new(format!("`{n}` isn't a constant"), e.span)
-                    .help("a constant can use other constants (`let B = A * 2`), not variables or functions"))
-            }
-        }
-        ExprKind::Field { base, name, .. } => {
-            if let ExprKind::Var(m) = &base.kind {
-                let target = imports.get(module).filter(|l| l.contains(m)).map(|_| {
-                    aliases
-                        .get(module)
-                        .and_then(|a| a.get(m))
-                        .cloned()
-                        .unwrap_or_else(|| m.clone())
-                });
-                if let Some(t) = target {
-                    let key = (t, name.clone());
-                    if names.contains(&key) {
-                        uses.push((key, e.span));
-                        return Ok(());
-                    }
+/// What a constant's value may be made of.
+struct Known<'a> {
+    consts: Names,
+    plain: Names,
+    builders: Names,
+    imports: &'a HashMap<String, Vec<String>>,
+    aliases: &'a HashMap<String, HashMap<String, String>>,
+}
+
+impl Known<'_> {
+    /// Checks `e` is known when compiling.
+    fn fixed(&self, e: &Expr, module: &str) -> Result<(), Diag> {
+        let not_fixed = |what: &str| {
+            Diag::new(format!("a constant's value must be known when the program compiles, and {what} isn't"), e.span)
+                .help("constants hold numbers, text, true/false, values of your own types, lists and maps of them, and arithmetic on them. For a value computed while the program runs, use a function, or `let` inside one")
+        };
+        let has = |names: &Names, m: &str, n: &str| names.contains(&(m.into(), n.into()));
+        let target = |m: &str| crate::defaults::module_of(m, module, self.imports, self.aliases);
+        let args = |args: &[Arg]| args.iter().try_for_each(|a| self.fixed(&a.value, module));
+        match &e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::BigInt
+            | ExprKind::Decimal(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::None => Ok(()),
+            ExprKind::Var(n) => {
+                if has(&self.consts, module, n) || has(&self.plain, module, n) {
+                    Ok(())
+                } else {
+                    Err(Diag::new(format!("`{n}` isn't a constant"), e.span)
+                        .help("a constant can use other constants (`let B = A * 2`), not variables or functions"))
                 }
             }
-            Err(not_fixed("a field"))
+            ExprKind::Field { base, name, .. } => match &base.kind {
+                ExprKind::Var(m)
+                    if target(m).is_some_and(|t| {
+                        has(&self.consts, &t, name) || has(&self.plain, &t, name)
+                    }) =>
+                {
+                    Ok(())
+                }
+                _ => Err(not_fixed("a field")),
+            },
+            ExprKind::Unary(_, x) => self.fixed(x, module),
+            ExprKind::Binary(_, l, r) => {
+                self.fixed(l, module)?;
+                self.fixed(r, module)
+            }
+            ExprKind::List(items) => items.iter().try_for_each(|x| self.fixed(x, module)),
+            ExprKind::Map(entries) => entries.iter().try_for_each(|(k, v)| {
+                self.fixed(k, module)?;
+                self.fixed(v, module)
+            }),
+            ExprKind::Interp(parts) => parts.iter().try_for_each(|p| match p {
+                InterpPart::Expr(x) => self.fixed(x, module),
+                _ => Ok(()),
+            }),
+            // The default of a field left out (defaults.rs).
+            ExprKind::Call { name, .. } | ExprKind::Method { name, .. }
+                if crate::defaults::is_hidden(name) =>
+            {
+                Ok(())
+            }
+            ExprKind::Call { name, args: a, .. } if has(&self.builders, module, name) => args(a),
+            ExprKind::Method {
+                recv,
+                name,
+                args: a,
+                ..
+            } if matches!(&recv.kind, ExprKind::Var(m)
+                if target(m).is_some_and(|t| has(&self.builders, &t, name))) =>
+            {
+                args(a)
+            }
+            ExprKind::Call { name, .. } | ExprKind::Method { name, .. } => {
+                Err(not_fixed(&format!("calling `{name}`")))
+            }
+            _ => Err(not_fixed("this")),
         }
-        ExprKind::Unary(_, x) => fixed(x, module, names, imports, aliases, uses),
-        ExprKind::Binary(_, l, r) => {
-            fixed(l, module, names, imports, aliases, uses)?;
-            fixed(r, module, names, imports, aliases, uses)
-        }
-        ExprKind::List(items) => items
-            .iter()
-            .try_for_each(|x| fixed(x, module, names, imports, aliases, uses)),
-        ExprKind::Map(entries) => entries.iter().try_for_each(|(k, v)| {
-            fixed(k, module, names, imports, aliases, uses)?;
-            fixed(v, module, names, imports, aliases, uses)
-        }),
-        ExprKind::Interp(parts) => parts.iter().try_for_each(|p| match p {
-            InterpPart::Expr(x) => fixed(x, module, names, imports, aliases, uses),
-            _ => Ok(()),
-        }),
-        ExprKind::Call { name, .. } => Err(not_fixed(&format!("calling `{name}`"))),
-        ExprKind::Method { name, .. } => Err(not_fixed(&format!("calling `{name}`"))),
-        _ => Err(not_fixed("this")),
     }
 }
 
-/// Follows constant `at`'s references; `Err(chain)` when one leads back to `start`.
-fn circle(
-    start: &(String, String),
-    at: &(String, String),
-    refs: &HashMap<(String, String), Vec<((String, String), Span)>>,
-    path: &mut Vec<String>,
-    done: &mut HashSet<(String, String)>,
-) -> Result<(), String> {
-    for (next, _) in refs.get(at).into_iter().flatten() {
-        path.push(next.1.clone());
-        if next == start {
-            return Err(path.join(" uses "));
+/// Constants and fields' defaults that lead back to themselves: making one
+/// would never end.
+fn endless(prog: &Program) -> Result<(), Diag> {
+    let mut hidden_ones: HashMap<Name, &Func> = HashMap::new();
+    for f in &prog.funcs {
+        if is_hidden(&f.name) || crate::defaults::is_hidden(&f.name) {
+            hidden_ones.insert((f.module.clone(), f.name.clone()), f);
         }
-        if done.insert(next.clone()) {
-            circle(start, next, refs, path, done)?;
+    }
+    // What each one uses, in the order it's written.
+    let mut uses: HashMap<&Name, Vec<Name>> = HashMap::new();
+    for (key, f) in &hidden_ones {
+        let mut found = Vec::new();
+        let target =
+            |m: &str| crate::defaults::module_of(m, &f.module, &prog.imports, &prog.aliases);
+        let mut body = f.body.clone();
+        each_expr_in_mut(&mut body, &mut |e| {
+            let other = |x: &Expr| match &x.kind {
+                ExprKind::Var(m) => target(m),
+                _ => None,
+            };
+            let (module, name) = match &e.kind {
+                ExprKind::Var(n) => (Some(f.module.clone()), hidden(n)),
+                ExprKind::Field { base, name, .. } => (other(base), hidden(name)),
+                ExprKind::Call { name, .. } => (Some(f.module.clone()), name.clone()),
+                ExprKind::Method { recv, name, .. } => (other(recv), name.clone()),
+                _ => return,
+            };
+            found.extend(module.map(|m| (m, name)));
+        });
+        found.retain(|k| hidden_ones.contains_key(k));
+        uses.insert(key, found);
+    }
+    for f in &prog.funcs {
+        let start = (f.module.clone(), f.name.clone());
+        if !hidden_ones.contains_key(&start) {
+            continue;
+        }
+        let mut path = vec![shown(&start.1)];
+        if circle(&start, &start, &uses, &mut path, &mut HashSet::new()) {
+            let chain = path.join(" uses ");
+            return Err(if is_hidden(&f.name) {
+                Diag::new(
+                    format!("constant `{}` is defined through itself", path[0]),
+                    f.name_span,
+                )
+                .help(format!("{chain}: give one of them a value of its own"))
+            } else {
+                Diag::new(
+                    format!("the default of `{}` needs itself, without end", path[0]),
+                    f.name_span,
+                )
+                .help(format!(
+                    "{chain}: give one of them another default, like `none` or `[]`"
+                ))
+            });
+        }
+    }
+    Ok(())
+}
+
+type Name = (String, String);
+
+/// `MAX$let` is `MAX`, and `Order$city$default` is `Order.city`.
+fn shown(hidden: &str) -> String {
+    let name = hidden.trim_end_matches("$let").trim_end_matches("$default");
+    name.replace('$', ".")
+}
+
+/// Follows what `at` uses; true, with the way in `path`, when it leads back
+/// to `start`.
+fn circle(
+    start: &Name,
+    at: &Name,
+    uses: &HashMap<&Name, Vec<Name>>,
+    path: &mut Vec<String>,
+    done: &mut HashSet<Name>,
+) -> bool {
+    for next in uses.get(at).into_iter().flatten() {
+        path.push(shown(&next.1));
+        if next == start || (done.insert(next.clone()) && circle(start, next, uses, path, done)) {
+            return true;
         }
         path.pop();
     }
-    Ok(())
+    false
+}
+
+/// The type `t`, written in the file `from`, as the file `to` has to write
+/// it: `Order` of shop.bx is another file's `shop.Order`.
+fn elsewhere(t: &TypeExpr, from: &str, to: &str, prog: &Program) -> TypeExpr {
+    let inner = |t: &TypeExpr| Box::new(elsewhere(t, from, to, prog));
+    // The type named `n`, if it's one of the program's own.
+    let own = |n: &str| {
+        let (module, name) = match n.rsplit_once('.') {
+            Some((m, name)) => (
+                crate::defaults::module_of(m, from, &prog.imports, &prog.aliases)?,
+                name,
+            ),
+            None => (from.to_string(), n),
+        };
+        let mut types = prog.types.iter();
+        types
+            .any(|t| t.module == module && t.name == name)
+            .then(|| format!("{ABSOLUTE}{}", qualify(&module, name)))
+    };
+    match t {
+        _ if from == to => t.clone(),
+        TypeExpr::List(x, at) => TypeExpr::List(inner(x), *at),
+        TypeExpr::Opt(x, at) => TypeExpr::Opt(inner(x), *at),
+        TypeExpr::Map(k, v, at) => TypeExpr::Map(inner(k), inner(v), *at),
+        TypeExpr::Named(n, at) => TypeExpr::Named(own(n).unwrap_or(n.clone()), *at),
+        TypeExpr::App(n, given, at) => TypeExpr::App(
+            own(n).unwrap_or(n.clone()),
+            given.iter().map(|t| *inner(t)).collect(),
+            *at,
+        ),
+        _ => t.clone(),
+    }
 }
 
 /// The type of a constant written without one, from its value.
@@ -316,8 +418,7 @@ fn infer(
     e: &Expr,
     module: &str,
     prog: &Program,
-    known: &mut HashMap<(String, String), TypeExpr>,
-    busy: &mut HashSet<(String, String)>,
+    known: &mut HashMap<Name, TypeExpr>,
 ) -> Result<TypeExpr, Diag> {
     let named = |n: &str| TypeExpr::Named(n.into(), e.span);
     let write_it = |what: &str| {
@@ -329,6 +430,10 @@ fn infer(
             "write its type: `let SCORES: Map[String, Int] = {}`"
         } else if what.contains("list") {
             "write its type: `let NAMES: List[String] = []`"
+        } else if what.contains("none") {
+            "write its type: `let LIMIT: Int? = none`"
+        } else if what == "this value" {
+            "write its type: `let FIRST: Page[Int] = Page([1, 2])`"
         } else {
             "write its type: `let NAME: Decimal = 9.99`, `let NAMES: List[String] = []`"
         })
@@ -340,21 +445,25 @@ fn infer(
         ExprKind::BigInt => return Err(write_it("a number this large (only a Decimal holds it)")),
         ExprKind::Bool(_) => named("Bool"),
         ExprKind::Str(_) | ExprKind::Interp(_) => named("String"),
-        ExprKind::Var(_) | ExprKind::Field { .. } => {
+        ExprKind::Var(_)
+        | ExprKind::Field { .. }
+        | ExprKind::Call { .. }
+        | ExprKind::Method { .. } => {
             let key = match &e.kind {
-                ExprKind::Var(n) => (module.to_string(), n.clone()),
-                ExprKind::Field { base, name, .. } => {
-                    let m = match &base.kind {
-                        ExprKind::Var(m) => m.clone(),
-                        _ => return Err(write_it("this")),
+                ExprKind::Var(n) | ExprKind::Call { name: n, .. } => {
+                    (module.to_string(), n.clone())
+                }
+                ExprKind::Field { base: m, name, .. } | ExprKind::Method { recv: m, name, .. } => {
+                    let target = match &m.kind {
+                        ExprKind::Var(m) => {
+                            crate::defaults::module_of(m, module, &prog.imports, &prog.aliases)
+                        }
+                        _ => None,
                     };
-                    let target = prog
-                        .aliases
-                        .get(module)
-                        .and_then(|a| a.get(&m))
-                        .cloned()
-                        .unwrap_or(m);
-                    (target, name.clone())
+                    match target {
+                        Some(t) => (t, name.clone()),
+                        None => return Err(write_it("this")),
+                    }
                 }
                 _ => unreachable!(),
             };
@@ -365,21 +474,35 @@ fn infer(
                 .consts
                 .iter()
                 .find(|c| c.module == key.0 && c.name == key.1);
-            let Some(c) = c else {
-                return Err(write_it("this"));
-            };
-            if !busy.insert(key.clone()) {
-                return Err(write_it("this"));
-            }
-            let t = match &c.ty {
-                Some(t) => t.clone(),
-                None => infer(&c.value, &c.module, prog, known, busy)?,
+            let t = match c {
+                Some(c) => match &c.ty {
+                    // (As this file writes it: another one may differ.)
+                    Some(t) => return Ok(elsewhere(t, &c.module, module, prog)),
+                    None => infer(&c.value, &c.module, prog, known)?,
+                },
+                // `Order(5)`, `Paid`: the type itself, or the enum of the case.
+                None => {
+                    let of = prog.types.iter().find(|t| {
+                        let cases = t.cases.iter().flatten();
+                        t.module == key.0
+                            && match &t.cases {
+                                Some(_) => cases.into_iter().any(|c| c.name == key.1),
+                                None => t.name == key.1,
+                            }
+                    });
+                    match of {
+                        Some(t) if t.generics.is_empty() => {
+                            named(&format!("{ABSOLUTE}{}", qualify(&t.module, &t.name)))
+                        }
+                        _ => return Err(write_it("this value")),
+                    }
+                }
             };
             known.insert(key, t.clone());
             t
         }
         ExprKind::Unary(UnOp::Not, _) => named("Bool"),
-        ExprKind::Unary(_, x) => infer(x, module, prog, known, busy)?,
+        ExprKind::Unary(_, x) => infer(x, module, prog, known)?,
         ExprKind::Binary(op, l, r) => {
             if matches!(
                 op,
@@ -394,24 +517,25 @@ fn infer(
             ) {
                 named("Bool")
             } else {
-                let lt = infer(l, module, prog, known, busy)?;
+                let lt = infer(l, module, prog, known)?;
                 // Int with Float is the checker's to report; the left side decides here.
                 let _ = r;
                 lt
             }
         }
         ExprKind::List(items) => match items.first() {
-            Some(x) => TypeExpr::List(Box::new(infer(x, module, prog, known, busy)?), e.span),
+            Some(x) => TypeExpr::List(Box::new(infer(x, module, prog, known)?), e.span),
             None => return Err(write_it("an empty list")),
         },
         ExprKind::Map(entries) => match entries.first() {
             Some((k, v)) => TypeExpr::Map(
-                Box::new(infer(k, module, prog, known, busy)?),
-                Box::new(infer(v, module, prog, known, busy)?),
+                Box::new(infer(k, module, prog, known)?),
+                Box::new(infer(v, module, prog, known)?),
                 e.span,
             ),
             None => return Err(write_it("an empty map")),
         },
+        ExprKind::None => return Err(write_it("`none`")),
         _ => return Err(write_it("this")),
     })
 }

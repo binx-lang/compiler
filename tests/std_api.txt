@@ -188,6 +188,7 @@ fn fs.File.write_block(self, data: Bytes) -> !
 fn fs.File.write_text(self, text: String) -> !
 fn fs.File.write_line(self, line: String) -> !
 fn fs.File.seek(self, pos: Int) -> !
+fn fs.File.position(self) -> Int!
 fn fs.File.flush(self) -> !
 fn fs.File.moved(self) -> Bool!
 fn fs.File.sync(self) -> !
@@ -668,6 +669,10 @@ fn process.unregister(name: String)
 fn process.ended(p: Process) -> Bool
 fn process.watch(p: Process, exits: Channel[Exit])
 fn process.report(p: Process, exits: Channel[Exit])
+type process.Exited[T]
+  process.Exited[T].who: T
+  process.Exited[T].how: Exit
+fn process.watch_as[T](p: Process, who: T, ended: Channel[Exited[T]])
 fn process.stop(p: Process)
 fn process.stop_with(p: Process, reason: String)
 fn process.limit_memory(size: String)

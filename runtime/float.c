@@ -23,71 +23,113 @@ static inline int64_t B(double d) {
     return b;
 }
 
-// Is x exactly halfway between `sci` (nd significant digits) and the next
-// candidate away from zero, and does that candidate read back as x?
-static int round_away_ok(double x, const char *sci, int nd) {
-    // Cheap filter: in a tie, the next three digits print as "500".
-    char more[48];
-    snprintf(more, sizeof more, "%.*e", nd + 2, x);
-    const char *e = strchr(more, 'e');
-    if (!e || memcmp(e - 3, "500", 3) != 0) return 0;
-    static _Thread_local char exact[800];
-    snprintf(exact, sizeof exact, "%.*e", 780, x); // every digit of x: doubles have at most 767
-    // exact = [-]d.dddd...e..; digit nd (0-based) must be 5 and the rest 0,
-    // and printf must have kept the truncated digits (rounded down).
-    const char *m = exact + (exact[0] == '-');
-    char d[800];
-    int n = 0;
-    for (; *m && *m != 'e'; m++)
-        if (*m != '.') d[n++] = *m;
-    if (n <= nd || d[nd] != '5') return 0;
-    for (int k = nd + 1; k < n; k++)
-        if (d[k] != '0') return 0;
-    const char *r = sci + (sci[0] == '-');
-    for (int k = 0; k < nd; r++) {
-        if (*r == '.') continue;
-        if (*r != d[k++]) return 0; // printf already took the candidate away from zero
+// ---------------------------------------------------------------- shortest digits
+//
+// The shortest decimal number that reads back as x, found with whole numbers
+// only: Raffaello Giulietti's Schubfach method ("The Schubfach way to render
+// doubles"), as Java's Double.toString. x and the two halfway points around
+// it, which bound what reads back as x, are multiplied by the power of ten
+// that leaves 1 or 2 digits to choose between.
+
+typedef unsigned __int128 u128;
+
+// 10^(28 j), j from -11 to 11: its first 192 bits. With 5^0 to 5^27 they give
+// the first 128 bits of every power a Float needs (10^-292 to 10^324), rounded
+// up; tests/floats.rs writes numbers of every exponent, which takes them all.
+static const uint64_t TENS[23][3] = {
+    {0xe61acf033d1a45dfull, 0x6fb92487298e33bdull, 0xadd7728c20b99bd1ull}, // 10^-308
+    {0xe858ad248f5c22c9ull, 0xd1b3400f8f9cff68ull, 0xf910f9f648232f14ull}, // 10^-280
+    {0xea9c227723ee8bcbull, 0x465e15a979c1cadcull, 0x0a0ce827eac11f2dull}, // 10^-252
+    {0xece53cec4a314ebdull, 0xa4f8bf5635246428ull, 0x4609ac5c7899ca36ull}, // 10^-224
+    {0xef340a98172aace4ull, 0x86fb897116c87c34ull, 0x9c39c1da4c49278dull}, // 10^-196
+    {0xf18899b1bc3f8ca1ull, 0xdc44e6c3cb279ac1ull, 0xf80f36174730ca34ull}, // 10^-168
+    {0xf3e2f893dec3f126ull, 0x5a89dba3c3efccfaull, 0xd8ecb58659be9c90ull}, // 10^-140
+    {0xf64335bcf065d37dull, 0x4d4617b5ff4a16d5ull, 0xaa09501d5954a559ull}, // 10^-112
+    {0xf8a95fcf88747d94ull, 0x75a44c6397ce912aull, 0x33cca6c06b07b74dull}, // 10^-84
+    {0xfb158592be068d2eull, 0xeed6e2f0f0d56712ull, 0xac2e4f162cfad40aull}, // 10^-56
+    {0xfd87b5f28300ca0dull, 0x8bca9d6e188853fcull, 0x76dcb60081ce0fa5ull}, // 10^-28
+    {0x8000000000000000ull, 0x0000000000000000ull, 0x0000000000000000ull}, // 10^0
+    {0x813f3978f8940984ull, 0x4000000000000000ull, 0x0000000000000000ull}, // 10^28
+    {0x82818f1281ed449full, 0xbff8f10e7a8921a4ull, 0x2000000000000000ull}, // 10^56
+    {0x83c7088e1aab65dbull, 0x792667c6da79e0faull, 0x0861d3ee22d1cc53ull}, // 10^84
+    {0x850fadc09923329eull, 0x03e2cf6bc604ddb0ull, 0x74a7ef0198791097ull}, // 10^112
+    {0x865b86925b9bc5c2ull, 0x0b8a2392ba45a9b2ull, 0x5c6658d409fb8bf7ull}, // 10^140
+    {0x87aa9aff79042286ull, 0x90fb44d2f05d0842ull, 0xfb118fc9c217a1d2ull}, // 10^168
+    {0x88fcf317f22241e2ull, 0x441fece3bdf81f03ull, 0x12f274928400100dull}, // 10^196
+    {0x8a5296ffe33cc92full, 0x82bd6b70d99aaa6full, 0xbc10c5c5cda97c8dull}, // 10^224
+    {0x8bab8eefb6409c1aull, 0x1ad089b6c2f7548eull, 0x25c7b885ba466e37ull}, // 10^252
+    {0x8d07e33455637eb2ull, 0xdb0b487b6423e1e8ull, 0x7ec63730f500b406ull}, // 10^280
+    {0x8e679c2f5e44ff8full, 0x570f09eaa7ea7648ull, 0x5961db50c6d2b886ull}, // 10^308
+};
+static const uint64_t FIVES[28] = {
+    1ull, 5ull, 25ull, 125ull, 625ull, 3125ull, 15625ull,
+    78125ull, 390625ull, 1953125ull, 9765625ull, 48828125ull, 244140625ull, 1220703125ull,
+    6103515625ull, 30517578125ull, 152587890625ull, 762939453125ull, 3814697265625ull, 19073486328125ull, 95367431640625ull,
+    476837158203125ull, 2384185791015625ull, 11920928955078125ull, 59604644775390625ull, 298023223876953125ull, 1490116119384765625ull, 7450580596923828125ull,
+};
+
+static u128 power_of_ten(int k) {
+    int j = (k + 308) / 28;
+    const uint64_t *t = TENS[j];
+    uint64_t five = FIVES[k + 308 - 28 * j];
+    u128 low = (u128)t[2] * five;
+    u128 mid = (u128)t[1] * five + (uint64_t)(low >> 64);
+    u128 high = (u128)t[0] * five + (uint64_t)(mid >> 64);
+    // Four words, moved up until the first bit is set.
+    uint64_t w3 = (uint64_t)(high >> 64), w2 = (uint64_t)high, w1 = (uint64_t)mid, w0 = (uint64_t)low;
+    if (!w3) w3 = w2, w2 = w1, w1 = w0, w0 = 0;
+    int up = __builtin_clzll(w3);
+    if (up) {
+        w3 = w3 << up | w2 >> (64 - up);
+        w2 = w2 << up | w1 >> (64 - up);
+        w1 = w1 << up | w0 >> (64 - up);
+        w0 <<= up;
     }
-    // The candidate one unit up in the last digit, read back. In a tie
-    // printf kept the even digit, so the last digit is at most 8 and goes
-    // up without a carry.
-    char up[40];
-    int i = 0, neg = sci[0] == '-';
-    char digs[20];
-    int ndig = 0;
-    const char *q = sci + neg;
-    for (; *q != 'e'; q++)
-        if (*q != '.') digs[ndig++] = *q;
-    int exp = atoi(q + 1);
-    digs[ndig - 1]++;
-    if (neg) up[i++] = '-';
-    up[i++] = digs[0];
-    up[i++] = '.';
-    memcpy(up + i, digs + 1, (size_t)(ndig - 1));
-    i += ndig - 1;
-    snprintf(up + i, sizeof up - (size_t)i, "e%d", exp);
-    return strtod(up, NULL) == x;
+    return (((u128)w3 << 64) | w2) + ((w1 | w0) != 0);
 }
 
-// `sci`, x in 16 digits, doesn't read back as x: does the next text of 16
-// digits, away from zero? Then it's `sci` from now on. Only for a power of
-// two: the numbers after it are twice as far apart as those before, so the
-// nearest text, on the near side, can miss while one farther away doesn't
-// (2^-24 is 5.960464477539063e-8, and ...062 is another number).
-static int next_text(double x, char *sci, size_t size) {
-    int e;
-    if (frexp(fabs(x), &e) != 0.5) return 0;
-    int64_t digits = 0;
-    const char *q = sci + (sci[0] == '-');
-    for (; *q != 'e'; q++)
-        if (*q != '.') digits = digits * 10 + (*q - '0');
-    char up[40], text[24];
-    // (Never 9999999999999999: no power of two is written so.)
-    snprintf(text, sizeof text, "%lld", (long long)digits + 1);
-    snprintf(up, sizeof up, "%s%c.%s%s", x < 0 ? "-" : "", text[0], text + 1, q);
-    if (strtod(up, NULL) != x) return 0;
-    snprintf(sci, size, "%s", up);
-    return 1;
+// The whole part of g * c / 2^128, odd when something is left over.
+static inline uint64_t scaled(u128 g, uint64_t c) {
+    u128 low = (u128)(uint64_t)g * c;
+    u128 high = (u128)(uint64_t)(g >> 64) * c + (uint64_t)(low >> 64);
+    return (uint64_t)(high >> 64) | ((uint64_t)high > 1);
+}
+
+// |x| = digits * 10^exp, for a finite x other than 0.
+static uint64_t shortest(double x, int *exp) {
+    uint64_t bits = (uint64_t)B(x);
+    uint64_t fraction = bits & 0xfffffffffffffull;
+    int e = (int)(bits >> 52 & 0x7ff);
+    uint64_t c = e ? fraction | 1ull << 52 : fraction; // x = c * 2^q
+    int q = e ? e - 1075 : -1074;
+    // A whole number below 2^53 has all its digits already.
+    if (q <= 0 && q > -53 && !(c & ((1ull << -q) - 1))) {
+        *exp = 0;
+        return c >> -q;
+    }
+    int open = c & 1;                  // the halfway points read back as the even neighbour
+    int close = fraction == 0 && e > 1; // a power of two: the number below is half as far
+    int k = (q * 1262611 - (close ? 524031 : 0)) >> 22;
+    int h = q + ((-k * 1741647) >> 19) + 1;
+    u128 g = power_of_ten(-k);
+    uint64_t below = scaled(g, (4 * c - 2 + (uint64_t)close) << h) + (uint64_t)open;
+    uint64_t here = scaled(g, (4 * c) << h);
+    uint64_t above = scaled(g, (4 * c + 2) << h) - (uint64_t)open;
+    uint64_t s = here / 4;
+    if (s >= 10) { // one digit fewer?
+        uint64_t t = s / 10;
+        int down = below <= 40 * t, up = 40 * t + 40 <= above;
+        if (down != up) {
+            *exp = k + 1;
+            return t + (uint64_t)up;
+        }
+    }
+    *exp = k;
+    int down = below <= 4 * s, up = 4 * s + 4 <= above;
+    if (down != up) return s + (uint64_t)up;
+    // Both read back: the nearest one, and the larger of two as near (as Rust,
+    // so the playground writes the same).
+    return s + (here >= 4 * s + 2);
 }
 
 // How a Float is written: the shortest digits that read back as the same
@@ -98,30 +140,15 @@ static int next_text(double x, char *sci, size_t size) {
 int bx_fmt_float(char *out, double x) {
     if (isnan(x)) return (int)(memcpy(out, "NaN", 3), 3);
     if (isinf(x)) return x > 0 ? (int)(memcpy(out, "inf", 3), 3) : (int)(memcpy(out, "-inf", 4), 4);
-    // Shortest round-trip digits: the first precision whose correctly rounded
-    // text reads back exactly.
-    char sci[40];
-    for (int p = 0; p < 17; p++) {
-        snprintf(sci, sizeof sci, "%.*e", p, x);
-        if (strtod(sci, NULL) == x) break;
-        if (p == 15 && next_text(x, sci, sizeof sci)) break;
-    }
-    // sci = [-]d[.ddd]e[+-]XX
-    char digits[20];
-    int nd = 0, i = 0, neg = 0;
-    if (sci[i] == '-') neg = 1, i++;
-    for (; sci[i] != 'e'; i++)
-        if (sci[i] != '.') digits[nd++] = sci[i];
-    int exp = atoi(sci + i + 1);
-    // printf rounds an exact tie to the even digit; when x lies exactly
-    // halfway between two shortest candidates, take the one farther from
-    // zero if it also reads back as x (the choice Rust makes, so the
-    // playground prints the same text).
-    // (printf kept the even digit, at most 8: no carry.)
-    if (round_away_ok(x, sci, nd)) digits[nd - 1]++;
-    while (nd > 1 && digits[nd - 1] == '0') nd--;
     int n = 0;
-    if (neg) out[n++] = '-';
+    if (signbit(x)) out[n++] = '-';
+    if (x == 0) return (int)(memcpy(out + n, "0.0", 3), n + 3);
+    int last;
+    uint64_t v = shortest(x, &last);
+    while (v % 10 == 0) v /= 10, last++;
+    char digits[24];
+    int nd = bx_fmt_int(digits, (int64_t)v);
+    int exp = last + nd - 1; // of the first digit
     if (exp < -4 || exp >= 16) {
         out[n++] = digits[0];
         if (nd > 1) {
@@ -129,23 +156,27 @@ int bx_fmt_float(char *out, double x) {
             memcpy(out + n, digits + 1, (size_t)(nd - 1));
             n += nd - 1;
         }
-        n += snprintf(out + n, 8, "e%d", exp);
-    } else if (exp < 0) {
-        out[n++] = '0';
-        out[n++] = '.';
-        for (int z = 0; z < -exp - 1; z++) out[n++] = '0';
+        out[n++] = 'e';
+        nd = bx_fmt_int(digits, exp);
         memcpy(out + n, digits, (size_t)nd);
         n += nd;
-    } else {
-        // exp+1 digits before the point (padded with zeros), the rest after.
-        for (int k = 0; k <= exp; k++) out[n++] = k < nd ? digits[k] : '0';
+    } else if (exp < 0) {
+        memcpy(out + n, "0.0000", 6);
+        n += 1 - exp;
+        memcpy(out + n, digits, (size_t)nd);
+        n += nd;
+    } else if (nd > exp + 1) { // digits on both sides of the point
+        memcpy(out + n, digits, (size_t)(exp + 1));
+        n += exp + 1;
         out[n++] = '.';
-        if (nd > exp + 1) {
-            memcpy(out + n, digits + exp + 1, (size_t)(nd - exp - 1));
-            n += nd - exp - 1;
-        } else {
-            out[n++] = '0';
-        }
+        memcpy(out + n, digits + exp + 1, (size_t)(nd - exp - 1));
+        n += nd - exp - 1;
+    } else { // a whole number: zeros up to the point
+        memcpy(out + n, digits, (size_t)nd);
+        memset(out + n + nd, '0', (size_t)(exp + 1 - nd));
+        n += exp + 1;
+        out[n++] = '.';
+        out[n++] = '0';
     }
     return n;
 }
@@ -174,11 +205,54 @@ void *bx_float_to_int(int64_t v) {
     return bx_box((int64_t)x);
 }
 
+static const uint64_t TEN_TO[20] = {
+    1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull, 100000000ull, 1000000000ull,
+    10000000000ull, 100000000000ull, 1000000000000ull, 10000000000000ull, 100000000000000ull,
+    1000000000000000ull, 10000000000000000ull, 100000000000000000ull, 1000000000000000000ull,
+    10000000000000000000ull,
+};
+
+// The same as printf's "%.*f", for the numbers whose digits fit in 64 bits:
+// |x| * 10^p, exact in 128 bits, then rounded. 0 when it's another number.
+static int fixed_digits(char out[48], double x, int p) {
+    uint64_t bits = (uint64_t)B(x);
+    int e = (int)(bits >> 52 & 0x7ff);
+    int down = 1075 - e; // |x| = c / 2^down
+    if (p > 19 || e == 0 || down < 1 || down > 120) return 0;
+    u128 all = (u128)((bits & 0xfffffffffffffull) | 1ull << 52) * TEN_TO[p];
+    u128 whole = all >> down, left = all - (whole << down), half = (u128)1 << (down - 1);
+    if (whole >> 62) return 0;
+    uint64_t v = (uint64_t)whole + (left > half || (left == half && (whole & 1)));
+    int n = 0;
+    if (signbit(x)) out[n++] = '-';
+    char digits[24];
+    int nd = bx_fmt_int(digits, (int64_t)v);
+    if (nd <= p) { // "0.05"
+        out[n++] = '0';
+        out[n++] = '.';
+        memset(out + n, '0', (size_t)(p - nd));
+        n += p - nd;
+        memcpy(out + n, digits, (size_t)nd);
+        return n + nd;
+    }
+    memcpy(out + n, digits, (size_t)(nd - p));
+    n += nd - p;
+    if (p) {
+        out[n++] = '.';
+        memcpy(out + n, digits + nd - p, (size_t)p);
+        n += p;
+    }
+    return n;
+}
+
 // `digits` places after the point, rounded (ties to even on the exact value).
 BxStr *bx_float_fixed(int64_t v, int64_t digits) {
     double x = F(v);
     if (!isfinite(x)) return bx_float_to_str(v);
     int p = digits < 0 ? 0 : digits > 30 ? 30 : (int)digits;
+    char quick[48];
+    int q = fixed_digits(quick, x, p);
+    if (q) return bx_str_from(quick, q);
     int n = snprintf(NULL, 0, "%.*f", p, x);
     char local[64], *buf = n < (int)sizeof local ? local : malloc((size_t)n + 1);
     if (!buf) bx_fatal("out of memory");
@@ -210,9 +284,41 @@ int bx_float_syntax(const char *p, int64_t n) {
     return i == n;
 }
 
+// Most numbers people write: at most 19 digits that make a whole number up to
+// 2^53, times or over a power of ten up to 10^22. Both are exact Floats, so one
+// operation gives the nearest one. 0 when it's another number.
+static int parse_exact(const char *p, int64_t n, double *out) {
+    static const double TEN[23] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+                                   1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    int64_t i = 0;
+    int64_t digits = 0;
+    int neg = p[0] == '-', exp = 0;
+    if (p[0] == '-' || p[0] == '+') i++;
+    uint64_t v = 0;
+    for (; i < n && p[i] >= '0' && p[i] <= '9'; i++, digits++) v = v * 10 + (uint64_t)(p[i] - '0');
+    if (i < n && p[i] == '.') {
+        int64_t point = ++i;
+        for (; i < n && p[i] >= '0' && p[i] <= '9'; i++, digits++) v = v * 10 + (uint64_t)(p[i] - '0');
+        exp = (int)(point - i);
+    }
+    if (digits > 19 || v > 1ull << 53) return 0; // (before `exp` is looked at)
+    if (i < n) { // e, a sign, digits
+        int down = p[++i] == '-', e = 0;
+        if (p[i] == '-' || p[i] == '+') i++;
+        if (n - i > 4) return 0;
+        for (; i < n; i++) e = e * 10 + (p[i] - '0');
+        exp += down ? -e : e;
+    }
+    if (exp < -22 || exp > 22) return 0;
+    double x = exp < 0 ? (double)v / TEN[-exp] : (double)v * TEN[exp];
+    *out = neg ? -x : x;
+    return 1;
+}
+
 // The number p[0..n) (already checked by bx_float_syntax), correctly rounded.
 // 0 if it is too large for a Float.
 int bx_float_parse(const char *p, int64_t n, double *out) {
+    if (parse_exact(p, n, out)) return 1;
     char local[128], *buf = n < (int64_t)sizeof local ? local : malloc((size_t)n + 1);
     if (!buf) bx_fatal("out of memory");
     memcpy(buf, p, (size_t)n);

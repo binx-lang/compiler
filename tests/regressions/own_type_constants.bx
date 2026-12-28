@@ -1,0 +1,100 @@
+// native: it imports a file of its own
+/*
+  A constant can hold a value of your own type, a case of an enum, or
+  `none`: made at its first use, then the same one for every process.
+*/
+
+import own_types.{shop}
+
+type Box {
+  wide: Int = 80
+  high: Int = 24
+  title: String = "BinX"
+  tags: List[String] = []
+
+  fn area(self) -> Int {
+    self.wide * self.high
+  }
+
+  var fn widen(self, by: Int) {
+    self.wide += by
+  }
+}
+
+type Place {
+  box: Box
+  at: Int? = none
+}
+
+enum Level {
+  Low
+  High(points: Int)
+}
+
+type Page[T] {
+  items: List[T]
+  total: Int = 0
+}
+
+let BOX = Box()
+let WIDE = Box(wide: WIDTH, tags: ["a", "b"])
+let WIDTH = 60 * 2
+let PLACES = [Place(BOX), Place(WIDE, at: 5)]
+let LEVELS = {"low": Low, "high": High(9)}
+let START = Low
+let TOP = High(points: 10)
+let NOTHING: Int? = none
+let FIVE: Int? = 5
+let DAYS = ["mon", "tue"]
+let PAGE: Page[Int] = Page([1, 2], total: 2)
+let HOME = shop.Address("Montreal", zip: "H2X")
+let STATUS = shop.Paid
+let COPY = shop.DEFAULT
+let ALL = shop.EVERY
+
+fn name(l: Level) -> String {
+  match l {
+    Low -> "low"
+    High(points) -> "high {points}"
+  }
+}
+
+fn main() {
+  print("{BOX.wide}x{BOX.high} {BOX.title} {BOX.area()} {BOX.tags.len()}")
+  print("{WIDE.area()} {WIDE.tags.join(",")}")
+
+  // Changing a copy leaves the constant as it is.
+  var mine = WIDE
+  mine.widen(10)
+  mine.tags.push("c")
+  print("{mine.wide} {mine.tags.len()}, {WIDE.wide} {WIDE.tags.len()}")
+
+  for p in PLACES {
+    print("{p.box.wide} {p.at ?? 0}")
+  }
+  print("{name(LEVELS["high"] ?? Low)} {name(START)} {name(TOP)}")
+  print("{NOTHING ?? 7} {FIVE ?? 7} {PAGE.items.len()} {PAGE.total}")
+  print("{HOME.city} {HOME.zip} {HOME.country}")
+  print("{STATUS} {COPY.city} {ALL.len()} {ALL[1].zip}")
+  assert_eq(BOX, Box())
+  assert_eq(shop.DEFAULT, COPY)
+  assert_eq(WIDE.tags, ["a", "b"])
+  assert_eq(DAYS, ["mon", "tue"])
+
+  // Every process reads the same one.
+  let sums: Channel[Int] = channel()
+  for i in 0..50 {
+    spawn add(i, sums)
+  }
+  var total = 0
+  for _ in 0..50 {
+    total += sums.receive() ?? 0
+  }
+  print("{total}")
+}
+
+fn add(i: Int, sums: Channel[Int]) {
+  var b = WIDE
+  b.widen(i)
+  sums.send(b.wide + PLACES.len())
+}

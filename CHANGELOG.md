@@ -6,6 +6,18 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Several patterns with one answer** ([docs](docs/language.md#match)): `"sat", "sun" -> "weekend"`, as in PHP's `match`. Each needed an arm of its own, with the same code.
+- **Values in order, then by name** ([docs](docs/language.md#your-own-types)): `Order(5, city: "Laval")`, as in PHP. It was all with names, or none.
+- **A constant can hold a value of your own type** ([docs](docs/language.md#constants-let-outside-functions)): `let SHOP = Address("Montreal", zip: "H2X")`, an enum's case, `none`. Like a list, it's made once and every process reads the same one.
+- **Copying a Map is 4 to 27 times faster**: its table is copied as it is, where every key's place was worked out again. 40,000 numbers took 830 µs and take 30. A Map is copied when it's changed while somebody else still has it, and when it's sent to another process.
+- **Writing a `Float` as text is 24 times faster or more**, in `"{price}"`, `print` and JSON: a price took 917 ns and takes 38, a number with 17 digits took 3,767 and takes 40. `x.fixed(2)` and reading a usual number no longer go through C's library either. The text is the same as before for every number.
+- **`p.watch_as(who, ended)`** ([docs](docs/concurrency.md#knowing-when-a-process-ends-and-why)): one channel hears about many processes, and which one each time.
+- **Fixed: the playground and `binx interp` woke processes in the wrong order** when several were due at once: six that slept as long as each other came back 1 6 5 4 3 2. The earliest is first now, and equals keep their order.
+- **`file.position()`** ([docs](docs/stdlib.md#fs-files-and-folders)): where the next read or write is, to come back to a line with `seek`.
+- **Fixed: `assert_eq(DAYS, ["mon"])`**, `DAYS` being a constant that is a list, didn't compile.
+- **Fixed: two types whose defaults build each other** compiled, and the program never stopped building them. The compiler says so now.
+- **`binx check --fix` takes unused names out of `import models.{Order, Line}`**, and the line when none is left.
+- **Clearer errors** where people coming from other languages trip: `time.unix(5)` says `time.from_unix(...)`; `if e.kind == Invalid` says to use `match`; `v -> ...` for "everything else" says `_`; `shop.Cash ->` says `Cash`; `process.Process` says `Process`; `db.execute("... {id}")` says which functions take the values like that.
 - **Changing a value inside a Map or a list no longer copies it**: `var lines = by_city[city] ?? []`, `lines.push(order)`, `by_city[city] = lines` takes the list out and puts it back. Grouping 40,000 values took 17 seconds, and takes 1 ms. The same for a function that starts with `var out = xs`: 40,000 calls of `m = put(m, k)` went from 15 seconds to 1 ms. ([how it works](docs/memory.md))
 - **`let id = db.transaction(fn(tx) -> Int! { ... })`** ([docs](docs/sqlite.md#transactions)): a transaction gives what its function gives, like Laravel's `DB::transaction`. One that gives nothing is written as before.
 - **Fixed: a statement that failed on `sqlite.pool` kept its connection** until its process ended. After as many failures as the pool has connections (32 duplicate inserts on one kept-alive web connection), every call to the database waited for ever.

@@ -110,6 +110,22 @@ fn report(p: Process, exits: Channel[Exit]) {
   exits.send(wait(p))
 }
 
+// Which process ended (`who`: what `watch_as` was given for it), and how.
+type Exited[T] {
+  who: T
+  how: Exit
+}
+
+// `watch` for many processes on one channel: `who` says which one ended. It's
+// anything that tells them apart: a name, a job's number, the job itself.
+fn watch_as[T](p: Process, who: T, ended: Channel[Exited[T]]) {
+  spawn report_as(p, who, ended)
+}
+
+private fn report_as[T](p: Process, who: T, ended: Channel[Exited[T]]) {
+  ended.send(Exited(who, wait(p)))
+}
+
 // Asks the process to stop. A running process stops at its next function
 // call or loop turn, and one that sleeps, or waits on a channel or a socket,
 // at once. It's released like a crashed one (nothing leaks), quietly: `wait`

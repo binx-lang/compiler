@@ -1,0 +1,14 @@
+type Address {
+  city: String
+  zip: String
+  country: String = COUNTRY
+}
+
+enum Status {
+  Paid = "paid"
+  Open
+}
+
+let COUNTRY = "Canada"
+let DEFAULT: Address = Address("Laval", "H7N")
+let EVERY: List[Address] = [DEFAULT, Address("Gatineau", "J8X")]
