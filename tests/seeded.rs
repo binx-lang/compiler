@@ -426,3 +426,55 @@ fn main() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+const MESSAGES: &str = r#"
+fn main() {
+  let ch: Channel[Int] = channel()
+  for i in 0..1_000_000 {
+    ch.send(i)
+  }
+  ch.close()
+  var sum = 0
+  for n in ch {
+    sum += n
+  }
+  print("{sum}")
+}
+"#;
+
+/// A seeded process gives up its turn at one message in three. Each time, the
+/// system was asked for news from the network, which a seeded run simulates:
+/// on macOS a test took 20 times as long with `--seed`, and ran out of time.
+#[test]
+fn a_seeded_run_doesnt_ask_the_system_at_every_turn() {
+    let dir = temp("messages");
+    fs::write(dir.join("m.bx"), MESSAGES).unwrap();
+    let o = binx(&dir, &["build", "m.bx", "-o", "m"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // How much of its time the program spent inside the system, in percent.
+    // It's a share, so a slow or busy computer doesn't change it much.
+    let script = "times=$( { time -p ./m >/dev/null; } 2>&1 ); echo $times";
+    let share = || {
+        let o = Command::new("bash")
+            .args(["-c", script])
+            .current_dir(&dir)
+            .env("BINX_SEED", "9")
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        let out = text(&o);
+        let n: Vec<f64> = out
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        assert_eq!(n.len(), 3, "{out}");
+        let (user, sys) = (n[1], n[2]);
+        (100.0 * sys / (user + sys).max(0.01), out)
+    };
+    let best = (0..3)
+        .map(|_| share())
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+    assert!(best.0 < 50.0, "{}% in the system: {}", best.0, best.1);
+    let _ = fs::remove_dir_all(&dir);
+}
