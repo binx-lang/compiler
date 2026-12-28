@@ -33,7 +33,12 @@ fn every_way_a_call_can_take_a_value() {
 /// The code of the function named `name` in the assembly `asm`: from its
 /// first line to the next function's.
 fn code<'a>(asm: &'a str, name: &str) -> &'a str {
-    let from = asm.find(&format!("// fn {name}\n")).expect(name);
+    // The one that only looks at its values, when there are two: `$look`.
+    let start = format!("// fn {name}\n");
+    let from = match asm.find(&format!("{name}$look:")) {
+        Some(label) => asm[..label].rfind(&start).expect(name),
+        None => asm.find(&start).expect(name),
+    };
     let rest = &asm[from + 3..];
     &rest[..rest.find("// fn ").unwrap_or(rest.len())]
 }
