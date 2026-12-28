@@ -206,3 +206,33 @@ fn main() {
     print("{1 + 1} and")
   }
 }
+
+// case: `\u` needs a number in braces
+fn main() {
+  print("caf\u00e9")
+}
+
+// case: `\u` needs a number in braces
+fn main() {
+  print("caf\u{}")
+}
+
+// case: `\u` needs a number in braces
+fn main() {
+  print("caf\u{e9")
+}
+
+// case: no character has the number d83c
+fn main() {
+  print("\u{d83c}\u{df41}")
+}
+
+// case: no character has the number 110000
+fn main() {
+  print("\u{110000}")
+}
+
+// case: no character has the number fffffffff
+fn main() {
+  print("\u{fffffffff}")
+}

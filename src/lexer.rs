@@ -151,6 +151,33 @@ fn skip_code(b: &[u8], mut k: usize, n: usize, inside: &mut usize) -> Option<usi
     None
 }
 
+/// `\u{e9}` at `i`: the character with that number, in hexadecimal, and the
+/// position after its `}`.
+fn by_number(b: &[u8], i: usize, end: usize) -> Result<(char, usize), Diag> {
+    let digits = i + 3;
+    let open = digits <= end && b[i + 2] == b'{';
+    let len = |from: usize| {
+        let rest = b[from..end].iter();
+        rest.take_while(|c| c.is_ascii_hexdigit()).count()
+    };
+    let n = if open { len(digits) } else { 0 };
+    let close = digits + n;
+    if n == 0 || close >= end || b[close] != b'}' {
+        let to = if open { (close + 1).min(end) } else { i + 2 };
+        return Err(Diag::new("`\\u` needs a number in braces", Span::new(i, to))
+            .help("write the character's number in hexadecimal: `\\u{e9}` is é, `\\u{a0}` a space that doesn't break the line"));
+    }
+    let text = std::str::from_utf8(&b[digits..close]).expect("hex digits");
+    let c = u32::from_str_radix(text, 16).ok().and_then(char::from_u32);
+    let Some(c) = c else {
+        return Err(
+            Diag::new(format!("no character has the number {text}"), Span::new(i, close + 1))
+                .help("they go from 0 to 10ffff, without d800 to dfff, which UTF-16 uses in pairs: one `\\u{1f341}` here"),
+        );
+    };
+    Ok((c, close + 1))
+}
+
 /// The text of a string from `i`, into `parts` (interpolations) and `bytes`
 /// (literal text not yet in `parts`). With `quoted`, it ends at the closing
 /// `"`, whose next position is returned, on this line or a later one;
@@ -181,6 +208,12 @@ fn string_body(
             b'\r' if quoted && b.get(i + 1) == Some(&b'\n') => i += 1,
             b'\\' => {
                 let esc = if i + 1 < end { b[i + 1] } else { 0 };
+                if esc == b'u' {
+                    let (c, after) = by_number(b, i, end)?;
+                    bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+                    i = after;
+                    continue;
+                }
                 let ch = match esc {
                     b'n' => b'\n',
                     b't' => b'\t',
@@ -192,7 +225,7 @@ fn string_body(
                     b'}' => b'}',
                     _ => {
                         return Err(Diag::new("unknown escape sequence", Span::new(i, i + 2))
-                            .help("valid escapes: \\n \\t \\r \\0 \\\\ \\\" \\{ \\}"))
+                            .help("valid escapes: \\n \\t \\r \\0 \\\\ \\\" \\{ \\}, and \\u{e9} for a character by its number"))
                     }
                 };
                 bytes.push(ch);

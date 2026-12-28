@@ -514,9 +514,11 @@ where the string starts. `"""` text (below) also removes the indentation.
 | `\"` | double quote |
 | `\{` | `{` |
 | `\}` | `}` |
+| `\u{hex}` | the character with that Unicode number: one or more hexadecimal digits, from `0` to `10ffff` without `d800` to `dfff` |
 
-Any other character after `\` is an error ("unknown escape sequence"). There
-is no Unicode escape (no `\x` or `\u` forms): write the character itself.
+Any other character after `\` is an error ("unknown escape sequence"; there is
+no `\x` form), and so is `\u` without `{hex}` ("`\u` needs a number in
+braces") or with a number no character has.
 A lone `}` needs no escape.
 
 **Interpolation.** In a double-quoted string, an unescaped `{` starts an

@@ -7835,7 +7835,7 @@ error: unknown escape sequence
   |
 2 |   print("a\qb")
   |           ^^
-  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}, and \u{e9} for a character by its number
 ```
 
 ### `{` in a string is never closed
@@ -8278,7 +8278,7 @@ error: unknown escape sequence
   |
 3 |     a \q b
   |       ^^
-  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}, and \u{e9} for a character by its number
 ```
 
 ### `{` in a string is never closed
@@ -8314,7 +8314,7 @@ error: unknown escape sequence
   |
 2 |   print("Bonjour \été")
   |                  ^^
-  = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+  = help: valid escapes: \n \t \r \0 \\ \" \{ \}, and \u{e9} for a character by its number
 ```
 
 ### unterminated string
@@ -8390,6 +8390,108 @@ error: unterminated string
 2 |   print("hello)
   |         ^^^^^^^
   = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
+```
+
+### `\u` needs a number in braces
+
+```binx
+fn main() {
+  print("caf\u00e9")
+}
+```
+
+```text
+error: `\u` needs a number in braces
+ --> app.bx:2:13
+  |
+2 |   print("caf\u00e9")
+  |             ^^
+  = help: write the character's number in hexadecimal: `\u{e9}` is é, `\u{a0}` a space that doesn't break the line
+```
+
+### `\u` needs a number in braces
+
+```binx
+fn main() {
+  print("caf\u{}")
+}
+```
+
+```text
+error: `\u` needs a number in braces
+ --> app.bx:2:13
+  |
+2 |   print("caf\u{}")
+  |             ^^^^
+  = help: write the character's number in hexadecimal: `\u{e9}` is é, `\u{a0}` a space that doesn't break the line
+```
+
+### `\u` needs a number in braces
+
+```binx
+fn main() {
+  print("caf\u{e9")
+}
+```
+
+```text
+error: `\u` needs a number in braces
+ --> app.bx:2:13
+  |
+2 |   print("caf\u{e9")
+  |             ^^^^^^
+  = help: write the character's number in hexadecimal: `\u{e9}` is é, `\u{a0}` a space that doesn't break the line
+```
+
+### no character has the number d83c
+
+```binx
+fn main() {
+  print("\u{d83c}\u{df41}")
+}
+```
+
+```text
+error: no character has the number d83c
+ --> app.bx:2:10
+  |
+2 |   print("\u{d83c}\u{df41}")
+  |          ^^^^^^^^
+  = help: they go from 0 to 10ffff, without d800 to dfff, which UTF-16 uses in pairs: one `\u{1f341}` here
+```
+
+### no character has the number 110000
+
+```binx
+fn main() {
+  print("\u{110000}")
+}
+```
+
+```text
+error: no character has the number 110000
+ --> app.bx:2:10
+  |
+2 |   print("\u{110000}")
+  |          ^^^^^^^^^^
+  = help: they go from 0 to 10ffff, without d800 to dfff, which UTF-16 uses in pairs: one `\u{1f341}` here
+```
+
+### no character has the number fffffffff
+
+```binx
+fn main() {
+  print("\u{fffffffff}")
+}
+```
+
+```text
+error: no character has the number fffffffff
+ --> app.bx:2:10
+  |
+2 |   print("\u{fffffffff}")
+  |          ^^^^^^^^^^^^^
+  = help: they go from 0 to 10ffff, without d800 to dfff, which UTF-16 uses in pairs: one `\u{1f341}` here
 ```
 
 ## list_tools

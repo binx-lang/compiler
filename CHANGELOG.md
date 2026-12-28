@@ -17,6 +17,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`"\u{a0}"`: a character by its number** ([docs](docs/language.md)), as in PHP, JavaScript, Rust and Swift: for spaces that don't break a line, and other characters nobody sees in the code.
 - **A failure can be kept as a value** ([docs](docs/language.md#catch-handle-a-failure-where-you-choose)): `let full = Conflict("no seats left")`, a `List[Error]`, or `fn lost(host: String) -> Error { Unavailable("...") }` with `return lost(host)` in a function that can fail. Each was refused. And a function that gives back a failure without a `!` in its type is told what to write.
 - **Fixed: `binx check --failures` missed a failure given back** ([docs](docs/cli.md)): with `catch e { ... return e }`, or a `return` of an `if`, the function was said not to fail.
 - **Fixed: a file with its folder's name imports its neighbours** ([docs](docs/language.md#files-in-folders-import-modelsorder)): in `stores/stores.bx`, `import stores.{wave}` was the file itself, "`stores` has no `wave`". It's the folder now.

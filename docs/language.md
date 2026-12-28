@@ -896,7 +896,7 @@ print(["Montreal", "Quebec", "Laval"].join(", "))
 - **Bytes join with `+` too**: `header + body` gives new `Bytes` with both.
 - **Lists don't join with `+` yet** (that's on the [roadmap](roadmap.md)); add items with `push` in a loop.
 
-**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
+**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`, and `\u{a0}` for a character by its number, as in PHP: for those nobody sees in the code, like a space that doesn't break the line. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
 
