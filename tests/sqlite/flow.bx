@@ -54,9 +54,8 @@ fn main() -> ! {
     print("inside {tx.in_transaction()}")
     add(tx, "tourtière")?
   })?
-  match db.transaction_with("sometimes", fn(tx: sqlite.Conn) -> ! {}) {
-    ok -> print("odd mode accepted")
-    err(e) -> print(e.message)
+  for how in sqlite.Begin.all() {
+    print("{how} {db.transaction_with(how, fn(tx: sqlite.Conn) -> Bool! { tx.in_transaction() })}")
   }
 
   // By hand, with savepoints.

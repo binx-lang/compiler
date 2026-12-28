@@ -2,7 +2,9 @@ after commit 2
 rolled back: sqlite: UNIQUE constraint failed: stock.name [2067]
 after rollback 2
 inside true
-sqlite: a transaction is deferred, immediate or exclusive, got sometimes
+deferred true
+immediate true
+exclusive true
 by hand 4
 after manual rollback 4
 sqlite: a savepoint needs a name

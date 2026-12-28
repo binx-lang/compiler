@@ -61,6 +61,20 @@ enum Value {
   Blob(b: Bytes)
 }
 
+/*
+  How a transaction starts, for `transaction_with`:
+
+    Deferred    locks when it first needs to
+    Immediate   takes the write lock at once: no "database is locked"
+                halfway through, the usual choice for writes
+    Exclusive   nobody else reads either (with `wal`, the same as Immediate)
+*/
+enum Begin {
+  Deferred = "deferred"
+  Immediate = "immediate"
+  Exclusive = "exclusive"
+}
+
 // SQL's NULL, for the `_with` calls (BinX itself has no null).
 fn null_value() -> Value {
   Null
@@ -455,28 +469,24 @@ type Conn {
     On a pool, the whole transaction runs on one borrowed connection.
   */
   fn transaction[T](self, work: fn(Conn) -> T!) -> T! {
-    self.transaction_with("deferred", work)
+    self.transaction_with(Deferred, work)
   }
 
   /*
-    The same, starting the way SQLite calls `mode`: "deferred" (locks when
-    first needed), "immediate" (takes the write lock at once: no
-    SQLITE_BUSY halfway through, the usual choice for writes) or
-    "exclusive".
+    The same, starting as `how` says:
+
+      db.transaction_with("immediate", fn(tx) -> ! { ... })
   */
-  fn transaction_with[T](self, mode: String, work: fn(Conn) -> T!) -> T! {
-    if not one_of(mode, ["deferred", "immediate", "exclusive"]) {
-      return Invalid("sqlite: a transaction is deferred, immediate or exclusive, got {mode}")
-    }
+  fn transaction_with[T](self, how: Begin, work: fn(Conn) -> T!) -> T! {
     match self.link {
       Pooled(box) -> {
         let c = self.lend(box)
-        let out: T! = c.transaction_with(mode, work)
+        let out: T! = c.transaction_with(how, work)
         c.close()
         out
       }
       Direct(_) -> {
-        self.run("begin {checked(mode)}")
+        self.run("begin {how.text()}")
         let out: T! = work(self)
         match out {
           err(_) -> self.rollback() catch _ {}
