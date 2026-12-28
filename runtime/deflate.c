@@ -270,7 +270,7 @@ static void set_costs(Deflate *z, const uint8_t *ll, const uint8_t *dl) {
 static void first_costs(Deflate *z) {
     uint32_t freq[256] = {0};
     uint8_t ll[288], dl[30];
-    for (size_t i = 0; i < z->n && i < WSIZE; i++) freq[z->src[i]]++;
+    for (size_t i = z->start; i < z->n && i < z->start + WSIZE; i++) freq[z->src[i]]++;
     memset(ll, 7, sizeof ll);
     memset(dl, 5, sizeof dl);
     lengths_of(freq, 256, 15, ll);
@@ -441,7 +441,8 @@ static inline int worth(const Deflate *z, size_t pos, uint32_t len, uint32_t dis
 // Level 1: one earlier place for each position.
 static void fast(Deflate *z) {
     const unsigned char *src = z->src;
-    size_t pos = 0, n = z->n;
+    size_t pos = z->start, n = z->n;
+    for (size_t k = 0; k < pos && n - k >= 4; k++) z->head[hash4(z, load32(src + k))] = (uint32_t)k;
     uint32_t misses = 0;
     while (n - pos >= 4) {
         uint32_t v = load32(src + pos), h = hash4(z, v);
@@ -538,7 +539,8 @@ static inline int better(uint32_t l2, uint32_t d2, uint32_t len, uint32_t dist, 
 // Levels 2 to 9.
 static void chains(Deflate *z, const Effort *e) {
     const unsigned char *src = z->src;
-    size_t pos = 0, n = z->n;
+    size_t pos = z->start, n = z->n;
+    for (size_t k = 0; k < pos && n - k >= 4; k++) insert(z, k);
     uint32_t misses = 0;
     while (n - pos >= 4) {
         int chain = e->chain < z->most ? e->chain : z->most;
@@ -581,18 +583,28 @@ static void chains(Deflate *z, const Effort *e) {
     for (; pos < n; pos++) add_sym(z, src[pos], pos + 1);
 }
 
-// `src` as deflate at `level` (0 to 9), after `before` bytes left free for
-// a header and with room for `after` more. `whole` 0: no last block, but an
-// empty stored one without its four bytes, so that more could follow (the
-// form of WebSocket messages). The caller frees it.
-static unsigned char *pack(const unsigned char *src, size_t n, int level, size_t before, size_t after, int whole, size_t *len) {
+// How the data ends.
+enum {
+    MESSAGE, // no last block, but an empty stored one without its four bytes (a WebSocket message)
+    WHOLE,   // with a last block
+    PART,    // an empty stored block, so it ends with a whole byte and more can follow
+};
+
+// `src` from `start` on as deflate at `level` (0 to 9), after `before` bytes
+// left free for a header and with room for `after` more. What is before
+// `start` (32 KB of it at most) was written already: copies may come from
+// there. The caller frees it.
+static unsigned char *pack(const unsigned char *src, size_t start, size_t n, int level, size_t before, size_t after, int end,
+                           size_t *len) {
+    int whole = end == WHOLE;
+    size_t todo = n - start;
     pthread_once(&syms_once, syms_init);
     BitOut o = {0};
     o.len = before;
-    out_grow(&o, after + (level == 0 ? n : n / 4) + 64);
-    if (level == 0 || n == 0) {
-        if (n) {
-            put_stored(&o, src, n, whole);
+    out_grow(&o, after + (level == 0 ? todo : todo / 4) + 64);
+    if (level == 0 || todo == 0) {
+        if (todo) {
+            put_stored(&o, src + start, todo, whole);
         } else if (whole) {
             put_bits(&o, 1 | 1 << 1, 10); // an empty block, with the fixed codes
         }
@@ -602,7 +614,7 @@ static unsigned char *pack(const unsigned char *src, size_t n, int level, size_t
         z->o = o;
         z->src = src;
         z->n = n;
-        z->start = 0;
+        z->start = start;
         z->nsym = 0;
         // Small data needs only small tables, which are quicker to clear.
         unsigned bits = 8;
@@ -622,16 +634,23 @@ static unsigned char *pack(const unsigned char *src, size_t n, int level, size_t
     out_grow(&o, after + 10);
     if (!whole) put_bits(&o, 0, 3);
     o.nbits = (o.nbits + 7) & ~7u;
+    if (end == PART) put_bits(&o, 0xffff0000u, 32);
     flush_bits(&o);
     *len = o.len;
     return o.p;
 }
 
 unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t before, size_t after, size_t *len) {
-    return pack(src, n, level, before, after, 1, len);
+    return pack(src, 0, n, level, before, after, WHOLE, len);
 }
 
 // A WebSocket message (RFC 7692, 7.2.1).
 unsigned char *bx_deflate_message(const unsigned char *src, size_t n, int level, size_t *len) {
-    return pack(src, n, level, 0, 0, 0, len);
+    return pack(src, 0, n, level, 0, 0, MESSAGE, len);
+}
+
+// src[from..to] as a part of a longer deflate, that goes on unless `last`.
+unsigned char *bx_deflate_part(const unsigned char *src, size_t from, size_t to, int level, int last, size_t *len) {
+    size_t base = from > WSIZE ? from - WSIZE : 0;
+    return pack(src + base, from - base, to - base, level, 0, 0, last ? WHOLE : PART, len);
 }

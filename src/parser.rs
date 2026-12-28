@@ -1620,12 +1620,6 @@ impl Parser {
         } else {
             None
         };
-        if var {
-            if let Some(r) = &ret {
-                return Err(Diag::new(format!("a `var fn` changes its value and returns nothing, but `{mname}` returns something"), r.span())
-                    .help("remove `-> ...`; to give back a value too, make it a plain `fn` that returns a changed copy"));
-            }
-        }
         // In an interface, no body: what a type must have.
         let needed = self.needed.is_some() && !self.at(&Tok::LBrace);
         let mut body = if needed {
@@ -1650,7 +1644,9 @@ impl Parser {
         // A `var fn` gives its changed `self` back: the checker turns each
         // call `x.m(...)` into `x = x.m(...)`. Its `return`s (not those of
         // closures inside it) give `self` too, and so does its end.
-        let ret = if var {
+        // (One with an answer of its own: `Method::answers`.)
+        let answers = var && ret.is_some();
+        let ret = if var && !answers {
             let span = name_span;
             let me = |p: &mut Self| p.node(ExprKind::Var("self".into()), span);
             let mut ids = Vec::new();
@@ -1700,6 +1696,7 @@ impl Parser {
                 name: mname,
                 private,
                 var,
+                answers,
                 extends,
                 on_type,
                 mark: None,

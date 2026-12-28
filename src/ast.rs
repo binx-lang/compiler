@@ -280,8 +280,13 @@ pub struct Method {
     pub name: String,
     /// `private fn`: only the type's own methods can call it.
     pub private: bool,
-    /// `var fn`: may change `self`; called only on a `var`; returns nothing.
+    /// `var fn`: may change `self`; called only on a `var`. Its function
+    /// gives the changed `self` back.
     pub var: bool,
+    /// `var fn next(self) -> String?`: it has an answer too. Its function
+    /// gives that, and leaves the changed `self` with the running process,
+    /// for whoever called to take (`check::CHANGED`).
+    pub answers: bool,
     /// Written in `extend Type { ... }`, outside the type: `owner` is then
     /// the type as written there (`http.Request`, `List[Int]`).
     pub extends: bool,

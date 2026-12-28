@@ -580,3 +580,14 @@ fn in_program(i: usize, f: &Func) -> String {
         "{opening}    BxWire w;\n    bx_wire_start(&w);\n    bx_wire_put(&w, {i});\n{puts}    if (!bx_c_ask(&lib, &line, &w)) bx_c_crashed(&w, \"{shown}\");\n{answer}}}\n\n"
     )
 }
+
+/// The function named in the linker's warning about C that a program with the
+/// C library inside can't call: `Using 'getpwuid_r' in statically linked
+/// applications requires at runtime the shared libraries from the glibc
+/// version used for linking`.
+pub fn needs_the_system(linker: &str) -> Option<&str> {
+    linker.lines().find_map(|line| {
+        let (before, _) = line.split_once("' in statically linked applications")?;
+        before.rsplit_once("Using '").map(|(_, name)| name)
+    })
+}

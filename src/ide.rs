@@ -391,7 +391,7 @@ fn signature(l: &Loaded, f: &Func) -> String {
         .collect();
     // A `var fn` returns its changed `self` only inside the compiler.
     let ret = match (&f.ret, method) {
-        (_, Some(m)) if m.var => String::new(),
+        (_, Some(m)) if m.var && !m.answers => String::new(),
         (Some(r), _) => format!(" -> {}", text(r)),
         (None, _) => String::new(),
     };

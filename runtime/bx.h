@@ -251,6 +251,9 @@ void *bx_box(int64_t v);
 // The compressor behind gzip.compress (runtime/deflate.c). The caller
 // frees what it gives.
 unsigned char *bx_deflate(const unsigned char *src, size_t n, int level, size_t before, size_t after, size_t *len);
+// src[from..to] of a longer deflate, which goes on unless `last`: copies may
+// come from the 32 KB before `from`.
+unsigned char *bx_deflate_part(const unsigned char *src, size_t from, size_t to, int level, int last, size_t *len);
 
 // Floats (runtime/float.c).
 int bx_fmt_float(char *out, double x);
@@ -482,6 +485,8 @@ typedef struct BxWorker {
     char *cstack_spare;  // @304 a free compute stack kept for this worker
     int64_t xregs[16];   // @312 x86-64 only: the ARM registers compiled code
                          //      keeps in memory (src/x86.rs, switch_x86_64.s)
+    void *changed;       // @440 the `self` that a `var fn` with an answer changed,
+                         //      until whoever called puts it back (no switch between)
     int id;
     int kq;                  // this worker's own kqueue/epoll: only its wake-up event
     int wakefd;              // Linux: the eventfd that wakes it (kqueue has a user event)

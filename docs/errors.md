@@ -6107,7 +6107,7 @@ error: function `fs.read_file` is not defined
   |
 4 |   print(fs.read_file("notes.txt") ?? "")
   |            ^^^^^^^^^
-  = help: docs/stdlib.md lists what `fs` offers
+  = help: check the spelling; docs/stdlib.md lists what `fs` offers
 ```
 
 ### the value of `url` must be String, but this is String?
@@ -10509,28 +10509,143 @@ error: `self` can't change in a plain method
   = help: make it a `var fn` to change the value it's called on, or change a copy and return it: `var copy = self`, then `copy.x = ...` and `copy`
 ```
 
-### a `var fn` changes its value and returns nothing, but `bump` returns something
+### `next` changes `r`, so its answer goes to a variable first
 
 ```binx
-type P {
-  n: Int
+type R {
+  at: Int = 0
 
-  var fn bump(self) -> Int {
-    1
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
   }
 }
 
 fn main() {
+  var r = R()
+  print(r.next() ?? 0)
 }
 ```
 
 ```text
-error: a `var fn` changes its value and returns nothing, but `bump` returns something
- --> app.bx:4:24
-  |
-4 |   var fn bump(self) -> Int {
-  |                        ^^^
-  = help: remove `-> ...`; to give back a value too, make it a plain `fn` that returns a changed copy
+error: `next` changes `r`, so its answer goes to a variable first
+  --> app.bx:12:9
+   |
+12 |   print(r.next() ?? 0)
+   |         ^^^^^^^^
+   = help: write `let answer = r.next(...)` on a line of its own, then use `answer`; in a loop, `while true {` with that line first
+```
+
+### `next` changes `r`, so its answer goes to a variable first
+
+```binx
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  let sum = (r.next() ?? 0) + (r.next() ?? 0)
+  print(sum)
+}
+```
+
+```text
+error: `next` changes `r`, so its answer goes to a variable first
+  --> app.bx:12:14
+   |
+12 |   let sum = (r.next() ?? 0) + (r.next() ?? 0)
+   |              ^^^^^^^^
+   = help: write `let answer = r.next(...)` on a line of its own, then use `answer`; in a loop, `while true {` with that line first
+```
+
+### `next` changes `r`, so its answer goes to a variable first
+
+```binx
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  while r.next() != none {
+    print("one more")
+  }
+}
+```
+
+```text
+error: `next` changes `r`, so its answer goes to a variable first
+  --> app.bx:12:9
+   |
+12 |   while r.next() != none {
+   |         ^^^^^^^^
+   = help: write `let answer = r.next(...)` on a line of its own, then use `answer`; in a loop, `while true {` with that line first
+```
+
+### `next` changes `r`, so its answer goes to a variable first
+
+```binx
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  spawn r.next()
+}
+```
+
+```text
+error: `next` changes `r`, so its answer goes to a variable first
+  --> app.bx:12:9
+   |
+12 |   spawn r.next()
+   |         ^^^^^^^^
+   = help: write `let answer = r.next(...)` on a line of its own, then use `answer`; in a loop, `while true {` with that line first
+```
+
+### `next` changes `r`, which is a `let`
+
+```binx
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  let r = R()
+  let n = r.next() ?? 0
+  print(n)
+}
+```
+
+```text
+error: `next` changes `r`, which is a `let`
+  --> app.bx:12:11
+   |
+12 |   let n = r.next() ?? 0
+   |           ^
+   = help: declare it with `var r` to let it change
 ```
 
 ### P has no method `double`
@@ -13345,6 +13460,132 @@ error: `?? none` changes nothing: `find(1)` gives none by itself when there is n
   = help: take `?? none` away, and a failure passes up; to go on without the value when it fails: `find(1) catch _ { none }`
 ```
 
+### this value might be a failure (Way!)
+
+```binx
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  print(w.nodes.len())
+}
+```
+
+```text
+error: this value might be a failure (Way!)
+  --> app.bx:15:9
+   |
+15 |   print(w.nodes.len())
+   |         ^
+   = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
+```
+
+### this value might be a failure (Way!)
+
+```binx
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  print(w.count())
+}
+```
+
+```text
+error: this value might be a failure (Way!)
+  --> app.bx:15:9
+   |
+15 |   print(w.count())
+   |         ^
+   = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
+```
+
+### this value might be a failure (Way!)
+
+```binx
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  for n in w {
+    print(n)
+  }
+}
+```
+
+```text
+error: this value might be a failure (Way!)
+  --> app.bx:15:12
+   |
+15 |   for n in w {
+   |            ^
+   = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
+```
+
+### this value might be a failure (Way!)
+
+```binx
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn size() -> Int {
+  let w = way()
+  w.count()
+}
+
+fn main() {
+  print(size())
+}
+```
+
+```text
+error: this value might be a failure (Way!)
+  --> app.bx:15:3
+   |
+15 |   w.count()
+   |   ^
+   = help: change the first line to `fn size() -> Int! {`, so a failure goes to the caller; or handle the failure where it comes from: `... catch e { ... }`
+```
+
 ## sensitive
 
 ### BinX has no attribute `#[Validate]`
@@ -15545,12 +15786,12 @@ error: `validated` needs to know which type to fill
   |                   ^^^^^^^^^
   = help: say it where the value goes: `let order: NewOrder = req.validated()`, with `NewOrder` a type of yours that has a field for each value
 
-error: http.Response! has no field `code`
- --> app.bx:9:42
+error: this value might be a failure (http.Response!)
+ --> app.bx:9:9
   |
 9 |   print(store(http.incoming("GET", "/")).code)
-  |                                          ^^^^
-  = help: only your own types (declared with `type`) have fields
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
 ```
 
 ### `query_values` fills a type of yours, but this must be Int

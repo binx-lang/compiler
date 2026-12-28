@@ -1760,7 +1760,8 @@ fn main() {
 - Functions, types, interfaces, marks and constants can be exported. An enum brings its cases: `mail.Sent`.
 - It's written like an `import` with names in braces, folders included: `export parts.{Message}` takes `Message` from `parts/message.bx`. The names also work in the file itself, and not using one there is fine.
 - **What isn't in an `export` stays inside.** People can't reach a package's inner files, so everything you don't list can change without breaking anyone. A `private` function or type can't be exported.
-- Only names of your own files: a program that needs `http.Request` imports `http` itself.
+- **Names of a package you depend on, too**: when `files.find(...)` takes a rule of the package `glob`, `export glob.{Matching}` in `files.bx` lets people write `files.Matching` without adding `glob` to their project. It's the same type for who has both. What you pass on is part of what you promise: if `glob` changes it, your package changes.
+- Not the names of BinX's own modules: a program that needs `http.Request` imports `http` itself.
 - One name, one meaning: a name exported twice, or also declared in the file, is an error. One file may have several `export` lines, each with its own names, so they can stand in groups under a comment.
 
 `export` is a word only at the start of a line outside functions. In other languages: `pub use` in Rust, `export { Message } from "./message"` in JavaScript. PHP needs nothing like it, because each class is found by its namespace, wherever its file is, and that's also why a PHP package can't keep a class to itself.
@@ -1842,11 +1843,62 @@ The rules, all checked when the program compiles:
 - **`x.name()` means one thing: a method of `x`'s type** (or a built-in one, like `text.len()`). It never finds a function of the same name somewhere else, so a new function in another file or package can't change what your code calls. A plain function is called with the value inside the parentheses: `double(n)`, `geo.area(shape)`.
 - **A method can't have the name of a field** of its type, so `order.city` is always the field and `order.total()` always the method.
 - **A plain `fn` can't change `self`.** To change a copy, write `var copy = self`, change it, and return it, as `with_city` does above. That's how the standard library's settings read: `http.with_token(t).timeout(5_000)`.
-- **`var fn` changes the value it's called on.** It returns nothing, and is called on a line of its own, on a `var`: `order.add(line)`. The compiler refuses it on a `let`, on a list item (`orders[0].add(line)`: take the item out, change it, put it back), or as a value.
+- **`var fn` changes the value it's called on**, which must be a `var`: `order.add(line)`. It can also [give an answer](#a-method-that-changes-and-answers). The compiler refuses it on a `let`, on a list item (`orders[0].add(line)`: take the item out, change it, put it back), or as a value.
 - **`private fn`** can be called only by the type's own methods. Use it for the steps a type needs inside, so they don't show up when you type a dot.
 - **Enums have methods too**, written after the cases. `match self { ... }` reads the case.
 - **Many types can use the same method name**: `Order.total()` and `Invoice.total()` are separate, and the compiler picks the one of the value's type.
 - **No type-level variables, no inheritance.** A type holds data and its methods; to share behaviour, put one type inside another, or write a function that takes either.
+
+### A method that changes and answers
+
+A `var fn` may give something back too, or fail: a reader that moves on and gives what it read, a stack that takes its last item, a writer whose file can be full.
+
+```binx
+type Reader {
+  data: String
+  at: Int = 0
+
+  // The next word, or `none` at the end.
+  var fn next(self) -> String? {
+    if self.at >= self.data.len() {
+      return none
+    }
+    let rest = self.data.slice(self.at, self.data.len())
+    let word = rest.split(" ")[0]
+    self.at += word.len() + 1
+    word
+  }
+}
+
+fn main() {
+  var r = Reader("deux cafés svp")
+  let first = r.next() ?? "nothing"      // `r` has moved on
+  match r.next() {
+    some(w) -> print("{first}, then {w}")
+    none -> print("only {first}")
+  }
+}
+```
+
+In PHP it's any method that changes `$this` and has a `return`. Here one rule comes with it: **the call is the first thing its line does**, so nobody has to guess whether the rest of the line saw the value before the change or after. These are fine:
+
+```
+let word = r.next()
+let word = r.next() ?? "nothing"
+return r.next()
+total += r.next_number()
+if r.skip() { ... }
+match r.next() {
+  some(w) -> print(w)
+  none -> print("the end")
+}
+for line in r.lines() { ... }
+out.write(data) catch e { ... }
+```
+
+`print(r.next())`, `r.next() + r.next()` and `while r.next() { ... }` are refused, and the message shows what to write: the answer in a variable, on a line of its own.
+
+If the method fails halfway, what it had changed by then stays changed, as in PHP. An answer nobody uses is an error, as [everywhere](#an-answer-nobody-uses): `let _ = r.next()` says it's on purpose.
 
 ### Private fields
 

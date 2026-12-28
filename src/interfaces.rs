@@ -51,6 +51,8 @@ pub struct Has {
     pub key: String,
     /// A `var fn`: it gives the changed value back.
     pub var: bool,
+    /// A `var fn` with an answer (`Method::answers`).
+    pub answers: bool,
     /// It returns nothing.
     pub quiet: bool,
 }
@@ -181,18 +183,73 @@ fn choose(
         })
     };
     let var = f.method.as_ref().is_some_and(|m| m.var);
+    let answers = f.method.as_ref().is_some_and(|m| m.answers);
     let mut made: Vec<(Pattern, Expr, bool, Option<String>)> = Vec::new();
+    // Of those, the ones that change the value and have an answer.
+    let mut both = Vec::new();
     for (c, h) in own {
         let pat = Pattern::Case(c.name.clone(), vec!["$v".into()]);
         let back = (var && h.var).then(|| format!("{ABSOLUTE}{interface}#{}", c.name));
+        both.push(h.answers);
         made.push((pat, call(&h.key, "$v"), h.quiet && !h.var, back));
     }
     if let Some(base) = rest {
         let quiet = f.ret.is_none();
+        both.push(answers);
         made.push((Pattern::Wildcard, call(&base, "self"), quiet, None));
     }
     let mut arms = Vec::new();
-    for (pat, call, quiet, back) in made {
+    for ((pat, call, quiet, back), both) in made.into_iter().zip(both) {
+        let changed = node(ExprKind::Call {
+            name: crate::check::CHANGED.into(),
+            name_span: span,
+            args: Vec::new(),
+        });
+        // `self = KEY(self)`, or `self = FileCache(KEY($v))`.
+        let mut keep = |value: Expr| {
+            let value = match &back {
+                Some(name) => node(ExprKind::Call {
+                    name: name.clone(),
+                    name_span: span,
+                    args: vec![arg(value)],
+                }),
+                None => value,
+            };
+            let target = node(ExprKind::Var("self".into()));
+            stmt(StmtKind::Assign { target, value })
+        };
+        if both {
+            // Its answer, the changed value back in its place, the answer.
+            let name = crate::check::ANSWER.to_string();
+            let answer = stmt(StmtKind::Let {
+                name: name.clone(),
+                name_span: span,
+                mutable: false,
+                ty: None,
+                value: call,
+            });
+            let kept = keep(changed);
+            let give = stmt(StmtKind::Return(Some(node(ExprKind::Var(name)))));
+            arms.push(Arm {
+                pat,
+                pat_span: span,
+                as_next: false,
+                body: vec![answer, kept, give],
+            });
+            continue;
+        }
+        if answers && back.is_some() {
+            // It can't fail, where the interface lets it: nothing but the
+            // changed value.
+            let body = vec![keep(call), stmt(StmtKind::Return(None))];
+            arms.push(Arm {
+                pat,
+                pat_span: span,
+                as_next: false,
+                body,
+            });
+            continue;
+        }
         let body = match (back, quiet) {
             // The changed value, back in its case.
             (Some(name), _) => {
@@ -204,7 +261,7 @@ fn choose(
                 vec![stmt(StmtKind::Return(Some(node(kind))))]
             }
             (None, true) => {
-                let back = var.then(|| node(ExprKind::Var("self".into())));
+                let back = (var && !answers).then(|| node(ExprKind::Var("self".into())));
                 vec![stmt(StmtKind::Expr(call)), stmt(StmtKind::Return(back))]
             }
             (None, false) => vec![stmt(StmtKind::Return(Some(call)))],
@@ -308,7 +365,7 @@ pub fn signature(f: &Func) -> String {
     });
     let params: Vec<String> = params.collect();
     let ret = match &f.ret {
-        Some(t) if !m.var => format!(" -> {}", t.written()),
+        Some(t) if !m.var || m.answers => format!(" -> {}", t.written()),
         _ => String::new(),
     };
     let var = if m.var { "var " } else { "" };

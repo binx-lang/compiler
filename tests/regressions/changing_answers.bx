@@ -1,0 +1,111 @@
+type Reader {
+  data: String
+  at: Int = 0
+  seen: List[String] = []
+
+  // The next line, or none at the end.
+  var fn next(self) -> String? {
+    if self.at >= self.data.len() {
+      return none
+    }
+    let rest = self.data.slice(self.at, self.data.len())
+    let end = rest.find("\n") ?? rest.len()
+    self.at += end + 1
+    let line = rest.slice(0, end)
+    self.seen.push(line)
+    line
+  }
+
+  var fn number(self) -> Int! {
+    let line = self.next() ?? ""
+    match line.to_int() {
+      some(n) -> n
+      none -> Invalid("line {self.seen.len()}: `{line}` isn't a number")
+    }
+  }
+
+  var fn skip(self, n: Int) -> ! {
+    for i in 0..n {
+      match self.next() {
+        some(_) -> {}
+        none -> return NotFound("no more lines")
+      }
+    }
+  }
+
+  var fn count(self) -> Int {
+    self.seen.push("counted")
+    self.seen.len()
+  }
+}
+
+type Order {
+  reader: Reader
+  sum: Int = 0
+
+  var fn total(self) -> Int! {
+    while self.reader.at < self.reader.data.len() {
+      let n = self.reader.number()
+      self.sum += n
+    }
+    self.sum
+  }
+}
+
+fn largest(r: Reader) -> Int! {
+  var mine = r
+  var most = 0
+  while true {
+    let line = mine.next()
+    match line {
+      some(x) -> {
+        let n = x.to_int() ?? return_zero()
+        if n > most { most = n }
+      }
+      none -> return most
+    }
+  }
+}
+
+fn return_zero() -> Int {
+  0
+}
+
+fn main() -> ! {
+  var r = Reader("1\n2\nthree\n4")
+  let first = r.next()
+  print(first ?? "-")
+  match r.next() {
+    some(x) -> print("second {x}")
+    none -> print("none")
+  }
+  let bad = r.number() catch e {
+    print(e.message)
+    0
+  }
+  print("{bad} {r.at} {r.seen.join(",")}")
+  let n = r.count()
+  print(n)
+  var sum = 0
+  var k = Reader("5\n6")
+  sum += k.number()
+  sum += k.number()
+  print(sum)
+  var o = Order(Reader("10\n20\n30"))
+  let t = o.total()
+  print("{t} {o.sum} {o.reader.seen.join(",")}")
+  let failed = (var_total(Order(Reader("10\nx")))) catch e {
+    print(e.message)
+    -1
+  }
+  print(failed)
+  o.reader.skip(0)
+  o.reader.skip(1) catch e {
+    print(e.message)
+  }
+}
+
+fn var_total(o: Order) -> Int! {
+  var mine = o
+  mine.total()
+}

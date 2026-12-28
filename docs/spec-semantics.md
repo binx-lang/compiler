@@ -79,7 +79,7 @@ Rules:
 - a local variable, parameter or binding with a listed name, anywhere in the module (`` `x` is imported from `m` in this file ``);
 - a listed name the module never uses (`` `x` is imported but never used ``).
 
-**Exported names.** `export m.{x, y}` in module `e` is `import m.{x, y}` there, except that a name `e` doesn't use is no error. It also makes `e.x`, in every module that imports `e`, mean the declaration `x` of `m`, in every respect and under both ways of importing it (`e.x`, and `import e.{x}`). `m` is a file of the same project or package as `e`: the name of a standard module or of a package can't be exported (`` `m` isn't a file of this project, so its names can't be exported ``). `x` is declared in `m` or exported by it in turn. When `x` is an enum, its cases are exported with it, as `e.C`. A variable named `e` is meant before the module, as for any module. These are errors, reported at the exported name:
+**Exported names.** `export m.{x, y}` in module `e` is `import m.{x, y}` there, except that a name `e` doesn't use is no error. It also makes `e.x`, in every module that imports `e`, mean the declaration `x` of `m`, in every respect and under both ways of importing it (`e.x`, and `import e.{x}`). `m` is a file of the same project or package as `e`, or a package that it depends on: the names of a standard module can't be exported (`` `m` is a module of BinX, so its names can't be exported ``). `x` is declared in `m` or exported by it in turn. When `x` is an enum, its cases are exported with it, as `e.C`. A variable named `e` is meant before the module, as for any module. These are errors, reported at the exported name:
 
 - the same name exported from two modules (`` `x` is exported from both `m` and `n` ``), or also declared by `e` (`` `x` is both exported from `m` and a function of this file ``);
 - a case of an exported enum with the name of another export, or of a declaration or a case of `e` (`` `K` has a case `C`, and this file offers something else with that name ``);
@@ -163,11 +163,18 @@ therefore never changes which one an existing call reaches.
 - In a plain method `self` is immutable.
 - A `private fn` method may be called only from methods of the same type.
 - A `private` field may be read, assigned or given a value only in the module that declares the type, in the methods of a part of the type (see `extend`), and in a test file of the same project. Elsewhere a value of the type may be built only when each private field has a default, which it then takes. Such a type isn't converted to or from JSON, nor filled from a form or a row. Equality, copies and `dump` include private fields.
-- A `var fn` method may assign to `self`. It returns nothing; it may be
-  called only as a statement of its own, on a place rooted at a `var` local
-  (or `self` in another `var fn`), through fields but no index. `x.f(a)`
-  then stores the changed value back: it means `x = x.f'(a)`, where `f'` is
-  `f` returning its `self`.
+- A `var fn` method may assign to `self`. It may be called only on a place
+  rooted at a `var` local (or `self` in another `var fn`), through fields but
+  no index. `x.f(a)` then stores the changed value back: it means
+  `x = x.f'(a)`, where `f'` is `f` returning its `self`.
+- A `var fn` with a result type gives its answer as well. The call must be what
+  its statement evaluates first: the value of a `let`, an assignment, a
+  `return` or a statement of its own, what an `if` or a `match` looks at, or a
+  `for`'s list, also as the left side of `??`, `catch` or an operator there.
+  It's evaluated once, then the changed value is stored in `x`, then the rest
+  of the statement is evaluated. Elsewhere (an argument, the right side of an
+  operator, a `while` condition, `spawn`) it's an error. When the call fails,
+  the changes made to `self` before the failure are stored too.
 
 ```binx
 type City {
@@ -1093,7 +1100,7 @@ fn main() {
 - **What it needs.** Each function without a body must be there in a type that implements `I`, with the same parameters and result. A function may give `T` where `I` says `T!`, and may be a plain `fn` that gives nothing where `I` says `var fn`. A function with a body belongs to every implementer that doesn't declare its own.
 - **Who implements it** is always said: `type A implements I, J { ... }`, `enum E implements I { ... }`, or `extend m.B implements I { ... }`, where the functions that `m.B` has already count. Saying it twice, or for another interface, is an error.
 - **A value of an implementer is accepted where `I` is expected**, also inside an optional or a result, as an item of a list or a Map written there, and as each result of an `if`, a `match`, a `catch` or a `??`. It stays the same value. A `List[A]` is not a `List[I]`.
-- **What it can do.** The functions of `I`, and `==` with another `I`: true for two equal values of the same type. It has no fields, `match` can't take it apart, and it can't be converted to or from JSON. A `var fn` changes the value in place, as for any other type.
+- **What it can do.** The functions of `I`, and `==` with another `I`: true for two equal values of the same type. It has no fields, `match` can't take it apart, and it can't be converted to or from JSON. A `var fn` changes the value in place, as for any other type, and one with a result must have the same result in the implementer (or `T` where `I` says `T!`, as above; nothing where it says `!`).
 
 ```binx
 interface Shown {

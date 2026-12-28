@@ -1,0 +1,98 @@
+extend Int {
+  var fn bump(self, by: Int) -> Int {
+    let old = self
+    self = self + by
+    old
+  }
+}
+
+extend List[Int] {
+  // Adds one to each, and gives the sum there was.
+  var fn raise(self) -> Int {
+    var sum = 0
+    for i in 0..self.len() {
+      sum += self[i]
+      self[i] = self[i] + 1
+    }
+    sum
+  }
+
+  var fn shift(self) -> Int? {
+    if self.len() == 0 {
+      return none
+    }
+    let first = self[0]
+    self.remove_at(0)
+    first
+  }
+}
+
+extend String {
+  var fn word(self) -> String {
+    let at = self.find(" ") ?? self.len()
+    let out = self.slice(0, at)
+    self = self.slice(at < self.len() ? at + 1 : at, self.len())
+    out
+  }
+}
+
+type Dice {
+  state: Int = 7
+
+  var fn roll(self) -> Float {
+    self.state = (self.state * 1103515245 + 12345) & 2147483647
+    self.state.to_float() / 2147483648.0
+  }
+}
+
+type Game {
+  dice: Dice = Dice()
+  rolls: Map[Int, Int] = {}
+
+  var fn play(self, n: Int) -> Bool {
+    for i in 0..n {
+      let r = self.dice.roll()
+      let k = (r * 6.0).to_int() ?? 0
+      self.rolls[k] = (self.rolls[k] ?? 0) + 1
+    }
+    self.rolls.len() == 6
+  }
+
+  var fn names(self) -> List[String] {
+    self.rolls = {}
+    ["one", "two"]
+  }
+}
+
+fn main() {
+  var n = 5
+  let old = n.bump(3)
+  print("{old} {n}")
+  var xs = [1, 2, 3]
+  let copy = xs
+  let sum = xs.raise()
+  let first = xs.shift()
+  print("{sum} {first ?? -1} {xs.len()} {xs[0]} {copy[0]}")
+  var line = "deux cafés svp"
+  let a = line.word()
+  let b = line.word()
+  print("{a}|{b}|{line}")
+  var g = Game()
+  if g.play(1000) {
+    print("all six, {g.rolls[3] ?? 0} threes")
+  }
+  for w in g.names() {
+    print(w)
+  }
+  let kept = [n.bump_twice()]
+  print("{kept[0]} {n}")
+}
+
+extend Int {
+  fn bump_twice(self) -> Int {
+    var mine = self
+    let _ = mine.bump(1)
+    let _ = mine.bump(1)
+    mine
+  }
+}

@@ -16,7 +16,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
-use super::{behaviour, compile_with, diag, fail, lexer, link, parser, report, temp_dir, Opts};
+use super::{
+    behaviour, compile_with, diag, fail, lexer, link, memory, parser, report, temp_dir, Opts,
+};
+use memory::Budget;
 
 /// One test: which file, which function and where it was compiled to.
 struct Case {
@@ -78,6 +81,7 @@ pub fn test_cmd(args: &[String]) {
     let mut opts = Opts::default();
     let mut filter: Option<String> = None;
     let mut timeout = Duration::from_secs(10);
+    let mut memory = Budget::of_machine(memory::machine());
     let mut min_cov: Option<f64> = None;
     let mut no_compare = false;
     // Seeded runs (BINX_SEED): one seed, or seeds 1 to n, each test tried
@@ -106,6 +110,18 @@ pub fn test_cmd(args: &[String]) {
                     fail(format!("--timeout {s}: expected a whole number of seconds"))
                 });
                 timeout = Duration::from_secs(secs.max(1));
+            }
+            "--memory" => {
+                let s = it.next().unwrap_or_else(|| {
+                    fail("--memory needs a size, like --memory \"4 GB\", or none")
+                });
+                memory = match crate::pkg::memory_size(s) {
+                    _ if s == "none" => Budget::none(),
+                    Some(each) => Budget::of_each(each as u64, memory::machine()),
+                    None => fail(format!(
+                        "--memory {s}: expected a size, like \"4 GB\" or 500MB, or none"
+                    )),
+                };
             }
             "--coverage" => opts.coverage = true,
             "--no-compare" => no_compare = true,
@@ -352,13 +368,19 @@ pub fn test_cmd(args: &[String]) {
                 let Some(c) = cases.get(i) else { break };
                 let cov_file = opts.coverage.then(|| dir.join(format!("cov{i}")));
                 let _w = crate::waiting::on(format!("running the test \"{}\"", c.name));
-                let ran = run_seeded(&exes[c.file], c.index, timeout, cov_file.as_deref(), seeds);
+                let ran = run_seeded(
+                    &exes[c.file],
+                    c.index,
+                    (timeout, &memory),
+                    cov_file.as_deref(),
+                    seeds,
+                );
                 *results[i].lock().unwrap() = Some(ran);
                 if compare_file[c.file] {
                     let ran = run_one(
                         &fast_exes[c.file],
                         c.index,
-                        timeout,
+                        (timeout, &memory),
                         None,
                         seeds.map(|s| s.0),
                     );
@@ -788,16 +810,16 @@ fn check_faults(list: &str) {
 fn run_seeded(
     exe: &Path,
     index: usize,
-    timeout: Duration,
+    limits: (Duration, &Budget),
     cov_file: Option<&Path>,
     seeds: Option<(u64, u64)>,
 ) -> Ran {
     let Some((first, count)) = seeds else {
-        return run_one(exe, index, timeout, cov_file, None);
+        return run_one(exe, index, limits, cov_file, None);
     };
     let mut kept = None;
     for seed in first..first.saturating_add(count) {
-        let ran = run_one(exe, index, timeout, cov_file, Some(seed));
+        let ran = run_one(exe, index, limits, cov_file, Some(seed));
         let replay = |what: &str| {
             let more = sim_flags();
             format!("{what} with --seed {seed}{more}: replay it exactly with `binx test --seed {seed}{more}`")
@@ -861,7 +883,7 @@ fn say_new(acts: &[behaviour::Act], mut known: behaviour::Behaviour, record: boo
 fn run_one(
     exe: &Path,
     index: usize,
-    timeout: Duration,
+    limits: (Duration, &Budget),
     cov_file: Option<&Path>,
     seed: Option<u64>,
 ) -> Ran {
@@ -916,10 +938,18 @@ fn run_one(
         let _ = err_pipe.read_to_end(&mut b);
         b
     });
+    let (timeout, memory) = limits;
+    let mut looked = Instant::now();
+    let mut too_much = None;
     let status = loop {
+        // Cheap, and still not needed a thousand times a second.
+        if looked.elapsed() >= Duration::from_millis(10) {
+            looked = Instant::now();
+            too_much = memory.too_much(child.id());
+        }
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
-            Ok(None) if start.elapsed() >= timeout => {
+            Ok(None) if too_much.is_some() || start.elapsed() >= timeout => {
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -928,10 +958,12 @@ fn run_one(
             Err(_) => break None,
         }
     };
+    memory.ended(child.id());
     let time = start.elapsed();
     let out = out_t.join().unwrap_or_default();
     let err = err_t.join().unwrap_or_default();
     let outcome = match status {
+        None if too_much.is_some() => Outcome::Fail(too_much.unwrap_or_default()),
         None => Outcome::Timeout,
         Some(st) if st.success() => Outcome::Pass(out),
         Some(st) => {

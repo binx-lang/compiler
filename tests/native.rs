@@ -159,6 +159,38 @@ fn wrong_answers_and_crashes_are_named() {
     );
 }
 
+/// The package `tarball` asked for a user's name with `getpwuid_r`: fine on a
+/// Mac, and a crash in Linux's programs of one file. The linker only warned.
+#[test]
+#[cfg(target_os = "linux")]
+fn c_that_needs_the_systems_library_is_refused() {
+    let p = Place::new("users");
+    p.write(
+        "main.bx",
+        "import tools\n\nfn main() {\n  print(tools.somebody())\n}\n",
+    );
+    p.write(
+        "tools/tools.bx",
+        "extern fn somebody_there() -> Bool\n\nfn somebody() -> Bool {\n  somebody_there()\n}\n",
+    );
+    p.write(
+        "tools/c/tools.c",
+        "#include <pwd.h>\n#include \"binx.h\"\nbool somebody_there(void) {\n  char room[4096];\n  struct passwd one, *found = NULL;\n  return getpwuid_r(0, &one, room, sizeof room, &found) == 0 && found;\n}\n",
+    );
+    let (code, text) = p.binx(&["build", "main.bx", "-o", "app"], &[]);
+    assert_eq!(code, Some(1), "{text}");
+    has(
+        &text,
+        "calls `getpwuid_r`, which loads parts of the system's C library",
+    );
+    has(&text, "--system-libc");
+    assert!(!p.0.join("app").exists());
+    // With the system's library it's an ordinary call.
+    let (code, text) = p.binx(&["run", "--system-libc", "main.bx"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    has(&text, "true");
+}
+
 #[test]
 fn what_doesnt_fit_is_refused() {
     let p = Place::new("refused");

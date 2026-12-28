@@ -973,10 +973,35 @@ let back = gzip.decompress(small)?          // the same bytes again
 | `gzip.compress_level(data, level) -> Bytes` | At a level from 0 (stored as it is, fastest) to 9 (smallest, slowest); outside 0 to 9, the nearest |
 | `gzip.decompress(data) -> Bytes!` | The original data, every member of it if there are several. Fails with `Invalid` if it isn't gzip, is cut short, or its checksum doesn't match. |
 | `gzip.decompress_up_to(data, max) -> Bytes!` | The same, for data from someone else: 1 MB of gzip can hold 1 GB. It stops at `max` bytes and fails with `Invalid` and `e.fields["too_large"]`, so the rest never takes memory. The [HTTP client](http-client.md) uses it for gzipped answers |
+| `gzip.writer(to) -> gzip.Writer` | Compresses what isn't there all at once: see below |
 | `gzip.deflate(data, level) -> Bytes` | Raw deflate, without gzip's header and checksum: what's inside ZIP files, PDFs and many protocols |
+| `gzip.deflate_part(data, from, to, level, last) -> Bytes` | One part of a longer deflate: the bytes from `from` to `to`, with copies from up to 32 KB before `from`. The parts one after the other are one deflate, the last made with `last`. Several processes can each make one |
 | `gzip.inflate(data, max) -> Bytes!` | The original data from raw deflate, up to `max` bytes; fails like `decompress_up_to` |
 | `gzip.crc32(data, before) -> Int` | The checksum of gzip, ZIP and PNG. `before` is 0, or the result so far for data in pieces: `gzip.crc32(second, gzip.crc32(first, 0))`. It finds accidents, not attacks: for those, `crypto.sha256` |
 | `gzip.crc32c(data, before) -> Int` | CRC-32C, used the same way: the checksum of Kafka's messages, Amazon S3, Snappy's files, iSCSI and ext4. It uses the processor's own instructions |
+
+**As it's made.** A big export doesn't have to be in memory: `gzip.writer` collects a little, compresses it, and gives it to the function you name.
+
+```
+let file = fs.create("orders.csv.gz")
+var out = gzip.writer(file.write_block)
+out.write_text("id\n")
+for o in orders {
+  out.write_text("{o.id}\n")
+}
+out.finish()
+file.close()
+```
+
+| On a `gzip.Writer` (a `var`) | |
+|---|---|
+| `out.write(data) -> !`, `out.write_text(text) -> !` | More data. It fails when your function fails (a full disk), and after `finish` |
+| `out.flush() -> !` | What was written so far goes to your function now, and can be unpacked already: for an answer read while it's made. (A file keeps what it gets for a while too: `file.flush()` after it) |
+| `out.finish() -> !` | The end, with the checksum: without it the file is cut short. A second one does nothing |
+| `out.level = 9` | 0 to 9, as above (6) |
+| `out.part = 65_536` | How many bytes are collected before a piece goes out (262,144) |
+
+It's one ordinary gzip, about 1% larger than with everything at once, and as quick.
 
 The same data always gives the same bytes (the header holds no time or file name), so compressed files can be compared and cached. Files ending in `.gz` don't need this module: `fs.read` and `fs.open` decompress them as they read. It is all in BinX's runtime: nothing to install.
 

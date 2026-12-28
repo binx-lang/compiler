@@ -47,6 +47,7 @@ mod llvm;
 mod lsp;
 mod marks;
 mod mcp;
+mod memory;
 mod moves;
 mod native;
 mod new;
@@ -1734,8 +1735,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             };
             let global = target.as_ref().map_or(imp.clone(), |t| t.0.clone());
             if exported {
-                // Its own files only: the same package's, or the program's.
-                if target.as_ref().is_none_or(|t| t.2 != ctx) {
+                // A file of the project, or a package it depends on.
+                if target.is_none() {
                     return Err(LoadError::Diag(sm, exports::not_own(&shown_import, &imp)));
                 }
                 if shown_import.names.is_empty() {
@@ -2452,7 +2453,33 @@ fn fmt_cmd(args: &[String]) {
 }
 
 fn temp_dir() -> PathBuf {
-    private_dir("build").unwrap_or_else(|e| fail(e))
+    let dir = private_dir("build").unwrap_or_else(|e| fail(e));
+    static CLEANS: std::sync::Once = std::sync::Once::new();
+    CLEANS.call_once(|| {
+        // SAFETY: a plain C call; `remove_builds` never unwinds.
+        unsafe { atexit(remove_builds) };
+    });
+    if let Ok(mut all) = BUILDS.lock() {
+        all.push(dir.clone());
+    }
+    dir
+}
+
+/// The temporary folders of this `binx`: a command that stops at a mistake
+/// leaves by `exit`, past the line that removes its folder.
+static BUILDS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+extern "C" fn remove_builds() {
+    // (Another thread may be in the middle of adding one: then never mind.)
+    if let Ok(all) = BUILDS.try_lock() {
+        for dir in all.iter() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+extern "C" {
+    fn atexit(f: extern "C" fn()) -> i32;
 }
 
 /// A new temporary folder only this user can open. The temporary folder is
@@ -3362,13 +3389,33 @@ fn link(prog: &Compiled, out: &Path) {
             cmd.arg("-static");
         }
     }
-    let status = cmd.status().unwrap_or_else(|e| {
-        fail(format!(
-            "cannot run the linker {:?}: {e}",
-            cmd.get_program()
-        ))
-    });
+    // A package's C may call what a program in one file can't have: the linker
+    // only warns.
+    let one_file = target::linux() && prog.static_link && kit.is_none() && !natives.is_empty();
+    if one_file {
+        cmd.env("LC_ALL", "C").stderr(std::process::Stdio::piped());
+    }
+    let done = cmd
+        .spawn()
+        .and_then(|child| child.wait_with_output())
+        .unwrap_or_else(|e| {
+            fail(format!(
+                "cannot run the linker {:?}: {e}",
+                cmd.get_program()
+            ))
+        });
+    let status = done.status;
     let _ = fs::remove_dir_all(&dir);
+    let said = String::from_utf8_lossy(&done.stderr);
+    if let Some(call) = native::needs_the_system(&said) {
+        let _ = fs::remove_file(out);
+        let list: Vec<String> = natives.iter().map(|l| l.shown()).collect();
+        fail(format!(
+            "the C code of {} calls `{call}`, which loads parts of the system's C library while the program runs. BinX makes programs of one file on Linux, and there it can crash\n  help: do it another way in the C (the names of users are in /etc/passwd, for example); or build with `--system-libc`, for a program that needs the system's library where it runs",
+            list.join(" and ")
+        ));
+    }
+    eprint!("{said}");
     if !status.success() && !natives.is_empty() {
         let list: Vec<String> = natives.iter().map(|l| l.shown()).collect();
         fail(format!(

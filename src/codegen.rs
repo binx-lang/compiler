@@ -147,6 +147,7 @@ pub fn generate(
         no_frameless: false,
         giving: None,
         bares: HashSet::new(),
+        bare_answers: HashMap::new(),
         want_bare: false,
         bare_flag: None,
         bare_ends: HashSet::new(),
@@ -499,6 +500,9 @@ struct Gen<'a> {
     /// The functions that give a number or a Bool that may be missing (`Int?`,
     /// `Int!`): see `Way::Body` and `bared`.
     bares: HashSet<String>,
+    /// `$answer7`, the answer of a `var fn`, kept as `sym$bare` gives it: the
+    /// slots of the value (or the error) and of whether it's there.
+    bare_answers: HashMap<String, (usize, usize)>,
     /// The next call takes that entrance.
     want_bare: bool,
     /// Writing the code of one: the slot that says whether the value is
@@ -1919,6 +1923,9 @@ impl<'a> Gen<'a> {
     /// Is `e` a call that can answer in two registers, or the `m[k]` of a Map
     /// of numbers or Bools, which can too?
     fn bare_call(&self, e: &Expr) -> bool {
+        if let ExprKind::Var(n) = &e.kind {
+            return self.bare_answers.contains_key(n) && !self.converted(e);
+        }
         if let ExprKind::Index { base, .. } = &e.kind {
             let scalar = matches!(self.ty(base), Type::Map(_, v) if needs_box(v));
             return scalar && !self.converted(e) && !self.taken.contains(&e.id);
@@ -1935,6 +1942,12 @@ impl<'a> Gen<'a> {
 
     /// Makes the call `e` (`bare_call`): x0 and x1 as `sym$bare` leaves them.
     fn two_registers(&mut self, e: &Expr) {
+        if let ExprKind::Var(n) = &e.kind {
+            let (value, there) = self.bare_answers[n];
+            self.slot_op("ldr", "x0", value);
+            self.slot_op("ldr", "x1", there);
+            return;
+        }
         if let ExprKind::Index { base, index } = &e.kind {
             let mo = self.base(base);
             self.push_owned(mo);
@@ -2117,11 +2130,21 @@ impl<'a> Gen<'a> {
         if want {
             crate::check::tails(&f.body, &mut self.ends);
             returned(&f.body, &mut self.ends);
+            if f.method.as_ref().is_some_and(|m| m.answers) {
+                // `self` goes to the caller too, whatever the answer is.
+                let ends = std::cell::RefCell::new(&mut self.ends);
+                each_expr(&f.body, &mut |e| {
+                    if matches!(&e.kind, ExprKind::Var(n) if n == "self") {
+                        ends.borrow_mut().remove(&e.id);
+                    }
+                });
+            }
         }
         let sym = symbol(&f.module, &f.name, false);
         self.cur_sym = sym.clone();
         let bare = self.bares.contains(&sym);
         (self.bare_flag, self.want_bare) = (None, false);
+        self.bare_answers.clear();
         self.bare_ends.clear();
         if bare && way == Way::Body {
             bare_ends(self.chk, &f.body, &mut self.bare_ends);
@@ -2187,7 +2210,12 @@ impl<'a> Gen<'a> {
             && !self.slots.contains(&true)
             && !self.body.contains("    bl");
         // (`--coverage` numbers each line as it's written: once.)
-        let can = calls_nothing && !self.no_frameless && self.cov.is_none() && f.name != "main";
+        let answers = f.method.as_ref().is_some_and(|m| m.answers);
+        let can = calls_nothing
+            && !answers
+            && !self.no_frameless
+            && self.cov.is_none()
+            && f.name != "main";
         if frameless && !(can && self.regs.iter().all(|r| r.is_some())) || !frameless && can {
             return Err(());
         }
@@ -2305,6 +2333,11 @@ impl<'a> Gen<'a> {
             .map(|(k, _)| k)
             .collect();
         let mut epi = String::new();
+        // A `var fn` with an answer leaves its changed `self` with the worker,
+        // last of all: nothing runs before the caller takes it.
+        // (The other entrances only pass it on.)
+        let answers = way == Way::Body && f.method.as_ref().is_some_and(|m| m.answers);
+        let refs: Vec<usize> = refs.into_iter().filter(|k| !answers || *k != 0).collect();
         if !refs.is_empty() {
             // Often nothing is left in them (moved out, or never set), or
             // others keep the value too: then the runtime isn't needed.
@@ -2325,6 +2358,13 @@ impl<'a> Gen<'a> {
                 let _ = writeln!(epi, "Lkept{k}_@:");
             }
             epi.push_str("    ldr x0, [sp], #16\n");
+        }
+        if answers {
+            let _ = match self.regs[0] {
+                Some(r) => writeln!(epi, "    mov x16, x{r}"),
+                None => writeln!(epi, "    ldr x16, [x29, #16]"),
+            };
+            let _ = writeln!(epi, "    str x16, [x28, #{CHANGED_AT}]");
         }
         if let Some(flag) = self.bare_flag {
             let _ = match self.regs[flag] {
@@ -2614,7 +2654,28 @@ impl<'a> Gen<'a> {
                 value,
                 ..
             } => {
+                // What a `var fn` with an answer changes is let go of for the
+                // call; the next line puts it back.
+                if name.starts_with(crate::check::ANSWER) {
+                    self.giving = match &value.kind {
+                        ExprKind::Method { recv: on, .. } => self.handed_over(on, value),
+                        ExprKind::Call { args, .. } => self.handed_over(&args[0].value, value),
+                        _ => None,
+                    };
+                }
+                if self.giving.is_some() && self.bare_call(value) {
+                    // It's read once, by the statement after that one.
+                    self.two_registers(value);
+                    self.giving = None;
+                    let there = self.new_slot(false);
+                    self.slot_op("str", "x1", there);
+                    let v = self.new_slot(false);
+                    self.store_slot(v);
+                    self.bare_answers.insert(name.clone(), (v, there));
+                    return;
+                }
                 self.expr(value, true);
+                self.giving = None;
                 // Declared after evaluating, so `let x = x + 1` reads the outer `x`.
                 let r = self.val_ref(value);
                 let slot = self.declare_at(name_span.start, name, r);
@@ -3800,6 +3861,17 @@ impl<'a> Gen<'a> {
                 let l = self.string_label(s);
                 self.load_addr("x0", &l);
             }
+            ExprKind::Var(name) if self.bare_answers.contains_key(name) => {
+                self.two_registers(e);
+                let missing = self.label("miss");
+                self.emit(format!("cbz x1, {missing}"));
+                match self.ty(e).clone() {
+                    Type::Opt(_) => self.call("bx_box"),
+                    Type::Enum(eid) => self.wrap_in(self.chk.enums[eid].cases[0]),
+                    t => unreachable!("{t:?} in two registers"),
+                }
+                self.place(&missing);
+            }
             ExprKind::Var(name) => {
                 let slot = self.lookup(name);
                 self.load_slot(slot);
@@ -4496,6 +4568,7 @@ impl<'a> Gen<'a> {
                 | Callee::MakeError { .. }
                 | Callee::Reraise
                 | Callee::MainFailed
+                | Callee::Changed
                 | Callee::Indirect => {
                     unreachable!()
                 }
@@ -4879,6 +4952,7 @@ impl<'a> Gen<'a> {
                 self.call("bx_panic");
             }
             Callee::Ctor(sid) => self.construct(sid, args),
+            Callee::Changed => self.emit(format!("ldr x0, [x28, #{CHANGED_AT}]")),
             Callee::MainFailed => {
                 let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
                 self.call_fn("_bx_main_failed", true, &all, &[]);
@@ -5574,7 +5648,20 @@ impl<'a> Gen<'a> {
         let mut cases = self.chk.enums[*eid].cases.iter();
         let sid = *cases.find(|&&s| self.chk.structs[s].name == *name)?;
         let same = self.chk.structs[sid].same?;
+        // A `var fn` with an answer leaves its changed value too: only
+        // another such function does that for it.
+        let answers = f.method.as_ref().is_some_and(|m| m.answers);
         let mut call = match (&a.body[0].kind, a.body.len()) {
+            (StmtKind::Let { value, .. }, 3) if answers => {
+                let gives = |s: &Stmt| match &s.kind {
+                    StmtKind::Return(Some(e)) => {
+                        self.chk.okwrap[e.id].is_none() && !self.chk.wrap[e.id]
+                    }
+                    _ => false,
+                };
+                gives(&a.body[2]).then_some(value)?
+            }
+            _ if answers => return None,
             (StmtKind::Return(Some(e)), 1) => e,
             // It gives nothing, and neither does `f`.
             (StmtKind::Expr(e), 2) if f.ret.is_none() => e,
@@ -6170,6 +6257,9 @@ fn load_item(dst: &str, items: &str, idx: &str, byte: bool) -> String {
         format!("ldr {dst}, [{items}, {idx}, lsl #3]")
     }
 }
+
+/// Where a worker keeps what a `var fn` with an answer changed (bx.h).
+const CHANGED_AT: usize = 440;
 
 /// The `@inline` functions that `open_call` can write out: one calculation
 /// over the parameters, after a few `let`s if need be, with nothing that

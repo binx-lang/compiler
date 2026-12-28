@@ -184,6 +184,7 @@ fn functions(
     // Zero-width: no line of yours for coverage.
     let here = Span::new(t.name_span.start, t.name_span.start);
     let mut toks = lex(&code, 0).expect("the compiler's own code");
+    crate::lists::hide_locals(&mut toks);
     for tok in &mut toks {
         tok.span = here;
         let Tok::Ident(n) = &mut tok.tok else {
@@ -214,6 +215,7 @@ fn functions(
             name: name.to_string(),
             private: false,
             var: false,
+            answers: false,
             extends: false,
             on_type: *on_type,
             mark: None,

@@ -180,6 +180,15 @@ BinX code can't corrupt memory. C can, and nothing written in C is held by BinX'
 
 **A crash in C stops the whole program**, not one process: it may have damaged any of its memory. Unless it runs somewhere else:
 
+## C that a Linux program can't have inside
+
+On Linux, BinX makes a program of one file, with the C library in it. A few calls of that library load more of it while the program runs, and in such a program they can crash: the names of users and groups (`getpwuid_r`, `getgrgid_r`), and opening a library (`dlopen`). The build stops and names the call. Two ways out:
+
+- **Do it another way in the C.** The names of users are lines of `/etc/passwd`, and those of groups are in `/etc/group`.
+- **Build with [`--system-libc`](deploying.md)**, for a program that runs only where the system has that library.
+
+On a Mac the same C works, so run a package's tests on Linux too before you publish it.
+
 ## In a program of its own: `"isolated"`
 
 ```json

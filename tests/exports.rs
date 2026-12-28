@@ -369,7 +369,7 @@ fn mistakes_say_what_to_do() {
         ),
         (
             "export json.{encode}",
-            "`json` isn't a file of this project",
+            "`json` is a module of BinX, so its names can't be exported",
             "use `import json`",
         ),
         (
@@ -427,20 +427,238 @@ fn mistakes_say_what_to_do() {
     assert!(ok, "{said}");
 }
 
-/// Another package's names aren't this one's to give.
+/// A wrong name of a package pointed to docs/stdlib.md, which is about
+/// BinX's own modules, and a type's private fields were listed.
 #[test]
-fn only_its_own_files() {
-    let d = Dir::new(LETTER);
-    d.write("app/door.bx", &format!("export letter.{{Message}}\n{X}"));
-    d.write(
-        "app/main.bx",
-        "import door\n\nfn main() {\n  print(\"{door.x()}\")\n}\n",
-    );
-    let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
-    assert!(
-        !ok && said.contains("`letter` isn't a file of this project"),
-        "{said}"
-    );
+fn a_wrong_name_lists_what_the_package_offers() {
+    let d = Dir::new(&[
+        ("parcel/binx.json", r#"{"name": "parcel"}"#),
+        (
+            "parcel/parcel.bx",
+            "export parts.{Weight}\n\nlet MOST = 30\n\ntype Parcel {\n  city: String\n  private grams: Int = 0\n\n  fn heavy(self) -> Bool {\n    self.grams > MOST\n  }\n}\n\nfn wrap(city: String) -> Parcel {\n  Parcel(city)\n}\n\nfn first_of[T](all: List[T]) -> T? {\n  all.first()\n}\n\nprivate fn step() -> Int {\n  1\n}\n",
+        ),
+        (
+            "parcel/parts/weight.bx",
+            "type Weight {\n  grams: Int\n}\n\nfn inside() -> Int {\n  1\n}\n",
+        ),
+        (
+            "app/binx.json",
+            r#"{"name": "app", "dependencies": {"parcel": "../parcel"}}"#,
+        ),
+    ]);
+    let all = "`parcel` offers first_of, wrap, MOST, Parcel, Weight\n";
+    for (line, help) in [
+        ("let p = parcel.send(1)", all),
+        ("let p = parcel.send", all),
+        (
+            "let p: parcel.Letter = 1",
+            "`parcel` offers Parcel, Weight\n",
+        ),
+        ("let p = parcel.warp(\"Laval\")", "did you mean `wrap`?"),
+        ("let p = parcel.warp", "did you mean `parcel.wrap`?"),
+        ("let p: parcel.Parcl = 1", "did you mean `parcel.Parcel`?"),
+        (
+            "parcel.wrap(\"Laval\").open()",
+            "parcel.Parcel's methods: heavy; its fields: city\n",
+        ),
+    ] {
+        let text = format!("import parcel\n\nfn main() {{\n  {line}\n}}\n");
+        d.write("app/app.bx", &text);
+        let (ok, said) = d.binx("app", "1", &["check", "app.bx"]);
+        assert!(!ok && said.contains(help), "{line}: {said}");
+    }
+}
+
+/// The code BinX writes itself (sorting, comparing lists, an enum's texts) had
+/// variables called `j`, `at` and `text`: a file that imported such a name, or
+/// had a constant of it, was refused for a variable nobody could see.
+#[test]
+fn names_of_yours_never_meet_those_of_the_compiler() {
+    let d = Dir::new(&[
+        ("binx.json", r#"{"name": "clash"}"#),
+        (
+            "names.bx",
+            r#"fn j(t: String) -> String { t + "!" }
+fn n(t: String) -> String { t + "!" }
+fn call(t: String) -> String { t + "!" }
+fn xs(t: String) -> String { t + "!" }
+fn v(t: String) -> String { t + "!" }
+fn text(t: String) -> String { t + "!" }
+fn value(t: String) -> String { t + "!" }
+"#,
+        ),
+        (
+            "shop.bx",
+            r#"import names.{text, value}
+
+enum Status {
+  Paid = "paid"
+  Open = "open"
+}
+
+type Line {
+  city: String
+  at: Int
+}
+
+fn less(a: Int, b: Int) -> Bool {
+  a < b
+}
+
+fn sorted(all: List[Line]) -> List[Line] {
+  var out = all
+  out.sort_with(fn(a, b) => less(a.at, b.at))
+  out
+}
+
+fn by_city(all: List[Line]) -> List[Line] {
+  var out = all
+  out.sort_with(fn(a, b) => a.city < b.city)
+  out.sort_by(fn(l) => l.at / 10)
+  out
+}
+
+fn status(from: String) -> Status! {
+  Status.from(from)
+}
+
+fn both() -> String {
+  text("a") + value("b")
+}
+"#,
+        ),
+        (
+            "main.bx",
+            r#"import names.{j, n, call, xs, v}
+import shop
+
+let a = 1
+let b = 2
+let i = 3
+let at = 4
+let start = 5
+let out = 6
+
+fn main() -> ! {
+  let all = [shop.Line("Laval", 12), shop.Line("Gatineau", 7), shop.Line("Laval", 3)]
+  for l in shop.sorted(all) {
+    print("{l.city} {l.at}")
+  }
+  for l in shop.by_city(all) {
+    print("{l.city} {l.at}")
+  }
+  var many: List[shop.Line] = []
+  for k in 0..20 {
+    many.push(shop.Line("Longueuil", k * 7 % 20))
+  }
+  var last = -1
+  for l in shop.sorted(many) {
+    if l.at < last {
+      print("not sorted")
+    }
+    last = l.at
+  }
+  print("{all == shop.sorted(all)} {all.contains(shop.Line("Laval", 3))} {all.find(shop.Line("Laval", 3)) ?? -1}")
+  print("{shop.status("paid")} {shop.Status.all().len()} {shop.both()}")
+  print(j("j") + n("n") + call("c") + xs("x") + v("v") + "{a + b + i + at + start + out}")
+}
+"#,
+        ),
+    ]);
+    for llvm in ["1", "0"] {
+        let (ok, said) = d.binx("", llvm, &["run", "main.bx"]);
+        assert!(ok, "{said}");
+        assert_eq!(
+            said,
+            "Laval 3\nGatineau 7\nLaval 12\nGatineau 7\nLaval 3\nLaval 12\nfalse true 2\npaid 2 a!b!\nj!n!c!x!v!21\n"
+        );
+    }
+}
+
+/// The hint offered `import node.{Literal}`, and that is refused: a case comes
+/// with its enum.
+#[test]
+fn a_case_without_its_file_shows_how_to_write_it() {
+    let d = Dir::new(&[
+        ("binx.json", r#"{"name": "app"}"#),
+        (
+            "node.bx",
+            "enum Node {\n  Literal(n: Int)\n  Call(name: String)\n}\n\nfn made() -> Int {\n  1\n}\n",
+        ),
+    ]);
+    for (text, help) in [
+        (
+            "fn main() {\n  dump(Literal(5))\n}\n",
+            "it's in `node`: write `node.Literal(...)`\n",
+        ),
+        (
+            "let FIRST = Literal(5)\n\nfn main() {\n  dump(FIRST)\n}\n",
+            "it's in `node`: write `node.Literal(...)`\n",
+        ),
+        // A function can come by its name.
+        (
+            "fn main() {\n  dump(made())\n}\n",
+            "write `node.made(...)`, or import it by its name: `import node.{made}`",
+        ),
+    ] {
+        d.write("app.bx", &format!("import node\n\n{text}"));
+        let (ok, said) = d.binx("", "1", &["check", "app.bx"]);
+        assert!(!ok && said.contains(help), "{text}: {said}");
+    }
+}
+
+/// `files` takes a rule of `glob`: whoever used it had to add `glob` too, just
+/// to write the type's name.
+#[test]
+fn names_of_another_package() {
+    let d = Dir::new(&[
+        ("glob/binx.json", r#"{"name": "glob"}"#),
+        (
+            "glob/glob.bx",
+            "enum Case {\n  Exact\n  Any\n}\n\ntype Matching {\n  depth: Int = 5\n  letters: Case = Exact\n\n  fn twice(self) -> Int {\n    self.depth * 2\n  }\n}\n\nfn deep(n: Int) -> Matching {\n  Matching(n)\n}\n\nprivate fn inside() -> Int {\n  1\n}\n",
+        ),
+        (
+            "files/binx.json",
+            r#"{"name": "files", "dependencies": {"glob": "../glob"}}"#,
+        ),
+        (
+            "files/files.bx",
+            "export glob.{Matching, Case, deep}\n\nfn find(m: Matching) -> String {\n  match m.letters {\n    Exact -> \"exact {m.twice()}\"\n    Any -> \"any {m.twice()}\"\n  }\n}\n",
+        ),
+        // Only `files`.
+        (
+            "one/binx.json",
+            r#"{"name": "one", "dependencies": {"files": "../files"}}"#,
+        ),
+        (
+            "one/one.bx",
+            "import files\n\nfn main() {\n  print(files.find(files.Matching(depth: 7, letters: files.Any)))\n  print(files.find(files.deep(3)))\n}\n",
+        ),
+        (
+            "one/wrong.bx",
+            "import files\n\nfn main() {\n  print(files.find(\"*.bx\"))\n}\n",
+        ),
+        // Both: it's one type.
+        (
+            "both/binx.json",
+            r#"{"name": "both", "dependencies": {"files": "../files", "glob": "../glob"}}"#,
+        ),
+        (
+            "both/both.bx",
+            "import files\nimport glob\n\nfn main() {\n  let m: glob.Matching = files.deep(4)\n  print(files.find(m), files.find(glob.Matching(letters: glob.Any)))\n}\n",
+        ),
+        ("files/hidden.bx", "export glob.{inside}\n\nfn main() {\n}\n"),
+    ]);
+    for llvm in ["0", "1"] {
+        let said = d.binx("one", llvm, &["run", "one.bx"]);
+        assert_eq!(said, (true, "any 14\nexact 6\n".to_string()));
+        let said = d.binx("both", llvm, &["run", "both.bx"]);
+        assert_eq!(said, (true, "exact 8any 10\n".to_string()));
+    }
+    let (ok, said) = d.binx("one", "1", &["check", "wrong.bx"]);
+    assert!(!ok && said.contains("must be files.Matching"), "{said}");
+    let (ok, said) = d.binx("files", "1", &["check", "hidden.bx"]);
+    assert!(!ok && said.contains("private"), "{said}");
 }
 
 #[test]

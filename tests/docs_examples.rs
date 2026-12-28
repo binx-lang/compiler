@@ -28,6 +28,11 @@ const APART: &[(&str, &str, &str)] = &[
     ("language.md", "shapes", "a module of two files"),
     (
         "language.md",
+        "return r.next()",
+        "lines shown one by one (tests/regressions/changing_answers.bx)",
+    ),
+    (
+        "language.md",
         "import mail",
         "a package with inner files (tests/exports.rs)",
     ),
