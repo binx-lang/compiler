@@ -1,0 +1,31 @@
+import http
+
+// A variable in a route's path, on purpose: all of these answer.
+
+fn show(req: http.Request) -> http.Response! {
+  http.text("post {req.param("slug").text() ?? "none"}")
+}
+
+fn home(_req: http.Request) -> http.Response! {
+  http.text("home")
+}
+
+fn posts() -> http.Routes {
+  http.routes().get('/posts/{slug}', show)
+}
+
+fn ask(app: http.Routes, path: String) {
+  let r = app.answer(http.incoming("GET", path))
+  print("{path}: {r.code} {r.body}")
+}
+
+fn main() {
+  let prefix = "/api/v2"
+  let slug = "hello"
+  ask(http.routes().get(prefix + '/posts/{slug}', show), "/api/v2/posts/montreal")
+  ask(http.routes().get("{prefix}/posts/\{slug}", show), "/api/v2/posts/montreal")
+  ask(http.routes().group(prefix, posts()), "/api/v2/posts/montreal")
+  ask(http.routes().group("/{slug}", posts()), "/hello/posts/laval")
+  ask(http.routes().get("/{slug}/\{slug}", show), "/hello/laval")
+  ask(http.routes().get("/{slug}", home), "/hello")
+}

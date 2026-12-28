@@ -261,3 +261,56 @@ fn store(req: http.Request) -> NewOrder! {
 fn main() {
   print(store(http.incoming("GET", "/")) catch e { return })
 }
+
+// case: this path has no `{slug}` left for `req.param("slug")`
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().get("/posts/{slug}", show).serve(8080)
+}
+
+// case: this path has no `{slug}` left for `req.param("slug")`
+import http
+
+fn post(shop: String, req: http.Request) -> http.Response! {
+  http.text("{shop}: {req.param("slug").text() ?? "none"}")
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().get("/posts/{slug}", fn(req) => post("Laval", req)).serve(8080)
+}
+
+// case: this path has no `{slug}` left for `req.param("slug")`
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+fn posts() -> http.Routes {
+  http.routes().get('/all', show)
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().group("/posts/{slug}", posts()).serve(8080)
+}
+
+// case: this path has no `{slug}` left for `req.param("slug")`
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+let slug = "hello"
+
+fn main() -> ! {
+  http.routes().get("/posts/{slug}", show).serve(8080)
+}

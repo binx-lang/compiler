@@ -14979,3 +14979,104 @@ error: a NewOrder can't be printed directly
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: print one field: `print(....name)`, or put several in a string: `print("{....name}")`; to see it all while debugging: `dump(...)`
 ```
+
+### this path has no `{slug}` left for `req.param("slug")`
+
+```binx
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().get("/posts/{slug}", show).serve(8080)
+}
+```
+
+```text
+error: this path has no `{slug}` left for `req.param("slug")`
+ --> app.bx:9:30
+  |
+9 |   http.routes().get("/posts/{slug}", show).serve(8080)
+  |                              ^^^^
+  = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```
+
+### this path has no `{slug}` left for `req.param("slug")`
+
+```binx
+import http
+
+fn post(shop: String, req: http.Request) -> http.Response! {
+  http.text("{shop}: {req.param("slug").text() ?? "none"}")
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().get("/posts/{slug}", fn(req) => post("Laval", req)).serve(8080)
+}
+```
+
+```text
+error: this path has no `{slug}` left for `req.param("slug")`
+ --> app.bx:9:30
+  |
+9 |   http.routes().get("/posts/{slug}", fn(req) => post("Laval", req)).serve(8080)
+  |                              ^^^^
+  = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```
+
+### this path has no `{slug}` left for `req.param("slug")`
+
+```binx
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+fn posts() -> http.Routes {
+  http.routes().get('/all', show)
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().group("/posts/{slug}", posts()).serve(8080)
+}
+```
+
+```text
+error: this path has no `{slug}` left for `req.param("slug")`
+  --> app.bx:13:32
+   |
+13 |   http.routes().group("/posts/{slug}", posts()).serve(8080)
+   |                                ^^^^
+   = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```
+
+### this path has no `{slug}` left for `req.param("slug")`
+
+```binx
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+let slug = "hello"
+
+fn main() -> ! {
+  http.routes().get("/posts/{slug}", show).serve(8080)
+}
+```
+
+```text
+error: this path has no `{slug}` left for `req.param("slug")`
+  --> app.bx:10:30
+   |
+10 |   http.routes().get("/posts/{slug}", show).serve(8080)
+   |                              ^^^^
+   = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```

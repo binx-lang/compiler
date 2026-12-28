@@ -59,6 +59,8 @@ mod lists;
 mod moves;
 #[path = "../../src/owntext.rs"]
 mod owntext;
+#[path = "../../src/routes.rs"]
+mod routes;
 #[path = "../../src/parser.rs"]
 mod parser;
 #[path = "../../src/reach.rs"]

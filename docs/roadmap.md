@@ -102,6 +102,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 154. ✅ **`some("a")` and `err(NotFound)`** ([docs](language.md#match)): in a `match`, what an optional must hold, or the kind of a failure, stands in the pattern. It took a second `match` inside.
 155. ✅ **Every wrong function at once** ([docs](cli.md)): `binx check` and the editor show the first mistake of each function, not only the program's first one.
 156. ✅ **Ordinary texts over several lines** ([docs](language.md#strings)): `"..."` and `'...'` can hold line breaks, as in PHP, and a forgotten quote is still reported where the text started.
+157. ✅ **A route's path that lost its `{slug}`** ([docs](web.md)): a variable of that name in double quotes, while the function reads `req.param("slug")`, is an error.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.
