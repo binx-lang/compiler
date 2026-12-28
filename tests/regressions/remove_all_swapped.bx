@@ -1,0 +1,35 @@
+// native
+/*
+  fs.remove_all of a folder with many files, while another process moves that
+  folder away and puts a link in its place: what the link leads to stays.
+*/
+
+import fs
+import process
+
+let MANY = 2_000
+
+// Everything was removed through the folder's path, so the rest of the removal
+// went on in `others`.
+fn swap(d: String, ready: Channel[Bool]) {
+  ready.send(true)
+  while (fs.list("{d}/mine/x") catch _ { [] }).len() > MANY - 100 {}
+  fs.rename("{d}/mine/x", "{d}/aside") catch _ {}
+  fs.link("{d}/others", "{d}/mine/x") catch _ {}
+}
+
+fn main() -> ! {
+  let d = fs.temp_dir()
+  fs.make_dir("{d}/mine/x")
+  fs.make_dir("{d}/others")
+  for i in 0..MANY {
+    fs.write("{d}/mine/x/{i}", "")
+    fs.write("{d}/others/{i}", "")
+  }
+  let ready: Channel[Bool] = channel()
+  let child = spawn swap(d, ready)
+  let _ = ready.receive()
+  fs.remove_all("{d}/mine") catch _ {}
+  let _ = process.wait(child)
+  print("{fs.list("{d}/others").len()} files left")
+}

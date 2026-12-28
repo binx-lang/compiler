@@ -422,6 +422,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **Fixed: `fs.remove_all` could empty somebody else's folder** ([docs](docs/stdlib.md)): with another program putting a link in the place of a folder while its files were being removed, the rest of the removal went on where the link leads. It works from the open folder now, never by the whole path, as Rust does since its own mistake of this kind (CVE-2022-21658). A folder whose path is longer than the system takes is removed too: it said "the path is too long", and such a tree in `fs.temp_dir()` stayed behind when the program ended.
 - **`fs.info(path)`: what a file is** ([docs](docs/stdlib.md#what-a-file-is-info)): its kind, size, permissions, and when it changed. Also `fs.entries` (a folder's names with the kind of each), `fs.copy`, `fs.link`, `fs.read_link`, `fs.real_path`, `fs.set_permissions(path, "755")` and `fs.set_changed`. They needed a package with C.
 - **`math` has the bits of an Int** ([docs](docs/stdlib.md#the-bits-of-an-int)): `multiply_high` and `multiply_high_unsigned` (the half of a product that doesn't fit), `leading_zeros`, `trailing_zeros`, `count_ones`, `rotate_left` and `rotate_left32`. `float_bits` and `float_from_bits` cost nothing now in code that only computes.
 - **Fixed: dates far from 1970 stopped the program.** `add_days` with a large number, `add_date`, and `diff_in_days` and the others between two times more than 292 years apart went past what an Int of nanoseconds holds on the way to a right answer.
