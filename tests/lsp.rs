@@ -790,6 +790,63 @@ fn main() -> ! {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// After `letter.`: what the file offers from its other files too, and after
+/// a value, the methods in every file of its type. No name of the compiler's.
+#[test]
+fn exported_names_in_the_editor() {
+    let d = temp("exports");
+    let app = d.join("app");
+    fs::create_dir_all(app.join("parts")).unwrap();
+    let write = |name: &str, text: &str| fs::write(app.join(name), text).unwrap();
+    write(
+        "letter.bx",
+        "export parts.message.{Message, LIMIT, send}\n\nfn own() -> Int {\n  1\n}\n",
+    );
+    write(
+        "parts/message.bx",
+        "import message_text\n\nlet LIMIT = 5\n\ntype Message {\n  to: String\n}\n\nfn send() -> Int {\n  2\n}\n\nfn inside() -> Int {\n  3\n}\n",
+    );
+    write(
+        "parts/message_text.bx",
+        "import message.{Message}\n\nextend Message {\n  fn whole(self) -> String {\n    self.to\n  }\n}\n",
+    );
+    const SRC: &str = "import letter\n\nfn main() {\n  let m = letter.Message(\"Ana\")\n  print(m.whole())\n  print(\"{letter.LIMIT} {letter.send()} {letter.own()}\")\n}\n";
+    write("main.bx", SRC);
+    let uri = format!("file://{}", app.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+    let mut ask = |method: &str, line: usize, col: usize| {
+        let at = format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{col}}}}}"#
+        );
+        lsp.request(method, &at)
+    };
+    let c = ask("textDocument/completion", 3, 17);
+    for want in ["\"Message\"", "\"LIMIT\"", "\"send\"", "\"own\""] {
+        assert!(c.contains(want), "{want} in {c}");
+    }
+    assert!(!c.contains("\"inside\""), "it isn't exported: {c}");
+    let c = ask("textDocument/completion", 4, 10);
+    assert!(c.contains("\"whole\""), "{c}");
+    let c = ask("textDocument/completion", 4, 3);
+    assert!(c.contains("\"letter\"") && !c.contains("u0002"), "{c}");
+    let r = ask("textDocument/definition", 3, 19);
+    assert!(r.contains("message.bx") && r.contains("\"line\": 4"), "{r}");
+    lsp.request("shutdown", "null");
+    lsp.notify("exit", "null");
+    assert!(lsp.child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// Methods and constants as an editor shows them: a dot lists a value's
 /// methods (private ones only inside its type), constants complete and
 /// hover under their own names, and BinX's inner names never show.

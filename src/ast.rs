@@ -55,6 +55,9 @@ pub struct Program {
     pub marked: Vec<crate::marks::Marked>,
     /// Imports that a mark uses: (module, the name written there).
     pub used_by_marks: HashSet<(String, String)>,
+    /// `export parts.message.{Message}`: what a file offers from another
+    /// (exports.rs).
+    pub exports: Vec<crate::exports::Export>,
 }
 
 /// A mark on a type or a field: `#[Model(table: "orders")]` (src/marks.rs).
@@ -92,6 +95,8 @@ pub struct Import {
     /// It was one of the names in a folder's braces, `import models.{Order}`:
     /// the line may bring others too.
     pub listed: bool,
+    /// `export`: other files find the names in this one too (exports.rs).
+    pub exported: bool,
 }
 
 impl Import {

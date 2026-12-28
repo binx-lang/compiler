@@ -92,6 +92,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 **In the language**
 
 133. ✅ **Functions added to another package's type**: `extend http.Request { fn expects_json(self) -> Bool { ... } }`. Files that import the package can then write `req.expects_json()`. It only adds: a name the type already has is a compile error, and so is the same name from two packages, so nothing can quietly replace a method. ([how](language.md#adding-methods-to-other-types-extend))
+147. ✅ **Large packages in small files** ([docs](language.md#offering-a-name-from-an-inner-file-export)): `export parts.message.{Message}` offers a name from an inner file as the package's own, a type's methods can be in several files, and tests reach the private functions of files in folders.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.

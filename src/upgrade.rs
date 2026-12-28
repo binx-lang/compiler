@@ -300,7 +300,7 @@ fn changes(files: &[PathBuf]) -> BTreeMap<PathBuf, FileChanges> {
         // that declares `where`: it's renamed there, so here too.
         // (`import helper as h`: `h` is what the file calls it.)
         let imported: HashMap<String, String> = (0..toks.len())
-            .filter(|&i| toks[i].tok == Tok::Import)
+            .filter(|&i| crate::imports::brings(&toks, i))
             .filter_map(|i| {
                 let word = |k: usize| match toks.get(i + k).map(|t| &t.tok) {
                     Some(Tok::Ident(w)) => Some(w.clone()),

@@ -1561,6 +1561,35 @@ fn main() {
 - A module is imported once per file, under one name: `import math` and `import math as m` together are an error.
 - An import takes names in braces or a new name, not both.
 
+### Offering a name from an inner file: `export`
+
+A package or a module that grows is split into files, but the people who use it shouldn't have to know which file has what. Its main file says which names it offers from the others:
+
+```
+// mail.bx, the file that people import
+export parts.message.{Message, Attachment}
+export parts.sending.{send}
+```
+
+```
+// your program
+import mail
+
+fn main() {
+  let m = mail.Message(to: "ana@example.com")
+  mail.send(m)
+}
+```
+
+- `mail.Message` *is* the type in `parts/message.bx`: the same type under one name, with its methods. Error messages say `mail.Message` too.
+- Functions, types, interfaces, marks and constants can be exported. An enum brings its cases: `mail.Sent`.
+- It's written like an `import` with names in braces, folders included: `export parts.{Message}` takes `Message` from `parts/message.bx`. The names also work in the file itself, and not using one there is fine.
+- **What isn't in an `export` stays inside.** People can't reach a package's inner files, so everything you don't list can change without breaking anyone. A `private` function or type can't be exported.
+- Only names of your own files: a program that needs `http.Request` imports `http` itself.
+- One name, one meaning: a name exported twice, or also declared in the file, is an error.
+
+`export` is a word only at the start of a line outside functions. In other languages: `pub use` in Rust, `export { Message } from "./message"` in JavaScript. PHP needs nothing like it, because each class is found by its namespace, wherever its file is, and that's also why a PHP package can't keep a class to itself.
+
 ### Private functions and types: `private`
 
 A file's own steps, which other files shouldn't call, are `private fn`:
@@ -1577,7 +1606,7 @@ private fn taxes(price: Int) -> Int {
 ```
 
 - `shop.total(100)` works anywhere; `shop.taxes(100)` in another file is an error that says it's private to `shop`, and editors don't offer it after `shop.`. So a package can change or remove its private steps without breaking anyone's code.
-- **Test files next to it can test it:** a test file (a name ending in `_test.bx`, like `shop_test.bx` or `prices_test.bx`) in the same folder calls `shop.taxes` like any function, as Go's tests can. A package's private functions stay private even to your tests: you test a package through what it offers.
+- **Your tests can call it:** a test file (a name ending in `_test.bx`, like `shop_test.bx` or `tests/prices_test.bx`) calls `shop.taxes` like any function, as Go's tests can. That holds for all of your project's files, those in folders too. A package's private functions stay private even to your tests: you test a package through what it offers.
 - `private type` and `private enum` do the same for a type only this file needs: other files can't name it. A type's methods take `private` too: [`private fn`](#methods) inside a type is called only by that type's methods. Constants are always usable by the files that import them.
 
 In other languages: Go marks the same thing with a lowercase first letter, Rust with the absence of `pub`; in PHP it's like a `private` method of a class that only groups functions.
@@ -1719,6 +1748,29 @@ Every file that imports `web` can then write `req.expects_json()` and `"Old Port
   web.wants_json(req)
   ```
 - The added methods work like any other: they take `self` first, `var fn` changes it, `private fn` is for this file's own steps. They can't reach the type's private methods, nor add fields.
+- **A type of your own can be in several files.** When the type's own file imports the file with the `extend`, what it adds is a part of the type: it's there wherever the type is, with no other `import`, and the parts can call each other's private methods. It's what `use SomeTrait;` does inside a PHP class.
+
+  ```
+  // order.bx
+  import order_text
+
+  type Order {
+    id: Int
+  }
+  ```
+
+  ```
+  // order_text.bx
+  import order.{Order}
+
+  extend Order {
+    fn title(self) -> String {
+      "Order {self.id}"
+    }
+  }
+  ```
+
+  A file that imports only `order` can write `o.title()`.
 - With `implements`, it also says that the type has an [interface](generics-and-interfaces.md#types-from-other-files): `extend redis.Client implements Cache { ... }`.
 - It takes one exact type: `extend List[Int]` adds to lists of `Int` and no others. For a type of your own file, write the method inside it.
 

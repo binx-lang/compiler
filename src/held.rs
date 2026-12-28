@@ -9,8 +9,6 @@
 //!   call$7(rule.test, 5)      fn call$7(f: fn(Int) -> Bool, $0: Int) -> Bool { f($0) }
 
 use crate::ast::*;
-use crate::check::{Checked, Type};
-use crate::closures::rewritten;
 use crate::diag::Span;
 use crate::generics::ABSOLUTE;
 use std::collections::HashMap;
@@ -25,12 +23,14 @@ pub fn made(name: &str) -> bool {
 }
 
 /// Rewrites the calls noted in `calls`: the expression, and the type of the
-/// function it calls.
-pub fn call(prog: &mut Program, chk: &Checked, calls: &HashMap<usize, Type>, next_id: &mut usize) {
+/// function it calls, as a declaration would write it. (The number the
+/// checker has for a type won't do: more copies of generic types may come
+/// before it in the next check, and it would be another type's.)
+pub fn call(prog: &mut Program, calls: &HashMap<usize, TypeExpr>, next_id: &mut usize) {
     if calls.is_empty() {
         return;
     }
-    let mut made: HashMap<Type, String> = HashMap::new();
+    let mut made: HashMap<String, String> = HashMap::new();
     let mut funcs = Vec::new();
     each_expr_mut(prog, &mut |e| {
         let Some(t) = calls.get(&e.id) else { return };
@@ -71,9 +71,9 @@ pub fn call(prog: &mut Program, chk: &Checked, calls: &HashMap<usize, Type>, nex
             } => (fresh(ExprKind::Var(name), name_span), name_span, args),
             _ => unreachable!("only calls are noted"),
         };
-        let to = made.entry(t.clone()).or_insert_with(|| {
+        let to = made.entry(t.written()).or_insert_with(|| {
             let name = format!("call${next_id}");
-            funcs.push(caller(&name, t, span, chk, next_id));
+            funcs.push(caller(&name, t, span, next_id));
             name
         });
         let first = Arg { name: None, value };
@@ -87,8 +87,8 @@ pub fn call(prog: &mut Program, chk: &Checked, calls: &HashMap<usize, Type>, nex
 }
 
 /// `fn call$7(f: fn(Int) -> Bool, $0: Int) -> Bool { f($0) }`
-fn caller(name: &str, t: &Type, span: Span, chk: &Checked, next_id: &mut usize) -> Func {
-    let Type::Func(takes, gives) = t else {
+fn caller(name: &str, t: &TypeExpr, span: Span, next_id: &mut usize) -> Func {
+    let TypeExpr::Fn(takes, gives, _) = t else {
         unreachable!("only functions are called")
     };
     let mut var = |name: String| {
@@ -99,10 +99,10 @@ fn caller(name: &str, t: &Type, span: Span, chk: &Checked, next_id: &mut usize) 
             span,
         }
     };
-    let param = |name: String, t: &Type| Param {
+    let param = |name: String, t: &TypeExpr| Param {
         name,
         span,
-        ty: rewritten(t, chk, span),
+        ty: t.clone(),
     };
     let args = (0..takes.len()).map(|i| Arg {
         name: None,
@@ -124,7 +124,7 @@ fn caller(name: &str, t: &Type, span: Span, chk: &Checked, next_id: &mut usize) 
         params: std::iter::once(param("f".into(), t))
             .chain(rest.map(|(i, t)| param(format!("${i}"), t)))
             .collect(),
-        ret: (**gives != Type::Unit).then(|| rewritten(gives, chk, span)),
+        ret: gives.as_deref().cloned(),
         body: vec![Stmt {
             kind: StmtKind::Expr(called),
             span,

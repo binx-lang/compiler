@@ -6,6 +6,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`export parts.message.{Message}`** ([docs](docs/language.md#offering-a-name-from-an-inner-file-export)): a file offers names of its project's other files as its own, so people write `mail.Message` whatever file declares it. A package could offer only what its main file declared, and that file grew to thousands of lines.
+- **A type over several files** ([docs](docs/language.md#adding-methods-to-other-types-extend)): what `extend` adds in a file that the type's own file imports is a part of the type, seen wherever the type is, private methods included.
+- **Tests reach the private functions of files in folders** ([docs](docs/language.md#modules)): of your own project's files, as they did for the files next to each other. A package's stay closed.
+- **Fixed: a function in a field whose type is generic can be called where it is**: `rule.run(5)`, `run` being a `fn(Int) -> Got[T]`, was refused with a type that made no sense.
 - **Fixed: a program could leave the terminal silent** ([docs](docs/stdlib.md#io-the-keyboard-the-screen-and-pipes)): it ended while another of its processes changed how keys are read, for a question or a password, and what one typed in the shell afterwards didn't show.
 - **`binx test --seeds` is up to 40 times faster on macOS** ([docs](docs/testing.md#races---seeds-and---seed)): a million messages with a seed take 0.2 seconds instead of 8.5. At one message in three, the program asked the system for news from the network, which a seeded run simulates.
 - **No text makes a search slow** ([docs](docs/language.md#strings)): `find`, `contains`, `split` and `replace`, and Bytes' `find`. A million `a`, looked through for 50,000 `a` and a `b`, kept a core busy for 2 seconds, and a visitor could send it again and again; now it takes less than a millisecond. Everyday searches take about what they did, and long texts up to 70 times less.

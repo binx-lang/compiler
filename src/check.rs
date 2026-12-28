@@ -1201,6 +1201,8 @@ pub struct Checked {
     pub valued: HashMap<usize, crate::rows::Valued>,
     /// What `extend` added: the functions of each type and method name.
     pub extended: HashMap<(Type, String), Vec<String>>,
+    /// Those of them that are a part of the type, seen wherever it is.
+    pub parts: HashMap<String, String>,
     /// Arguments passed to a `Json` parameter: the type to encode.
     pub json: Vec<Option<Type>>,
     /// Of those, the ones given to `json.encode_with_secrets`: written with
@@ -1980,6 +1982,9 @@ struct Checker {
     /// when it's what the function returns.
     into: HashMap<usize, (usize, bool)>,
     extended: HashMap<(Type, String), Vec<String>>,
+    /// Those that are a part of the type, in a file that the type's own
+    /// imports: seen wherever the type is. With the type's name.
+    parts: HashMap<String, String>,
     /// The closures being checked, innermost last.
     frames: std::cell::RefCell<Vec<Frame>>,
     /// The function type a closure is given to (from `coerce`), which gives
@@ -2173,6 +2178,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         sql_params: HashMap::new(),
         speaks: HashMap::new(),
         extended: HashMap::new(),
+        parts: HashMap::new(),
         interfaces: HashMap::new(),
         implements: Vec::new(),
         into: HashMap::new(),
@@ -2767,6 +2773,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         rows: c.rows,
         valued: c.valued,
         extended: c.extended,
+        parts: c.parts,
         json: c.json,
         json_reveal: c.json_reveal,
         hidden: c.hidden,
@@ -3235,9 +3242,11 @@ impl Checker {
             .get(&self.module)
             .is_some_and(|v| v.iter().any(|x| x == m));
         if yes {
+            // (`mail.Message`, that `mail` exports: exports.rs.)
+            let written = m.rsplit(generics::UNSHOWN).next().unwrap_or(m);
             self.used_imports
                 .borrow_mut()
-                .insert((self.module.clone(), m.to_string()));
+                .insert((self.module.clone(), written.to_string()));
         }
         yes
     }
@@ -4417,7 +4426,7 @@ impl Checker {
         self.ret = sig.ret.clone();
         self.fn_name = f.shown();
         self.made = f.method.is_none() && f.name.contains('$');
-        self.method_owner = f.method.as_ref().map(|m| owner_key(&f.module, m));
+        self.method_owner = self.owner_of(&qualify(&f.module, &f.name));
         let params: Vec<String> = f
             .params
             .iter()
@@ -7216,11 +7225,7 @@ impl Checker {
                         }
                         let method = self.sigs[&key].method.clone();
                         if let Some(m) = &method {
-                            let owner = owner_key(&self.sigs[&key].module, m);
-                            if m.private
-                                && !self.made
-                                && self.method_owner.as_deref() != Some(owner.as_str())
-                            {
+                            if m.private && !self.made && self.method_owner != self.owner_of(&key) {
                                 return Err(Diag::new(
                                     format!("`{}` is a private method of `{}`", m.name, m.owner),
                                     *name_span,
@@ -8128,11 +8133,7 @@ impl Checker {
         let found = self.any_key(t, name, span)?;
         let method = found.as_ref().and_then(|k| self.sigs[k].method.as_ref());
         if let (Some(key), Some(m)) = (&found, method.filter(|m| m.on_type)) {
-            if m.private
-                && !self.made
-                && self.method_owner.as_deref()
-                    != Some(owner_key(&self.sigs[key].module, m).as_str())
-            {
+            if m.private && !self.made && self.method_owner != self.owner_of(key) {
                 return Err(Diag::new(
                     format!("`{shown}.{name}` is private to `{}`", m.owner),
                     span,
@@ -8240,7 +8241,8 @@ impl Checker {
                 let (module, method) = (&self.sigs[*k].module, &self.sigs[*k].method);
                 let private = method.as_ref().is_some_and(|m| m.private);
                 let marked = method.as_ref().is_some_and(|m| m.mark.is_some());
-                *module == self.module || marked || !private && self.imports_as(module)
+                let part = self.parts.contains_key(*k);
+                *module == self.module || marked || part || !private && self.imports_as(module)
             })
             .collect();
         if let [one, two, ..] = here[..] {
@@ -8349,6 +8351,24 @@ impl Checker {
         Some(qualify(module, &format!("{}${name}", bare(owner))))
     }
 
+    /// What `module` calls `global`, if it imports it.
+    fn import_of(&self, module: &str, global: &str) -> Option<String> {
+        let of = |w: &&String| {
+            let g = self.aliases.get(module).and_then(|a| a.get(*w));
+            g.unwrap_or(w) == global
+        };
+        self.imports.get(module)?.iter().find(of).cloned()
+    }
+
+    /// Whose private methods the method behind `key` may call: the type's,
+    /// for a method in the type or in a part of it.
+    fn owner_of(&self, key: &str) -> Option<String> {
+        let sig = self.sigs.get(key)?;
+        let m = sig.method.as_ref()?;
+        let part = self.parts.get(key).cloned();
+        Some(part.unwrap_or_else(|| owner_key(&sig.module, m)))
+    }
+
     /// Notes `f`, a method that `extend` adds to `t`. It only adds: a name
     /// the type has already stays what it is.
     fn extension(&mut self, f: &Func, m: &Method, t: &Type, key: &str) -> R<()> {
@@ -8396,8 +8416,27 @@ impl Checker {
             )
             .help("`extend` adds methods and never replaces one, so what a type does can't change from outside: pick another name"));
         }
+        let added = (t.clone(), m.name.clone());
+        // A type over several files: its own imports those with the rest.
+        if let Some((home, w)) = home.and_then(|h| Some((h, self.import_of(h, &f.module)?))) {
+            let twin = |k: &&String| self.parts.contains_key(*k);
+            let before = self.extended.get(&added).into_iter().flatten().find(twin);
+            if let Some(k) = before {
+                return Err(Diag::new(
+                    format!("`{}` has a method named `{}` already", m.owner, m.name),
+                    f.name_span,
+                )
+                .help(format!(
+                    "`{}` adds it, and both files are parts of the type: rename one of the two",
+                    self.sigs[k].module
+                )));
+            }
+            self.used_imports.borrow_mut().insert((home.clone(), w));
+            let owner = self.tn(t);
+            self.parts.insert(key.to_string(), owner);
+        }
         self.extended
-            .entry((t.clone(), m.name.clone()))
+            .entry(added)
             .or_default()
             .push(key.to_string());
         Ok(())
@@ -8412,10 +8451,7 @@ impl Checker {
         };
         let sig = &self.sigs[&key];
         let m = sig.method.clone().expect("a method");
-        if m.private
-            && !self.made
-            && self.method_owner.as_deref() != Some(owner_key(&sig.module, &m).as_str())
-        {
+        if m.private && !self.made && self.method_owner != self.owner_of(&key) {
             return Err(Diag::new(
                 format!("`{}` is a private method of `{}`", m.name, m.owner),
                 span,
@@ -8530,7 +8566,8 @@ impl Checker {
             .help("remove the last `(...)` to use the value"));
         };
         self.value_args(&shown, params, args, e.span)?;
-        self.asked.held.insert(e.id, held.clone());
+        let written = self.as_written(held, e.span);
+        self.asked.held.insert(e.id, written);
         Ok((**ret).clone())
     }
 
@@ -8541,7 +8578,8 @@ impl Checker {
         };
         if matches!(self.callees[call.id], Some(Callee::Indirect)) {
             if let Some(t) = self.lookup(name).map(|l| l.ty.clone()) {
-                self.asked.held.insert(call.id, t);
+                let written = self.as_written(&t, call.span);
+                self.asked.held.insert(call.id, written);
                 self.callees[call.id] = None;
             }
         }

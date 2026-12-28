@@ -79,6 +79,12 @@ Rules:
 - a local variable, parameter or binding with a listed name, anywhere in the module (`` `x` is imported from `m` in this file ``);
 - a listed name the module never uses (`` `x` is imported but never used ``).
 
+**Exported names.** `export m.{x, y}` in module `e` is `import m.{x, y}` there, except that a name `e` doesn't use is no error. It also makes `e.x`, in every module that imports `e`, mean the declaration `x` of `m`, in every respect and under both ways of importing it (`e.x`, and `import e.{x}`). `m` is a file of the same project or package as `e`: the name of a standard module or of a package can't be exported (`` `m` isn't a file of this project, so its names can't be exported ``). `x` is declared in `m` or exported by it in turn. When `x` is an enum, its cases are exported with it, as `e.C`. A variable named `e` is meant before the module, as for any module. These are errors, reported at the exported name:
+
+- the same name exported from two modules (`` `x` is exported from both `m` and `n` ``), or also declared by `e` (`` `x` is both exported from `m` and a function of this file ``);
+- a case of an exported enum with the name of another export, or of a declaration or a case of `e` (`` `K` has a case `C`, and this file offers something else with that name ``);
+- a `private` function or type of `m`, in a test file too.
+
 No rule makes an unlisted name usable without its module, so adding a declaration to `m` never changes the meaning of code that imports it.
 
 ```binx
@@ -217,7 +223,7 @@ fn main() {
 
 Every top-level declaration of a module is visible to every module that imports it, except a `private fn`, `private type` or `private enum`. There is no `pub`: functions are public unless marked `private`. (The word `pub` is reserved, 1.7.)
 
-A `private fn` may be called, or named as a value, only from its own module and from a test file: a program whose main file's name ends in `_test.bx` may use the private functions of its own modules (the modules next to it), never those of a package or of the standard library. From anywhere else, the call or value is an error: `` `shop.taxes` is private to the `shop` module ``. The same holds for naming a `private type` or `private enum`, or a case of one; a value of such a type may still pass through code that doesn't name it. Constants have no `private`.
+A `private fn` may be called, or named as a value, only from its own module and from a test file: a program whose main file's name ends in `_test.bx` may use the private functions of its own project's modules, those in folders included, never those of a package or of the standard library. From anywhere else, the call or value is an error: `` `shop.taxes` is private to the `shop` module ``. The same holds for naming a `private type` or `private enum`, or a case of one; a value of such a type may still pass through code that doesn't name it. Constants have no `private`.
 
 The other exception: an `extern fn` (a function implemented in C) may be called only from its own module: `` `bx_x` is internal to the `json` module``. In a package it needs the `"c"` permission of the project that uses the package. Code without C reaches the operating system only through the standard modules' BinX functions.
 
@@ -229,7 +235,8 @@ The other exception: an `extern fn` (a function implemented in C) may be called 
 - `m` may not be a method or field `T` already has, nor be added twice by one module. When two imported modules add the same `m` to `T`, `x.m(...)` is an error that names both.
 - `M.m(x, ...)`, where `M` is the name the module is imported under, calls the method that this module adds for the type of `x`, whatever other modules add. A function `m` declared by the module comes first. A `var fn` can't be called this way.
 - A type declared in the same module can't be extended: its methods go inside it.
-- The methods have no access to `T`'s private methods. A `private fn` among them is callable only from the methods that the same module adds to `T`.
+- **Parts of a type.** When the module that declares `T` imports the module with the `extend`, the methods are a part of `T`: they are visible wherever `T` is, whatever the module imports, and that import counts as used. The private methods of `T` and of all its parts are callable from the methods of `T` and of all its parts. Two parts that add the same name are an error, at the second one (`` `T` has a method named `f` already ``).
+- Otherwise, the methods have no access to `T`'s private methods, and a `private fn` among them is callable only from the methods that the same module adds to `T`.
 
 A program's meaning therefore never depends on the order of imports, and adding a method with `extend` never changes what an existing call reaches.
 

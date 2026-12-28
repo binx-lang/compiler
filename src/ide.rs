@@ -969,6 +969,7 @@ pub const KEYWORDS: &[&str] = &[
     "interface",
     "implements",
     "extend",
+    "export",
     "private",
 ];
 
@@ -1038,6 +1039,26 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 if t.module == real && !t.private && !t.name.contains('$') {
                     out.push(type_item(l, t));
                 }
+            }
+            // What it offers from other files (exports.rs).
+            let through = format!("{}{r}", crate::generics::UNSHOWN);
+            let homes = imports.iter().filter(|i| i.ends_with(&through));
+            let offered = l.prog.exports.iter().filter(|x| x.module == real);
+            let names: Vec<&str> = offered.map(|x| x.name.as_str()).collect();
+            for home in homes {
+                let Some(home) = l.prog.aliases.get(&module).and_then(|a| a.get(home)) else {
+                    continue;
+                };
+                for g in funcs_written(l) {
+                    let name = g.name.strip_suffix("$let").unwrap_or(&g.name);
+                    if g.module == *home && g.method.is_none() && names.contains(&name) {
+                        out.push(name_item(l, g));
+                    }
+                }
+                let its = |t: &&crate::ast::TypeDecl| {
+                    t.module == *home && names.contains(&t.name.as_str())
+                };
+                out.extend(types_written(l).filter(its).map(|t| type_item(l, t)));
             }
             return out;
         }
@@ -1162,7 +1183,16 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             .cloned()
             .unwrap_or_else(|| m.to_string())
     };
-    for m in l.prog.imports.get(&module).into_iter().flatten() {
+    // (Those the compiler added for itself aren't names of the file.)
+    let its = |m: &&String| !m.contains(crate::generics::UNSHOWN) && !m.contains('$');
+    for m in l
+        .prog
+        .imports
+        .get(&module)
+        .into_iter()
+        .flatten()
+        .filter(its)
+    {
         let g = real(m);
         out.push(Item {
             label: m.clone(),
@@ -1434,15 +1464,19 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         }
         method(out, &m.name, signature(l, g));
     }
-    // What this file, or one it imports, adds with `extend`.
-    // What a mark adds is there wherever the type is.
+    // What this file, or one it imports, adds with `extend`. What a mark adds
+    // is there wherever the type is, and so is a part of the type.
+    let seen: Vec<&String> = {
+        let aliases = l.prog.aliases.get(here);
+        let imports = l.prog.imports.get(here).into_iter().flatten();
+        let real = |m| aliases.and_then(|a| a.get(m)).unwrap_or(m);
+        imports.map(real).collect()
+    };
     for g in l.prog.funcs.iter().filter(|g| {
         g.module == here
             || g.method.as_ref().is_some_and(|m| m.mark.is_some())
-            || l.prog
-                .imports
-                .get(here)
-                .is_some_and(|all| all.contains(&g.module))
+            || seen.contains(&&g.module)
+            || c.parts.contains_key(&check::qualify(&g.module, &g.name))
     }) {
         let Some(m) = g.method.as_ref().filter(|m| m.extends && !m.on_type) else {
             continue;
