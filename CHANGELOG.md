@@ -411,6 +411,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Error messages
 
+- **`"*.{jpg,png}"`** says that text with braces of its own goes in single quotes.
 - **A name of an imported file, written alone, says where it is**: `Point(0)` with `import shapes` answers "it's in `shapes`: write `shapes.Point(...)`". In a constant it said that the value wasn't known when the program compiles.
 - **Better advice in three messages.** Listing a name a module doesn't have (`import math.{json}`) now says "`math` has no `json`" instead of suggesting `math.json`; "did you mean" only offers names that are really close (no more `sin` for `json`); and an empty map in a constant shows how to write a map's type, not a Decimal's.
 - **Friendlier errors:** every error was reviewed, and 83 were rewritten to say what's wrong in plain words and show the fix with your own code. Examples:

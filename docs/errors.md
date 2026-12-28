@@ -11790,6 +11790,23 @@ error: expected `}` after the value, found number `2`
   = help: put one value inside `{...}` in a string, like "{a + b}"
 ```
 
+### expected `}` after the value, found `,`
+
+```binx
+fn main() {
+  print("public/*.{jpg,png}")
+}
+```
+
+```text
+error: expected `}` after the value, found `,`
+ --> app.bx:2:23
+  |
+2 |   print("public/*.{jpg,png}")
+  |                       ^
+  = help: for text that has `{...}` itself, like a pattern, use single quotes: '*.{jpg,png}'; to put a value in the text, only one goes in each `{...}`, like "{a + b}"
+```
+
 ### a Map here needs parentheses
 
 ```binx

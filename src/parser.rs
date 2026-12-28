@@ -2897,9 +2897,11 @@ impl Parser {
                                         ),
                                         sub.span(),
                                     )
-                                    .help(
-                                        "put one value inside `{...}` in a string, like \"{a + b}\"",
-                                    ));
+                                    .help(match sub.peek() {
+                                        // `"*.{jpg,png}"`, a pattern for files.
+                                        Tok::Comma => "for text that has `{...}` itself, like a pattern, use single quotes: '*.{jpg,png}'; to put a value in the text, only one goes in each `{...}`, like \"{a + b}\"",
+                                        _ => "put one value inside `{...}` in a string, like \"{a + b}\"",
+                                    }));
                                 }
                                 Ok(e)
                             })?;
