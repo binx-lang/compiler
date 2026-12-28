@@ -186,7 +186,7 @@ fn c_that_needs_the_systems_library_is_refused() {
     has(&text, "--system-libc");
     assert!(!p.0.join("app").exists());
     // With the system's library it's an ordinary call.
-    let (code, text) = p.binx(&["run", "main.bx", "--system-libc"], &[]);
+    let (code, text) = p.binx(&["run", "--system-libc", "main.bx"], &[]);
     assert_eq!(code, Some(0), "{text}");
     has(&text, "true");
 }
