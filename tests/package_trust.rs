@@ -384,4 +384,13 @@ fn a_package_can_be_replaced() {
         &bad("{\"github.com/acme/money@1.0.0\": \"../coins\"}"),
         "without a version: write \"github.com/acme/money\"",
     );
+    // The name it's imported by, which other packages may give another one.
+    p.write(
+        "app/binx.json",
+        "{\"name\": \"app\", \"dependencies\": {\"money\": \"github.com/acme/money@1.0.0\"}, \"replace\": {\"money\": \"../coins\"}}",
+    );
+    has(
+        &p.binx(&["run", "main.bx"]).1,
+        "takes a package's address, not its name: write \"github.com/acme/money\", not \"money\"",
+    );
 }

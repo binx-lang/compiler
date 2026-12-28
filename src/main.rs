@@ -1617,7 +1617,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         while let Some(import) = waiting.pop() {
             let mut found = None;
             if !is_std && !(import.folders.is_empty() && named(&import.module)) {
-                match imports::find(&import, &[&here, &top], &is_file) {
+                match imports::find(&import, &file, &[&here, &top], &is_file) {
                     Ok(imports::Found::File(f)) => found = Some(f),
                     Ok(imports::Found::Each(each)) => {
                         waiting.extend(each.into_iter().rev());

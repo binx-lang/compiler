@@ -160,10 +160,17 @@ pub enum Found {
 /// `models$$order` (a package's own module is `money$rates`).
 pub const IN_FOLDER: &str = "$$";
 
+/// One file, however each path reaches it (`stores/a.bx`, `./stores/a.bx`).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
 /// Looks for the file an import means, in each of `places` in turn.
-/// `is_file` also knows the files an editor has open.
+/// `is_file` also knows the files an editor has open. `own` is the file with
+/// the import: in stores/stores.bx, `import stores.{wave}` is the folder.
 pub fn find(
     import: &Import,
+    own: &Path,
     places: &[&Path],
     is_file: &dyn Fn(&Path) -> bool,
 ) -> Result<Found, Diag> {
@@ -173,6 +180,7 @@ pub fn find(
         p
     };
     let a_type = |m: &str| m.starts_with(|c: char| c.is_uppercase());
+    let mut itself = None;
     for place in places {
         let folder = below(place);
         // (A Mac would open order.bx for `import models.Order`.)
@@ -182,12 +190,18 @@ pub fn find(
         let file = folder.join(format!("{}.bx", import.module));
         if is_file(&file) {
             same_letters(import, &file)?;
-            return Ok(Found::File(file));
+            if !same_file(&file, own) {
+                return Ok(Found::File(file));
+            }
+            itself = Some(file);
         }
         let inside = folder.join(&import.module);
         if inside.is_dir() && has_code(&inside) {
             return from_folder(import, &inside, is_file);
         }
+    }
+    if let Some(file) = itself {
+        return Ok(Found::File(file));
     }
     if import.folders.is_empty() {
         return Ok(Found::Nothing);

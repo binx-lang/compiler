@@ -557,6 +557,29 @@ fn a_package_cant_hide_what_it_uses_in_a_folder() {
     assert_eq!(d.binx_in("app", &["run", "own.bx"]).1, "true\n");
 }
 
+/// stores/stores.bx and its neighbours: `stores` is the folder there, since
+/// a file has nothing to import from itself.
+#[test]
+fn a_file_with_its_folders_name() {
+    let d = Dir::new(&[
+        ("binx.json", "{\"name\": \"sea\"}\n"),
+        ("main.bx", "import stores.{stores}\n\nfn main() {\n  print(\"{stores.go()}\")\n}\n"),
+        ("stores/stores.bx", "import stores.{wave}\nimport stores.tide.{high}\n\nfn go() -> Int {\n  wave.low() + high()\n}\n"),
+        ("stores/wave.bx", "fn low() -> Int {\n  3\n}\n"),
+        ("stores/tide.bx", "fn high() -> Int {\n  4\n}\n"),
+    ]);
+    assert_eq!(d.ok(&["run", "main.bx"]), "7\n");
+    d.ok(&["check", "stores/stores.bx"]);
+    d.ok(&["upgrade", "main.bx"]);
+    // With no such folder, it's the file, which can't bring its own names.
+    d.write(
+        "alone.bx",
+        "import alone.{go}\n\nfn go() -> Int {\n  1\n}\n\nfn main() {\n}\n",
+    );
+    let (ok, said) = d.binx_in(".", &["check", "alone.bx"]);
+    assert!(!ok && said.contains("alone.bx:1"), "{said}");
+}
+
 #[test]
 fn an_upgrade_follows_folders() {
     let d = Dir::new(&[
