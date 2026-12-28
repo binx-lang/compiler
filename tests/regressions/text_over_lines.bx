@@ -1,0 +1,29 @@
+fn show(text: String, n: Int) {
+  print("[{text}] {n}")
+}
+
+fn main() {
+  let city = "Montreal"
+  let sql = "
+    select name
+    from cities
+    where name = '{city}'
+  "
+  print(sql)
+  show("one
+two", 2)
+  show('{"a": 1,
+ "b": 2}', 3)
+  let both = "a
+b" + "c"
+  print(both)
+  print("x
+{city + "!"} y")
+  let list = ["a
+b", "c
+d"
+  ]
+  print("{list.len()}")
+  print("say \"hi\"
+bye".upper())
+}

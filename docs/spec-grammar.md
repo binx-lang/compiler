@@ -494,9 +494,13 @@ fn main() {
 ### 4.5 String literals
 
 There are three kinds of string literal. Double-quoted and single-quoted
-strings must start and end on the same line: an LF (or the end of the file)
-before the closing quote is an error ("unterminated string"). Text over
-several lines is written between `"""` lines (below).
+strings may go on over several lines: every character between the quotes is
+part of the text, and a line break is one LF, also when the file has CR LF.
+A string that reaches the end of the file is an error ("unterminated
+string"). So is one that ends on a later line where its closing quote was
+meant to open another string: right after it, on the same line, comes a
+letter, a digit, `_` or another quote, or a quote without a pair. The error is at the line
+where the string starts. `"""` text (below) also removes the indentation.
 
 **Double-quoted strings** are interpolated and have escapes:
 
@@ -576,8 +580,8 @@ fn main() {
 ```binx-error
 // error: unterminated string
 fn main() {
-  print("Montreal
-  ")
+  print("Montreal)
+  print("Laval")
 }
 ```
 

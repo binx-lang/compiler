@@ -1658,6 +1658,33 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
     }
 }
 
+/// `"/posts/{slug}"` where nothing is called `slug`: a route's path, whose
+/// `{slug}` belongs in single quotes.
+fn path_in_quotes(parts: &[InterpPart], x: &Expr, d: Diag) -> Diag {
+    let ExprKind::Var(name) = &x.kind else {
+        return d;
+    };
+    if d.msg != format!("`{name}` is not declared") {
+        return d;
+    }
+    let mut path = String::new();
+    for p in parts {
+        match p {
+            InterpPart::Lit(text) => path.push_str(text),
+            InterpPart::Expr(e) => match &e.kind {
+                ExprKind::Var(name) => path.push_str(&format!("{{{name}}}")),
+                _ => return d,
+            },
+        }
+    }
+    if !path.starts_with('/') || path.contains(|c: char| c.is_whitespace() || c == '\'') {
+        return d;
+    }
+    d.help(format!(
+        "a route's path goes in single quotes, where `{{{name}}}` stays as written: `'{path}'`; in double quotes it's the value of a variable"
+    ))
+}
+
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
 /// The candidate closest to `name` (a likely typo), if one is close enough:
 /// at most 1 edit for short names, 2 for longer ones.
@@ -6239,7 +6266,9 @@ impl Checker {
             ExprKind::Interp(parts) => {
                 for p in parts {
                     if let InterpPart::Expr(x) = p {
-                        let mut t = self.expr(x, true)?;
+                        let mut t = self
+                            .expr(x, true)
+                            .map_err(|d| path_in_quotes(parts, x, d))?;
                         // A copied literal reads as its original did:
                         // `assert_eq(price, 100.00)` says "expected 100.00".
                         let twin = self.twins.get(&x.id).copied();

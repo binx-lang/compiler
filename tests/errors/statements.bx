@@ -420,3 +420,12 @@ fn save() -> ! {
 fn main() -> ! {
   save()
 }
+
+// case: `slug` is not declared
+fn show(path: String) {
+  print(path)
+}
+
+fn main() {
+  show("/posts/{slug}")
+}

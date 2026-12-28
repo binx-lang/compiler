@@ -900,7 +900,16 @@ print(["Montreal", "Quebec", "Laval"].join(", "))
 
 **Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
 
-A `"..."` or `'...'` string must start and end on the same line. Longer text goes between [`"""` lines](#text-over-several-lines-).
+Both kinds can go on over several lines, as in PHP. Everything between the quotes is kept as written, line breaks and spaces at the start of a line included:
+
+```binx
+let sql = "
+  select name
+  from cities
+"
+```
+
+To indent a text with the code around it without those spaces being part of it, write it between [`"""` lines](#text-over-several-lines-). When a quote was forgotten, the error points at the line where the text started.
 
 **Methods:**
 

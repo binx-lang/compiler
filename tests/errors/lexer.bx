@@ -179,3 +179,30 @@ fn main() {
 fn main() {
   print("Bonjour \été")
 }
+
+# case: unterminated string
+fn main() {
+  print("hello)
+  print("bye")
+}
+
+# case: unterminated string
+fn main() {
+  let a = "hello
+  let b = "bye"
+  print(b)
+}
+
+# case: unterminated string
+fn main() {
+  print('hello)
+  print('bye')
+}
+
+# case: unterminated string
+fn main() {
+  print("hello)
+  if true {
+    print("{1 + 1} and")
+  }
+}

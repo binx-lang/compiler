@@ -48,6 +48,9 @@ pub fn code_before(text: &str) -> Option<Vec<u8>> {
                 match b[i] {
                     b'\\' => i += 1,
                     b'{' if quote == b'"' => open.push(In::Code(0)),
+                    b'\n' if !three && crate::lexer::text_over_lines(b, start).is_some() => {}
+                    // The cursor is in a text that starts on the next line.
+                    b'\n' if !three && b[start + 1..i].trim_ascii().is_empty() => return None,
                     // A text that was never finished: only its own line.
                     b'\n' if !three => {
                         out[start..i].fill(b' ');
@@ -950,6 +953,10 @@ mod tests {
             ("print(\"\"\"ab\n", None),
             ("a // b", None),
             ("a /* b", None),
+            // Over several lines, finished and not.
+            ("a(\"b\n  (c\", ", Some("a(\"_______\", ")),
+            ("a('b\n  (c', ", Some("a(\"_______\", ")),
+            ("db.query(\"\n  select ", None),
             // A text nobody finished ends with its line.
             ("a(\"b\nc.", Some("a(  \nc.")),
             ("\"{ {1: 2} }\".", Some("\"__________\".")),

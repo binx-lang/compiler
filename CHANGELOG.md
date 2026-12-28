@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`"..."` and `'...'` can go on over several lines**, as in PHP, Ruby and Rust: the text is kept exactly as written. `"""` stays for text indented with the code, whose indentation is removed. A forgotten quote is still reported at the line where the text started. And `"/posts/{slug}"` in double quotes now says that a route's path goes in single quotes.
 - **`binx check` shows the first mistake of every function** ([docs](docs/cli.md)), up to ten at once, and the editor shows them all. It stopped at the first one of the program, so five mistakes took five rounds.
 - **`some("a") -> ...`, `some(Paid) -> ...` and `err(NotFound) -> ...`** ([docs](docs/language.md#match)): a pattern can say what an optional holds, or which kind a failure has, and the arms below take the rest. Each needed a second `match` inside the arm.
 - **Fixed: a program went on without the `binx` that started it** ([docs](docs/testing.md#running-tests)): after a `kill -9` of `binx test`, a test in an endless loop kept a processor busy until somebody found it. What `binx run`, `test`, `bench`, `watch` and `profile` start now ends with them, on macOS too.

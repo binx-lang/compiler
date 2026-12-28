@@ -7639,7 +7639,7 @@ error: unterminated string
   |
 2 |   print("hello)
   |         ^^^^^^^
-  = help: close the string with `"` on the same line; text over several lines goes between `"""` lines
+  = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
 ```
 
 ### unterminated string
@@ -7656,7 +7656,7 @@ error: unterminated string
   |
 2 |   print('hello)
   |         ^^^^^^^
-  = help: close the string with `'` on the same line
+  = help: close it with `'`: a text can go on over several lines, but this one has no `'` where it seems to end
 ```
 
 ### unknown escape sequence
@@ -8153,6 +8153,81 @@ error: unknown escape sequence
 2 |   print("Bonjour \été")
   |                  ^^
   = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  print("hello)
+  print("bye")
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:9
+  |
+2 |   print("hello)
+  |         ^^^^^^^
+  = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  let a = "hello
+  let b = "bye"
+  print(b)
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:11
+  |
+2 |   let a = "hello
+  |           ^^^^^^
+  = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  print('hello)
+  print('bye')
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:9
+  |
+2 |   print('hello)
+  |         ^^^^^^^
+  = help: close it with `'`: a text can go on over several lines, but this one has no `'` where it seems to end
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  print("hello)
+  if true {
+    print("{1 + 1} and")
+  }
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:9
+  |
+2 |   print("hello)
+  |         ^^^^^^^
+  = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
 ```
 
 ## list_tools
@@ -13971,6 +14046,27 @@ error: `add([1, 2, 3], 4)` gives List[Int], and nothing uses it
 8 |   add([1, 2, 3], 4)
   |   ^^^^^^^^^^^^^^^^^
   = help: keep it (`let answer = add([1, 2, 3], 4)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = add([1, 2, 3], 4)`
+```
+
+### `slug` is not declared
+
+```binx
+fn show(path: String) {
+  print(path)
+}
+
+fn main() {
+  show("/posts/{slug}")
+}
+```
+
+```text
+error: `slug` is not declared
+ --> app.bx:6:17
+  |
+6 |   show("/posts/{slug}")
+  |                 ^^^^
+  = help: a route's path goes in single quotes, where `{slug}` stays as written: `'/posts/{slug}'`; in double quotes it's the value of a variable
 ```
 
 ## tags
