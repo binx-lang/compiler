@@ -490,7 +490,9 @@ pub fn profile_cmd(args: &[String]) {
             signal(sig, ignore);
         }
     }
-    let status = Command::new(&exe)
+    let mut cmd = Command::new(&exe);
+    crate::child::ends_with_binx(&mut cmd, crate::child::End::Asked);
+    let status = cmd
         .args(prog_args)
         .env("BINX_PROFILE", &samples_path)
         .status()

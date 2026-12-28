@@ -1,6 +1,7 @@
 //! `binx run` stops its program when it is stopped: a TERM sent to binx
 //! (kill, docker stop, systemd, a CI time limit) goes on to the program,
-//! which can finish its work; nothing is left running.
+//! which can finish its work; nothing is left running. Nor when binx is killed
+//! outright (src/child.rs).
 
 use std::fs;
 use std::process::Command;
@@ -111,5 +112,60 @@ fn main() -> ! {
         .status()
         .unwrap();
     assert_eq!(binx.wait().unwrap().code(), Some(143));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `kill -9` of binx: the program it started ends too, a test in an endless
+/// loop included. (Two of those kept a processor busy for hours.)
+#[test]
+fn a_killed_binx_leaves_nothing_running() {
+    let dir = std::env::temp_dir().join(format!("binx-run-killed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let busy = "  var n = 0\n  while true {\n    n = (n * 31 + 7) & 1048575\n  }\n";
+    let program = format!(
+        "import fs\nimport os\n\nfn main() -> ! {{\n  fs.write(\"pid.txt\", \"{{os.pid()}}\")?\n{busy}}}\n"
+    );
+    fs::write(dir.join("main.bx"), &program).unwrap();
+    fs::write(
+        dir.join("busy_test.bx"),
+        program.replace("fn main()", "fn test_busy()"),
+    )
+    .unwrap();
+    for args in [
+        &["run", "main.bx"][..],
+        &["test", "--timeout", "600", "busy_test.bx"],
+    ] {
+        let _ = fs::remove_file(dir.join("pid.txt"));
+        let mut binx = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(args)
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let pid = loop {
+            let text = fs::read_to_string(dir.join("pid.txt")).unwrap_or_default();
+            if let Ok(p) = text.trim().parse::<i32>() {
+                break p;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "the program never started"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(alive(pid));
+        binx.kill().unwrap();
+        binx.wait().unwrap();
+        let gone = Instant::now();
+        while alive(pid) {
+            if gone.elapsed() > Duration::from_secs(10) {
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+                panic!("{args:?}: the program is still running");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     let _ = fs::remove_dir_all(&dir);
 }

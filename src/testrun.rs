@@ -886,6 +886,7 @@ fn run_one(
             cmd.env("BINX_NET", n);
         }
     }
+    crate::child::ends_with_binx(&mut cmd, crate::child::End::AtOnce);
     let child = cmd
         .env("BINX_TEST", index.to_string())
         .stdin(Stdio::null())

@@ -12,6 +12,7 @@ mod behaviour;
 mod bench;
 mod calc;
 mod check;
+mod child;
 mod closures;
 mod codegen;
 mod consts;
@@ -3705,11 +3706,7 @@ extern "C" fn leave_to_program(_: i32) {}
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
-    #[cfg(target_os = "linux")]
-    fn getppid() -> i32;
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    #[cfg(target_os = "linux")]
-    fn prctl(option: i32, ...) -> i32;
 }
 
 /*
@@ -3720,8 +3717,8 @@ extern "C" {
   systemd or a CI time limit) goes on to the program, which can then finish
   its work as it would on its own. INT, QUIT and HUP from the terminal
   reach the program directly (it shares the terminal), so binx only waits
-  for it, instead of leaving it running, or passing them twice. On Linux,
-  the program also gets TERM if binx itself is killed outright.
+  for it, instead of leaving it running, or passing them twice. The program
+  also gets TERM if binx itself is killed outright (child.rs).
 */
 fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
     use std::os::unix::process::ExitStatusExt;
@@ -3731,21 +3728,7 @@ fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
     const SIGTERM: i32 = 15;
     let mut cmd = Command::new(exe);
     cmd.arg0(name).args(args);
-    #[cfg(target_os = "linux")]
-    {
-        let parent = std::process::id() as i32;
-        unsafe {
-            cmd.pre_exec(move || {
-                // PR_SET_PDEATHSIG: TERM when binx goes. Had it gone
-                // already, the program stops at once.
-                prctl(1, SIGTERM);
-                if getppid() != parent {
-                    return Err(std::io::Error::other("binx run stopped"));
-                }
-                Ok(())
-            });
-        }
-    }
+    child::ends_with_binx(&mut cmd, child::End::Asked);
     // Handlers, not "ignore": an ignored signal would stay ignored in the
     // program too.
     unsafe {

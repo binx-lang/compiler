@@ -202,7 +202,9 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
             }
             ended = false;
             // Named after the file, so `binx top` shows `app`.
-            match Command::new(&exe).arg0(&name).args(prog_args).spawn() {
+            let mut cmd = Command::new(&exe);
+            crate::child::ends_with_binx(&mut cmd, crate::child::End::Asked);
+            match cmd.arg0(&name).args(prog_args).spawn() {
                 Ok(c) => child = Some(c),
                 Err(e) => eprintln!("binx: cannot run the program: {e}"),
             }

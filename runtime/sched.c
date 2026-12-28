@@ -5992,6 +5992,7 @@ static void start_thread(pthread_attr_t *attr, void *(*fn)(void *), void *arg) {
 }
 
 void bx_temp_helper(int argc, char **argv); // temp.c
+void bx_parent_watch(void); // signal.c
 
 #ifdef BX_RUNTIME_COVERAGE
 void bx_cov_file(void) {
@@ -6052,6 +6053,7 @@ int main(int argc, char **argv) {
     bx_traps_init();
     bx_acts_init();
     bx_sandbox_apply();
+    bx_parent_watch();
     if (nworkers < 1) nworkers = 1;
     if (nworkers > 256) nworkers = 256;
     workers = aligned_alloc(_Alignof(BxWorker), sizeof(BxWorker) * (size_t)nworkers);
