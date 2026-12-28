@@ -427,3 +427,81 @@ fn main() -> ! {
   let found = find(1) ?? none
   print(found ?? 0)
 }
+
+// case: this value might be a failure (Way!)
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  print(w.nodes.len())
+}
+
+// case: this value might be a failure (Way!)
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  print(w.count())
+}
+
+// case: this value might be a failure (Way!)
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  for n in w {
+    print(n)
+  }
+}
+
+// case: this value might be a failure (Way!)
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn size() -> Int {
+  let w = way()
+  w.count()
+}
+
+fn main() {
+  print(size())
+}

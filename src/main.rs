@@ -2452,7 +2452,33 @@ fn fmt_cmd(args: &[String]) {
 }
 
 fn temp_dir() -> PathBuf {
-    private_dir("build").unwrap_or_else(|e| fail(e))
+    let dir = private_dir("build").unwrap_or_else(|e| fail(e));
+    static CLEANS: std::sync::Once = std::sync::Once::new();
+    CLEANS.call_once(|| {
+        // SAFETY: a plain C call; `remove_builds` never unwinds.
+        unsafe { atexit(remove_builds) };
+    });
+    if let Ok(mut all) = BUILDS.lock() {
+        all.push(dir.clone());
+    }
+    dir
+}
+
+/// The temporary folders of this `binx`: a command that stops at a mistake
+/// leaves by `exit`, past the line that removes its folder.
+static BUILDS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+extern "C" fn remove_builds() {
+    // (Another thread may be in the middle of adding one: then never mind.)
+    if let Ok(all) = BUILDS.try_lock() {
+        for dir in all.iter() {
+            let _ = fs::remove_dir_all(dir);
+        }
+    }
+}
+
+extern "C" {
+    fn atexit(f: extern "C" fn()) -> i32;
 }
 
 /// A new temporary folder only this user can open. The temporary folder is

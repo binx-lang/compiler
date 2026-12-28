@@ -1762,9 +1762,13 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
     }
 }
 
-/// `name` is written alone, and it's in the imported file `module`.
-pub fn in_import(name: &str, module: &str) -> String {
+/// `name` is written alone, and it's in the imported file `module`. An enum's
+/// case can't be imported by its own name.
+pub fn in_import(name: &str, module: &str, is_case: bool) -> String {
     let file = module.rsplit('.').next().unwrap_or(module);
+    if is_case {
+        return format!("it's in `{file}`: write `{file}.{name}(...)`");
+    }
     format!("it's in `{file}`: write `{file}.{name}(...)`, or import it by its name: `import {module}.{{{name}}}`")
 }
 
@@ -5602,6 +5606,9 @@ impl Checker {
                                 .help("loop over its keys or values: `for key in m.keys()`, `for value in m.values()`"))
                         }
                         other => {
+                            if let Some(d) = self.perhaps_failed(&other, e) {
+                                return Err(d);
+                            }
                             return Err(Diag::new(format!("cannot loop over {}", self.tn(&other)), e.span)
                                 .help("`for` loops over a list, a channel, or a range of numbers like `0..10`"))
                         }
@@ -5829,6 +5836,29 @@ impl Checker {
                 self.with_failure_head()
             ))
         }
+    }
+
+    /// Something is asked of `e`, whose type `t` is a `T!` nobody looked at:
+    /// `let w = way()` in a function that can't fail, then `w.nodes`.
+    fn perhaps_failed(&self, t: &Type, e: &Expr) -> Option<Diag> {
+        self.result_of(t)?;
+        let d = Diag::new(
+            format!("this value might be a failure ({})", self.tn(t)),
+            e.span,
+        );
+        let here = "handle the failure where it comes from: `... catch e { ... }`";
+        Some(if self.result_of(&self.ret).is_some() {
+            d.help(format!(
+                "look at it first: `match x` with `ok(v) -> ...` and `err(e) -> ...`; or {here}"
+            ))
+        } else if self.fn_name == "main" {
+            d.help(format!("change `fn main() {{` to `fn main() -> ! {{`, so a failure stops the program with its message; or {here}"))
+        } else {
+            d.help(format!(
+                "change the first line to `{}`, so a failure goes to the caller; or {here}",
+                self.with_failure_head()
+            ))
+        })
     }
 
     /// The current function's first line declared so it can fail:
@@ -8004,6 +8034,9 @@ impl Checker {
                                 }
                                 None => help,
                             };
+                            if let Some(d) = self.perhaps_failed(&rt, recv) {
+                                return Err(d);
+                            }
                             return Err(Diag::new(
                                 format!("{} has no method `{name}`", self.tn(&rt)),
                                 *name_span,
@@ -8102,6 +8135,9 @@ impl Checker {
                             )))
                     }
                     _ => {
+                        if let Some(d) = self.perhaps_failed(&bt, base) {
+                            return Err(d);
+                        }
                         let help = match method_alias(&bt, name).or(if is_builtin_method(&bt, name) { Some(name.as_str()) } else { None }) {
                             _ if self.hides_a_file(base).is_some() => self.hides_a_file(base).unwrap_or_default(),
                             Some(m) => format!("`{m}` is a method, so it needs parentheses: `.{m}()`"),
@@ -8313,7 +8349,12 @@ impl Checker {
             });
             let help = match (other_language, did_you_mean(bare, names.into_iter())) {
                 (Some(h), _) => h,
-                _ if there.is_some() => in_import(bare, there.map_or("", |m| m)),
+                _ if there.is_some() => {
+                    let m = there.map_or("", |m| m);
+                    let key = format!("{m}.{bare}");
+                    let is_case = self.case_ids.contains_key(&key) && !self.sigs.contains_key(&key);
+                    in_import(bare, m, is_case)
+                }
                 (None, Some(close)) => format!("did you mean `{close}`?"),
                 (None, None) if mine => format!(
                     "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`"

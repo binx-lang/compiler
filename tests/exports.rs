@@ -469,6 +469,38 @@ fn a_wrong_name_lists_what_the_package_offers() {
     }
 }
 
+/// The hint offered `import node.{Literal}`, and that is refused: a case comes
+/// with its enum.
+#[test]
+fn a_case_without_its_file_shows_how_to_write_it() {
+    let d = Dir::new(&[
+        ("binx.json", r#"{"name": "app"}"#),
+        (
+            "node.bx",
+            "enum Node {\n  Literal(n: Int)\n  Call(name: String)\n}\n\nfn made() -> Int {\n  1\n}\n",
+        ),
+    ]);
+    for (text, help) in [
+        (
+            "fn main() {\n  dump(Literal(5))\n}\n",
+            "it's in `node`: write `node.Literal(...)`\n",
+        ),
+        (
+            "let FIRST = Literal(5)\n\nfn main() {\n  dump(FIRST)\n}\n",
+            "it's in `node`: write `node.Literal(...)`\n",
+        ),
+        // A function can come by its name.
+        (
+            "fn main() {\n  dump(made())\n}\n",
+            "write `node.made(...)`, or import it by its name: `import node.{made}`",
+        ),
+    ] {
+        d.write("app.bx", &format!("import node\n\n{text}"));
+        let (ok, said) = d.binx("", "1", &["check", "app.bx"]);
+        assert!(!ok && said.contains(help), "{text}: {said}");
+    }
+}
+
 /// `files` takes a rule of `glob`: whoever used it had to add `glob` too, just
 /// to write the type's name.
 #[test]

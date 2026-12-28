@@ -89,6 +89,32 @@ fn build_into_a_folder() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A command that stops at a mistake, after it made its temporary folder,
+/// left the folder there. They were found by the thousand.
+#[test]
+fn a_mistake_leaves_no_temporary_folder() {
+    let d = temp("left");
+    fs::write(
+        d.join("app.bx"),
+        "extern fn nope(a: Int) -> Int\n\nfn main() {\n  print(nope(1))\n}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(d.join("c")).unwrap();
+    fs::create_dir_all(d.join("tmp")).unwrap();
+    for command in ["run", "build"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args([command, "app.bx"])
+            .current_dir(&d)
+            .env("TMPDIR", d.join("tmp"))
+            .output()
+            .unwrap();
+        fails_with(&o, 1, "there is no .c file in");
+        let left: Vec<_> = fs::read_dir(d.join("tmp")).unwrap().flatten().collect();
+        assert!(left.is_empty(), "binx {command} left {left:?}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn build_writes_a_program_and_its_assembly() {
     let d = temp("build");

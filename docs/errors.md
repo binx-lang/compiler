@@ -13460,6 +13460,132 @@ error: `?? none` changes nothing: `find(1)` gives none by itself when there is n
   = help: take `?? none` away, and a failure passes up; to go on without the value when it fails: `find(1) catch _ { none }`
 ```
 
+### this value might be a failure (Way!)
+
+```binx
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  print(w.nodes.len())
+}
+```
+
+```text
+error: this value might be a failure (Way!)
+  --> app.bx:15:9
+   |
+15 |   print(w.nodes.len())
+   |         ^
+   = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
+```
+
+### this value might be a failure (Way!)
+
+```binx
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  print(w.count())
+}
+```
+
+```text
+error: this value might be a failure (Way!)
+  --> app.bx:15:9
+   |
+15 |   print(w.count())
+   |         ^
+   = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
+```
+
+### this value might be a failure (Way!)
+
+```binx
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn main() {
+  let w = way()
+  for n in w {
+    print(n)
+  }
+}
+```
+
+```text
+error: this value might be a failure (Way!)
+  --> app.bx:15:12
+   |
+15 |   for n in w {
+   |            ^
+   = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
+```
+
+### this value might be a failure (Way!)
+
+```binx
+type Way {
+  nodes: List[String]
+
+  fn count(self) -> Int {
+    self.nodes.len()
+  }
+}
+
+fn way() -> Way! {
+  Way(["a"])
+}
+
+fn size() -> Int {
+  let w = way()
+  w.count()
+}
+
+fn main() {
+  print(size())
+}
+```
+
+```text
+error: this value might be a failure (Way!)
+  --> app.bx:15:3
+   |
+15 |   w.count()
+   |   ^
+   = help: change the first line to `fn size() -> Int! {`, so a failure goes to the caller; or handle the failure where it comes from: `... catch e { ... }`
+```
+
 ## sensitive
 
 ### BinX has no attribute `#[Validate]`
@@ -15660,12 +15786,12 @@ error: `validated` needs to know which type to fill
   |                   ^^^^^^^^^
   = help: say it where the value goes: `let order: NewOrder = req.validated()`, with `NewOrder` a type of yours that has a field for each value
 
-error: http.Response! has no field `code`
- --> app.bx:9:42
+error: this value might be a failure (http.Response!)
+ --> app.bx:9:9
   |
 9 |   print(store(http.incoming("GET", "/")).code)
-  |                                          ^^^^
-  = help: only your own types (declared with `type`) have fields
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
 ```
 
 ### `query_values` fills a type of yours, but this must be Int

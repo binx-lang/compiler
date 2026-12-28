@@ -191,6 +191,14 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
         consts: seen.keys().cloned().collect(),
         plain,
         builders,
+        cases: (prog.types.iter())
+            .flat_map(|t| {
+                t.cases
+                    .iter()
+                    .flatten()
+                    .map(|c| (t.module.clone(), c.name.clone()))
+            })
+            .collect(),
         imports: &prog.imports,
         aliases: &prog.aliases,
     };
@@ -240,6 +248,8 @@ struct Known<'a> {
     consts: Names,
     plain: Names,
     builders: Names,
+    /// The cases of enums among them.
+    cases: Names,
     imports: &'a HashMap<String, Vec<String>>,
     aliases: &'a HashMap<String, HashMap<String, String>>,
 }
@@ -317,7 +327,7 @@ impl Known<'_> {
                 let mut imported = self.imports.get(module).into_iter().flatten();
                 let here = self.builders.iter().filter(|(m, _)| m == module);
                 Err(match imported.find(|m| has(&self.builders, m, name)) {
-                    Some(m) => d.help(crate::check::in_import(name, m)),
+                    Some(m) => d.help(crate::check::in_import(name, m, has(&self.cases, m, name))),
                     None => match crate::check::did_you_mean(name, here.map(|(_, n)| n.as_str())) {
                         Some(close) => d.help(format!("did you mean `{close}`?")),
                         None => d.help(format!(
