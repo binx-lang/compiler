@@ -1,0 +1,196 @@
+/*
+  What a stream's engine hears: headers, messages, and the end as each
+  protocol says it.
+*/
+
+import protobuf
+import client.dialing.{CONNECT, GRPC, GRPC_WEB}
+import client.engine.{Engine}
+import messages.codecs.{content_type_code, media_type}
+import messages.codes.{INTERNAL, OK, RESOURCE_EXHAUSTED, UNIMPLEMENTED, UNKNOWN, code_of, http_code}
+import messages.metadata.{field}
+import protocols.connect_rpc.{connect_http_code, metadata_from_json, read_connect_error}
+import protocols.framing.{percent_decode, read_trailer_block, split, trailer_block, unpack}
+
+extend Engine {
+  var fn headers(self, fields: List[String], end: Bool) {
+    if self.server {
+      // A client's trailers: its requests are over.
+      if end {
+        self.recv_end = true
+      }
+      return
+    }
+    if not self.got_headers {
+      self.got_headers = true
+      self.their_headers = fields
+      self.encoding_in = field(fields, if self.protocol == CONNECT { "connect-content-encoding" } else { "grpc-encoding" })
+      let status = field(fields, ":status").to_int() ?? 0
+      let ct = media_type(field(fields, "content-type"))
+      if self.protocol == CONNECT {
+        if status != 200 {
+          self.cancel_with(connect_http_code(status), "the server answered HTTP {status}")
+          return
+        }
+        let ct_code = content_type_code(CONNECT, field(fields, "content-type"), self.json, true)
+        if ct_code != OK {
+          self.cancel_with(ct_code, "the server answered with content-type `{ct}`, not Connect's")
+          return
+        }
+        if end {
+          self.end_with(INTERNAL, "the server ended the stream without its end message", "")
+        }
+        return
+      }
+      if status != 200 {
+        self.cancel_with(http_code(status), "the server answered HTTP {status}, not gRPC")
+        return
+      }
+      let ct_code = content_type_code(self.protocol, ct, self.json, true)
+      if ct_code != OK {
+        self.cancel_with(ct_code, "the server answered with content-type `{field(fields, "content-type")}`, not {if self.protocol == GRPC_WEB { "gRPC-Web's" } else { "gRPC's" }}")
+        return
+      }
+      if not end {
+        return
+      }
+    } else if self.protocol == CONNECT {
+      // HTTP trailers on a Connect stream: its end message said it all.
+      if not self.done {
+        self.end_with(INTERNAL, "the server ended the stream without its end message", "")
+      }
+      return
+    }
+    // The trailers, with the status.
+    self.their_trailers = fields
+    let status_text = field(fields, "grpc-status")
+    if status_text == "" {
+      self.end_with(INTERNAL, "the server ended the call without a grpc-status", "")
+      return
+    }
+    let status = status_text.to_int() ?? UNKNOWN
+    if status == OK and self.buf.len() > 0 {
+      self.end_with(INTERNAL, "the call ended in the middle of a message", "")
+      return
+    }
+    self.end_with(status, percent_decode(field(fields, "grpc-message")), field(fields, "grpc-status-details-bin"))
+  }
+
+  var fn data(self, bytes: Bytes, end: Bool) {
+    if self.done {
+      self.took(bytes.len())
+      return
+    }
+    self.buf = self.buf + bytes
+    self.owed += bytes.len()
+    let parts = split(self.buf, 0, self.max_in, self.allowed_flags())
+    if parts.broken {
+      self.cancel_with(INTERNAL, "a message with a broken compression flag")
+      return
+    }
+    if parts.too_big >= 0 {
+      self.cancel_with(RESOURCE_EXHAUSTED, "a message of {parts.too_big} bytes, over the {self.max_in} allowed")
+      return
+    }
+    for i in 0..parts.messages.len() {
+      let flag = parts.flags[i]
+      let m = match unpack(parts.messages[i], parts.compressed[i], self.encoding_in) {
+        ok(x) -> x
+        err(e) -> {
+          // A server's compression the client doesn't know is the
+          // server's fault.
+          self.cancel_with(if self.server { code_of(e) } else { INTERNAL }, e.message)
+          return
+        }
+      }
+      // A small compressed message can grow past the limit.
+      if self.max_in >= 0 and m.len() > self.max_in and flag & 130 == 0 {
+        self.cancel_with(RESOURCE_EXHAUSTED, "a message of {m.len()} bytes, over the {self.max_in} accepted")
+        return
+      }
+      if self.server or flag & 130 == 0 {
+        if not self.done {
+          self.answers += 1
+          if self.single and self.answers > 1 {
+            self.queue = []
+            self.cancel_with(UNIMPLEMENTED, "a client-streaming call needs exactly one answer, and got more")
+            return
+          }
+          self.queue.push(m)
+        }
+      } else if flag & 128 != 0 {
+        self.web_trailers(m)
+      } else {
+        self.connect_end(m)
+      }
+    }
+    if parts.next > 0 {
+      self.buf = self.buf.slice(parts.next, self.buf.len())
+    }
+    if end {
+      if self.server {
+        self.recv_end = true
+        if self.buf.len() > 0 {
+          self.cancel_with(INTERNAL, "the client's last message was cut off")
+        }
+      } else if self.protocol == GRPC_WEB and field(self.their_headers, "grpc-status") != "" and self.buf.len() == 0 {
+        // gRPC-Web's trailers-only answer: the status in the headers.
+        self.web_trailers(trailer_block(self.their_headers))
+      } else {
+        self.end_with(INTERNAL, "the server ended the call without a status", "")
+      }
+    }
+  }
+
+  // The flag bits the other side may send.
+  fn allowed_flags(self) -> Int {
+    if self.server or self.protocol == GRPC { 1 } else if self.protocol == GRPC_WEB { 129 } else { 3 }
+  }
+
+  // gRPC-Web's trailers, in the body: the call's status.
+  var fn web_trailers(self, block: Bytes) {
+    let fields = read_trailer_block(block)
+    self.their_trailers = fields
+    let status_text = field(fields, "grpc-status")
+    if status_text == "" {
+      self.end_with(INTERNAL, "the server ended the call without a grpc-status", "")
+      return
+    }
+    self.end_with(status_text.to_int() ?? UNKNOWN, percent_decode(field(fields, "grpc-message")), field(fields, "grpc-status-details-bin"))
+  }
+
+  // Connect's end of stream: `{"error": {...}, "metadata": {...}}`.
+  var fn connect_end(self, block: Bytes) {
+    let doc = match protobuf.parse_json(block.to_string() ?? "") {
+      ok(d) -> d
+      err(_) -> {
+        self.end_with(INTERNAL, "the server's end of stream isn't JSON", "")
+        return
+      }
+    }
+    let root = doc.root()
+    if doc.node(root).kind != protobuf.J_OBJECT {
+      self.end_with(INTERNAL, "the server's end of stream isn't a JSON object", "")
+      return
+    }
+    match doc.get(root, "metadata") {
+      some(m) -> self.their_trailers = metadata_from_json(doc, m)
+      none -> {}
+    }
+    match doc.get(root, "error") {
+      some(e) -> {
+        match read_connect_error(doc, e, UNKNOWN) {
+          some(ce) -> self.end_with(ce.code, ce.text, ce.details)
+          none -> {
+            if doc.node(e).kind == protobuf.J_NULL {
+              self.end_with(OK, "", "")
+            } else {
+              self.end_with(UNKNOWN, "the server's end of stream has a broken error", "")
+            }
+          }
+        }
+      }
+      none -> self.end_with(OK, "", "")
+    }
+  }
+}

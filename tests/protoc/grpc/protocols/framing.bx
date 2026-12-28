@@ -1,0 +1,195 @@
+/*
+  A message on the wire: its flag and length, compressed or not; texts and
+  times as gRPC's headers write them; gRPC-Web's trailers.
+*/
+
+import gzip
+import protocols.h2
+import messages.codes.{INTERNAL, UNIMPLEMENTED, error_fields, failure}
+
+/*
+  A message on the wire: 1 byte saying if it's compressed, its length in
+  4 bytes, then the message.
+*/
+fn framed(message: Bytes, compressed: Bool) -> Bytes {
+  envelope(if compressed { 1 } else { 0 }, message)
+}
+
+// A message behind its flag byte and length (Connect's end of stream:
+// flag 2; gRPC-Web's trailers: 128).
+fn envelope(flag: Int, message: Bytes) -> Bytes {
+  let n = message.len()
+  let head = [flag, (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]
+  (Bytes.from_list(head) ?? h2.empty()) + message
+}
+
+// The messages in `buf` from `at`, and where the next one starts.
+type Split {
+  messages: List[Bytes]
+  compressed: List[Bool]
+  next: Int
+  // A message longer than allowed starts here: its length, or -1.
+  too_big: Int
+  // A flag byte with bits the protocol doesn't allow.
+  broken: Bool
+  // Each message's flag byte (Connect's end of stream is 2, gRPC-Web's
+  // trailers 128; 1 is compressed).
+  flags: List[Int]
+}
+
+// `allowed`: the flag bits the protocol uses (gRPC: 1).
+fn split(buf: Bytes, at: Int, max: Int, allowed: Int) -> Split {
+  var out = Split([], [], at, -1, false, [])
+  var i = at
+  while buf.len() - i >= 5 {
+    let flag = buf.byte(i)
+    let n = buf.uint32_be(i + 1)
+    if flag & (255 - allowed) != 0 {
+      out.broken = true
+      return out
+    }
+    // Only messages count against the limit, not trailers or the end.
+    if max >= 0 and n > max and flag & 130 == 0 {
+      out.too_big = n
+      return out
+    }
+    if buf.len() - i - 5 < n {
+      break
+    }
+    out.messages.push(buf.slice(i + 5, i + 5 + n))
+    out.compressed.push(flag & 1 == 1)
+    out.flags.push(flag)
+    i += 5 + n
+  }
+  out.next = i
+  out
+}
+
+// A received message, decompressed if it was sent compressed.
+fn unpack(message: Bytes, compressed: Bool, encoding: String) -> Bytes! {
+  if not compressed {
+    return message
+  }
+  if encoding == "" or encoding == "identity" {
+    failure(INTERNAL, "a message marked compressed with no grpc-encoding", "")?
+  }
+  if encoding != "gzip" {
+    failure(UNIMPLEMENTED, "a message compressed with {encoding}, which isn't supported (gzip is)", "")?
+  }
+  match gzip.decompress(message) {
+    ok(b) -> b
+    err(e) -> return Failed("a compressed message gzip can't read: {e.message}", error_fields(INTERNAL, ""))
+  }
+}
+
+/*
+  grpc-message is percent-encoded: bytes outside visible ASCII, and `%`
+  itself, as %XX.
+*/
+fn percent_encode(text: String) -> String {
+  var out: List[String] = []
+  let hex = "0123456789ABCDEF"
+  for b in text.to_bytes().records(1) {
+    let x = b.byte(0)
+    if x < 32 or x > 126 or x == 37 {
+      out.push("%" + hex.slice(x >> 4, (x >> 4) + 1) + hex.slice(x & 15, (x & 15) + 1))
+    } else {
+      out.push(b.to_string() ?? "")
+    }
+  }
+  out.join("")
+}
+
+fn percent_decode(text: String) -> String {
+  let b = text.to_bytes()
+  var out: List[Int] = []
+  var i = 0
+  while i < b.len() {
+    let x = b.byte(i)
+    if x == 37 and i + 2 < b.len() {
+      let hi = hex_value(b.byte(i + 1))
+      let lo = hex_value(b.byte(i + 2))
+      if hi >= 0 and lo >= 0 {
+        out.push(hi * 16 + lo)
+        i += 3
+        continue
+      }
+    }
+    out.push(x)
+    i += 1
+  }
+  // Text that isn't UTF-8 after decoding is kept as it came.
+  (Bytes.from_list(out) ?? h2.empty()).to_string() ?? text
+}
+
+private fn hex_value(x: Int) -> Int {
+  if x >= 48 and x <= 57 {
+    return x - 48
+  }
+  if x >= 65 and x <= 70 {
+    return x - 55
+  }
+  if x >= 97 and x <= 102 {
+    return x - 87
+  }
+  -1
+}
+
+/*
+  grpc-timeout: at most 8 digits and a unit (H hours, M minutes, S
+  seconds, m milliseconds, u microseconds, n nanoseconds).
+*/
+fn timeout_text(ms: Int) -> String {
+  if ms < 100000000 {
+    return "{ms}m"
+  }
+  // Rounded up, as Go does: the server never gets less time than asked.
+  let s = (ms + 999) / 1000
+  if s < 100000000 { "{s}S" } else { "{(s + 3599) / 3600}H" }
+}
+
+// A grpc-timeout in milliseconds (rounded up), or -1 if it's broken.
+fn timeout_ms(text: String) -> Int {
+  if text.len() < 2 or text.len() > 9 {
+    return -1
+  }
+  let unit = text.slice(text.len() - 1, text.len())
+  let n = text.slice(0, text.len() - 1).to_int() ?? -1
+  if n < 0 {
+    return -1
+  }
+  match unit {
+    "H" -> n * 3600000
+    "M" -> n * 60000
+    "S" -> n * 1000
+    "m" -> n
+    "u" -> (n + 999) / 1000
+    "n" -> (n + 999999) / 1000000
+    _ -> -1
+  }
+}
+
+// gRPC-Web's trailers, inside the body: HTTP/1-style header lines.
+fn trailer_block(pairs: List[String]) -> Bytes {
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < pairs.len() {
+    out.push("{pairs[i]}: {pairs[i + 1]}\r\n")
+    i += 2
+  }
+  out.join("").to_bytes()
+}
+
+fn read_trailer_block(b: Bytes) -> List[String] {
+  var out: List[String] = []
+  for line in (b.to_string() ?? "").split("\r\n") {
+    match line.find(":") {
+      some(i) -> {
+        out.push(line.slice(0, i).trim().lower())
+        out.push(line.slice(i + 1, line.len()).trim())
+      }
+      none -> {}
+    }
+  }
+  out
+}

@@ -1,0 +1,443 @@
+/*
+  Dialing: where a client connects, and every setting of its calls.
+*/
+
+import protobuf
+import protocols.h1
+import protocols.h2
+import client.calls.{Call, Client, Reply}
+import client.connections.{keep, open_link}
+import client.streams.{Stream}
+import messages.codes.{UNAVAILABLE, failure}
+import messages.metadata.{check_metadata}
+
+let VERSION = "0.1.0"
+
+// Why a call on a closed client fails (CANCELLED, as in Go).
+let CLIENT_CLOSED = "this client was closed"
+
+// Why a call stopped by its Canceller fails (CANCELLED).
+let CALL_CANCELLED = "the call was cancelled"
+
+// The protocols a call can speak (Dial.protocol).
+let GRPC = 0
+let GRPC_WEB = 1
+let CONNECT = 2
+
+/*
+  How to reach a server, set with chained calls, then `connect()`:
+
+      let api = grpc.dial("orders.internal:50051")
+        .secure()
+        .timeout(5_000)
+        .connect()?
+
+  Every setting has a default: plain HTTP/2 (h2c, for inside a data
+  center), no deadline, 4 MB the most a message may be, no keepalive.
+*/
+type Dial {
+  host: String
+  port: Int
+  use_tls: Bool = false
+  ca: String = ""
+  cert_file: String = ""
+  key_file: String = ""
+  authority_name: String = ""
+  connect_limit: Int = 20000
+  ping_every: Int = 0
+  ping_limit: Int = 20000
+  calls_limit: Int = 0
+  agent: String = ""
+  max_in: Int = 4194304
+  max_out: Int = -1
+  gzip_on: Bool = false
+  deadline_ms: Int = 0
+  meta: List[String] = []
+  ready_wait: Bool = false
+  // Every server's address (dial_all gives several), and how calls are
+  // spread over them.
+  hosts: List[String] = []
+  ports: List[Int] = []
+  first_only: Bool = false
+  // Retries: tries in all (1: none), for these codes.
+  retry_max: Int = 1
+  retry_codes: List[Int] = []
+  // Interceptors, the first added outermost.
+  unary_wrap: List[fn(Call, String, Bytes, fn(Call, String, Bytes) -> Reply!) -> Reply!] = []
+  stream_wrap: List[fn(Call, String, fn(Call, String) -> Stream!) -> Stream!] = []
+  // The protocol (GRPC, GRPC_WEB or CONNECT), over HTTP/1.1 or HTTP/2,
+  // with JSON or binary messages and the types to read JSON with.
+  proto_kind: Int = 0
+  use_http1: Bool = false
+  json_on: Bool = false
+  types: protobuf.Registry? = none
+  // Connect's GET for methods without side effects, up to this URL size
+  // (0: any size).
+  get_on: Bool = false
+  get_limit: Int = 0
+  // Messages smaller than this aren't compressed.
+  gzip_min: Int = 0
+  // HTTP/1.1: idle connections kept for the next calls.
+  pool_limit: Int = 64
+  // A mistake in the settings, reported by connect().
+  problem: String = ""
+
+  /*
+    The protocol calls speak: GRPC (the default), GRPC_WEB, or CONNECT
+    (connectrpc.com). Connect and gRPC-Web work over HTTP/1.1 too.
+  */
+  fn protocol(self, p: Int) -> Dial {
+    var d = self
+    if p < GRPC or p > CONNECT {
+      d.problem = "protocol takes grpc.GRPC, grpc.GRPC_WEB or grpc.CONNECT, not {p}"
+    }
+    d.proto_kind = p
+    d
+  }
+
+  // HTTP/1.1 instead of HTTP/2 (Connect and gRPC-Web only), with a pool
+  // of connections: one call at a time on each.
+  fn http1(self) -> Dial {
+    var d = self
+    d.use_http1 = true
+    d
+  }
+
+  // The most idle HTTP/1.1 connections kept for later calls (64).
+  fn max_idle_connections(self, n: Int) -> Dial {
+    var d = self
+    d.pool_limit = n
+    d
+  }
+
+  /*
+    The .proto files' types (protobuf.registry of the generated modules'
+    file_descriptor()): needed for JSON, and tells which methods have no
+    side effects (for http_get).
+  */
+  fn registry(self, r: protobuf.Registry) -> Dial {
+    var d = self
+    d.types = r
+    d
+  }
+
+  // Messages as JSON (proto3's canonical mapping), not binary: needs
+  // `registry`.
+  fn json(self) -> Dial {
+    var d = self
+    d.json_on = true
+    d
+  }
+
+  /*
+    Connect only: unary calls to methods marked `option
+    idempotency_level = NO_SIDE_EFFECTS` (in the registry) go as GET, so
+    caches and CDNs can keep their answers. `max_get_url` caps the URL:
+    a longer one goes as POST.
+  */
+  fn http_get(self) -> Dial {
+    var d = self
+    d.get_on = true
+    d
+  }
+
+  fn max_get_url(self, bytes: Int) -> Dial {
+    var d = self
+    d.get_limit = bytes
+    d
+  }
+
+  // With compress(): messages smaller than `bytes` go uncompressed.
+  fn compress_min(self, bytes: Int) -> Dial {
+    var d = self
+    d.gzip_min = bytes
+    d
+  }
+
+  // TLS, checked against the system's certificate authorities.
+  fn secure(self) -> Dial {
+    var d = self
+    d.use_tls = true
+    d
+  }
+
+  // TLS, checked against the authorities in this PEM file (a private CA).
+  fn ca_file(self, path: String) -> Dial {
+    var d = self
+    d.use_tls = true
+    d.ca = path
+    d
+  }
+
+  // Mutual TLS: this client's certificate and private key (PEM files).
+  fn client_cert(self, cert: String, key: String) -> Dial {
+    var d = self
+    d.use_tls = true
+    d.cert_file = cert
+    d.key_file = key
+    d
+  }
+
+  // The :authority sent with each call, when it isn't host:port.
+  fn authority(self, name: String) -> Dial {
+    var d = self
+    d.authority_name = name
+    d
+  }
+
+  // How long connecting may take (20 s without it).
+  fn connect_timeout(self, ms: Int) -> Dial {
+    var d = self
+    d.connect_limit = ms
+    d
+  }
+
+  // A ping when the connection is quiet for `every_ms` (0: never); it's
+  // lost when the answer doesn't come within `timeout_ms`, or when the other
+  // side takes nothing of what's sent to it for that long (20 seconds, also
+  // without pings; 0: no limit).
+  fn keepalive(self, every_ms: Int, timeout_ms: Int) -> Dial {
+    var d = self
+    d.ping_every = every_ms
+    d.ping_limit = timeout_ms
+    d
+  }
+
+  /*
+    At most `n` calls on one connection, then a new one (the old one
+    closes when its calls end): with several servers behind one address,
+    calls spread over them again instead of staying on the first.
+    Envoy's max_requests_per_connection.
+  */
+  fn max_calls_per_connection(self, n: Int) -> Dial {
+    var d = self
+    if n < 1 {
+      d.problem = "max_calls_per_connection takes 1 or more, not {n}"
+    }
+    d.calls_limit = n
+    d
+  }
+
+  fn user_agent(self, text: String) -> Dial {
+    var d = self
+    d.agent = text
+    d
+  }
+
+  // The largest message a call accepts (4 MB without it).
+  fn max_receive(self, bytes: Int) -> Dial {
+    var d = self
+    d.max_in = bytes
+    d
+  }
+
+  // The largest message a call sends (no limit without it).
+  fn max_send(self, bytes: Int) -> Dial {
+    var d = self
+    d.max_out = bytes
+    d
+  }
+
+  // Every call's messages gzipped.
+  fn compress(self) -> Dial {
+    var d = self
+    d.gzip_on = true
+    d
+  }
+
+  // Every call's deadline, unless the call sets its own.
+  fn timeout(self, ms: Int) -> Dial {
+    var d = self
+    d.deadline_ms = ms
+    d
+  }
+
+  // Metadata sent with every call.
+  fn metadata(self, name: String, value: String) -> Dial {
+    var d = self
+    match check_metadata(name, value) {
+      ok -> {
+        d.meta.push(name)
+        d.meta.push(value)
+      }
+      err(e) -> d.problem = e.message
+    }
+    d
+  }
+
+  // Calls wait for the connection instead of failing at once while it's
+  // down (until their deadline).
+  fn wait_for_ready(self) -> Dial {
+    var d = self
+    d.ready_wait = true
+    d
+  }
+
+  /*
+    Connects now, so a wrong address or certificate fails here. After
+    that the connection is kept by a process of its own: lost, it's made
+    again for the next call, waiting longer between failed attempts (1 s,
+    then 1.6 times more each time, up to 2 minutes), as Go's does.
+  */
+  fn connect(self) -> Client! {
+    if self.problem != "" {
+      return Invalid(self.problem)
+    }
+    if self.json_on and not has_registry(self.types) {
+      return Invalid("json() needs registry(...): the .proto files' types")
+    }
+    if self.use_http1 and self.proto_kind == GRPC {
+      return Invalid("gRPC needs HTTP/2: use protocol(grpc.CONNECT) or protocol(grpc.GRPC_WEB) with http1()")
+    }
+    // At least one server answers, or connecting fails now.
+    var links: List[h2.Link?] = []
+    var up = false
+    var why = ""
+    for i in 0..self.hosts.len() {
+      if up and self.first_only {
+        links.push(none)
+        continue
+      }
+      match open_link(self, i) {
+        ok(l) -> {
+          links.push(l)
+          up = true
+        }
+        err(e) -> {
+          links.push(none)
+          why = e.message
+        }
+      }
+    }
+    if not up {
+      failure(UNAVAILABLE, why, "")?
+    }
+    if self.use_http1 {
+      let d = self
+      let o = h1.Options(pool_size: self.pool_limit)
+      return Client(h1.pool(fn(i: Int) -> h2.Link! {
+        open_link(d, i)
+      }, self.hosts.len(), o, links), self)
+    }
+    let keeper: Channel[h2.Event] = channel()
+    spawn keep(self, keeper, links)
+    Client(keeper, self)
+  }
+
+  /*
+    With several servers (dial_all), every call goes to the first one
+    that answers, and the next ones only while it's down: gRPC's
+    pick_first. Without it, calls take turns over the servers that are
+    up (round_robin).
+  */
+  fn pick_first(self) -> Dial {
+    var d = self
+    d.first_only = true
+    d
+  }
+
+  /*
+    Tries a failed unary call again, `attempts` tries in all, when it
+    failed with one of `codes` (UNAVAILABLE, say): waiting 100 ms, then
+    twice as long each time (up to 5 s), a little more or less at random
+    so clients don't all come back at once, and never past the call's
+    deadline. Only for methods that are safe to run twice.
+  */
+  fn retry(self, attempts: Int, codes: List[Int]) -> Dial {
+    var d = self
+    if attempts < 1 or attempts > 10 {
+      d.problem = "retry takes 1 to 10 attempts, not {attempts}"
+      return d
+    }
+    d.retry_max = attempts
+    d.retry_codes = codes
+    d
+  }
+
+  /*
+    Runs `f` around every unary call: it gets the call's settings, its
+    method and request, and `next` to go on (or not). Logging, metrics,
+    adding a token: Go's UnaryClientInterceptor. The first added runs
+    outermost.
+  */
+  fn intercept(self, f: fn(Call, String, Bytes, fn(Call, String, Bytes) -> Reply!) -> Reply!) -> Dial {
+    var d = self
+    d.unary_wrap.push(f)
+    d
+  }
+
+  // `intercept` for streaming calls, around their opening.
+  fn intercept_stream(self, f: fn(Call, String, fn(Call, String) -> Stream!) -> Stream!) -> Dial {
+    var d = self
+    d.stream_wrap.push(f)
+    d
+  }
+}
+
+fn has_registry(r: protobuf.Registry?) -> Bool {
+  match r {
+    some(_) -> true
+    none -> false
+  }
+}
+
+// The settings for `target`: "host:port", "[::1]:50051", or with
+// "dns:///" before it.
+fn dial(target: String) -> Dial {
+  var t = target
+  if t.starts_with("dns:///") {
+    t = t.slice(7, t.len())
+  }
+  var host = ""
+  var port_text = ""
+  if t.starts_with("[") {
+    match t.find("]:") {
+      some(i) -> {
+        host = t.slice(1, i)
+        port_text = t.slice(i + 2, t.len())
+      }
+      none -> {}
+    }
+  } else {
+    match t.find(":") {
+      some(i) -> {
+        host = t.slice(0, i)
+        port_text = t.slice(i + 1, t.len())
+      }
+      none -> {}
+    }
+  }
+  let port = port_text.to_int() ?? -1
+  if host == "" or port < 1 or port > 65535 {
+    return Dial(host: "", port: 0, problem: "`{target}` isn't host:port, like localhost:50051")
+  }
+  Dial(host: host, port: port, hosts: [host], ports: [port])
+}
+
+/*
+  The settings for several servers that answer the same methods: calls
+  take turns over the ones that are up (round_robin), and one that's down
+  is left out until it answers again.
+
+      let api = grpc.dial_all(["10.0.0.1:50051", "10.0.0.2:50051"]).connect()?
+*/
+fn dial_all(targets: List[String]) -> Dial {
+  if targets.len() == 0 {
+    return Dial(host: "", port: 0, problem: "dial_all needs at least one server")
+  }
+  var d = dial(targets[0])
+  for i in 1..targets.len() {
+    let more = dial(targets[i])
+    if more.problem != "" {
+      d.problem = more.problem
+    }
+    d.hosts.push(more.host)
+    d.ports.push(more.port)
+  }
+  d
+}
+
+// `dial(target).connect()`: plain HTTP/2, every default.
+fn connect(target: String) -> Client! {
+  dial(target).connect()
+}

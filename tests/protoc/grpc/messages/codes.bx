@@ -1,0 +1,152 @@
+/*
+  Status codes, and the failures they are in BinX.
+*/
+
+import base64
+import messages.metadata.{Metadata, unbase64}
+
+let OK = 0
+let CANCELLED = 1
+let UNKNOWN = 2
+let INVALID_ARGUMENT = 3
+let DEADLINE_EXCEEDED = 4
+let NOT_FOUND = 5
+let ALREADY_EXISTS = 6
+let PERMISSION_DENIED = 7
+let RESOURCE_EXHAUSTED = 8
+let FAILED_PRECONDITION = 9
+let ABORTED = 10
+let OUT_OF_RANGE = 11
+let UNIMPLEMENTED = 12
+let INTERNAL = 13
+let UNAVAILABLE = 14
+let DATA_LOSS = 15
+let UNAUTHENTICATED = 16
+
+// A status code's name, as gRPC writes it: `NOT_FOUND`.
+fn code_name(code: Int) -> String {
+  let names = ["OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND",
+    "ALREADY_EXISTS", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED",
+    "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED"]
+  if code >= 0 and code < names.len() { names[code] } else { "CODE_{code}" }
+}
+
+/*
+  A failure's fields for an exact status code, for a server's handler:
+  `return Unavailable("busy, try later", grpc.code(grpc.RESOURCE_EXHAUSTED))`.
+  Without it, the kind gives the code: NotFound is NOT_FOUND, Invalid is
+  INVALID_ARGUMENT, Unauthorized UNAUTHENTICATED, Forbidden
+  PERMISSION_DENIED, Conflict ALREADY_EXISTS, Unavailable UNAVAILABLE,
+  anything else UNKNOWN.
+*/
+fn code(c: Int) -> Map[String, String] {
+  { "grpc-status": "{c}" }
+}
+
+// `code`, with details: a google.rpc.Status's details, as protobuf bytes.
+fn code_with_details(c: Int, details: Bytes) -> Map[String, String] {
+  { "grpc-status": "{c}", "grpc-status-details-bin": base64.encode(details) }
+}
+
+/*
+  The status code of a failure: from a call (its `grpc-status` field), or
+  from a failure's kind.
+*/
+fn code_of(e: Error) -> Int {
+  match e.fields["grpc-status"] {
+    some(text) -> return text.to_int() ?? UNKNOWN
+    none -> {}
+  }
+  match e.kind {
+    NotFound -> NOT_FOUND
+    Invalid -> INVALID_ARGUMENT
+    Unauthorized -> UNAUTHENTICATED
+    Forbidden -> PERMISSION_DENIED
+    Conflict -> ALREADY_EXISTS
+    Unavailable -> UNAVAILABLE
+    _ -> UNKNOWN
+  }
+}
+
+// A failure's status details (google.rpc.Status bytes), or none.
+fn details_of(e: Error) -> Bytes? {
+  match e.fields["grpc-status-details-bin"] {
+    some(text) -> unbase64(text)
+    none -> none
+  }
+}
+
+// The failure for a status a call ended with: its kind from the code, its
+// fields with the exact code, its name and its details.
+fn failure(c: Int, message: String, details: String) -> ! {
+  failure_meta(c, message, details, Metadata(), Metadata())?
+}
+
+// `failure`, with the headers and trailers the server sent with it.
+fn failure_meta(c: Int, message: String, details: String, head: Metadata, tail: Metadata) -> ! {
+  let text = if message == "" { code_name(c) } else { message }
+  var fields = error_fields(c, details)
+  if head.pairs.len() > 0 {
+    fields["grpc-headers"] = head.pairs.join("\n")
+  }
+  if tail.pairs.len() > 0 {
+    fields["grpc-trailers"] = tail.pairs.join("\n")
+  }
+  match c {
+    5 -> NotFound(text, fields)
+    3 -> Invalid(text, fields)
+    11 -> Invalid(text, fields)
+    16 -> Unauthorized(text, fields)
+    7 -> Forbidden(text, fields)
+    6 -> Conflict(text, fields)
+    9 -> Conflict(text, fields)
+    10 -> Conflict(text, fields)
+    14 -> Unavailable(text, fields)
+    4 -> Unavailable(text, fields)
+    8 -> Unavailable(text, fields)
+    _ -> Failed(text, fields)
+  }
+}
+
+/*
+  The headers and the trailers a failed unary call came back with
+  (connect-go's err.Meta()): what the server set before failing.
+*/
+fn headers_of(e: Error) -> Metadata {
+  meta_field(e, "grpc-headers")
+}
+
+fn trailers_of(e: Error) -> Metadata {
+  meta_field(e, "grpc-trailers")
+}
+
+private fn meta_field(e: Error, name: String) -> Metadata {
+  match e.fields[name] {
+    some(text) -> Metadata(text.split("\n"))
+    none -> Metadata()
+  }
+}
+
+// A failure's fields for a status: the exact code, its name, its details.
+fn error_fields(c: Int, details: String) -> Map[String, String] {
+  var fields = {"grpc-status": "{c}", "grpc-code": code_name(c)}
+  if details != "" {
+    fields["grpc-status-details-bin"] = details
+  }
+  fields
+}
+
+// What an HTTP status other than 200 means for a gRPC call.
+fn http_code(status: Int) -> Int {
+  match status {
+    400 -> INTERNAL
+    401 -> UNAUTHENTICATED
+    403 -> PERMISSION_DENIED
+    404 -> UNIMPLEMENTED
+    429 -> UNAVAILABLE
+    502 -> UNAVAILABLE
+    503 -> UNAVAILABLE
+    504 -> UNAVAILABLE
+    _ -> UNKNOWN
+  }
+}

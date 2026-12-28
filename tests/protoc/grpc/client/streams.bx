@@ -1,0 +1,204 @@
+/*
+  Streams, as the program sees them, and what they ask of their engine.
+*/
+
+import time
+import protocols.h2
+import client.calls.{Call, check_method, request_fields, watch_cancel}
+import client.engine.{Engine}
+import client.unary.{one_answer}
+import messages.codecs.{Codec, codec_for}
+import messages.codes.{CANCELLED, DEADLINE_EXCEEDED, INTERNAL, UNAVAILABLE, error_fields, failure}
+import messages.metadata.{Metadata}
+
+/*
+  A stream's state lives in a small process of its own (its engine), so
+  a Stream value is only channels: copy it freely, and use one process to
+  send while another receives, as a full-duplex call usually does. Sends
+  are answered on one channel and reads on another, so the two never mix.
+*/
+
+// What a stream's user asks its engine.
+let SEND = 1
+let CLOSE = 2
+let RECEIVE = 3
+let HEADERS = 4
+let TRAILERS = 5
+let CANCEL = 6
+let SET_HEADER = 7
+let SEND_HEADERS = 8
+let SET_TRAILER = 9
+let FINISH = 10
+
+// An engine's answer.
+type Outcome {
+  ok: Bool = true
+  message: Bytes? = none
+  code: Int = 0
+  text: String = ""
+  details: String = ""
+  pairs: List[String] = []
+}
+
+fn outcome_failed(code: Int, text: String, details: String) -> Outcome {
+  Outcome(ok: false, code: code, text: text, details: details)
+}
+
+// Asks the engine, and waits for its answer on `answers`.
+fn ask(notes: Channel[h2.Note], answers: Channel[Outcome], kind: Int, data: Bytes) -> Outcome {
+  notes.send(h2.User(kind, data))
+  answers.receive() ?? outcome_failed(CANCELLED, "the call has ended", "")
+}
+
+// The same for what gives nothing back: fails when the call's keeper says no.
+fn tell(notes: Channel[h2.Note], answers: Channel[Outcome], kind: Int, data: Bytes) -> ! {
+  let o = ask(notes, answers, kind, data)
+  if not o.ok {
+    failure(o.code, o.text, o.details)?
+  }
+}
+
+// Two strings in one Bytes, for SET_HEADER and SET_TRAILER.
+fn pair_bytes(a: String, b: String) -> Bytes {
+  a.to_bytes() + (Bytes.from_list([0]) ?? h2.empty()) + b.to_bytes()
+}
+
+// A name never holds a 0 byte (check_metadata), so the first splits them.
+fn unpair(b: Bytes) -> List[String] {
+  let i = b.find(Bytes.from_list([0]) ?? h2.empty()) ?? b.len()
+  let rest = if i < b.len() { b.slice(i + 1, b.len()) } else { h2.empty() }
+  [b.slice(0, i).to_string() ?? "", rest.to_string() ?? ""]
+}
+
+/*
+  A client's streaming call. Send messages with `send`, say there are no
+  more with `close_send`, and read the answers with `receive` until it
+  gives none (the call ended well) or fails (with the call's status).
+  Read until the end, or `cancel`: a stream left half-read keeps its
+  process until the server ends it.
+*/
+type Stream {
+  notes: Channel[h2.Note]
+  sends: Channel[Outcome]
+  reads: Channel[Outcome]
+  codec: Codec
+  fn send(self, message: Bytes) -> ! {
+    let o = ask(self.notes, self.sends, SEND, self.codec.out(self.codec.input, message)?)
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+  }
+
+  // No more messages from this side (the server's `receive` gives none).
+  fn close_send(self) -> ! {
+    let o = ask(self.notes, self.sends, CLOSE, h2.empty())
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+  }
+
+  // The next message; none when the call ended well; a failure with the
+  // call's status otherwise.
+  fn receive(self) -> Bytes?! {
+    let o = ask(self.notes, self.reads, RECEIVE, h2.empty())
+    if not o.ok {
+      failure(o.code, o.text, o.details)?
+    }
+    match o.message {
+      some(m) -> {
+        let back = self.codec.back(self.codec.output, m) catch e {
+          self.cancel()
+          return Failed("the answer can't be read: {e.message}", error_fields(INTERNAL, ""))
+        }
+        return back
+      }
+      none -> none
+    }
+  }
+
+  // The server's headers (waits for them).
+  fn headers(self) -> Metadata {
+    Metadata(ask(self.notes, self.reads, HEADERS, h2.empty()).pairs)
+  }
+
+  // The server's trailers (waits for the end of the call).
+  fn trailers(self) -> Metadata {
+    Metadata(ask(self.notes, self.reads, TRAILERS, h2.empty()).pairs)
+  }
+
+  // Ends the call now; the server is told (CANCELLED).
+  fn cancel(self) {
+    self.notes.send(h2.User(CANCEL, h2.empty()))
+  }
+}
+
+fn open_stream(c: Call, method: String) -> Stream! {
+  if c.problem != "" {
+    return Invalid(c.problem)
+  }
+  check_method(method)?
+  let d = c.client.dial
+  let codec = match codec_for(d.json_on, d.types, method) {
+    some(x) -> x
+    none -> return Invalid("JSON needs {method}'s types: the registry doesn't have it")
+  }
+  let started = time.now_ms()
+  let deadline = if c.deadline_ms > 0 { started + c.deadline_ms } else { 0 }
+  var pause = 100
+  var tries = 1
+
+  while true {
+    var left = 0
+    if deadline > 0 {
+      left = deadline - time.now_ms()
+      if left <= 0 {
+        failure(DEADLINE_EXCEEDED, "the deadline of {c.deadline_ms} ms passed", "")?
+      }
+    }
+    let notes: Channel[h2.Note] = channel()
+    watch_cancel(c.stopper, notes)
+    let sends: Channel[Outcome] = channel()
+    let reads: Channel[Outcome] = channel()
+    c.client.keeper.send(h2.Open(request_fields(c, method, left, true, false), false, notes))
+    let e = Engine(
+      server: false,
+      protocol: d.proto_kind,
+      gzip_min: d.gzip_min,
+      json: codec.json,
+      single: one_answer(d, method),
+      notes: notes,
+      sends: sends,
+      reads: reads,
+      deadline: deadline,
+      limit_ms: c.deadline_ms,
+      max_in: d.max_in,
+      max_out: d.max_out,
+      gzip_out: c.gzip_on,
+    )
+    spawn run_engine(e)
+    let o = sends.receive() ?? outcome_failed(UNAVAILABLE, "the connection ended", "")
+    if o.ok {
+      return Stream(notes: notes, sends: sends, reads: reads, codec: codec)
+    }
+    // It never left, as its connection was ending: again, at once, on
+    // another one (gRPC's transparent retry).
+    if o.details == "unsent" and tries < 3 {
+      tries += 1
+      continue
+    }
+    if o.code == UNAVAILABLE and o.details != "" and c.ready_wait {
+      let wait = if deadline > 0 and deadline - time.now_ms() < pause { deadline - time.now_ms() } else { pause }
+      if wait > 0 {
+        time.sleep(wait)
+      }
+      pause = if pause * 2 > 5000 { 5000 } else { pause * 2 }
+      continue
+    }
+    failure(o.code, o.text, "")?
+  }
+}
+
+fn run_engine(e: Engine) {
+  var x = e
+  x.run()
+}

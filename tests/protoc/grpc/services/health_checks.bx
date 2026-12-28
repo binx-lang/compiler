@@ -1,0 +1,135 @@
+/*
+  The standard health service (grpc.health.v1).
+*/
+
+import process
+import protocols.h2
+import server.contexts.{Context, ServerStream}
+import server.servers.{Server}
+import services.descriptors.{pb_bytes, pb_fields, pb_string, pb_text}
+
+// grpc.health.v1's statuses.
+let SERVING = 1
+let NOT_SERVING = 2
+let SERVICE_UNKNOWN = 3
+
+enum HealthAsk {
+  SetHealth(service: String, status: Int)
+  AllNotServing
+  GetHealth(service: String, reply: Channel[Int])
+  ListHealth(reply: Channel[Map[String, Int]])
+  WatchHealth(service: String, updates: Channel[Int], p: Process)
+}
+
+// Keeps every service's status, and tells those watching.
+fn health_registry(inbox: Channel[HealthAsk]) {
+  var status: Map[String, Int] = {"": SERVING}
+  var watchers: List[Channel[Int]] = []
+  var watched: List[String] = []
+  var owners: List[Process] = []
+
+  for ask in inbox {
+    match ask {
+      SetHealth(service, st) -> {
+        status[service] = st
+        // Tell the watchers still running.
+        var w: List[Channel[Int]] = []
+        var s: List[String] = []
+        var o: List[Process] = []
+        for i in 0..watchers.len() {
+          let running = match owners[i].wait_within(0) {
+            some(_) -> false
+            none -> true
+          }
+          if running {
+            if watched[i] == service {
+              watchers[i].send(st)
+            }
+            w.push(watchers[i])
+            s.push(watched[i])
+            o.push(owners[i])
+          }
+        }
+        watchers = w
+        watched = s
+        owners = o
+      }
+      AllNotServing -> {
+        // The server is stopping: NOT_SERVING to everyone watching, then
+        // their streams end, so a graceful stop doesn't wait on them.
+        for k in status.keys() {
+          status[k] = NOT_SERVING
+        }
+        for i in 0..watchers.len() {
+          watchers[i].send(NOT_SERVING)
+          watchers[i].close()
+        }
+        watchers = []
+        watched = []
+        owners = []
+      }
+      GetHealth(service, reply) -> reply.send(status[service] ?? SERVICE_UNKNOWN)
+      ListHealth(reply) -> reply.send(status)
+      WatchHealth(service, updates, p) -> {
+        updates.send(status[service] ?? SERVICE_UNKNOWN)
+        watchers.push(updates)
+        watched.push(service)
+        owners.push(p)
+      }
+    }
+  }
+}
+
+fn with_health_routes(s: Server, h: Channel[HealthAsk]) -> Server {
+  s.unary("/grpc.health.v1.Health/Check", fn(_c: Context, request: Bytes) -> Bytes! {
+    let service = health_service(request)?
+    let reply: Channel[Int] = channel()
+    h.send(GetHealth(service, reply))
+    let st = reply.receive() ?? SERVICE_UNKNOWN
+    if st == SERVICE_UNKNOWN {
+      return NotFound("unknown service {service}")
+    }
+    health_answer(st)
+  }).unary("/grpc.health.v1.Health/List", fn(_c: Context, _request: Bytes) -> Bytes! {
+    let reply: Channel[Map[String, Int]] = channel()
+    h.send(ListHealth(reply))
+    let all = reply.receive() ?? {}
+    // HealthListResponse: map<string, HealthCheckResponse> statuses = 1.
+    var out = h2.empty()
+    for name in all.keys() {
+      out = out + pb_bytes(1, pb_string(1, name) + pb_bytes(2, health_answer(all[name] ?? SERVICE_UNKNOWN)))
+    }
+    out
+  }).stream("/grpc.health.v1.Health/Watch", fn(stream: ServerStream) -> ! {
+    let request = stream.receive()? ?? h2.empty()
+    let service = health_service(request)?
+    let updates: Channel[Int] = channel()
+    h.send(WatchHealth(service, updates, process.current()))
+    var last = -1
+    for st in updates {
+      if st != last {
+        stream.send(health_answer(st))?
+        last = st
+      }
+    }
+  })
+}
+
+// HealthCheckRequest's `service` (field 1, a string).
+private fn health_service(request: Bytes) -> String! {
+  var service = ""
+  for f in pb_fields(request, "HealthCheckRequest")? {
+    if f.number == 1 and f.wire == 2 {
+      service = pb_text(f.bytes)
+    }
+  }
+  service
+}
+
+/*
+  HealthCheckResponse: its status (field 1). Statuses here are SERVING,
+  NOT_SERVING or SERVICE_UNKNOWN, never 0 (proto3 wouldn't write it).
+*/
+private fn health_answer(st: Int) -> Bytes {
+  Bytes.from_list([8, st]) ?? h2.empty()
+}

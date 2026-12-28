@@ -1,0 +1,125 @@
+/*
+  How messages travel: protobuf's binary format, or its JSON.
+*/
+
+import protobuf
+import client.dialing.{CONNECT, GRPC_WEB}
+import messages.codes.{INTERNAL, OK, UNKNOWN}
+import server.answering.{charset_ok}
+
+/*
+  How a call's messages travel: protobuf's binary format, or its JSON
+  (with a registry of the .proto files' types). Handlers and generated
+  code always see the binary format; JSON is turned into it at the edge.
+*/
+type Codec {
+  json: Bool = false
+  registry: protobuf.Registry? = none
+  // The method's request and answer types.
+  input: String = ""
+  output: String = ""
+
+  // A message of `type_name` as it goes on the wire.
+  fn out(self, type_name: String, message: Bytes) -> Bytes! {
+    if not self.json {
+      return message
+    }
+    match self.registry {
+      some(r) -> r.to_json(type_name, message)?.to_bytes()
+      none -> message
+    }
+  }
+
+  // A message from the wire, in the binary format.
+  fn back(self, type_name: String, message: Bytes) -> Bytes! {
+    if not self.json {
+      return message
+    }
+    let text = match message.to_string() {
+      some(t) -> t
+      none -> return Invalid("a JSON message that isn't UTF-8 text")
+    }
+    match self.registry {
+      some(r) -> r.from_json(type_name, text)
+      none -> message
+    }
+  }
+
+  // The content type's suffix: "proto" or "json".
+  fn name(self) -> String {
+    if self.json { "json" } else { "proto" }
+  }
+}
+
+// The codec for `method` with these types, or none when JSON can't be
+// spoken (no registry, or it doesn't know the method).
+fn codec_for(json: Bool, registry: protobuf.Registry?, method: String) -> Codec? {
+  var c = Codec(json: json, registry: registry)
+  match registry {
+    some(r) -> {
+      match r.method(method) {
+        some(m) -> {
+          c.input = m.input
+          c.output = m.output
+        }
+        none -> {
+          if json {
+            return none
+          }
+        }
+      }
+    }
+    none -> {
+      if json {
+        return none
+      }
+    }
+  }
+  c
+}
+
+/*
+  Does an answer's content type fit what was asked? OK; UNKNOWN when it
+  isn't the protocol's at all (a proxy's page); INTERNAL when it is, with
+  the other codec.
+*/
+fn content_type_code(protocol: Int, content_type: String, json: Bool, streaming: Bool) -> Int {
+  let ct = media_type(content_type)
+  let codec = if json { "json" } else { "proto" }
+  if json and not charset_ok(content_type) {
+    return INTERNAL
+  }
+  var family = "application/grpc"
+  if protocol == CONNECT {
+    family = if streaming { "application/connect+" } else { "application/" }
+    if ct == family + codec {
+      return OK
+    }
+    if streaming and ct.starts_with(family) or not streaming and (ct == "application/proto" or ct == "application/json") {
+      return INTERNAL
+    }
+    return UNKNOWN
+  }
+  if protocol == GRPC_WEB {
+    family = "application/grpc-web"
+  } else if ct.starts_with("application/grpc-web") {
+    return UNKNOWN
+  }
+  if not ct.starts_with(family) {
+    return UNKNOWN
+  }
+  let sub = ct.slice(family.len(), ct.len())
+  if sub == "+" + codec or sub == "" and not json {
+    return OK
+  }
+  INTERNAL
+}
+
+// "application/connect+json; charset=utf-8" is "application/connect+json".
+fn media_type(content_type: String) -> String {
+  let base = match content_type.find(";") {
+    some(i) -> content_type.slice(0, i)
+    none -> content_type
+  }
+  base.trim().lower()
+}
