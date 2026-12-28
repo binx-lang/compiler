@@ -7,6 +7,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Language
 
 - **`inflect.language("pt-BR")`: an enum's text, where the enum is expected** ([docs](docs/language.md#an-enum-as-text)): it's that case, checked when it compiles (`"pt-BT"` isn't one: did you mean `"pt-BR"`?), and the editor offers the texts inside the quotes. In arguments, fields, lists, results, comparisons and `match`. Before, only the case's name was taken: `inflect.PtBR`.
+- **A mark can hold an enum** ([docs](docs/attributes.md#rules-for-marks)): `#[Option(kind: "size")]` is checked where it's written, and the editor offers the texts. It had to be a text that the package checked itself.
 - **A list of numbers compared with a list of Decimals or Floats** is one too: `assert_eq(prices, [1.5, 2])` was refused, though `price == 2` was fine.
 - **The editor offers what fits where you're writing** ([docs](docs/editors.md#what-fits-there)): inside `inflect.language(` the values of its enum come first, as `"pt-BR"`; also in lists, fields, comparisons, `match`, and for the fields of a type being made. After `inflect.` the cases of its enums weren't offered at all, and after a call (`http.routes().`) nothing was.
 - A case of another file's enum written without that file's name (`Double` for `kit.Double`) gets a help line that says what to write; it said to declare it with `let`.

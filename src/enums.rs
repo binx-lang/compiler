@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 use crate::ast::*;
 use crate::check::{qualify, Checked, FAILURE_KINDS};
-use crate::diag::Span;
+use crate::diag::{Diag, Span};
 use crate::generics::ABSOLUTE;
 use crate::lexer::{lex, Tok};
 
@@ -68,6 +68,27 @@ pub fn shown(f: &Func) -> Option<String> {
 /// "must be one of pending, paid, in_transit", 10 texts at most.
 pub fn must_be(texts: &[String]) -> String {
     format!("must be one of {}", listed(texts))
+}
+
+/// `text` was written where the enum `name` is expected, and it's no text of
+/// its own.
+pub fn no_such_text(name: &str, texts: &[String], text: &str, span: Span) -> Diag {
+    let d = Diag::new(format!("\"{text}\" isn't a {name}"), span);
+    let close = crate::check::did_you_mean(text, texts.iter().map(|t| t.as_str()));
+    if let Some(close) = close {
+        return d.help(format!("did you mean \"{close}\"?"));
+    }
+    const MOST: usize = 12;
+    let first: Vec<String> = texts
+        .iter()
+        .take(MOST)
+        .map(|t| format!("\"{t}\""))
+        .collect();
+    let rest = match texts.len() - first.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    d.help(format!("it can be {}{rest}", first.join(", ")))
 }
 
 /// "pending, paid, in_transit", 10 of them at most.

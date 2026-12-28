@@ -242,7 +242,7 @@ A program's meaning therefore never depends on the order of imports, and adding 
 
 ### Marks
 
-A record declared with `#[Mark]` is a mark. Its fields have the type `String`, `Int`, `Float`, `Decimal` or `Bool`, a `List` of one, or an optional one, and none is called `type_name`, `plural`, `columns` or `fields`.
+A record declared with `#[Mark]` is a mark. Its fields have the type `String`, `Int`, `Float`, `Decimal`, `Bool` or an enum that has texts (written as the text of a case), a `List` of one, or an optional one, and none is called `type_name`, `plural`, `columns` or `fields`.
 
 - `#[M(...)]` above a record or a field of one, where `M` names a mark as a type is named, gives it that mark once. The arguments are those of a construction of `M`, and each is a literal, a negated number, `none`, or a list of them. A field without an argument takes its default; without either it's an error.
 - `extend #[M] { ... }` declares functions for every record `T` with the mark `M`, except those that `T` declares under the same name. In them `Self` is `T`. Names mean what they mean in the module with the `extend`. The functions are visible wherever `T` is. A `private fn` among them is callable only from the functions of the same mark. A field of `T` with the name of one is an error.

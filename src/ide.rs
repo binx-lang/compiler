@@ -1609,7 +1609,8 @@ fn reach<'a, 'p>(
     let (l, ..) = good?;
     let before = &text[..here];
     let at = then(good, text, before)?;
-    let func = func_at(l, at);
+    // (A default and an attribute's value are kept in functions nobody wrote.)
+    let func = func_at(l, at).filter(|f| !crate::defaults::is_hidden(&f.name));
     Some(crate::reach::Reach {
         l,
         code: crate::reach::code_before(before)?,

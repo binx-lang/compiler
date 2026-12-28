@@ -187,6 +187,58 @@ type Model {
 fn main() {
 }
 
+// case: "sise" isn't a Kind
+enum Kind {
+  Size = "size"
+  Plain = "plain"
+}
+
+#[Mark]
+type Option {
+  kind: Kind = "plain"
+}
+
+#[Option(kind: "sise")]
+type Serve {
+  width: Int
+}
+
+fn main() {
+}
+
+// case: `kind` needs the text of a Kind here
+enum Kind {
+  Size = "size"
+  Plain = "plain"
+}
+
+#[Mark]
+type Option {
+  kind: Kind = "plain"
+}
+
+#[Option(kind: 5)]
+type Serve {
+  width: Int
+}
+
+fn main() {
+}
+
+// case: a mark can't hold a Card
+enum Card {
+  Visa(last: String)
+  Cash
+}
+
+#[Mark]
+type Pays {
+  with: Card
+}
+
+fn main() {
+}
+
 // case: a mark can't hold a Map[String, Int]
 #[Mark]
 type Model {

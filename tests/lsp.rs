@@ -1379,6 +1379,11 @@ impl Typing {
     /// `typed` in place of the line `// here`.
     fn ask(&mut self, method: &str, typed: &str, context: &str) -> String {
         let text = self.good.replace("// here", typed);
+        self.ask_in(method, &text, context)
+    }
+
+    /// The whole text, with `|` where the cursor is.
+    fn ask_in(&mut self, method: &str, text: &str, context: &str) -> String {
         let at = text.find('|').expect("a cursor");
         let (line, col) = (
             text[..at].matches('\n').count(),
@@ -1407,6 +1412,11 @@ impl Typing {
     /// The labels that come first, as they fit there.
     fn first(&mut self, typed: &str) -> Vec<String> {
         let r = self.ask("completion", typed, "");
+        labels(&r, true)
+    }
+
+    fn first_in(&mut self, text: &str) -> Vec<String> {
+        let r = self.ask_in("completion", text, "");
         labels(&r, true)
     }
 
@@ -1661,6 +1671,36 @@ fn the_texts_inside_quotes() {
     let r = t.ask("completion", "inflect.language(\"pt-|\")", quote);
     assert!(r.contains(r#""newText": "pt-BR""#), "{r}");
     assert!(r.contains("\"isIncomplete\": true"), "{r}");
+}
+
+/// `#[cli.Option(kind: "`: a mark's values, above a type and above a field.
+#[test]
+fn the_values_of_a_mark_in_the_editor() {
+    let files = [(
+        "cli.bx",
+        "enum Kind {\n  Size = \"size\"\n  Plain = \"plain\"\n}\n\n#[Mark]\ntype Option {\n  kind: Kind = \"plain\"\n}\n\n#[Mark]\ntype Command {\n  main: Kind = \"size\"\n}\n\nextend #[Command] {\n  fn what() {\n    for f in Self.fields {\n      if f.has(Option) {\n        print(f.get(Option).kind)\n      }\n    }\n  }\n}\n",
+    )];
+    let good = r#"import cli
+
+#[cli.Command(main: "plain")]
+type Serve {
+  #[cli.Option(kind: "size")]
+  width: Int
+}
+
+fn main() {
+  // here
+  Serve.what()
+}
+"#;
+    let mut t = Typing::start("marks", &files, good);
+    for (there, typed) in [
+        ("main: \"plain\"", "main: \"|\""),
+        ("kind: \"size\"", "kind: \"|\""),
+    ] {
+        let text = good.replace(there, typed);
+        assert_eq!(t.first_in(&text), ["size", "plain"], "{typed}");
+    }
 }
 
 /// An enum imported by its name: its cases keep the file's name.

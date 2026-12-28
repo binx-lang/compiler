@@ -3006,27 +3006,8 @@ impl Checker {
 
     /// `language("pt-BT")`: no case of `eid` has this text.
     fn no_such_text(&self, eid: usize, text: &str, span: Span) -> Diag {
-        let texts = &self.enums[eid].texts;
-        let d = Diag::new(
-            format!("\"{text}\" isn't a {}", self.tn(&Type::Enum(eid))),
-            span,
-        );
-        d.help(match did_you_mean(text, texts.iter().map(|t| t.as_str())) {
-            Some(close) => format!("did you mean \"{close}\"?"),
-            None => {
-                const SHOWN: usize = 12;
-                let list: Vec<String> = texts
-                    .iter()
-                    .take(SHOWN)
-                    .map(|t| format!("\"{t}\""))
-                    .collect();
-                let more = match texts.len().saturating_sub(SHOWN) {
-                    0 => String::new(),
-                    n => format!(" and {n} more"),
-                };
-                format!("it can be {}{more}", list.join(", "))
-            }
-        })
+        let name = self.tn(&Type::Enum(eid));
+        crate::enums::no_such_text(&name, &self.enums[eid].texts, text, span)
     }
 
     /// Help for an enum of the program where a text is wanted.
