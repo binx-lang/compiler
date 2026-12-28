@@ -16,6 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::check::{symbol, Checked, Type};
+use crate::diag::Span;
 
 /// How a variable from around the loop is passed to it.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -55,6 +56,19 @@ pub struct Outlines {
     pub loops: HashMap<(String, usize), Outline>,
     /// The functions made of them, for LLVM.
     pub funcs: Vec<Func>,
+    /// The innermost loops that stay on BinX's own back end.
+    pub left: Vec<Left>,
+}
+
+/// A loop LLVM can't take, for `binx profile`.
+pub struct Left {
+    /// The symbol of the function it's in, and its module.
+    pub sym: String,
+    pub module: String,
+    /// The loop.
+    pub at: Span,
+    /// The first code in it that LLVM can't take.
+    pub why: Span,
 }
 
 impl Outlines {
@@ -66,12 +80,12 @@ impl Outlines {
 
 /// Finds the loops to outline in the functions LLVM doesn't compile.
 /// `eligible(f, muts)` says whether LLVM can compile function `f`, whose
-/// list parameters named in `muts` it may write into.
+/// list parameters named in `muts` it may write into, or what stops it.
 pub fn find(
     prog: &Program,
     chk: &Checked,
     compute: &HashSet<String>,
-    eligible: &dyn Fn(&Func, &HashSet<String>) -> bool,
+    eligible: &dyn Fn(&Func, &HashSet<String>) -> Result<(), Span>,
 ) -> Outlines {
     let mut out = Outlines::default();
     for f in &prog.funcs {
@@ -97,35 +111,47 @@ fn walk_block(
     sym: &str,
     chk: &Checked,
     consts: &HashMap<String, Expr>,
-    eligible: &dyn Fn(&Func, &HashSet<String>) -> bool,
+    eligible: &dyn Fn(&Func, &HashSet<String>) -> Result<(), Span>,
     n: &mut usize,
     out: &mut Outlines,
 ) {
     for (i, s) in b.iter().enumerate() {
-        let inner: Vec<&Block> = match &s.kind {
+        match &s.kind {
             StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
                 let owned = owned_counter(b, i, chk);
-                if let Some((func, caps)) = try_loop(s, f, chk, consts, owned, *n) {
+                let made = try_loop(s, f, chk, consts, owned, *n).and_then(|(func, caps)| {
                     let muts: HashSet<String> = caps
                         .iter()
                         .filter(|c| c.kind == CapKind::ListMut)
                         .map(|c| c.name.clone())
                         .collect();
-                    if eligible(&func, &muts) {
+                    eligible(&func, &muts).map(|()| (func, caps))
+                });
+                match made {
+                    Ok((func, caps)) => {
                         let fsym = symbol(&func.module, &func.name, false);
                         out.loops
                             .insert((sym.to_string(), s.span.start), Outline { sym: fsym, caps });
                         out.funcs.push(func);
                         *n += 1;
-                        continue;
+                    }
+                    Err(why) => {
+                        let before = (out.funcs.len(), out.left.len());
+                        walk_block(body, f, sym, chk, consts, eligible, n, out);
+                        // A loop around others: theirs say more.
+                        if before == (out.funcs.len(), out.left.len()) {
+                            out.left.push(Left {
+                                sym: sym.to_string(),
+                                module: f.module.clone(),
+                                at: s.span,
+                                why,
+                            });
+                        }
                     }
                 }
-                vec![body]
+                continue;
             }
-            _ => Vec::new(),
-        };
-        for body in inner {
-            walk_block(body, f, sym, chk, consts, eligible, n, out);
+            _ => {}
         }
         // Loops inside `if` and `match` blocks.
         let mut blocks: Vec<&Block> = Vec::new();
@@ -192,7 +218,7 @@ fn expr_blocks<'a>(e: &'a Expr, out: &mut Vec<&'a Block>) {
 }
 
 /// The function a loop statement would become, and what it takes, if the
-/// loop's shape allows it (LLVM's own check comes after).
+/// loop's shape allows it (LLVM's own check comes after); else what doesn't.
 fn try_loop(
     s: &Stmt,
     f: &Func,
@@ -200,11 +226,11 @@ fn try_loop(
     consts: &HashMap<String, Expr>,
     owned: Option<(&str, &Expr)>,
     n: usize,
-) -> Option<(Func, Vec<Cap>)> {
+) -> Result<(Func, Vec<Cap>), Span> {
     let mut fv = Free::default();
     fv.stmt(s, chk);
-    if fv.bad {
-        return None;
+    if let Some(why) = fv.bad {
+        return Err(why);
     }
     let mut caps = Vec::new();
     let mut params = Vec::new();
@@ -212,7 +238,7 @@ fn try_loop(
     // passed: LLVM then sees `100`, not a number it gets at run time, and
     // can unroll, fold offsets and drop checks the way it would in C.
     let mut body = Vec::new();
-    for (name, ty) in &fv.order {
+    for (name, ty, used) in &fv.order {
         let assigned = fv.assigned.contains(name);
         // A counter set just before the loop and not used after it: the
         // lifted loop starts it itself, so LLVM sees where it begins (`at`
@@ -260,7 +286,7 @@ fn try_loop(
                 if matches!(**item, Type::Int | Type::Float | Type::Bool | Type::Byte) =>
             {
                 if assigned {
-                    return None;
+                    return Err(*used);
                 }
                 let t = match **item {
                     Type::Int => "Int",
@@ -281,7 +307,7 @@ fn try_loop(
             Type::Str if !assigned => (CapKind::Str, TypeExpr::Named("String".into(), s.span)),
             // Bytes are a String inside: passed the same way.
             Type::Bytes if !assigned => (CapKind::Str, TypeExpr::Named("Bytes".into(), s.span)),
-            _ => return None,
+            _ => return Err(*used),
         };
         caps.push(Cap {
             name: name.clone(),
@@ -312,7 +338,7 @@ fn try_loop(
         private: false,
         generics: Vec::new(),
     };
-    Some((func, caps))
+    Ok((func, caps))
 }
 
 /// `var name = <number>` right before the loop at `b[i]`, when nothing
@@ -334,7 +360,7 @@ fn owned_counter<'b>(b: &'b Block, i: usize, chk: &Checked) -> Option<(&'b str, 
     for later in &b[i + 1..] {
         let mut fv = Free::default();
         fv.stmt(later, chk);
-        if fv.order.iter().any(|(n, _)| n == name) || fv.bad {
+        if fv.order.iter().any(|(n, ..)| n == name) || fv.bad.is_some() {
             return None;
         }
     }
@@ -411,13 +437,14 @@ fn constants(f: &Func) -> HashMap<String, Expr> {
 /// The variables a loop uses from outside it, in the order it first uses them.
 #[derive(Default)]
 struct Free {
-    order: Vec<(String, Type)>,
+    /// (With where it first does.)
+    order: Vec<(String, Type, Span)>,
     assigned: HashSet<String>,
     items_written: HashSet<String>,
     /// Names declared inside the loop, by scope.
     inner: Vec<HashSet<String>>,
     /// Something rules the loop out (`return`, a `spawn`...).
-    bad: bool,
+    bad: Option<Span>,
 }
 
 impl Free {
@@ -425,14 +452,18 @@ impl Free {
         self.inner.iter().any(|s| s.contains(n))
     }
 
-    fn used(&mut self, n: &str, ty: &Type) {
+    fn used(&mut self, n: &str, ty: &Type, at: Span) {
         // A constant table is there in the loop's own function (tables.rs).
         if crate::tables::is_table(n) {
             return;
         }
-        if !self.declared(n) && !self.order.iter().any(|(m, _)| m == n) {
-            self.order.push((n.to_string(), ty.clone()));
+        if !self.declared(n) && !self.order.iter().any(|(m, ..)| m == n) {
+            self.order.push((n.to_string(), ty.clone(), at));
         }
+    }
+
+    fn refuse(&mut self, at: Span) {
+        self.bad.get_or_insert(at);
     }
 
     fn block(&mut self, b: &Block, chk: &Checked) {
@@ -456,7 +487,7 @@ impl Free {
                 self.expr(value, chk);
                 match &target.kind {
                     ExprKind::Var(n) => {
-                        self.used(n, &chk.types[target.id]);
+                        self.used(n, &chk.types[target.id], target.span);
                         if !self.declared(n) {
                             self.assigned.insert(n.clone());
                         }
@@ -465,15 +496,15 @@ impl Free {
                         self.expr(index, chk);
                         match &base.kind {
                             ExprKind::Var(n) => {
-                                self.used(n, &chk.types[base.id]);
+                                self.used(n, &chk.types[base.id], base.span);
                                 if !self.declared(n) {
                                     self.items_written.insert(n.clone());
                                 }
                             }
-                            _ => self.bad = true,
+                            _ => self.refuse(target.span),
                         }
                     }
-                    _ => self.bad = true,
+                    _ => self.refuse(target.span),
                 }
             }
             StmtKind::While { cond, body } => {
@@ -497,13 +528,13 @@ impl Free {
             StmtKind::Break | StmtKind::Continue => {}
             StmtKind::Expr(e) => self.expr(e, chk),
             // The loop's function would return, not the function around it.
-            StmtKind::Return(_) | StmtKind::Spawn(_) => self.bad = true,
+            StmtKind::Return(_) | StmtKind::Spawn(_) => self.refuse(s.span),
         }
     }
 
     fn expr(&mut self, e: &Expr, chk: &Checked) {
         if let ExprKind::Var(n) = &e.kind {
-            self.used(n, &chk.types[e.id]);
+            self.used(n, &chk.types[e.id], e.span);
             return;
         }
         // `module.f(args)`: the module's name isn't a variable.

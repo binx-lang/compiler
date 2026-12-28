@@ -11,6 +11,7 @@ mod audit;
 mod behaviour;
 mod bench;
 mod calc;
+mod casetable;
 mod check;
 mod child;
 mod closures;
@@ -472,6 +473,8 @@ struct Compiled {
     /// Your functions' symbols and their BinX names (`bx_money__split`,
     /// `money.split`), for `binx profile`.
     names: Vec<(String, String)>,
+    /// The loops LLVM doesn't compile, for `binx profile`.
+    slow_loops: Vec<profile::SlowLoop>,
     /// The C code that comes with it (src/native.rs).
     natives: Vec<native::Library>,
 }
@@ -1255,7 +1258,19 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             ir
         }
     });
-    let names = prog
+    // What `binx profile` says about the loops of your functions.
+    let slow_loops = outlined
+        .left
+        .iter()
+        .filter(|l| opts.profiling && !std_names.contains(&l.module.as_str()))
+        .map(|l| profile::SlowLoop {
+            sym: l.sym.trim_start_matches('_').to_string(),
+            place: sm.file_line(l.at.start),
+            why: sm.file_line(l.why.start).1,
+            code: profile::one_line(sm.text(l.why)),
+        })
+        .collect();
+    let names: Vec<(String, String)> = prog
         .funcs
         .iter()
         .filter(|f| !f.is_extern)
@@ -1300,6 +1315,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         flags: flags.join(", "),
         profiling: opts.profiling,
         names,
+        slow_loops,
         natives,
     }
 }

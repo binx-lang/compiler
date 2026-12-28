@@ -1,0 +1,15 @@
+GET /menu: 200 seen=GET /menu inner=- allow=-
+GET /nothing: 404 seen=GET  inner=- allow=-
+POST /menu: 405 seen=POST  inner=- allow=GET, HEAD
+OPTIONS /menu: 204 seen=OPTIONS  inner=- allow=GET, HEAD
+OPTIONS /admin/orders: 204 seen=OPTIONS  inner=yes allow=DELETE
+GET /admin/orders: 405 seen=GET  inner=yes allow=DELETE
+DELETE /admin/orders: 401 seen=- inner=- allow=-
+GET /menu: 200 seen=GET /menu inner=- allow=-
+GET /nothing: 404 seen=GET  inner=- allow=-
+POST /menu: 405 seen=POST  inner=- allow=GET, HEAD
+OPTIONS /menu: 204 seen=OPTIONS  inner=- allow=GET, HEAD
+OPTIONS /admin/orders: 204 seen=OPTIONS  inner=yes allow=DELETE
+GET /admin/orders: 405 seen=GET  inner=yes allow=DELETE
+DELETE /admin/orders: 401 seen=- inner=- allow=-
+GET /nothing: 503 seen=- inner=- allow=-

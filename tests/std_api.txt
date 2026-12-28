@@ -496,6 +496,7 @@ type http.Sent
   http.Sent.url: String
   http.Sent.headers: Map[String, String]
   http.Sent.body: String
+  http.Sent.data: Bytes
 fn http.request() -> Pending
 fn http.base_url(url: String) -> Pending
 fn http.with_headers(headers: Map[String, String]) -> Pending
@@ -530,18 +531,12 @@ type http.Numbered
   http.Numbered.index: Int
   http.Numbered.result: Response!
 fn http.fake(responses: Map[String, Response])
+fn http.fake_with(answer: fn(Sent) -> Response!)
 fn http.stop_faking()
 fn http.sent() -> List[Sent]
 fn http.assert_sent(check: fn(Sent) -> Bool)
 fn http.assert_not_sent(check: fn(Sent) -> Bool)
-type http.FakeAsk
-  http.FakeAsk.request: Sent?
-  http.FakeAsk.list_to: Channel[List[Sent]]
-  http.FakeAsk.answer_to: Channel[FakeAnswer]?
-type http.FakeAnswer
-  http.FakeAnswer.response: Response?
 fn http.matches(pattern: String, text: String) -> Bool
-fn http.faked(method: String, url: String, headers: Map[String, String], body: Bytes) -> Response?!
 type http.Url
   http.Url.https: Bool
   http.Url.host: String
