@@ -2389,3 +2389,38 @@ fn cc_chooses_the_c_compiler() {
         "{e}"
     );
 }
+
+/// A case of another file's enum, written without that file's name: the
+/// help says how this file writes it.
+#[test]
+fn a_case_of_another_files_enum() {
+    let dir = temp("other-files-case");
+    fs::create_dir_all(dir.join("models")).unwrap();
+    fs::write(
+        dir.join("kit.bx"),
+        "enum Quotes {\n  Double = \"double\"\n  Single = \"single\"\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("models/status.bx"),
+        "enum Status {\n  Draft\n  Paid\n}\n",
+    )
+    .unwrap();
+    for (import, written, help) in [
+        ("kit.{Quotes}", "Double", "write `kit.Double`"),
+        ("kit.{Quotes}", "Quotes.Double", "write `kit.Double`"),
+        ("kit.{Quotes}", "\"doubel\"", "did you mean \"double\"?"),
+        ("models.{Status}", "Paid", "write `status.Paid`"),
+        ("models.{Status}", "Status.Paid", "write `status.Paid`"),
+    ] {
+        let kind = &import[import.find('{').unwrap() + 1..import.len() - 1];
+        fs::write(
+            dir.join("main.bx"),
+            format!("import {import}\n\nfn main() {{\n  let a: {kind} = {written}\n  print(\"{{a == a}}\")\n}}\n"),
+        )
+        .unwrap();
+        let o = binx(&dir, &["check", "main.bx"]);
+        assert!(!o.status.success(), "{written}");
+        assert!(err(&o).contains(help), "{written}: {}", err(&o));
+    }
+}

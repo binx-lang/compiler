@@ -446,13 +446,13 @@ fn is_copy(name: &str) -> bool {
 }
 
 /// Every type as written: the generic ones once, not their copies.
-fn types_written<'p>(l: &Loaded<'p>) -> impl Iterator<Item = &'p crate::ast::TypeDecl> {
+pub fn types_written<'p>(l: &Loaded<'p>) -> impl Iterator<Item = &'p crate::ast::TypeDecl> {
     let own = l.prog.types.iter().filter(|t| !is_copy(&t.name));
     own.chain(l.prog.templates.types.values())
 }
 
 /// Every function outside types as written, the same way.
-fn funcs_written<'p>(l: &Loaded<'p>) -> impl Iterator<Item = &'p Func> {
+pub fn funcs_written<'p>(l: &Loaded<'p>) -> impl Iterator<Item = &'p Func> {
     let own = l.prog.funcs.iter().filter(|f| !is_copy(&f.name));
     own.chain(l.prog.templates.funcs.values())
 }
@@ -755,7 +755,7 @@ fn type_text(l: &Loaded, t: &crate::ast::TypeDecl) -> String {
 }
 
 /// `Paid`, or `Paid = "paid"`, as written.
-fn case_text(c: &crate::ast::CaseDecl) -> String {
+pub fn case_text(c: &crate::ast::CaseDecl) -> String {
     match &c.text {
         Some(t) => format!("{} = {}", c.name, crate::rows::literal(t)),
         None => c.name.clone(),
@@ -1038,6 +1038,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             for t in types_written(l) {
                 if t.module == real && !t.private && !t.name.contains('$') {
                     out.push(type_item(l, t));
+                    out.extend(case_items(t));
                 }
             }
             // What it offers from other files (exports.rs).
@@ -1058,7 +1059,10 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 let its = |t: &&crate::ast::TypeDecl| {
                     t.module == *home && names.contains(&t.name.as_str())
                 };
-                out.extend(types_written(l).filter(its).map(|t| type_item(l, t)));
+                for t in types_written(l).filter(its) {
+                    out.push(type_item(l, t));
+                    out.extend(case_items(t));
+                }
             }
             return out;
         }
@@ -1164,15 +1168,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
     for t in types_written(l) {
         if t.module == module && !t.name.contains('$') && seen.insert(t.name.clone()) {
             out.push(type_item(l, t));
-            // (An interface's cases are the compiler's own, interfaces.rs.)
-            let cases = t.cases.iter().flatten().filter(|_| t.interface.is_none());
-            for c in cases {
-                out.push(Item {
-                    label: c.name.clone(),
-                    kind: 20,
-                    detail: format!("{}.{}", t.name, case_text(c)),
-                });
-            }
+            out.extend(case_items(t));
         }
     }
     let real = |m: &str| -> String {
@@ -1222,6 +1218,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 detail: item.detail.replacen(' ', &from, 1),
                 ..item
             });
+            out.extend(case_items(t));
         }
     }
     for (b, d) in BUILTINS {
@@ -1261,6 +1258,17 @@ fn named_type(l: &Loaded, name: &str) -> Option<Type> {
                 enums.iter().position(|e| e.name == name).map(Type::Enum)
             }),
     }
+}
+
+/// The cases of an enum as completion offers them. (An interface's are the
+/// compiler's own, interfaces.rs.)
+fn case_items(t: &crate::ast::TypeDecl) -> impl Iterator<Item = Item> + '_ {
+    let cases = t.cases.iter().flatten().filter(|_| t.interface.is_none());
+    cases.map(|c| Item {
+        label: c.name.clone(),
+        kind: 20,
+        detail: format!("{}.{}", t.name, case_text(c)),
+    })
 }
 
 /// A type as completion offers it: `type Page[T]`, `interface Cache`.
@@ -1536,16 +1544,39 @@ pub fn complete_text(good: Option<(&Loaded, &str, usize)>, text: &str, here: usi
     let line = &before[before.rfind('\n').map_or(0, |p| p + 1)..];
     if let Some(open) = open_quote(line) {
         let start = here - (line.len() - open - 1);
+        let typed = &before[start..];
         return Completions {
             from: start,
-            items: text_values(&line[..open], &before[start..]),
+            items: text_values(&line[..open], typed),
+            first: reach(good, text, start - 1)
+                .map(|r| case_texts(&r, &before[..start - 1], typed, start))
+                .unwrap_or_default(),
         };
     }
-    let items = complete_names(good, text, before);
     let from = before
         .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
         .map_or(0, |p| p + 1);
-    Completions { from, items }
+    let reach = reach(good, text, here);
+    // `http.routes().`: what the call gives, not a name.
+    let after_call = reach.as_ref().is_some_and(|r| r.after_call());
+    let mut items = match after_call {
+        true => Vec::new(),
+        false => complete_names(good, text, before),
+    };
+    let mut first = Vec::new();
+    if let Some(r) = reach {
+        // `find(1)?.lines.` too: a field of what it gives.
+        if after_call || before[..from].ends_with('.') && items.is_empty() {
+            if let Some(t) = r.value(from - 1) {
+                let inside = r.func.and_then(|st| st.method.as_ref());
+                let inside = inside.map(|m| (r.module.as_str(), m.owner.as_str()));
+                members(r.l, &t, inside, &r.module, &mut items);
+            }
+        }
+        first = expected(&r, before, from);
+        items.retain(|i| !(i.kind == 20 && first.iter().any(|f| f.item.label == i.label)));
+    }
+    Completions { from, items, first }
 }
 
 /// What completion offers, and where the text it replaces starts (a byte
@@ -1553,6 +1584,204 @@ pub fn complete_text(good: Option<(&Loaded, &str, usize)>, text: &str, here: usi
 pub struct Completions {
     pub from: usize,
     pub items: Vec<Item>,
+    /// What's expected there, to be shown before the rest.
+    pub first: Vec<First>,
+}
+
+/// A suggestion that fits where the cursor is: `inflect.PtBR` for a
+/// parameter that takes that enum, `city: ` for a type being made.
+pub struct First {
+    pub item: Item,
+    /// The text to write, and where the one it replaces starts.
+    pub text: String,
+    pub from: usize,
+    /// What it's found by as somebody types: `PtBR`, `inflect.PtBR`.
+    pub find: String,
+}
+
+/// The names and types of the last version that compiled, with the text up
+/// to the cursor (reach.rs).
+fn reach<'a, 'p>(
+    good: Option<(&'a Loaded<'p>, &str, usize)>,
+    text: &str,
+    here: usize,
+) -> Option<crate::reach::Reach<'a, 'p>> {
+    let (l, ..) = good?;
+    let before = &text[..here];
+    let at = then(good, text, before)?;
+    // (A default and an attribute's value are kept in functions nobody wrote.)
+    let func = func_at(l, at).filter(|f| !crate::defaults::is_hidden(&f.name));
+    Some(crate::reach::Reach {
+        l,
+        code: crate::reach::code_before(before)?,
+        module: match func {
+            Some(f) => f.module.clone(),
+            None => module_of_file(l, at),
+        },
+        scope: func.map(|f| scope_at(l, f, at)).unwrap_or_default(),
+        func,
+    })
+}
+
+/// Inside quotes where an enum with texts is expected, those texts:
+/// `inflect.language("` offers `pt-BR`. `before`: the text up to the quote,
+/// `from`: where what's inside it starts.
+fn case_texts(r: &crate::reach::Reach, before: &str, typed: &str, from: usize) -> Vec<First> {
+    let Some(w) = r.wanted(before.len()) else {
+        return Vec::new();
+    };
+    let low = typed.to_lowercase();
+    let mut out = Vec::new();
+    for (text, detail) in r.texts(&w, before) {
+        if !text.to_lowercase().contains(&low) {
+            continue;
+        }
+        // As it's written between quotes: `\"` and `\{` for a quote and a brace.
+        let quoted = crate::rows::literal(&text);
+        out.push(First {
+            text: quoted[1..quoted.len() - 1].to_string(),
+            from,
+            find: text.clone(),
+            item: Item {
+                label: text,
+                kind: 20,
+                detail,
+            },
+        });
+    }
+    out
+}
+
+/// The cases of the enum that's expected at the cursor, and the fields of
+/// the type that's being made there. `word`: where the word being typed
+/// starts.
+fn expected(r: &crate::reach::Reach, before: &str, word: usize) -> Vec<First> {
+    let start = r.typing_from();
+    let typed = &before[start..word];
+    let mut out = Vec::new();
+    if let Some(w) = r.wanted(start) {
+        for c in r.cases(&w) {
+            // After `inflect.`, only its own.
+            if !typed.is_empty() && typed != c.before {
+                continue;
+            }
+            let full = format!("{}{}", c.before, c.name);
+            let (label, find) = match (typed.is_empty(), &c.text) {
+                (false, _) => (c.name.clone(), c.name),
+                // Found by the case's name too.
+                (true, Some(text)) => (text.clone(), format!("{} {full} {text}", c.name)),
+                (true, None) if c.before.is_empty() => (full, c.name),
+                (true, None) => (full.clone(), format!("{} {full}", c.name)),
+            };
+            out.push(First {
+                text: label.clone(),
+                from: if typed.is_empty() { start } else { word },
+                find,
+                item: Item {
+                    label,
+                    kind: 20,
+                    detail: c.detail,
+                },
+            });
+        }
+    }
+    if let Some(c) = r.calling(start).filter(|c| c.starts && typed.is_empty()) {
+        // Those before were given in order, or by name.
+        let in_order = c.at - c.used.len().min(c.at);
+        for f in r.fields(&c.target).iter().skip(in_order) {
+            if c.used.contains(&f.name) {
+                continue;
+            }
+            let ty = r.l.sm.text(f.ty.span());
+            let default = f.default.as_ref();
+            let default = default.map_or(String::new(), |d| format!(" = {}", r.l.sm.text(d.span)));
+            out.push(First {
+                text: format!("{}: ", f.name),
+                from: start,
+                find: f.name.clone(),
+                item: Item {
+                    label: format!("{}:", f.name),
+                    kind: 5,
+                    detail: format!("{}: {ty}{default}", f.name),
+                },
+            });
+        }
+    }
+    out
+}
+
+/// The call the cursor is inside, as an editor shows it: what's called, its
+/// parameters, which one is being written, and its documentation.
+pub struct CallShown {
+    pub text: String,
+    pub params: Vec<String>,
+    pub at: usize,
+    pub doc: String,
+}
+
+pub fn call_at(good: Option<(&Loaded, &str, usize)>, text: &str, here: usize) -> Option<CallShown> {
+    use crate::reach::Target;
+    let mut here = here.min(text.len());
+    while !text.is_char_boundary(here) {
+        here -= 1;
+    }
+    // Inside a text the call is the one around it.
+    let line = text[..here].rfind('\n').map_or(0, |p| p + 1);
+    if let Some(open) = open_quote(&text[line..here]) {
+        here = line + open;
+    }
+    let r = reach(good, text, here)?;
+    let l = r.l;
+    let c = r.calling(here)?;
+    let (shown, params, doc) = match &c.target {
+        Target::Func(f) => {
+            let its = f.params.iter().skip(f.has_self() as usize);
+            let written = |p: &crate::ast::Param| format!("{}: {}", p.name, l.sm.text(p.ty.span()));
+            let doc = doc_above(l, f.name_span);
+            (signature(l, f), its.map(written).collect(), doc)
+        }
+        Target::Make(t) | Target::Case(t, _) => {
+            let mut params = Vec::new();
+            for f in r.fields(&c.target) {
+                let default = f.default.as_ref();
+                let default =
+                    default.map_or(String::new(), |d| format!(" = {}", l.sm.text(d.span)));
+                let ty = l.sm.text(f.ty.span());
+                params.push(format!("{}: {ty}{default}", f.name));
+            }
+            let (name, span) = match (&c.target, &t.cases) {
+                (Target::Case(_, i), Some(cases)) => (&cases[*i].name, cases[*i].span),
+                _ => (&t.name, t.name_span),
+            };
+            let shown = format!("{name}({})", params.join(", "));
+            (shown, params, doc_above(l, span))
+        }
+        Target::Known(ps, ret) => {
+            let params: Vec<String> = ps.iter().map(|p| type_name(l.checked, p)).collect();
+            let gives = match ret {
+                Type::Unit => String::new(),
+                t => format!(" -> {}", type_name(l.checked, t)),
+            };
+            (
+                format!("({}){gives}", params.join(", ")),
+                params,
+                String::new(),
+            )
+        }
+    };
+    let at = match &c.named {
+        Some(n) => {
+            let its = |p: &String| p.split(':').next() == Some(n);
+            params.iter().position(its).unwrap_or(params.len())
+        }
+        None => c.at,
+    };
+    Some(CallShown {
+        text: shown,
+        params,
+        at,
+        doc,
+    })
 }
 
 /// Where the text the cursor is in starts on this line (its opening quote),
@@ -1779,7 +2008,7 @@ fn complete_names(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str
         }
         b[from..].to_string()
     });
-    let Some((l, old, base)) = good else {
+    let (Some((l, ..)), Some(at)) = (good, then(good, text, before)) else {
         return KEYWORDS
             .iter()
             .map(|k| Item {
@@ -1789,10 +2018,18 @@ fn complete_names(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str
             })
             .collect();
     };
-    // Where the cursor is in the last text that compiled. On a line that
-    // was there already (completing inside it), the same line and column;
-    // on a new line, right after the last line above it that hasn't
-    // changed, so the names in scope are the ones there.
+    completions(l, at, recv.as_deref().filter(|r| !r.is_empty()))
+}
+
+/// Where the cursor is in the last text that compiled. On a line that was
+/// there already (completing inside it), the same line and column; on a new
+/// line, right after the last line above it that hasn't changed, so the
+/// names in scope are the ones there.
+fn then(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str) -> Option<usize> {
+    let (_, old, base) = good?;
+    let word_start = before
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .map_or(0, |p| p + 1);
     let line = before[..word_start].matches('\n').count();
     let line_start = before[..word_start].rfind('\n').map_or(0, |p| p + 1);
     let typed = &text[line_start..word_start];
@@ -1818,7 +2055,7 @@ fn complete_names(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str
     } else {
         0
     };
-    completions(l, base + at, recv.as_deref().filter(|r| !r.is_empty()))
+    Some(base + at)
 }
 
 #[cfg(test)]

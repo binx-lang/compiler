@@ -246,3 +246,62 @@ fn main() {
     assert_eq!(out, "1075 1000 true\n");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Comparing two values of an enum whose cases hold nothing, or a value with
+/// such a case, is comparing two numbers: no call, and nothing is counted.
+#[test]
+fn enums_are_compared_as_numbers() {
+    let d = dir("enums");
+    let file = d.join("shop.bx");
+    std::fs::write(
+        &file,
+        r#"enum Status {
+  Draft
+  Paid
+}
+
+enum Payment {
+  Free
+  Card(last: String)
+}
+
+type Order {
+  status: Status
+  payment: Payment
+}
+
+@noinline
+fn paid(orders: List[Order]) -> Int {
+  var n = 0
+  var last = Draft
+  for o in orders {
+    if o.status == Paid and o.status != last or o.payment == Free {
+      n += 1
+    }
+    last = o.status
+  }
+  n
+}
+
+fn main() {
+  print("{paid([Order(Paid, Free), Order(Paid, Card("4242"))])}")
+}
+"#,
+    )
+    .unwrap();
+    let exe = d.join("shop");
+    let paths = [file.to_str().unwrap(), exe.to_str().unwrap()];
+    binx(&["build", "--emit-asm", paths[0], "-o", paths[1]]);
+    let out = Command::new(&exe).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1\n");
+
+    let asm = std::fs::read_to_string(d.join("shop.s")).unwrap();
+    assert!(!asm.contains("$list"), "a function that compares");
+    // (On Intel it's made from the same code, without its comments.)
+    if asm.contains("// fn ") {
+        let paid = code(&asm, "paid");
+        // Once, for the list: the loop holds it.
+        assert_eq!(paid.matches("bl _bx_retain").count(), 1, "{paid}");
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

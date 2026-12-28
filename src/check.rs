@@ -1229,6 +1229,11 @@ pub struct Checked {
     /// Cases with no fields written without parentheses (`Empty`,
     /// `shapes.Empty`): `literals` turns them into calls (`Empty()`).
     pub case_values: Vec<usize>,
+    /// Texts written where an enum is wanted, `language("pt-BR")`: the case
+    /// each one is, by its program-wide name. `literals` writes the case.
+    pub text_cases: HashMap<usize, String>,
+    /// The same in the arms of a `match`: (the `match`, which arm).
+    pub text_arms: HashMap<(usize, usize), String>,
     /// Expressions proven safe by construction (records.rs): no overflow
     /// check on their `+ - *`, and as an index, no bounds check.
     pub proven: HashSet<usize>,
@@ -1579,6 +1584,8 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
     if checked.float_lits.is_empty()
         && checked.dec_lits.is_empty()
         && checked.case_values.is_empty()
+        && checked.text_cases.is_empty()
+        && checked.text_arms.is_empty()
     {
         return Ok(());
     }
@@ -1587,7 +1594,19 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
     let decs: HashSet<usize> = checked.dec_lits.iter().copied().collect();
     let mut err = None;
     crate::ast::each_expr_mut(prog, &mut |e| {
-        if cases.contains(&e.id) {
+        if let ExprKind::Match { arms, .. } = &mut e.kind {
+            for (i, arm) in arms.iter_mut().enumerate() {
+                if let Some(case) = checked.text_arms.get(&(e.id, i)) {
+                    arm.pat = Pattern::Case(case.clone(), Vec::new());
+                }
+            }
+        } else if let Some(case) = checked.text_cases.get(&e.id) {
+            e.kind = ExprKind::Call {
+                name: format!("{ABSOLUTE}{case}"),
+                name_span: e.span,
+                args: Vec::new(),
+            };
+        } else if cases.contains(&e.id) {
             // `Empty` -> `Empty()`, `shapes.Empty` -> `shapes.Empty()`:
             // written out, so the program can be checked again (records.rs).
             e.kind = match &e.kind {
@@ -1890,6 +1909,8 @@ struct Checker {
     /// Program-wide case name (`shapes.Circle`) -> its struct.
     case_ids: HashMap<String, usize>,
     case_values: Vec<usize>,
+    text_cases: HashMap<usize, String>,
+    text_arms: HashMap<(usize, usize), String>,
     types: Vec<Type>,
     wrap: Vec<bool>,
     to_byte: Vec<bool>,
@@ -1998,9 +2019,9 @@ struct Checker {
     /// The function type of a list literal's items, for closures in it.
     item_want: Option<Type>,
     /// What the next expression's value is used as, when that is a Decimal, a
-    /// Float, or a List or Map of them: a whole-number or decimal literal that
+    /// Float, an enum that has texts, or a List or Map of them: a literal that
     /// gives the value (also from inside an `if`, a `match` or a `catch`) is
-    /// read as one.
+    /// read as one: `2` as a Decimal, `"paid"` as `Paid`.
     num_want: Option<Type>,
     /// The methods written inside types: `http.Request$header`, and
     /// Process's: `process.wait`.
@@ -2135,6 +2156,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         enum_ids: HashMap::new(),
         case_ids: HashMap::new(),
         case_values: Vec::new(),
+        text_cases: HashMap::new(),
+        text_arms: HashMap::new(),
         types: vec![Type::Unit; nexprs],
         wrap: vec![false; nexprs],
         to_byte: vec![false; nexprs],
@@ -2784,6 +2807,8 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         unsized_chans: c.unsized_chans,
         enums: c.enums,
         case_values: c.case_values,
+        text_cases: c.text_cases,
+        text_arms: c.text_arms,
         proven: HashSet::new(),
         guards: HashMap::new(),
     })
@@ -2958,22 +2983,31 @@ impl Checker {
         matches!(t, Type::Enum(eid) if !self.enums[*eid].texts.is_empty())
     }
 
-    /// Help for the text `e` where the enum `eid` is wanted: the case it is,
-    /// or how to read one.
-    fn from_text_help(&self, eid: usize, e: &Expr) -> String {
-        let en = &self.enums[eid];
-        let its = match &e.kind {
-            ExprKind::Str(s) => en.texts.iter().position(|t| t == s),
-            _ => None,
-        };
-        let name = self.tn(&Type::Enum(eid));
-        if let Some(i) = its {
-            let of = name.rsplit_once('.').map(|(m, _)| m);
-            let case = qualify(of.unwrap_or(""), &self.structs[en.cases[i]].name);
-            return format!("write the case itself: `{case}`");
+    /// How this file writes the case `case` of an enum of `home`: `Paid`, or
+    /// `shop.Paid`. `None` when it doesn't import that file.
+    fn case_here(&self, home: &str, case: &str) -> Option<String> {
+        if home == self.module {
+            return Some(case.to_string());
         }
+        let mut names = self.imports.get(&self.module)?.iter();
+        let its = |m: &&String| {
+            !m.contains(generics::UNSHOWN) && self.import_target(m).as_deref() == Some(home)
+        };
+        names.find(its).map(|m| format!("{m}.{case}"))
+    }
+
+    /// Help for the text `e`, which arrives while the program runs, where the
+    /// enum `eid` is wanted: how to read one.
+    fn from_text_help(&self, eid: usize, e: &Expr) -> String {
+        let name = self.tn(&Type::Enum(eid));
         let x = short_text(e).unwrap_or_else(|| "text".into());
         format!("read it from the text: `{name}.from({x})`, which fails with any text that isn't one of its own")
+    }
+
+    /// `language("pt-BT")`: no case of `eid` has this text.
+    fn no_such_text(&self, eid: usize, text: &str, span: Span) -> Diag {
+        let name = self.tn(&Type::Enum(eid));
+        crate::enums::no_such_text(&name, &self.enums[eid].texts, text, span)
     }
 
     /// Help for an enum of the program where a text is wanted.
@@ -5506,6 +5540,9 @@ impl Checker {
                     d.help(format!("give a default for when it fails: {default}; or handle the failure: `{call} catch e {{ ... }}`"))
                 })
             }
+            None if self.wrong_text(e, &t, want).is_some() => {
+                Err(self.wrong_text(e, &t, want).expect("just looked"))
+            }
             None => {
                 let d = Diag::new(
                     format!(
@@ -5542,6 +5579,18 @@ impl Checker {
                 };
                 Err(d.help(help))
             }
+        }
+    }
+
+    /// `e` is a text literal, and an enum with texts is wanted: which it isn't.
+    fn wrong_text(&self, e: &Expr, t: &Type, want: &Type) -> Option<Diag> {
+        let want = self.result_of(want).unwrap_or(want);
+        let want = if let Type::Opt(x) = want { x } else { want };
+        match (&e.kind, t, want) {
+            (ExprKind::Str(text), Type::Str, Type::Enum(eid)) if self.has_text(want) => {
+                Some(self.no_such_text(*eid, text, e.span))
+            }
+            _ => None,
         }
     }
 
@@ -5814,7 +5863,7 @@ impl Checker {
         Ok(r)
     }
 
-    /// The part of `want` that decides how number literals are read (see
+    /// The part of `want` that decides how literals are read (see
     /// `num_want`): `Decimal` for `Decimal`, `Decimal?` and `Decimal!`, the
     /// whole type for a List or Map of them, `None` for any other type.
     fn number_in(&self, want: &Type) -> Option<Type> {
@@ -5822,6 +5871,7 @@ impl Checker {
             Type::Float | Type::Decimal | Type::Byte => Some(want.clone()),
             Type::Opt(x) => self.number_in(x),
             Type::List(x) | Type::Map(_, x) => self.number_in(x).map(|_| want.clone()),
+            Type::Enum(_) if self.has_text(want) => Some(want.clone()),
             Type::Enum(_) => self.result_of(want).and_then(|x| self.number_in(x)),
             _ => None,
         }
@@ -5881,6 +5931,73 @@ impl Checker {
             }
             _ => false,
         }
+    }
+
+    /// `e` is a text literal where the enum `eid` is expected, and it's the
+    /// text of one of its cases: it becomes that case. Only literals: a text
+    /// that arrives while the program runs needs `Status.from(text)`.
+    fn lit_as_case(&mut self, e: &Expr, eid: usize) -> bool {
+        let ExprKind::Str(text) = &e.kind else {
+            return false;
+        };
+        let Some(sid) = self.case_with_text(eid, text) else {
+            return false;
+        };
+        let key = qualify(&self.enums[eid].module, bare(&self.structs[sid].name));
+        self.types[e.id] = Type::Enum(eid);
+        self.callees[e.id] = Some(Callee::Ctor(sid));
+        self.text_cases.insert(e.id, key);
+        true
+    }
+
+    /// `e` is a list of literals compared with a `want`, a list of Decimals,
+    /// Floats or an enum: `prices == [1.5, 2]`, `steps == ["paid"]`. When each
+    /// item is one of those, so is the list.
+    fn list_as(&mut self, e: &Expr, want: &Type) -> bool {
+        let (ExprKind::List(items), Type::List(of)) = (&e.kind, want) else {
+            return false;
+        };
+        if self.types[e.id] == *want || !items.iter().all(|x| self.is_one(x, of)) {
+            return false;
+        }
+        for x in items {
+            match **of {
+                Type::Decimal => self.lit_as_decimal(x),
+                Type::Float => self.lit_as_float(x),
+                Type::Enum(eid) => self.lit_as_case(x, eid),
+                _ => false,
+            };
+        }
+        self.types[e.id] = want.clone();
+        true
+    }
+
+    /// Can the literal `e` be a `want`?
+    fn is_one(&self, e: &Expr, want: &Type) -> bool {
+        match (&e.kind, want) {
+            (ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::BigInt, Type::Decimal) => true,
+            (ExprKind::Int(v), Type::Float) => v.unsigned_abs() <= 1 << 53,
+            (ExprKind::Str(text), Type::Enum(eid)) => self.case_with_text(*eid, text).is_some(),
+            _ => false,
+        }
+    }
+
+    /// The enum in a `Status?`.
+    fn optional_enum(&self, t: &Type) -> Option<usize> {
+        match t {
+            Type::Opt(x) => match **x {
+                Type::Enum(eid) => Some(eid),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The case of `eid` whose text is `text`.
+    fn case_with_text(&self, eid: usize, text: &str) -> Option<usize> {
+        let en = &self.enums[eid];
+        let at = en.texts.iter().position(|t| t == text)?;
+        Some(en.cases[at])
     }
 
     /// The help for "this value might be none" on `e`: a value read from a
@@ -5944,6 +6061,13 @@ impl Checker {
             let read = match num {
                 Type::Decimal => self.lit_as_decimal(e),
                 Type::Float => self.lit_as_float(e),
+                Type::Enum(eid) => match &e.kind {
+                    ExprKind::Str(text) if !self.lit_as_case(e, eid) => {
+                        return Err(self.no_such_text(eid, text, e.span));
+                    }
+                    ExprKind::Str(_) => true,
+                    _ => false,
+                },
                 _ => false,
             };
             if read {
@@ -6057,9 +6181,17 @@ impl Checker {
                             Diag::new(format!("`{name}` is not a BinX name"), e.span).help(help)
                         );
                     }
-                    let help = match did_you_mean(name, locals.iter().map(String::as_str)) {
-                        Some(close) => format!("did you mean `{close}`?"),
-                        None => format!("declare it before using it: `let {name} = ...`"),
+                    // `Paid`, a case of an enum of another file.
+                    let mut cases = self.enums.iter().filter_map(|e| {
+                        let its = |&&s: &&usize| bare(&self.structs[s].name) == name;
+                        e.cases.iter().find(its)?;
+                        self.case_here(&e.module, name)
+                    });
+                    let close = did_you_mean(name, locals.iter().map(String::as_str));
+                    let help = match (cases.next(), close) {
+                        (Some(case), _) => format!("write `{case}`"),
+                        (None, Some(close)) => format!("did you mean `{close}`?"),
+                        (None, None) => format!("declare it before using it: `let {name} = ...`"),
                     };
                     return Err(Diag::new(format!("`{name}` is not declared"), e.span).help(help));
                 }
@@ -6078,6 +6210,13 @@ impl Checker {
                                 }
                                 Type::Float if t == Type::Int => {
                                     self.lit_as_float(x);
+                                }
+                                Type::Enum(eid) if t == Type::Str => {
+                                    self.lit_as_case(x, eid);
+                                }
+                                Type::List(_) => {
+                                    let want = self.types[orig].clone();
+                                    self.list_as(x, &want);
                                 }
                                 _ => {}
                             }
@@ -6228,6 +6367,10 @@ impl Checker {
                     self.fits(inner, t, &Type::Int, "the operand of `~`")?;
                     Type::Int
                 }
+                UnOp::Case => {
+                    self.expr(inner, true)?;
+                    Type::Int
+                }
             },
             ExprKind::Binary(op, l, r) => {
                 let mut lt = self.expr(l, true)?;
@@ -6246,6 +6389,19 @@ impl Checker {
                     rt = Type::Float;
                 } else if rt == Type::Float && lt == Type::Int && self.lit_as_float(l) {
                     lt = Type::Float;
+                } else if let (BinOp::Eq | BinOp::Ne, Type::Enum(eid), Type::Str) = (op, &lt, &rt) {
+                    // `order.status == "paid"`
+                    if self.lit_as_case(r, *eid) {
+                        rt = lt.clone();
+                    }
+                } else if let (BinOp::Eq | BinOp::Ne, Type::Str, Type::Enum(eid)) = (op, &lt, &rt) {
+                    if self.lit_as_case(l, *eid) {
+                        lt = rt.clone();
+                    }
+                } else if matches!(op, BinOp::Eq | BinOp::Ne) && self.list_as(r, &lt) {
+                    rt = lt.clone();
+                } else if matches!(op, BinOp::Eq | BinOp::Ne) && self.list_as(l, &rt) {
+                    lt = rt.clone();
                 } else if matches!(op, BinOp::Eq | BinOp::Ne) && lt != rt {
                     // `words == []`: an empty list or Map is of the other's type.
                     if contains_never(&rt) && compat(&rt, &lt) == Some(false) {
@@ -6268,6 +6424,11 @@ impl Checker {
                     {
                         rt = lt.clone();
                         self.wrap[r.id] = true;
+                    } else if let Some(eid) = self.optional_enum(&lt).filter(|_| rt == Type::Str) {
+                        if self.lit_as_case(r, eid) {
+                            rt = lt.clone();
+                            self.wrap[r.id] = true;
+                        }
                     } else if optional(&lt) && compat(&rt, &lt).is_some() {
                         self.fits(r, rt, &lt, "what was expected")?;
                         rt = lt.clone();
@@ -6397,8 +6558,8 @@ impl Checker {
                                 let (side, text) = if lt == Type::Str { (r, l) } else { (l, r) };
                                 let (t, x) = (if lt == Type::Str { &rt } else { &lt }, short_text(side).unwrap_or_else(|| "x".into()));
                                 match (t, &text.kind) {
-                                    (Type::Enum(eid), ExprKind::Str(_)) if self.has_text(t) => {
-                                        bad.help(self.from_text_help(*eid, text))
+                                    (Type::Enum(eid), ExprKind::Str(s)) if self.has_text(t) => {
+                                        self.no_such_text(*eid, s, text.span)
                                     }
                                     _ if self.has_text(t) => bad.help(format!("compare its text: `{x}.text()`")),
                                     _ => bad.help("an enum is compared with one of its cases, or read with `match`"),
@@ -8158,10 +8319,8 @@ impl Checker {
         if let Type::Enum(eid) = t {
             let cases = &self.enums[*eid].cases;
             if cases.iter().any(|&s| bare(&self.structs[s].name) == name) {
-                let written = match shown.rsplit_once('.') {
-                    Some((m, _)) => format!("{m}.{name}"),
-                    None => name.to_string(),
-                };
+                let written = self.case_here(&self.enums[*eid].module, name);
+                let written = written.unwrap_or(name.to_string());
                 return Err(
                     Diag::new(format!("a case is written without `{shown}.`"), span)
                         .help(format!("write `{written}`")),
@@ -9056,19 +9215,24 @@ impl Checker {
     }
 
     /// The cases of enum `eid` that no arm names, as patterns to add.
-    fn missing_cases(&self, eid: usize, arms: &[Arm]) -> Vec<String> {
+    /// As their texts (`"paid"`) in a `match` whose arms are written so.
+    fn missing_cases(&self, eid: usize, pats: &[Pattern], as_texts: bool) -> Vec<String> {
         self.enums[eid]
             .cases
             .iter()
             .filter(|&&s| {
                 let n = &self.structs[s].name;
-                !arms
+                !pats
                     .iter()
-                    .any(|a| matches!(&a.pat, Pattern::Case(p, _) if p == n))
+                    .any(|p| matches!(p, Pattern::Case(p, _) if p == n))
             })
             .map(|&s| {
                 let st = &self.structs[s];
-                if st.fields.is_empty() {
+                let at = self.enums[eid].cases.iter().position(|c| *c == s);
+                let text = at.and_then(|i| self.enums[eid].texts.get(i));
+                if let (true, Some(text)) = (as_texts, text) {
+                    format!("\"{text}\"")
+                } else if st.fields.is_empty() {
                     st.name.clone()
                 } else {
                     let fs: Vec<&str> = st.fields.iter().map(|(n, _)| n.as_str()).collect();
@@ -9135,9 +9299,28 @@ impl Checker {
                 .help(format!("add a function to `{i}`, and let each type give its own answer; or use an `enum`, whose cases are all known")));
             }
         }
+        // A text in an arm stands for the case it is: `"paid" -> ...`.
+        let mut pats: Vec<Pattern> = arms.iter().map(|a| a.pat.clone()).collect();
+        if let Type::Enum(eid) = st {
+            for (i, arm) in arms.iter().enumerate() {
+                let Pattern::Str(text) = &arm.pat else {
+                    continue;
+                };
+                let Some(sid) = self.case_with_text(eid, text) else {
+                    if self.has_text(&st) {
+                        return Err(self.no_such_text(eid, text, arm.pat_span));
+                    }
+                    continue;
+                };
+                let case = self.structs[sid].name.clone();
+                self.text_arms.insert((e.id, i), case.clone());
+                pats[i] = Pattern::Case(case, Vec::new());
+            }
+        }
         let mut branches = Vec::new();
         for (i, arm) in arms.iter().enumerate() {
-            let ok = match (&arm.pat, &st) {
+            let pat = &pats[i];
+            let ok = match (pat, &st) {
                 (Pattern::Wildcard, _) => true,
                 (Pattern::None | Pattern::Some(_), Type::Opt(_)) => true,
                 (Pattern::Int(_), Type::Int)
@@ -9147,7 +9330,7 @@ impl Checker {
                 _ => false,
             };
             if !ok {
-                if let Pattern::Case(name, binds) = &arm.pat {
+                if let Pattern::Case(name, binds) = pat {
                     if let Some(d) = the_rest(name, binds, scrut, arm.pat_span) {
                         return Err(d);
                     }
@@ -9163,13 +9346,29 @@ impl Checker {
                 );
                 return Err(if self.is_received(&st) {
                     d.help("`receive_within` answers `Message(x)`, `TimedOut` or `Closed`; for a value or none, add `.value()`")
-                } else if matches!(arm.pat, Pattern::Some(_) | Pattern::None) {
+                } else if matches!(pat, Pattern::Some(_) | Pattern::None) {
                     d.help("`some(...)` and `none` match optional values (like `User?`)")
+                } else if let Type::Enum(eid) = st {
+                    let en = &self.enums[eid];
+                    let names: Vec<&str> = en
+                        .cases
+                        .iter()
+                        .map(|&s| bare(&self.structs[s].name))
+                        .collect();
+                    d.help(format!(
+                        "it's one of its cases, by name: {}",
+                        names.join(", ")
+                    ))
+                } else if let Type::Opt(_) = st {
+                    d.help("it may be none: `some(x) -> ...` gives the value in it, and `none -> ...` is for when there's none")
                 } else {
-                    d
+                    d.help(format!(
+                        "each pattern is a {}, or `_` for everything else",
+                        self.tn(&st)
+                    ))
                 });
             }
-            if let (Pattern::Case(name, binds), Type::Enum(eid)) = (&arm.pat, &st) {
+            if let (Pattern::Case(name, binds), Type::Enum(eid)) = (pat, &st) {
                 let cases = &self.enums[*eid].cases;
                 if !cases.iter().any(|&s| self.structs[s].name == *name) {
                     if let Some(d) = the_rest(name, binds, scrut, arm.pat_span) {
@@ -9177,17 +9376,17 @@ impl Checker {
                     }
                 }
             }
-            if let Some(d) = never_runs(&arms[..i], arm) {
+            if let Some(d) = never_runs(&pats[..i], pat, arm.pat_span) {
                 return Err(d);
             }
             self.scopes.push(HashMap::new());
-            if let (Pattern::Some(name), Type::Opt(inner)) = (&arm.pat, &st) {
+            if let (Pattern::Some(name), Type::Opt(inner)) = (pat, &st) {
                 if name != "_" {
                     self.not_a_case(name, inner, arm.pat_span)?;
                     self.declare(name, arm.pat_span, (**inner).clone(), false)?;
                 }
             }
-            if let (Pattern::Case(name, binds), Type::Enum(eid)) = (&arm.pat, &st) {
+            if let (Pattern::Case(name, binds), Type::Enum(eid)) = (pat, &st) {
                 let sid = self.case_of(*eid, name, arm.pat_span)?;
                 let fields = self.structs[sid].fields.clone();
                 if !binds.is_empty() && binds.len() != fields.len() {
@@ -9215,7 +9414,7 @@ impl Checker {
             branches.push((t, tail_id(&arm.body)));
         }
 
-        let has = |f: &dyn Fn(&Pattern) -> bool| arms.iter().any(|a| f(&a.pat));
+        let has = |f: &dyn Fn(&Pattern) -> bool| pats.iter().any(f);
         let wild = has(&|p| *p == Pattern::Wildcard);
         let exhaustive = wild
             || match st {
@@ -9225,7 +9424,7 @@ impl Checker {
                 Type::Bool => {
                     has(&|p| *p == Pattern::Bool(true)) && has(&|p| *p == Pattern::Bool(false))
                 }
-                Type::Enum(eid) => self.missing_cases(eid, arms).is_empty(),
+                Type::Enum(eid) => self.missing_cases(eid, &pats, false).is_empty(),
                 _ => false,
             };
         if !exhaustive {
@@ -9234,9 +9433,10 @@ impl Checker {
                 Type::Opt(_) => "handle both `some(value) -> ...` and `none -> ...`",
                 Type::Bool => "handle both `true` and `false`",
                 Type::Enum(eid) => {
+                    let as_texts = arms.iter().any(|a| matches!(a.pat, Pattern::Str(_)));
                     missing = format!(
                         "add the missing case(s): {}, or `_ -> ...` for every other case",
-                        self.missing_cases(eid, arms).join(", ")
+                        self.missing_cases(eid, &pats, as_texts).join(", ")
                     );
                     &missing
                 }
@@ -9260,8 +9460,8 @@ impl Checker {
 
 /// An arm of a `match` that an arm above it leaves nothing to: the same case
 /// again, or anything after `_`.
-fn never_runs(above: &[Arm], arm: &Arm) -> Option<Diag> {
-    let what = above.iter().find_map(|a| match (&a.pat, &arm.pat) {
+fn never_runs(above: &[Pattern], pat: &Pattern, at: Span) -> Option<Diag> {
+    let what = above.iter().find_map(|a| match (a, pat) {
         (Pattern::Wildcard, _) => Some("`_`, which takes every value,".to_string()),
         (Pattern::Some(_), Pattern::Some(_)) => Some("another `some(...)`".into()),
         (Pattern::Case(x, _), Pattern::Case(y, _)) if x == y => Some(format!("another `{x}`")),
@@ -9270,7 +9470,7 @@ fn never_runs(above: &[Arm], arm: &Arm) -> Option<Diag> {
         _ => None,
     })?;
     Some(
-        Diag::new("this arm never runs", arm.pat_span).help(format!(
+        Diag::new("this arm never runs", at).help(format!(
             "{what} is above it, and the first arm that fits is the one that runs: remove one of them, or join the two with an `if`"
         )),
     )

@@ -408,7 +408,8 @@ error: the table `order_lines` has no column `itm`
 
 ### Rules for marks
 
-- The values of a mark are fixed: String, Int, Float, Decimal, Bool, a List of them, or optional. They're given like a type's: by name, or in order. One without a default must be given.
+- The values of a mark are fixed: String, Int, Float, Decimal, Bool, an enum whose cases have no fields, a List of them, or optional. They're given like a type's: by name, or in order. One without a default must be given.
+- **For a value that is one of a few, take an enum**: `kind: Kind = "plain"` in the mark, and `#[Option(kind: "size")]` where it's used, with [the case's text](language.md#an-enum-as-text). Another text doesn't compile, and the editor offers the right ones. `if f.get(Option).kind == "size"` is worked out when the program compiles.
 - A value can't be called `type_name`, `plural`, `columns` or `fields`: `Self` has those already.
 - **A function the type writes itself wins** over the one its mark adds, so a model can have its own `find`. A field with the name of an added function is an error.
 - The functions are there wherever the type is: a file that uses `Order.find(1)` doesn't import the framework.

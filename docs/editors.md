@@ -7,7 +7,8 @@ BinX's editor support comes from the compiler itself: `binx lsp` is a language s
 | | |
 |---|---|
 | **Errors as you type** | The same errors as `binx check`, on the text you haven't saved yet. Unused names show faded. An error in another file of the program shows on that file. |
-| **Autocomplete** | Names in scope, a value's fields and methods after a `.`, a module's functions after `time.`, keywords, and the values some text takes, like time zone names inside `time.zone("...")`. [Details below](#autocomplete). |
+| **Autocomplete** | What fits where you're writing comes first: an enum's cases where one is expected, the fields of a type you're making. Then names in scope, fields and methods after a `.` (after a call too), a module's functions and cases after `time.`, keywords, and the values some text takes, like time zone names inside `time.zone("...")`. [Details below](#autocomplete). |
+| **Help with a call** | Inside the parentheses: what the function takes, which value you're writing, and its documentation. |
 | **Warnings** | Things that compile but probably aren't what you meant, like a time zone your computer doesn't have. [Details below](#warnings). |
 | **Hover** | The type of anything under the cursor (`city: String`), a function's signature and the comment above it, and what it can fail with ("Can fail with `NotFound` (line 17)"). |
 | **Go to definition** | Functions, types, enum cases, fields, variables and parameters, in your files, your packages and the standard library. |
@@ -50,6 +51,23 @@ language-servers = ["binx"]
 
 Suggestions appear as you type a name, and right after a `.`. Press **Ctrl+Space** to ask for them anywhere. **Enter** picks the highlighted one (in VS Code, **Tab** too), **Escape** closes the list.
 
+### What fits there
+
+Where only some values make sense, they come first, written the way your file has to write them. The list opens by itself after a `(`, a `,`, a `"` or a space:
+
+| Where | Offered first |
+|---|---|
+| A parameter that takes an enum: `inflect.language(` | its [texts](language.md#an-enum-as-text): `"en"`, `"pt-BR"`...; a case that has no text of its own by its name, `kit.Small` |
+| Inside the quotes: `inflect.language("` | the same texts; `"br` finds `pt-BR` too |
+| A list of them: `mime.only([` | each one |
+| A field: `Order(status: `, `order.status = ` | the cases of its enum |
+| A comparison: `if order.status == ` | the same |
+| `let status: Status = `, and `return ` | the same |
+| `match order.status {` | the cases that aren't there yet |
+| A type you're making: `Order(` | its fields, as `city: `, without those already given |
+
+So a package that takes an enum needs no list of words to remember.
+
 ### Names
 
 Typing a name offers, in this order:
@@ -66,7 +84,8 @@ What follows a `.` depends on what's before it:
 
 | Before the dot | Offered | Example |
 |---|---|---|
-| A module you imported | Its functions and types | `time.` → `now`, `zone`, `date_time_in`, `Time`, `Zone`... |
+| A module you imported | Its functions, its types, and the cases of its enums | `time.` → `now`, `zone`, `date_time_in`, `Time`, `Zone`... |
+| A call, or several | The fields and methods of what it gives, over several lines too | `http.routes().` → `get`, `post`, `serve`...; `find(1)?.` → an `Order`'s |
 | Text (`String`) | Its methods, with their types | `city.` → `upper() -> String`, `split(String) -> List[String]`, `contains(String) -> Bool`... |
 | A number | Its methods | `n.` → `to_float() -> Float`, `to_decimal() -> Decimal` |
 | A list | Its methods, with their types (`join` for a list of text, `to_bytes` for a `List[Byte]`) | `names.` → `sort()`, `contains(String) -> Bool`, `pop() -> String?`... |

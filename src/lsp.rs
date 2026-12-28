@@ -350,7 +350,17 @@ impl Server {
                     ("documentFormattingProvider", J::Bool(true)),
                     (
                         "completionProvider",
-                        obj(vec![("triggerCharacters", J::Arr(vec![s(".")]))]),
+                        obj(vec![(
+                            "triggerCharacters",
+                            J::Arr([".", "(", "[", ",", " ", "\""].map(s).into()),
+                        )]),
+                    ),
+                    (
+                        "signatureHelpProvider",
+                        obj(vec![(
+                            "triggerCharacters",
+                            J::Arr(["(", ","].map(s).into()),
+                        )]),
                     ),
                 ]);
                 let info = obj(vec![("name", s("binx")), ("version", s(VERSION))]);
@@ -454,9 +464,28 @@ impl Server {
                 }
             }
             "textDocument/completion" => {
-                let items = self.complete(&params);
+                // Asked for by itself after a `(` or a space: only what fits
+                // there, and the rest once something is typed.
+                let typed = params
+                    .get("context")
+                    .and_then(|c| c.get("triggerCharacter"));
+                let only_first = typed.and_then(J::str).is_some_and(|c| c != ".");
+                let items = self.complete(&params, only_first);
+                let items = match only_first {
+                    true => obj(vec![
+                        ("isIncomplete", J::Bool(true)),
+                        ("items", J::Arr(items)),
+                    ]),
+                    false => J::Arr(items),
+                };
                 if let Some(id) = id {
-                    self.reply(&id, J::Arr(items));
+                    self.reply(&id, items);
+                }
+            }
+            "textDocument/signatureHelp" => {
+                let r = self.call(&params);
+                if let Some(id) = id {
+                    self.reply(&id, r.unwrap_or(J::Null));
                 }
             }
             "textDocument/formatting" => {
@@ -509,31 +538,52 @@ impl Server {
         true
     }
 
-    fn complete(&self, params: &J) -> Vec<J> {
-        let Some(uri) = params
-            .get("textDocument")
-            .and_then(|d| d.get("uri"))
-            .and_then(J::str)
-        else {
-            return Vec::new();
-        };
-        let (Some(pos), Some(text)) = (params.get("position"), self.docs.get(uri)) else {
-            return Vec::new();
-        };
-        let (Some(line), Some(ch)) = (
-            pos.get("line").and_then(num),
-            pos.get("character").and_then(num),
-        ) else {
-            return Vec::new();
-        };
-        let here = offset_of(text, line, ch);
+    /// The document a request is about: its address, its text, and where the
+    /// cursor is in it.
+    fn cursor<'a>(&'a self, params: &'a J) -> Option<(&'a str, &'a str, usize)> {
+        let uri = params.get("textDocument")?.get("uri")?.str()?;
+        let (pos, text) = (params.get("position")?, self.docs.get(uri)?);
+        let (line, ch) = (num(pos.get("line")?)?, num(pos.get("character")?)?);
+        Some((uri, text, offset_of(text, line, ch)))
+    }
+
+    /// The last version of a document that compiled, its text, and where the
+    /// file starts in its source map.
+    fn good(&self, uri: &str) -> Option<(ide::Loaded<'_>, &str, usize)> {
         let path = uri_to_path(uri).display().to_string();
-        let good = self.good.get(uri).and_then(|(l, old)| {
-            let file = l.sm.files.iter().find(|f| f.path == path)?;
-            Some((view(l), old.as_str(), file.base))
-        });
+        let (l, old) = self.good.get(uri)?;
+        let file = l.sm.files.iter().find(|f| f.path == path)?;
+        Some((view(l), old.as_str(), file.base))
+    }
+
+    /// What the call around the cursor takes.
+    fn call(&self, params: &J) -> Option<J> {
+        let (uri, text, here) = self.cursor(params)?;
+        let (v, old, base) = self.good(uri)?;
+        let c = ide::call_at(Some((&v, old, base)), text, here)?;
+        let params = c.params.into_iter().map(|p| obj(vec![("label", s(p))]));
+        let mut shown = vec![
+            ("label", s(c.text)),
+            ("parameters", J::Arr(params.collect())),
+        ];
+        if !c.doc.is_empty() {
+            let doc = obj(vec![("kind", s("markdown")), ("value", s(c.doc))]);
+            shown.push(("documentation", doc));
+        }
+        Some(obj(vec![
+            ("signatures", J::Arr(vec![obj(shown)])),
+            ("activeSignature", n(0)),
+            ("activeParameter", n(c.at)),
+        ]))
+    }
+
+    fn complete(&self, params: &J, only_first: bool) -> Vec<J> {
+        let Some((uri, text, here)) = self.cursor(params) else {
+            return Vec::new();
+        };
+        let good = self.good(uri);
         let done = match &good {
-            Some((v, old, base)) => ide::complete_text(Some((v, old, *base)), text, here),
+            Some((v, old, base)) => ide::complete_text(Some((v, *old, *base)), text, here),
             None if self.good.contains_key(uri) => return Vec::new(),
             None => ide::complete_text(None, text, here),
         };
@@ -546,23 +596,42 @@ impl Server {
             ("start", position(text, done.from)),
             ("end", position(text, here)),
         ]);
-        done.items
-            .into_iter()
-            .map(|i| {
-                let mut f = vec![("label", s(i.label.clone())), ("kind", n(i.kind as usize))];
-                if !i.detail.is_empty() {
-                    f.push(("detail", s(i.detail)));
-                }
-                if done.from != word_start {
-                    f.push(("filterText", s(i.label.clone())));
-                    f.push((
-                        "textEdit",
-                        obj(vec![("range", range.clone()), ("newText", s(i.label))]),
-                    ));
-                }
-                obj(f)
-            })
-            .collect()
+        // What fits there comes before the rest, in its own order.
+        let first = done.first.into_iter().enumerate().map(|(k, f)| {
+            let range = obj(vec![
+                ("start", position(text, f.from)),
+                ("end", position(text, here)),
+            ]);
+            obj(vec![
+                ("label", s(f.item.label)),
+                ("kind", n(f.item.kind as usize)),
+                ("detail", s(f.item.detail)),
+                ("sortText", s(format!("0{k:04}"))),
+                ("filterText", s(f.find)),
+                (
+                    "textEdit",
+                    obj(vec![("range", range), ("newText", s(f.text))]),
+                ),
+            ])
+        });
+        if only_first {
+            return first.collect();
+        }
+        let rest = done.items.into_iter().map(|i| {
+            let mut f = vec![("label", s(i.label.clone())), ("kind", n(i.kind as usize))];
+            if !i.detail.is_empty() {
+                f.push(("detail", s(i.detail)));
+            }
+            if done.from != word_start {
+                f.push(("filterText", s(i.label.clone())));
+                f.push((
+                    "textEdit",
+                    obj(vec![("range", range.clone()), ("newText", s(i.label))]),
+                ));
+            }
+            obj(f)
+        });
+        first.chain(rest).collect()
     }
 }
 

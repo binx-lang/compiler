@@ -55,6 +55,7 @@ mod pkg;
 mod profile;
 mod protoc;
 mod query;
+mod reach;
 mod records;
 mod regprio;
 mod repl;

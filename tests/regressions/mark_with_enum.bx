@@ -1,0 +1,91 @@
+// A mark's value of an enum: written as the case's text, checked there, and
+// a case wherever it's read.
+
+enum Kind {
+  Size = "size"
+  Plain = "plain"
+}
+
+#[Mark]
+type Option {
+  kind: Kind = "plain"
+  also: List[Kind] = []
+  maybe: Kind? = none
+}
+
+#[Mark]
+type Command {
+  main: Kind = "size"
+}
+
+fn told(k: Kind) -> String {
+  match k {
+    "size" -> "a size"
+    "plain" -> "plain text"
+  }
+}
+
+fn only_sizes(k: Kind) -> String {
+  assert_eq(k, "size")
+  "sure"
+}
+
+extend #[Command] {
+  fn what() {
+    print("{Self.main} {told(Self.main)} {Self.main.text()} {Self.main == Plain}")
+    for f in Self.fields {
+      if f.has(Option) {
+        // Worked out when it compiles, from both sides.
+        if f.get(Option).kind == "size" and "plain" != f.get(Option).kind {
+          print("{f.name}: {only_sizes(f.get(Option).kind)}")
+        } else {
+          print("{f.name}: {f.get(Option).kind}, {f.get(Option).also == ["size", "plain"]}")
+        }
+        if f.get(Option).kind == Self.main {
+          print("the main one's kind")
+        }
+        match f.get(Option).maybe {
+          some(k) -> print("maybe {told(k)}")
+          none -> print("no maybe")
+        }
+        print(told(f.get(Option).maybe ?? "size"))
+      }
+    }
+  }
+}
+
+extend #[Option] {
+  fn kind() -> String {
+    "{told(Self.maybe ?? "size")}, {Self.maybe ?? Self.kind}"
+  }
+}
+
+#[Command(main: "plain")]
+type Serve {
+  #[Option(kind: "size")]
+  width: Int
+
+  #[Option(also: ["size", "plain"], maybe: "plain")]
+  name: String
+}
+
+#[Command]
+type Stop {
+  now: Bool
+}
+
+#[Option]
+type Quiet {
+  n: Int
+}
+
+#[Option("size", maybe: "plain")]
+type Loud {
+  n: Int
+}
+
+fn main() {
+  Serve.what()
+  Stop.what()
+  print("{Quiet.kind()} / {Loud.kind()}")
+}

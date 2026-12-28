@@ -242,7 +242,7 @@ A program's meaning therefore never depends on the order of imports, and adding 
 
 ### Marks
 
-A record declared with `#[Mark]` is a mark. Its fields have the type `String`, `Int`, `Float`, `Decimal` or `Bool`, a `List` of one, or an optional one, and none is called `type_name`, `plural`, `columns` or `fields`.
+A record declared with `#[Mark]` is a mark. Its fields have the type `String`, `Int`, `Float`, `Decimal`, `Bool` or an enum that has texts (written as the text of a case), a `List` of one, or an optional one, and none is called `type_name`, `plural`, `columns` or `fields`.
 
 - `#[M(...)]` above a record or a field of one, where `M` names a mark as a type is named, gives it that mark once. The arguments are those of a construction of `M`, and each is a literal, a negated number, `none`, or a list of them. A field without an argument takes its default; without either it's an error.
 - `extend #[M] { ... }` declares functions for every record `T` with the mark `M`, except those that `T` declares under the same name. In them `Self` is `T`. Names mean what they mean in the module with the `extend`. The functions are visible wherever `T` is. A `private fn` among them is callable only from the functions of the same mark. A field of `T` with the name of one is an error.
@@ -345,10 +345,12 @@ The built-in generic forms are `List[T]`, `Map[K, V]`, `Channel[T]`, `Received[T
 
 1. A value of type `T` is accepted where `T?` is expected (it becomes "some").
 2. A value of type `T` is accepted where `T!` is expected (it becomes the success case), and an `Error` value is accepted where a result is returned (2.11).
-3. An integer literal is accepted where a `Float` is expected, if its magnitude is at most 2^53 (so the conversion is exact). This covers a typed `let`, an argument, the other operand of an arithmetic or comparison operator whose one operand is a `Float`, and an item of a list or map literal whose other items are `Float`.
+3. An integer literal is accepted where a `Float` is expected, if its magnitude is at most 2^53 (so the conversion is exact). This covers a typed `let`, an argument, the other operand of an arithmetic or comparison operator whose one operand is a `Float`, and an item of a list or map literal whose other items are `Float`, and the items of a list literal compared with a `List[Float]`.
 4. A number literal (integer or decimal, of any size up to 38 digits) is accepted where a `Decimal` is expected, in the same positions, and is read exactly from its digits.
 
-Rules 3 and 4 cover every place that has a type, a function's or a closure's result included. An optional or a result of the type counts (`Float?`, `Decimal!`), and so do the values that an `if`, a `match` or a `catch` gives there: in a function returning `Decimal!`, `if member { 0.10 } else { 0 }` gives two Decimals.
+5. A text literal without interpolation is accepted where an enum that has texts (2.9) is expected, in the same positions and as a pattern of a `match` on it, if it is exactly the text of one of its cases: it is that case. Any other text literal there is an error.
+
+Rules 3 to 5 cover every place that has a type, a function's or a closure's result included. An optional or a result of the type counts (`Float?`, `Decimal!`), and so do the values that an `if`, a `match` or a `catch` gives there: in a function returning `Decimal!`, `if member { 0.10 } else { 0 }` gives two Decimals.
 
 Only literals convert. A variable always needs an explicit conversion method:
 

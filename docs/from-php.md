@@ -194,6 +194,7 @@ type Member {
 | `$status->value` | `status.text()`, or just `"{status}"` |
 | `Status::from('active')` | `Status.from("active")`: it fails with an `Invalid` that lists the values |
 | `Status::tryFrom($x) ?? Status::Active` | `Status.from(x) ?? Active` |
+| `show(Status::Active)` | `show("active")` or `show(Active)`: a text written in the code is checked when it compiles |
 | `Status::cases()` | `Status.all()` |
 | `protected $casts = ['status' => Status::class]` | nothing: a field of the type `Status` is filled from its column, and `where status = {status}` sends its text |
 | `'status' => [Rule::enum(Status::class)]` | nothing: `req.validated()` refuses other values, and says which ones it takes |

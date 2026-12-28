@@ -1,0 +1,115 @@
+/*
+  Two values of an enum are equal when they are the same case, if no case
+  holds anything or one side names a case that doesn't: compared as numbers.
+*/
+
+import json
+
+enum Status {
+  Draft
+  Paid = "paid"
+  Sent
+}
+
+enum Payment {
+  Free
+  Card(last: String)
+  Split(parts: List[Int])
+}
+
+type Order {
+  id: Int
+  status: Status = Draft
+  before: Status? = none
+}
+
+type Bill {
+  order: Order
+  payment: Payment = Free
+}
+
+fn next(s: Status) -> Status {
+  match s {
+    Draft -> Paid
+    Paid -> Sent
+    Sent -> Draft
+  }
+}
+
+fn pay(n: Int) -> Payment {
+  if n == 0 {
+    return Free
+  }
+  n == 1 ? Card("42{n}") : Split([n, n])
+}
+
+fn count(all: List[Order], wanted: Status) -> Int {
+  var n = 0
+  for o in all {
+    if o.status == wanted {
+      n += 1
+    }
+  }
+  n
+}
+
+fn main() -> ! {
+  // Variables, calls, fields, items, and cases by name.
+  var s = Draft
+  print("{s == Draft} {s != Draft} {next(s) == Paid} {Sent == next(next(s))} {next(s) == next(s)}")
+  s = next(s)
+  print("{s == Draft} {s == Paid} {Draft == Paid} {Paid == Paid}")
+
+  var orders = [Order(1), Order(2, status: Paid), Order(3, status: Paid, before: Draft)]
+  orders[0].status = Sent
+  print("{count(orders, Paid)} {count(orders, Draft)} {orders[0].status == Sent}")
+  print("{orders[1] == Order(2, status: Paid)} {orders[1] == Order(2)} {orders[2] == orders[2]}")
+  match orders[2].before {
+    some(b) -> print("before: {b.text()} {b == Draft}")
+    none -> print("never")
+  }
+
+  // An enum whose other cases hold something.
+  for n in 0..3 {
+    let p = pay(n)
+    print("{p == Free} {Free != p} {pay(n) == Free} {p == pay(n)} {p == Card("421")}")
+  }
+
+  // In lists and Maps, sent to a process, and from JSON.
+  let list = [Draft, Paid, Sent, Paid]
+  print("{list.contains(Sent)} {list.find(Paid) ?? -1} {list == [Draft, Paid, Sent, Paid]} {list == [Draft, Paid]}")
+  let seen = {"a": Paid, "b": Draft}
+  print("{(seen["a"] ?? Sent) == Paid} {(seen["z"] ?? Sent) == Paid} {seen == {"b": Draft, "a": Paid}}")
+
+  let ch: Channel[Bill] = channel(4)
+  spawn send(ch, Bill(orders[1]))
+  match ch.receive() {
+    some(b) -> print("{b.order.status == Paid} {b.payment == Free} {b == Bill(orders[1])} {b == Bill(orders[1], pay(1))}")
+    none -> print("closed")
+  }
+  let back: Order = json.decode(json.encode(orders[2]))
+  print("{back == orders[2]} {back.status == Paid} {json.encode(back)}")
+
+  // Kept, replaced and given away many times: nothing is counted wrongly.
+  var kept: List[Status] = []
+  var last = Draft
+  for i in 0..100_000 {
+    let now = i % 3 == 0 ? Paid : last
+    last = next(now)
+    if last == Sent {
+      kept.push(last)
+    }
+  }
+  var sent = 0
+  for k in kept {
+    if k == Sent {
+      sent += 1
+    }
+  }
+  print("{kept.len()} {sent} {last.text()}")
+}
+
+fn send(ch: Channel[Bill], b: Bill) {
+  ch.send(b)
+  ch.close()
+}

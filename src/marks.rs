@@ -26,6 +26,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::diag::{Diag, Span};
+use crate::generics::ABSOLUTE;
 
 /// What `Self.` offers beside the mark's own values.
 const KNOWN: [&str; 4] = ["type_name", "plural", "columns", "fields"];
@@ -45,12 +46,22 @@ pub struct Marked {
 type Id = (String, String);
 
 /// The values of one mark: `table` -> `"orders"`, a String.
-type Values = HashMap<String, (Expr, TypeExpr)>;
+type Values = HashMap<String, Value>;
+
+#[derive(Clone)]
+struct Value {
+    value: Expr,
+    /// Its type, as the file that declares the mark writes it.
+    ty: TypeExpr,
+    module: String,
+    /// The texts of its enum: `#[Option(kind: "size")]`.
+    texts: Option<Vec<String>>,
+}
 
 /// Copies the functions that marks add. Runs after `imports::named`.
 pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     for t in prog.types.iter().filter(|t| t.is_mark) {
-        definition(t)?;
+        definition(prog, t)?;
     }
     let mut used = HashSet::new();
     let mut fns: HashMap<Id, Vec<usize>> = HashMap::new();
@@ -85,7 +96,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                             .help("once is enough: remove one"),
                     );
                 }
-                let values = values(m, declared(prog, &id).expect("it was found"))?;
+                let values = values(prog, m, declared(prog, &id).expect("it was found"))?;
                 out.push((id, values));
             }
             Ok(out)
@@ -175,6 +186,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                     later: Vec::new(),
                     twins: &mut twins,
                     holders: &mut holders,
+                    cases: HashMap::new(),
                 };
                 funcs.push(copy.function(f, marked.len())?);
             }
@@ -207,8 +219,9 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
 // ================================================================ marks
 
 /// Checks `#[Mark] type Model { ... }`: its values must be fixed ones.
-fn definition(t: &TypeDecl) -> Result<(), Diag> {
+fn definition(prog: &Program, t: &TypeDecl) -> Result<(), Diag> {
     for f in &t.fields {
+        let texts = texts_of(prog, &t.module, &f.ty);
         if KNOWN.contains(&f.name.as_str()) {
             return Err(Diag::new(
                 format!("a mark's value can't be called `{}`", f.name),
@@ -219,34 +232,53 @@ fn definition(t: &TypeDecl) -> Result<(), Diag> {
                 f.name
             )));
         }
-        if !simple(&f.ty) {
+        if !simple(&f.ty, texts.is_some()) {
             return Err(Diag::new(
                 format!("a mark can't hold a {}", f.ty.written()),
                 f.ty.span(),
             )
-            .help("its values are fixed when the program compiles: String, Int, Float, Decimal, Bool, a List of them, or optional (`String?`)"));
+            .help("its values are fixed when the program compiles: String, Int, Float, Decimal, Bool, an enum whose cases have no fields, a List of them, or optional (`String?`)"));
         }
         if let Some(d) = &f.default {
-            fits(d, &f.ty, &f.name)?;
+            fits(d, &f.ty, &f.name, texts.as_deref())?;
         }
     }
     Ok(())
 }
 
-fn simple(t: &TypeExpr) -> bool {
+fn simple(t: &TypeExpr, is_enum: bool) -> bool {
     match t {
         TypeExpr::Named(n, _) => {
-            matches!(n.as_str(), "String" | "Int" | "Float" | "Decimal" | "Bool")
+            is_enum || matches!(n.as_str(), "String" | "Int" | "Float" | "Decimal" | "Bool")
         }
         TypeExpr::List(x, _) | TypeExpr::Opt(x, _) => {
-            simple(x) && !matches!(**x, TypeExpr::Opt(..))
+            simple(x, is_enum) && !matches!(**x, TypeExpr::Opt(..))
         }
         _ => false,
     }
 }
 
+/// The texts of the enum that `ty` is, or that it's a list or an optional of.
+fn texts_of(prog: &Program, module: &str, ty: &TypeExpr) -> Option<Vec<String>> {
+    match ty {
+        TypeExpr::List(x, _) | TypeExpr::Opt(x, _) => texts_of(prog, module, x),
+        TypeExpr::Named(n, _) => {
+            let id = match n.rsplit_once('.') {
+                None => (module.to_string(), n.to_string()),
+                Some((m, name)) => {
+                    let target = prog.aliases.get(module).and_then(|a| a.get(m));
+                    let home = target.cloned().unwrap_or_else(|| m.to_string());
+                    (home, name.to_string())
+                }
+            };
+            declared(prog, &id)?.texts()
+        }
+        _ => None,
+    }
+}
+
 /// Is `e` a fixed value of type `ty`?
-fn fits(e: &Expr, ty: &TypeExpr, field: &str) -> Result<(), Diag> {
+fn fits(e: &Expr, ty: &TypeExpr, field: &str, texts: Option<&[String]>) -> Result<(), Diag> {
     let number = |e: &Expr| match &e.kind {
         ExprKind::Unary(UnOp::Neg, x) => x.kind.clone(),
         k => k.clone(),
@@ -255,14 +287,34 @@ fn fits(e: &Expr, ty: &TypeExpr, field: &str) -> Result<(), Diag> {
         TypeExpr::Opt(x, _) => {
             return match e.kind {
                 ExprKind::None => Ok(()),
-                _ => fits(e, x, field),
+                _ => fits(e, x, field, texts),
             }
         }
         TypeExpr::List(x, _) => {
             if let ExprKind::List(items) = &e.kind {
-                return items.iter().try_for_each(|i| fits(i, x, field));
+                return items.iter().try_for_each(|i| fits(i, x, field, texts));
             }
             false
+        }
+        _ if texts.is_some() => {
+            let texts = texts.unwrap_or_default();
+            match &e.kind {
+                ExprKind::Str(s) if !texts.contains(s) => {
+                    let name = crate::diag::without_folders(ty.written(), "");
+                    return Err(crate::enums::no_such_text(&name, texts, s, e.span));
+                }
+                ExprKind::Str(_) => true,
+                _ => {
+                    return Err(Diag::new(
+                        format!("`{field}` needs the text of a {} here", ty.written()),
+                        e.span,
+                    )
+                    .help(format!(
+                        "write it in quotes: it can be \"{}\"",
+                        texts.join("\", \"")
+                    )));
+                }
+            }
         }
         _ => match (ty.written().as_str(), number(e)) {
             ("String", ExprKind::Str(_)) | ("Bool", ExprKind::Bool(_)) => {
@@ -368,7 +420,13 @@ fn unknown(prog: &Program, module: &str, written: &str, span: Span) -> Diag {
 }
 
 /// The values of `m`, a use of the mark `t`: those written, and defaults.
-fn values(m: &Mark, t: &TypeDecl) -> Result<Values, Diag> {
+fn values(prog: &Program, m: &Mark, t: &TypeDecl) -> Result<Values, Diag> {
+    let of = |value: &Expr, field: &FieldDecl| Value {
+        value: value.clone(),
+        ty: field.ty.clone(),
+        module: t.module.clone(),
+        texts: texts_of(prog, &t.module, &field.ty),
+    };
     let names = || {
         let all: Vec<String> = t.fields.iter().map(|f| format!("`{}`", f.name)).collect();
         match all.is_empty() {
@@ -396,8 +454,8 @@ fn values(m: &Mark, t: &TypeDecl) -> Result<Values, Diag> {
             };
             return Err(Diag::new(msg, span).help(names()));
         };
-        fits(&a.value, &field.ty, &field.name)?;
-        let value = (a.value.clone(), field.ty.clone());
+        let value = of(&a.value, field);
+        fits(&a.value, &field.ty, &field.name, value.texts.as_deref())?;
         if out.insert(field.name.clone(), value).is_some() {
             return Err(Diag::new(format!("`{}` is given twice", field.name), span)
                 .help("remove one of the two"));
@@ -417,14 +475,16 @@ fn values(m: &Mark, t: &TypeDecl) -> Result<Values, Diag> {
                 )),
             );
         };
-        out.insert(f.name.clone(), (d.clone(), f.ty.clone()));
+        out.insert(f.name.clone(), of(d, f));
     }
     Ok(out)
 }
 
 /// A mistake in a function that a mark adds: whose it is.
 pub fn said_of(mut d: Diag, m: &Marked) -> Diag {
-    let help = d.help.take().map_or(String::new(), |h| format!("{h}. "));
+    let end = |h: &str| if h.ends_with(['.', '?']) { "" } else { "." };
+    let help = d.help.take();
+    let help = help.map_or(String::new(), |h| format!("{h}{} ", end(&h)));
     d.help(format!(
         "{help}This is what `#[{}]` adds to `{}`",
         m.mark, m.name
@@ -504,6 +564,8 @@ struct Copy<'a> {
     twins: &'a mut Vec<(usize, usize)>,
     /// Hidden functions with the values that need their type said.
     holders: &'a mut Vec<Func>,
+    /// Those that give a case of an enum: its text, and all of the enum's.
+    cases: HashMap<String, (String, Vec<String>)>,
 }
 
 impl Copy<'_> {
@@ -600,7 +662,7 @@ impl Copy<'_> {
         if let ExprKind::Coalesce(l, other) = &e.kind {
             if let ExprKind::Field { base, name, .. } = &l.kind {
                 if is_var(base, "Self") {
-                    if let Some(k) = Self::or_else(self.values, name, other) {
+                    if let Some(k) = self.or_else(name, other, span) {
                         e.kind = k;
                     }
                 }
@@ -668,7 +730,8 @@ impl Copy<'_> {
     /// A mark's value where it's read. Text, a Bool and an Int say their
     /// type by themselves. The others (`3` that is an `Int?`, `[]`, `10`
     /// that is a Decimal) are the answer of a hidden function with that type.
-    fn typed(&mut self, (value, ty): &(Expr, TypeExpr), span: Span) -> ExprKind {
+    fn typed(&mut self, v: &Value, span: Span) -> ExprKind {
+        let Value { value, ty, .. } = v;
         if matches!(ty, TypeExpr::Named(n, _) if matches!(n.as_str(), "String" | "Bool" | "Int")) {
             return value.kind.clone();
         }
@@ -678,8 +741,15 @@ impl Copy<'_> {
             span: value.span,
         }];
         self.renumber(&mut body);
+        // In the mark's own file, where its enums have the names it writes.
+        let key = crate::check::qualify(&v.module, &name);
+        if let (TypeExpr::Named(..), ExprKind::Str(text), Some(texts)) = (ty, &value.kind, &v.texts)
+        {
+            self.cases
+                .insert(key.clone(), (text.clone(), texts.clone()));
+        }
         self.holders.push(Func {
-            module: self.module.to_string(),
+            module: v.module.clone(),
             is_extern: false,
             name: name.clone(),
             name_span: value.span,
@@ -696,19 +766,52 @@ impl Copy<'_> {
             generics: Vec::new(),
         });
         ExprKind::Call {
-            name,
+            name: format!("{ABSOLUTE}{key}"),
             name_span: span,
             args: Vec::new(),
         }
     }
 
-    /// `Self.label ?? "x"`, `f.get(Label).text ?? "x"`: known already.
-    fn or_else(values: &Values, name: &str, other: &Expr) -> Option<ExprKind> {
-        let (value, ty) = values.get(name)?;
-        matches!(ty, TypeExpr::Opt(..)).then(|| match value.kind {
-            ExprKind::None => other.kind.clone(),
+    /// `Self.label ?? "x"`: known already.
+    fn or_else(&mut self, name: &str, other: &Expr, span: Span) -> Option<ExprKind> {
+        let values = self.values;
+        let v = values.get(name)?;
+        let TypeExpr::Opt(inside, _) = &v.ty else {
+            return None;
+        };
+        let value = match v.value.kind {
+            ExprKind::None => other,
+            _ => &v.value,
+        };
+        Some(match (&v.texts, &value.kind) {
+            // A case of its enum, whichever of the two it is.
+            (Some(texts), ExprKind::Str(s)) if texts.contains(s) => {
+                let mut one = v.clone();
+                one.value = value.clone();
+                one.ty = (**inside).clone();
+                self.typed(&one, span)
+            }
             _ => value.kind.clone(),
         })
+    }
+
+    /// The text of a mark's enum value: `Self.kind`, once it's looked up.
+    fn case_text(&self, e: &Expr) -> Option<&(String, Vec<String>)> {
+        match &e.kind {
+            ExprKind::Call { name, .. } => self.cases.get(name.strip_prefix(ABSOLUTE)?),
+            _ => None,
+        }
+    }
+
+    /// `Self.kind == "size"`: known already. A text that isn't one of the
+    /// enum's stays, for the checker to refuse.
+    fn same_case(&self, l: &Expr, r: &Expr) -> Option<bool> {
+        match (self.case_text(l), &r.kind, self.case_text(r), &l.kind) {
+            (Some((a, all)), ExprKind::Str(b), ..) if all.contains(b) => Some(a == b),
+            (.., Some((b, all)), ExprKind::Str(a)) if all.contains(a) => Some(a == b),
+            (Some((a, _)), _, Some((b, _)), _) => Some(a == b),
+            _ => None,
+        }
     }
 
     fn of_type(&mut self, name: &str, span: Span) -> Option<ExprKind> {
@@ -944,6 +1047,10 @@ impl Copy<'_> {
                                     fixed = true;
                                     s.clone()
                                 }
+                                _ if self.case_text(&x).is_some() => {
+                                    fixed = true;
+                                    self.case_text(&x).expect("just looked").0.clone()
+                                }
                                 _ => {
                                     out.push(InterpPart::Expr(x));
                                     continue;
@@ -970,6 +1077,12 @@ impl Copy<'_> {
                     ExprKind::Bool(v) => ExprKind::Bool(!v),
                     _ => return,
                 },
+                ExprKind::Binary(op @ (BinOp::Eq | BinOp::Ne), l, r)
+                    if self.same_case(l, r).is_some() =>
+                {
+                    let same = self.same_case(l, r) == Some(true);
+                    ExprKind::Bool(same == (*op == BinOp::Eq))
+                }
                 ExprKind::Binary(op, l, r) => match (&*op, &l.kind, &r.kind) {
                     (BinOp::Eq, ExprKind::Str(a), ExprKind::Str(b)) => ExprKind::Bool(a == b),
                     (BinOp::Ne, ExprKind::Str(a), ExprKind::Str(b)) => ExprKind::Bool(a != b),
