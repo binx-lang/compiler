@@ -563,6 +563,7 @@ When another process writes the same key in between, `update` asks your function
 | You have | Use |
 |---|---|
 | Values read often and written now and then | A shared table |
+| One number that many processes change: a counter, a total | [`shared.number(0)`](stdlib.md#one-number-for-everybody) |
 | Work to hand over, or an answer to wait for | A channel |
 | Several values that must change together | A process that owns them, asked through a channel |
 | Values with a maximum size, or computed once for everybody | The [`cache`](https://github.com/binx-packages/cache) package |

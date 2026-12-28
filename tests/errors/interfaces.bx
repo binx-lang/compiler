@@ -366,3 +366,24 @@ fn main() {
   let p: Priced = Order(1)
   print("{p.total}")
 }
+
+// case: `Box` needs a type that implements `Shown`, but Own doesn't
+interface Shown {
+  fn shown(self) -> String
+}
+
+type Own {
+  n: Int = 0
+}
+
+type Box[K: Shown] {
+  items: List[K] = []
+}
+
+type Shelf {
+  box: Box[Own] = Box()
+}
+
+fn main() {
+  print(Shelf().box.items.len())
+}

@@ -285,6 +285,7 @@ enum Op {
 enum Native {
     Sleep,
     NowMs,
+    NowNs,
     /// time.now(): the wall clock in ns.
     WallNs,
     /// time.zone(): no time zone files here.
@@ -1295,6 +1296,8 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             Some(Native::Sleep)
         } else if f.module == "time" && f.name == "now_ms" {
             Some(Native::NowMs)
+        } else if f.module == "time" && f.name == "now_ns" {
+            Some(Native::NowNs)
         } else {
             None
         };
@@ -1441,6 +1444,8 @@ pub struct Vm {
     chans: Vec<Chan>,
     /// Shared tables, by the channel each hangs on.
     tables: HashMap<usize, crate::interp_table::Table>,
+    /// shared.number, by its channel.
+    numbers: HashMap<usize, i64>,
     /// (wake time, process), unordered.
     sleepers: Vec<(i64, usize)>,
     /// `receive_within` waits: (deadline, process, channel), unordered.
@@ -1538,6 +1543,7 @@ impl Vm {
             lo_wait: 0,
             chans: Vec::new(),
             tables: HashMap::new(),
+            numbers: HashMap::new(),
             sleepers: Vec::new(),
             timers: Vec::new(),
             named: HashMap::new(),
@@ -1730,6 +1736,11 @@ impl Vm {
             }
             Some(Native::WallNs) => {
                 let t = (self.wall)();
+                self.procs[pid].as_mut().unwrap().stack.push(V::Int(t));
+                Ok(Stop::Go)
+            }
+            Some(Native::NowNs) => {
+                let t = (self.now)().saturating_mul(1_000_000);
                 self.procs[pid].as_mut().unwrap().stack.push(V::Int(t));
                 Ok(Stop::Go)
             }
@@ -1972,6 +1983,42 @@ impl Vm {
                     _ => unreachable!("math {name}"),
                 };
                 self.procs[pid].as_mut().unwrap().stack.push(r);
+                Ok(Stop::Go)
+            }
+            Some(Native::Table(name)) if name.starts_with("bx_number") => {
+                let int = |i: usize| match args.get(i) {
+                    Some(V::Int(n)) => *n,
+                    _ => unreachable!("checked: an Int"),
+                };
+                let v = if name == "bx_number_new" {
+                    let c = self.new_chan();
+                    self.numbers.insert(c, int(0));
+                    V::Chan(c)
+                } else {
+                    let Some(V::Chan(c)) = args.first() else {
+                        unreachable!("checked: a number's channel")
+                    };
+                    let n = self.numbers.get_mut(c).expect("made by shared.number");
+                    let was = *n;
+                    match name.as_str() {
+                        "bx_number_get" => V::Int(was),
+                        "bx_number_set" => {
+                            *n = int(1);
+                            V::Int(was)
+                        }
+                        "bx_number_add" => {
+                            *n = was.checked_add(int(1)).ok_or("integer overflow")?;
+                            V::Int(*n)
+                        }
+                        _ => {
+                            if was == int(1) {
+                                *n = int(2);
+                            }
+                            V::Bool(was == int(1))
+                        }
+                    }
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(v);
                 Ok(Stop::Go)
             }
             Some(Native::Table(name)) => {

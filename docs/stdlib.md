@@ -1590,6 +1590,39 @@ fn main() {
 - `shared.Life(fresh: 60_000)` marks a value as old after a minute. It's still given, and `find` says `old: true`: time to compute a new one, without making anybody wait.
 - **After `follow`, somebody has to call `left` from time to time.** The table keeps what left until then, or until the table itself is gone: `limit` doesn't count it. What `pull`, `forget`, `take`, `drop`, `update` (giving `none`) and `clear` take out isn't in it: who calls those knows.
 
+### One number for everybody
+
+A counter, a total or the next number to give out needs no table. `shared.number(0)` is one Int that every process reads and changes in one step, without waiting for anybody (about 8 ns):
+
+```binx
+import shared
+
+fn sell(sold: shared.Number, done: Channel[Bool]) {
+  for _ in 0..1_000 {
+    sold.add(1)
+  }
+  done.send(true)
+}
+
+fn main() {
+  let sold = shared.number(0)
+  let done: Channel[Bool] = channel()
+  spawn sell(sold, done)
+  spawn sell(sold, done)
+  let _ = done.receive()
+  let _ = done.receive()
+  print("{sold.get()}")    // 2000
+}
+```
+
+| | |
+|---|---|
+| `shared.number(first) -> Number` | A new one. Every copy is the same number. |
+| `n.get() -> Int` | What it is now. |
+| `n.add(more) -> Int` | Adds (below 0: takes away), and gives the new value. No other process's change is lost. Past the last Int the program stops, as with `+`. |
+| `n.set(to) -> Int` | Makes it `to`, and gives what it was. |
+| `n.swap(was, now) -> Bool` | Makes it `now` only if it's still `was`: for a new value that depends on the old one in your own way. When it says no, read it and calculate again. |
+
 ## `sim`: several machines in one test
 
 ```binx
@@ -1862,6 +1895,7 @@ Anything else is copied. Put words in brackets so their letters aren't read as t
 | Function | Meaning |
 |---|---|
 | `time.now_ms() -> Int` | Milliseconds from a fixed point in the past, never going backwards: for measuring how long something takes (the wall clock can be changed under you) |
+| `time.now_ns() -> Int` | The same clock in nanoseconds, for what takes less than a millisecond (reading it takes about 14 ns on an Apple M1) |
 | `time.sleep(ms)` | Pauses the calling process; the others keep running |
 
 ## `url`: addresses, and the values in them

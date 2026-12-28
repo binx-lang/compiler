@@ -2063,6 +2063,9 @@ struct Checker {
     interfaces: HashMap<usize, Vec<String>>,
     /// (type, interface, where it says so) (interfaces.rs).
     implements: Vec<(Type, usize, Span)>,
+    /// `Box[Own]` in a field, while `implements` isn't filled yet: whether
+    /// `Own` has what `Box` needs is asked after. (module, `Box`, given, where)
+    allowed_later: Option<Vec<(String, String, Vec<Type>, Span)>>,
     /// Expressions whose value goes where interface `usize` is wanted; true
     /// when it's what the function returns.
     into: HashMap<usize, (usize, bool)>,
@@ -2268,6 +2271,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         parts: HashMap::new(),
         interfaces: HashMap::new(),
         implements: Vec::new(),
+        allowed_later: Some(Vec::new()),
         into: HashMap::new(),
         made: false,
         own_methods: prog
@@ -2623,6 +2627,11 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         c.module = x.module.clone();
         let ty = c.resolve(&x.ty)?;
         c.implement(&ty, &x.interface)?;
+    }
+    let templates = c.templates.clone();
+    for (module, key, given, span) in c.allowed_later.take().into_iter().flatten() {
+        c.module = module;
+        c.allowed(Of::Type(&templates.types[&key]), &given, span)?;
     }
 
     // Function signatures, so functions can call each other in any order.
@@ -3503,7 +3512,11 @@ impl Checker {
         let templates = self.templates.clone();
         let t = &templates.types[key];
         if given.len() == t.generics.len() {
-            self.allowed(Of::Type(t), &given, span)?;
+            let module = self.module.clone();
+            match &mut self.allowed_later {
+                Some(later) => later.push((module, key.to_string(), given.clone(), span)),
+                None => self.allowed(Of::Type(t), &given, span)?,
+            }
         }
         if given.len() != t.generics.len() {
             let names: Vec<&str> = t.generics.iter().map(|p| p.name.as_str()).collect();

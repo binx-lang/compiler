@@ -20,6 +20,7 @@ import fs
 import env
 
 extern fn bx_time_now_ms() -> Int
+extern fn bx_time_now_ns() -> Int
 extern fn bx_time_wall_ns() -> Int
 extern fn bx_time_sleep_register(ms: Int)
 extern fn bx_time_sleep_done()
@@ -875,6 +876,11 @@ fn now() -> Time {
 // measuring how long something takes (the wall clock can be changed).
 fn now_ms() -> Int {
   bx_time_now_ms()
+}
+
+// The same clock in nanoseconds: `now_ns() / 1_000_000` is `now_ms()`.
+fn now_ns() -> Int {
+  bx_time_now_ns()
 }
 
 // Pauses the calling process for `ms` milliseconds.

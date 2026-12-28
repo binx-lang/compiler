@@ -17,47 +17,45 @@
   that nobody's change is lost.
 */
 
-extern fn bx_table_new[V]() -> Channel[Slot[V]]
-extern fn bx_table_kind[K: Key, V](t: Channel[Slot[V]], keys: Map[K, Bool])
-extern fn bx_table_get[K: Key, V](t: Channel[Slot[V]], key: K) -> V?
-extern fn bx_table_peek[K: Key, V](t: Channel[Slot[V]], key: K) -> V?
-extern fn bx_table_find[K: Key, V](t: Channel[Slot[V]], key: K, quiet: Bool) -> Slot[V]?
-extern fn bx_table_version[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
-extern fn bx_table_ends[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
-extern fn bx_table_touch[K: Key, V](t: Channel[Slot[V]], key: K, ms: Int, idle: Int, fresh: Int) -> Bool
-extern fn bx_table_follow[V](t: Channel[Slot[V]])
-extern fn bx_table_aside[V](t: Channel[Slot[V]]) -> Int
-extern fn bx_table_aside_why[V](t: Channel[Slot[V]], id: Int) -> Int
-extern fn bx_table_aside_key[K: Key, V](t: Channel[Slot[V]], id: Int) -> K?
-extern fn bx_table_aside_take[V](t: Channel[Slot[V]], id: Int) -> Slot[V]?
-extern fn bx_table_has[K: Key, V](t: Channel[Slot[V]], key: K) -> Bool
-extern fn bx_table_put[K: Key, V](t: Channel[Slot[V]], key: K, slot: Slot[V], ms: Int, idle: Int, fresh: Int) -> Int
-extern fn bx_table_pull[K: Key, V](t: Channel[Slot[V]], key: K, was: Int) -> V?
-extern fn bx_table_forget[K: Key, V](t: Channel[Slot[V]], key: K, was: Int) -> Bool
-extern fn bx_table_reads[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
-extern fn bx_table_clean[V](t: Channel[Slot[V]], all: Bool) -> Int
-extern fn bx_table_keys[K: Key, V](t: Channel[Slot[V]]) -> List[K]
-extern fn bx_table_leaving[K: Key, V](t: Channel[Slot[V]], most: Int) -> List[K]
-extern fn bx_table_limit[V](t: Channel[Slot[V]], entries: Int, chances: Int)
-extern fn bx_table_news[V](t: Channel[Slot[V]]) -> Bool
-extern fn bx_table_alarm[V](t: Channel[Slot[V]])
-extern fn bx_table_claim[K: Key, V](t: Channel[Slot[V]], key: K, who: Slot[Process], ms: Int) -> Int
-extern fn bx_table_claimed[K: Key, V](t: Channel[Slot[V]], key: K) -> Slot[Process]?
-extern fn bx_table_count[V](t: Channel[Slot[V]], what: Int) -> Int
+extern fn bx_number_new(first: Int) -> Channel[Int]
+extern fn bx_number_get(n: Channel[Int]) -> Int
+extern fn bx_number_set(n: Channel[Int], to: Int) -> Int
+extern fn bx_number_add(n: Channel[Int], more: Int) -> Int
+extern fn bx_number_swap(n: Channel[Int], was: Int, now: Int) -> Bool
+extern fn bx_table_new[V]() -> Channel[Found[V]]
+extern fn bx_table_kind[K: Key, V](t: Channel[Found[V]], keys: Map[K, Bool])
+extern fn bx_table_get[K: Key, V](t: Channel[Found[V]], key: K) -> V?
+extern fn bx_table_peek[K: Key, V](t: Channel[Found[V]], key: K) -> V?
+extern fn bx_table_find[K: Key, V](t: Channel[Found[V]], key: K, quiet: Bool) -> Found[V]?
+extern fn bx_table_version[K: Key, V](t: Channel[Found[V]], key: K) -> Int
+extern fn bx_table_ends[K: Key, V](t: Channel[Found[V]], key: K) -> Int
+extern fn bx_table_touch[K: Key, V](t: Channel[Found[V]], key: K, ms: Int, idle: Int, fresh: Int) -> Bool
+extern fn bx_table_follow[V](t: Channel[Found[V]])
+extern fn bx_table_aside[V](t: Channel[Found[V]]) -> Int
+extern fn bx_table_aside_why[V](t: Channel[Found[V]], id: Int) -> Int
+extern fn bx_table_aside_key[K: Key, V](t: Channel[Found[V]], id: Int) -> K?
+extern fn bx_table_aside_take[V](t: Channel[Found[V]], id: Int) -> Found[V]?
+extern fn bx_table_has[K: Key, V](t: Channel[Found[V]], key: K) -> Bool
+extern fn bx_table_put[K: Key, V](t: Channel[Found[V]], key: K, slot: Found[V], ms: Int, idle: Int, fresh: Int) -> Int
+extern fn bx_table_pull[K: Key, V](t: Channel[Found[V]], key: K, was: Int) -> V?
+extern fn bx_table_forget[K: Key, V](t: Channel[Found[V]], key: K, was: Int) -> Bool
+extern fn bx_table_reads[K: Key, V](t: Channel[Found[V]], key: K) -> Int
+extern fn bx_table_clean[V](t: Channel[Found[V]], all: Bool) -> Int
+extern fn bx_table_keys[K: Key, V](t: Channel[Found[V]]) -> List[K]
+extern fn bx_table_leaving[K: Key, V](t: Channel[Found[V]], most: Int) -> List[K]
+extern fn bx_table_limit[V](t: Channel[Found[V]], entries: Int, chances: Int)
+extern fn bx_table_news[V](t: Channel[Found[V]]) -> Bool
+extern fn bx_table_alarm[V](t: Channel[Found[V]])
+extern fn bx_table_claim[K: Key, V](t: Channel[Found[V]], key: K, who: Found[Process], ms: Int) -> Int
+extern fn bx_table_claimed[K: Key, V](t: Channel[Found[V]], key: K) -> Found[Process]?
+extern fn bx_table_count[V](t: Channel[Found[V]], what: Int) -> Int
 
-// A value, and which write put it there. Each write of a key has a higher
+// What a table keeps, and gives: a value, and which write put it there. Each write of a key has a higher
 // version than the ones before, also when the key was taken out in between.
 type Found[V] {
   value: V
   version: Int
   old: Bool // older than its Life.fresh
-}
-
-// What the table keeps. In what it gives, a version below 0 marks an old value.
-// In what it's given, the version is the one to write over: see bx_table_put.
-private type Slot[V] {
-  value: V
-  version: Int = 0
 }
 
 // An entry that a write took out: see `follow`.
@@ -102,7 +100,7 @@ type Reads {
 
 // A copy of a Table leads to the same entries.
 type Table[K: Key, V] {
-  inner: Channel[Slot[V]]
+  inner: Channel[Found[V]]
 
   // The value of `key`, if there's one.
   fn get(self, key: K) -> V? {
@@ -120,7 +118,7 @@ type Table[K: Key, V] {
 
   // Writes a value, over the one that's there.
   fn put(self, key: K, value: V) {
-    let _ = write(self.inner, key, Slot(value, -1), 0, 0, 0)
+    let _ = write(self.inner, key, Found(value, -1, false), 0, 0, 0)
   }
 
   // Writes a value that is gone after `ms` milliseconds.
@@ -136,7 +134,7 @@ type Table[K: Key, V] {
   // Writes a value only if `key` has none. Did it? Of several processes that
   // try at once, one gets `true`.
   fn add(self, key: K, value: V) -> Bool {
-    write(self.inner, key, Slot(value, 0), 0, 0, 0) > 0
+    write(self.inner, key, Found(value, 0, false), 0, 0, 0) > 0
   }
 
   /*
@@ -163,7 +161,7 @@ type Table[K: Key, V] {
       }
       match change(old) {
         some(v) -> {
-          if write(self.inner, key, Slot(v, was), 0, 0, 0) > 0 {
+          if write(self.inner, key, Found(v, was, false), 0, 0, 0) > 0 {
             return v
           }
         }
@@ -226,12 +224,12 @@ type Table[K: Key, V] {
 
   // As `get`, with the version, and whether it's old.
   fn find(self, key: K) -> Found[V]? {
-    found(bx_table_find(self.inner, key, false))
+    bx_table_find(self.inner, key, false)
   }
 
   // As `find`, without counting as a read.
   fn look(self, key: K) -> Found[V]? {
-    found(bx_table_find(self.inner, key, true))
+    bx_table_find(self.inner, key, true)
   }
 
   // The version of an entry, 0 when there's none.
@@ -251,12 +249,12 @@ type Table[K: Key, V] {
   // Writes only over the version `was`. 0: only if there's none; -1: over
   // anything. Gives the new version, or 0 when it wrote nothing.
   fn write(self, key: K, value: V, life: Life, was: Int) -> Int {
-    write(self.inner, key, Slot(value, was), length(life.ms), length(life.idle), length(life.fresh))
+    write(self.inner, key, Found(value, was, false), length(life.ms), length(life.idle), length(life.fresh))
   }
 
   // The same over an entry of version `was`, whose ends stay as they are.
   fn swap(self, key: K, value: V, was: Int) -> Int {
-    was < 1 ? 0 : write(self.inner, key, Slot(value, was), -1, 0, 0)
+    was < 1 ? 0 : write(self.inner, key, Found(value, was, false), -1, 0, 0)
   }
 
   // Gives an entry other ends, from now on. Was it there?
@@ -374,12 +372,12 @@ type Table[K: Key, V] {
     `clear` end it.
   */
   fn claim(self, key: K, who: Process, ms: Int) -> Int {
-    let version = bx_table_claim(self.inner, key, Slot(who), length(ms))
+    let version = bx_table_claim(self.inner, key, Found(who, 0, false), length(ms))
     if version >= 0 {
       return version
     }
     bx_table_kind(self.inner, {key: true})
-    bx_table_claim(self.inner, key, Slot(who), ms)
+    bx_table_claim(self.inner, key, Found(who, 0, false), ms)
   }
 
   // Who computes `key` now. From here on `fill` says that somebody waits.
@@ -395,7 +393,7 @@ type Table[K: Key, V] {
     if claim < 1 {
       return Filled(0, false)
     }
-    let version = bx_table_put(self.inner, key, Slot(value, claim), length(life.ms), length(life.idle), length(life.fresh))
+    let version = bx_table_put(self.inner, key, Found(value, claim, false), length(life.ms), length(life.idle), length(life.fresh))
     version < 0 ? Filled(-1 - version, true) : Filled(version, false)
   }
 }
@@ -403,27 +401,56 @@ type Table[K: Key, V] {
 // A new table, empty. Write its type where you keep it:
 // `let prices: shared.Table[String, Int] = shared.table()`.
 fn table[K: Key, V]() -> Table[K, V] {
-  let inner: Channel[Slot[V]] = bx_table_new()
+  let inner: Channel[Found[V]] = bx_table_new()
   Table(inner)
 }
 
-private fn size(version: Int) -> Int {
-  version < 0 ? -version : version
+/*
+  One number that every process reads and changes, without waiting for anybody:
+  a counter, a total, a number to give out.
+
+    let sold = shared.number(0)
+    spawn sell(sold)      // the same number, not a copy
+    sold.add(1)           // the new value
+*/
+type Number {
+  inner: Channel[Int]
+
+  fn get(self) -> Int {
+    bx_number_get(self.inner)
+  }
+
+  // Makes it `n`, and gives what it was.
+  @ignorable
+  fn set(self, n: Int) -> Int {
+    bx_number_set(self.inner, n)
+  }
+
+  // Adds `n` (below 0: takes away), and gives the new value. No other
+  // process's change is lost.
+  @ignorable
+  fn add(self, n: Int) -> Int {
+    bx_number_add(self.inner, n)
+  }
+
+  // Makes it `now` only if it's still `was`. Did it? When it says no, somebody
+  // changed it meanwhile: read it again, and calculate again.
+  fn swap(self, was: Int, now: Int) -> Bool {
+    bx_number_swap(self.inner, was, now)
+  }
 }
 
-private fn found[V](slot: Slot[V]?) -> Found[V]? {
-  match slot {
-    some(x) -> Found(x.value, size(x.version), x.version < 0)
-    none -> none
-  }
+// A new shared number.
+fn number(first: Int) -> Number {
+  Number(bx_number_new(first))
 }
 
 // Writes an entry over the version in `found` (see bx_table_put). The table's first
 // write also tells it whether keys are texts.
 private fn write[K: Key, V](
-  t: Channel[Slot[V]],
+  t: Channel[Found[V]],
   key: K,
-  found: Slot[V],
+  found: Found[V],
   ms: Int,
   idle: Int,
   fresh: Int

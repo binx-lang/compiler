@@ -7645,6 +7645,39 @@ error: Priced has no field `total`
    = help: only your own types (declared with `type`) have fields
 ```
 
+### `Box` needs a type that implements `Shown`, but Own doesn't
+
+```binx
+interface Shown {
+  fn shown(self) -> String
+}
+
+type Own {
+  n: Int = 0
+}
+
+type Box[K: Shown] {
+  items: List[K] = []
+}
+
+type Shelf {
+  box: Box[Own] = Box()
+}
+
+fn main() {
+  print(Shelf().box.items.len())
+}
+```
+
+```text
+error: `Box` needs a type that implements `Shown`, but Own doesn't
+  --> app.bx:14:8
+   |
+14 |   box: Box[Own] = Box()
+   |        ^^^^^^^^
+   = help: say that it does, and give it the functions of `Shown`: `type Own implements Shown {`
+```
+
 ## Characters, numbers and strings
 
 ### invalid number

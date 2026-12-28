@@ -53,11 +53,12 @@ impl Item {
         (self.until != 0 && now >= self.until) || (self.idle != 0 && now - self.last >= self.idle)
     }
 
-    /// shared.Slot: the value and its version, below 0 when it's old.
+    /// shared.Found: the value, its version, and whether it's old.
     fn found(&self, old: bool) -> V {
         V::Struct(shared(vec![
             self.value.clone(),
-            V::Int(if old { -self.version } else { self.version }),
+            V::Int(self.version),
+            V::Bool(old),
         ]))
     }
 }
@@ -242,10 +243,10 @@ impl Table {
             "bx_table_has" => V::Bool(self.live(&args[1], now).is_some()),
             "bx_table_put" => {
                 let V::Struct(slot) = &args[2] else {
-                    unreachable!("checked: a shared.Slot")
+                    unreachable!("checked: a shared.Found")
                 };
                 let V::Int(was) = &slot[1] else {
-                    unreachable!("checked: a shared.Slot")
+                    unreachable!("checked: a shared.Found")
                 };
                 let (ms, was) = (int(3), *was);
                 let key = MKey::of(&args[1]);
@@ -307,7 +308,7 @@ impl Table {
             }
             "bx_table_claim" => {
                 let V::Struct(slot) = &args[2] else {
-                    unreachable!("checked: a shared.Slot")
+                    unreachable!("checked: a shared.Found")
                 };
                 let key = MKey::of(&args[1]);
                 if self.items.get(&key).is_some_and(|x| !x.ended(now)) {

@@ -46,7 +46,7 @@
 typedef struct Item {
     uint64_t hash;
     int64_t key;
-    BxStruct *slot;       // shared.Slot: the value and its version; a claim's: who
+    BxStruct *slot;       // shared.Found: the value and its version; a claim's: who
     int64_t until;        // ms: when it ends, 0 for never
     int64_t idle;         // ms without a reader after which it ends, 0 for never
     int64_t fresh;        // ms: from when it's old, 0 for never
@@ -282,13 +282,13 @@ static Item *live(const Table *t, const Shard *s, int64_t key, uint64_t h, int64
     return x;
 }
 
-// What a reader gets of an entry: the whole shared.Slot, or its value as an
-// optional (a number in a box of its own, or the value itself). `old` makes the
-// version of the copy negative (not the entry's: others may be copying it).
+// What a reader gets of an entry: the whole shared.Found, or its value as an
+// optional (a number in a box of its own, or the value itself). `old` is said in
+// the copy (not in the entry: others may be copying it).
 static void *copied(const Item *x, int whole, int old) {
     if (whole) {
         BxStruct *slot = bx_deep_copy(x->slot);
-        if (old) slot->f[1] = (void *)-(int64_t)slot->f[1];
+        slot->f[2] = (void *)(int64_t)old;
         return slot;
     }
     return bx_field_ref(x->slot->h.desc, 0) ? bx_deep_copy(x->slot->f[0]) : bx_box((int64_t)x->slot->f[0]);
@@ -330,7 +330,7 @@ void *bx_table_get(void *chan, int64_t key) { return look_up(chan, key, 0, 0); }
 // The same, without counting as a read.
 void *bx_table_peek(void *chan, int64_t key) { return look_up(chan, key, 1, 0); }
 
-// The same as a shared.Slot, with its version. `quiet`: it's no read.
+// The same as a shared.Found, with its version. `quiet`: it's no read.
 void *bx_table_find(void *chan, int64_t key, int64_t quiet) { return look_up(chan, key, quiet != 0, 1); }
 
 // The version of `key`, 0 when it isn't there. Copies nothing, and doesn't
@@ -459,7 +459,7 @@ int64_t bx_table_aside_why(void *chan, int64_t id) {
     return why;
 }
 
-// Takes entry `id` out of the line: its shared.Slot. NULL when another process took it.
+// Takes entry `id` out of the line: its shared.Found. NULL when another process took it.
 void *bx_table_aside_take(void *chan, int64_t id) {
     bx_sim_yield();
     Table *t = of(chan);
@@ -658,6 +658,61 @@ void bx_table_limit(void *chan, int64_t limit, int64_t chances) {
     while (full(t, 0) && evict(t)) {}
 }
 
+// Looks at so many slots of a locked shard for entries that have ended.
+static void tidy(Table *t, Shard *s, int slots, int64_t *now, Gone *gone) {
+    if (!s->timed && !s->claims) return;
+    if (!*now) *now = bx_time_now_ms();
+    for (int n = 0; n < slots; n++) {
+        s->look = (s->look + 1) & (s->cap - 1);
+        Item *y = s->at[s->look].x;
+        if (!y || !timed(y) || !ended(y, *now)) continue;
+        take_out(t, s, s->look);
+        if (s->lined && !y->claim) atomic_fetch_sub_explicit(&t->held, 1, memory_order_relaxed);
+        leaves(t, s, y, ENDED, gone);
+    }
+}
+
+// The write of bx_table_put, when it's a number over a number: the new one is
+// written where the old one is, and nothing is copied or freed. Gives what
+// bx_table_put gives, or -1 when it can't be done here.
+static int64_t in_place(Table *t, int refs, int64_t key, const BxStruct *slot, int64_t ms, int64_t idle, int64_t fresh) {
+    int64_t was = (int64_t)slot->f[1], i, now = 0;
+    uint64_t h = bx_hash_key(refs, key);
+    Shard *s = shard_of(t, h);
+    int64_t start = ms > 0 || idle || fresh ? bx_time_now_ms() : 0;
+    Gone gone = {.n = 0};
+    bx_lock(&s->lock);
+    Item *x = live(t, s, key, h, &i, &now);
+    // Who follows the table is told of the old value: it needs an entry.
+    if (!x || atomic_load_explicit(&t->follow, memory_order_acquire)) {
+        bx_unlock(&s->lock);
+        return -1;
+    }
+    if (was >= 0 && was != (int64_t)x->slot->f[1]) {
+        bx_unlock(&s->lock);
+        return 0;
+    }
+    int before = timed(x);
+    if (ms >= 0) lasts(x, start, ms, idle, fresh);
+    else x->last = now;
+    times(t, s, timed(x) - before);
+    int64_t version = s->version + SHARDS;
+    __atomic_store_n(&s->version, version, __ATOMIC_RELAXED);
+    x->slot->f[0] = slot->f[0];
+    x->slot->f[1] = (void *)version;
+    x->reads = 0;
+    if (s->lined && atomic_load_explicit(&t->chances, memory_order_relaxed)) {
+        line_out(s, x);
+        line_end(t, s, x);
+    }
+    // It adds no entry, so one slot is enough.
+    if (!now) now = start;
+    tidy(t, s, 1, &now, &gone);
+    bx_unlock(&s->lock);
+    let_go(s, &gone, refs);
+    return version;
+}
+
 // Writes a copy of `slot` under `key`, for `ms` (0: no end; -1: with the ends
 // of the entry it's written over), until nobody reads it for `idle` ms (0: no
 // such end), old after `fresh` ms (0: never). The version in `slot` says over
@@ -671,6 +726,10 @@ int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t id
     Table *t = of(chan);
     int refs = atomic_load_explicit(&t->keys, memory_order_relaxed);
     if (refs == UNTOLD) return -1;
+    if (was && plain(0, slot)) {
+        int64_t done = in_place(t, refs, key, slot, ms, idle, fresh);
+        if (done >= 0) return done;
+    }
     Item *x = item(t, refs, key, slot);
     int64_t now = 0;
     if (ms > 0 || idle || fresh) {
@@ -736,17 +795,7 @@ int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t id
     }
     if (there) leaves(t, s, there, old ? REPLACED : ENDED, &gone);
 
-    if (s->timed || s->claims) {
-        if (!now) now = bx_time_now_ms();
-        for (int n = 0; n < LOOK; n++) {
-            s->look = (s->look + 1) & (s->cap - 1);
-            Item *y = s->at[s->look].x;
-            if (!y || !timed(y) || !ended(y, now)) continue;
-            take_out(t, s, s->look);
-            if (s->lined && !y->claim) atomic_fetch_sub_explicit(&t->held, 1, memory_order_relaxed);
-            leaves(t, s, y, ENDED, &gone);
-        }
-    }
+    tidy(t, s, LOOK, &now, &gone);
     bx_unlock(&s->lock);
     let_go(s, &gone, refs);
     while (over && full(t, 0) && evict(t)) {} // two came at once
