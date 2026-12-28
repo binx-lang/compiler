@@ -824,6 +824,9 @@ impl<'a> Gen<'a> {
         self.body.push_str(":\n");
     }
 
+    /// A place in the code: `L`, what it's for, and a number of its own. What
+    /// it's for can't be a word that names data too (`Lcase7`): there the
+    /// number means something else, and some day both are 7.
     fn label(&mut self, prefix: &str) -> String {
         self.label_n += 1;
         format!("L{prefix}{}", self.label_n)
@@ -4397,7 +4400,7 @@ impl<'a> Gen<'a> {
                     self.place(&sent);
                     if gives {
                         // 2: taken, so there's nothing left to release here.
-                        let kept = self.label("kept");
+                        let kept = self.label("holds");
                         self.emit("cmp x0, #2");
                         self.emit(format!("b.ne {kept}"));
                         match from {
@@ -5674,7 +5677,7 @@ impl<'a> Gen<'a> {
             return Vec::new();
         }
 
-        let to: Vec<String> = arms.iter().map(|_| self.label("case")).collect();
+        let to: Vec<String> = arms.iter().map(|_| self.label("is")).collect();
         self.load_slot(h);
         if texts.is_empty() {
             let numbers: Vec<(i64, usize)> = numbers.into_iter().collect();
@@ -7186,5 +7189,31 @@ fn dump_opaque_name(t: &Type) -> &'static str {
         Type::Proc => "<process>",
         Type::Func(..) => "<function>",
         _ => "<value>",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// The words after `before` in the source, up to `after`.
+    fn words(before: &str, after: char) -> BTreeSet<&'static str> {
+        let code = include_str!("codegen.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        code.split(before)
+            .skip(1)
+            .filter_map(|rest| rest.split(after).next())
+            .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase()))
+            .collect()
+    }
+
+    /// A big program had enum case 36 and jump 36, both `Lcase36`.
+    #[test]
+    fn places_and_data_never_share_a_name() {
+        let places = words("label(\"", '"');
+        let data = words("L", '{');
+        assert!(places.contains("mend") && data.contains("case"), "{data:?}");
+        let both: Vec<_> = places.intersection(&data).collect();
+        assert!(both.is_empty(), "used for a place and for data: {both:?}");
     }
 }
