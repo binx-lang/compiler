@@ -8994,6 +8994,94 @@ error: a mark's value can't be called `columns`
   = help: `Self.columns` is already something of the marked type: pick another name
 ```
 
+### "sise" isn't a Kind
+
+```binx
+enum Kind {
+  Size = "size"
+  Plain = "plain"
+}
+
+#[Mark]
+type Option {
+  kind: Kind = "plain"
+}
+
+#[Option(kind: "sise")]
+type Serve {
+  width: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: "sise" isn't a Kind
+  --> app.bx:11:16
+   |
+11 | #[Option(kind: "sise")]
+   |                ^^^^^^
+   = help: did you mean "size"?
+```
+
+### `kind` needs the text of a Kind here
+
+```binx
+enum Kind {
+  Size = "size"
+  Plain = "plain"
+}
+
+#[Mark]
+type Option {
+  kind: Kind = "plain"
+}
+
+#[Option(kind: 5)]
+type Serve {
+  width: Int
+}
+
+fn main() {
+}
+```
+
+```text
+error: `kind` needs the text of a Kind here
+  --> app.bx:11:16
+   |
+11 | #[Option(kind: 5)]
+   |                ^
+   = help: write it in quotes: it can be "size", "plain"
+```
+
+### a mark can't hold a Card
+
+```binx
+enum Card {
+  Visa(last: String)
+  Cash
+}
+
+#[Mark]
+type Pays {
+  with: Card
+}
+
+fn main() {
+}
+```
+
+```text
+error: a mark can't hold a Card
+ --> app.bx:8:9
+  |
+8 |   with: Card
+  |         ^^^^
+  = help: its values are fixed when the program compiles: String, Int, Float, Decimal, Bool, an enum whose cases have no fields, a List of them, or optional (`String?`)
+```
+
 ### a mark can't hold a Map[String, Int]
 
 ```binx
@@ -9012,7 +9100,7 @@ error: a mark can't hold a Map[String, Int]
   |
 3 |   sizes: Map[String, Int]
   |          ^^^^^^^^^^^^^^^^
-  = help: its values are fixed when the program compiles: String, Int, Float, Decimal, Bool, a List of them, or optional (`String?`)
+  = help: its values are fixed when the program compiles: String, Int, Float, Decimal, Bool, an enum whose cases have no fields, a List of them, or optional (`String?`)
 ```
 
 ### `Self` has no `tabel`
