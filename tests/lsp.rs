@@ -1620,6 +1620,35 @@ fn an_enums_cases_where_one_is_expected() {
     assert_eq!(labels(&r, false), Vec::<String>::new(), "{r}");
 }
 
+/// An enum imported by its name: its cases keep the file's name.
+#[test]
+fn an_enum_imported_by_its_name() {
+    let files = [
+        ("kit.bx", "enum Quotes {\n  Double\n  Single\n}\n"),
+        ("models/status.bx", "enum Status {\n  Draft\n  Paid\n}\n"),
+    ];
+    let good = r#"import kit.{Quotes}
+import models.{Status}
+
+fn shown(q: Quotes, s: Status) -> Bool {
+  q == kit.Double and s == status.Paid
+}
+
+fn main() {
+  // here
+  print("{shown(kit.Single, status.Draft)}")
+}
+"#;
+    let mut t = Typing::start("by-name", &files, good);
+    assert_eq!(t.first("shown(|"), ["kit.Double", "kit.Single"]);
+    assert_eq!(
+        t.first("shown(kit.Double, |"),
+        ["status.Draft", "status.Paid"]
+    );
+    assert_eq!(t.first("shown(kit.|"), ["Double", "Single"]);
+    assert_eq!(t.first("let q: Quotes = |"), ["kit.Double", "kit.Single"]);
+}
+
 /// After `inflect.`: the cases of its enums too, those it offers from
 /// another file included. After a call: what it gives.
 #[test]

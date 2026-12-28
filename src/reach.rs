@@ -371,17 +371,15 @@ impl<'p> Reach<'_, 'p> {
         if let Some((_, real)) = self.imports().find(|(m, _)| *m == name) {
             return Some(What::Module(real));
         }
+        // `import kit.{Quotes}`: the type by itself, and `kit.Double`.
         let listed = self.l.prog.named.get(&self.module).into_iter().flatten();
         for (n, from, _) in listed {
             let home = self.real(&self.module, from);
             if n == name {
                 return self.of_module(&home, name);
             }
-            // An enum that's imported brings its cases.
-            if let Some(What::Type(t)) = self.of_module(&home, n) {
-                if let Some(c) = case_named(t, name) {
-                    return Some(self.case(t, c));
-                }
+            if from == name {
+                return Some(What::Module(home));
             }
         }
         self.of_module(&self.module, name)
@@ -827,19 +825,20 @@ impl<'p> Reach<'_, 'p> {
 
     /// What this file writes before the cases of `t`: nothing, or `shop.`.
     fn written(&self, t: &TypeDecl) -> Option<String> {
-        let listed = self.l.prog.named.get(&self.module).into_iter().flatten();
-        let mut listed = listed.filter(|(n, ..)| *n == t.name);
         let its = |home: &str| match self.of_module(home, &t.name) {
             Some(What::Type(x)) => x.module == t.module,
             _ => false,
         };
-        if t.module == self.module || listed.any(|(_, m, _)| its(&self.real(&self.module, m))) {
+        // Its own, or one it exports.
+        if its(&self.module) {
             return Some(String::new());
         }
         if t.private {
             return None;
         }
-        let from = self.imports().find(|(_, real)| its(real));
+        let listed = self.l.prog.named.get(&self.module).into_iter().flatten();
+        let listed = listed.map(|(_, m, _)| (m.as_str(), self.real(&self.module, m)));
+        let from = self.imports().chain(listed).find(|(_, real)| its(real));
         from.map(|(m, _)| format!("{m}."))
     }
 }

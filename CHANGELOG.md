@@ -7,6 +7,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Language
 
 - **The editor offers what fits where you're writing** ([docs](docs/editors.md#what-fits-there)): inside `inflect.language(` the cases of its enum come first, as `inflect.PtBR`; also in lists, fields, comparisons, `match`, and for the fields of a type being made. After `inflect.` the cases of its enums weren't offered at all, and after a call (`http.routes().`) nothing was.
+- A case of another file's enum written without that file's name (`Double` for `kit.Double`) gets a help line that says what to write; it said to declare it with `let`.
 - **Help with the call you're writing** ([docs](docs/editors.md)): the editor shows what a function takes, which value comes next, and its documentation.
 - **Comparing two values of an enum is up to 14 times faster** ([docs](docs/language.md#enums)): `order.status == Paid` called a function and is now one comparison of two numbers, when no case holds anything or the one named doesn't. Such values are no longer counted either, which makes `match` about twice as fast, and a literal passed along no longer calls the runtime.
 - **`export parts.message.{Message}`** ([docs](docs/language.md#offering-a-name-from-an-inner-file-export)): a file offers names of its project's other files as its own, so people write `mail.Message` whatever file declares it. A package could offer only what its main file declared, and that file grew to thousands of lines.

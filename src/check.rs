@@ -2958,6 +2958,19 @@ impl Checker {
         matches!(t, Type::Enum(eid) if !self.enums[*eid].texts.is_empty())
     }
 
+    /// How this file writes the case `case` of an enum of `home`: `Paid`, or
+    /// `shop.Paid`. `None` when it doesn't import that file.
+    fn case_here(&self, home: &str, case: &str) -> Option<String> {
+        if home == self.module {
+            return Some(case.to_string());
+        }
+        let mut names = self.imports.get(&self.module)?.iter();
+        let its = |m: &&String| {
+            !m.contains(generics::UNSHOWN) && self.import_target(m).as_deref() == Some(home)
+        };
+        names.find(its).map(|m| format!("{m}.{case}"))
+    }
+
     /// Help for the text `e` where the enum `eid` is wanted: the case it is,
     /// or how to read one.
     fn from_text_help(&self, eid: usize, e: &Expr) -> String {
@@ -2968,8 +2981,8 @@ impl Checker {
         };
         let name = self.tn(&Type::Enum(eid));
         if let Some(i) = its {
-            let of = name.rsplit_once('.').map(|(m, _)| m);
-            let case = qualify(of.unwrap_or(""), &self.structs[en.cases[i]].name);
+            let case = bare(&self.structs[en.cases[i]].name);
+            let case = self.case_here(&en.module, case).unwrap_or(case.into());
             return format!("write the case itself: `{case}`");
         }
         let x = short_text(e).unwrap_or_else(|| "text".into());
@@ -6057,9 +6070,17 @@ impl Checker {
                             Diag::new(format!("`{name}` is not a BinX name"), e.span).help(help)
                         );
                     }
-                    let help = match did_you_mean(name, locals.iter().map(String::as_str)) {
-                        Some(close) => format!("did you mean `{close}`?"),
-                        None => format!("declare it before using it: `let {name} = ...`"),
+                    // `Paid`, a case of an enum of another file.
+                    let mut cases = self.enums.iter().filter_map(|e| {
+                        let its = |&&s: &&usize| bare(&self.structs[s].name) == name;
+                        e.cases.iter().find(its)?;
+                        self.case_here(&e.module, name)
+                    });
+                    let close = did_you_mean(name, locals.iter().map(String::as_str));
+                    let help = match (cases.next(), close) {
+                        (Some(case), _) => format!("write `{case}`"),
+                        (None, Some(close)) => format!("did you mean `{close}`?"),
+                        (None, None) => format!("declare it before using it: `let {name} = ...`"),
                     };
                     return Err(Diag::new(format!("`{name}` is not declared"), e.span).help(help));
                 }
@@ -8162,10 +8183,8 @@ impl Checker {
         if let Type::Enum(eid) = t {
             let cases = &self.enums[*eid].cases;
             if cases.iter().any(|&s| bare(&self.structs[s].name) == name) {
-                let written = match shown.rsplit_once('.') {
-                    Some((m, _)) => format!("{m}.{name}"),
-                    None => name.to_string(),
-                };
+                let written = self.case_here(&self.enums[*eid].module, name);
+                let written = written.unwrap_or(name.to_string());
                 return Err(
                     Diag::new(format!("a case is written without `{shown}.`"), span)
                         .help(format!("write `{written}`")),
