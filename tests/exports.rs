@@ -520,3 +520,105 @@ fn the_formatter_and_the_upgrade_know_the_line() {
     let (ok, said) = d.binx(".", "1", &["upgrade"]);
     assert!(ok, "{said}");
 }
+
+/// `providers/mailgun.bx` offers `mailgun(...)`: with parentheses it's the
+/// function, before a dot the file. In the door, in another inner file and
+/// for the people who import the package.
+#[test]
+fn a_function_may_have_its_files_name() {
+    let d = Dir::new(&[
+        ("post/binx.json", r#"{"name": "post"}"#),
+        (
+            "post/post.bx",
+            "export providers.mailgun.{Kind, Mailer, mailgun}\n\n\
+             fn both() -> Int { mailgun(1).n + mailgun.LIMIT + mailgun.mailgun(2).n }\n\n\
+             fn slow() -> Mailer { mailgun.Mailer(9, kind: mailgun.Slow) }\n",
+        ),
+        (
+            "post/providers/mailgun.bx",
+            "import providers.other.{twice}\n\nlet LIMIT = 10\n\n\
+             enum Kind {\n  Fast = \"fast\"\n  Slow = \"slow\"\n}\n\n\
+             type Mailer {\n  n: Int\n  kind: Kind = Fast\n}\n\n\
+             fn mailgun(n: Int) -> Mailer { Mailer(twice(n)) }\n",
+        ),
+        (
+            "post/providers/other.bx",
+            "import providers.mailgun.{Mailer, mailgun}\n\n\
+             fn twice(n: Int) -> Int { n * 2 }\n\n\
+             fn made(ns: List[Int], how: fn(Int) -> Mailer) -> Int {\n  var sum = 0\n  \
+             for n in ns {\n    sum += how(n).n\n  }\n  sum\n}\n\n\
+             fn all() -> Int { made([1, 2], mailgun) + mailgun.LIMIT + mailgun(3).n }\n",
+        ),
+        (
+            "post/tests/post_test.bx",
+            "import post\nimport providers.{other}\n\n\
+             fn test_all() {\n  assert_eq(other.all(), 22)\n  assert_eq(post.both(), 16)\n}\n",
+        ),
+        (
+            "shop/binx.json",
+            r#"{"name": "shop", "dependencies": {"post": "../post"}}"#,
+        ),
+        (
+            "shop/shop.bx",
+            "import post.{mailgun}\n\nfn main() {\n  \
+             print(\"{mailgun(4).n} {post.both()} {post.slow().kind} {post.mailgun(5).kind == post.Fast}\")\n}\n",
+        ),
+    ]);
+    for llvm in ["1", "0"] {
+        let (ok, said) = d.binx("shop", llvm, &["run", "shop.bx"]);
+        assert!(ok && said.contains("8 16 slow true"), "{said}");
+    }
+    let (ok, said) = d.binx("post", "1", &["test", "tests"]);
+    assert!(ok && said.contains("1 passed"), "{said}");
+
+    // A value isn't called, so `prices.` could be either: still refused.
+    d.write(
+        "post/providers/prices.bx",
+        "let prices = {\"latte\": 525}\n",
+    );
+    d.write(
+        "post/wrong.bx",
+        "import providers.prices.{prices}\n\nfn main() { print(\"{prices.len()}\") }\n",
+    );
+    let (ok, said) = d.binx("post", "1", &["check", "wrong.bx"]);
+    let want = "`prices` is the name of a module imported here";
+    assert!(!ok && said.contains(want), "{said}");
+}
+
+/// `import kit.{Quotes}` and then only `kit.Double`: that uses `Quotes`,
+/// and it's what the compiler says to write.
+#[test]
+fn a_case_uses_the_enum_that_was_listed() {
+    let d = Dir::new(&[
+        (
+            "kit.bx",
+            "enum Quotes {\n  Single\n  Double\n}\n\nenum Size {\n  Big(n: Int)\n  Small\n}\n\n\
+             fn quoted(q: Quotes, s: Size) -> Int {\n  \
+             if q == Double and s == Small { 1 } else { 0 }\n}\n",
+        ),
+        (
+            "main.bx",
+            "import kit.{Quotes, Size, quoted}\n\nfn main() {\n  \
+             print(\"{quoted(kit.Double, kit.Small)} {quoted(kit.Single, kit.Big(3))}\")\n}\n",
+        ),
+    ]);
+    let (ok, said) = d.binx(".", "1", &["run", "main.bx"]);
+    assert!(ok && said.contains("1 0"), "{said}");
+    d.write(
+        "main.bx",
+        "import kit.{Quotes, Size, quoted}\n\nfn main() {\n  \
+         print(\"{quoted(kit.Double, kit.Small)}\")\n}\n",
+    );
+    let (ok, said) = d.check("main.bx");
+    assert!(ok, "{said}");
+    d.write(
+        "main.bx",
+        "import kit.{Quotes, Size}\n\nfn main() {\n  let _ = kit.Double\n}\n",
+    );
+    let (ok, said) = d.check("main.bx");
+    assert!(
+        !ok && said.contains("`Size` is imported but never used"),
+        "{said}"
+    );
+    assert!(!said.contains("`Quotes` is imported"), "{said}");
+}

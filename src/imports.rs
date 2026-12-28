@@ -459,8 +459,11 @@ pub fn named(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
             if declared(prog, &global, name).is_none() {
                 return Err(not_in(prog, &global, written, name, *span));
             }
-            // Once it's known to be in the module, so the advice holds.
-            if prog.imports.get(&module).is_some_and(|i| i.contains(name)) {
+            // Once it's known to be in the module, so the advice holds. A
+            // function may have its own file's name: `mailgun(...)` is the
+            // function, and `mailgun.` the file.
+            let own = name == written && declared(prog, &global, name) == Some("a function");
+            if !own && prog.imports.get(&module).is_some_and(|i| i.contains(name)) {
                 return Err(Diag::new(
                     format!("`{name}` is the name of a module imported here"),
                     *span,
@@ -591,6 +594,35 @@ fn rewrite(
     next_id: &mut usize,
 ) -> HashSet<String> {
     let used = std::cell::RefCell::new(HashSet::new());
+    // `kit.Double` uses the `Quotes` of `import kit.{Quotes}`: its cases are
+    // written so. By the file as written, and the case.
+    let mut cases: HashMap<(String, String), String> = HashMap::new();
+    for (name, written) in names {
+        let global = prog.aliases.get(module).and_then(|a| a.get(written));
+        let global = global.unwrap_or(written);
+        let listed = |t: &&crate::ast::TypeDecl| t.module == *global && t.name == *name;
+        for c in prog
+            .types
+            .iter()
+            .filter(listed)
+            .flat_map(|t| &t.cases)
+            .flatten()
+        {
+            cases.insert((written.clone(), c.name.clone()), name.clone());
+        }
+    }
+    let case_used = |before: &Expr, case: &str| {
+        let ExprKind::Var(file) = &before.kind else {
+            return;
+        };
+        if let Some(name) = cases.get(&(file.clone(), case.to_string())) {
+            used.borrow_mut().insert(name.clone());
+        }
+    };
+    // The names before a dot that are a file's, though a function is called
+    // the same. Outer expressions come first, so they're known in time.
+    let mut files: HashSet<usize> = HashSet::new();
+    let is_file = |e: &Expr| matches!(&e.kind, ExprKind::Var(n) if names.get(n) == Some(n));
     let mut fresh = |kind: ExprKind, span: Span| {
         let id = *next_id;
         *next_id += 1;
@@ -607,6 +639,7 @@ fn rewrite(
             // the editor finds the name under the cursor, not this.
             let at = Span::new(name_span.start, name_span.start);
             let recv = fresh(ExprKind::Var(names[name.as_str()].clone()), at);
+            files.insert(recv.id);
             e.kind = ExprKind::Method {
                 recv: Box::new(recv),
                 name: std::mem::take(name),
@@ -614,10 +647,22 @@ fn rewrite(
                 args: std::mem::take(args),
             };
         }
-        ExprKind::Var(name) if names.contains_key(name.as_str()) => {
+        ExprKind::Method {
+            recv: before, name, ..
+        }
+        | ExprKind::Field {
+            base: before, name, ..
+        } => {
+            case_used(before, name);
+            if is_file(before) {
+                files.insert(before.id);
+            }
+        }
+        ExprKind::Var(name) if names.contains_key(name.as_str()) && !files.contains(&e.id) => {
             used.borrow_mut().insert(name.clone());
             let at = Span::new(e.span.start, e.span.start);
             let base = fresh(ExprKind::Var(names[name.as_str()].clone()), at);
+            files.insert(base.id);
             e.kind = ExprKind::Field {
                 base: Box::new(base),
                 name: std::mem::take(name),
