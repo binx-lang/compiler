@@ -1767,7 +1767,7 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 | `z.date_in(y, m, d)`, `z.date_time_in(y, m, d, h, min, s)` | The first moment of a day, or a local date and time, in a zone: `montreal.date_time_in(2026, 12, 17, 9, 30, 0)` |
 | `t.zone_name()`, `t.zone_abbr()`, `t.is_dst()` | `"America/Montreal"`, `"EST"` or `"EDT"`, and whether daylight saving time is in effect |
 
-Around a daylight saving change, a local time that doesn't exist (2:30 on the night clocks jump to 3:00) or that happens twice (1:30 on the night they go back) is resolved exactly as Go does. `t.add_days(1)` keeps the time of day across the change (that day lasts 23 or 25 hours), while `t.add(time.hours(24))` adds exactly 24 hours.
+Around a daylight saving change, the rule is the same in every zone: a local time that doesn't exist (2:30 on the night clocks jump to 3:00) moves forward by the jump, to 3:30, and one that happens twice (1:30 on the night they go back) is the first of the two. Python, Java and JavaScript's Temporal do the same; Go promises neither. `t.add_days(1)` keeps the time of day across the change (that day lasts 23 or 25 hours), while `t.add(time.hours(24))` adds exactly 24 hours.
 
 **The edges of a day or an hour are real moments, and `t` is always between them.** `start_of_day()` is the first moment of the day: 1:00 on a day whose midnight the clocks skipped (São Paulo, 4 November 2018), and the first of two midnights when they went back over it (Havana). `start_of_hour()`, `end_of_hour()` and `truncate` with less than a day stay in the hour `t` is in: in Montreal on 1 November 2026, the second 1:45 (`-05:00`) starts its hour at the second 1:00.
 
