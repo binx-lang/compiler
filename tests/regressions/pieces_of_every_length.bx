@@ -1,0 +1,32 @@
+// Pieces of 0 to 40 bytes are copied in ways that depend on their length:
+// each one, whole, between the two others.
+fn main() {
+  let long = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ"
+  var wrong = 0
+  for a in 0..41 {
+    for b in 0..41 {
+      let one = long.slice(0, a)
+      let two = long.slice(46 - b, 46)
+      let joined = "{one}|{two}|{one}"
+      let added = one + two
+      if joined.len() != a * 2 + b + 2 or added.len() != a + b {
+        wrong++
+      }
+      for i in 0..a {
+        if joined.byte(i) != long.byte(i) or joined.byte(a + b + 2 + i) != long.byte(i) or added.byte(i) != long.byte(i) {
+          wrong++
+        }
+      }
+      for i in 0..b {
+        if joined.byte(a + 1 + i) != long.byte(46 - b + i) or added.byte(a + i) != long.byte(46 - b + i) {
+          wrong++
+        }
+      }
+      if joined.byte(a) != 124 or joined.byte(a + 1 + b) != 124 {
+        wrong++
+      }
+    }
+  }
+  print("{wrong} wrong")
+  print("{long.slice(0, 1)},{long.slice(0, 2)},{long.slice(0, 3)},{long.slice(0, 7)},{long.slice(0, 16)},{long.slice(0, 17)}")
+}

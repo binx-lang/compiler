@@ -1,0 +1,121 @@
+// The same results, shown: with the `ok` around the value, though it has no
+// box in memory.
+type Order implements Priced {
+  id: Int
+  city: String = "Laval"
+
+  fn price(self) -> Int {
+    self.id * 100
+  }
+}
+
+enum Status {
+  Paid = "paid"
+  Sent = "sent"
+}
+
+enum Shape {
+  Circle(r: Int)
+  Point
+}
+
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Kept {
+  last: Order!
+  all: List[String!]
+}
+
+fn check(n: Int) -> ! {
+  if n < 0 {
+    return Invalid("{n} is below 0")
+  }
+}
+
+fn order(n: Int) -> Order! {
+  check(n)
+  Order(n)
+}
+
+fn text(n: Int) -> String! {
+  check(n)
+  n == 0 ? "" : "text {n}"
+}
+
+fn list(n: Int) -> List[Int]! {
+  check(n)
+  var out: List[Int] = []
+  for i in 0..n {
+    out.push(i)
+  }
+  out
+}
+
+fn map(n: Int) -> Map[String, Int]! {
+  check(n)
+  { "n": n }
+}
+
+fn bytes(n: Int) -> Bytes! {
+  check(n)
+  "b{n}".to_bytes()
+}
+
+fn status(n: Int) -> Status! {
+  check(n)
+  n == 1 ? Paid : Sent
+}
+
+fn shape(n: Int) -> Shape! {
+  check(n)
+  n == 0 ? Point : Circle(n)
+}
+
+fn priced(n: Int) -> Priced! {
+  check(n)
+  Order(n)
+}
+
+fn maybe(n: Int) -> String?! {
+  check(n)
+  if n == 0 {
+    return none
+  }
+  "maybe {n}"
+}
+
+fn exact(n: Int) -> Decimal! {
+  check(n)
+  n.to_decimal() / 4
+}
+
+fn whole(n: Int) -> Int! {
+  check(n)
+  n * 2
+}
+
+fn show(n: Int) {
+  dump(order(n))
+  dump(text(n))
+  dump(list(n))
+  dump(map(n))
+  dump(status(n))
+  dump(shape(n))
+  dump(maybe(n))
+  dump(exact(n))
+  dump(whole(n))
+  dump(check(n))
+}
+
+fn keep() -> Kept {
+  Kept(last: order(6), all: [text(1), text(-1)])
+}
+
+fn main() {
+  show(2)
+  show(0)
+  show(-1)
+  dump(keep())
+}

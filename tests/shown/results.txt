@@ -1,0 +1,70 @@
+dump at results.bx:100
+  order(n) = ok { value: Order { id: 2, city: "Laval" } }
+dump at results.bx:101
+  text(n) = ok { value: "text 2" }
+dump at results.bx:102
+  list(n) = ok { value: [0, 1] }
+dump at results.bx:103
+  map(n) = ok { value: {"n": 2} }
+dump at results.bx:104
+  status(n) = ok { value: Sent }
+dump at results.bx:105
+  shape(n) = ok { value: Circle { r: 2 } }
+dump at results.bx:106
+  maybe(n) = ok { value: "maybe 2" }
+dump at results.bx:107
+  exact(n) = ok { value: 0.5 }
+dump at results.bx:108
+  whole(n) = ok { value: 4 }
+dump at results.bx:109
+  check(n) = ok
+dump at results.bx:100
+  order(n) = ok { value: Order { id: 0, city: "Laval" } }
+dump at results.bx:101
+  text(n) = ok { value: "" }
+dump at results.bx:102
+  list(n) = ok { value: [] }
+dump at results.bx:103
+  map(n) = ok { value: {"n": 0} }
+dump at results.bx:104
+  status(n) = ok { value: Sent }
+dump at results.bx:105
+  shape(n) = ok { value: Point }
+dump at results.bx:106
+  maybe(n) = ok { value: none }
+dump at results.bx:107
+  exact(n) = ok { value: 0 }
+dump at results.bx:108
+  whole(n) = ok { value: 0 }
+dump at results.bx:109
+  check(n) = ok
+dump at results.bx:100
+  order(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:101
+  text(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:102
+  list(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:103
+  map(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:104
+  status(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:105
+  shape(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:106
+  maybe(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:107
+  exact(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:108
+  whole(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:109
+  check(n) = err { error: Error { message: "-1 is below 0", kind: Invalid, fields: {} } }
+dump at results.bx:120
+  keep() = Kept {
+    last: ok { value: Order { id: 6, city: "Laval" } },
+    all: [
+      ok { value: "text 1" },
+      err {
+        error: Error { message: "-1 is below 0", kind: Invalid, fields: {} },
+      },
+    ],
+  }

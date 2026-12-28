@@ -27,6 +27,7 @@ extern fn bx_table_ends[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
 extern fn bx_table_touch[K: Key, V](t: Channel[Slot[V]], key: K, ms: Int, idle: Int, fresh: Int) -> Bool
 extern fn bx_table_follow[V](t: Channel[Slot[V]])
 extern fn bx_table_aside[V](t: Channel[Slot[V]]) -> Int
+extern fn bx_table_aside_why[V](t: Channel[Slot[V]], id: Int) -> Int
 extern fn bx_table_aside_key[K: Key, V](t: Channel[Slot[V]], id: Int) -> K?
 extern fn bx_table_aside_take[V](t: Channel[Slot[V]], id: Int) -> Slot[V]?
 extern fn bx_table_has[K: Key, V](t: Channel[Slot[V]], key: K) -> Bool
@@ -36,6 +37,12 @@ extern fn bx_table_forget[K: Key, V](t: Channel[Slot[V]], key: K, was: Int) -> B
 extern fn bx_table_reads[K: Key, V](t: Channel[Slot[V]], key: K) -> Int
 extern fn bx_table_clean[V](t: Channel[Slot[V]], all: Bool) -> Int
 extern fn bx_table_keys[K: Key, V](t: Channel[Slot[V]]) -> List[K]
+extern fn bx_table_leaving[K: Key, V](t: Channel[Slot[V]], most: Int) -> List[K]
+extern fn bx_table_limit[V](t: Channel[Slot[V]], entries: Int, chances: Int)
+extern fn bx_table_news[V](t: Channel[Slot[V]]) -> Bool
+extern fn bx_table_alarm[V](t: Channel[Slot[V]])
+extern fn bx_table_claim[K: Key, V](t: Channel[Slot[V]], key: K, who: Slot[Process], ms: Int) -> Int
+extern fn bx_table_claimed[K: Key, V](t: Channel[Slot[V]], key: K) -> Slot[Process]?
 extern fn bx_table_count[V](t: Channel[Slot[V]], what: Int) -> Int
 
 // A value, and which write put it there. Each write of a key has a higher
@@ -58,7 +65,26 @@ type Left[K: Key, V] {
   key: K
   value: V
   version: Int
-  ended: Bool // its time was over; else another value was written over it
+  ended: Bool           // its time was over
+  evicted: Bool = false // the table was full; neither: another value was written over it
+}
+
+// What left on its own: see `gone`.
+type Gone {
+  evicted: Int // the table was full
+  ended: Int   // their time was over
+}
+
+// Who computes a value: see `claim`.
+type Claim {
+  who: Process
+  version: Int
+}
+
+// What `fill` did.
+type Filled {
+  version: Int // 0: the claim was over, and nothing is written
+  wanted: Bool // somebody asked `claimed` meanwhile
 }
 
 // How long an entry stays, in milliseconds (0: no such end).
@@ -251,15 +277,16 @@ type Table[K: Key, V] {
   }
 
   /*
-    From now on, the entries that a write takes out are kept for `left`: those
-    it's written over, and those that had ended. Somebody has to ask for them,
-    or they pile up until the table is gone.
+    From now on, the entries that leave on their own are kept for `left`: those
+    that are written over, that have ended (once a write or `clean` comes
+    across them), or that a `limit` takes out. Somebody has to ask for them, or
+    they pile up until the table is gone.
   */
   fn follow(self) {
     bx_table_follow(self.inner)
   }
 
-  // What writes took out since `follow`, the first one first. Each entry is
+  // What left since `follow`, the first one first. Each entry is
   // given once, however many processes ask.
   fn left(self) -> List[Left[K, V]] {
     var out: List[Left[K, V]] = []
@@ -268,10 +295,11 @@ type Table[K: Key, V] {
       if id == 0 {
         break
       }
+      let why = bx_table_aside_why(self.inner, id)
       let key: K? = bx_table_aside_key(self.inner, id)
       match key {
         some(k) -> match bx_table_aside_take(self.inner, id) {
-          some(x) -> out.push(Left(k, x.value, size(x.version), x.version < 0))
+          some(x) -> out.push(Left(k, x.value, x.version, why == 1, why == 2))
           none -> {} // another process was faster
         }
         none -> {}
@@ -288,6 +316,87 @@ type Table[K: Key, V] {
   // What all entries take in memory, in bytes.
   fn bytes(self) -> Int {
     bx_table_count(self.inner, 4)
+  }
+
+  /*
+    At most so many entries from now on (0: any number). When a new key needs
+    room, the entry that was written or read the longest ago leaves. Reads are
+    looked at only then: an entry whose turn it is and that was read since goes
+    to the end of the line, at most `chances` of them in a row. With 0 chances
+    the entry that came first leaves, whatever happened since.
+
+    Up to 4,096 entries it's the first of the whole table. In a bigger one it's
+    the first of a 64th part of it, the one with the new key: nearly the same,
+    and faster. Entries that were there before the first `limit` stand in line
+    in no order.
+  */
+  fn limit(self, entries: Int, chances: Int) {
+    bx_table_limit(self.inner, count(entries), count(chances))
+  }
+
+  // The keys that would leave first, at most `most` of them (0: all). It looks
+  // at all entries.
+  fn leaving(self, most: Int) -> List[K] {
+    bx_table_leaving(self.inner, count(most))
+  }
+
+  // How many entries left on their own since the table was made.
+  fn gone(self) -> Gone {
+    Gone(bx_table_count(self.inner, 5), bx_table_count(self.inner, 6))
+  }
+
+  /*
+    Whether somebody should look at the table: something is kept for `left`
+    where there was nothing, or an entry has a time where none had (`clean`
+    frees it). It says so once, to one process: ask after a write, and tell
+    the process that does the cleaning.
+  */
+  fn news(self) -> Bool {
+    bx_table_news(self.inner)
+  }
+
+  // From now on `news` says yes to everybody, each time: the process that
+  // looks after the table is about to end, for one.
+  fn alarm(self) {
+    bx_table_alarm(self.inner)
+  }
+
+  // How many entries have a time: while there are some, `clean` has work.
+  fn timed(self) -> Int {
+    bx_table_count(self.inner, 7)
+  }
+
+  /*
+    Says that `who` computes the value of `key`. Of several processes that try,
+    one gets the claim's version; the others 0, as when there's a value. After
+    `ms` another one may claim it. Nobody else sees a claim: for `get` and
+    `has` there's nothing. Whatever is written under the key, `forget` and
+    `clear` end it.
+  */
+  fn claim(self, key: K, who: Process, ms: Int) -> Int {
+    let version = bx_table_claim(self.inner, key, Slot(who), length(ms))
+    if version >= 0 {
+      return version
+    }
+    bx_table_kind(self.inner, {key: true})
+    bx_table_claim(self.inner, key, Slot(who), ms)
+  }
+
+  // Who computes `key` now. From here on `fill` says that somebody waits.
+  fn claimed(self, key: K) -> Claim? {
+    match bx_table_claimed(self.inner, key) {
+      some(x) -> Claim(x.value, x.version)
+      none -> none
+    }
+  }
+
+  // Writes the value of a claim, if it still counts.
+  fn fill(self, key: K, value: V, life: Life, claim: Int) -> Filled {
+    if claim < 1 {
+      return Filled(0, false)
+    }
+    let version = bx_table_put(self.inner, key, Slot(value, claim), length(life.ms), length(life.idle), length(life.fresh))
+    version < 0 ? Filled(-1 - version, true) : Filled(version, false)
   }
 }
 
@@ -320,8 +429,8 @@ private fn write[K: Key, V](
   fresh: Int
 ) -> Int {
   let version = bx_table_put(t, key, found, ms, idle, fresh)
-  if version >= 0 {
-    return version
+  if version != -1 {
+    return version < 0 ? -1 - version : version // over a claim: see `fill`
   }
   bx_table_kind(t, {key: true})
   bx_table_put(t, key, found, ms, idle, fresh)
@@ -333,4 +442,12 @@ private fn length(ms: Int) -> Int {
     panic("shared: an entry can't last {ms} ms")
   }
   ms
+}
+
+// A number of entries: 0 (all, or any number) or more.
+private fn count(n: Int) -> Int {
+  if n < 0 {
+    panic("shared: there can't be {n} entries")
+  }
+  n
 }

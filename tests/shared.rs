@@ -40,7 +40,7 @@ fn values_are_whole() {
         assert!(out.status.success(), "{}", text(&out.stderr));
         assert_eq!(
             text(&out.stdout),
-            "0 broken, 0 left, 0 bytes\n1000 tables\n",
+            "0 broken, 0 left, 0 bytes\n0 broken, true\n0 broken, true\n1000 tables\n",
             "{workers} cores"
         );
     }
@@ -84,6 +84,7 @@ fn what_a_table_refuses() {
 fn under_seeds() {
     seeds("updates_test");
     seeds("versions_test");
+    seeds("limit_test");
 }
 
 fn seeds(name: &str) {

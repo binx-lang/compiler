@@ -260,7 +260,7 @@ fn check(name: &str) {
     );
     assert_eq!(
         out(&o),
-        "0 broken, 0 left, 0 bytes\n1000 tables\n",
+        "0 broken, 0 left, 0 bytes\n0 broken, true\n0 broken, true\n1000 tables\n",
         "shared/busy, {name}"
     );
 
@@ -346,6 +346,7 @@ fn values_are_never_read_after_they_are_freed() {
             "regressions/deep_values",
             "regressions/form_values",
             "regressions/shared_table",
+            "regressions/shared_limit",
         ] {
             let exe = d.join("program");
             let source = tests.join(format!("{program}.bx"));

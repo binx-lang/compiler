@@ -584,6 +584,23 @@ dd at app.bx:21
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A result whose value has no box in memory is shown with its `ok` all the
+/// same, by every engine.
+#[test]
+fn dump_shows_the_ok_of_every_result() {
+    let d = std::path::Path::new("tests/shown");
+    let want = fs::read_to_string(d.join("results.txt")).unwrap();
+    for (cmd, llvm) in [("run", "1"), ("run", "0"), ("interp", "1")] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args([cmd, "results.bx"])
+            .current_dir(d)
+            .env("BINX_LLVM", llvm)
+            .output()
+            .unwrap();
+        assert_eq!(err(&o), want, "binx {cmd}, BINX_LLVM={llvm}");
+    }
+}
+
 /// `--like-c` (experimental): same results as a normal build, the
 /// note on stderr, and a clear message when a process runs out of its
 /// fixed stack (built without LLVM, which would turn the recursion into a loop).

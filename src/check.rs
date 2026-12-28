@@ -1024,6 +1024,36 @@ impl Checked {
         }
     }
 
+    /// Is `t` always an object, one that says what it is? Then the `ok` case
+    /// of `t!` is the value itself, with no box around it: whatever isn't
+    /// the `err` case went well (codegen.rs, `if_err`).
+    pub fn unboxed(&self, t: &Type) -> bool {
+        match t {
+            Type::Str | Type::Bytes | Type::Struct(_) | Type::List(_) | Type::Map(..) => true,
+            Type::Enum(eid) => !self.enums[*eid].cases.contains(&self.err_sid),
+            _ => false,
+        }
+    }
+
+    /// Is the case `sid` the `ok` of a result, holding something or not?
+    fn ok_of(&self, sid: usize) -> Option<Option<&Type>> {
+        let (eid, 0) = self.structs[sid].case_of? else {
+            return None;
+        };
+        let result = self.enums[eid].cases.get(1) == Some(&self.err_sid);
+        result.then(|| self.structs[sid].fields.first().map(|(_, t)| t))
+    }
+
+    /// Is it the `ok` of a value with no box around it?
+    pub fn ok_is_value(&self, sid: usize) -> bool {
+        self.ok_of(sid).flatten().is_some_and(|t| self.unboxed(t))
+    }
+
+    /// Is it the `ok` of a `!`, which holds nothing?
+    pub fn is_plain_ok(&self, sid: usize) -> bool {
+        self.ok_of(sid) == Some(None)
+    }
+
     /// The texts of an enum that has them (enums.rs).
     pub fn texts(&self, t: &Type) -> Option<&[String]> {
         match t {
@@ -5859,6 +5889,22 @@ impl Checker {
         }
     }
 
+    /// `[1, 2.5]`, `ready ? 0.5 : price`: among several values of which one
+    /// is a Decimal or a Float, the number literals are of that type too.
+    /// `each` holds the expression of every one of `branches`.
+    fn numbers_agree(&mut self, each: &[Option<&Expr>], branches: &mut [(Type, Option<usize>)]) {
+        let has = |t: Type| branches.iter().any(|(b, _)| *b == t);
+        let (decimal, float) = (has(Type::Decimal), has(Type::Float));
+        for (e, b) in each.iter().zip(branches.iter_mut()) {
+            let Some(e) = e else { continue };
+            if decimal && self.lit_as_decimal(e) {
+                b.0 = Type::Decimal;
+            } else if !decimal && float && b.0 == Type::Int && self.lit_as_float(e) {
+                b.0 = Type::Float;
+            }
+        }
+    }
+
     /// Joins the result types of branches; marks wraps on branch tails that need boxing.
     fn join(&mut self, branches: &[(Type, Option<usize>)], span: Span, what: &str) -> R<Type> {
         // Results: branches giving `error(...)`, a `T!`, or a plain T join
@@ -6088,15 +6134,28 @@ impl Checker {
 
     /// `e` is a number literal where a Decimal is expected (`price * 2`,
     /// `total + 0.05`): it becomes a Decimal, read exactly from its text.
-    /// Only literals: a variable needs `.to_decimal()`.
+    /// Only literals, and calculations of nothing else (`0.1 + 0.2`): a
+    /// variable needs `.to_decimal()`.
     fn lit_as_decimal(&mut self, e: &Expr) -> bool {
-        match e.kind {
+        match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::BigInt
                 if matches!(self.types[e.id], Type::Int | Type::Float) =>
             {
                 self.types[e.id] = Type::Decimal;
                 self.float_lits.retain(|&id| id != e.id);
                 self.dec_lits.push(e.id);
+                true
+            }
+            // Whole numbers stay as they are: `1 / 4` is 0, not 0.25.
+            ExprKind::Unary(UnOp::Neg, x) if self.types[e.id] == Type::Float && of_literals(e) => {
+                self.lit_as_decimal(x);
+                self.types[e.id] = Type::Decimal;
+                true
+            }
+            ExprKind::Binary(_, l, r) if self.types[e.id] == Type::Float && of_literals(e) => {
+                self.lit_as_decimal(l);
+                self.lit_as_decimal(r);
+                self.types[e.id] = Type::Decimal;
                 true
             }
             _ => false,
@@ -6395,20 +6454,8 @@ impl Checker {
                     }
                     branches.push((t, Some(it.id)));
                 }
-                // `[1, 2.5]`: whole-number literals next to Floats are Floats.
-                if branches.iter().any(|(t, _)| *t == Type::Decimal) {
-                    for (it, b) in items.iter().zip(branches.iter_mut()) {
-                        if self.lit_as_decimal(it) {
-                            b.0 = Type::Decimal;
-                        }
-                    }
-                } else if branches.iter().any(|(t, _)| *t == Type::Float) {
-                    for (it, b) in items.iter().zip(branches.iter_mut()) {
-                        if b.0 == Type::Int && self.lit_as_float(it) {
-                            b.0 = Type::Float;
-                        }
-                    }
-                }
+                let each: Vec<Option<&Expr>> = items.iter().map(Some).collect();
+                self.numbers_agree(&each, &mut branches);
                 // Where a List[Byte] goes: `[72, 105]`.
                 if num == Some(Type::Byte) && branches.iter().all(|(t, _)| *t == Type::Int) {
                     for it in items {
@@ -7604,11 +7651,9 @@ impl Checker {
                                 Type::Unit
                             });
                         }
-                        self.join(
-                            &[(tt, tail_id(then)), (et, tail_id(eb))],
-                            e.span,
-                            "the branches of this `if`",
-                        )?
+                        let mut both = [(tt, tail_id(then)), (et, tail_id(eb))];
+                        self.numbers_agree(&[tail_of(then), tail_of(eb)], &mut both);
+                        self.join(&both, e.span, "the branches of this `if`")?
                     }
                 }
             }
@@ -9563,6 +9608,8 @@ impl Checker {
                 Type::Unit
             });
         }
+        let each: Vec<Option<&Expr>> = arms.iter().map(|a| tail_of(&a.body)).collect();
+        self.numbers_agree(&each, &mut branches);
         self.join(&branches, e.span, "the arms of this `match`")
     }
 }
@@ -9666,8 +9713,13 @@ fn branch_tails(e: &Expr, out: &mut HashSet<usize>) {
 }
 
 pub fn tail_id(b: &Block) -> Option<usize> {
+    tail_of(b).map(|e| e.id)
+}
+
+/// The expression whose value a block gives.
+fn tail_of(b: &Block) -> Option<&Expr> {
     match b.last().map(|s| &s.kind) {
-        Some(StmtKind::Expr(e)) => Some(e.id),
+        Some(StmtKind::Expr(e)) => Some(e),
         _ => None,
     }
 }
@@ -9822,4 +9874,16 @@ pub fn handed_over<'e>(chk: &Checked, target: &Expr, value: &'e Expr) -> Option<
     recv.into_iter()
         .chain(args.iter().map(|a| &a.value))
         .find(|a| same(target, a))
+}
+
+/// A calculation written with numbers only: `0.1 + 0.2`, `-(1.5 * 3)`.
+fn of_literals(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::BigInt => true,
+        ExprKind::Unary(UnOp::Neg, x) => of_literals(x),
+        ExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, l, r) => {
+            of_literals(l) && of_literals(r)
+        }
+        _ => false,
+    }
 }

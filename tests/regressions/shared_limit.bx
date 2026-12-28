@@ -1,0 +1,157 @@
+// std/shared.bx: a table that is never bigger than its limit, and claims.
+import process
+import shared
+import time
+
+fn left(t: shared.Table[String, Int]) -> String {
+  var out: List[String] = []
+  for x in t.left() {
+    out.push("{x.key}={x.value}{x.ended ? " ended" : ""}{x.evicted ? " evicted" : ""}")
+  }
+  out.join(", ")
+}
+
+fn numbers(t: shared.Table[Int, Int]) -> String {
+  var out: List[String] = []
+  for key in t.leaving(0) {
+    out.push("{key}")
+  }
+  out.join(" ")
+}
+
+fn main() {
+  // Too many already: some leave, in no order.
+  let late: shared.Table[Int, Int] = shared.table()
+  for i in 0..10 {
+    late.put(i, i)
+  }
+  late.limit(3, 100)
+  print("{late.len()} {late.gone().evicted}")
+
+  let t: shared.Table[String, Int] = shared.table()
+  t.limit(3, 100)
+  for name in ["a", "b", "c", "d"] {
+    t.put(name, 1)
+  }
+
+  print("{t.len()} {t.leaving(0).join(" ")} {t.leaving(1).join(" ")} {t.gone().evicted}")
+
+  // The next in line leaves for a new one; a read or a write is another turn.
+  let _ = t.get("b")
+  t.put("c", 2)
+  print("{t.leaving(0).join(" ")}")
+  t.follow()
+  t.put("e", 1)
+  print("{t.leaving(0).join(" ")} [{left(t)}] {t.has("b")}")
+
+  // When all were read, the one that came first leaves.
+  for name in ["b", "c", "e"] {
+    let _ = t.get(name)
+  }
+  t.put("f", 1)
+  print("{t.leaving(0).join(" ")} [{left(t)}]")
+
+  // A limit that changes.
+  t.limit(1, 100)
+  print("{t.leaving(0).join(" ")} [{left(t)}]")
+  t.limit(0, 100)
+  t.put("g", 1)
+  t.put("h", 1)
+  print("{t.len()} {t.leaving(0).len()} {t.gone().evicted}")
+
+  // First in, first out: neither a read nor a write is another turn.
+  let first: shared.Table[Int, Int] = shared.table()
+  first.limit(3, 0)
+  for i in 0..3 {
+    first.put(i, i)
+  }
+  let _ = first.get(0)
+  first.put(0, 10)
+  first.put(3, 3)
+  print("{numbers(first)}")
+
+  // Only so many chances.
+  let few: shared.Table[Int, Int] = shared.table()
+  few.limit(3, 1)
+  for i in 0..3 {
+    few.put(i, i)
+    let _ = few.get(i)
+  }
+  few.put(3, 3)
+  print("{numbers(few)}")
+
+  // Entries that ended: news once, freed by clean, told to who follows.
+  print("{few.news()}")
+  few.follow()
+  few.put_for(3, 4, 100)
+  few.put_for(3, 5, 100)
+  print("{few.news()} {few.news()}")
+  for x in few.left() {
+    print("{x.key} {x.value} {x.ended} {x.evicted}")
+  }
+  time.sleep(200)
+  print("{few.len()} {few.clean()} {few.clean()} {few.gone().ended} {few.news()} {few.news()}")
+  for x in few.left() {
+    print("{x.key} {x.value} {x.ended} {x.evicted}")
+  }
+  few.touch(2, shared.Life(ms: 60_000))
+  print("{few.news()}")
+  few.touch(2, shared.Life(ms: 50_000))
+  print("{few.news()}")
+
+  // A claim is nobody's entry.
+  let me = process.current()
+  let c: shared.Table[String, Int] = shared.table()
+  c.limit(2, 100)
+  let one = c.claim("a", me, 60_000)
+  print("{one > 0} {c.claim("a", me, 60_000)} {c.has("a")} {c.get("a") ?? -1} {c.version_of("a")} {c.len()} {c.keys().len()} {c.leaving(0).len()} {c.expires_in("a") ?? -9}")
+  let done = c.fill("a", 1, shared.Life(), one)
+  print("{done.version > one} {done.wanted} {c.get("a") ?? -1} {c.claim("a", me, 60_000)} {c.fill("a", 2, shared.Life(), one).version}")
+
+  // Whoever waits is known to who fills it.
+  let two = c.claim("b", me, 60_000)
+  match c.claimed("b") {
+    some(x) -> print("{x.version == two}")
+    none -> print("nobody")
+  }
+  let filled = c.fill("b", 2, shared.Life(), two)
+  print("{filled.version > two} {filled.wanted} {c.get("b") ?? -1}")
+
+  // What is written, forgotten or cleared ends a claim.
+  let three = c.claim("c", me, 60_000)
+  c.put("c", 5)
+  print("{c.fill("c", 3, shared.Life(), three).version} {c.get("c") ?? -1} {c.len()}")
+  let four = c.claim("d", me, 60_000)
+  print("{c.forget("d")} {c.fill("d", 4, shared.Life(), four).version} {c.has("d")}")
+  let five = c.claim("d", me, 60_000)
+  c.clear()
+  print("{c.fill("d", 4, shared.Life(), five).version} {c.len()} {c.bytes()}")
+  let six = c.claim("d", me, 60_000)
+  print("{c.add("d", 6)} {c.fill("d", 4, shared.Life(), six).version} {c.get("d") ?? -1}")
+  let seven = c.claim("e", me, 60_000)
+  print("{c.take("e", seven) ?? -1} {c.claim("e", me, 60_000) > seven} {c.pull("e") ?? -1} {c.fill("e", 1, shared.Life(), 0).version}")
+  let eight = c.claim("e", me, 60_000)
+  print("{c.drop("e", eight)} {c.write("e", 1, shared.Life(), eight)}")
+
+  // A claim that took too long: another one may.
+  let slow = c.claim("s", me, 100)
+  time.sleep(200)
+  match c.claimed("s") {
+    some(_) -> print("still")
+    none -> print("over")
+  }
+  let next = c.claim("s", me, 60_000)
+  print("{next > slow} {c.fill("s", 1, shared.Life(), slow).version} {c.fill("s", 2, shared.Life(), next).version > next} {c.get("s") ?? -1}")
+  print("{c.claim("x", me, 1) > 0}")
+  time.sleep(50)
+  print("{c.clean()} {c.gone().ended} {c.len()}")
+
+  // Claims are no writes.
+  let w: shared.Table[Int, Int] = shared.table()
+  let claim = w.claim(1, me, 60_000)
+  print("{w.writes()} {w.timed()} {w.fill(1, 1, shared.Life(ms: 60_000), claim).version > 0} {w.writes()} {w.timed()}")
+  w.put(1, 2)
+  print("{w.timed()} {w.news()} {w.news()}")
+  w.alarm()
+  print("{w.news()} {w.news()}")
+}

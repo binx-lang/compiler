@@ -822,7 +822,7 @@ print("total: {subtotal + gst + qst}")         // total: 68.65
 
 **The scale is kept.** `19.90` prints as `19.90`, `price * 3` as `59.70`, and JSON writes `19.90`. Comparisons ignore trailing zeros: `1.50 == 1.5` is `true`.
 
-**Mixing types.** `Decimal` never mixes with `Int` or `Float` silently. `price * qty` is an error; write `price * qty.to_decimal()`. A literal is fine: `price * 3`.
+**Mixing types.** `Decimal` never mixes with `Int` or `Float` silently. `price * qty` is an error; write `price * qty.to_decimal()`. A literal is fine: `price * 3`, `ready ? 0.5 : price`. So is a calculation of literals with a decimal point in it: `let tax: Decimal = 0.05 + 0.09975` is exact, with no `Float` on the way. `1 / 4` stays a division of whole numbers, which is 0: write `1.0 / 4`.
 
 | Method | Result |
 |---|---|
@@ -1179,7 +1179,7 @@ match find(23) {
 
 **When to use what.** Use an optional (`T?`) when "not there" is a normal answer that needs no explanation (`"42".to_int()`, a key missing from a Map). Use a result (`T!`) when the caller needs to know why (a file that can't be read, a validation that fails, a lookup with several ways to fail). Use `panic` for bugs and impossible states: it stops only the current process.
 
-**Cost.** A result is one small value on the heap, like an enum. `?` is a single comparison on success, and on failure it returns the same error object, without copying it. Every result type shares the same `err` case, which is what makes that possible.
+**Cost.** On success, a `T!` that gives a type of yours, a text, a list, a Map, `Bytes` or an enum is that value itself, and a bare `!` is a constant: neither takes memory of its own. A number, a Decimal or an optional goes in one small value on the heap. `?` is a single comparison on success, and on failure it returns the same error object, without copying it. Every result type shares the same `err` case, which is what makes that possible.
 
 ### Keep a failure to clean up first
 

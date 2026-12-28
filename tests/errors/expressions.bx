@@ -906,6 +906,26 @@ fn main() {
   print(x)
 }
 
+// case: the default after `??` must be Decimal, but this is Int
+fn main() {
+  let discount: Decimal? = none
+  print("{discount ?? 1 / 4}")
+}
+
+// case: the default after `??` must be Decimal, but this is Float
+fn main() {
+  let discount: Decimal? = none
+  let half = 0.5
+  print("{discount ?? half + 1}")
+}
+
+// case: the branches of this `if` have different types: Float and Decimal
+fn main() {
+  let price: Decimal = 2.0
+  let half = 0.5
+  print("{price > 1 ? half : price}")
+}
+
 // case: `n.to_decimal()`
 fn main() {
   let n = 3

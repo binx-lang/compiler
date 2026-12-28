@@ -215,8 +215,12 @@ static void fmt(DBuf *b, int64_t v, const int64_t *d, int indent, int compact) {
     case 12: // an enum: find the case by the value's own descriptor
         // (it is always one of the enum's cases: the checker sees to that)
         for (int64_t i = 0;; i++) {
-            if (((const int64_t *)v)[1] != d[2 + 2 * i]) continue;
+            int64_t is = d[2 + 2 * i];
+            if (is && ((const int64_t *)v)[1] != is) continue;
             const int64_t *cd = (const int64_t *)d[3 + 2 * i];
+            // The `ok` of a value with no box around it: shown with one.
+            int64_t ok[3] = {0, 0, v};
+            if (!is) v = (int64_t)ok;
             if (cd[2] == 0) dstr(b, (const BxStr *)cd[1]); // a case with no fields
             else fmt(b, v, cd, indent, compact);
             return;

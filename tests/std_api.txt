@@ -733,6 +733,16 @@ type shared.Left
   shared.Left.value: V
   shared.Left.version: Int
   shared.Left.ended: Bool
+  shared.Left.evicted: Bool = false
+type shared.Gone
+  shared.Gone.evicted: Int
+  shared.Gone.ended: Int
+type shared.Claim
+  shared.Claim.who: Process
+  shared.Claim.version: Int
+type shared.Filled
+  shared.Filled.version: Int
+  shared.Filled.wanted: Bool
 type shared.Life
   shared.Life.ms: Int = 0
   shared.Life.idle: Int = 0
@@ -771,6 +781,15 @@ fn shared.Table.follow(self)
 fn shared.Table.left(self) -> List[Left[K, V]]
 fn shared.Table.writes(self) -> Int
 fn shared.Table.bytes(self) -> Int
+fn shared.Table.limit(self, entries: Int, chances: Int)
+fn shared.Table.leaving(self, most: Int) -> List[K]
+fn shared.Table.gone(self) -> Gone
+fn shared.Table.news(self) -> Bool
+fn shared.Table.alarm(self)
+fn shared.Table.timed(self) -> Int
+fn shared.Table.claim(self, key: K, who: Process, ms: Int) -> Int
+fn shared.Table.claimed(self, key: K) -> Claim?
+fn shared.Table.fill(self, key: K, value: V, life: Life, claim: Int) -> Filled
 fn shared.table[K: Key, V]() -> Table[K, V]
 type sim.Node
   sim.Node.name: String

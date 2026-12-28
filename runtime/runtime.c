@@ -1096,13 +1096,40 @@ int64_t bx_str_eq(const BxStr *a, const BxStr *b) {
     return a->len == b->len && bx_same(a->data, b->data, a->len);
 }
 
+// Most pieces of a text are a few bytes long, "," or "234", for which calling
+// the library's memcpy costs more than the copy. Two copies of one size cover
+// every length up to twice that size: they may overlap.
+static inline void copy_piece(char *to, const char *from, int64_t n) {
+    if (n > 16) {
+        memcpy(to, from, (size_t)n);
+    } else if (n >= 8) {
+        uint64_t a, b;
+        memcpy(&a, from, 8);
+        memcpy(&b, from + n - 8, 8);
+        memcpy(to, &a, 8);
+        memcpy(to + n - 8, &b, 8);
+    } else if (n >= 4) {
+        uint32_t a, b;
+        memcpy(&a, from, 4);
+        memcpy(&b, from + n - 4, 4);
+        memcpy(to, &a, 4);
+        memcpy(to + n - 4, &b, 4);
+    } else if (n > 0) {
+        // 1, 2 or 3 bytes: the first, the middle one, the last.
+        char a = from[0], b = from[n / 2], c = from[n - 1];
+        to[0] = a;
+        to[n / 2] = b;
+        to[n - 1] = c;
+    }
+}
+
 BxStr *bx_str_concat(const BxStr *a, const BxStr *b) {
     // Strings never change, so "" + b can simply be b.
     if (a->len == 0) return bx_retain((void *)b);
     if (b->len == 0) return bx_retain((void *)a);
     BxStr *s = bx_str_alloc(a->len + b->len);
-    memcpy(s->data, a->data, (size_t)a->len);
-    memcpy(s->data + a->len, b->data, (size_t)b->len);
+    copy_piece(s->data, a->data, a->len);
+    copy_piece(s->data + a->len, b->data, b->len);
     return s;
 }
 
@@ -1153,7 +1180,7 @@ BxStr *bx_str_join(BxStr **stack, int64_t n) {
     char *p = s->data;
     for (int64_t i = 0; i < n; i++) {
         BxStr *part = stack[(n - 1 - i) * 2];
-        memcpy(p, part->data, (size_t)part->len);
+        copy_piece(p, part->data, part->len);
         p += part->len;
         bx_release(part);
     }
