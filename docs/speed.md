@@ -82,6 +82,38 @@ Functions are named as in the summary (`fib`, `[runtime] alloc`); pprof shows no
 
 How it works: 1000 times per second of CPU the program is paused for an instant, and binx notes which function it was in and which functions called it (every BinX function keeps a *frame pointer*, a link to its caller, so this is quick). Allocations are sampled every 64 KB. On Linux a timer signal does the pausing; on macOS, whose timer signals are too coarse, a thread of its own does, as macOS's own profilers do. Afterwards the addresses become names using the program's symbol table. Profiling costs a few percent of speed; the program's results are the same.
 
+## Loops that only calculate
+
+The fastest loops use only numbers (`Int`, `Float`, `Bool`, `Decimal`), lists of `Int`, `Float`, `Bool` or `Byte`, and the bytes of a text (`text.byte(i)`). BinX gives those to LLVM, the optimizer that C and Rust use too. Any other loop goes through BinX's own code generator, which is good but simpler.
+
+When much of the time goes into a loop of the second kind, `binx profile` names it, with the first thing in it that keeps it out:
+
+```
+Loops that could be faster, and what keeps them from the fastest code:
+  total, shop.bx:8: `lines`
+```
+
+Here `lines` is a list of a type of yours:
+
+```binx
+type Line {
+  cents: Int
+  count: Int
+}
+
+fn total(lines: List[Line]) -> Int {
+  var sum = 0
+  for i in 0..lines.len() {
+    sum += lines[i].cents * lines[i].count
+  }
+  sum
+}
+```
+
+With one list per number, `fn total(cents: List[Int], counts: List[Int])`, the same loop takes a quarter of the processor's time (about 2.5 cycles an item instead of 10, on an Apple M1). That makes the code harder to read, so do it only for the few loops where the profile says that the time goes. Often there's something simpler to move out of the loop: a `print`, or a `return` from the middle of it.
+
+A loop that builds texts or fills Maps isn't made faster this way: its time is in `[runtime]`, and it's only named when at least 5% of the program's time is in the function's own code.
+
 ## On Linux, install clang
 
 BinX compiles number-heavy code with clang (version 15 or newer). Every Mac with the developer tools has one; on Linux, `sudo apt install clang`. Without it the program works the same but those parts run slower. [More about it](faq.md#does-binx-use-llvm-do-i-need-to-install-it).

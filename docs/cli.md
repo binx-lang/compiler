@@ -906,6 +906,9 @@ binx profile --pprof cpu.pb app.bx   # also write the profile in pprof's format 
 ```
 
 For a server, send it traffic, then press Ctrl-C. The flame graph is kept in `~/.binx/profiles`.
+
+When much of the time is in a loop that BinX's fastest code can't take, the summary names the loop and what keeps it out: [Loops that only calculate](speed.md#loops-that-only-calculate).
+
 ## Packages: `binx init`, `add`, `remove`, `update`, `allow`
 
 These work on the `binx.json` and `binx.lock` of the project you're in (the nearest folder at or above the current one with a `binx.json`). See [Packages](packages.md) for the whole story.

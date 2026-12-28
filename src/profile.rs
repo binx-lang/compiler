@@ -77,6 +77,13 @@ fn is_label(name: &str) -> bool {
 /// What a symbol means to someone reading BinX: `bx_money__split` is
 /// `money.split`; the runtime's and the system's own are marked.
 fn shown(sym: &str, names: &HashMap<String, String>) -> String {
+    // LLVM's version of a function, and the one that only looks at what it's
+    // given: the same function, to its reader.
+    let own = match sym.strip_prefix("bxl_") {
+        Some(rest) => format!("bx_{rest}"),
+        None => sym.replace("$look", ""),
+    };
+    let sym = own.as_str();
     if let Some(n) = names.get(sym) {
         return n.clone();
     }
@@ -298,6 +305,74 @@ fn is_yours(f: &str) -> bool {
     !f.starts_with('[') && f != "?"
 }
 
+/// A loop that LLVM doesn't compile (src/outline.rs), in a function of yours.
+pub struct SlowLoop {
+    /// The function's symbol, as in `names`.
+    pub sym: String,
+    /// The file, and the loop's line.
+    pub place: (String, usize),
+    /// The line of the code that LLVM can't take, and the code.
+    pub why: usize,
+    pub code: String,
+}
+
+/// Code on one line, short enough for the summary.
+pub fn one_line(code: &str) -> String {
+    let words = code.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() <= 50 {
+        return words;
+    }
+    words.chars().take(47).collect::<String>() + "..."
+}
+
+/// Under this share of the time, a loop isn't worth the reader's attention.
+const WORTH_SAYING: f64 = 0.05;
+
+/// The loops worth making simpler: the ones that LLVM can't take, in the
+/// functions of yours where the time goes.
+fn slow_loops(samples: &[Sample], loops: &[SlowLoop], names: &HashMap<String, String>) -> String {
+    let mut own: HashMap<&str, u64> = HashMap::new();
+    let mut total = 0;
+    for t in samples.iter().filter(|x| !x.alloc) {
+        *own.entry(t.frames[0].as_str()).or_default() += t.weight;
+        total += t.weight;
+    }
+    let mut rows: Vec<(u64, &str, &SlowLoop)> = loops
+        .iter()
+        .filter_map(|l| {
+            let name = names.get(&l.sym)?.as_str();
+            let time = own.get(name).copied()?;
+            (time as f64 >= total as f64 * WORTH_SAYING).then_some((time, name, l))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.2.place.cmp(&b.2.place)));
+    // A function made for several types has the same loop in each copy.
+    rows.dedup_by(|a, b| a.2.place == b.2.place);
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut s =
+        String::from("Loops that could be faster, and what keeps them from the fastest code:\n");
+    for (_, name, l) in rows.iter().take(5) {
+        let _ = writeln!(
+            s,
+            "  {name}, {}:{}: `{}`{}",
+            l.place.0,
+            l.place.1,
+            l.code,
+            if l.why == l.place.1 {
+                String::new()
+            } else {
+                format!(" on line {}", l.why)
+            }
+        );
+    }
+    s.push_str(
+        "  The fastest loops use only numbers, lists of numbers and the bytes of a text\n  (docs/speed.md, \"Loops that only calculate\").\n",
+    );
+    s
+}
+
 /// The printed summary.
 fn summary(samples: &[Sample]) -> String {
     let mut s = String::new();
@@ -497,14 +572,14 @@ pub fn profile_cmd(args: &[String]) {
         .env("BINX_PROFILE", &samples_path)
         .status()
         .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
-    let (samples, dropped) =
-        read_samples(&samples_path, &exe, &prog.names.iter().cloned().collect());
+    let names = prog.names.iter().cloned().collect();
+    let (samples, dropped) = read_samples(&samples_path, &exe, &names);
     let _ = fs::remove_dir_all(&dir);
     if samples.is_empty() {
         eprintln!("binx: no samples: the program ended before using measurable CPU time, or was stopped without a chance to write them");
         std::process::exit(status.code().unwrap_or(1));
     }
-    let text = summary(&samples);
+    let text = summary(&samples) + &slow_loops(&samples, &prog.slow_loops, &names);
     eprintln!();
     eprint!("{text}");
     if dropped > 0 {
@@ -574,9 +649,54 @@ mod tests {
         assert_eq!(shown("bx_money__split", &names), "money.split");
         assert_eq!(shown("bx_fib$loop0", &names), "fib (inner part)");
         assert_eq!(shown("bx_str_concat", &names), "[runtime] str_concat");
+        // The other versions of a function are the function.
+        assert_eq!(shown("bxl_fib", &names), "fib");
+        assert_eq!(shown("bx_fib$look", &names), "fib");
+        assert_eq!(shown("bx_fib$look$loop0", &names), "fib (inner part)");
+        assert_eq!(shown("bxl_fib$loop0", &names), "fib (inner part)");
         assert_eq!(shown("memcpy", &names), "[system] memcpy");
         assert!(is_label("Lendif3") && is_label("Lstk7") && is_label("ltmp0") && is_label(".L12"));
         assert!(!is_label("bx_fib") && !is_label("Lock") && !is_label("main"));
+    }
+
+    #[test]
+    fn loops_that_could_be_faster() {
+        let names: HashMap<String, String> = [
+            ("bx_total".to_string(), "total".to_string()),
+            ("bx_rare".to_string(), "rare".to_string()),
+        ]
+        .into();
+        let s = |name: &str, weight| Sample {
+            alloc: false,
+            weight,
+            frames: vec![name.to_string(), "main".to_string()],
+        };
+        let l = |sym: &str, line, why| SlowLoop {
+            sym: sym.to_string(),
+            place: ("a.bx".to_string(), line),
+            why,
+            code: "lines[i].cents".to_string(),
+        };
+        let samples = [s("total", 9900), s("rare", 100)];
+        // The same loop in two copies of a function is one; `rare` takes 1%.
+        let loops = [
+            l("bx_total", 8, 9),
+            l("bx_total", 8, 9),
+            l("bx_rare", 20, 20),
+        ];
+        let text = slow_loops(&samples, &loops, &names);
+        assert!(
+            text.contains("  total, a.bx:8: `lines[i].cents` on line 9\n"),
+            "{text}"
+        );
+        assert!(!text.contains("rare"), "{text}");
+        assert_eq!(text.matches("a.bx").count(), 1, "{text}");
+        assert_eq!(slow_loops(&samples, &loops[2..], &names), "");
+        // A loop on one line doesn't say its line twice.
+        let one = slow_loops(&samples, &[l("bx_total", 8, 8)], &names);
+        assert!(one.contains("`lines[i].cents`\n"), "{one}");
+        assert_eq!(one_line("a  +\n    b"), "a + b");
+        assert_eq!(one_line(&"x".repeat(60)).len(), 50);
     }
 
     #[test]

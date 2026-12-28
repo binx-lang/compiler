@@ -1941,6 +1941,32 @@ fn bench_runs_and_compares() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `binx profile` names the loop where the time goes when the fastest code
+/// can't take it, and LLVM's version of a function by the function's name.
+#[test]
+fn profile_says_which_loop_could_be_faster() {
+    let dir = temp("profile-loops");
+    fs::write(
+        dir.join("app.bx"),
+        "type Line {\n  cents: Int\n  count: Int\n}\n\nfn total(lines: List[Line]) -> Int {\n  var sum = 0\n  for i in 0..lines.len() {\n    sum += lines[i].cents * lines[i].count\n  }\n  sum\n}\n\nfn squares(xs: List[Int]) -> Int {\n  var sum = 0\n  for x in xs {\n    sum += x * x % 7\n  }\n  sum\n}\n\nfn main() {\n  var lines: List[Line] = []\n  var xs: List[Int] = []\n  for i in 0..1000 {\n    lines.push(Line(i, 2))\n    xs.push(i)\n  }\n  var all = 0\n  for i in 0..60000 {\n    all += total(lines) + squares(xs) + i\n  }\n  print(all)\n}\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["profile", "--no-open", "app.bx"])
+        .current_dir(&dir)
+        .env("BINX_HOME", dir.join("home"))
+        .output()
+        .unwrap();
+    let text = err(&o);
+    assert!(o.status.success(), "{text}");
+    assert!(text.contains("  total, app.bx:8: `lines`\n"), "{text}");
+    assert!(!text.contains("squares, app.bx"), "{text}");
+    // Each function under its own name, not `[system] bxl_...`.
+    assert!(text.lines().any(|l| l.ends_with("%   squares")), "{text}");
+    assert!(!text.contains("bxl_") && !text.contains("$look"), "{text}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `binx profile`: the time goes to the right functions, memory is credited
 /// to the function that allocated it, and the flame graph is written.
 #[test]
