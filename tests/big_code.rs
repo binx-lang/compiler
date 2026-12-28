@@ -477,3 +477,55 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "others ran\n");
     let _ = fs::remove_dir_all(&d);
 }
+
+#[repr(C)]
+struct Rusage {
+    times: [i64; 4],
+    maxrss: i64,
+    rest: [i64; 14],
+}
+
+extern "C" {
+    fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Rusage) -> i32;
+}
+
+/// The compiler's memory follows the size of the code. A chain of 19,900
+/// `catch` took 3 GB, and GitHub's computers died on it: finding a value's
+/// last use, each step kept the variables of all the steps inside it.
+#[test]
+fn long_chains_in_little_memory() {
+    let d = temp("memory");
+    let ifs = {
+        let step = |i: usize| {
+            format!(
+                " else if x == {} {{\n  let a = \"{{x}}\"\n  print(a + a)\n}}",
+                i + 9
+            )
+        };
+        let steps: String = (0..10_000).map(step).collect();
+        format!("fn main() {{\n  let x = 3\n  if x == 0 {{\n  print(0)\n}}{steps} else {{\n  print(x)\n}}\n}}\n")
+    };
+    let (catches, _) = all_steps(&["catch"], 19_900);
+    for (name, src) in [("catch", catches), ("else if", ifs)] {
+        fs::write(d.join("app.bx"), src).unwrap();
+        let child = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["interp", "app.bx"])
+            .current_dir(&d)
+            .stdout(fs::File::create(d.join("out")).unwrap())
+            .spawn()
+            .unwrap();
+        let mut status = 0;
+        let mut used = Rusage {
+            times: [0; 4],
+            maxrss: 0,
+            rest: [0; 14],
+        };
+        let got = unsafe { wait4(child.id() as i32, &mut status, 0, &mut used) };
+        assert_eq!((got, status), (child.id() as i32, 0), "{name}");
+        assert_eq!(fs::read_to_string(d.join("out")).unwrap(), "3\n", "{name}");
+        // macOS counts bytes, Linux kilobytes.
+        let mb = used.maxrss >> if cfg!(target_os = "macos") { 20 } else { 10 };
+        assert!(mb < 700, "{name}: {mb} MB");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
