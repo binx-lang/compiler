@@ -35,6 +35,7 @@ mod imports;
 mod interfaces;
 mod interp;
 mod interp_http;
+mod interp_table;
 mod jsonv;
 mod kits;
 mod lexer;

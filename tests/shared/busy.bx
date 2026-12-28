@@ -1,0 +1,73 @@
+// Eight processes write, read and take out the same few keys. Each value is
+// a list whose items are all the same: a reader that saw one half written, or
+// after it was freed, would find two.
+import shared
+
+fn whole(xs: List[Int]) -> Bool {
+  for x in xs {
+    if x != xs[0] {
+      return false
+    }
+  }
+  true
+}
+
+fn work(t: shared.Table[String, List[Int]], me: Int, done: Channel[Int]) {
+  var bad = 0
+  for i in 0..2_000 {
+    let key = "k{(i * 7 + me) % 40}"
+    // Short ones are copied under the lock, long ones after it.
+    let size = i % 5 == 0 ? 400 : 3
+    var xs: List[Int] = []
+    for _ in 0..size {
+      xs.push(i * 8 + me)
+    }
+    match i % 6 {
+      0 -> t.put_for(key, xs, 1)
+      1 -> t.put(key, xs)
+      2 -> {
+        let _ = t.add(key, xs)
+      }
+      3 -> {
+        match t.pull(key) {
+          some(got) -> bad += whole(got) ? 0 : 1
+          none -> {}
+        }
+      }
+      4 -> t.update(key, fn(_old) => xs)
+      _ -> {
+        for k in t.keys() {
+          match t.get(k) {
+            some(got) -> bad += whole(got) ? 0 : 1
+            none -> {}
+          }
+        }
+        t.clean()
+      }
+    }
+  }
+  done.send(bad)
+}
+
+fn main() {
+  let t: shared.Table[String, List[Int]] = shared.table()
+  let done: Channel[Int] = channel()
+  for me in 0..8 {
+    spawn work(t, me, done)
+  }
+  var bad = 0
+  for _ in 0..8 {
+    bad += done.receive() ?? 1
+  }
+  t.clear()
+  print("{bad} broken, {t.len()} left")
+
+  // A thousand tables, each freed with its last holder, entries and all.
+  var entries = 0
+  for i in 0..1_000 {
+    let one: shared.Table[String, String] = shared.table()
+    one.put("name {i}", "value {i}")
+    entries += one.len()
+  }
+  print("{entries} tables")
+}

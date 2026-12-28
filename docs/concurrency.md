@@ -518,6 +518,59 @@ mail.send(Email("ana@example.com", "Bienvenue"))
 
 A process's name goes when it ends, so a restarted process registers again, usually first thing: `process.register(process.current(), "mailer")`.
 
+## A table that every process reads
+
+A value that every process looks up all the time (prices, settings, who is logged in) can live in a shared table. Reading it takes no message, so nobody waits for the process that owns it:
+
+```binx
+import process
+import shared
+
+fn serve(prices: shared.Table[String, Int]) {
+  print("{prices.get("latte") ?? 0} cents")
+}
+
+fn main() {
+  let prices: shared.Table[String, Int] = shared.table()
+  prices.put("latte", 525)
+
+  let server = spawn serve(prices)     // the same table, not a copy of it
+  let _ = server.wait()
+}
+```
+
+Processes still share no memory: what goes in is a copy, and what comes out is another copy. A reader can change what it got and nobody sees it, and nobody ever sees a value half written.
+
+What a table can't know is that you read a value and are about to write a new one. Two processes that both read 5 and write 6 lose one of the two. `update` doesn't:
+
+```binx
+import shared
+
+fn visit(visits: shared.Table[String, Int], page: String) {
+  // Not: visits.put(page, (visits.get(page) ?? 0) + 1)
+  visits.update(page, fn(n) => (n ?? 0) + 1)
+}
+
+fn main() {
+  let visits: shared.Table[String, Int] = shared.table()
+  visit(visits, "/menu")
+  print("{visits.get("/menu") ?? 0}")
+}
+```
+
+When another process writes the same key in between, `update` asks your function again with the newer value. So the function should only calculate: it may run more than once.
+
+| You have | Use |
+|---|---|
+| Values read often and written now and then | A shared table |
+| Work to hand over, or an answer to wait for | A channel |
+| Several values that must change together | A process that owns them, asked through a channel |
+| Values with a maximum size, or computed once for everybody | The [`cache`](https://github.com/binx-packages/cache) package |
+
+An entry can end by itself: `prices.put_for("special", 495, 60_000)` is gone after a minute. Every method is in [the library's reference](stdlib.md#shared-a-table-that-every-process-reads).
+
+A table is freed with the last value that leads to it. What it holds counts for no process, so [memory limits](#memory-limits-a-runaway-process-is-stopped) don't see it: `clear`, `forget`, or give the entries an end. A connection or an open file can't be in one, because it belongs to one process.
+
 ## Values that follow the work
 
 Processes share nothing, so a request id, a trace or the user a request is for would have to be passed to every function and every `spawn`. Process values do it for you: `process.put("request_id", id)` gives the running process a value, and **every process it starts from then on gets a copy**.

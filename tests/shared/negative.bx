@@ -1,0 +1,6 @@
+import shared
+
+fn main() {
+  let t: shared.Table[Int, Int] = shared.table()
+  t.put_for(1, 1, -5)
+}

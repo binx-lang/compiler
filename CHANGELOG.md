@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`shared`: a table that every process reads and writes, without a message** ([docs](docs/concurrency.md#a-table-that-every-process-reads)): `let prices: shared.Table[String, Int] = shared.table()`. What goes in and what comes out are copies, `update` never loses another process's change, and an entry can end after a time or when nobody reads it.
 - **`inflect.language("pt-BR")`: an enum's text, where the enum is expected** ([docs](docs/language.md#an-enum-as-text)): it's that case, checked when it compiles (`"pt-BT"` isn't one: did you mean `"pt-BR"`?), and the editor offers the texts inside the quotes. In arguments, fields, lists, results, comparisons and `match`. Before, only the case's name was taken: `inflect.PtBR`.
 - **`db.transaction_with("immediate", ...)` takes one of a list** ([docs](docs/sqlite.md#transactions)), the enum `sqlite.Begin`: a wrong word failed when the program ran, and doesn't compile now. A text in a variable goes through `sqlite.Begin.from(text)`.
 - **A mark can hold an enum** ([docs](docs/attributes.md#rules-for-marks)): `#[Option(kind: "size")]` is checked where it's written, and the editor offers the texts. It had to be a text that the package checked itself.

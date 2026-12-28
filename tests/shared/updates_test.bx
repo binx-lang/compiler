@@ -1,0 +1,45 @@
+import shared
+
+fn add(t: shared.Table[String, Int], done: Channel[Bool]) {
+  for _ in 0..5 {
+    t.update("sold", fn(n) => (n ?? 0) + 1)
+  }
+  done.send(true)
+}
+
+fn test_no_change_is_lost() {
+  let t: shared.Table[String, Int] = shared.table()
+  let done: Channel[Bool] = channel()
+  for _ in 0..4 {
+    spawn add(t, done)
+  }
+  for _ in 0..4 {
+    let _ = done.receive()
+  }
+  assert_eq(t.get("sold"), 20)
+}
+
+// The careless way: read, then write. A seed finds the loss.
+fn careless(t: shared.Table[String, Int], done: Channel[Bool]) {
+  let n = t.get("sold") ?? 0
+  t.put("sold", n + 1)
+  done.send(true)
+}
+
+fn test_get_then_put_can_lose_one() {
+  var lost = false
+  for _ in 0..20 {
+    let t: shared.Table[String, Int] = shared.table()
+    let done: Channel[Bool] = channel()
+    for _ in 0..3 {
+      spawn careless(t, done)
+    }
+    for _ in 0..3 {
+      let _ = done.receive()
+    }
+    if (t.get("sold") ?? 0) < 3 {
+      lost = true
+    }
+  }
+  assert(lost)
+}

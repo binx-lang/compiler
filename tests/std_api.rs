@@ -68,7 +68,7 @@ fn public(module: &str, src: &str) -> Vec<String> {
             }
         } else if depth == 0 && (word("type ") || word("enum ")) {
             let (kind, rest) = bare.split_once(' ').unwrap();
-            let name = rest.split([' ', '{']).next().unwrap();
+            let name = rest.split([' ', '{', '[']).next().unwrap();
             if !private {
                 out.push(format!("{kind} {module}.{name}"));
             }

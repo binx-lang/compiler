@@ -669,9 +669,9 @@ fn process.unregister(name: String)
 fn process.ended(p: Process) -> Bool
 fn process.watch(p: Process, exits: Channel[Exit])
 fn process.report(p: Process, exits: Channel[Exit])
-type process.Exited[T]
-  process.Exited[T].who: T
-  process.Exited[T].how: Exit
+type process.Exited
+  process.Exited.who: T
+  process.Exited.how: Exit
 fn process.watch_as[T](p: Process, who: T, ended: Channel[Exited[T]])
 fn process.stop(p: Process)
 fn process.stop_with(p: Process, reason: String)
@@ -724,6 +724,31 @@ fn process.Landmark.reached(self)
 fn process.Landmark.done(self)
 fn process.landmark(name: String, ms: Int) -> Landmark
 fn process.landmark_with(name: String, ms: Int, tell: fn(Alarm)) -> Landmark
+type shared.Life
+  shared.Life.ms: Int = 0
+  shared.Life.idle: Int = 0
+type shared.Reads
+  shared.Reads.hits: Int
+  shared.Reads.misses: Int
+type shared.Table
+  shared.Table.inner: Channel[Slot[V]]
+fn shared.Table.get(self, key: K) -> V?
+fn shared.Table.peek(self, key: K) -> V?
+fn shared.Table.has(self, key: K) -> Bool
+fn shared.Table.put(self, key: K, value: V)
+fn shared.Table.put_for(self, key: K, value: V, ms: Int)
+fn shared.Table.put_with(self, key: K, value: V, life: Life)
+fn shared.Table.add(self, key: K, value: V) -> Bool
+@ignorable fn shared.Table.update(self, key: K, change: fn(V?) -> V?) -> V?
+fn shared.Table.pull(self, key: K) -> V?
+@ignorable fn shared.Table.forget(self, key: K) -> Bool
+fn shared.Table.clear(self)
+@ignorable fn shared.Table.clean(self) -> Int
+fn shared.Table.len(self) -> Int
+fn shared.Table.keys(self) -> List[K]
+fn shared.Table.reads_of(self, key: K) -> Int
+fn shared.Table.reads(self) -> Reads
+fn shared.table[K: Key, V]() -> Table[K, V]
 type sim.Node
   sim.Node.name: String
   sim.Node.id: Int

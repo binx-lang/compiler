@@ -31,11 +31,10 @@ extern fn bx_table_clean[V](t: Channel[Slot[V]], all: Bool) -> Int
 extern fn bx_table_keys[K: Key, V](t: Channel[Slot[V]]) -> List[K]
 extern fn bx_table_count[V](t: Channel[Slot[V]], what: Int) -> Int
 
-let ANY = -1 // whatever is there
-let ABSENT = 0
-
 // A value, and which write put it there (runtime/table.c fills `version`).
-type Slot[V] {
+// `was`, above: write only over that version; 0, only if there's none; -1,
+// over whatever is there.
+private type Slot[V] {
   value: V
   version: Int = 0
 }
@@ -72,7 +71,7 @@ type Table[K: Key, V] {
 
   // Writes a value, over the one that's there.
   fn put(self, key: K, value: V) {
-    let _ = write(self.inner, key, Slot(value), 0, 0, ANY)
+    let _ = write(self.inner, key, Slot(value), 0, 0, -1)
   }
 
   // Writes a value that is gone after `ms` milliseconds.
@@ -82,13 +81,13 @@ type Table[K: Key, V] {
 
   // Writes a value that ends as `life` says.
   fn put_with(self, key: K, value: V, life: Life) {
-    let _ = write(self.inner, key, Slot(value), length(life.ms), length(life.idle), ANY)
+    let _ = write(self.inner, key, Slot(value), length(life.ms), length(life.idle), -1)
   }
 
   // Writes a value only if `key` has none. Did it? Of several processes that
   // try at once, one gets `true`.
   fn add(self, key: K, value: V) -> Bool {
-    write(self.inner, key, Slot(value), 0, 0, ABSENT)
+    write(self.inner, key, Slot(value), 0, 0, 0)
   }
 
   /*
@@ -104,7 +103,7 @@ type Table[K: Key, V] {
   @ignorable
   fn update(self, key: K, change: fn(V?) -> V?) -> V? {
     while true {
-      var was = ABSENT
+      var was = 0
       var old: V? = none
       match bx_table_slot(self.inner, key) {
         some(s) -> {
@@ -120,7 +119,7 @@ type Table[K: Key, V] {
           }
         }
         none -> {
-          if was == ABSENT or bx_table_forget(self.inner, key, was) {
+          if was == 0 or bx_table_forget(self.inner, key, was) {
             return none
           }
         }
@@ -136,7 +135,7 @@ type Table[K: Key, V] {
   // Takes an entry out. Was it there?
   @ignorable
   fn forget(self, key: K) -> Bool {
-    bx_table_forget(self.inner, key, ANY)
+    bx_table_forget(self.inner, key, -1)
   }
 
   // Takes every entry out.

@@ -1,0 +1,15 @@
+import net
+import shared
+
+type Line {
+  name: String
+  to: net.Listener
+}
+
+fn main() {
+  let lines: shared.Table[Int, Line] = shared.table()
+  match net.listen(0) {
+    some(l) -> lines.put(1, Line("counter", l))
+    none -> print("no port")
+  }
+}

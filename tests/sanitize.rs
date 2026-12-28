@@ -250,6 +250,20 @@ fn check(name: &str) {
         out(&o)
     );
 
+    // A table that eight processes read and write at once (std/shared.bx).
+    let busy = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shared/busy.bx");
+    let o = binx(&d, &["run", "--sanitize", name, busy.to_str().unwrap()]);
+    let e = err(&o);
+    assert!(
+        o.status.success() && !e.contains("Sanitizer") && !e.contains("runtime error:"),
+        "shared/busy, --sanitize {name}:\n{e}"
+    );
+    assert_eq!(
+        out(&o),
+        "0 broken, 0 left\n1000 tables\n",
+        "shared/busy, {name}"
+    );
+
     // A program that ends while others still work: what they hold isn't
     // forgotten memory.
     fs::write(d.join("alive.bx"), ALIVE).unwrap();
@@ -331,6 +345,7 @@ fn values_are_never_read_after_they_are_freed() {
             "regressions/method_values",
             "regressions/deep_values",
             "regressions/form_values",
+            "regressions/shared_table",
         ] {
             let exe = d.join("program");
             let source = tests.join(format!("{program}.bx"));
