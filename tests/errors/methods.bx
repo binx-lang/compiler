@@ -198,16 +198,83 @@ type P {
 fn main() {
 }
 
-// case: a `var fn` changes its value and returns nothing, but `bump` returns something
-type P {
-  n: Int
+// case: `next` changes `r`, so its answer goes to a variable first
+type R {
+  at: Int = 0
 
-  var fn bump(self) -> Int {
-    1
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
   }
 }
 
 fn main() {
+  var r = R()
+  print(r.next() ?? 0)
+}
+
+// case: `next` changes `r`, so its answer goes to a variable first
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  let sum = (r.next() ?? 0) + (r.next() ?? 0)
+  print(sum)
+}
+
+// case: `next` changes `r`, so its answer goes to a variable first
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  while r.next() != none {
+    print("one more")
+  }
+}
+
+// case: `next` changes `r`, so its answer goes to a variable first
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  spawn r.next()
+}
+
+// case: `next` changes `r`, which is a `let`
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  let r = R()
+  let n = r.next() ?? 0
+  print(n)
 }
 
 // case: P has no method `double`

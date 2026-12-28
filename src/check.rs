@@ -346,6 +346,9 @@ pub enum Callee {
     /// `$main_failed(message, code)`, written by `lower_failures` for
     /// `fn main() -> !`: prints `error: message` and exits with `code`.
     MainFailed,
+    /// `$changed()`, right after a call of a `var fn` with an answer: the
+    /// changed value, which that left with the running process.
+    Changed,
 }
 
 /// Parameter/result types of built-in methods.
@@ -1219,6 +1222,8 @@ pub struct Checked {
     pub used_imports: HashSet<(String, String)>,
     /// `x.m(...)` calls of `var fn`s, to become `x = x.m(...)`.
     pub var_calls: Vec<usize>,
+    /// Of those, the ones with an answer (`Method::answers`).
+    pub answer_calls: Vec<usize>,
     /// Lines that calculate something nobody uses: errors in the code as
     /// written (calc.rs), not in what a later pass made of it.
     pub nowhere: Vec<Diag>,
@@ -1492,7 +1497,12 @@ fn lower_methods_and_consts(prog: &mut Program, checked: &Checked, next_id: &mut
     let now = |id: usize| renamed.get(&id).copied().unwrap_or(id);
     let twins = std::mem::take(&mut prog.twins);
     prog.twins = twins.into_iter().map(|(c, o)| (now(c), now(o))).collect();
-    let calls: HashSet<usize> = checked.var_calls.iter().copied().collect();
+    let answers: HashSet<usize> = checked.answer_calls.iter().copied().collect();
+    if !answers.is_empty() {
+        answers_first(prog, &answers, next_id);
+    }
+    let calls = checked.var_calls.iter().filter(|c| !answers.contains(c));
+    let calls: HashSet<usize> = calls.copied().collect();
     if !calls.is_empty() {
         for f in &mut prog.funcs {
             crate::ast::each_block_mut(&mut f.body, true, &mut |b| {
@@ -2171,6 +2181,12 @@ struct Checker {
     stmt_expr: Option<usize>,
     /// `x.m(...)` calls of `var fn`s: lowered to `x = x.m(...)`.
     var_calls: Vec<usize>,
+    answer_calls: Vec<usize>,
+    /// What the statement being checked calculates before anything else: a
+    /// call here can be moved to a line of its own before it.
+    firsts: HashSet<usize>,
+    /// The type of the value that the last `var fn` with an answer changed.
+    last_changed: Option<Type>,
     /// Lines that calculate something nobody uses.
     /// The symbols of the functions marked `@ignorable`.
     ignorable: HashSet<String>,
@@ -2411,6 +2427,9 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         in_mark: None,
         stmt_expr: None,
         var_calls: Vec::new(),
+        answer_calls: Vec::new(),
+        firsts: HashSet::new(),
+        last_changed: None,
         nowhere: Vec::new(),
         ignorable: HashSet::new(),
         const_uses: Vec::new(),
@@ -3001,6 +3020,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         asked: std::mem::take(&mut c.asked),
         used_imports: used,
         var_calls: std::mem::take(&mut c.var_calls),
+        answer_calls: std::mem::take(&mut c.answer_calls),
         nowhere: std::mem::take(&mut c.nowhere),
         const_uses: std::mem::take(&mut c.const_uses),
         auto_try: std::mem::take(&mut c.auto_try),
@@ -3431,7 +3451,17 @@ impl Checker {
             short_text(recv).unwrap_or_else(|| "value".into()),
             m.name
         );
-        if self.stmt_expr != Some(e.id) {
+        if m.answers && !self.firsts.contains(&e.id) {
+            let root = crate::ast::as_place(recv).map_or("its value", |p| p.root);
+            return Err(Diag::new(
+                format!("`{}` changes `{root}`, so its answer goes to a variable first", m.name),
+                e.span,
+            )
+            .help(format!(
+                "write `let answer = {call}(...)` on a line of its own, then use `answer`; in a loop, `while true {{` with that line first"
+            )));
+        }
+        if !m.answers && self.stmt_expr != Some(e.id) {
             return Err(Diag::new(
                 format!(
                     "`{}` changes its value and returns nothing, so it can't be used as a value",
@@ -3483,6 +3513,10 @@ impl Checker {
                 )));
             }
             None => {}
+        }
+        if m.answers {
+            self.last_changed = Some(self.types[recv.id].clone());
+            self.answer_calls.push(e.id);
         }
         self.var_calls.push(e.id);
         Ok(())
@@ -4448,7 +4482,13 @@ impl Checker {
                 let same = own.ret == asked.ret
                     || self.result_of(&asked.ret) == Some(&own.ret)
                     || m.var && !mine.var && own.ret == Type::Unit;
-                let changed = mine.var && m.var && own.params.first() == Some(ty);
+                let answers = match (mine.answers, m.answers) {
+                    (true, true) => same,
+                    (false, true) => self.result_of(&asked.ret) == Some(&Type::Unit),
+                    (true, false) => false,
+                    (false, false) => true,
+                };
+                let changed = mine.var && m.var && answers && own.params.first() == Some(ty);
                 let takes =
                     own.params.len() == asked.params.len() && own.params[1..] == asked.params[1..];
                 let kind = if mine.var { changed } else { same };
@@ -4465,6 +4505,7 @@ impl Checker {
                     name: m.name.clone(),
                     quiet: own.ret == Type::Unit,
                     var: mine.var,
+                    answers: mine.answers,
                     key,
                 });
             }
@@ -5377,6 +5418,7 @@ impl Checker {
     }
 
     fn stmt(&mut self, s: &Stmt, need_value: bool) -> R<Type> {
+        firsts_of(s, &mut self.firsts);
         match &s.kind {
             StmtKind::Let {
                 name,
@@ -5395,12 +5437,15 @@ impl Checker {
                         d
                     }
                     None => {
+                        // The answer of a `var fn`: a failure in it passes up
+                        // once the changed value is back in its place.
+                        self.allow_result = name.starts_with(ANSWER);
                         let mut vt = self.expr(value, true)?;
                         // `let why = Unavailable("...")`: an `Error`.
                         if self.made_kept(value) {
                             vt = self.types[value.id].clone();
                         }
-                        if vt == Type::Unit {
+                        if vt == Type::Unit && !name.starts_with(ANSWER) {
                             return Err(Diag::new(
                                 "this expression produces no value to store",
                                 value.span,
@@ -5425,7 +5470,8 @@ impl Checker {
                 let diverges = self.types[value.id] == Type::Never;
                 // `some(n)` beside a `some("a")`: a name in a pattern, which
                 // nobody has to use.
-                let in_pattern = matches!(&value.kind, ExprKind::Var(n) if n.starts_with(CAUGHT))
+                let in_pattern = name.starts_with(ANSWER)
+                    || matches!(&value.kind, ExprKind::Var(n) if n.starts_with(CAUGHT))
                     || matches!(&value.kind, ExprKind::Var(v) if v.starts_with(HELD));
                 if in_pattern {
                     self.not_a_case(name, &declared, *name_span)?;
@@ -5640,7 +5686,8 @@ impl Checker {
                 self.stmt_expr = outer;
                 let t = t?;
                 // A `var fn` gives its changed value to the lowering only.
-                if self.var_calls.last() == Some(&e.id) {
+                let answers = self.answer_calls.last() == Some(&e.id);
+                if self.var_calls.last() == Some(&e.id) && !answers {
                     return Ok(Type::Unit);
                 }
                 if !need_value && self.result_of(&t).is_some() {
@@ -7331,7 +7378,19 @@ impl Checker {
             } => {
                 // Written by interfaces.rs, for any module.
                 if let Some(key) = name.strip_prefix(ABSOLUTE) {
-                    return self.call_key(e, key, bare(key), *name_span, None, args);
+                    let sig = self.sigs.get(key);
+                    let answers = sig.filter(|s| s.method.as_ref().is_some_and(|m| m.answers));
+                    let changes = answers.map(|s| s.params[0].clone());
+                    let t = self.call_key(e, key, bare(key), *name_span, None, args)?;
+                    if changes.is_some() {
+                        self.last_changed = changes;
+                    }
+                    return Ok(t);
+                }
+                if name == CHANGED {
+                    self.callees[e.id] = Some(Callee::Changed);
+                    let t = self.last_changed.take();
+                    return Ok(t.expect("right after the call that changed it"));
                 }
                 if name == "$main_failed" {
                     self.callees[e.id] = Some(Callee::MainFailed);
@@ -10570,6 +10629,155 @@ fn default_for(t: &Type) -> Option<&'static str> {
         Type::Bool => Some("false"),
         Type::List(_) => Some("[]"),
         _ => None,
+    }
+}
+
+/// The variable that holds the answer of a `var fn` until its changed value
+/// is back in its place: `let $answer7 = r.next()`, `r = $changed()`.
+pub const ANSWER: &str = "$answer";
+
+/// Gives the value that the call right before it changed (`Callee::Changed`).
+pub const CHANGED: &str = "$changed";
+
+/// What `e` calculates before anything else, `e` itself included.
+fn first_of(e: &Expr, out: &mut HashSet<usize>) {
+    out.insert(e.id);
+    match &e.kind {
+        ExprKind::Try(x)
+        | ExprKind::Unary(_, x)
+        | ExprKind::Coalesce(x, _)
+        | ExprKind::Catch { value: x, .. }
+        | ExprKind::Match { scrut: x, .. }
+        | ExprKind::If { cond: x, .. }
+        | ExprKind::Method { recv: x, .. }
+        | ExprKind::Field { base: x, .. } => first_of(x, out),
+        _ => {}
+    }
+}
+
+/// The `r.next()` of `sum += r.next()`, which the parser wrote as
+/// `sum = sum + r.next()`. (It can't change `sum`: calc.rs.)
+fn added<'e>(target: &Expr, value: &'e Expr) -> Option<&'e Expr> {
+    match &value.kind {
+        ExprKind::Binary(_, l, r) if l.span == target.span => Some(r),
+        _ => None,
+    }
+}
+
+/// What a statement calculates before anything else.
+fn firsts_of(s: &Stmt, out: &mut HashSet<usize>) {
+    match &s.kind {
+        // (A key, or an index, is read before the value.)
+        StmtKind::Assign { target, value } => {
+            let indexed = |s: &crate::ast::Step| matches!(s, crate::ast::Step::Index { .. });
+            if as_place(target).is_some_and(|p| !p.steps.iter().any(indexed)) {
+                first_of(added(target, value).unwrap_or(value), out);
+            }
+        }
+        StmtKind::Let { value: e, .. }
+        | StmtKind::Expr(e)
+        | StmtKind::Return(Some(e))
+        | StmtKind::For {
+            iter: ForIter::List(e),
+            ..
+        } => first_of(e, out),
+        _ => {}
+    }
+}
+
+/// `return r.next() ?? 0`, where `next` is a `var fn` with an answer, becomes
+/// `let $answer7 = r.next()`, `r = $changed()`, `return $answer7 ?? 0`.
+fn answers_first(prog: &mut Program, calls: &HashSet<usize>, next_id: &mut usize) {
+    fn fresh(next_id: &mut usize) -> usize {
+        *next_id += 1;
+        *next_id - 1
+    }
+    /// The call among what `e` calculates first, and the name that now
+    /// stands for it.
+    fn take(e: &mut Expr, calls: &HashSet<usize>, next_id: &mut usize) -> Option<(Expr, String)> {
+        if calls.contains(&e.id) {
+            // What is known about the answer is known by the old id.
+            let name = format!("{ANSWER}{}", e.id);
+            let kind = std::mem::replace(&mut e.kind, ExprKind::Var(name.clone()));
+            let (id, span) = (fresh(next_id), e.span);
+            return Some((Expr { id, kind, span }, name));
+        }
+        match &mut e.kind {
+            ExprKind::Try(x)
+            | ExprKind::Unary(_, x)
+            | ExprKind::Coalesce(x, _)
+            | ExprKind::Catch { value: x, .. }
+            | ExprKind::Match { scrut: x, .. }
+            | ExprKind::If { cond: x, .. }
+            | ExprKind::Method { recv: x, .. }
+            | ExprKind::Field { base: x, .. } => take(x, calls, next_id),
+            _ => None,
+        }
+    }
+    /// `self.reader`, to be written after it was read.
+    fn renewed(place: &Expr, next_id: &mut usize) -> Expr {
+        let mut e = place.clone();
+        let mut at = &mut e;
+        loop {
+            at.id = fresh(next_id);
+            match &mut at.kind {
+                ExprKind::Field { base, .. } => at = base,
+                _ => return e,
+            }
+        }
+    }
+    let mut lines = |b: &mut Block| {
+        let mut i = 0;
+        while i < b.len() {
+            let first = match &mut b[i].kind {
+                StmtKind::Assign { target, value } => match &mut value.kind {
+                    ExprKind::Binary(_, l, r) if l.span == target.span => take(r, calls, next_id),
+                    _ => take(value, calls, next_id),
+                },
+                StmtKind::Let { value: e, .. }
+                | StmtKind::Expr(e)
+                | StmtKind::Return(Some(e))
+                | StmtKind::For {
+                    iter: ForIter::List(e),
+                    ..
+                } => take(e, calls, next_id),
+                _ => None,
+            };
+            i += 1;
+            let Some((call, name)) = first else {
+                continue;
+            };
+            let ExprKind::Method { recv, .. } = &call.kind else {
+                unreachable!("a method's call");
+            };
+            // Zero-width: not in the source.
+            let span = Span::new(call.span.start, call.span.start);
+            let target = renewed(recv, next_id);
+            let kind = ExprKind::Call {
+                name: CHANGED.into(),
+                name_span: call.span,
+                args: Vec::new(),
+            };
+            let value = Expr {
+                id: fresh(next_id),
+                kind,
+                span: call.span,
+            };
+            let answer = StmtKind::Let {
+                name,
+                name_span: call.span,
+                mutable: false,
+                ty: None,
+                value: call,
+            };
+            let changed = StmtKind::Assign { target, value };
+            let made = [answer, changed].map(|kind| Stmt { kind, span });
+            b.splice(i - 1..i - 1, made);
+            i += 2;
+        }
+    };
+    for f in &mut prog.funcs {
+        crate::ast::each_block_mut(&mut f.body, true, &mut lines);
     }
 }
 

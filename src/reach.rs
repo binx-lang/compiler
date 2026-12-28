@@ -513,7 +513,7 @@ impl<'p> Reach<'_, 'p> {
     fn gives(&self, f: &Target) -> Option<Type> {
         match f {
             Target::Func(f) => match &f.method {
-                Some(m) if m.var => None,
+                Some(m) if m.var && !m.answers => None,
                 _ => self.ty(&f.module, f.ret.as_ref()?),
             },
             Target::Make(t) | Target::Case(t, _) => self.type_in(&t.module, &t.name),

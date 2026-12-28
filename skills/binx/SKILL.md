@@ -84,7 +84,7 @@ type Order {
     sum + (sum * TAX_RATE + 50000) / 100000
   }
 
-  // A `var fn` changes the value it's called on (and returns nothing).
+  // A `var fn` changes the value it's called on.
   var fn add(self, c: Int) {
     self.cents.push(c)
   }
@@ -432,7 +432,7 @@ Methods and constants, the rules the compiler enforces:
 - **An enum whose cases have no fields has a text**: `enum Status { Paid = "paid"  InTransit = "in_transit" }` (one per line; without `=`, the name). `"{status}"`, JSON, SQL values, rows, forms and `env.settings` use it by themselves: don't write a `match` for it. **Where the enum is expected, write its text**: `inflect.language("pt-BR")`, `order.status == "paid"`, `"paid" -> ...` in a `match`; a wrong one doesn't compile. Only a text written in the code: one that arrives needs `from`. Also `status.text()`, `Status.from(text)` (a `Status!`, `Invalid` for another text), `Status.all()`. A number is `High = "2"`. As a Map's key: `m[status.text()]`. With a case that has fields there's none of this: `match`.
 - A type's fields come first, then its methods. A method takes `self` first, with no type written; a function without `self` belongs to the type and is called on its name: `fn find(id: Int) -> Order!` is `Order.find(1)` (PHP's `Order::find(1)`). Enums take methods after their cases.
 - `x.f()` reaches only a method of `x`'s type (or a built-in one). A plain `fn f(x: T)` is called `f(x)`; a method is never called `f(x)`. Don't write helper functions to call with a dot on `Int`, `String` or `Float`: call them plainly.
-- A plain method can't change `self`: return a changed copy (`var o = self`, change `o`, return `o`). `var fn add(self, x: Int) { self.items.push(x) }` changes the value it's called on; it returns nothing, and is called on its own line, on a `var`: `order.add(3)`, never on `xs[i]`.
+- A plain method can't change `self`: return a changed copy (`var o = self`, change `o`, return `o`). `var fn add(self, x: Int) { self.items.push(x) }` changes the value it's called on, a `var`: `order.add(3)`, never on `xs[i]`. It can give an answer or fail too (`var fn next(self) -> Int?`); that call must be the first thing its line does: `let n = r.next() ?? 0`, `match r.next() { ... }`, `return r.next()`, never `print(r.next())`, `r.next() + r.next()` or `while r.next()`.
 - `private fn` inside a type: only that type's methods call it. Use it for inner steps.
 - `private cents: Int = 0` in a type: only the file that declares the type (and the project's tests) reads it, changes it or gives it a value. Another file makes the type only when each private field has a default. JSON, forms and rows refuse a type with one: give them a type with what others may see.
 - Fields and methods can be named with the language's own words (`type: String`, `event.type`, `Event(type: "left")`): use them for JSON names. Variables, parameters and functions can't.

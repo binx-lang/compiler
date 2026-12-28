@@ -775,7 +775,7 @@ Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 `interface` and the name of a type's field, `implements` only after the name of a type, and `extend` and
 `export` only where a top-level item starts; elsewhere they are ordinary names. The type after `extend` is not an optional, a result or a function
 type. A field or case after the first method is an error ("a field
-comes after a method"). A `var fn` has no `->` part. A `var` at the top level
+comes after a method"). A `var` at the top level
 is an error ("a `var` outside functions would be one value shared by the
 whole program").
 

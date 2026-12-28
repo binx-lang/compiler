@@ -1,0 +1,169 @@
+interface Source {
+  var fn next(self) -> Int?!
+  var fn put(self, n: Int) -> !
+  // The sum of what is left.
+  var fn rest(self) -> Int! {
+    var sum = 0
+    while true {
+      let n = self.next()
+      match n {
+        some(x) -> sum += x
+        none -> return sum
+      }
+    }
+  }
+}
+
+type Numbers implements Source {
+  all: List[Int]
+  at: Int = 0
+
+  var fn next(self) -> Int?! {
+    if self.at == self.all.len() {
+      return none
+    }
+    self.at += 1
+    self.all[self.at - 1]
+  }
+
+  // It can't fail.
+  var fn put(self, n: Int) {
+    self.all.push(n)
+  }
+}
+
+type Broken implements Source {
+  tries: Int = 0
+
+  // It never says none.
+  var fn next(self) -> Int?! {
+    self.tries += 1
+    if self.tries > 2 {
+      return Unavailable("gone after {self.tries}")
+    }
+    self.tries
+  }
+
+  fn put(self, n: Int) -> ! {
+    if n > 1 {
+      return Failed("no room for {n}")
+    }
+  }
+
+  var fn rest(self) -> Int! {
+    self.tries = 100
+    -1
+  }
+}
+
+type Stack[T] {
+  items: List[T] = []
+
+  var fn push(self, x: T) -> Int {
+    self.items.push(x)
+    self.items.len()
+  }
+
+  var fn pop(self) -> T? {
+    self.items.pop()
+  }
+}
+
+// The answer is the value itself, or holds it.
+type Twin {
+  names: List[String] = []
+
+  var fn both(self) -> Twin {
+    self.names.push("x")
+    self
+  }
+
+  var fn pair(self) -> List[Twin] {
+    self.names.push("y")
+    return [self, self]
+  }
+
+  var fn kept(self) -> Int?! {
+    self.names.push("z")
+    self.names.len() > 4 ? none : self.names.len()
+  }
+
+  var fn plain(self) -> Int? {
+    self.names.len()
+  }
+}
+
+type Tree {
+  names: Stack[String] = Stack()
+  sizes: Stack[Decimal] = Stack()
+}
+
+fn use(s: Source) -> ! {
+  var mine = s
+  mine.put(7)
+  let a = mine.next() catch e {
+    print("a: {e.message}")
+    none
+  }
+  print("a {a ?? -1}")
+  let r = mine.rest()
+  print("rest {r}")
+}
+
+fn main() -> ! {
+  use(Numbers([1, 2, 3]))
+  use(Broken()) catch e {
+    print("failed: {e.message}")
+  }
+  var n = Numbers([10, 20])
+  let ten = n.next() ?? 0
+  print("{ten} at {n.at}")
+
+  var w = Twin()
+  var other = w.both()
+  let all = w.pair()
+  other.names.push("other")
+  print("{w.names.join("")} {other.names.join("")} {all[1].names.join("")}")
+  let a = w.kept()
+  let b = w.kept() ?? 9
+  let c = w.kept() ?? 9
+  let d: Int? = w.plain()
+  let keep = [d, none, d]
+  print("{a ?? -1} {b} {c} {keep.len()} {keep[2] ?? 0}")
+  let copy = w
+  let e = w.kept()
+  print("{e ?? -5} {copy.names.len()} {w.names.len()}")
+  var t = Tree()
+  let one = t.names.push("Laval")
+  let two = t.names.push("Gatineau")
+  print("{one} {two}")
+  let last = t.names.pop() ?? "-"
+  let _ = t.sizes.push(1.5)
+  let size = t.sizes.pop() ?? 0
+  print("{last} {size} {t.names.items.len()} {t.sizes.items.len()}")
+  let jobs = [1, 2]
+  let out: Channel[Int] = channel(2)
+  for j in jobs {
+    spawn work(j, out)
+  }
+  let x = out.receive() ?? 0
+  let y = out.receive() ?? 0
+  print(x + y)
+  let f = fn(x: Int) -> Int {
+    var s: Stack[Int] = Stack()
+    let _ = s.push(x)
+    let k = s.push(x + 1)
+    let p = s.pop() ?? 0
+    p * 10 + k
+  }
+  print(f(4))
+}
+
+fn work(n: Int, out: Channel[Int]) {
+  var s: Stack[Int] = Stack()
+  var sum = 0
+  for i in 0..1000 {
+    sum += s.push(i * n)
+  }
+  out.send(sum)
+}

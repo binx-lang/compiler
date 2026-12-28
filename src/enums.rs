@@ -214,6 +214,7 @@ fn functions(
             name: name.to_string(),
             private: false,
             var: false,
+            answers: false,
             extends: false,
             on_type: *on_type,
             mark: None,

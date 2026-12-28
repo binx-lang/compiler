@@ -194,7 +194,7 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
             }
             // `self` in `type Page[T]` is a `Page[T]`.
             // So is what a `var fn` gives back.
-            let changed = f.method.as_ref().is_some_and(|m| m.var);
+            let changed = f.method.as_ref().is_some_and(|m| m.var && !m.answers);
             let me = f.params.iter_mut().filter(|p| p.name == "self");
             for ty in me
                 .map(|p| &mut p.ty)

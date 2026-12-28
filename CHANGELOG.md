@@ -17,6 +17,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A `var fn` can give an answer, or fail** ([docs](docs/language.md#a-method-that-changes-and-answers)): `let word = r.next() ?? "nothing"`, where `next` moves the reader on and gives what it read. The answer had to be left in a field and read on the next line, and a failure couldn't be told at all. The call is the first thing its line does; elsewhere the message shows the line to write.
+- **`gzip.writer`** ([docs](docs/stdlib.md#gzip)): compresses an export or an answer while it's made, without holding it in memory. Also `gzip.deflate_part`, so several processes can compress parts of one file.
 - **Fixed: a failure in one branch and `none` in another** ([docs](docs/language.md#-and-failures)): a `match` or an `if` that gives `Unavailable("...")`, and elsewhere `none`, `[]` or `{}`, was refused at the end of a function that gives an `Int?!` or a `List[String]!`.
 - **A name that a package doesn't have**: the message lists what it offers (`` `tar` offers open, writer, Entry, Reading ``), or the name that is nearly it. It pointed to the page of BinX's own library. And the fields listed for a type leave out the private ones, which you can't use.
 - **A package can offer names of another one** ([docs](docs/language.md#offering-a-name-from-an-inner-file-export)): `export glob.{Matching}` in `files.bx`. Whoever used a function that takes such a type had to add the second package just to write its name.

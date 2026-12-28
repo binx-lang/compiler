@@ -223,6 +223,8 @@ enum Op {
     Panic(u32),
     /// `fn main() -> !` failed: `error: message` and exit with the code.
     MainFailed,
+    /// Takes the `self` that a `var fn` with an answer changed.
+    Changed,
     Interp(u32),
     Len,
     /// A String method, and where its first argument starts (for `byte`'s error).
@@ -312,6 +314,8 @@ struct FnCode {
     /// It returns a result: run by `spawn`, a failure it returns that
     /// nothing handled crashes its process (as runtime/sched.c does).
     fails: bool,
+    /// A `var fn` with an answer: it leaves its changed `self` too.
+    answers: bool,
     nlocals: u32,
     code: Vec<Op>,
     native: Option<Native>,
@@ -428,6 +432,24 @@ impl<'a> Comp<'a> {
     fn stmt(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Let { name, value, .. } => {
+                // What a `var fn` with an answer changes is let go of for the
+                // call; the next line puts it back.
+                let on = match &value.kind {
+                    _ if !name.starts_with(crate::check::ANSWER) => None,
+                    ExprKind::Method { recv, .. } => Some(&**recv),
+                    ExprKind::Call { args, .. } => args.first().map(|a| &a.value),
+                    _ => None,
+                };
+                if let Some(on) = on {
+                    let p = as_place(on).expect("checked: a place");
+                    let root = self.slot(p.root);
+                    let op = match p.steps.is_empty() {
+                        true => Op::Give(root),
+                        false => Op::GivePath(root, self.place_steps(&p)),
+                    };
+                    self.giving =
+                        crate::check::handed_over(self.chk, on, value).map(|_| (value.id, op));
+                }
                 self.expr(value);
                 let slot = self.new_local(name);
                 self.emit(Op::Store(slot));
@@ -872,6 +894,9 @@ impl<'a> Comp<'a> {
                     Callee::Panic => {
                         self.expr(&args[0].value);
                         self.emit(Op::Panic(e.span.start as u32));
+                    }
+                    Callee::Changed => {
+                        self.emit(Op::Changed);
                     }
                     Callee::MainFailed => {
                         self.expr(&args[0].value);
@@ -1348,6 +1373,7 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
         let fails = matches!(&f.ret, Some(TypeExpr::Res(..)));
         funcs.push(FnCode {
             fails,
+            answers: f.method.as_ref().is_some_and(|m| m.answers),
             name: f.name.clone(),
             nlocals: c.nlocals.max(f.params.len() as u32),
             code: c.code,
@@ -1392,6 +1418,8 @@ struct Frame {
 
 struct Proc {
     stack: Vec<V>,
+    /// The `self` that a `var fn` with an answer changed.
+    changed: V,
     frames: Vec<Frame>,
     main: bool,
     /// `let p = spawn f()`: its Process handle, closed when it ends.
@@ -1536,6 +1564,7 @@ impl Vm {
     /// `wall` the date and time in ns since 1970.
     pub fn new(p: Program, now: Box<dyn Fn() -> i64>, wall: Box<dyn Fn() -> i64>) -> Vm {
         let main = Proc {
+            changed: V::Unit,
             stack: Vec::new(),
             frames: Vec::new(),
             main: true,
@@ -1691,6 +1720,7 @@ impl Vm {
             self.chans[c].restart = Some((f, args.clone()));
         }
         self.procs[pid] = Some(Proc {
+            changed: V::Unit,
             stack: Vec::new(),
             frames: Vec::new(),
             main: false,
@@ -2252,6 +2282,7 @@ impl Vm {
                     *x += 1;
                 }
             }
+            Op::Changed => st.push(std::mem::replace(&mut p.changed, V::Unit)),
             Op::MainFailed => {
                 let code = match st.pop().unwrap() {
                     V::Int(c) => c as i32,
@@ -2397,6 +2428,9 @@ impl Vm {
             Op::Ret => {
                 let v = st.pop().unwrap_or(V::Unit);
                 let fr = p.frames.pop().unwrap();
+                if self.p.funcs[fr.f as usize].answers {
+                    p.changed = std::mem::replace(&mut st[fr.base as usize], V::Unit);
+                }
                 st.truncate(fr.base as usize);
                 if p.frames.is_empty() {
                     if !p.main && self.p.funcs[fr.f as usize].fails {

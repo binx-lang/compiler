@@ -12,6 +12,7 @@
 extern fn bx_gzip_compress(data: Bytes, level: Int) -> Bytes
 extern fn bx_gzip_decompress(data: Bytes, max: Int) -> Bytes?
 extern fn bx_gzip_deflate(data: Bytes, level: Int) -> Bytes
+extern fn bx_gzip_deflate_part(data: Bytes, from: Int, to: Int, level: Int, last: Bool) -> Bytes
 extern fn bx_gzip_inflate(data: Bytes, max: Int) -> Bytes?
 extern fn bx_gzip_crc32(data: Bytes, before: Int) -> Int
 extern fn bx_gzip_crc32c(data: Bytes, before: Int) -> Int
@@ -57,6 +58,105 @@ fn decompress_up_to(data: Bytes, max: Int) -> Bytes! {
   }
 }
 
+// ---------------------------------------------------------------- as it's made
+
+/*
+  Compresses data that isn't there all at once: a big export, a log, an
+  answer of a server. Each piece goes to the function you give.
+
+    let file = fs.create("orders.csv.gz")
+    var out = gzip.writer(file.write_block)
+    out.write_text("id,total\n")
+    for o in orders { out.write_text("{o.id},{o.total}\n") }
+    out.finish()
+    file.close()
+
+  It's one ordinary gzip, however many pieces it went out in, and nearly as
+  small as with everything at once.
+*/
+fn writer(to: fn(Bytes) -> !) -> Writer {
+  Writer(to)
+}
+
+type Writer {
+  private to: fn(Bytes) -> !
+
+  // 0 (stored as it is, fastest) to 9 (smallest, slowest).
+  level: Int = 6
+
+  // This many bytes are collected before a piece goes out. More is a little
+  // smaller and takes more memory.
+  part: Int = 262_144
+
+  // What has to go out yet, after the last 32 KB that went.
+  private held: List[Byte] = []
+
+  // How many of `held` went out already.
+  private gone: Int = 0
+  private crc: Int = 0
+  private size: Int = 0
+  private started: Bool = false
+  private ended: Bool = false
+
+  var fn write(self, data: Bytes) -> ! {
+    if self.ended {
+      return Failed("this gzip is finished: nothing can be written after finish()")
+    }
+    self.crc = bx_gzip_crc32(data, self.crc)
+    self.size += data.len()
+    self.held.append(data)
+    if self.held.len() - self.gone >= self.part {
+      self.piece(false)
+    }
+  }
+
+  var fn write_text(self, text: String) -> ! {
+    self.write(text.to_bytes())
+  }
+
+  // What was written so far goes out now, and whoever reads can unpack it:
+  // for an answer that is read while it's made. It costs a little size.
+  var fn flush(self) -> ! {
+    if not self.ended and self.held.len() > self.gone {
+      self.piece(false)
+    }
+  }
+
+  // The end, with the checksum. Without it the gzip is cut short.
+  var fn finish(self) -> ! {
+    if self.ended {
+      return
+    }
+    self.piece(true)
+    self.ended = true
+    var end: List[Byte] = []
+    for n in [self.crc, self.size] {
+      for i in 0..4 {
+        end.push(n >> 8 * i & 255)
+      }
+    }
+    let to = self.to
+    to(end.to_bytes())
+  }
+
+  private var fn piece(self, last: Bool) -> ! {
+    let to = self.to
+    if not self.started {
+      self.started = true
+      var head = Bytes.from_list([31, 139, 8, 0, 0, 0, 0, 0, 0, 255])
+      to(head ?? "".to_bytes())
+    }
+    let all = self.held.to_bytes()
+    to(bx_gzip_deflate_part(all, self.gone, all.len(), self.level, last))
+
+    // Copies in the next piece may come from the last 32 KB of this one.
+    let from = all.len() > 32_768 ? all.len() - 32_768 : 0
+    self.held.truncate(0)
+    self.held.append(all.slice(from, all.len()))
+    self.gone = all.len() - from
+  }
+}
+
 // ---------------------------------------------------------------- the pieces
 
 /*
@@ -66,6 +166,19 @@ fn decompress_up_to(data: Bytes, max: Int) -> Bytes! {
 */
 fn deflate(data: Bytes, level: Int) -> Bytes {
   bx_gzip_deflate(data, level)
+}
+
+/*
+  One part of a longer deflate: the bytes of `data` from `from` to `to`.
+  Up to 32 KB before `from` are read too, because a copy may come from there:
+  leave them in `data`. The parts one after the other are one deflate, the
+  last one with `last`. Several processes can each make a part.
+*/
+fn deflate_part(data: Bytes, from: Int, to: Int, level: Int, last: Bool) -> Bytes {
+  if from < 0 or to < from or to > data.len() {
+    panic("gzip.deflate_part: there is no part from {from} to {to} in {data.len()} bytes")
+  }
+  bx_gzip_deflate_part(data, from, to, level, last)
 }
 
 // The original data, from raw deflate, but never more than `max` bytes.

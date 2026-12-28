@@ -10509,28 +10509,143 @@ error: `self` can't change in a plain method
   = help: make it a `var fn` to change the value it's called on, or change a copy and return it: `var copy = self`, then `copy.x = ...` and `copy`
 ```
 
-### a `var fn` changes its value and returns nothing, but `bump` returns something
+### `next` changes `r`, so its answer goes to a variable first
 
 ```binx
-type P {
-  n: Int
+type R {
+  at: Int = 0
 
-  var fn bump(self) -> Int {
-    1
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
   }
 }
 
 fn main() {
+  var r = R()
+  print(r.next() ?? 0)
 }
 ```
 
 ```text
-error: a `var fn` changes its value and returns nothing, but `bump` returns something
- --> app.bx:4:24
-  |
-4 |   var fn bump(self) -> Int {
-  |                        ^^^
-  = help: remove `-> ...`; to give back a value too, make it a plain `fn` that returns a changed copy
+error: `next` changes `r`, so its answer goes to a variable first
+  --> app.bx:12:9
+   |
+12 |   print(r.next() ?? 0)
+   |         ^^^^^^^^
+   = help: write `let answer = r.next(...)` on a line of its own, then use `answer`; in a loop, `while true {` with that line first
+```
+
+### `next` changes `r`, so its answer goes to a variable first
+
+```binx
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  let sum = (r.next() ?? 0) + (r.next() ?? 0)
+  print(sum)
+}
+```
+
+```text
+error: `next` changes `r`, so its answer goes to a variable first
+  --> app.bx:12:14
+   |
+12 |   let sum = (r.next() ?? 0) + (r.next() ?? 0)
+   |              ^^^^^^^^
+   = help: write `let answer = r.next(...)` on a line of its own, then use `answer`; in a loop, `while true {` with that line first
+```
+
+### `next` changes `r`, so its answer goes to a variable first
+
+```binx
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  while r.next() != none {
+    print("one more")
+  }
+}
+```
+
+```text
+error: `next` changes `r`, so its answer goes to a variable first
+  --> app.bx:12:9
+   |
+12 |   while r.next() != none {
+   |         ^^^^^^^^
+   = help: write `let answer = r.next(...)` on a line of its own, then use `answer`; in a loop, `while true {` with that line first
+```
+
+### `next` changes `r`, so its answer goes to a variable first
+
+```binx
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  var r = R()
+  spawn r.next()
+}
+```
+
+```text
+error: `next` changes `r`, so its answer goes to a variable first
+  --> app.bx:12:9
+   |
+12 |   spawn r.next()
+   |         ^^^^^^^^
+   = help: write `let answer = r.next(...)` on a line of its own, then use `answer`; in a loop, `while true {` with that line first
+```
+
+### `next` changes `r`, which is a `let`
+
+```binx
+type R {
+  at: Int = 0
+
+  var fn next(self) -> Int? {
+    self.at += 1
+    self.at
+  }
+}
+
+fn main() {
+  let r = R()
+  let n = r.next() ?? 0
+  print(n)
+}
+```
+
+```text
+error: `next` changes `r`, which is a `let`
+  --> app.bx:12:11
+   |
+12 |   let n = r.next() ?? 0
+   |           ^
+   = help: declare it with `var r` to let it change
 ```
 
 ### P has no method `double`

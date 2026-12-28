@@ -294,6 +294,8 @@ fn count(words: List[String]) -> Int {
 }
 ```
 
+One that also [gives an answer](language.md#a-method-that-changes-and-answers), like `var fn next(self) -> Int?`, works the same way.
+
 ### Types from other files
 
 A type of a package can't know your interface. `extend` adds it, from your side:

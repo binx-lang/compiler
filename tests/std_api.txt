@@ -247,7 +247,16 @@ fn gzip.compress(data: Bytes) -> Bytes
 fn gzip.compress_level(data: Bytes, level: Int) -> Bytes
 fn gzip.decompress(data: Bytes) -> Bytes!
 fn gzip.decompress_up_to(data: Bytes, max: Int) -> Bytes!
+fn gzip.writer(to: fn(Bytes) -> !) -> Writer
+type gzip.Writer
+  gzip.Writer.level: Int = 6
+  gzip.Writer.part: Int = 262_144
+var fn gzip.Writer.write(self, data: Bytes) -> !
+var fn gzip.Writer.write_text(self, text: String) -> !
+var fn gzip.Writer.flush(self) -> !
+var fn gzip.Writer.finish(self) -> !
 fn gzip.deflate(data: Bytes, level: Int) -> Bytes
+fn gzip.deflate_part(data: Bytes, from: Int, to: Int, level: Int, last: Bool) -> Bytes
 fn gzip.inflate(data: Bytes, max: Int) -> Bytes!
 fn gzip.crc32(data: Bytes, before: Int) -> Int
 fn gzip.crc32c(data: Bytes, before: Int) -> Int

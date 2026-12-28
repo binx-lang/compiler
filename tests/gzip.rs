@@ -464,3 +464,122 @@ fn main() -> ! {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `gzip.writer`: one ordinary gzip in pieces of any size, that the system's
+/// gunzip reads; what was flushed can be unpacked already; and a function
+/// that fails, or a write after the end, is a failure.
+#[test]
+fn a_writer_gives_one_gzip_in_pieces() {
+    let dir = temp("writer");
+    let src = r#"import crypto
+import fs
+import gzip
+
+fn full(_piece: Bytes) -> ! {
+  return Unavailable("the disk is full")
+}
+
+fn main() -> ! {
+  var text = ""
+  for i in 0..20_000 {
+    text += "order {i} from Laval, {i * 7919 % 1000} cents\n"
+  }
+  let data = text.to_bytes() + crypto.random_bytes(50_000)
+  for level in [0, 1, 6, 9] {
+    for step in [1_000, 70_000, 2_000_000] {
+      let file = fs.create("out.gz")
+      var out = gzip.writer(file.write_block)
+      out.level = level
+      out.part = 40_000
+      var at = 0
+      while at < data.len() {
+        let end = at + step < data.len() ? at + step : data.len()
+        out.write(data.slice(at, end))
+        at = end
+      }
+      out.finish()
+      out.finish()
+      file.close()
+      if gzip.decompress(fs.read_raw("out.gz")) != data {
+        panic("level {level}, step {step}: different after a round trip")
+      }
+      let whole = gzip.compress_level(data, level).len()
+      if fs.read_raw("out.gz").len() > whole + whole / 20 {
+        panic("level {level}, step {step}: too large")
+      }
+    }
+  }
+  print("round trips: ok")
+
+  // Nothing at all is a gzip too, and nobody writes after the end.
+  let empty = fs.create("empty.gz")
+  var none_yet = gzip.writer(empty.write_block)
+  none_yet.flush()
+  none_yet.finish()
+  empty.close()
+  print("empty: {gzip.decompress(fs.read_raw("empty.gz")).len()}")
+  none_yet.write_text("late") catch e {
+    print(e.message)
+  }
+
+  // After a flush, what was written is there, though the end isn't.
+  let live = fs.create("live.gz")
+  var out = gzip.writer(live.write_block)
+  out.write_text("first line\n")
+  out.flush()
+  out.flush()
+  let sent = fs.read_raw("live.gz")
+  let cut = gzip.decompress(sent) catch e {
+    print("{sent.len() > 10} {e.message}")
+    "".to_bytes()
+  }
+  print("{cut.len()}")
+  out.finish()
+  live.close()
+  print(gzip.decompress(fs.read_raw("live.gz")).to_string() ?? "?")
+
+  var lost = gzip.writer(full)
+  lost.write_text("a little: it waits")
+  lost.finish() catch Unavailable(e) {
+    print(e.message)
+  }
+
+  // Parts made apart, one after the other.
+  let half = data.len() / 2
+  let parts = gzip.deflate_part(data, 0, half, 6, false) + gzip.deflate_part(data, half, data.len(), 6, true)
+  print("parts: {gzip.inflate(parts, data.len()) == data}")
+  let _ = gzip.deflate_part(data, 5, 4, 6, true)
+}
+"#;
+    for llvm in [true, false] {
+        fs::write(dir.join("main.bx"), src).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_binx"));
+        c.args(["run", "main.bx"]).current_dir(&dir);
+        if !llvm {
+            c.env("BINX_LLVM", "0");
+        }
+        let o = c.output().unwrap();
+        let out = String::from_utf8_lossy(&o.stdout).to_string();
+        assert_eq!(
+            out,
+            "round trips: ok\nempty: 0\n\
+             this gzip is finished: nothing can be written after finish()\n\
+             true could not decompress: the file ends too early (it is truncated)\n0\n\
+             first line\n\nthe disk is full\nparts: true\n",
+            "{}",
+            text(&o)
+        );
+        assert!(
+            text(&o).contains("there is no part from 5 to 4"),
+            "{}",
+            text(&o)
+        );
+        let ok = Command::new("gunzip")
+            .args(["-t", "out.gz", "live.gz", "empty.gz"])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

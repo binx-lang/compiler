@@ -839,6 +839,18 @@ BxStr *bx_gzip_deflate(const BxStr *data, int64_t level) {
     return s;
 }
 
+// gzip.deflate_part: the places are inside `data` (std/gzip.bx).
+BxStr *bx_gzip_deflate_part(const BxStr *data, int64_t from, int64_t to, int64_t level, int64_t last) {
+    if (level < 0) level = 0;
+    if (level > 9) level = 9;
+    size_t len;
+    unsigned char *out =
+        bx_deflate_part((const unsigned char *)data->data, (size_t)from, (size_t)to, (int)level, last, &len);
+    BxStr *s = bx_str_from((const char *)out, (int64_t)len);
+    free(out);
+    return s;
+}
+
 // gzip.crc32, going on from `before` (0 at the start).
 int64_t bx_gzip_crc32(const BxStr *data, int64_t before) {
     pthread_once(&crc_once, crc_init);
