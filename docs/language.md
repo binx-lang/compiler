@@ -1093,6 +1093,34 @@ Each call that can fail returns from `checkout` with its error when it fails, ex
 
 `?` still works and means the same thing: write it if you like to see each place that can fail.
 
+### `??` and failures
+
+After a call that can only fail, `??` is for the failure: `fs.read("notes.txt") ?? ""`. A function can also give a `T?!`: a value, nothing, or a failure. Then `??` is only for *nothing*, and the failure passes up like any other. A database that is down is never taken for a customer without a discount:
+
+```binx
+fn find_discount(id: Int) -> Int?! {
+  if id == 0 {
+    return Unavailable("the database is down")
+  }
+  id == 1 ? 15 : none
+}
+
+fn to_pay(id: Int) -> Int! {
+  100 - (find_discount(id) ?? 0)       // no discount: 0. The database is down: to_pay fails too
+}
+
+// To go on without it, say so:
+fn to_pay_anyway(id: Int) -> Int {
+  let discount = find_discount(id) catch e {
+    print("no discounts today: {e.message}")
+    none
+  }
+  100 - (discount ?? 0)
+}
+```
+
+In a function that can't fail, `find_discount(id) ?? 0` is an error, because the failure has nowhere to go. When it really doesn't matter: `(find_discount(id) catch _ { none }) ?? 0`.
+
 ### `catch`: handle a failure where you choose
 
 | Write | Meaning |
@@ -1445,7 +1473,7 @@ From lowest to highest precedence:
 |---|---|---|
 | `c ? a : b` | The short `if`: `a` when `c` is true, else `b` (right-associative; a space before `?`) | `Bool` condition; `a` and `b` of one type |
 | `x catch { ... }`, `x catch Kind(e) { ... }` | Handle a failure of `x` here | `T!` |
-| `??` `?:` | One level, right-associative: `??` gives a value or a default (`T?`, `T!` with a value, or both at once, `T?!`, on the left); `?:` a value, or a default when empty (`String`, `List`, `Map`, both sides one type). `a ?: b ?? c` is `a ?: (b ?? c)` | see left |
+| `??` `?:` | One level, right-associative: `??` gives a value or a default (`T?`, or `T!` with a value, on the left; after a `T?!` it's only for the missing value, and the failure passes up); `?:` a value, or a default when empty (`String`, `List`, `Map`, both sides one type). `a ?: b ?? c` is `a ?: (b ?? c)` | see left |
 | `or` | Logical or (short-circuit) | `Bool` |
 | `and` | Logical and (short-circuit) | `Bool` |
 | `not` | Logical not | `Bool` |

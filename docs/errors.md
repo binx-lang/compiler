@@ -12861,6 +12861,55 @@ error: `save()` can fail, and nothing here handles that
   = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `save()?`; or handle it here: `save() catch e { print(e.message) }`
 ```
 
+### `find(1)` can fail, and `??` is only for a value that isn't there
+
+```binx
+fn find(id: Int) -> Int?! {
+  if id == 0 {
+    return Unavailable("the database is down")
+  }
+  none
+}
+
+fn main() {
+  print(find(1) ?? 0)
+}
+```
+
+```text
+error: `find(1)` can fail, and `??` is only for a value that isn't there
+ --> app.bx:9:9
+  |
+9 |   print(find(1) ?? 0)
+  |         ^^^^^^^
+  = help: let the failure pass up: change `fn main() {` to `fn main() -> ! {`; or, to go on without the value when it fails, `(find(1) catch _ { none }) ?? ...` (`catch e` names the failure, to look at it)
+```
+
+### `?? none` changes nothing: `find(1)` gives none by itself when there is no value
+
+```binx
+fn find(id: Int) -> Int?! {
+  if id == 0 {
+    return Unavailable("the database is down")
+  }
+  none
+}
+
+fn main() -> ! {
+  let found = find(1) ?? none
+  print(found ?? 0)
+}
+```
+
+```text
+error: `?? none` changes nothing: `find(1)` gives none by itself when there is no value
+ --> app.bx:9:26
+  |
+9 |   let found = find(1) ?? none
+  |                          ^^^^
+  = help: take `?? none` away, and a failure passes up; to go on without the value when it fails: `find(1) catch _ { none }`
+```
+
 ## sensitive
 
 ### BinX has no attribute `#[Validate]`

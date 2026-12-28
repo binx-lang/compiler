@@ -1,6 +1,6 @@
 memory: Salut, y
 dropped
-none: Bonjour, always y
+none: no cache: off, always y
 get greeting
 get x
 logged memory: Salut, y

@@ -274,6 +274,7 @@ More:
 - **Numbers:** `Int` (64-bit, overflow stops the program), `Float`, `Decimal` (exact, for money: `19.99`). Both sides of an operator have the same type. `+%` `-%` `*%` wrap on purpose (hashes).
 - **`match` must cover every case**; finish Int or String matches with `_ -> ...`.
 - **The short if** needs a space before `?`: `n > 0 ? "yes" : "no"`. A `?` stuck to a value passes an error up: `read(f)?`.
+- **`??` never hides a failure of a `T?!`** (a value, nothing, or a failure): `find(id) ?? 0` is 0 when there is nothing, and the failure passes up, so the function must be able to fail. To ignore it: `(find(id) catch _ { none }) ?? 0`. After a plain `T!`, `??` is for the failure: `fs.read(path) ?? ""`.
 - **`?:`** gives a default for an empty String, List or Map: `name ?: "Anonymous"`. `??` is for `none`.
 - **`@` vs `#[...]`:** `@name` above a function changes how the compiler builds it (`@inline`, `@unchecked(overflow)`, `@checked`); `#[Name]` above a type or field changes what the code does with the value (`#[Sensitive]`).
 - **Tags:** `#[Tag(sql, payments, title: "...", description: "...")]` on its own line above a function, type, field, constant or any single statement labels it; it changes nothing in the program. `binx tags` lists every tag, `binx tags sql` every place tagged sql (`--json` for tools). Tag SQL queries, payment steps and other code people will want to find; names are lowercase.

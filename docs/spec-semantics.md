@@ -745,7 +745,7 @@ These expressions have a special type ("an error") that fits any result type. Th
 **Handling a result.** An expression of type `T!` is handled when it is:
 
 1. followed by `?` (passes the failure to the caller; the value is the `T`),
-2. the left side of `??` (the default replaces any failure; not allowed for `!`; for a `T?!` with a default of type `T`, it replaces a missing value too, and the result is a `T`),
+2. the left side of `??` (the default replaces any failure; not allowed for `!`). A `T?!` isn't handled by it: the failure passes to the caller as in rule 1, the default replaces only a missing value, and the result is a `T`. Where the function has no result type, that is an error; so is the default `none`,
 3. the left side of `catch` (below),
 4. the scrutinee of a `match` with `ok(v)` / `err(e)` arms,
 5. stored where a result type is expected (`let r: Int! = f()`, an argument of type `Int!`, a list of results), or

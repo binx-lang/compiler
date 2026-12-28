@@ -313,3 +313,28 @@ fn main() {
   }
   run(1)
 }
+
+// case: `find(1)` can fail, and `??` is only for a value that isn't there
+fn find(id: Int) -> Int?! {
+  if id == 0 {
+    return Unavailable("the database is down")
+  }
+  none
+}
+
+fn main() {
+  print(find(1) ?? 0)
+}
+
+// case: `?? none` changes nothing: `find(1)` gives none by itself when there is no value
+fn find(id: Int) -> Int?! {
+  if id == 0 {
+    return Unavailable("the database is down")
+  }
+  none
+}
+
+fn main() -> ! {
+  let found = find(1) ?? none
+  print(found ?? 0)
+}

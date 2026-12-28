@@ -6274,6 +6274,38 @@ impl Checker {
         Ok(t)
     }
 
+    /// The left of `l ?? r` when it gives a `T?!`: its type once the failure
+    /// has passed up, `T?`. An error where nothing can pass up.
+    fn only_missing(&mut self, l: &Expr, r: &Expr, lt: &Type) -> R<Type> {
+        let inner = self.result_of(lt).cloned().expect("a result");
+        let call = call_text(l);
+        if self.result_of(&self.ret).is_none() {
+            return Err(Diag::new(
+                format!("`{call}` can fail, and `??` is only for a value that isn't there"),
+                l.span,
+            )
+            .help(format!(
+                "let the failure pass up: {}; or, to go on without the value when it fails, `({call} catch _ {{ none }}) ?? ...` (`catch e` names the failure, to look at it)",
+                match &self.ret {
+                    Type::Unit => "write `-> !` before this function's `{`".to_string(),
+                    t => format!("this function then gives `{}!`, not `{0}`", self.tn(t)),
+                }
+            )));
+        }
+        if matches!(r.kind, ExprKind::None) {
+            return Err(Diag::new(
+                format!("`?? none` changes nothing: `{call}` gives none by itself when there is no value"),
+                r.span,
+            )
+            .help(format!(
+                "take `?? none` away, and a failure passes up; to go on without the value when it fails: `{call} catch _ {{ none }}`"
+            )));
+        }
+        self.auto_try.push(l.id);
+        self.types[l.id] = inner.clone();
+        Ok(inner)
+    }
+
     /// Checks `e` keeping its result type (`T!`): the caller handles it.
     fn expr_result(&mut self, e: &Expr, need_value: bool) -> R<Type> {
         self.allow_result = true;
@@ -6924,7 +6956,13 @@ impl Checker {
                 lt
             }
             ExprKind::Coalesce(l, r) => {
-                let lt = self.expr_result(l, true)?;
+                let mut lt = self.expr_result(l, true)?;
+                // `find(id) ?? 0` where `find` gives a `T?!`: the default is
+                // for "nothing there". The failure passes up, as from any
+                // other call; it's never taken for a missing value.
+                if let Some(Type::Opt(_)) = self.result_of(&lt) {
+                    lt = self.only_missing(l, r, &lt)?;
+                }
                 let inner = match &lt {
                     Type::Opt(x) if **x != Type::Never => (**x).clone(),
                     t if self.result_of(t).is_some_and(|i| *i != Type::Unit) => {
@@ -6946,18 +6984,7 @@ impl Checker {
                     }
                 };
                 self.coerce(r, &inner, "the default after `??`")?;
-                match inner {
-                    // `cache.get(key) ?? "x"`, a `String?!`: no value, for
-                    // either reason. Read as `(cache.get(key) ?? none) ?? "x"`.
-                    Type::Opt(x)
-                        if self.result_of(&lt).is_some()
-                            && !matches!(self.types[r.id], Type::Opt(_)) =>
-                    {
-                        self.asked.defaults.insert(e.id);
-                        *x
-                    }
-                    inner => inner,
-                }
+                inner
             }
             ExprKind::Call {
                 name,

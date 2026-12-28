@@ -120,9 +120,6 @@ pub struct Asked {
     pub calls: HashMap<usize, String>,
     /// Values that go where an interface is wanted (interfaces.rs).
     pub puts: HashMap<usize, Put>,
-    /// `a ?? b` whose `a` can be missing and can have failed, for a `b` that
-    /// is neither.
-    pub defaults: HashSet<usize>,
     /// An `if` or a `match` that gives a `!`, with a branch that ends with
     /// nothing.
     pub ends: HashSet<usize>,
@@ -440,19 +437,11 @@ pub fn check(prog: &mut Program, next_id: &mut usize) -> Result<Checked, Diag> {
         let asked = std::mem::take(&mut checked.asked);
         let more = interfaces::fill(prog, &asked.cases, next_id);
         let copies = asked.types.len() + asked.funcs.len() + asked.calls.len();
-        if !more
-            && copies
-                + asked.puts.len()
-                + asked.defaults.len()
-                + asked.held.len()
-                + asked.ends.len()
-                == 0
-        {
+        if !more && copies + asked.puts.len() + asked.held.len() + asked.ends.len() == 0 {
             checked.unused.append(&mut warnings);
             return Ok(checked);
         }
         call_copies(prog, &asked.calls);
-        both_missing(prog, &asked.defaults, next_id);
         write_ends(prog, &asked.ends, next_id);
         held::call(prog, &asked.held, next_id);
         interfaces::put(prog, &asked.puts, next_id);
@@ -557,38 +546,6 @@ fn write_ends(prog: &mut Program, all: &HashSet<usize>, next_id: &mut usize) {
                 span,
             });
         }
-    });
-}
-
-/// `a ?? b` becomes `(a ?? none) ?? b`.
-fn both_missing(prog: &mut Program, all: &HashSet<usize>, next_id: &mut usize) {
-    if all.is_empty() {
-        return;
-    }
-    each_expr_mut(prog, &mut |e| {
-        let ExprKind::Coalesce(l, _) = &mut e.kind else {
-            return;
-        };
-        if !all.contains(&e.id) {
-            return;
-        }
-        let span = l.span;
-        let mut node = |kind: ExprKind| {
-            *next_id += 1;
-            Expr {
-                id: *next_id - 1,
-                kind,
-                span,
-            }
-        };
-        let none = Box::new(node(ExprKind::None));
-        let failed = std::mem::replace(&mut l.kind, ExprKind::None);
-        let failed = Box::new(Expr {
-            id: l.id,
-            kind: failed,
-            span,
-        });
-        **l = node(ExprKind::Coalesce(failed, none));
     });
 }
 

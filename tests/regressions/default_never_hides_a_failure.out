@@ -1,0 +1,33 @@
+== 1
+price: 85
+chained: 15
+kept: 15
+chosen: 15
+lazy: 15
+or_zero: 15
+said: customer 15, 15
+read: text
+== 2
+price: 100
+chained: 7
+kept: 0
+chosen: 0
+  (the default)
+lazy: 0
+or_zero: 0
+said: nobody, -1
+read: text
+== 0
+price: unavailable
+chained: unavailable
+kept: unavailable
+chosen: unavailable
+lazy: unavailable
+  the database is down
+or_zero: 0
+said: failed, the database is down
+read: empty
+first: 1030
+first: unavailable
+inside: 3
+inside: unavailable

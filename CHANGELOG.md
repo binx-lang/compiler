@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`??` never hides a failure behind "nothing there"** ([docs](docs/language.md#-and-failures)): `find_discount(7) ?? 0`, where the function gives an `Int?!`, was 0 for a customer without a discount, and also when the database was down. Now the default is only for the missing value, and the failure passes up. Where it can't (`fn main()`, `-> Int`), it's an error that shows what to write. `fs.read(path) ?? ""` stays as it is. **A program that counted on the old rule** writes `(find(7) catch _ { none }) ?? 0`.
 - **A `match` on many texts or numbers finds its arm in one step** instead of asking each case in turn: with 400 texts 9 ns (it was 372), with 24 the same (29). Patterns that share an answer, `"sat", "sun" -> ...`, share its code too. One with fewer than 5 cases stays as it was.
 - **A constant text put together from others is one text** ([docs](docs/language.md#constants-let-outside-functions)): `BASE + "/v2"` and `"{BASE}/v2"` were made when first used, and a loop that read their bytes took four times as long.
 - **A long constant text is in the program once**: a table of 56,000 letters was there twice when a fast loop read it, so the program is 49 KB smaller. One over 65,536 bytes kept its loops out of the fastest code, without a word; now up to 4 MB.

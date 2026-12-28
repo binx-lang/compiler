@@ -5,9 +5,11 @@ type FileCache implements Cache {
   folder: String
 
   fn get(self, key: String) -> String?! {
-    fs.read("{self.folder}/{key}") catch NotFound {
+    let path = "{self.folder}/{key}"
+    if not fs.exists(path) {
       return none
     }
+    fs.read(path)
   }
 
   fn put(self, key: String, value: String) -> ! {
