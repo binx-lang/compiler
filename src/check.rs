@@ -2190,6 +2190,28 @@ fn calls_in(e: &Expr, out: &mut Vec<usize>) {
     }
 }
 
+/// The kinds that several `catch` in a row name (`catch_each` in the parser
+/// made them the arms of a `match`), and whether what they leave goes up to
+/// the caller.
+fn kinds_caught(body: &Block) -> (Vec<(String, Span)>, bool) {
+    let Some(StmtKind::Expr(e)) = body.first().map(|s| &s.kind) else {
+        return (Vec::new(), false);
+    };
+    let ExprKind::Match { arms, .. } = &e.kind else {
+        return (Vec::new(), false);
+    };
+    let named = arms.iter().filter_map(|a| match &a.pat {
+        Pattern::Case(k, _) => Some((k.clone(), a.pat_span)),
+        _ => None,
+    });
+    let up = |s: &Stmt| {
+        matches!(&s.kind, StmtKind::Return(Some(x))
+            if matches!(&x.kind, ExprKind::Var(n) if n.starts_with(CAUGHT)))
+    };
+    let passes_up = arms.last().is_some_and(|a| a.body.first().is_some_and(up));
+    (named.collect(), passes_up)
+}
+
 /// The call that fills a type in `e`: itself, or under a `?` or a `catch`.
 fn fill_call(e: &Expr) -> bool {
     match &e.kind {
@@ -5188,7 +5210,8 @@ impl Checker {
                 let diverges = self.types[value.id] == Type::Never;
                 // `some(n)` beside a `some("a")`: a name in a pattern, which
                 // nobody has to use.
-                let in_pattern = matches!(&value.kind, ExprKind::Var(v) if v.starts_with(HELD));
+                let in_pattern = matches!(&value.kind, ExprKind::Var(n) if n.starts_with(CAUGHT))
+                    || matches!(&value.kind, ExprKind::Var(v) if v.starts_with(HELD));
                 if in_pattern {
                     self.not_a_case(name, &declared, *name_span)?;
                 }
@@ -6811,7 +6834,19 @@ impl Checker {
                         _ => d.help("`catch` goes after something that can fail (`T!`), like `fs.read(path) catch e { ... }`"),
                     });
                 };
-                if let Some((k, ks)) = kind {
+                // (Several in a row are one, with a `match` on the kind.)
+                let (each, passes_up) = match bind {
+                    Some((n, _)) if n.starts_with(CAUGHT) => kinds_caught(body),
+                    _ => (kind.iter().cloned().collect(), kind.is_some()),
+                };
+                for (i, (k, ks)) in each.iter().enumerate() {
+                    if each[..i].iter().any(|(other, _)| other == k) {
+                        return Err(Diag::new(
+                            format!("another `catch` before this one handles `{k}` already"),
+                            *ks,
+                        )
+                        .help("remove one of them"));
+                    }
                     if !FAILURE_KINDS.contains(&k.as_str()) {
                         let d = Diag::new(format!("`{k}` is not a kind of failure"), *ks);
                         return Err(match did_you_mean(k, FAILURE_KINDS.iter().copied()) {
@@ -6819,7 +6854,7 @@ impl Checker {
                             None => d.help(format!("the kinds are: {}", FAILURE_KINDS.join(", "))),
                         });
                     }
-                    if self.result_of(&self.ret).is_none() {
+                    if passes_up && self.result_of(&self.ret).is_none() {
                         let d = Diag::new(
                             format!("`catch {k}` passes other kinds of failure on to the caller, but `{}` doesn't return a result", self.fn_name),
                             *ks,
@@ -9849,7 +9884,14 @@ impl Checker {
         }
         let each: Vec<Option<&Expr>> = arms.iter().map(|a| tail_of(&a.body)).collect();
         self.numbers_agree(&each, &mut branches);
-        self.join(&branches, e.span, "the arms of this `match`")
+        let caught = matches!(&scrut.kind, ExprKind::Field { base, .. }
+            if matches!(&base.kind, ExprKind::Var(n) if n.starts_with(CAUGHT)));
+        let what = if caught {
+            "the values these `catch` give"
+        } else {
+            "the arms of this `match`"
+        };
+        self.join(&branches, e.span, what)
     }
 }
 

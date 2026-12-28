@@ -519,6 +519,10 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// How the failure is called inside several `catch` in a row (`catch_each`
+/// in the parser). No program can write such a name.
+pub const CAUGHT: &str = "_$caught";
+
 #[derive(Clone)]
 pub enum ExprKind {
     Int(i64),

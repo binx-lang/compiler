@@ -12760,6 +12760,125 @@ error: `catch NotFound` passes other kinds of failure on to the caller, but `mai
   = help: handle every kind here with `catch e { ... }`, or make `main` return one: `-> !`
 ```
 
+### the `catch` before this one handles every failure, so nothing reaches this one
+
+```binx
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch e {
+    print(e.message)
+    0
+  } catch NotFound {
+    1
+  }
+  print(n)
+}
+```
+
+```text
+error: the `catch` before this one handles every failure, so nothing reaches this one
+  --> app.bx:12:5
+   |
+12 |   } catch NotFound {
+   |     ^^^^^
+   = help: put the ones that name a kind first: `find(id) catch NotFound { ... } catch e { ... }`
+```
+
+### another `catch` before this one handles `Invalid` already
+
+```binx
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch Invalid {
+    1
+  } catch _ {
+    2
+  }
+  print(n)
+}
+```
+
+```text
+error: another `catch` before this one handles `Invalid` already
+  --> app.bx:11:11
+   |
+11 |   } catch Invalid {
+   |           ^^^^^^^
+   = help: remove one of them
+```
+
+### the values these `catch` give have different types: Int and String
+
+```binx
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch _ {
+    "none"
+  }
+  print(n)
+}
+```
+
+```text
+error: the values these `catch` give have different types: Int and String
+ --> app.bx:9:11
+  |
+9 |   let n = find(0) catch Invalid {
+  |           ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: every branch must give a value of the same type: convert one of them (text from a number: "{n}"; a number from text: `s.to_int()`)
+```
+
+### `catch Invalid` passes other kinds of failure on to the caller, but `main` doesn't return a result
+
+```binx
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch NotFound {
+    1
+  }
+  print(n)
+}
+```
+
+```text
+error: `catch Invalid` passes other kinds of failure on to the caller, but `main` doesn't return a result
+ --> app.bx:9:25
+  |
+9 |   let n = find(0) catch Invalid {
+  |                         ^^^^^^^
+  = help: handle every kind here with `catch e { ... }`, or make `main` return one: `-> !`
+```
+
 ### this can't give a value: what `catch` handles gives none, but this is Int
 
 ```binx

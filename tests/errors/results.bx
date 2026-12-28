@@ -256,6 +256,77 @@ fn main() {
   print(n)
 }
 
+// case: the `catch` before this one handles every failure, so nothing reaches this one
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch e {
+    print(e.message)
+    0
+  } catch NotFound {
+    1
+  }
+  print(n)
+}
+
+// case: another `catch` before this one handles `Invalid` already
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch Invalid {
+    1
+  } catch _ {
+    2
+  }
+  print(n)
+}
+
+// case: the values these `catch` give have different types: Int and String
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch _ {
+    "none"
+  }
+  print(n)
+}
+
+// case: `catch Invalid` passes other kinds of failure on to the caller, but `main` doesn't return a result
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch NotFound {
+    1
+  }
+  print(n)
+}
+
 // case: this can't give a value: what `catch` handles gives none, but this is Int
 fn save() -> ! {
   return Conflict("taken")

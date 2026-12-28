@@ -1100,6 +1100,7 @@ Each call that can fail returns from `checkout` with its error when it fails, ex
 | `fetch_rates() catch cached_rates` | The value, or `cached_rates` if it failed. |
 | `find(id) catch e { ... }` | Any failure, named `e` (an `Error`). The block gives the value to use instead, or leaves with `return`. |
 | `find(id) catch NotFound { ... }` | Only `NotFound`; every other kind passes up to the caller. `catch NotFound(e) { ... }` also names it. |
+| `find(id) catch NotFound { ... } catch e { ... }` | One after the other, as in PHP: each kind its own block, and the last one takes the rest. Without a last `catch e`, what no block names passes up. A failure inside one block isn't caught by the next. |
 | `save(order) catch e { log(e.message) }` | After something that gives nothing (`-> !`): just do something. |
 | `charge(card) catch e { ... }`, whose block ends with `return e` | Clean up (`release(seats)`, on its own line), then pass **the same failure** up: kind, message and fields unchanged. |
 | `find(23) ?? guest` | Like `catch guest`. |

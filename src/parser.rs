@@ -116,6 +116,9 @@ pub fn parse(
 
 type R<T> = Result<T, Diag>;
 
+/// One `catch`: the kind it handles, the failure's name, and what it does.
+type CatchClause = (Option<(String, Span)>, Option<(String, Span)>, Block);
+
 /// How to write a long calculation.
 pub const ON_SEVERAL_LINES: &str = "a calculation ends at the end of its line; to write it over several lines, put it in parentheses: `(` before its first value and `)` after its last";
 
@@ -2450,6 +2453,10 @@ impl Parser {
     /// - `catch { ... }`: handle any failure, unnamed;
     /// - `catch fallback`: the value to use instead.
     ///
+    /// Several may follow one another, as in PHP: `catch Invalid { ... }
+    /// catch e { ... }`. Each handles what the ones before it left, and
+    /// never a failure of another's block.
+    ///
     /// `catch` is only special here, after a value, so it can still name
     /// a variable or function anywhere else.
     fn catch_expr(&mut self) -> R<Expr> {
@@ -2457,6 +2464,107 @@ impl Parser {
         if !matches!(self.peek(), Tok::Ident(w) if w == "catch") {
             return Ok(value);
         }
+        let mut found = vec![self.catch_clause()?];
+        while matches!(self.peek(), Tok::Ident(w) if w == "catch")
+            && self.toks[self.pos - 1].tok == Tok::RBrace
+        {
+            if found.last().is_some_and(|(kind, ..)| kind.is_none()) {
+                return Err(Diag::new(
+                    "the `catch` before this one handles every failure, so nothing reaches this one",
+                    self.span(),
+                )
+                .help("put the ones that name a kind first: `find(id) catch NotFound { ... } catch e { ... }`"));
+            }
+            found.push(self.catch_clause()?);
+        }
+        let span = value.span.to(self.prev_span());
+        let (kind, bind, body) = if found.len() == 1 {
+            found.remove(0)
+        } else {
+            self.catch_each(found, span)
+        };
+        Ok(self.node(
+            ExprKind::Catch {
+                value: Box::new(value),
+                kind,
+                bind,
+                body,
+            },
+            span,
+        ))
+    }
+
+    /// Several `catch` in a row, as the body of a single one: a `match` on
+    /// the failure's kind. What no kind takes goes to the last one, or up to
+    /// the caller when that one names a kind too.
+    fn catch_each(&mut self, found: Vec<CatchClause>, span: Span) -> CatchClause {
+        let name = format!("{}{}", crate::ast::CAUGHT, self.next_id);
+        let caught = |p: &mut Self, at: Span| p.node(ExprKind::Var(name.clone()), at);
+        let mut arms = Vec::new();
+        for (kind, bind, mut body) in found {
+            if let Some((b, at)) = bind {
+                let value = caught(self, at);
+                body.insert(
+                    0,
+                    Stmt {
+                        kind: StmtKind::Let {
+                            name: b,
+                            name_span: at,
+                            mutable: false,
+                            ty: None,
+                            value,
+                        },
+                        span: at,
+                    },
+                );
+            }
+            let (pat, pat_span) = match kind {
+                Some((k, at)) => (Pattern::Case(k, Vec::new()), at),
+                None => (Pattern::Wildcard, span),
+            };
+            arms.push(Arm {
+                pat,
+                pat_span,
+                body,
+            });
+        }
+        if !matches!(arms.last(), Some(a) if matches!(a.pat, Pattern::Wildcard)) {
+            let same = caught(self, span);
+            arms.push(Arm {
+                pat: Pattern::Wildcard,
+                pat_span: span,
+                body: vec![Stmt {
+                    kind: StmtKind::Return(Some(same)),
+                    span,
+                }],
+            });
+        }
+        let base = Box::new(caught(self, span));
+        let kind = self.node(
+            ExprKind::Field {
+                base,
+                name: "kind".into(),
+                name_span: span,
+            },
+            span,
+        );
+        let choose = self.node(
+            ExprKind::Match {
+                scrut: Box::new(kind),
+                arms,
+            },
+            span,
+        );
+        let body = vec![Stmt {
+            kind: StmtKind::Expr(choose),
+            span,
+        }];
+        (None, Some((name, span)), body)
+    }
+
+    /// One `catch ...`, from the word on: the kind it handles, the name it
+    /// gives the failure, and what it does.
+    fn catch_clause(&mut self) -> R<CatchClause> {
         self.advance();
         let upper = |n: &str| n.starts_with(|c: char| c.is_ascii_uppercase());
         let (mut kind, mut bind) = (None, None);
@@ -2496,16 +2604,7 @@ impl Parser {
                 }]
             }
         };
-        let span = value.span.to(self.prev_span());
-        Ok(self.node(
-            ExprKind::Catch {
-                value: Box::new(value),
-                kind,
-                bind,
-                body,
-            },
-            span,
-        ))
+        Ok((kind, bind, body))
     }
 
     fn coalesce_expr(&mut self) -> R<Expr> {

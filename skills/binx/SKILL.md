@@ -292,7 +292,7 @@ More:
 
 - `T!` is a `T` or an error; `!` alone is "nothing, or an error".
 - Inside a function that returns `T!` or `!`, **a failing call passes its error up by itself**: no `?` or `try` on every line.
-- Handle a failure where you choose: `x catch fallback`, `x catch e { ... }`, `x catch NotFound { ... }` (other kinds pass up), `x ?? fallback`, or `match x { ok(v) -> ..., err(e) -> ... }`.
+- Handle a failure where you choose: `x catch fallback`, `x catch e { ... }`, `x catch NotFound { ... }` (other kinds pass up), several in a row (`x catch NotFound { ... } catch e { ... }`), `x ?? fallback`, or `match x { ok(v) -> ..., err(e) -> ... }`.
 - Clean up and pass the same failure up: `x catch e {`, then `undo()` and `return e` each on its own line, then `}`. The kind and fields stay, so a web server still answers with the right status. Use it for rollbacks and releases; never rebuild the error with `error(e.message)`, which turns every kind into `Failed`.
 - In a function that can't fail (a plain `fn main()`), the compiler makes you handle each failure. `fn main() -> !` prints `error: message` and exits with a code for the kind instead.
 - Failure kinds say what went wrong: `NotFound(msg)`, `Invalid(msg, fields)`, `Unauthorized`, `Forbidden`, `Conflict`, `Unavailable`, `Failed` (`error(msg)` is a `Failed`). A web server turns them into 404, 422, 401, 403, 409, 503, 500 through `http.answer`. In a `match`, one kind is `err(e) -> match e.kind { NotFound -> ...  _ -> ... }`; `err(NotFound)` is an error.
