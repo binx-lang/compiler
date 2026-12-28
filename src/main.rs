@@ -47,6 +47,7 @@ mod llvm;
 mod lsp;
 mod marks;
 mod mcp;
+mod memory;
 mod moves;
 mod native;
 mod new;

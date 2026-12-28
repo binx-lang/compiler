@@ -390,3 +390,61 @@ fn test_decimals() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A test that filled its memory without end took 30 GB of a Mac with 16,
+/// which froze and restarted. (The list here ends by itself at 640 MB: when
+/// the limit doesn't work, this test fails, and nothing else.)
+#[test]
+fn a_test_that_eats_the_memory_is_stopped() {
+    let root = std::env::temp_dir().join(format!("binx-testmemory-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("eats_test.bx"),
+        "fn test_eats() {
+  var all: List[Int] = []
+  for i in 0..80_000_000 {
+    all.push(i)
+  }
+  for i in 0..80_000_000 {
+    all[i] = all[i] + 1
+  }
+  assert_eq(all.len(), 80_000_000)
+}
+
+fn test_small() {
+  assert_eq(1 + 1, 2)
+}
+",
+    )
+    .unwrap();
+    let o = binx(&root, &["test", "--timeout", "60", "--memory", "150 MB"]);
+    let said = text(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(
+        said.contains("used more than 150 MB of memory, so it was stopped"),
+        "{said}"
+    );
+    assert!(said.contains("help: look for a list"), "{said}");
+    assert!(said.contains("1 passed, 1 failed"), "{said}");
+    // It's the same with seeds, which say how to get there again.
+    let o = binx(
+        &root,
+        &[
+            "test",
+            "--memory",
+            "150MB",
+            "--seeds",
+            "2",
+            "--timeout",
+            "60",
+        ],
+    );
+    let said = text(&o);
+    assert!(said.contains("used more than 150 MB"), "{said}");
+    assert!(said.contains("replay it exactly"), "{said}");
+    // And without a limit it's a test as any other.
+    let o = binx(&root, &["test", "--memory", "none", "--timeout", "60"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let _ = fs::remove_dir_all(&root);
+}
