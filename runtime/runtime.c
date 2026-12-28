@@ -1519,8 +1519,8 @@ static int port_used_elsewhere(const struct sockaddr_storage *a, int64_t port) {
 
 // `address` as a socket address: "" is every one of the computer's (IPv4 and
 // IPv6), "localhost" 127.0.0.1. Its length, or 0 when it isn't one.
-int bx_ipv6(const char *text, struct in6_addr *out, uint32_t *card); // hosts.c
-void bx_ipv6_text(const struct in6_addr *a, uint32_t card, char *out, size_t cap);
+int bx_ipv6(const char *text, struct in6_addr *out, uint32_t *card); // dns.c
+void bx_ipv6_text(const struct in6_addr *a, uint32_t card, char *out, size_t cap); // hosts.c
 #define ADDRESS_TEXT (INET6_ADDRSTRLEN + 20) // with a network card's name
 socklen_t bx_socket_address(const BxStr *address, int64_t port, struct sockaddr_storage *out) {
     struct sockaddr_in *v4 = (struct sockaddr_in *)out;

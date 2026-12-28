@@ -17,6 +17,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <netdb.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,7 +31,26 @@
 int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, socklen_t *lens, int max,
                   const char **why);
 
-int bx_ipv6(const char *text, struct in6_addr *out, uint32_t *card); // hosts.c
+/*
+  "fe80::1%en0" as an address and the number of its network card: every card
+  has its own fe80:: network, so these addresses say which. 0 when it isn't
+  an IPv6 address, or this computer has no such card. (Linux's inet_pton
+  refuses the card; macOS's gives it back inside the address.)
+*/
+int bx_ipv6(const char *text, struct in6_addr *out, uint32_t *card) {
+    char bare[INET6_ADDRSTRLEN];
+    const char *name = strchr(text, '%');
+    size_t n = name ? (size_t)(name - text) : strlen(text);
+    *card = 0;
+    if (n >= sizeof bare) return 0;
+    memcpy(bare, text, n);
+    bare[n] = 0;
+    if (inet_pton(AF_INET6, bare, out) != 1) return 0;
+    if (!name) return 1;
+    *card = if_nametoindex(++name);
+    if (!*card && *name && strspn(name, "0123456789") == strlen(name)) *card = (uint32_t)strtoul(name, NULL, 10);
+    return *card != 0;
+}
 
 static int add_numeric(const char *host, int port, struct sockaddr_storage *out, socklen_t *len) {
     struct sockaddr_in *a4 = (struct sockaddr_in *)out;
