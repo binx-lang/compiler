@@ -70,5 +70,16 @@ fn a_long_line_is_read_once() {
         assert!(err.contains("nested more than 1000 levels"), "{err:.300}");
         assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
+    // Many texts on one line, in both kinds of quotes.
+    for quote in ['"', '\''] {
+        let file = d.join("texts.bx");
+        let texts = format!("{quote}a{quote}, ").repeat(2 * n);
+        let code = format!("fn main() {{\n  let m = [{texts}]\n  print(m.len())\n}}\n");
+        std::fs::write(&file, code).unwrap();
+        let start = std::time::Instant::now();
+        let (_, err) = binx(&["check", file.to_str().unwrap()], "1");
+        assert!(!err.contains("error"), "{err:.300}");
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
     std::fs::remove_dir_all(&d).unwrap();
 }

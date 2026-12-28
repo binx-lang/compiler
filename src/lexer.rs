@@ -1009,18 +1009,21 @@ fn lex_range(
             b'"' => {
                 let mut parts: Vec<IPart> = Vec::new();
                 let mut bytes: Vec<u8> = Vec::new();
-                let first = line_end(b, start);
+                // Only the text itself is looked at: a line can hold many.
+                let over_lines = |to: usize| b[start..to].contains(&b'\n');
                 i = string_body(src, b, i + 1, n, true, start, &mut parts, &mut bytes)
-                    .and_then(|i| match i > first && took_the_next(b, i, c) {
+                    .and_then(|i| match over_lines(i) && took_the_next(b, i, c) {
                         true => Err(unfinished(b, start)),
                         false => Ok(i),
                     })
                     // A mistake on a later line of a text that seems to end
                     // on its first one: it's code, not text.
-                    .map_err(|d| match d.span.start > first && ends_as_code(b, start) {
-                        true => unfinished(b, start),
-                        false => d,
-                    })?;
+                    .map_err(
+                        |d| match over_lines(d.span.start) && ends_as_code(b, start) {
+                            true => unfinished(b, start),
+                            false => d,
+                        },
+                    )?;
                 out.push(Token {
                     tok: string_tok(parts, bytes),
                     span: Span::new(start, i),
@@ -1039,7 +1042,7 @@ fn lex_range(
                     match b[i] {
                         b'\'' => {
                             i += 1;
-                            if i > line_end(b, start) && took_the_next(b, i, c) {
+                            if b[start..i].contains(&b'\n') && took_the_next(b, i, c) {
                                 return Err(unfinished(b, start));
                             }
                             break;
