@@ -755,7 +755,7 @@ Param     = IDENT ":" Type ;
 Setting   = "@" IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] Term { NL } ;
 TypeDecl  = { Attribute } [ "private" ] "type" IDENT [ TypeParams ] [ Implements ] Open { { NL } { Attribute } Field ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Attribute = ATTR NL { NL } ;           (* `#[Sensitive]`, `#[Mark]`, or a mark: `#[Model(table: "orders")]` *)
-Field     = IDENT ":" Type ;
+Field     = [ "private" ] IDENT ":" Type ;
 EnumDecl  = [ "private" ] "enum" IDENT [ TypeParams ] [ Implements ] Open { { NL } Case ( Term | "," ) } { { NL } Method } { NL } "}" Term ;
 Case      = IDENT [ "(" [ Field { "," Field } [ "," ] ] ")" | "=" STRING ] ;
 TypeParams = "[" IDENT [ ":" TypeName ] { "," IDENT [ ":" TypeName ] } [ "," ] "]" ;
@@ -769,8 +769,8 @@ ExtendMark = "extend" ATTR Open { NL } Method { { NL } Method } { NL } "}" Term 
 Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 ```
 
-`private` is a word only in front of `fn`, `var fn`, `type`, `enum` and
-`interface`, `implements` only after the name of a type, and `extend` and
+`private` is a word only in front of `fn`, `var fn`, `type`, `enum`,
+`interface` and the name of a type's field, `implements` only after the name of a type, and `extend` and
 `export` only where a top-level item starts; elsewhere they are ordinary names. The type after `extend` is not an optional, a result or a function
 type. A field or case after the first method is an error ("a field
 comes after a method"). A `var fn` has no `->` part. A `var` at the top level
@@ -863,8 +863,11 @@ of the same module, and by a test file (a main file named `*_test.bx`) of
 the same project; never by code using it as a package. Anywhere else it is an
 error ("`shop.taxes` is private to the `shop` module"), and an import list
 naming it is an error at the import. `private type` and `private enum` hold
-the type's name, and an enum's cases, to the same code. `private` before
-anything else is an error ("`private` goes before `fn`, `type`, `enum` or
+the type's name, and an enum's cases, to the same code. A `private` field of
+a type is read, changed and given a value by the same code only, and by what
+an `extend` that is a part of the type adds; elsewhere a value of the type is
+made only when each private field has a default. Such a type doesn't go to or
+from JSON, a form or a row. `private` before anything else is an error ("`private` goes before `fn`, `type`, `enum` or
 `interface`").
 A function name is a single identifier: there is no `fn Type.name` form
 (methods are ordinary functions called with `.`; see 9.12).

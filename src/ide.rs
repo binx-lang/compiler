@@ -1322,7 +1322,12 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
     };
     match t {
         Type::Struct(sid) => {
+            let ours = c.structs[*sid].module == here;
+            let private = c.private_fields.get(sid).filter(|_| !ours);
             for (n, ft) in &c.structs[*sid].fields {
+                if private.is_some_and(|names| names.contains(n)) {
+                    continue;
+                }
                 out.push(Item {
                     label: n.clone(),
                     kind: 5,
@@ -1689,7 +1694,7 @@ fn expected(r: &crate::reach::Reach, before: &str, word: usize) -> Vec<First> {
         // Those before were given in order, or by name.
         let in_order = c.at - c.used.len().min(c.at);
         for f in r.fields(&c.target).iter().skip(in_order) {
-            if c.used.contains(&f.name) {
+            if c.used.contains(&f.name) || r.closed(&c.target, f) {
                 continue;
             }
             let ty = r.l.sm.text(f.ty.span());
@@ -1743,6 +1748,9 @@ pub fn call_at(good: Option<(&Loaded, &str, usize)>, text: &str, here: usize) ->
         Target::Make(t) | Target::Case(t, _) => {
             let mut params = Vec::new();
             for f in r.fields(&c.target) {
+                if r.closed(&c.target, f) {
+                    continue;
+                }
                 let default = f.default.as_ref();
                 let default =
                     default.map_or(String::new(), |d| format!(" = {}", l.sm.text(d.span)));

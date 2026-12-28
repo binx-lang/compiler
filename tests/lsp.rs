@@ -1868,3 +1868,27 @@ fn the_call_being_written() {
     let r = t.ask("signatureHelp", "let x = |", "");
     assert!(r.contains("\"result\": null"), "{r}");
 }
+
+/// A private field isn't offered to another file: neither after a dot, nor
+/// for a new value, nor in what the call takes.
+#[test]
+fn private_fields_in_the_editor() {
+    let bank = "type Account {\n  owner: String = \"Ana\"\n  private cents: Int = 0\n  city: String = \"Laval\"\n\n  fn balance(self) -> Int {\n    self.cents\n  }\n}\n";
+    let good = "import bank\n\ntype Own {\n  name: String = \"\"\n  private hidden: Int = 0\n}\n\nfn main() {\n  let a = bank.Account()\n  let o = Own()\n  // here\n  print(\"{a.owner} {o.name}\")\n}\n";
+    let mut t = Typing::start("private-fields", &[("bank.bx", bank)], good);
+    let r = t.ask("completion", "print(a.|", "");
+    assert!(
+        r.contains("\"owner\"") && r.contains("\"balance\"") && !r.contains("cents"),
+        "{r}"
+    );
+    // The file's own is there.
+    let r = t.ask("completion", "print(o.|", "");
+    assert!(r.contains("\"hidden\""), "{r}");
+    let names = t.first("let b = bank.Account(|");
+    assert_eq!(names, ["owner:", "city:"]);
+    let r = t.ask("signatureHelp", "let b = bank.Account(|", "");
+    assert!(
+        r.contains("owner: String") && !r.contains("cents: Int"),
+        "{r}"
+    );
+}

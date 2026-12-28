@@ -49,6 +49,7 @@ A PHP class becomes a `type`: its fields first, then its methods, each taking `s
 | `class Order { public int $cents; }` | `type Order { cents: Int }` |
 | `public function total(): int` | `fn total(self) -> Int` inside the type |
 | `private function check(): bool` | `private fn check(self) -> Bool` |
+| `private int $cents;` | `private cents: Int` (private to the file that declares the type) |
 | `$this->paid = true;` in a method | `var fn mark_paid(self) { self.paid = true }`, called `order.mark_paid()` on a `var order` |
 | a method returning a changed copy | `fn with_city(self, c: String) -> Order {`, then `var o = self`, `o.city = c` and `o`, one per line, then `}` |
 | `const TAX = 0.15;` | `let TAX: Decimal = 0.15` at the top of the file (without the type it's a `Float`, wrong for money) |

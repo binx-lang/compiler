@@ -110,6 +110,7 @@ A small website or API should need nothing but BinX, and a framework should buil
 162. ✅ **Fewer copies of big values** ([docs](memory.md)): a field, or a variable, taken out, changed and put back is changed where it is, and so is a variable given to a function for the last time.
 163. ✅ **The bits of an Int** ([docs](stdlib.md#math)): `math.multiply_high`, `leading_zeros`, `count_ones`, `rotate_left` and their like, each one or two instructions of the processor in code that only computes.
 164. ✅ **Numbers that may be missing, without a box** ([docs](language.md)): a function's `Int?`, `Int!`, Float or Bool comes back in two registers, and `match m[key]` on a Map of numbers makes nothing either.
+165. ✅ **Private fields** ([docs](language.md#private-fields)): `private cents: Int` belongs to the file that declares the type.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.

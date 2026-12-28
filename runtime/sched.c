@@ -3812,7 +3812,8 @@ typedef struct {
     BxHdr h; // rc = RC_SHARED; these three are a BxShared (bx.h)
     _Atomic int64_t refs;
     int64_t loops;
-    char pad[CACHE_LINE - sizeof(BxShared)];
+    _Atomic int64_t number; // a shared.Number: this line is all it has
+    char pad[CACHE_LINE - sizeof(BxShared) - sizeof(int64_t)];
     bx_lock_t lock;
     uint32_t swait_next; // the swait_no of the next sender that waits for room
     int64_t *buf;
@@ -3842,7 +3843,6 @@ typedef struct {
     int stopped;   // it ended because it was stopped: 1 process.stop, 2 a memory limit
     int named;     // registered under a name (process.register)
     void *table;   // a shared table hangs on it (table.c), or NULL
-    _Atomic int64_t number; // a shared.Number
 } BxChan;
 
 // A channel's lock. How long the worker stood in line for it is counted: see
@@ -3906,9 +3906,19 @@ void **bx_chan_table(void *chan) { return &((BxChan *)chan)->table; }
 // ---------------------------------------------------------------- shared.Number
 //
 // An Int that every process reads and changes in one step, without a lock.
+// To the rest it's a channel, which is counted and shared in the same way,
+// but only the first line of one: 128 bytes and not 640. Nothing sends to it
+// or waits for it, as shared.bx keeps it in a private field.
+
+static const BxDesc NUMBER_DESC = {K_CHAN, 0, 0};
 
 void *bx_number_new(int64_t first) {
-    BxChan *c = bx_chan_new();
+    BxChan *c = aligned_alloc(CACHE_LINE, CACHE_LINE);
+    if (!c) bx_fatal("out of memory");
+    memset(c, 0, CACHE_LINE);
+    c->h.rc = RC_SHARED;
+    c->h.desc = &NUMBER_DESC;
+    atomic_store(&c->refs, 1);
     atomic_init(&c->number, first);
     return c;
 }
@@ -4248,6 +4258,10 @@ int bx_loop_let_go(void *o) {
 // From bx_drop (runtime.c): nothing refers to the channel any more.
 void bx_chan_free(void *o, int depth, BxDying *later) {
     BxChan *c = o;
+    if (c->h.desc == &NUMBER_DESC) {
+        free(c);
+        return;
+    }
     if (c->loops) {
         if (__atomic_load_n(&c->later, __ATOMIC_ACQUIRE)) {
             bx_lock(&loop_lock);

@@ -1265,6 +1265,15 @@ impl Parser {
                 return Err(Diag::new("`#[Mark]` goes on a type, not a field", self.span())
                     .help("it says that the type is a mark: `#[Mark]`, then `type Model { table: String = \"\" }`"));
             }
+            // (A field can be called `private`: a `:` follows it then.)
+            let private = matches!(self.peek(), Tok::Ident(w) if w == "private")
+                && !matches!(
+                    self.toks.get(self.pos + 1).map(|t| &t.tok),
+                    Some(Tok::Colon)
+                );
+            if private {
+                self.advance();
+            }
             let (fname, fspan) = self.member(
                 Tok::Colon,
                 "for the field, or `fn` for a method (or `}` to finish the type)",
@@ -1282,6 +1291,7 @@ impl Parser {
                 span: fspan,
                 ty,
                 sensitive: on.sensitive,
+                private,
                 default,
                 marks: on.marks,
             });
@@ -1868,6 +1878,7 @@ impl Parser {
                         span: fspan,
                         ty,
                         sensitive: false,
+                        private: false,
                         default: None,
                         marks: Vec::new(),
                     });

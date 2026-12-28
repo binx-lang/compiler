@@ -234,6 +234,9 @@ pub struct FieldDecl {
     pub ty: TypeExpr,
     /// `#[Sensitive]`: written as `[hidden]` by `json.encode`, `dump`, ...
     pub sensitive: bool,
+    /// `private cents: Int`: only the type's own file reads it, changes it or
+    /// gives it a value.
+    pub private: bool,
     /// `city: String = "Montreal"`: the value when a construction by name
     /// leaves the field out (src/defaults.rs). Types' fields only.
     pub default: Option<Expr>,

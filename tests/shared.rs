@@ -100,3 +100,46 @@ fn seeds(name: &str) {
         text(&out.stderr)
     );
 }
+
+#[repr(C)]
+struct Rusage {
+    times: [i64; 4],
+    maxrss: i64,
+    rest: [i64; 14],
+}
+
+extern "C" {
+    fn wait4(pid: i32, status: *mut i32, options: i32, usage: *mut Rusage) -> i32;
+}
+
+/// A shared number is one line of the processor's memory, 128 bytes. It was a
+/// whole channel, 640: 200,000 of them took 112 MB.
+#[test]
+fn numbers_are_small() {
+    let d = std::env::temp_dir().join(format!("binx-shared-numbers-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "tests/shared/numbers.bx", "-o"])
+        .arg(d.join("numbers"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let child = Command::new(d.join("numbers"))
+        .stdout(std::fs::File::create(d.join("out")).unwrap())
+        .spawn()
+        .unwrap();
+    let mut status = 0;
+    let mut used = Rusage {
+        times: [0; 4],
+        maxrss: 0,
+        rest: [0; 14],
+    };
+    let got = unsafe { wait4(child.id() as i32, &mut status, 0, &mut used) };
+    assert_eq!((got, status), (child.id() as i32, 0));
+    let said = std::fs::read_to_string(d.join("out")).unwrap();
+    assert_eq!(said, "200000 20000100000\n");
+    // macOS counts bytes, Linux kilobytes.
+    let mb = used.maxrss >> if cfg!(target_os = "macos") { 20 } else { 10 };
+    assert!(mb < 70, "{mb} MB");
+    std::fs::remove_dir_all(&d).unwrap();
+}

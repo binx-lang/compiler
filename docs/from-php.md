@@ -130,7 +130,7 @@ print(ana.name)
 print(ana.is_adult())       // true
 ```
 
-- **`type` is the class.** Its fields come first, then its methods, written with `self` (PHP's `$this`) and called as `ana.is_adult()`. `private fn` is a private method; `var fn` is a method that changes the value it's called on. There's no inheritance and no `static` variables, and constants are written `let MAX = 50` at the top of the file.
+- **`type` is the class.** Its fields come first, then its methods, written with `self` (PHP's `$this`) and called as `ana.is_adult()`. `private fn` is a private method and `private cents: Int` a private field (its whole file may use it); `var fn` is a method that changes the value it's called on. There's no inheritance and no `static` variables, and constants are written `let MAX = 50` at the top of the file.
 - **`.` instead of `->`,** and no `new`.
 - **Create it with named fields** (`User(name: "Ana", ...)`) or in order (`User("Ana", 31, none)`). Every field needs a value, unless the type gives it a default: `email: String? = none`.
 - **Values are copies, not references.** Passing `ana` to a function gives it its own copy, so a function can never change your `ana` behind your back. To change one, return the new version:
