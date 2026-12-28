@@ -1448,16 +1448,16 @@ fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Channel[Ar
       }
       none -> m.push()
     }
-    if m.closed {
-      break
+    // Writing may have lost the connection.
+    if not m.closed {
+      let wait = m.next_timer()
+      let got = if wait < 0 { inbox.receive() } else { inbox.receive_within(wait).value() }
+      match got {
+        some(e) -> m.handle(e)
+        none -> {}
+      }
+      m.timers()
     }
-    let wait = m.next_timer()
-    let got = if wait < 0 { inbox.receive() } else { inbox.receive_within(wait).value() }
-    match got {
-      some(e) -> m.handle(e)
-      none -> {}
-    }
-    m.timers()
   }
 
   // Late calls are answered first: stopping the reader stops this
