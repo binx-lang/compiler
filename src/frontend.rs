@@ -52,6 +52,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         implements: Vec::new(),
         marked: Vec::new(),
         used_by_marks: Default::default(),
+        exports: Vec::new(),
     };
     let mut seen: HashSet<String> = HashSet::from([String::new()]);
     let mut queue = vec![(String::new(), name.to_string(), src.to_string(), false)];
@@ -109,6 +110,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
                 return Err((sm, d));
             }
             let imp = import.module.clone();
+            if import.exported {
+                return Err((sm, crate::exports::not_own(&import, &imp)));
+            }
             if let Some(other) = globals.get(&imp) {
                 return Err((sm, crate::imports::twice(&imp, other, span)));
             }
@@ -155,6 +159,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         sm.add_spans(&m.spans);
     }
     // As in the compiler: named imports (imports.rs), then constants (consts.rs).
+    if let Err(d) = crate::exports::lower(&mut prog) {
+        return Err((sm, d));
+    }
     if let Err(d) = crate::imports::named(&mut prog, &mut next_id) {
         return Err((sm, d));
     }

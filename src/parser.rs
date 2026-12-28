@@ -331,6 +331,7 @@ impl Parser {
             alias,
             names,
             listed: false,
+            exported: false,
         })
     }
 
@@ -955,6 +956,19 @@ impl Parser {
                     let (t, methods) = self.interface_decl()?;
                     types.push(t);
                     funcs.extend(methods);
+                }
+                Tok::Ident(w) if w == "export" => {
+                    self.advance();
+                    let mut import = self.import()?;
+                    if let Some((_, span)) = import.alias {
+                        return Err(Diag::new("an `export` gives no new name", span).help(format!(
+                            "others see each name as its file writes it: `export {}.{{name, other}}`",
+                            import.path()
+                        )));
+                    }
+                    import.exported = true;
+                    imports.push(import);
+                    self.end_of_statement()?;
                 }
                 Tok::Ident(w) if w == "extend" => {
                     if matches!(

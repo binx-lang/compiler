@@ -127,7 +127,7 @@ pub struct Asked {
     /// nothing.
     pub ends: HashSet<usize>,
     /// Calls of a function that isn't in a variable, and its type (held.rs).
-    pub held: HashMap<usize, check::Type>,
+    pub held: HashMap<usize, TypeExpr>,
     /// Every type that implements an interface.
     pub cases: Vec<Case>,
 }
@@ -438,7 +438,7 @@ pub fn check(prog: &mut Program, next_id: &mut usize) -> Result<Checked, Diag> {
         call_copies(prog, &asked.calls);
         both_missing(prog, &asked.defaults, next_id);
         write_ends(prog, &asked.ends, next_id);
-        held::call(prog, &checked, &asked.held, next_id);
+        held::call(prog, &asked.held, next_id);
         interfaces::put(prog, &asked.puts, next_id);
         make(prog, &asked, next_id);
     }

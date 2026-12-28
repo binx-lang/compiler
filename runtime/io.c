@@ -250,10 +250,24 @@ static volatile sig_atomic_t changed; // the mode it's in now (bx_io_mode)
 static int saved; // `before` is known, and the ends below are watched
 static bx_lock_t tty_lock;
 
-void bx_io_restore(void) {
+static void put_back(void) {
     if (!changed) return;
-    changed = 0;
     tcsetattr(0, TCSANOW, &before);
+    changed = 0; // only now: a program that ends in between puts it back too
+}
+
+// The program ends. Another process may be changing the mode in this very
+// moment: it's waited for, and the lock is kept, so nobody changes it again.
+// (A signal may have come to the thread that has the lock: it can't go on, so
+// the wait ends after 50 ms.)
+void bx_io_restore(void) {
+    static volatile sig_atomic_t over;
+    for (int i = 0; !over && !bx_trylock(&tty_lock) && i < 500; i++) {
+        struct timespec nap = {0, 100000};
+        nanosleep(&nap, NULL);
+    }
+    over = 1;
+    put_back();
 }
 
 // Ctrl+C and the like: put it back, and end as the program would have.
@@ -289,7 +303,7 @@ int64_t bx_io_mode(int64_t mode) {
         watch_ends();
     }
     if (mode == 0) {
-        bx_io_restore();
+        put_back();
     } else {
         struct termios t = before;
         t.c_lflag &= ~(tcflag_t)ECHO;

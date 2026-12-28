@@ -23,6 +23,7 @@ mod diag;
 mod edition;
 mod enums;
 mod explain;
+mod exports;
 mod failures;
 mod fmt;
 mod frontend;
@@ -1414,6 +1415,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         implements: Vec::new(),
         marked: Vec::new(),
         used_by_marks: Default::default(),
+        exports: Vec::new(),
     };
     // Packages from binx.json (src/pkg.rs), if the file is in a project.
     let project = pkg::project_for(path).map_err(LoadError::Message)?;
@@ -1602,9 +1604,11 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 );
             }
             let in_folder = !import.folders.is_empty();
+            let (exported, shown_import) = (import.exported, import.clone());
             let imp = import.module;
             // (A type from a folder's braces is reported by its own name.)
-            if !import.listed || import.names.is_empty() {
+            // (Nor is an `export`: it's for others.)
+            if (!import.listed || import.names.is_empty()) && !import.exported {
                 spans.push((written.clone(), span));
             }
             if import.listed {
@@ -1673,6 +1677,23 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 Some((global, file, ctx))
             };
             let global = target.as_ref().map_or(imp.clone(), |t| t.0.clone());
+            if exported {
+                // Its own files only: the same package's, or the program's.
+                if target.as_ref().is_none_or(|t| t.2 != ctx) {
+                    return Err(LoadError::Diag(sm, exports::not_own(&shown_import, &imp)));
+                }
+                if shown_import.names.is_empty() {
+                    return Err(LoadError::Diag(sm, exports::needs_names(&shown_import)));
+                }
+                prog.exports
+                    .extend(shown_import.names.iter().map(|(n, s)| exports::Export {
+                        module: name.clone(),
+                        name: n.clone(),
+                        span: *s,
+                        written: written.clone(),
+                        home: global.clone(),
+                    }));
+            }
             // The same module twice (`import math` and `import math as m`).
             if let Some(other) = globals.get(&global) {
                 return Err(LoadError::Diag(sm, imports::twice(&imp, other, span)));
@@ -1740,8 +1761,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     }
 
     // `import stats.{average}`: those names, resolved (imports.rs).
-    // A test file (`*_test.bx`) tests your modules next to it, private
-    // functions included; packages and the standard library stay closed.
+    // A test file (`*_test.bx`) tests your modules, those in folders too,
+    // private functions included; packages and the standard library stay closed.
     if path
         .file_name()
         .and_then(|n| n.to_str())
@@ -1752,12 +1773,12 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             .iter()
             .map(|f| f.module.clone())
             .filter(|m| {
-                !m.is_empty()
-                    && !STD.iter().any(|(n, _)| n == m)
-                    && !pkg_modules.contains(m)
-                    && !m.contains(imports::IN_FOLDER)
+                !m.is_empty() && !STD.iter().any(|(n, _)| n == m) && !pkg_modules.contains(m)
             })
             .collect();
+    }
+    if let Err(d) = exports::lower(&mut prog) {
+        return Err(LoadError::Diag(sm, d));
     }
     if let Err(d) = imports::named(&mut prog, &mut next_id) {
         return Err(LoadError::Diag(sm, d));

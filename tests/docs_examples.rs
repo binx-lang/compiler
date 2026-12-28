@@ -28,6 +28,11 @@ const APART: &[(&str, &str, &str)] = &[
     ("language.md", "shapes", "a module of two files"),
     (
         "language.md",
+        "import mail",
+        "a package with inner files (tests/exports.rs)",
+    ),
+    (
+        "language.md",
         "import models.{Order, OrderLine}",
         "files in folders (tests/folders.rs)",
     ),

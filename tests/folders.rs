@@ -366,6 +366,86 @@ fn private_and_crashes_name_the_file() {
     assert!(said.contains("--> models/order.bx:21"), "{said}");
 }
 
+/// A project's tests may call the private functions of all its files. Those in
+/// folders were closed, so a file that moved into a folder lost its tests. What
+/// a package has in its folders stays closed to everybody else's.
+#[test]
+fn tests_reach_private_functions_in_folders() {
+    let d = shop();
+    let test = "import models.{order}
+
+fn test_secret() {
+  assert_eq(order.secret(), 1)
+}
+";
+    d.write("tests/order_test.bx", test);
+    d.write(
+        "models/order_test.bx",
+        &test.replace("models.{order}", "order"),
+    );
+    for file in ["tests/order_test.bx", "models/order_test.bx"] {
+        let (ok, said) = d.binx_in(".", &["test", file]);
+        assert!(ok && said.contains("1 passed"), "{file}: {said}");
+    }
+
+    let d = Dir::new(&[
+        (
+            "app/binx.json",
+            r#"{"name": "app", "dependencies": {"words": "../words"}}"#,
+        ),
+        (
+            "app/app_test.bx",
+            "import words
+
+fn test_inside() {
+  assert_eq(words.secret(), 1)
+}
+",
+        ),
+        (
+            "app/deep_test.bx",
+            "import words.parts.inner
+
+fn test_inside() {
+  assert_eq(inner.secret(), 1)
+}
+",
+        ),
+        ("words/binx.json", r#"{"name": "words"}"#),
+        (
+            "words/words.bx",
+            "import parts.inner
+
+fn open() -> Int {
+  inner.count()
+}
+
+private fn secret() -> Int {
+  1
+}
+",
+        ),
+        (
+            "words/parts/inner.bx",
+            "fn count() -> Int {
+  secret()
+}
+
+private fn secret() -> Int {
+  1
+}
+",
+        ),
+    ]);
+    let (ok, said) = d.binx_in("app", &["check", "app_test.bx"]);
+    assert!(
+        !ok && said.contains("`words.secret` is private to the `words` module"),
+        "{said}"
+    );
+    let (ok, said) = d.binx_in("app", &["check", "deep_test.bx"]);
+    assert!(!ok, "{said}");
+}
+
 /// Listed names work in a field's default as everywhere else in the file: it
 /// said "a field's default must be a fixed value, and calling `Stats` isn't".
 #[test]

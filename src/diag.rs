@@ -26,6 +26,36 @@ pub struct Diag {
     pub help: Option<String>,
 }
 
+thread_local! {
+    /// Types that a file offers from another (exports.rs): the whole name of
+    /// each, and the one people write.
+    static KNOWN_AS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// From here on, messages about these names say them the second way.
+pub fn known_as(names: Vec<(String, String)>) {
+    KNOWN_AS.with(|k| *k.borrow_mut() = names);
+}
+
+/// `mail.Message` for `mail$parts$$message.Message`.
+fn by_known_names(mut text: String) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    KNOWN_AS.with(|k| {
+        for (whole, short) in k.borrow().iter() {
+            let mut from = 0;
+            while let Some(at) = text[from..].find(whole.as_str()).map(|i| i + from) {
+                let end = at + whole.len();
+                from = end;
+                if !text[..at].ends_with(word) && !text[end..].starts_with(word) {
+                    text.replace_range(at..end, short);
+                    from = at + short.len();
+                }
+            }
+        }
+    });
+    text
+}
+
 impl Diag {
     pub fn new(msg: impl Into<String>, span: Span) -> Self {
         Diag {
@@ -47,7 +77,7 @@ impl Diag {
 /// `old.order` (or when `before`, the message this help follows, has it so).
 pub fn without_folders(text: String, before: &str) -> String {
     const IN_FOLDER: &str = "$$"; // imports::IN_FOLDER
-    let mut text = text.replace(crate::generics::DOT, ".");
+    let mut text = by_known_names(text.replace(crate::generics::DOT, "."));
     // A `T` standing for a type nothing is known about (generics.rs).
     const UNSHOWN: char = crate::generics::UNSHOWN;
     while let Some((before, rest)) = text.split_once(UNSHOWN) {

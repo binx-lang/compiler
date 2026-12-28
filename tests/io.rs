@@ -375,6 +375,35 @@ fn a_terminal_is_put_back_however_it_ends() {
     });
 }
 
+/// A process that changed the terminal's mode while the program ended left it
+/// silent, half of the time: what one types in the shell didn't show. A run that
+/// leaves it so is seen at the end, as the next ones find it like that.
+#[test]
+fn a_terminal_is_put_back_while_its_mode_changes() {
+    let exe = build("ends");
+    let ends = [
+        "\"$0\" main $((i * 7))",
+        "\"$0\" exit $((i * 7))",
+        "\"$0\" wait 0 & sleep 0.1; kill $!; wait $!",
+    ];
+    std::thread::scope(|s| {
+        for (n, end) in ends.iter().enumerate() {
+            let exe = &exe;
+            s.spawn(move || {
+                let times = if n == 2 { 15 } else { 50 };
+                let shell = format!(
+                    "trap '' TTOU; i=0; while [ $i -lt {times} ]; do {end}; i=$((i+1)); done; echo ended; stty -a; echo over"
+                );
+                let mut t = Screen::run(&shell, exe);
+                t.until("ended");
+                let stty = t.until("over");
+                assert!(is_normal(&stty), "{end}: {stty}");
+                assert!(t.child.wait().unwrap().success());
+            });
+        }
+    });
+}
+
 #[test]
 fn ctrl_c_can_be_a_key() {
     let exe = build("terminal");

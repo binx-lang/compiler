@@ -740,9 +740,10 @@ arguments, function-type parameters) accepts one trailing comma.
 
 ```
 Module    = { NL } { TopItem { NL } } EOF ;
-TopItem   = Import | Function | TypeDecl | EnumDecl | Interface | Extend | ExtendMark | Constant | Extern ;
+TopItem   = Import | Export | Function | TypeDecl | EnumDecl | Interface | Extend | ExtendMark | Constant | Extern ;
 
 Import    = "import" IDENT { "." IDENT } [ "." "{" IDENT { "," IDENT } [ "," ] "}" | "as" IDENT ] Term ;
+Export    = "export" IDENT { "." IDENT } "." "{" IDENT { "," IDENT } [ "," ] "}" Term ;
 Function  = { Setting } [ "private" ] FnSig Block Term ;
 Extern    = "extern" FnSig Term ;      (* a function in C, 6.6 *)
 FnSig     = "fn" IDENT [ TypeParams ] "(" [ Param { "," Param } [ "," ] ] ")" [ "->" Type ] ;
@@ -765,8 +766,8 @@ Constant  = "let" IDENT [ ":" Type ] "=" Expr Term ;
 ```
 
 `private` is a word only in front of `fn`, `var fn`, `type`, `enum` and
-`interface`, `implements` only after the name of a type, and `extend` only
-where a top-level item starts; elsewhere they are ordinary names. The type after `extend` is not an optional, a result or a function
+`interface`, `implements` only after the name of a type, and `extend` and
+`export` only where a top-level item starts; elsewhere they are ordinary names. The type after `extend` is not an optional, a result or a function
 type. A field or case after the first method is an error ("a field
 comes after a method"). A `var fn` has no `->` part. A `var` at the top level
 is an error ("a `var` outside functions would be one value shared by the
@@ -822,6 +823,19 @@ fn main() {
 ```binx-error
 // error: an import takes a list of names or a new name, not both
 import math.{pi} as m
+```
+
+`export` is written as an `import` with names in braces. It has no `as`, and
+the names can't be left out.
+
+```binx-error
+// error: `math` isn't a file of this project, so its names can't be exported
+export math.{pi}
+```
+
+```binx-error
+// error: an `export` gives no new name
+export math as m
 ```
 
 ```binx-error

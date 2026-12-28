@@ -440,20 +440,21 @@ A package is a git repository (or folder) with:
 
 ```
 money/
-  binx.json     {"name": "money", "dependencies": {...}}
-  money.bx      the entry module: what `import money` gives
-  util.bx       other modules: `import util` from money.bx
+  binx.json              {"name": "money", "dependencies": {...}}
+  money.bx               the entry module: what `import money` gives
+  parts/rounding.bx      other modules: `import parts.rounding` from money.bx
+  tests/money_test.bx    its tests
 ```
 
 - The entry file is named after the package.
 - Its other `.bx` files are modules only it can import.
+- To offer something that one of them declares, [`export`](language.md#offering-a-name-from-an-inner-file-export) it in the entry file: with `export parts.rounding.{Rounding}`, people write `money.Rounding`. So the entry file stays short while the package grows.
 - Its own dependencies go in its `binx.json`, the same way as for an app.
 - Publish a version by pushing a tag: `git tag v1.0.0 && git push --tags`. Better, sign it: `binx sign 1.0.0 && git push origin v1.0.0` ([Signed packages](#signed-packages)).
 
-Everything the package declares can be used by whoever imports it, and only the functions a program actually calls end up in its executable.
+Everything the entry file declares or exports can be used by whoever imports the package, except what is `private`, and only the functions a program actually calls end up in its executable.
 
 ## What's not there yet
 
 - **A package index** to search for packages by name. Until then, packages are shared by their repository address.
 - **Private repositories** work if `git` on your computer can already reach them (SSH keys or a credential helper), using an `https://` address.
-- **Packages that need C code** will need permission by name in your `binx.json`; that comes with `unsafe` (roadmap item 28).

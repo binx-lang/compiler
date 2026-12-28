@@ -1,0 +1,45 @@
+// A function in a field, called where it is, whose type has copies of generic
+// types: the call was made with another type's number, and refused.
+enum Got[T] {
+  Yes(value: T)
+  No
+}
+
+type Page[T] {
+  items: List[T]
+}
+
+type Rule[T] {
+  run: fn(Int, Page[T]) -> Got[T]
+  tell: (fn(Got[T]) -> String)? = none
+}
+
+fn count(p: Page[Bool]) -> Int {
+  p.items.len()
+}
+
+fn first[T](p: Page[T]) -> Got[T] {
+  if p.items.len() == 0 { No } else { Yes(p.items[0]) }
+}
+
+fn main() {
+  let a = Rule(fn(i: Int, p: Page[Int]) -> Got[Int] => Yes(i + p.items.len()))
+  let b = Rule(fn(i: Int, p: Page[String]) -> Got[String] => Yes(p.items[i]))
+  match a.run(5, Page([1, 2])) {
+    Yes(v) -> print("{v}")
+    No -> print("no")
+  }
+  match b.run(1, Page(["x", "y"])) {
+    Yes(v) -> print(v)
+    No -> print("no")
+  }
+  let rules = [a]
+  match rules[0].run(1, Page([])) {
+    Yes(v) -> print("{v}")
+    No -> print("no")
+  }
+  match first(Page([2.5])) {
+    Yes(v) -> print("{v} {count(Page([true]))}")
+    No -> print("no")
+  }
+}

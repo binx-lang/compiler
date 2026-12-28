@@ -59,6 +59,12 @@ pub fn once(import: &Import, so_far: &[String]) -> Result<(), Diag> {
     let written = import.written();
     if so_far.iter().any(|w| w == written) {
         let span = import.alias.as_ref().map_or(import.span, |(_, s)| *s);
+        if import.exported {
+            return Err(Diag::new(format!("`{written}` is brought twice"), span).help(format!(
+                "one line is enough: `export {}.{{...}}` with every name it offers. This file can use them, and the rest of `{written}` as `{written}.name`",
+                import.path()
+            )));
+        }
         return Err(Diag::new(format!("`{written}` is imported twice"), span)
             .help(if import.folders.is_empty() {
                 "each module is imported once per file: remove one of the two lines".to_string()
@@ -163,6 +169,18 @@ pub fn find(
     )))
 }
 
+/// Does an `import` or an `export` line start here?
+pub fn brings(toks: &[crate::lexer::Token], i: usize) -> bool {
+    let first = i == 0 || toks[i - 1].tok == Tok::Newline;
+    match &toks[i].tok {
+        Tok::Import => true,
+        Tok::Ident(w) if w == "export" && first => {
+            matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
+        }
+        _ => false,
+    }
+}
+
 /// The imports in a file that may be of another edition, or not valid yet.
 pub fn written_in(toks: &[crate::lexer::Token]) -> Vec<Import> {
     let word = |i: usize| match toks.get(i).map(|t| &t.tok) {
@@ -171,7 +189,7 @@ pub fn written_in(toks: &[crate::lexer::Token]) -> Vec<Import> {
     };
     let is = |i: usize, t: &Tok| toks.get(i).is_some_and(|x| x.tok == *t);
     let mut out = Vec::new();
-    for i in (0..toks.len()).filter(|&i| toks[i].tok == Tok::Import) {
+    for i in (0..toks.len()).filter(|&i| brings(toks, i)) {
         let mut at = i + 1;
         let Some((mut module, span)) = word(at) else {
             continue;
@@ -197,6 +215,7 @@ pub fn written_in(toks: &[crate::lexer::Token]) -> Vec<Import> {
             alias: None,
             names,
             listed: false,
+            exported: false,
         });
     }
     out
@@ -254,6 +273,7 @@ fn from_folder(
                 Vec::new()
             },
             listed: true,
+            exported: import.exported,
         });
     }
     Ok(Found::Each(out))
@@ -396,6 +416,9 @@ pub fn named(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     if prog.named.is_empty() {
         return Ok(());
     }
+    // Names listed in an `export` are for others: not using one is fine.
+    let exports: HashSet<Span> = prog.exports.iter().map(|x| x.span).collect();
+    let exported = |span: &Span| exports.contains(span);
     let mut modules: Vec<String> = prog.named.keys().cloned().collect();
     modules.sort();
     for module in modules {
@@ -421,6 +444,13 @@ pub fn named(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                 return Err(Diag::new(format!("`{name}` is built into BinX"), *span).help(format!(
                     "a listed name can't hide it: remove `{name}` from the braces and write `{written}.{name}`"
                 )));
+            }
+            if let Some(what) = declared(prog, &module, name).filter(|_| exported(span)) {
+                return Err(Diag::new(
+                    format!("`{name}` is both exported from `{written}` and {what} of this file"),
+                    *span,
+                )
+                .help("each name means one thing in a file: rename one of the two"));
             }
             if let Some(what) = declared(prog, &module, name) {
                 return Err(Diag::new(format!("`{name}` is both imported from `{written}` and {what} of this file"), *span)
@@ -452,7 +482,7 @@ pub fn named(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
         }
         let used = rewrite(prog, &module, &names, next_id);
         for (name, _, span) in &listed {
-            if !used.contains(name) {
+            if !used.contains(name) && !exported(span) {
                 prog.named_unused
                     .push((module.clone(), name.clone(), *span));
             }
@@ -462,7 +492,7 @@ pub fn named(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
 }
 
 /// What `name` is in `module`, if it's declared there: "a function", ...
-fn declared(prog: &Program, module: &str, name: &str) -> Option<&'static str> {
+pub fn declared(prog: &Program, module: &str, name: &str) -> Option<&'static str> {
     if prog
         .funcs
         .iter()
@@ -488,7 +518,7 @@ fn declared(prog: &Program, module: &str, name: &str) -> Option<&'static str> {
 }
 
 /// `name` isn't something `written` offers.
-fn not_in(prog: &Program, global: &str, written: &str, name: &str, span: Span) -> Diag {
+pub fn not_in(prog: &Program, global: &str, written: &str, name: &str, span: Span) -> Diag {
     let offered = prog
         .funcs
         .iter()
@@ -769,10 +799,10 @@ mod tests {
 
     #[test]
     fn imports_are_read_from_a_file_that_isnt_valid() {
-        let text = "import a\nimport b.c.d as e\nimport f.{G, h}\nimport\nfn (";
+        let text = "import a\nimport b.c.d as e\nimport f.{G, h}\nexport k.{L}\nimport\nfn (";
         let found = written_in(&crate::lexer::lex(text, 0).unwrap_or_default());
         let paths: Vec<String> = found.iter().map(Import::path).collect();
-        assert_eq!(paths, ["a", "b.c.d", "f"]);
+        assert_eq!(paths, ["a", "b.c.d", "f", "k"]);
         assert_eq!(found[2].names.len(), 2);
     }
 }

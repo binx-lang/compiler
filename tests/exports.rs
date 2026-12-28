@@ -1,0 +1,522 @@
+//! `export parts.message.{Message}`: a file offers names of its project's
+//! other files as its own (src/exports.rs). And a type over several files:
+//! what the files that its own imports add with `extend` is a part of it.
+
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(files: &[(&str, &str)]) -> Dir {
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let nth = MADE.fetch_add(1, Ordering::Relaxed);
+        let name = format!("binx-exports-{}-{nth}", std::process::id());
+        let d = Dir(std::env::temp_dir().join(name));
+        for (path, text) in files {
+            d.write(path, text);
+        }
+        d
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let to = self.0.join(path);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::write(to, text).unwrap();
+    }
+
+    /// Runs binx in a folder: whether it went well, and all it printed.
+    fn binx(&self, folder: &str, llvm: &str, args: &[&str]) -> (bool, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(args)
+            .current_dir(self.0.join(folder))
+            .env("BINX_LLVM", llvm)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        (
+            o.status.success(),
+            said + &String::from_utf8_lossy(&o.stderr),
+        )
+    }
+
+    fn check(&self, file: &str) -> (bool, String) {
+        self.binx(".", "1", &["check", file])
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The package `letter`, whose types are in inner files, and a project that
+/// uses it.
+const LETTER: &[(&str, &str)] = &[
+    (
+        "letter/binx.json",
+        r##"{"name": "letter"}
+"##,
+    ),
+    (
+        "letter/letter.bx",
+        r##"// The door of the package.
+export parts.{Message}
+export parts.state.{State, LIMIT, Page, Sender, sent_when, Model}
+
+fn hello(to: String) -> Message {
+  Message(to, "Hello").signed("Letter")
+}
+
+fn status(m: Message) -> State {
+  if m.to == "" { state.Draft } else { state.Sent(3) }
+}
+"##,
+    ),
+    (
+        "letter/letter_test.bx",
+        r##"import letter.{Message}
+
+fn test_all() {
+  assert_eq(letter.hello("Ana").text(), "[Hello -- Letter -- ]")
+  assert_eq(Message.parse("x").to, "someone")
+}
+"##,
+    ),
+    (
+        "letter/parts/message.bx",
+        r##"import message_text
+import state.{Sender}
+
+type Message implements Sender {
+  to: String
+  body: String = ""
+
+  fn signed(self, who: String) -> Message {
+    var m = self
+    m.body = self.body + self.dash() + who
+    m
+  }
+
+  private fn dash(self) -> String {
+    " -- "
+  }
+
+  fn send(self) -> String {
+    "to {self.to}: {self.text()}"
+  }
+
+  fn empty() -> Message {
+    Message("")
+  }
+}
+"##,
+    ),
+    (
+        "letter/parts/message_text.bx",
+        r##"import message.{Message}
+
+extend Message {
+  // The whole text.
+  fn text(self) -> String {
+    self.lined(self.body + self.dash())
+  }
+
+  private fn lined(self, s: String) -> String {
+    "[" + s + "]"
+  }
+
+  fn parse(text: String) -> Message {
+    Message("someone", text)
+  }
+}
+"##,
+    ),
+    (
+        "letter/parts/state.bx",
+        r##"let LIMIT = 50
+
+enum State {
+  Draft
+  Sent(times: Int)
+}
+
+type Page[T] {
+  items: List[T]
+
+  fn count(self) -> Int {
+    self.items.len()
+  }
+}
+
+interface Sender {
+  fn send(self) -> String
+}
+
+#[Mark]
+type Model {
+  table: String = "x"
+}
+
+extend #[Model] {
+  fn place(self) -> String {
+    Self.table
+  }
+}
+
+fn sent_when(n: Int) -> State {
+  Sent(n)
+}
+"##,
+    ),
+    (
+        "app/binx.json",
+        r##"{"name": "app", "dependencies": {"letter": "../letter"}}
+"##,
+    ),
+    (
+        "app/main.bx",
+        r##"import letter
+
+type Order {
+  id: Int
+  note: letter.Message = letter.Message("nobody")
+}
+
+#[letter.Model(table: "clients")]
+type Client {
+  id: Int
+}
+
+let BEST = letter.LIMIT * 2
+
+fn say(s: letter.State) -> String {
+  match s {
+    Draft -> "draft"
+    Sent(n) -> "sent {n}"
+  }
+}
+
+fn pass(x: letter.Sender) -> String {
+  x.send()
+}
+
+extend letter.Message {
+  fn loud(self) -> String {
+    self.text().upper()
+  }
+}
+
+fn main() {
+  let m = letter.hello("Ana")
+  print(m.text())
+  print(m.loud())
+  print(say(letter.status(m)))
+  print(say(letter.Sent(9)))
+  print(say(letter.sent_when(4)))
+  let when = letter.sent_when
+  print(say(when(5)))
+  print("{BEST} {letter.LIMIT}")
+  let page: letter.Page[letter.Message] = letter.Page([m, letter.Message.empty()])
+  print("{page.count()} {Order(1).note.to} {Client(3).place()}")
+  print(pass(m))
+  print(letter.Message.parse("hi").text())
+  let make = fn(to: String) => letter.Message(to)
+  print(make("Laval").to)
+  let letter = letter.hello("shadow")
+  print(letter.to + letter.text())
+}
+"##,
+    ),
+];
+
+/// Everything a package can offer from an inner file, used in every way.
+#[test]
+fn a_package_offers_what_its_inner_files_declare() {
+    let d = Dir::new(LETTER);
+    let want = "[Hello -- Letter -- ]
+[HELLO -- LETTER -- ]
+sent 3
+sent 9
+sent 4
+sent 5
+100 50
+2 nobody clients
+to Ana: [Hello -- Letter -- ]
+[hi -- ]
+Laval
+shadow[Hello -- Letter -- ]
+";
+    for llvm in ["0", "1"] {
+        let (ok, said) = d.binx("app", llvm, &["run", "main.bx"]);
+        assert!(ok && said.contains(want), "BINX_LLVM={llvm}: {said}");
+    }
+    // Inside the package too, and each of its files alone.
+    let (ok, said) = d.binx("letter", "1", &["test"]);
+    assert!(ok && said.contains("1 passed"), "{said}");
+    for file in ["letter.bx", "parts/message.bx", "parts/message_text.bx"] {
+        let (ok, said) = d.binx("letter", "1", &["check", file]);
+        assert!(ok, "{file}: {said}");
+    }
+}
+
+/// Messages name a type as people reach it, not by the file it's in.
+#[test]
+fn messages_use_the_exported_name() {
+    let d = Dir::new(LETTER);
+    d.write(
+        "app/bad.bx",
+        "import letter\n\nfn main() {\n  let n: Int = letter.hello(\"Ana\")\n  print(\"{n}\")\n}\n",
+    );
+    let (ok, said) = d.binx("app", "1", &["check", "bad.bx"]);
+    assert!(
+        !ok && said.contains("must be Int, but this is letter.Message"),
+        "{said}"
+    );
+    // A part's private functions are the type's.
+    d.write(
+        "app/bad.bx",
+        "import letter\n\nfn main() {\n  print(letter.hello(\"Ana\").lined(\"x\"))\n}\n",
+    );
+    let (ok, said) = d.binx("app", "1", &["check", "bad.bx"]);
+    assert!(
+        !ok && said.contains("`lined` is a private method of `Message`"),
+        "{said}"
+    );
+    // What isn't exported stays inside.
+    d.write(
+        "app/bad.bx",
+        "import letter.{Hidden}\n\nfn main() {\n  print(\"{Hidden(1).n}\")\n}\n",
+    );
+    let (ok, said) = d.binx("app", "1", &["check", "bad.bx"]);
+    assert!(!ok && said.contains("`letter` has no `Hidden`"), "{said}");
+}
+
+const X: &str = "\nfn x() -> Int {\n  1\n}\n";
+
+/// A project with two inner files, and `door.bx`, which offers them.
+fn door() -> Dir {
+    Dir::new(&[
+        ("binx.json", r#"{"name": "shop"}"#),
+        (
+            "parts/a.bx",
+            "type A {
+  n: Int
+}
+
+private type Hidden {
+  n: Int
+}
+
+enum Kind {
+  Big
+  Small
+}
+
+fn make() -> A {
+  A(1)
+}
+
+private fn step() -> Int {
+  1
+}
+",
+        ),
+        ("parts/b.bx", "type A {\n  s: String\n}\n"),
+        (
+            "main.bx",
+            "import door\n\nfn main() {\n  print(\"{door.x()}\")\n}\n",
+        ),
+    ])
+}
+
+#[test]
+fn mistakes_say_what_to_do() {
+    let d = door();
+    for (written, wrong, help) in [
+        (
+            "export parts.a",
+            "`export` says which names it offers",
+            "export parts.a.{",
+        ),
+        (
+            "export parts.{a}",
+            "`export` says which names it offers",
+            "export parts.a.{",
+        ),
+        (
+            "export parts.a.{Nothing}",
+            "`a` has no `Nothing`",
+            "can be listed",
+        ),
+        (
+            "export parts.a.{A}\nexport parts.b.{A}",
+            "`A` is exported from both `a` and `b`",
+            "export one of the two",
+        ),
+        (
+            "export parts.a.{Hidden}",
+            "`Hidden` is private to the `a` module",
+            "remove `private`",
+        ),
+        (
+            "export parts.a.{step}",
+            "`step` is private to the `a` module",
+            "remove `private`",
+        ),
+        (
+            "export json.{encode}",
+            "`json` isn't a file of this project",
+            "use `import json`",
+        ),
+        (
+            "import parts.a\nexport parts.a.{make}",
+            "`a` is brought twice",
+            "one line is enough",
+        ),
+        (
+            "export parts.a as b",
+            "an `export` gives no new name",
+            "export parts.a.{",
+        ),
+        (
+            "export parts.a.{make}\n\nfn make() -> Int {\n  2\n}",
+            "`make` is both exported from `a` and a function of this file",
+            "rename one of the two",
+        ),
+        (
+            "export parts.a.{Kind}\n\nenum Size {\n  Big\n  Tiny\n}",
+            "`Kind` has a case `Big`, and this file offers something else with that name",
+            "rename one of the two",
+        ),
+    ] {
+        d.write("door.bx", &format!("{written}\n{X}"));
+        let (ok, said) = d.check("main.bx");
+        assert!(
+            !ok && said.contains(wrong) && said.contains(help),
+            "{written}: {said}"
+        );
+    }
+    // Names nobody uses here are for others.
+    d.write("door.bx", &format!("export parts.a.{{A, Kind, make}}\n{X}"));
+    let (ok, said) = d.check("main.bx");
+    assert!(ok, "{said}");
+    // `export` is a word only there.
+    d.write("door.bx", &format!("let export = 5\n{X}"));
+    let (ok, said) = d.check("main.bx");
+    assert!(ok, "{said}");
+}
+
+/// Another package's names aren't this one's to give.
+#[test]
+fn only_its_own_files() {
+    let d = Dir::new(LETTER);
+    d.write("app/door.bx", &format!("export letter.{{Message}}\n{X}"));
+    d.write(
+        "app/main.bx",
+        "import door\n\nfn main() {\n  print(\"{door.x()}\")\n}\n",
+    );
+    let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
+    assert!(
+        !ok && said.contains("`letter` isn't a file of this project"),
+        "{said}"
+    );
+}
+
+#[test]
+fn an_export_of_an_export() {
+    let d = door();
+    d.write("ring.bx", "export parts.a.{A, Kind, make}\n");
+    d.write("door.bx", "export ring.{A, Kind, make}\n");
+    d.write(
+        "main.bx",
+        "import door.{A, Kind, make}
+
+fn kind(a: A) -> Kind {
+  if a.n > 0 { door.Big } else { door.Small }
+}
+
+fn main() {
+  match kind(make()) {
+    Big -> print(\"big\")
+    Small -> print(\"small\")
+  }
+}
+",
+    );
+    let (ok, said) = d.binx(".", "1", &["run", "main.bx"]);
+    assert!(ok && said.contains("big"), "{said}");
+    // Two files that point at each other, and nobody declares it.
+    d.write("ring.bx", "export door.{A}\n");
+    d.write("door.bx", "export ring.{A}\n");
+    let (ok, said) = d.check("main.bx");
+    assert!(
+        !ok && said.contains("`ring` has no `A`") || said.contains("`door` has no `A`"),
+        "{said}"
+    );
+}
+
+/// A type's own file imports the files with the rest of it, so two of them
+/// can't add the same name: every call would be unclear.
+#[test]
+fn a_type_over_several_files() {
+    let part = |name: &str| {
+        format!("import order.{{Order}}\n\nextend Order {{\n  fn {name}(self) -> Int {{\n    self.n * 2\n  }}\n}}\n")
+    };
+    let d = Dir::new(&[
+        ("binx.json", r#"{"name": "shop"}"#),
+        (
+            "order.bx",
+            "import order_text\nimport order_sums\n\ntype Order {\n  n: Int\n}\n",
+        ),
+        ("order_text.bx", &part("twice")),
+        ("order_sums.bx", &part("twice")),
+        (
+            "main.bx",
+            "import order\n\nfn main() {\n  print(\"{order.Order(4).twice()}\")\n}\n",
+        ),
+    ]);
+    let (ok, said) = d.check("main.bx");
+    assert!(
+        !ok && said.contains("`Order` has a method named `twice` already")
+            && said.contains("both files are parts of the type"),
+        "{said}"
+    );
+    d.write("order_sums.bx", &part("sum"));
+    let (ok, said) = d.binx(".", "1", &["run", "main.bx"]);
+    assert!(ok && said.contains("8"), "{said}");
+    // A file that the type's own doesn't import adds only for whoever
+    // imports it, as before.
+    d.write(
+        "order.bx",
+        "import order_text\n\ntype Order {\n  n: Int\n}\n",
+    );
+    d.write(
+        "main.bx",
+        "import order\nimport order_sums\n\nfn main() {\n  print(\"{order.Order(4).sum()}\")\n}\n",
+    );
+    let (ok, said) = d.check("main.bx");
+    assert!(ok, "{said}");
+    d.write(
+        "main.bx",
+        "import order\n\nfn main() {\n  print(\"{order.Order(4).sum()}\")\n}\n",
+    );
+    let (ok, said) = d.check("main.bx");
+    assert!(!ok && said.contains("no method `sum`"), "{said}");
+}
+
+/// The formatter keeps the line, and an older edition's words are read in it.
+#[test]
+fn the_formatter_and_the_upgrade_know_the_line() {
+    let d = door();
+    d.write("door.bx", &format!("export   parts.a.{{A,make}}\n{X}"));
+    let (ok, said) = d.binx(".", "1", &["fmt", "door.bx"]);
+    assert!(ok, "{said}");
+    let text = fs::read_to_string(d.0.join("door.bx")).unwrap();
+    assert!(text.starts_with("export parts.a.{A, make}\n"), "{text}");
+    let (ok, said) = d.binx(".", "1", &["upgrade"]);
+    assert!(ok, "{said}");
+}

@@ -36,7 +36,8 @@ struct Moves<'a> {
     declared: usize,
     /// The declaration each `Var` expression means.
     means: HashMap<usize, usize>,
-    /// The declarations made inside each loop: from, to (not included).
+    /// The declarations made inside each block, with a loop's own variable
+    /// and what an arm of a `match` names: from, to (not included).
     inside: HashMap<*const Block, (usize, usize)>,
     /// Expressions met twice (code written by an earlier pass can repeat
     /// one): what is true of one place may not be of the other.
@@ -77,6 +78,7 @@ impl Moves<'_> {
     }
 
     fn name_block(&mut self, b: &Block, seen: &mut HashSet<usize>) {
+        let from = self.declared;
         self.scopes.push(HashMap::new());
         for s in b {
             match &s.kind {
@@ -118,6 +120,7 @@ impl Moves<'_> {
             }
         }
         self.scopes.pop();
+        self.inside.insert(b, (from, self.declared));
     }
 
     fn name_expr(&mut self, e: &Expr, seen: &mut HashSet<usize>) {
@@ -132,12 +135,14 @@ impl Moves<'_> {
         if let ExprKind::Match { scrut, arms } = &e.kind {
             self.name_expr(scrut, seen);
             for a in arms {
+                let from = self.declared;
                 self.scopes.push(HashMap::new());
                 for n in a.pat.binds() {
                     self.declare(n);
                 }
                 self.name_block(&a.body, seen);
                 self.scopes.pop();
+                self.inside.insert(&a.body, (from, self.declared));
             }
             return;
         }
@@ -157,42 +162,57 @@ impl Moves<'_> {
 
     // ------------------------------------------------ what is read, and when
 
+    /// What `e` reads of the variables outside it. Those declared inside it
+    /// are nobody else's: with them, each step of a chain of 20,000 `catch`
+    /// carried the variables of all the others, 3 GB in all.
     fn reads(&self, e: &Expr, out: &mut Reads) {
-        if let Some(&d) = self.means.get(&e.id) {
+        self.reads_below(e, usize::MAX, out);
+    }
+
+    fn block_reads(&self, b: &Block, out: &mut Reads) {
+        self.block_reads_below(b, usize::MAX, out);
+    }
+
+    /// Only the declarations before `limit`: those from it on are made in
+    /// the piece of code that's being looked at.
+    fn reads_below(&self, e: &Expr, limit: usize, out: &mut Reads) {
+        if let Some(&d) = self.means.get(&e.id).filter(|d| **d < limit) {
             out.insert(d);
         }
         let cell = std::cell::RefCell::new(out);
         each_child(
             e,
-            &mut |x| self.reads(x, &mut cell.borrow_mut()),
-            &mut |b| self.block_reads(b, &mut cell.borrow_mut()),
+            &mut |x| self.reads_below(x, limit, &mut cell.borrow_mut()),
+            &mut |b| self.block_reads_below(b, limit, &mut cell.borrow_mut()),
         );
     }
 
-    fn block_reads(&self, b: &Block, out: &mut Reads) {
+    fn block_reads_below(&self, b: &Block, limit: usize, out: &mut Reads) {
+        // What a block declares comes after all that it can see.
+        let limit = limit.min(self.inside[&(b as *const Block)].0);
         for s in b {
             match &s.kind {
-                StmtKind::Let { value, .. } => self.reads(value, out),
+                StmtKind::Let { value, .. } => self.reads_below(value, limit, out),
                 StmtKind::Assign { target, value } => {
-                    self.reads(target, out);
-                    self.reads(value, out);
+                    self.reads_below(target, limit, out);
+                    self.reads_below(value, limit, out);
                 }
                 StmtKind::While { cond, body } => {
-                    self.reads(cond, out);
-                    self.block_reads(body, out);
+                    self.reads_below(cond, limit, out);
+                    self.block_reads_below(body, limit, out);
                 }
                 StmtKind::For { iter, body, .. } => {
                     match iter {
-                        ForIter::List(x) => self.reads(x, out),
+                        ForIter::List(x) => self.reads_below(x, limit, out),
                         ForIter::Range(a, z) => {
-                            self.reads(a, out);
-                            self.reads(z, out);
+                            self.reads_below(a, limit, out);
+                            self.reads_below(z, limit, out);
                         }
                     }
-                    self.block_reads(body, out);
+                    self.block_reads_below(body, limit, out);
                 }
                 StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
-                    self.reads(e, out)
+                    self.reads_below(e, limit, out)
                 }
                 StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             }
@@ -200,7 +220,8 @@ impl Moves<'_> {
     }
 
     /// From the end to the start: `after` is what is read once the block is
-    /// over; the answer, what is read from its start on.
+    /// over; the answer, what is read from its start on, of the variables
+    /// outside it.
     fn block(&mut self, b: &Block, after: Reads) -> Reads {
         let mut later = after;
         for s in b.iter().rev() {
@@ -235,6 +256,10 @@ impl Moves<'_> {
                 StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
             }
         }
+        let (from, to) = self.inside[&(b as *const Block)];
+        if from < to {
+            later.retain(|d| !(from..to).contains(d));
+        }
         later
     }
 
@@ -254,10 +279,7 @@ impl Moves<'_> {
 
     /// Adds what the next round of a loop reads of the variables outside it.
     fn round(&self, body: &Block, later: &mut Reads) {
-        let mut all = Reads::new();
-        self.block_reads(body, &mut all);
-        let (from, to) = self.inside[&(body as *const Block)];
-        later.extend(all.into_iter().filter(|d| !(from..to).contains(d)));
+        self.block_reads(body, later);
     }
 
     fn expr(&mut self, e: &Expr, after: Reads) -> Reads {

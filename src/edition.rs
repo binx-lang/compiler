@@ -165,11 +165,10 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 }
                 // `import math as m`: the word of the import line.
                 if word == "as"
-                    && toks[..i]
-                        .iter()
+                    && (0..i)
                         .rev()
-                        .take_while(|t| !matches!(t.tok, Tok::Newline))
-                        .any(|t| matches!(t.tok, Tok::Import))
+                        .take_while(|&k| !matches!(toks[k].tok, Tok::Newline))
+                        .any(|k| crate::imports::brings(toks, k))
                 {
                     continue;
                 }
