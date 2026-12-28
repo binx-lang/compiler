@@ -909,23 +909,28 @@ fn moment(ns: Int, like: Time) -> Time {
   }
 }
 
+// The offset of a zone when its clocks read `local` (seconds since 1970, as
+// if in UTC). The one in effect before, when the clocks change around it: a
+// time they skip moves forward by as much (2:30 is 3:30), and of a time they
+// show twice it's the first. Python, Java and JavaScript's Temporal choose the
+// same. For the edges of days and hours, see when_clocks_read.
+private fn offset_when(z: Zone, local: Int) -> Int {
+  let before = z.offset_at(local - 86400)
+  let after = z.offset_at(local + 86400)
+  if before == after or z.offset_at(local - before) == before {
+    return before
+  }
+
+  // Already changed, unless `local` is one of those the clocks skipped.
+  z.offset_at(local - after) == after ? after : before
+}
+
 // The moment whose local date and time (in ns since 1970, as if in UTC) is
-// `local`, as `like` sees it. Near a daylight saving change, Go's choice: the
-// offset in effect at that local time read as UTC, unless the result falls
-// outside it. So a time that doesn't exist, when clocks go forward, moves by
-// the gap: 2:30 becomes 1:30 in Montreal and 3:30 in Paris; one that happens
-// twice is the first in Montreal and the second in Paris. For the edges of
-// days and hours, see when_clocks_read.
+// `local`, as `like` sees it.
 private fn from_local(local: Int, like: Time) -> Time {
   match like.zone {
     some(z) -> {
-      let secs = floor_div(local, 1000000000)
-      var off = z.offset_at(secs)
-      let guess = secs - off
-      if z.offset_at(guess) != off {
-        off = z.offset_at(guess)
-      }
-      let ns = local - off * 1000000000
+      let ns = local - offset_when(z, floor_div(local, 1000000000)) * 1000000000
       Time(ns, z.offset_at(floor_div(ns, 1000000000)), z)
     }
     none -> Time(local - like.offset * 1000000000, like.offset, none)
@@ -935,16 +940,9 @@ private fn from_local(local: Int, like: Time) -> Time {
 // The same from whole seconds and nanoseconds, for a sum that may pass what
 // an Int of nanoseconds holds on its way, or for good.
 private fn local_at(local: Int, frac: Int, like: Time) -> Time {
-  var off = like.offset
-  match like.zone {
-    some(z) -> {
-      off = z.offset_at(local)
-      let guess = local - off
-      if z.offset_at(guess) != off {
-        off = z.offset_at(guess)
-      }
-    }
-    none -> {}
+  let off = match like.zone {
+    some(z) -> offset_when(z, local)
+    none -> like.offset
   }
   match ns_within(local - off, frac) {
     some(ns) -> moment(ns, like)
@@ -1003,14 +1001,47 @@ fn utc_moment(ns: Int) -> Time {
   Time(ns, 0, none)
 }
 
-// From seconds since 1970-01-01 UTC (a Unix timestamp).
+// From seconds since 1970-01-01 UTC (a Unix timestamp). A number from outside
+// the program goes to `parse_unix`: one no time can hold stops this one.
 fn from_unix(seconds: Int) -> Time {
-  utc_moment(seconds * 1000000000)
+  match ns_within(seconds, 0) {
+    some(ns) -> utc_moment(ns)
+    none -> panic(too_far(seconds, "seconds", "time.from_unix_ms"))
+  }
 }
 
 // From milliseconds since 1970-01-01 UTC (JavaScript's Date.now()).
 fn from_unix_ms(ms: Int) -> Time {
-  utc_moment(ms * 1000000)
+  match ns_within(floor_div(ms, 1000), floor_mod(ms, 1000) * 1000000) {
+    some(ns) -> utc_moment(ns)
+    none -> panic(too_far(ms, "milliseconds", ""))
+  }
+}
+
+// The same for a number that came from outside (a web request, a file, a
+// table): fails with Invalid when it's too far away to be a time.
+fn parse_unix(seconds: Int) -> Time! {
+  match ns_within(seconds, 0) {
+    some(ns) -> utc_moment(ns)
+    none -> Invalid(too_far(seconds, "seconds", "time.parse_unix_ms"))
+  }
+}
+
+fn parse_unix_ms(ms: Int) -> Time! {
+  match ns_within(floor_div(ms, 1000), floor_mod(ms, 1000) * 1000000) {
+    some(ns) -> utc_moment(ns)
+    none -> Invalid(too_far(ms, "milliseconds", ""))
+  }
+}
+
+// What's wrong with a number too far away. One that would be a day of this
+// century in milliseconds probably is.
+private fn too_far(n: Int, unit: String, for_ms: String) -> String {
+  let said = "{n} {unit} since 1970 is outside the times BinX can hold (1677-09-21 to 2262-04-11)"
+  if for_ms != "" and n > 946684800000 and n < 4102444800000 {
+    return "{said}; in milliseconds it's {from_unix_ms(n).iso()}: use {for_ms}"
+  }
+  said
 }
 
 // Midnight UTC of a day: `time.date(2026, 12, 17)`.

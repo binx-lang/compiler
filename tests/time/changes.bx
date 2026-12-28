@@ -1,0 +1,46 @@
+// A local time the clocks skip moves forward by as much, and of one they show
+// twice it's the first, in every zone: what Python's zoneinfo gives. It
+// depended on the side of Greenwich (2:30 was 1:30 in Montreal, 3:30 in Paris).
+import time
+
+fn two(n: Int) -> String {
+  "{n}".pad_left(2, "0")
+}
+
+fn show(name: String, y: Int, m: Int, d: Int, h: Int, min: Int, s: Int) -> ! {
+  let t = time.zone(name)?.date_time_in(y, m, d, h, min, s)
+  print("{name} {y}-{two(m)}-{two(d)} {two(h)}:{two(min)}:{two(s)} -> {t.iso()}")
+}
+
+fn main() -> ! {
+  show("America/Montreal", 2027, 3, 14, 1, 59, 59)
+  show("America/Montreal", 2027, 3, 14, 2, 0, 0)
+  show("America/Montreal", 2027, 3, 14, 2, 30, 0)
+  show("America/Montreal", 2027, 3, 14, 2, 59, 59)
+  show("America/Montreal", 2027, 3, 14, 3, 0, 0)
+  show("America/Montreal", 2026, 11, 1, 0, 59, 59)
+  show("America/Montreal", 2026, 11, 1, 1, 0, 0)
+  show("America/Montreal", 2026, 11, 1, 1, 30, 0)
+  show("America/Montreal", 2026, 11, 1, 1, 59, 59)
+  show("America/Montreal", 2026, 11, 1, 2, 0, 0)
+  show("Europe/Paris", 2027, 3, 28, 1, 59, 59)
+  show("Europe/Paris", 2027, 3, 28, 2, 0, 0)
+  show("Europe/Paris", 2027, 3, 28, 2, 30, 0)
+  show("Europe/Paris", 2027, 3, 28, 3, 0, 0)
+  show("Europe/Paris", 2026, 10, 25, 1, 59, 59)
+  show("Europe/Paris", 2026, 10, 25, 2, 0, 0)
+  show("Europe/Paris", 2026, 10, 25, 2, 30, 0)
+  show("Europe/Paris", 2026, 10, 25, 3, 0, 0)
+  show("Australia/Lord_Howe", 2026, 10, 4, 2, 15, 0)
+  show("Australia/Lord_Howe", 2026, 4, 5, 1, 45, 0)
+  show("America/Santiago", 2026, 9, 6, 0, 30, 0)
+  show("Pacific/Apia", 2011, 12, 30, 12, 0, 0)
+  show("America/St_Johns", 2027, 3, 14, 2, 30, 0)
+  show("Africa/Cairo", 2026, 10, 29, 23, 30, 0)
+
+  // The same rule for sums of days and months.
+  let montreal = time.zone("America/Montreal")
+  print(montreal.date_time_in(2027, 3, 13, 2, 30, 0).add_days(1).iso())
+  print(montreal.date_time_in(2027, 2, 14, 2, 30, 0).add_months(1).iso())
+  print(time.zone("Europe/Paris")?.date_time_in(2026, 10, 24, 2, 30, 0).add_days(1).iso())
+}
