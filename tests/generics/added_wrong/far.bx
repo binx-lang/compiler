@@ -1,0 +1,6 @@
+import box
+import one
+
+fn count() -> Int {
+  box.Box(2).times("x").len()
+}

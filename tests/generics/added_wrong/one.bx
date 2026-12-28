@@ -1,0 +1,7 @@
+import box
+
+extend box.Box {
+  fn times[T](self, x: T) -> List[T] {
+    List.filled(self.n, x)
+  }
+}

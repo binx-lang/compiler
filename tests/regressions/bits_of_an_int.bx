@@ -1,0 +1,97 @@
+/*
+  math's functions on the bits of an Int, as instructions in code that only
+  computes, and as calls elsewhere: both give the same.
+*/
+
+import math
+
+// The product by halves, with nothing that could be too big.
+fn high_by_hand(a: Int, b: Int) -> Int {
+  let mask = 4294967295
+  let a0 = a & mask
+  let a1 = (a >> 32) & mask
+  let b0 = b & mask
+  let b1 = (b >> 32) & mask
+  let mid = a1 *% b0 +% shifted(a0 *% b0)
+  let low = (mid & mask) +% a0 *% b1
+  a1 *% b1 +% shifted(mid) +% shifted(low)
+}
+
+// 32 places to the right, zeros coming in.
+fn shifted(n: Int) -> Int {
+  (n >> 32) & 4294967295
+}
+
+fn ones_by_hand(n: Int) -> Int {
+  var c = 0
+  for i in 0..64 {
+    c += (n >> i) & 1
+  }
+  c
+}
+
+// Only computes: LLVM compiles it.
+fn differences(seed: Int, turns: Int) -> Int {
+  var x = seed
+  var wrong = 0
+  for i in 0..turns {
+    x = x *% 6364136223846793005 +% 1442695040888963407
+    let y = math.rotate_left(x, i) ^ (x >> 7)
+    let high = math.multiply_high_unsigned(x, y)
+    if high != high_by_hand(x, y) {
+      wrong += 1
+    }
+
+    // Read as numbers below zero, too.
+    if math.multiply_high(x, y) != high -% ((x >> 63) & y) -% ((y >> 63) & x) {
+      wrong += 1
+    }
+    if math.count_ones(x) != ones_by_hand(x) {
+      wrong += 1
+    }
+    let k = i & 63
+    if math.rotate_left(x, k) != math.rotate_left(x, k - 64) {
+      wrong += 1
+    }
+    if math.rotate_left(math.rotate_left(x, k), -k) != x {
+      wrong += 1
+    }
+    let r = math.rotate_left32(x, k)
+    if r < 0 or r > 4294967295 or math.rotate_left32(r, 32 - k) != x & 4294967295 {
+      wrong += 1
+    }
+    let top = (x | 1) << k
+    if math.trailing_zeros(top) != k {
+      wrong += 1
+    }
+    let small = (x & 9223372036854775807 | 4611686018427387904) >> k
+    if math.leading_zeros(small) != (small == 0 ? 64 : k + 1) {
+      wrong += 1
+    }
+    if math.float_bits(math.float_from_bits(x & 4607182418800017407)) != x & 4607182418800017407 {
+      wrong += 1
+    }
+  }
+  wrong
+}
+
+type Case {
+  a: Int
+  b: Int
+}
+
+fn main() {
+  let low = -9223372036854775807 - 1
+  let high = 9223372036854775807
+  let cases = [Case(3, 4), Case(-3, 4), Case(1 << 62, 8), Case(-1, -1), Case(-1, 2), Case(low, low), Case(high, high), Case(low, high), Case(0, -1)]
+  for c in cases {
+    print("{c.a} {c.b}: {math.multiply_high(c.a, c.b)} {math.multiply_high_unsigned(c.a, c.b)}")
+  }
+  for n in [0, 1, -1, 7, 1 << 40, low, high] {
+    print("{n}: {math.leading_zeros(n)} {math.trailing_zeros(n)} {math.count_ones(n)}")
+  }
+  for by in [0, 1, 31, 32, 33, 63, 64, -1, low, high] {
+    print("{by}: {math.rotate_left(81985529216486895, by)} {math.rotate_left32(81985529216486895, by)}")
+  }
+  print("{differences(1, 100_000)}")
+}

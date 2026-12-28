@@ -1085,6 +1085,12 @@ impl<'a> Comp<'a> {
                     c => panic!("interp: unexpected callee {c:?} for a method"),
                 }
             }
+            ExprKind::Index { .. } | ExprKind::Field { .. } if self.taken.contains(&e.id) => {
+                let p = as_place(e).expect("an entry is a place");
+                let root = self.slot(p.root);
+                let steps = self.place_steps(&p);
+                self.emit(Op::TakePath(root, steps));
+            }
             ExprKind::Field { base, name, .. } => match &self.chk.fnrefs[e.id] {
                 Some(sym) => {
                     let f = self.func(sym);
@@ -1103,12 +1109,6 @@ impl<'a> Comp<'a> {
                     self.emit(Op::Field(fi as u32));
                 }
             },
-            ExprKind::Index { .. } if self.taken.contains(&e.id) => {
-                let p = as_place(e).expect("an entry is a place");
-                let root = self.slot(p.root);
-                let steps = self.place_steps(&p);
-                self.emit(Op::TakePath(root, steps));
-            }
             ExprKind::Index { base, index } => {
                 self.expr(base);
                 self.expr(index);
@@ -1152,6 +1152,9 @@ impl<'a> Comp<'a> {
                                 let v = self.new_local(name);
                                 self.emit(Op::Load(s));
                                 self.emit(Op::Store(v));
+                                // The name has it now, alone: a change
+                                // needn't copy.
+                                self.emit(Op::Give(s));
                             }
                             Some(j)
                         }
@@ -1181,6 +1184,7 @@ impl<'a> Comp<'a> {
                                     self.emit(Op::Store(v));
                                 }
                             }
+                            self.emit(Op::Give(s));
                             Some(j)
                         }
                     };
@@ -1312,7 +1316,10 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             loops: Vec::new(),
             held: 0,
             giving: None,
-            given: crate::moves::given_away(chk, f),
+            given: {
+                let (given, passed) = crate::moves::given_away(chk, f);
+                &given | &passed
+            },
             taken: crate::takes::taken(chk, f),
             unit_ok: chk.unit_ok_of(&f.ret),
             wrap: f.unchecked("overflow"),
@@ -1971,6 +1978,27 @@ impl Vm {
                 z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
                 z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
                 let r = (z ^ (z >> 31)) as i64;
+                self.procs[pid].as_mut().unwrap().stack.push(V::Int(r));
+                Ok(Stop::Go)
+            }
+            Some(Native::Math(name)) if matches!(args.first(), Some(V::Int(_))) && !name.contains("float") => {
+                let int = |i: usize| match args.get(i) {
+                    Some(V::Int(n)) => *n,
+                    _ => unreachable!("checked: an Int"),
+                };
+                let a = int(0);
+                let r = match name.as_str() {
+                    "bx_math_mul_high" => (a as i128 * int(1) as i128 >> 64) as i64,
+                    "bx_math_umul_high" => {
+                        (a as u64 as u128 * int(1) as u64 as u128 >> 64) as i64
+                    }
+                    "bx_math_clz" => a.leading_zeros() as i64,
+                    "bx_math_ctz" => a.trailing_zeros() as i64,
+                    "bx_math_ones" => a.count_ones() as i64,
+                    "bx_math_rotl" => a.rotate_left((int(1) & 63) as u32),
+                    "bx_math_rotl32" => (a as u32).rotate_left((int(1) & 31) as u32) as i64,
+                    _ => unreachable!("math {name}"),
+                };
                 self.procs[pid].as_mut().unwrap().stack.push(V::Int(r));
                 Ok(Stop::Go)
             }

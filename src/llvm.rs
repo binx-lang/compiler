@@ -59,6 +59,74 @@ const MATH_EXTERNS: &[(&str, &str, usize)] = &[
     ("_bx_math_pow", "pow", 2),
 ];
 
+/// The `math` module's functions on bits, as LLVM writes them: each line makes
+/// `%N`, from `%A` and `%B` (the arguments) or from the lines before it. The
+/// last is the result, an Int or (`true`) a Float.
+const BIT_EXTERNS: &[(&str, &[&str], bool)] = &[
+    (
+        "_bx_math_mul_high",
+        &[
+            "sext i64 %A to i128",
+            "sext i64 %B to i128",
+            "mul i128 %0, %1",
+            "lshr i128 %2, 64",
+            "trunc i128 %3 to i64",
+        ],
+        false,
+    ),
+    (
+        "_bx_math_umul_high",
+        &[
+            "zext i64 %A to i128",
+            "zext i64 %B to i128",
+            "mul i128 %0, %1",
+            "lshr i128 %2, 64",
+            "trunc i128 %3 to i64",
+        ],
+        false,
+    ),
+    (
+        "_bx_math_clz",
+        &["call i64 @llvm.ctlz.i64(i64 %A, i1 false)"],
+        false,
+    ),
+    (
+        "_bx_math_ctz",
+        &["call i64 @llvm.cttz.i64(i64 %A, i1 false)"],
+        false,
+    ),
+    (
+        "_bx_math_ones",
+        &["call i64 @llvm.ctpop.i64(i64 %A)"],
+        false,
+    ),
+    (
+        "_bx_math_rotl",
+        &["call i64 @llvm.fshl.i64(i64 %A, i64 %A, i64 %B)"],
+        false,
+    ),
+    (
+        "_bx_math_rotl32",
+        &[
+            "trunc i64 %A to i32",
+            "trunc i64 %B to i32",
+            "call i32 @llvm.fshl.i32(i32 %0, i32 %0, i32 %1)",
+            "zext i32 %2 to i64",
+        ],
+        false,
+    ),
+    ("_bx_math_float_bits", &["bitcast double %A to i64"], false),
+    (
+        "_bx_math_float_from_bits",
+        &["bitcast i64 %A to double"],
+        true,
+    ),
+];
+
+fn bit_extern(sym: &str) -> Option<&'static (&'static str, &'static [&'static str], bool)> {
+    BIT_EXTERNS.iter().find(|m| m.0 == sym)
+}
+
 fn math_extern(sym: &str) -> Option<&'static (&'static str, &'static str, usize)> {
     MATH_EXTERNS.iter().find(|m| m.0 == sym)
 }
@@ -679,7 +747,7 @@ impl Scan<'_> {
         if let Some(Callee::Func { sym, ext: true, .. }) = &self.chk.callees[e.id] {
             // The math module's C functions: plain calls into the C library.
             return !list_result
-                && math_extern(sym).is_some()
+                && (math_extern(sym).is_some() || bit_extern(sym).is_some())
                 && args
                     .iter()
                     .all(|a| a.name.is_none() && self.scalar(&a.value) && self.expr(&a.value));
@@ -2658,6 +2726,11 @@ pub fn generate(
          declare i16 @llvm.bswap.i16(i16)\n\
          declare i32 @llvm.bswap.i32(i32)\n\
          declare i64 @llvm.bswap.i64(i64)\n\
+         declare i64 @llvm.ctlz.i64(i64, i1)\n\
+         declare i64 @llvm.cttz.i64(i64, i1)\n\
+         declare i64 @llvm.ctpop.i64(i64)\n\
+         declare i64 @llvm.fshl.i64(i64, i64, i64)\n\
+         declare i32 @llvm.fshl.i32(i32, i32, i32)\n\
          declare i64 @bx_cref_mark() nounwind\n\
          declare ptr @bx_cref_list(i64, i64) nounwind\n\
          declare ptr @bx_cref_filled(i64, i64, i64) nounwind\n\
@@ -5212,6 +5285,22 @@ impl Fg<'_> {
         let Some(Callee::Func { sym, ufcs, ext }) = &self.chk.callees[e.id] else {
             unreachable!("checked by Scan")
         };
+        if let Some((_, lines, float)) = bit_extern(sym) {
+            let mut names: Vec<(String, String)> = Vec::new();
+            for (a, name) in args.iter().zip(["%A", "%B"]) {
+                names.push((name.to_string(), self.expr(&a.value).0));
+            }
+            let mut last = String::new();
+            for (i, line) in lines.iter().enumerate() {
+                let line = names
+                    .iter()
+                    .fold(line.to_string(), |l, (n, v)| l.replace(n, v));
+                last = self.tmp();
+                self.ins(format!("{last} = {line}"));
+                names.push((format!("%{i}"), last.clone()));
+            }
+            return V(last, Some(if *float { K::Float } else { K::Int }));
+        }
         if *ext {
             let (_, libm, _) = math_extern(sym).expect("checked by Scan");
             let vals: Vec<String> = args

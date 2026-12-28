@@ -1,0 +1,7 @@
+import box
+import one
+import two
+
+fn main() {
+  print(box.Box(2).times("x").len())
+}

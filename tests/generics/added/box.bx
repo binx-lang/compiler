@@ -1,0 +1,27 @@
+// A type of several files: parts.bx adds to it, and is seen wherever it is.
+import parts
+
+interface Sized {
+  fn size(self) -> Int
+}
+
+extend Int implements Sized {
+  fn size(self) -> Int {
+    self
+  }
+}
+
+extend String implements Sized {
+  fn size(self) -> Int {
+    self.len()
+  }
+}
+
+type Box {
+  n: Int
+}
+
+enum Shape {
+  Round(size: Int)
+  Flat
+}

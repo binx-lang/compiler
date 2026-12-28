@@ -1,0 +1,8 @@
+// The same name as in more.bx: main.bx imports only that one.
+import box
+
+extend box.Box {
+  fn plus[T: box.Sized](self, x: T) -> Int {
+    self.n - x.size()
+  }
+}

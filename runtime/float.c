@@ -360,6 +360,26 @@ int64_t bx_math_pow(int64_t x, int64_t y) { return B(pow(F(x), F(y))); }
 int64_t bx_math_float_bits(int64_t x) { return x; }
 int64_t bx_math_float_from_bits(int64_t bits) { return bits; }
 
+// The bits of an Int. Compute functions have them as instructions instead
+// (src/llvm.rs, BIT_EXTERNS).
+int64_t bx_math_mul_high(int64_t a, int64_t b) {
+    return (int64_t)((__int128)a * b >> 64);
+}
+int64_t bx_math_umul_high(int64_t a, int64_t b) {
+    return (int64_t)((u128)(uint64_t)a * (uint64_t)b >> 64);
+}
+int64_t bx_math_clz(int64_t n) { return n ? __builtin_clzll((uint64_t)n) : 64; }
+int64_t bx_math_ctz(int64_t n) { return n ? __builtin_ctzll((uint64_t)n) : 64; }
+int64_t bx_math_ones(int64_t n) { return __builtin_popcountll((uint64_t)n); }
+int64_t bx_math_rotl(int64_t n, int64_t by) {
+    uint64_t u = (uint64_t)n;
+    return (int64_t)(u << (by & 63) | u >> (-by & 63));
+}
+int64_t bx_math_rotl32(int64_t n, int64_t by) {
+    uint32_t u = (uint32_t)n;
+    return (int64_t)(uint32_t)(u << (by & 31) | u >> (-by & 31));
+}
+
 int64_t bx_math_float32_bits(int64_t x) {
     float f = (float)F(x);
     uint32_t u;

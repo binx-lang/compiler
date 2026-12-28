@@ -1,0 +1,6 @@
+import box
+import far
+
+fn main() {
+  print("{far.count()} {box.Box(2).times("x").len()}")
+}

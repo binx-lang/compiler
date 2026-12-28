@@ -1,4 +1,5 @@
-//! Which entries are taken out of their Map or list, as they're put back.
+//! Which entries are taken out of their Map or list, and which fields out of
+//! their value, as they're put back.
 //!
 //!   var lines = by_city[city] ?? []
 //!   lines.push(order)
@@ -8,13 +9,21 @@
 //! still hold the old list beside `lines`, and `push` would copy all of it,
 //! each time. But nobody sees what the Map holds until the last line, which
 //! replaces it. So the first line can take the value itself, and leave the
-//! entry empty meanwhile.
+//! entry empty meanwhile. The same for a field:
+//!
+//!   var lines = self.lines
+//!   lines[i] = order
+//!   self.lines = lines
+//!
+//! And on one line, `by_city[city] = sorted(by_city[city] ?? [])`: the function
+//! gets the value itself. (`x = f(x)`, without a key: check::handed_over.)
 //!
 //! It only has to be right when it says "taken"; when it isn't sure, it says
 //! nothing, and the value is copied as always. So the two lines are in the
 //! same block, and between them:
 //!
-//! - the variable the Map is in isn't named at all, nor declared again;
+//! - the variable the Map is in isn't named at all, nor declared again (but
+//!   its other fields may be used, when what's taken is in a field);
 //! - nothing leaves the block: no `return`, `break`, `continue`, and no
 //!   failure passed up. (A crash ends the process, and the Map with it.)
 //! - the key can't change: it's written out, or a variable (or a field of
@@ -23,7 +32,7 @@
 use std::collections::HashSet;
 
 use crate::ast::*;
-use crate::check::{Checked, Type};
+use crate::check::{Callee, Checked, Type};
 
 /// The reads of an entry in `f` (by expression) that take it.
 pub fn taken(chk: &Checked, f: &Func) -> HashSet<usize> {
@@ -38,6 +47,9 @@ fn block(chk: &Checked, b: &Block, out: &mut HashSet<usize>) {
             if let Some(id) = entry(chk, name, value, &b[i + 1..]) {
                 out.insert(id);
             }
+        }
+        if let StmtKind::Assign { target, value } = &s.kind {
+            out.extend(argument(chk, target, value));
         }
         let cell = std::cell::RefCell::new(&mut *out);
         each_part(
@@ -90,35 +102,9 @@ fn each_part(s: &Stmt, f: &mut dyn FnMut(&Expr), g: &mut dyn FnMut(&Block)) {
 /// `var name = value` reads an entry that one of the lines `after` puts back:
 /// the expression that reads it.
 fn entry(chk: &Checked, name: &str, value: &Expr, after: &[Stmt]) -> Option<usize> {
-    let (read, other) = match &value.kind {
-        ExprKind::Coalesce(l, r) => (&**l, Some(&**r)),
-        _ => (value, None),
-    };
-    let ExprKind::Index { base, .. } = &read.kind else {
-        return None;
-    };
-    let item = match &chk.types[base.id] {
-        Type::Map(_, v) if other.is_some() => v,
-        Type::List(v) if other.is_none() => v,
-        _ => return None,
-    };
-    // What a change copies. (Not an optional: empty is how it says `none`.)
-    let big = matches!(**item, Type::List(_) | Type::Map(..) | Type::Struct(_));
-    if !big || chk.wrap[read.id] {
-        return None;
-    }
-    let place = as_place(read)?;
     let mut keys = Vec::new();
-    for s in &place.steps {
-        if let Step::Index { index, .. } = s {
-            key(index, &mut keys)?;
-        }
-    }
-    let look = Look {
-        root: place.root,
-        keys: &keys,
-    };
-    if name == place.root || keys.contains(&name) || other.is_some_and(|r| !look.quiet(r)) {
+    let (read, look) = big_entry(chk, value, &mut keys)?;
+    if name == look.root || look.keys.contains(&name) {
         return None;
     }
     for s in after {
@@ -132,6 +118,84 @@ fn entry(chk: &Checked, name: &str, value: &Expr, after: &[Stmt]) -> Option<usiz
         }
     }
     None
+}
+
+/// `target = f(target, ...)`: the argument that reads the entry it replaces.
+fn argument(chk: &Checked, target: &Expr, value: &Expr) -> Option<usize> {
+    if !matches!(chk.callees[value.id], Some(Callee::Func { .. })) {
+        return None;
+    }
+    let (recv, args) = match &value.kind {
+        ExprKind::Call { args, .. } => (None, args),
+        ExprKind::Method { recv, args, .. } => (Some(&**recv), args),
+        _ => return None,
+    };
+    let args = || args.iter().map(|a| &a.value);
+    for a in args() {
+        let mut keys = Vec::new();
+        let Some((read, look)) = big_entry(chk, a, &mut keys) else {
+            continue;
+        };
+        if matches!(read.kind, ExprKind::Index { .. })
+            && same(target, read)
+            && chk.json[a.id].is_none()
+            && recv
+                .into_iter()
+                .chain(args())
+                .all(|x| std::ptr::eq(x, a) || look.quiet(x))
+        {
+            return Some(read.id);
+        }
+    }
+    None
+}
+
+/// `value` reads an entry, or a field, that a change would copy: the
+/// expression that reads it, and what may not be touched while it's out.
+fn big_entry<'e, 'k>(
+    chk: &Checked,
+    value: &'e Expr,
+    keys: &'k mut Vec<&'e str>,
+) -> Option<(&'e Expr, Look<'k>)>
+where
+    'e: 'k,
+{
+    let (read, other) = match &value.kind {
+        ExprKind::Coalesce(l, r) => (&**l, Some(&**r)),
+        _ => (value, None),
+    };
+    let item = match &read.kind {
+        ExprKind::Index { base, .. } => match &chk.types[base.id] {
+            Type::Map(_, v) if other.is_some() => &**v,
+            Type::List(v) if other.is_none() => &**v,
+            _ => return None,
+        },
+        ExprKind::Field { .. } if other.is_none() => &chk.types[read.id],
+        _ => return None,
+    };
+    // What a change copies. (Not an optional: empty is how it says `none`.)
+    let big = matches!(item, Type::List(_) | Type::Map(..) | Type::Struct(_));
+    if !big || chk.wrap[read.id] {
+        return None;
+    }
+    let place = as_place(read)?;
+    for s in &place.steps {
+        if let Step::Index { index, .. } = s {
+            key(index, keys)?;
+        }
+    }
+    let look = Look {
+        root: place.root,
+        keys,
+        field: match place.steps.first() {
+            Some(Step::Field { name, .. }) => Some(name),
+            _ => None,
+        },
+    };
+    if other.is_some_and(|r| !look.quiet(r)) {
+        return None;
+    }
+    Some((read, look))
 }
 
 /// A key that gives the same each time it's read: the variables it's made of.
@@ -169,6 +233,8 @@ fn same(a: &Expr, b: &Expr) -> bool {
 struct Look<'a> {
     root: &'a str,
     keys: &'a [&'a str],
+    /// The field of `root` that the entry is in, or is.
+    field: Option<&'a str>,
 }
 
 impl Look<'_> {
@@ -176,8 +242,21 @@ impl Look<'_> {
         n == self.root || self.keys.contains(&n)
     }
 
+    /// `root.other`, when the entry is in another field of `root`.
+    fn beside(&self, e: &Expr) -> bool {
+        match (&e.kind, self.field) {
+            (ExprKind::Field { base, name, .. }, Some(field)) => {
+                name != field && matches!(&base.kind, ExprKind::Var(n) if n == self.root)
+            }
+            _ => false,
+        }
+    }
+
     /// Runs to its end, and has nothing to do with the entry or its key.
     fn quiet(&self, e: &Expr) -> bool {
+        if self.beside(e) {
+            return true;
+        }
         match &e.kind {
             ExprKind::Var(n) if n == self.root => return false,
             // A function in a variable, or one that changes it.
@@ -212,7 +291,15 @@ impl Look<'_> {
             StmtKind::Let { name, .. } => !self.declares(name),
             StmtKind::For { var, .. } => !self.declares(var),
             StmtKind::Assign { target, .. } => {
-                as_place(target).is_some_and(|p| !self.declares(p.root))
+                // (A key may be in another field: it can't change.)
+                as_place(target).is_some_and(|p| {
+                    !self.declares(p.root)
+                        || self.keys.is_empty()
+                            && matches!(
+                                (p.steps.first(), self.field),
+                                (Some(Step::Field { name, .. }), Some(field)) if *name != field
+                            )
+                })
             }
             _ => true,
         };

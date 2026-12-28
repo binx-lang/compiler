@@ -1,0 +1,37 @@
+// Methods with types of their own, added to the types of another file.
+import box
+
+extend box.Box {
+  fn plus[T: box.Sized](self, x: T) -> Int {
+    self.n + x.size()
+  }
+
+  fn pairs[T](self, x: T) -> List[T] {
+    List.filled(self.n, x)
+  }
+}
+
+extend box.Shape {
+  fn pick[T](self, round: T, flat: T) -> T {
+    match self {
+      Round(_) -> round
+      Flat -> flat
+    }
+  }
+}
+
+extend List[Int] {
+  fn into[T](self, start: T, step: fn(T, Int) -> T) -> T {
+    var out = start
+    for n in self {
+      out = step(out, n)
+    }
+    out
+  }
+}
+
+extend Int {
+  fn or_zero[T](self, yes: T, no: T) -> T {
+    self == 0 ? no : yes
+  }
+}

@@ -9,6 +9,9 @@
 //! isn't read again, `out` takes the value itself. Else both would hold it,
 //! and the first change would copy it all.
 //!
+//! And `items = changed(items_before, i)`: a function owns what it's given, so
+//! a variable's last value goes to it as it is.
+//!
 //! It only has to be right when it says "never read again"; when it isn't
 //! sure, it says nothing, and the value is copied as always. So:
 //!
@@ -20,7 +23,7 @@
 //!   which can only add reads;
 //! - only a send that is a line of its own counts, in blocks, `if`s and
 //!   `match`es. Inside a calculation, everything it reads counts as read
-//!   again.
+//!   again; an argument is given when the whole line names it once.
 
 use std::collections::{HashMap, HashSet};
 
@@ -43,11 +46,19 @@ struct Moves<'a> {
     /// one): what is true of one place may not be of the other.
     twice: HashSet<usize>,
     given: HashSet<usize>,
+    passed: HashSet<usize>,
+    /// For each loop we're in, what is read once this round of it is over, or
+    /// the loop itself: where `break` and `continue` go.
+    loops: Vec<Reads>,
+    /// `self` of a `var fn`: whoever called reads it when the function ends,
+    /// wherever that is.
+    kept: Option<usize>,
 }
 
-/// The `send`s in `f` that may take their variable's value, and the variables
-/// that may be moved to another one (`var out = xs`), by expression.
-pub fn given_away(chk: &Checked, f: &Func) -> HashSet<usize> {
+/// By expression: the `send`s in `f` that may take their variable's value, and
+/// the variables that may be moved to another one (`var out = xs`); then those
+/// that may be moved to a function that's called (`changed(xs)`).
+pub fn given_away(chk: &Checked, f: &Func) -> (HashSet<usize>, HashSet<usize>) {
     let mut m = Moves {
         chk,
         scopes: vec![HashMap::new()],
@@ -56,16 +67,20 @@ pub fn given_away(chk: &Checked, f: &Func) -> HashSet<usize> {
         inside: HashMap::new(),
         twice: HashSet::new(),
         given: HashSet::new(),
+        passed: HashSet::new(),
+        loops: Vec::new(),
+        kept: f.method.as_ref().filter(|m| m.var).map(|_| 0),
     };
     for p in &f.params {
         m.declare(&p.name);
     }
     let mut seen = HashSet::new();
     m.name_block(&f.body, &mut seen);
-    m.block(&f.body, Reads::new());
+    m.block(&f.body, m.kept.into_iter().collect());
     let twice = std::mem::take(&mut m.twice);
     m.given.retain(|id| !twice.contains(id));
-    m.given
+    m.passed.retain(|id| !twice.contains(id));
+    (m.given, m.passed)
 }
 
 impl Moves<'_> {
@@ -214,7 +229,10 @@ impl Moves<'_> {
                 StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
                     self.reads_below(e, limit, out)
                 }
-                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Return(None) => {}
+                StmtKind::Break | StmtKind::Continue => {
+                    out.extend(self.loops.last().into_iter().flatten())
+                }
             }
         }
     }
@@ -228,22 +246,33 @@ impl Moves<'_> {
             match &s.kind {
                 StmtKind::Let { value, .. } => {
                     self.moved(value, &later);
+                    self.arguments(value, &later);
                     later = self.expr(value, later);
                 }
-                StmtKind::Expr(e) | StmtKind::Return(Some(e)) => later = self.expr(e, later),
+                StmtKind::Expr(e) | StmtKind::Return(Some(e)) => {
+                    self.arguments(e, &later);
+                    later = self.expr(e, later)
+                }
                 StmtKind::Assign { target, value } => {
-                    self.reads(target, &mut later);
+                    // `xs = ...`: what it held until here isn't read again.
+                    match self.means.get(&target.id) {
+                        Some(d) if self.kept != Some(*d) => {
+                            later.remove(d);
+                        }
+                        _ => self.reads(target, &mut later),
+                    }
                     self.moved(value, &later);
+                    self.arguments(value, &later);
                     later = self.expr(value, later);
                 }
                 StmtKind::While { cond, body } => {
                     self.round(body, &mut later);
                     self.reads(cond, &mut later);
-                    self.block(body, later.clone());
+                    self.body(body, &later);
                 }
                 StmtKind::For { iter, body, .. } => {
                     self.round(body, &mut later);
-                    self.block(body, later.clone());
+                    self.body(body, &later);
                     match iter {
                         ForIter::List(x) => later = self.expr(x, later),
                         ForIter::Range(a, z) => {
@@ -253,7 +282,10 @@ impl Moves<'_> {
                     }
                 }
                 StmtKind::Spawn(e) => self.reads(e, &mut later),
-                StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => {}
+                StmtKind::Return(None) => {}
+                StmtKind::Break | StmtKind::Continue => {
+                    later.extend(self.loops.last().into_iter().flatten())
+                }
             }
         }
         let (from, to) = self.inside[&(b as *const Block)];
@@ -261,6 +293,67 @@ impl Moves<'_> {
             later.retain(|d| !(from..to).contains(d));
         }
         later
+    }
+
+    /// The arguments in `e` that are a variable nothing reads again, neither
+    /// `later` nor in `e` itself.
+    fn arguments(&mut self, e: &Expr, later: &Reads) {
+        // (What a block inside it does is asked there.)
+        fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+            f(e);
+            let f = std::cell::RefCell::new(f);
+            each_child(e, &mut |x| walk(x, &mut **f.borrow_mut()), &mut |_| {});
+        }
+        let mut found = Vec::new();
+        walk(e, &mut |x| {
+            let args = match &x.kind {
+                ExprKind::Call { args, .. } | ExprKind::Method { args, .. } => args,
+                _ => return,
+            };
+            if !matches!(self.chk.callees[x.id], Some(Callee::Func { .. })) {
+                return;
+            }
+            for a in args {
+                let v = &a.value;
+                if let Some(d) = self.means.get(&v.id) {
+                    if !later.contains(d) && crate::check::is_ref(&self.chk.types[v.id]) {
+                        found.push((v.id, *d));
+                    }
+                }
+            }
+        });
+        if found.is_empty() {
+            return;
+        }
+        let mut times = HashMap::new();
+        self.count(e, &mut times);
+        let once = found.into_iter().filter(|(_, d)| times[d] == 1);
+        self.passed.extend(once.map(|(id, _)| id));
+    }
+
+    /// How often `e` names each variable.
+    fn count(&self, e: &Expr, times: &mut HashMap<usize, usize>) {
+        if let Some(&d) = self.means.get(&e.id) {
+            *times.entry(d).or_default() += 1;
+        }
+        let cell = std::cell::RefCell::new(times);
+        each_child(
+            e,
+            &mut |x| self.count(x, &mut cell.borrow_mut()),
+            &mut |b| {
+                let mut inside = Reads::new();
+                self.block_reads(b, &mut inside);
+                for d in inside {
+                    *cell.borrow_mut().entry(d).or_default() += 1;
+                }
+            },
+        );
+    }
+
+    fn body(&mut self, b: &Block, later: &Reads) {
+        self.loops.push(later.clone());
+        self.block(b, later.clone());
+        self.loops.pop();
     }
 
     /// `value` is what a variable, or a place, gets as it is.

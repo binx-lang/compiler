@@ -1,0 +1,43 @@
+// native
+// time.sleep(5) could end after 4.03 ms: the wait was counted from the start
+// of the present millisecond. So could a receive with a time limit. And a
+// limit of 0 only looks: it doesn't wait for the next millisecond.
+import time
+
+fn nap(done: Channel[Int]) {
+  let quiet: Channel[Int] = channel()
+  var least = 1_000_000_000
+  for i in 0..40 {
+    // Any part of a millisecond.
+    let spin = time.now_ns() + i * 25_007
+    while time.now_ns() < spin {}
+    let start = time.now_ns()
+    if i % 2 == 0 {
+      time.sleep(5)
+    } else {
+      let _ = quiet.receive_within(5)
+    }
+    let took = time.now_ns() - start
+    least = took < least ? took : least
+  }
+  done.send(least)
+}
+
+fn main() {
+  let done: Channel[Int] = channel()
+  for _i in 0..20 {
+    spawn nap(done)
+  }
+  var least = 1_000_000_000
+  for _i in 0..20 {
+    let n = done.receive() ?? 0
+    least = n < least ? n : least
+  }
+  print(least >= 5_000_000)
+  let quiet: Channel[Int] = channel()
+  let start = time.now_ns()
+  for _i in 0..2_000 {
+    let _ = quiet.receive_within(0)
+  }
+  print(time.now_ns() - start < 500_000_000)
+}

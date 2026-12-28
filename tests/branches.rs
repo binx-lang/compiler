@@ -42,6 +42,13 @@ enum Line {
     MatchNumber(Call, Block, Block),
     Switch(i64, Vec<Block>),
     Catch(Call, Option<usize>, Block),
+    /// The same, and then the failure is given back: `return e`. With a
+    /// number that's added to c, or without.
+    HandOn(Call, bool, Block),
+    /// `f(n) ?? k`, added to c.
+    Or(Call, i64),
+    /// `match maybe(n) { some(v) -> ... none -> ... }` (see `maybe`).
+    Maybe(Call, Block, Block),
     /// A result kept in a variable, from two branches, then handled.
     Keep(Ask, Block, Block, Block),
     Loop(i64, Block),
@@ -170,7 +177,11 @@ impl Maker {
         match pick {
             0..=24 => small(self),
             25..=39 => self.call(false).map_or_else(|| Line::Step(2), Line::Call),
-            40..=46 => self.call(true).map_or_else(|| Line::Step(3), Line::Take),
+            40..=43 => self.call(true).map_or_else(|| Line::Step(3), Line::Take),
+            44..=46 => match self.call(true) {
+                Some(c) => Line::Or(c, self.r.within(0, 9)),
+                None => Line::Step(3),
+            },
             47..=50 if p.depth > 0 => Line::Fail(self.r.within(0, 4) as usize, self.mark()),
             51..=53 if p.depth > 0 => Line::Return,
             54..=55 if p.looped && p.depth > 0 => Line::Break,
@@ -186,7 +197,11 @@ impl Maker {
                 Some(c) => Line::Match(c, self.block(inner, 3), self.block(inner, 3)),
                 None => small(self),
             },
-            79..=83 => match self.call(true) {
+            79..=81 => match self.call(true) {
+                Some(c) => Line::Maybe(c, self.block(inner, 3), self.block(inner, 3)),
+                None => small(self),
+            },
+            82..=83 => match self.call(true) {
                 Some(c) => Line::MatchNumber(c, self.block(inner, 3), self.block(inner, 3)),
                 None => small(self),
             },
@@ -194,7 +209,14 @@ impl Maker {
                 let n = self.r.within(2, 5);
                 Line::Switch(n, (0..n).map(|_| self.block(inner, 2)).collect())
             }
-            88..=92 => match self.call(false) {
+            88..=90 => {
+                let number = self.r.percent(50);
+                match self.call(number) {
+                    Some(c) => Line::HandOn(c, number, self.block(inner, 2)),
+                    None => small(self),
+                }
+            }
+            91..=92 => match self.call(false) {
                 Some(c) => {
                     let kind = self.r.percent(40).then(|| self.r.within(0, 4) as usize);
                     Line::Catch(c, kind, self.block(inner, 2))
@@ -263,9 +285,12 @@ impl Maker {
 fn leaves(b: &[Line]) -> bool {
     match b.last() {
         Some(Line::Fail(..) | Line::Return | Line::Break | Line::Continue) => true,
-        Some(Line::If(_, a, Some(b)) | Line::Match(_, a, b) | Line::MatchNumber(_, a, b)) => {
-            leaves(a) && leaves(b)
-        }
+        Some(
+            Line::If(_, a, Some(b))
+            | Line::Match(_, a, b)
+            | Line::MatchNumber(_, a, b)
+            | Line::Maybe(_, a, b),
+        ) => leaves(a) && leaves(b),
         Some(Line::Switch(_, all)) => all.iter().all(|b| leaves(b)),
         _ => false,
     }
@@ -414,6 +439,35 @@ impl Writer {
                 self.block(d + 1, b, n, back);
                 self.put(d, "}");
             }
+            Line::HandOn(c, number, b) => {
+                let to = if *number {
+                    format!("let v{id} = ")
+                } else {
+                    String::new()
+                };
+                self.put(d, &format!("{to}{} catch e{id} {{", call(c)));
+                self.put(d + 1, &format!("print(\"on {{e{id}.message}}\")"));
+                self.block(d + 1, b, n, back);
+                if !leaves(b) {
+                    self.put(d + 1, &format!("return e{id}"));
+                }
+                self.put(d, "}");
+                if *number {
+                    self.put(d, &format!("c = (c + v{id}) % 1000"));
+                }
+            }
+            Line::Or(c, k) => {
+                self.put(d, &format!("c = (c + ({} ?? {k})) % 1000", call(c)));
+            }
+            Line::Maybe((f, k), some, none) => {
+                self.put(d, &format!("match maybe{f}({n} + {k}) {{"));
+                self.put(d + 1, &format!("some(v{id}) -> {{"));
+                self.put(d + 2, &format!("print(\"there {{v{id}}}\")"));
+                self.block(d + 2, some, n, back);
+                self.put(d + 1, "}");
+                self.branch(d + 1, "none ->", none, n, back);
+                self.put(d, "}");
+            }
             Line::Keep(a, x, y, then) => {
                 self.put(d, &format!("let r{id}: ! = if {} {{", Self::ask(a, n)));
                 self.block(d + 1, x, n, back);
@@ -473,6 +527,8 @@ impl Writer {
 }
 
 const TRIES: i64 = 5;
+/// `maybe` has nothing for the numbers that divide by this.
+const GONE: i64 = 3;
 
 fn written(all: &[Function]) -> String {
     let mut w = Writer {
@@ -490,6 +546,15 @@ fn written(all: &[Function]) -> String {
             w.end(1, e);
         }
         w.put(0, "}\n");
+        if f.end.is_some() {
+            // An `Int?`: none after a failure, and for some of the numbers.
+            w.put(0, &format!("fn maybe{i}(n: Int) -> Int? {{"));
+            w.put(1, &format!("match f{i}(n) {{"));
+            w.put(2, &format!("ok(v) -> v % {GONE} == 0 ? none : v"));
+            w.put(2, "err(_) -> none");
+            w.put(1, "}");
+            w.put(0, "}\n");
+        }
     }
     w.put(0, "fn main() {");
     w.put(1, &format!("for n in 0..{TRIES} {{"));
@@ -630,6 +695,29 @@ impl Run<'_> {
                     return self.block(b, n, c);
                 }
             }
+            Line::HandOn((f, k), number, b) => match self.call(*f, n + k) {
+                Ok(v) if *number => *c = (*c + v) % 1000,
+                Ok(_) => {}
+                Err((kind, m)) => {
+                    self.say(format!("on {m}"));
+                    return match self.block(b, n, c) {
+                        Way::On => Way::Back(Err((kind, m))),
+                        w => w,
+                    };
+                }
+            },
+            Line::Or((f, k), other) => {
+                *c = (*c + self.call(*f, n + k).unwrap_or(*other)) % 1000;
+            }
+            Line::Maybe((f, k), some, none) => {
+                return match self.call(*f, n + k) {
+                    Ok(v) if v % GONE != 0 => {
+                        self.say(format!("there {v}"));
+                        self.block(some, n, c)
+                    }
+                    _ => self.block(none, n, c),
+                };
+            }
             Line::Keep(a, x, y, then) => {
                 // Only a call is in there that can fail, and it's the last.
                 let b = if Self::ask(a, n, *c) { x } else { y };
@@ -768,7 +856,9 @@ fn the_programs_are_worth_running() {
     let run = all.iter().flatten().count();
     assert!(run >= 150, "only {run} of 200 are short enough");
     let with = |w: &str| all.iter().flatten().filter(|o| o.contains(w)).count();
-    for w in ["= fine", "= m", "caught m", "got m", "kept m", "in "] {
+    for w in [
+        "= fine", "= m", "caught m", "got m", "kept m", "in ", "on m", "there ",
+    ] {
         assert!(with(w) >= 30, "only {} of 200 print {w:?}", with(w));
     }
 }

@@ -1,0 +1,277 @@
+/*
+  A value is moved, not copied, when its variable or field isn't read again
+  (moves.rs, takes.rs). Nobody may see that: every line here prints what it
+  would with copies. `quick` then checks that nothing is copied.
+*/
+
+import time
+
+type Box {
+  n: Int = 0
+  items: List[Int] = []
+  names: Map[String, List[Int]] = {}
+
+  // Puts it back, with other fields used meanwhile.
+  var fn change(self, i: Int) {
+    var xs = self.items
+    xs[i] = self.n
+    self.n += 1
+    self.items = xs
+  }
+
+  // Leaves before it's put back.
+  var fn maybe(self, stop: Bool) {
+    var xs = self.items
+    xs.push(9)
+    if stop {
+      return
+    }
+    self.items = xs
+  }
+
+  // Reads itself meanwhile.
+  var fn twice(self) {
+    var xs = self.items
+    xs.push(self.sum())
+    self.items = xs
+  }
+
+  // The copy is somebody else's, and `self` goes on.
+  var fn look(self) {
+    let me = self
+    print(me.items.len())
+  }
+
+  // Another value takes the place of `self`.
+  var fn again(self) {
+    var other = self
+    other.n = 50
+    print("{self.n} {other.n}")
+    self = other
+  }
+
+  fn can_fail(self, ok: Bool) -> Box! {
+    var out = self
+    var xs = out.items
+    xs.push(1)
+    let more = extra(ok)
+    xs.push(more)
+    out.items = xs
+    out
+  }
+
+  fn sum(self) -> Int {
+    var s = 0
+    for x in self.items {
+      s += x
+    }
+    s
+  }
+}
+
+fn extra(ok: Bool) -> Int! {
+  if not ok {
+    return NotFound("nothing more")
+  }
+  7
+}
+
+fn changed(xs: List[Int], i: Int) -> List[Int] {
+  var out = xs
+  out[i] = out[i] + 100
+  out
+}
+
+fn both(a: List[Int], b: List[Int]) -> Int {
+  a.len() * 10 + b.len()
+}
+
+fn text(xs: List[Int]) -> String {
+  var out = ""
+  for x in xs {
+    out += "{x} "
+  }
+  out.trim()
+}
+
+fn fields() {
+  var b = Box(5, [1, 2, 3])
+  let before = b
+  b.change(0)
+  b.change(2)
+  b.maybe(true)
+  b.maybe(false)
+  b.twice()
+  b.look()
+  b.again()
+  b = b.can_fail(false) catch e {
+    print(e.message)
+    b
+  }
+  print(text(b.items))
+  b = b.can_fail(true) catch e {
+    print(e.message)
+    b
+  }
+  print("{b.n} {text(b.items)} | {before.n} {text(before.items)}")
+
+  // A field inside a field, and an entry whose key is in another field.
+  var deep = {"a": Box(1, [1, 2]), "b": Box(2, [3])}
+  var one = deep["a"] ?? Box()
+  var ys = one.items
+  ys.push(one.n)
+  one.items = ys
+  deep["a"] = one
+  print(text((deep["a"] ?? Box()).items))
+}
+
+// Assigned again later: what's before that is the last use.
+fn variables() {
+  var l = [1, 2, 3]
+  for i in 0..6 {
+    var xs = l
+    xs.push(i)
+    if i == 1 {
+      continue
+    }
+    if i == 4 {
+      break
+    }
+    l = xs
+  }
+  print(text(l))
+
+  var k = 0
+  while k < 4 {
+    var ys = l
+    ys[0] = k
+    k += 1
+    if k == 2 {
+      print("skipped, {text(l)}")
+      continue
+    }
+    l = ys
+  }
+  print(text(l))
+
+  // Either way.
+  for i in 0..3 {
+    let was = l
+    if i % 2 == 0 {
+      l = [i]
+    }
+    print("{text(was)} / {text(l)}")
+  }
+
+  // The loop still goes over the old one.
+  l = [1, 2, 3]
+  for x in l {
+    var ys = l
+    ys.push(x * 10)
+    l = ys
+  }
+  print(text(l))
+
+  l = l
+  print(text(l))
+
+  // Left from inside a calculation's block.
+  for i in 0..3 {
+    var ys = l
+    ys.push(i)
+    let more = extra(i != 1) catch {
+      continue
+    }
+    ys.push(more)
+    l = ys
+  }
+  print(text(l))
+}
+
+fn arguments() {
+  let xs = [1, 2, 3]
+  let ys = changed(xs, 0)
+  let zs = changed(ys, 1)
+  print("{text(xs)} | {text(zs)}")
+
+  let a = [1]
+  print("{both(a, a)} {both(a, changed(a, 0))}")
+  let c = [5, 6]
+  let d = both(changed(c, 0), changed([1], 0)) + (d_of(c))
+  print("{d}")
+
+  // What's given is given once, whichever way the program goes.
+  let e = [7, 8]
+  let f = a.len() > 5 ? changed(e, 0) : changed(e, 1)
+  print("{text(f)}")
+  let g = [7, 8]
+  if f.len() > 5 {
+    print(text(changed(g, 0)))
+  } else {
+    print("{text(changed(g, 1))} {g.len()}")
+  }
+
+  var out: List[List[Int]] = []
+  let same = [0, 0]
+  for i in 0..2 {
+    out.push(changed(same, i))
+  }
+  print("{text(out[0])} | {text(out[1])} | {text(same)}")
+
+  let add = fn(n: Int) => both(same, [n])
+  print("{add(1)} {add(2)}")
+}
+
+fn d_of(xs: List[Int]) -> Int {
+  xs[0]
+}
+
+fn entries() {
+  var m: Map[String, List[Int]] = {"a": [1, 2]}
+  let kept = m
+  m["a"] = changed(m["a"] ?? [], 0)
+  m["b"] = changed(m["b"] ?? [4], 0)
+  var ll = [[1, 2], [3]]
+  let old = ll
+  ll[0] = changed(ll[0], 1)
+  ll[1] = changed(ll[0], ll.len() - 1)
+  print("{text(m["a"] ?? [])} | {text(m["b"] ?? [])} | {text(kept["a"] ?? [])} | {kept.len()}")
+  print("{text(ll[0])} | {text(ll[1])} | {text(old[0])} | {text(old[1])}")
+}
+
+// 20,000 changes to a list of a million: with a copy each, about 6 seconds.
+fn quick() {
+  let n = 1_000_000
+  var b = Box(0, List.filled(n, 0), {"a": List.filled(n, 0)})
+  var l = List.filled(n, 0)
+  var ll = [List.filled(n, 0)]
+  let t = time.now_ms()
+  for i in 0..2_500 {
+    b.change(i)
+    var xs = l
+    xs[i] = i
+    l = xs
+    let ys = l
+    l = changed(ys, i)
+    let zs = b.items
+    b.items = changed(zs, i)
+    ll[0] = changed(ll[0], i)
+    b.names["a"] = changed(b.names["a"] ?? [], i)
+    var stack = [l]
+    l = []
+    match stack.pop() {
+      some(top) -> stack.push(changed(top, i))
+      none -> {}
+    }
+    l = stack.remove_at(0)
+  }
+  print("{b.sum()} {l[7]} {ll[0][7]} {time.now_ms() - t < 1_500}")
+}
+
+fn main() {
+  fields()
+  variables()
+  arguments()
+  entries()
+  quick()
+}

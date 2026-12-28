@@ -287,7 +287,7 @@ static int64_t nfds; // size of the socket table (sched.c, "sockets")
 // The longest the operating system is asked to wait for a deadline: a day.
 // macOS refuses a timer too far away. When it fires early, deadlines_fire
 // finds nothing due and sets it again.
-#define LONGEST_TIMER_MS ((int64_t)86400000)
+#define LONGEST_TIMER_NS ((int64_t)86400 * 1000000000)
 
 #if defined(__APPLE__)
 
@@ -353,14 +353,14 @@ typedef struct kevent QEvent;
 // The one timer behind every time-limited wait (bx_chan_recv_within):
 // set to the earliest deadline.
 #define DEADLINE_IDENT ((uintptr_t)-2)
-static void q_deadline(int q, int64_t ms) {
+static void q_deadline(int q, int64_t ns) {
     if (sim_on) return; // sim_fire reads the deadline heap itself
     struct kevent ev;
-    if (ms > LONGEST_TIMER_MS) ms = LONGEST_TIMER_MS;
+    if (ns > LONGEST_TIMER_NS) ns = LONGEST_TIMER_NS;
     // macOS lets timers go off together, a little late, to save power. Not
     // in a program with urgent work.
-    EV_SET(&ev, DEADLINE_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT, uq >= 0 ? NOTE_CRITICAL : 0, ms < 0 ? 0 : ms,
-           (void *)DEADLINE_IDENT);
+    EV_SET(&ev, DEADLINE_IDENT, EVFILT_TIMER, EV_ADD | EV_ONESHOT, NOTE_NSECONDS | (uq >= 0 ? NOTE_CRITICAL : 0),
+           ns < 0 ? 0 : ns, (void *)DEADLINE_IDENT);
     if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot start a timer (kevent failed)");
 }
 
@@ -409,7 +409,7 @@ static int deadlines_fire(void);
 
 // The one timer behind every time-limited wait (bx_chan_recv_within): a
 // timerfd set to the earliest deadline.
-static void q_deadline(int q, int64_t ms) {
+static void q_deadline(int q, int64_t ns) {
     if (sim_on) return; // sim_fire reads the deadline heap itself
     int *fd = &deadline_fds[q == uq];
     if (*fd < 0) {
@@ -418,9 +418,9 @@ static void q_deadline(int q, int64_t ms) {
         struct epoll_event ev = {.events = EPOLLIN, .data.u64 = DEADLINE_TAG};
         if (epoll_ctl(q, EPOLL_CTL_ADD, *fd, &ev) < 0) bx_fatal("cannot start a timer (epoll_ctl failed)");
     }
-    if (ms < 0) ms = 0;
-    if (ms > LONGEST_TIMER_MS) ms = LONGEST_TIMER_MS;
-    struct itimerspec its = {.it_value = {ms / 1000, ms % 1000 * 1000000 + (ms == 0)}};
+    if (ns < 0) ns = 0;
+    if (ns > LONGEST_TIMER_NS) ns = LONGEST_TIMER_NS;
+    struct itimerspec its = {.it_value = {ns / 1000000000, ns % 1000000000 + (ns == 0)}};
     timerfd_settime(*fd, 0, &its, NULL);
 }
 typedef struct {
@@ -4281,7 +4281,7 @@ void bx_chan_free(void *o, int depth, BxDying *later) {
 // per wait, and a wait that ends early just leaves the heap.
 
 typedef struct {
-    int64_t at;
+    int64_t at; // in ns, on the clock of wait_now
     BxProc *p;
 } Deadline;
 static Deadline *dheap;
@@ -4348,11 +4348,16 @@ static void deadline_arm(int64_t now) {
     if (__builtin_expect(lookout_on(), 0)) q_deadline(uq, armed_at - now);
 }
 
-// The time `ms` from now. Beyond what an Int holds it's the last one there is:
-// a wait of 300 million years, which nobody will see end.
+// The clock of the deadlines, in nanoseconds: counted in milliseconds, a wait
+// began at the start of the present one, and ended up to 1 ms early. (The
+// clock of seeded runs goes in milliseconds.)
+static int64_t wait_now(void) { return sim_on ? bx_time_now_ms() * 1000000 : steady_ns(); }
+
+// The time `ms` from now: at once for 0. Beyond what an Int holds it's the
+// last one there is: a wait of 292 years, which nobody will see end.
 static int64_t ms_from_now(int64_t ms) {
-    int64_t now = bx_time_now_ms();
-    return ms <= 0 ? now : ms > INT64_MAX - now ? INT64_MAX : now + ms;
+    int64_t now = wait_now();
+    return ms <= 0 ? now : ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + ms * 1000000;
 }
 
 static void deadline_set(BxProc *p, int64_t at, int64_t fd, int64_t dir) {
@@ -4370,7 +4375,7 @@ static void deadline_set(BxProc *p, int64_t at, int64_t fd, int64_t dir) {
     dlen++;
     dup_(dlen - 1);
     add_io(1);
-    if (c->t_index == 0) deadline_arm(bx_time_now_ms());
+    if (c->t_index == 0) deadline_arm(wait_now());
     bx_unlock(&dlock);
 }
 
@@ -4395,7 +4400,7 @@ static void deadline_clear(BxProc *p) {
 
 static int deadlines_fire(void) {
     int woke = 0;
-    int64_t now = bx_time_now_ms();
+    int64_t now = wait_now();
     bx_lock(&dlock);
     while (dlen && dheap[0].at <= now) {
         BxProc *p = dheap[0].p;
@@ -4445,7 +4450,7 @@ static int sim_fire(int64_t upto) {
         for (int64_t i = 0; i < sim_ntimers; i++)
             if (sim_timers[i].at < next) next = sim_timers[i].at;
         bx_lock(&dlock);
-        if (dlen && dheap[0].at < next) next = dheap[0].at;
+        if (dlen && dheap[0].at < INT64_MAX && dheap[0].at / 1000000 < next) next = dheap[0].at / 1000000;
         bx_unlock(&dlock);
         int64_t net = bx_simnet_next();
         if (net < next) next = net;
@@ -4814,7 +4819,7 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         return r;
     }
     if (first) cr->t_at = ms_from_now(ms);
-    if (bx_time_now_ms() >= cr->t_at) {
+    if (wait_now() >= cr->t_at) {
         chan_lock(c);
         if (!cur->in_rwait) {
             // Woken in this very moment, by a message (or by close). Leaving
@@ -4859,7 +4864,7 @@ int64_t bx_chan_send_within(BxChan *c, int64_t v, int64_t refs, int64_t ms) {
         return r;
     }
     if (first) cr->t_at = ms_from_now(ms);
-    if (bx_time_now_ms() >= cr->t_at) {
+    if (wait_now() >= cr->t_at) {
         chan_lock(c);
         if (cur->in_swait != SWAIT_IN) { // woken in this very moment, as above
             bx_unlock(&c->lock);
@@ -6036,7 +6041,7 @@ static void lookout_start(void) {
     // Time limits have one timer: it's the lookout's from now on.
     bx_lock(&dlock);
     armed_at = INT64_MAX;
-    deadline_arm(bx_time_now_ms());
+    deadline_arm(wait_now());
     bx_unlock(&dlock);
 }
 

@@ -1,4 +1,4 @@
-// math: mathematical functions on Float.
+// math: mathematical functions on Float, and what works on the bits of an Int.
 //
 //   import math
 //   let angle = math.atan2(y, x)
@@ -24,6 +24,13 @@ extern fn bx_math_float_bits(x: Float) -> Int
 extern fn bx_math_float_from_bits(bits: Int) -> Float
 extern fn bx_math_float32_bits(x: Float) -> Int
 extern fn bx_math_float32_from_bits(bits: Int) -> Float
+extern fn bx_math_mul_high(a: Int, b: Int) -> Int
+extern fn bx_math_umul_high(a: Int, b: Int) -> Int
+extern fn bx_math_clz(n: Int) -> Int
+extern fn bx_math_ctz(n: Int) -> Int
+extern fn bx_math_ones(n: Int) -> Int
+extern fn bx_math_rotl(n: Int, by: Int) -> Int
+extern fn bx_math_rotl32(n: Int, by: Int) -> Int
 
 // π, the ratio of a circle's circumference to its diameter.
 fn pi() -> Float {
@@ -130,6 +137,60 @@ fn float32_bits(x: Float) -> Int {
 // The single-precision float whose 32 bits are the low 32 of `bits`, as a Float.
 fn float32_from_bits(bits: Int) -> Float {
   bx_math_float32_from_bits(bits)
+}
+
+// ---------------------------------------------------------------- the bits of an Int
+// For checksums, hashes, compression and numbers longer than 64 bits. In code
+// that only computes, each is one or two instructions of the processor.
+
+/*
+  The high half of a product: the 64 bits above those that `a *% b` keeps,
+  so the two together are the whole product, never too big.
+
+    math.multiply_high(1 << 62, 8)   // 2: 2^62 * 8 is 2 * 2^64
+    math.multiply_high(3, 4)         // 0: all of it is in 3 *% 4
+    math.multiply_high(-3, 4)        // -1: the sign goes on to the left
+*/
+fn multiply_high(a: Int, b: Int) -> Int {
+  bx_math_mul_high(a, b)
+}
+
+/*
+  The same, with the 64 bits of `a` and of `b` read as numbers from 0 to
+  2^64 - 1: -1 is the largest one.
+
+    math.multiply_high_unsigned(-1, 2)   // 1
+*/
+fn multiply_high_unsigned(a: Int, b: Int) -> Int {
+  bx_math_umul_high(a, b)
+}
+
+// How many 0 bits come before the highest 1: 63 for 1, 0 below zero, 64 for 0.
+fn leading_zeros(n: Int) -> Int {
+  bx_math_clz(n)
+}
+
+// How many 0 bits come after the lowest 1: how often `n` divides by 2. 64 for 0.
+fn trailing_zeros(n: Int) -> Int {
+  bx_math_ctz(n)
+}
+
+// How many of the 64 bits are 1: `math.count_ones(7)` is 3.
+fn count_ones(n: Int) -> Int {
+  bx_math_ones(n)
+}
+
+/*
+  The 64 bits moved `by` places to the left, those that fall off coming back
+  on the right. `by` counts modulo 64, so -1 is one place to the right.
+*/
+fn rotate_left(n: Int, by: Int) -> Int {
+  bx_math_rotl(n, by)
+}
+
+// The same with the low 32 bits of `n`, giving a number from 0 to 4294967295.
+fn rotate_left32(n: Int, by: Int) -> Int {
+  bx_math_rotl32(n, by)
 }
 
 // ---------------------------------------------------------------- random numbers
