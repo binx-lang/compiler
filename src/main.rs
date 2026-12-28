@@ -1734,8 +1734,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             };
             let global = target.as_ref().map_or(imp.clone(), |t| t.0.clone());
             if exported {
-                // Its own files only: the same package's, or the program's.
-                if target.as_ref().is_none_or(|t| t.2 != ctx) {
+                // A file of the project, or a package it depends on.
+                if target.is_none() {
                     return Err(LoadError::Diag(sm, exports::not_own(&shown_import, &imp)));
                 }
                 if shown_import.names.is_empty() {

@@ -835,7 +835,7 @@ import math.{pi} as m
 the names can't be left out.
 
 ```binx-error
-// error: `math` isn't a file of this project, so its names can't be exported
+// error: `math` is a module of BinX, so its names can't be exported
 export math.{pi}
 ```
 

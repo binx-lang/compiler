@@ -1,6 +1,6 @@
 //! `export parts.message.{Message}`: a file offers a name of one of its
-//! project's other files as its own. People write `mail.Message`, whatever
-//! file of the package declares it.
+//! project's other files, or of a package it depends on, as its own. People
+//! write `mail.Message`, whatever file declares it.
 //!
 //! It's an import (loaded as one: the names work in the file too) that also
 //! goes into `Program::exports`. `lower` then rewrites each use from another
@@ -32,14 +32,14 @@ pub struct Export {
     pub home: String,
 }
 
-/// An `export` leads to a file that isn't the project's own.
+/// An `export` of a standard module, which everyone can import.
 pub fn not_own(import: &Import, module: &str) -> Diag {
     Diag::new(
-        format!("`{module}` isn't a file of this project, so its names can't be exported"),
+        format!("`{module}` is a module of BinX, so its names can't be exported"),
         import.span,
     )
     .help(format!(
-        "`export` offers what your own files declare: use `import {module}` here, and people who need `{module}` import it themselves"
+        "use `import {module}` here: people who need `{module}` import it themselves, as every program can"
     ))
 }
 

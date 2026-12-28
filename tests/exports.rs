@@ -369,7 +369,7 @@ fn mistakes_say_what_to_do() {
         ),
         (
             "export json.{encode}",
-            "`json` isn't a file of this project",
+            "`json` is a module of BinX, so its names can't be exported",
             "use `import json`",
         ),
         (
@@ -427,20 +427,58 @@ fn mistakes_say_what_to_do() {
     assert!(ok, "{said}");
 }
 
-/// Another package's names aren't this one's to give.
+/// `files` takes a rule of `glob`: whoever used it had to add `glob` too, just
+/// to write the type's name.
 #[test]
-fn only_its_own_files() {
-    let d = Dir::new(LETTER);
-    d.write("app/door.bx", &format!("export letter.{{Message}}\n{X}"));
-    d.write(
-        "app/main.bx",
-        "import door\n\nfn main() {\n  print(\"{door.x()}\")\n}\n",
-    );
-    let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
-    assert!(
-        !ok && said.contains("`letter` isn't a file of this project"),
-        "{said}"
-    );
+fn names_of_another_package() {
+    let d = Dir::new(&[
+        ("glob/binx.json", r#"{"name": "glob"}"#),
+        (
+            "glob/glob.bx",
+            "enum Case {\n  Exact\n  Any\n}\n\ntype Matching {\n  depth: Int = 5\n  letters: Case = Exact\n\n  fn twice(self) -> Int {\n    self.depth * 2\n  }\n}\n\nfn deep(n: Int) -> Matching {\n  Matching(n)\n}\n\nprivate fn inside() -> Int {\n  1\n}\n",
+        ),
+        (
+            "files/binx.json",
+            r#"{"name": "files", "dependencies": {"glob": "../glob"}}"#,
+        ),
+        (
+            "files/files.bx",
+            "export glob.{Matching, Case, deep}\n\nfn find(m: Matching) -> String {\n  match m.letters {\n    Exact -> \"exact {m.twice()}\"\n    Any -> \"any {m.twice()}\"\n  }\n}\n",
+        ),
+        // Only `files`.
+        (
+            "one/binx.json",
+            r#"{"name": "one", "dependencies": {"files": "../files"}}"#,
+        ),
+        (
+            "one/one.bx",
+            "import files\n\nfn main() {\n  print(files.find(files.Matching(depth: 7, letters: files.Any)))\n  print(files.find(files.deep(3)))\n}\n",
+        ),
+        (
+            "one/wrong.bx",
+            "import files\n\nfn main() {\n  print(files.find(\"*.bx\"))\n}\n",
+        ),
+        // Both: it's one type.
+        (
+            "both/binx.json",
+            r#"{"name": "both", "dependencies": {"files": "../files", "glob": "../glob"}}"#,
+        ),
+        (
+            "both/both.bx",
+            "import files\nimport glob\n\nfn main() {\n  let m: glob.Matching = files.deep(4)\n  print(files.find(m), files.find(glob.Matching(letters: glob.Any)))\n}\n",
+        ),
+        ("files/hidden.bx", "export glob.{inside}\n\nfn main() {\n}\n"),
+    ]);
+    for llvm in ["0", "1"] {
+        let said = d.binx("one", llvm, &["run", "one.bx"]);
+        assert_eq!(said, (true, "any 14\nexact 6\n".to_string()));
+        let said = d.binx("both", llvm, &["run", "both.bx"]);
+        assert_eq!(said, (true, "exact 8any 10\n".to_string()));
+    }
+    let (ok, said) = d.binx("one", "1", &["check", "wrong.bx"]);
+    assert!(!ok && said.contains("must be files.Matching"), "{said}");
+    let (ok, said) = d.binx("files", "1", &["check", "hidden.bx"]);
+    assert!(!ok && said.contains("private"), "{said}");
 }
 
 #[test]
