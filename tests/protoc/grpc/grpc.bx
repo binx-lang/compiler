@@ -24,8 +24,8 @@ import os
 import process
 import time
 import tls
-import h1
-import h2
+import protocols.h1
+import protocols.h2
 import protobuf
 
 let VERSION = "0.1.0"
