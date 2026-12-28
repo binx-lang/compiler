@@ -1,0 +1,39 @@
+// native
+// A date from a form or a file: a year no time can hold stopped the program,
+// and February 30 became March 2 without a word.
+import time
+
+fn said(t: time.Time!) -> String {
+  match t {
+    ok(v) -> v.iso()
+    err(e) -> match e.kind {
+      Invalid -> "invalid: {e.message}"
+      _ -> "another kind: {e.message}"
+    }
+  }
+}
+
+fn main() -> ! {
+  let max = 9_223_372_036_854_775_807
+  for d in [
+    [2026, 12, 28], [2028, 2, 29], [2026, 2, 29], [2100, 2, 29], [2000, 2, 29], [2026, 4, 31], [2026, 13, 1], [2026, 0, 1],
+    [2026, 1, 0], [2026, 1, 32], [2026, -1, -1], [2527, 1, 1], [1677, 9, 21], [1677, 9, 22], [1676, 12, 31], [2262, 4, 11],
+    [2262, 4, 12], [2263, 1, 1], [max, 1, 1], [-max, 1, 1], [2026, max, 1], [2026, 1, max]
+  ] {
+    print(said(time.parse_date(d[0], d[1], d[2])))
+  }
+
+  for t in [[0, 0, 0], [23, 59, 59], [24, 0, 0], [9, 60, 0], [9, 30, 60], [-1, 0, 0], [9, -5, 0], [9, 5, -1], [max, 0, 0]] {
+    print(said(time.parse_date_time(2026, 7, 1, t[0], t[1], t[2])))
+  }
+
+  // In a zone: summer, winter, the hour the clocks skip, the one they
+  // repeat, and the last hours BinX can hold.
+  let montreal = time.zone("America/Montreal")
+  for d in [[2026, 7, 1, 9], [2026, 12, 28, 9], [2026, 3, 8, 2], [2026, 11, 1, 1], [2262, 4, 11, 19], [2262, 4, 11, 20], [2026, 2, 30, 9]] {
+    print(said(montreal.parse_date_time_in(d[0], d[1], d[2], d[3], 30, 0)))
+  }
+  // The same moments as the ones that carry over, where both are dates.
+  assert_eq(montreal.parse_date_time_in(2026, 3, 8, 2, 30, 0).iso(), montreal.date_time_in(2026, 3, 8, 2, 30, 0).iso())
+  assert_eq(montreal.parse_date_time_in(2026, 11, 1, 1, 30, 0).iso(), montreal.date_time_in(2026, 11, 1, 1, 30, 0).iso())
+}

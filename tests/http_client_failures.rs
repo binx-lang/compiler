@@ -400,3 +400,102 @@ fn timeout_covers_an_upload_nobody_reads() {
     // Not sent again: the server may have got enough of it to act on.
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+/// A refused certificate counted as "no answer came": `retry` asked again
+/// and again, for the same refusal. A server that goes away in the middle of
+/// the handshake is worth another try.
+#[test]
+fn a_refused_certificate_is_not_tried_again() {
+    let certs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/tls");
+    let out = run(
+        "certificate",
+        &r#"import http
+import net
+import tls
+
+fn kind(e: Error) -> String {
+  match e.kind {
+    Unavailable -> "unavailable"
+    Failed -> "failed"
+    Forbidden -> "forbidden"
+    _ -> "another kind"
+  }
+}
+
+// Tells of each connection it takes.
+fn wrong_name(l: tls.Listener, came: Channel[Int]) {
+  while true {
+    match l.accept() {
+      some(c) -> {
+        came.send(1)
+        let _ = c.read()
+        c.close()
+      }
+      none -> return
+    }
+  }
+}
+
+fn goes_away(l: net.Listener, came: Channel[Int]) {
+  while true {
+    match l.accept() {
+      some(c) -> {
+        came.send(1)
+        let _ = c.read()
+        c.close()
+      }
+      none -> return
+    }
+  }
+}
+
+fn count(came: Channel[Int]) -> Int {
+  var n = 0
+  while true {
+    match came.receive_within(200).value() {
+      some(one) -> n += one
+      none -> return n
+    }
+  }
+}
+
+fn main() -> ! {
+  let l = tls.listen(PORT, "CERTS/other-name.pem", "CERTS/server.key")
+  let came: Channel[Int] = channel()
+  spawn wrong_name(l, came)
+  let api = http.request().with_ca("CERTS/ca.pem").retry(2, 10)
+  let _ = api.get("https://localhost:PORT/") catch e {
+    print("{kind(e)}: {e.message}")
+    http.text("")
+  }
+  print("{count(came)} connection")
+
+  let plain = match net.listen(0) {
+    some(p) -> p
+    none -> return
+  }
+  let gone: Channel[Int] = channel()
+  spawn goes_away(plain, gone)
+  let _ = api.get("https://localhost:{plain.port}/") catch e {
+    print(kind(e))
+    http.text("")
+  }
+  print("{count(gone)} connections")
+
+  let _ = api.with_ca("CERTS/missing.pem").get("https://localhost:{plain.port}/") catch e {
+    print(kind(e))
+    http.text("")
+  }
+  print("{count(gone)} connections")
+}
+"#
+        .replace("PORT", &free_port().to_string())
+        .replace("CERTS", &certs.display().to_string()),
+        0,
+    );
+    assert_eq!(
+        out,
+        "failed: the certificate of \"localhost\" was refused: it is for a different name\n\
+         1 connection\nunavailable\n3 connections\nfailed\n0 connections\n"
+    );
+}

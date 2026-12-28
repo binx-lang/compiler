@@ -240,6 +240,12 @@ Anything else fails with `Forbidden`, before the server's name is even looked up
 
 `*` stands for any text: see [Strict network mode](sandbox.md#strict-network-mode).
 
+**When a visitor chooses the address** (a webhook, a picture to fetch), a list can't help: any site is fine, except your own network. Then ask with `public_only`, which refuses private addresses, whatever their name says ([more](http-client.md#an-address-from-a-stranger)):
+
+```
+let page = http.request().public_only().get(url)
+```
+
 ## 6. Add packages without fear
 
 - **Adding a package runs nothing.** There are no install scripts, the way in for many npm attacks.

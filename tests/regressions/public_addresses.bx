@@ -1,0 +1,108 @@
+// native
+// A server that fetches what a visitor names could be sent to its own
+// network: `public_only` and net.connect_public refuse it, on the addresses
+// the connection uses, also when a kept connection is already there.
+import http
+import net
+
+fn kind(e: Error) -> String {
+  match e.kind {
+    Forbidden -> "forbidden"
+    Unavailable -> "unavailable"
+    _ -> "another kind"
+  }
+}
+
+fn answers(l: net.Listener) {
+  while true {
+    match l.accept() {
+      some(c) -> spawn answer(c)
+      none -> return
+    }
+  }
+}
+
+fn answer(c: net.Conn) {
+  while true {
+    match c.read() {
+      some(_ask) -> {
+        let _ = c.write("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nsecret")
+      }
+      none -> return
+    }
+  }
+}
+
+// Each network that isn't the internet, from its first address to its last,
+// and the addresses beside it. IANA's registries.
+fn networks() {
+  let edges = [
+    "0.0.0.0", "0.255.255.255", "1.0.0.0",
+    "9.255.255.255", "10.0.0.0", "10.255.255.255", "11.0.0.0",
+    "100.63.255.255", "100.64.0.0", "100.127.255.255", "100.128.0.0",
+    "126.255.255.255", "127.0.0.0", "127.255.255.255", "128.0.0.0",
+    "169.253.255.255", "169.254.0.0", "169.254.169.254", "169.255.0.0",
+    "172.15.255.255", "172.16.0.0", "172.31.255.255", "172.32.0.0",
+    "191.255.255.255", "192.0.0.0", "192.0.0.255", "192.0.1.0",
+    "192.0.2.0", "192.0.3.0", "192.88.98.255", "192.88.99.0", "192.88.100.0",
+    "192.167.255.255", "192.168.0.0", "192.168.255.255", "192.169.0.0",
+    "198.17.255.255", "198.18.0.0", "198.19.255.255", "198.20.0.0",
+    "198.51.99.255", "198.51.100.0", "198.51.101.0",
+    "203.0.112.255", "203.0.113.0", "203.0.114.0",
+    "223.255.255.255", "224.0.0.0", "255.255.255.255",
+    "::", "::1", "::ffff:10.0.0.5", "::ffff:8.8.8.8", "64:ff9b::a00:5", "64:ff9b::808:808", "64:ff9b:1::1", "100::1",
+    "1fff:ffff::1", "2000::1", "2001::1", "2001:1ff::1", "2001:200::1", "2001:db7::1", "2001:db8::1", "2001:db9::1",
+    "2002:a00:5::1", "2003::1", "2606:4700::1111", "3ffe::1", "3fff::1", "3fff:fff::1", "3fff:1000::1", "4000::1",
+    "fc00::1", "fd12::1", "fe80::1", "ff02::1",
+    "", "montreal", "10.0.0", "8.8.8.8 ", "8.8.8.8\0"
+  ]
+  var public: List[String] = []
+  for a in edges {
+    if net.is_public(a) {
+      public.push(a)
+    }
+  }
+  print(public.join(" "))
+}
+
+fn main() -> ! {
+  networks()
+
+  let l = match net.listen(0) {
+    some(at) -> at
+    none -> return
+  }
+  spawn answers(l)
+
+  // However this computer is written.
+  for host in ["127.0.0.1", "localhost", "LOCALHOST", "api.localhost.", "::1", "::ffff:127.0.0.1", "0.0.0.0"] {
+    match net.connect_public(host, l.port, 2_000) {
+      ok(_c) -> print("{host}: connected")
+      err(e) -> print("{host}: {kind(e)}, {e.message.replace("{l.port}", "PORT")}")
+    }
+  }
+
+  // Some systems read these as 127.0.0.1, others know no such host.
+  for host in ["0x7f.1", "2130706433", "127.1"] {
+    match net.connect_public(host, l.port, 2_000) {
+      ok(_c) -> print("{host}: connected")
+      err(_) -> print("{host}: not connected")
+    }
+  }
+
+  // The first request leaves a connection open: the second can't have it.
+  let url = "http://127.0.0.1:{l.port}/"
+  print(http.get(url).body)
+  let api = http.request().public_only()
+  let _ = api.get(url) catch e {
+    print("{kind(e)}, {e.message.replace("{l.port}", "PORT")}")
+    http.text("")
+  }
+  print(http.get(url).body)
+
+  // Not tried again, and TLS alike.
+  let _ = api.retry(5, 10_000).get(url.replace("http:", "https:")) catch e {
+    print(kind(e))
+    http.text("")
+  }
+}

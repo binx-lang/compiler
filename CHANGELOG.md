@@ -4,6 +4,12 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Dates and addresses from strangers
+
+- **`http.request().public_only()`** ([docs](docs/http-client.md#an-address-from-a-stranger)): a server that fetches what a visitor names can't be sent to its own network, by an address, a name or a redirect. It checks the addresses it connects to, so a name that changes its answer gains nothing. Also `net.connect_public` and `net.is_public`.
+- **`time.parse_date(year, month, day)`** ([docs](docs/stdlib.md)): a date from a form fails with `Invalid` when it isn't in the calendar, or when no time can hold it. `time.date(2527, 1, 1)` stopped the program, and February 30 became March 2.
+- **Fixed: a refused certificate was tried again** ([docs](docs/http-client.md)): `http` gave `Unavailable` for every connection that didn't work, so `retry` asked again and again for the same refusal. Now `Unavailable` is for what another try may solve (`net` and `tls` say so too), `Forbidden` for what `strict_network` doesn't list, and `Failed` for a certificate or a setting that isn't right.
+
 ### Language
 
 - **`??` never hides a failure behind "nothing there"** ([docs](docs/language.md#-and-failures)): `find_discount(7) ?? 0`, where the function gives an `Int?!`, was 0 for a customer without a discount, and also when the database was down. Now the default is only for the missing value, and the failure passes up. Where it can't (`fn main()`, `-> Int`), it's an error that shows what to write. `fs.read(path) ?? ""` stays as it is. **A program that counted on the old rule** writes `(find(7) catch _ { none }) ?? 0`.

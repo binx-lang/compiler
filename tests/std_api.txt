@@ -477,6 +477,7 @@ fn http.Pending.sink(self, path: String) -> Pending
 fn http.Pending.each_part(self, give: fn(Bytes) -> !) -> Pending
 fn http.Pending.with_cert(self, cert: String, key: String) -> Pending
 fn http.Pending.with_ca(self, ca_file: String) -> Pending
+fn http.Pending.public_only(self) -> Pending
 fn http.Pending.get(self, url: String) -> Response!
 fn http.Pending.head(self, url: String) -> Response!
 fn http.Pending.delete(self, url: String) -> Response!
@@ -667,6 +668,8 @@ fn net.listen_at(port: Int) -> Listener!
 fn net.listen_on(address: String, port: Int) -> Listener!
 fn net.connect(host: String, port: Int) -> Conn!
 fn net.connect_within(host: String, port: Int, ms: Int) -> Conn!
+fn net.connect_public(host: String, port: Int, ms: Int) -> Conn!
+fn net.is_public(address: String) -> Bool
 fn os.args() -> List[String]
 fn os.cores() -> Int
 fn os.exit(code: Int)
@@ -1087,6 +1090,7 @@ type time.Zone
 fn time.Zone.now_in(self) -> Time
 fn time.Zone.date_in(self, year: Int, month: Int, day: Int) -> Time
 fn time.Zone.date_time_in(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time
+fn time.Zone.parse_date_time_in(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time!
 fn time.Zone.offset_at(self, secs: Int) -> Int
 fn time.Zone.abbr_at(self, secs: Int) -> String
 fn time.Zone.dst_at(self, secs: Int) -> Bool
@@ -1119,6 +1123,8 @@ fn time.parse_unix(seconds: Int) -> Time!
 fn time.parse_unix_ms(ms: Int) -> Time!
 fn time.date(year: Int, month: Int, day: Int) -> Time
 fn time.date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time
+fn time.parse_date(year: Int, month: Int, day: Int) -> Time!
+fn time.parse_date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time!
 fn time.civil_secs(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int
 fn time.zone(name: String) -> Zone!
 fn time.utc_zone() -> Zone
@@ -1193,6 +1199,7 @@ type tls.Client
   tls.Client.cert: String
   tls.Client.key: String
   tls.Client.protocols: List[String]
+  tls.Client.public_only: Bool = false
 fn tls.Client.configure(self) -> Int!
 fn tls.client() -> Client
 fn tls.connect_using(host: String, port: Int, c: Client, ms: Int) -> Conn!

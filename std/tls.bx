@@ -463,12 +463,15 @@ private fn alpn_list(protocols: List[String]) -> String! {
     shows the server, for mutual TLS (mTLS), as Open Finance, PIX and many
     bank APIs require; "" for none.
   - `protocols`: ALPN protocols to offer, most wanted first; [] for none.
+  - `public_only`: refuse a server on a private network (Forbidden), as
+    net.connect_public does: for an address that came from a stranger.
 */
 type Client {
   ca_file: String
   cert: String
   key: String
   protocols: List[String]
+  public_only: Bool = false
 
   // A configuration for `c`, freed with the connection. The shared system
   // one when there's nothing to set.
@@ -518,9 +521,10 @@ fn client() -> Client {
 fn connect_using(host: String, port: Int, c: Client, ms: Int) -> Conn! {
   let deadline = time.now_ms() + ms
   let config = c.configure()?
-  let tcp = net.connect_within(host, port, ms) catch e {
+  let found: net.Conn! = if c.public_only { net.connect_public(host, port, ms) } else { net.connect_within(host, port, ms) }
+  let tcp = found catch e {
     bx_ssl_client_free(config)
-    return error(e.message)
+    return e
   }
   handshake_until(tcp, host, config, deadline)
 }
@@ -554,21 +558,31 @@ private fn handshake_until(tcp: net.Conn, host: String, config: Int, deadline: I
       bx_io_unlimit()
       return Conn(s, own)
     }
-    if r == -1 {
+    if r != -2 {
       bx_io_unlimit()
-      let why = bx_os_take_error()
-      bx_ssl_close(s)
-      bx_ssl_client_free(own)
-      return error(why)
+      return not_agreed(r, s, own)
     }
     bx_park()
     if bx_io_timed_out() {
       bx_ssl_close(s)
       bx_ssl_client_free(own)
-      return error("the TLS handshake with {host} took too long")
+      return Unavailable("the TLS handshake with {host} took too long")
     }
   }
   error("unreachable")
+}
+
+// The handshake failed with `r`. Unavailable when the other side went away in
+// the middle (another try may work); Failed when they can't agree or its
+// certificate was refused: the next try would end the same way.
+private fn not_agreed(r: Int, session: Int, config: Int) -> Conn! {
+  let why = bx_os_take_error()
+  bx_ssl_close(session)
+  bx_ssl_client_free(config)
+  if r == -3 {
+    return Unavailable(why)
+  }
+  error(why)
 }
 
 // Turns an open TCP connection into a TLS client connection to `host`,
@@ -602,7 +616,7 @@ fn start(host: String, port: Int, config: Int, own: Int) -> Conn! {
   match net.connect(host, port) {
     err(e) -> {
       bx_ssl_client_free(own)
-      error(e.message)
+      e
     }
     ok(tcp) -> handshake(tcp, host, config, own)
   }
@@ -622,11 +636,8 @@ fn handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn! {
     if r == 0 {
       return Conn(s, own)
     }
-    if r == -1 {
-      let why = bx_os_take_error()
-      bx_ssl_close(s)
-      bx_ssl_client_free(own)
-      return error(why)
+    if r != -2 {
+      return not_agreed(r, s, own)
     }
     bx_park()
   }

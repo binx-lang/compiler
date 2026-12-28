@@ -25,6 +25,8 @@ extern fn bx_net_write_bytes(fd: Int, data: Bytes, from: Int) -> Int
 extern fn bx_net_keep(fd: Int) -> Bool
 extern fn bx_net_close(fd: Int)
 extern fn bx_net_connect(host: String, port: Int) -> Int
+extern fn bx_net_connect_public(host: String, port: Int) -> Int
+extern fn bx_net_public(address: String) -> Bool
 extern fn bx_net_connected(fd: Int, host: String, port: Int) -> Int
 extern fn bx_os_take_error() -> String
 extern fn bx_io_wait_needed() -> Bool
@@ -261,17 +263,19 @@ fn listen_on(address: String, port: Int) -> Listener! {
 }
 
 // Why bx_net_connect gave no socket: Forbidden when binx.json's
-// "strict_network" doesn't list the server.
+// "strict_network" doesn't list the server, or connect_public found only
+// private addresses; Unavailable when it can't be reached now.
 private fn not_connected(fd: Int) -> Conn! {
   let why = bx_os_take_error()
   if fd == -5 {
     return Forbidden(why)
   }
-  error(why)
+  Unavailable(why)
 }
 
 // Connects to `host` (a name or an IP address) on `port`. The error says
-// why it couldn't: no such host, connection refused, unreachable.
+// why it couldn't (no such host, connection refused, unreachable), and is
+// Unavailable: another try may work.
 // (Looking up the name waits on the thread, not just the process.)
 fn connect(host: String, port: Int) -> Conn! {
   let fd = bx_net_connect(host, port)
@@ -284,7 +288,7 @@ fn connect(host: String, port: Int) -> Conn! {
       return Conn(fd)
     }
     if r == -1 {
-      return error(bx_os_take_error())
+      return Unavailable(bx_os_take_error())
     }
     bx_park()
   }
@@ -296,7 +300,28 @@ fn connect(host: String, port: Int) -> Conn! {
 // waiting for minutes, as the system decides). The name lookup isn't
 // limited: it waits on the thread, as in `connect`.
 fn connect_within(host: String, port: Int, ms: Int) -> Conn! {
-  let fd = bx_net_connect(host, port)
+  connected_within(bx_net_connect(host, port), host, port, ms)
+}
+
+/*
+  `connect_within` for an address that came from a stranger (a webhook, a
+  picture to fetch): Forbidden when it leads to this computer, a private
+  network or a cloud's own services (169.254.169.254), whatever its name
+  says. The addresses that are checked are the ones it connects to, so a
+  name that changes its answer in between gains nothing.
+*/
+fn connect_public(host: String, port: Int, ms: Int) -> Conn! {
+  connected_within(bx_net_connect_public(host, port), host, port, ms)
+}
+
+// Whether `address` is an IP address of the internet: false for private ones
+// (10.0.0.5, 192.168.1.1, fc00::1), this computer's, reserved ones, and for
+// text that isn't an IP address.
+fn is_public(address: String) -> Bool {
+  bx_net_public(address)
+}
+
+private fn connected_within(fd: Int, host: String, port: Int, ms: Int) -> Conn! {
   if fd < 0 {
     return not_connected(fd)
   }
@@ -310,7 +335,7 @@ fn connect_within(host: String, port: Int, ms: Int) -> Conn! {
     }
     if r == -1 {
       bx_io_unlimit()
-      return error(bx_os_take_error())
+      return Unavailable(bx_os_take_error())
     }
 
     bx_park()

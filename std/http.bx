@@ -2598,8 +2598,9 @@ private fn stream_head(res: Response, chunked: Bool, keep_alive: Bool) -> String
 
   A request that gets an answer is ok, whatever its status: 404 and 500
   are answers, as in Go and Laravel (`r.or_fail()` turns them into
-  failures). Not getting one (no connection, a timeout, a broken TLS
-  certificate, an answer too large) is a failure: Unavailable or Invalid.
+  failures). Not getting one is a failure: Unavailable when another try may
+  work (no connection, a timeout), Failed when it wouldn't (a TLS certificate
+  that isn't right), Invalid for an answer too large.
 
   Connections are kept and reused (keep-alive), shared by every process of
   the program; HTTPS checks certificates always. Redirects are followed
@@ -2742,7 +2743,8 @@ type Pending {
   }
 
   // Tries again up to `times` more times, `sleep_ms` apart, when there's no
-  // answer or the answer is 429 or 5xx. Other answers are final. The server
+  // answer or the answer is 429 or 5xx. Other answers are final, and so is a
+  // refused certificate: the next try would end the same way. The server
   // may have done what a request without an answer asked: retry a POST only
   // when doing it twice is safe.
   fn retry(self, times: Int, sleep_ms: Int) -> Pending {
@@ -2818,6 +2820,17 @@ type Pending {
   fn with_ca(self, ca_file: String) -> Pending {
     var q = self
     q.security.ca_file = ca_file
+    q
+  }
+
+  /*
+    For an address that came from a stranger (a webhook, a picture to fetch):
+    Forbidden when it leads to this computer, a private network or a cloud's
+    own services, at first or after a redirect, whatever its name says.
+  */
+  fn public_only(self) -> Pending {
+    var q = self
+    q.security.public_only = true
     q
   }
 
@@ -3024,18 +3037,17 @@ type Pending {
     let deadline = time.now_ms() + ms
     if proxy == "" {
       if u.https {
-        let c = tls.connect_using(u.host, u.port, self.security, ms) catch e {
-          return Unavailable(e.message)
-        }
+        let c = tls.connect_using(u.host, u.port, self.security, ms)
         return Link(none, c, key, 0)
       }
-      let c = net.connect_within(u.host, u.port, ms) catch e {
-        return Unavailable(e.message)
-      }
+      let c = if self.security.public_only { net.connect_public(u.host, u.port, ms) } else { net.connect_within(u.host, u.port, ms) }
       return Link(c, none, key, 0)
     }
     let via = parse_url(proxy) catch e {
       return Invalid("the proxy setting isn't a URL: {proxy}")
+    }
+    if self.security.public_only {
+      return error("public_only can't check {u.host} behind the proxy {via.host}:{via.port}, which looks the name up itself: let the proxy refuse private addresses, or list the host in NO_PROXY")
     }
     let tcp = net.connect_within(via.host, via.port, ms) catch e {
       return Unavailable("can't connect to the proxy {via.host}:{via.port}: {e.message}")
@@ -3063,7 +3075,8 @@ type Pending {
       return Link(tcp, none, key, 0)
     }
     let c = tls.upgrade_using(tcp, u.host, self.security, deadline) catch e {
-      return Unavailable("can't connect to {u.host}:{u.port} through the proxy: {e.message}")
+      let why = "can't connect to {u.host}:{u.port} through the proxy: {e.message}"
+      return unavailable(e) ? Unavailable(why) : error(why)
     }
     Link(none, c, key, 0)
   }
@@ -3538,7 +3551,7 @@ type Url {
   // The kept connections for one server and its TLS settings.
   fn pool_key(self, s: tls.Client) -> String {
     let scheme = if self.https { "https" } else { "http" }
-    "binx.http.idle:{scheme}://{self.host}:{self.port}|{s.ca_file}|{s.cert}"
+    "binx.http.idle:{scheme}://{self.host}:{self.port}|{s.ca_file}|{s.cert}{s.public_only ? "|public" : ""}"
   }
 
   // HTTP_PROXY or HTTPS_PROXY (either case) for this URL, unless NO_PROXY

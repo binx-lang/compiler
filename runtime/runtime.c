@@ -1755,9 +1755,6 @@ static const char *connect_reason(int e) {
     }
 }
 
-// A socket connecting to host:port (-1 on failure, -5 when binx.json's
-// "strict_network" doesn't allow it). bx_net_connected says
-// when it's done.
 /*
   The addresses a connection hasn't tried yet. A name often has several
   (localhost: ::1 and 127.0.0.1); a non-blocking connect learns only later
@@ -1819,8 +1816,24 @@ static int start_connect(struct sockaddr_storage *addr, socklen_t len) {
 }
 
 int bx_host_allowed(const char *host, int64_t port); // hosts.c
+int bx_addr_public(const struct sockaddr *a);        // hosts.c
+int64_t bx_net_public(const BxStr *text);            // hosts.c
 
-int64_t bx_net_connect(const BxStr *host, int64_t port) {
+// "localhost", by any of its names: no lookup is needed to know it's here.
+static int is_localhost(const char *h) {
+    size_t n = strlen(h);
+    if (n > 0 && h[n - 1] == '.') n--;
+    return n >= 9 && strncasecmp(h + n - 9, "localhost", 9) == 0 && (n == 9 || h[n - 10] == '.');
+}
+
+/*
+  A socket connecting to host:port: -1 on failure, -5 when it isn't allowed
+  (binx.json's "strict_network", or `only_public` and an address that isn't).
+  bx_net_connected says when it's done. The check for public addresses is
+  made on the very addresses the connection then uses: a name asked twice
+  can answer something else the second time.
+*/
+static int64_t connect_to(const BxStr *host, int64_t port, int only_public) {
     char h[256];
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
     memcpy(h, host->data, n);
@@ -1837,6 +1850,11 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
         net_err(h, port, bx_act_why());
         return -5;
     }
+    static const char *const private = "it isn't a public address";
+    if (only_public && is_localhost(h)) {
+        net_err(h, port, private);
+        return -5;
+    }
     int64_t sim = bx_simnet_connect(host, port);
     if (sim != -3) return bx_fd_opened(sim);
     signal(SIGPIPE, SIG_IGN);
@@ -1847,6 +1865,19 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
     if (naddrs == 0) {
         net_err(h, port, why);
         return -1;
+    }
+    if (only_public) {
+        int kept = 0;
+        for (int k = 0; k < naddrs; k++) {
+            if (!bx_addr_public((const struct sockaddr *)&addrs[k])) continue;
+            addrs[kept] = addrs[k];
+            lens[kept++] = lens[k];
+        }
+        naddrs = kept;
+        if (naddrs == 0) {
+            net_err(h, port, private);
+            return -5;
+        }
     }
     int fd = -1, err = 0, i = 0;
     for (; i < naddrs; i++) {
@@ -1862,6 +1893,10 @@ int64_t bx_net_connect(const BxStr *host, int64_t port) {
     if (i + 1 < naddrs) pending_put(fd, addrs, lens, i + 1, naddrs);
     return bx_fd_opened(bx_fd_handle(fd));
 }
+
+int64_t bx_net_connect(const BxStr *host, int64_t port) { return connect_to(host, port, 0); }
+
+int64_t bx_net_connect_public(const BxStr *host, int64_t port) { return connect_to(host, port, 1); }
 
 /*
   The connection on `fd` failed: starts the next address it has, on the

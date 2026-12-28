@@ -1,0 +1,38 @@
+2026-12-28T00:00:00Z
+2028-02-29T00:00:00Z
+invalid: there's no day 29 in 2026-02
+invalid: there's no day 29 in 2100-02
+2000-02-29T00:00:00Z
+invalid: there's no day 31 in 2026-04
+invalid: there's no month 13
+invalid: there's no month 0
+invalid: there's no day 0 in 2026-01
+invalid: there's no day 32 in 2026-01
+invalid: there's no month -1
+invalid: the year 2527 is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+invalid: 1677-09-21 is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+1677-09-22T00:00:00Z
+invalid: the year 1676 is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+2262-04-11T00:00:00Z
+invalid: 2262-04-12 is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+invalid: the year 2263 is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+invalid: the year 9223372036854775807 is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+invalid: the year -9223372036854775807 is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+invalid: there's no month 9223372036854775807
+invalid: there's no day 9223372036854775807 in 2026-01
+2026-07-01T00:00:00Z
+2026-07-01T23:59:59Z
+invalid: there's no time 24:00:00
+invalid: there's no time 09:60:00
+invalid: there's no time 09:30:60
+invalid: there's no time -1:00:00
+invalid: there's no time 09:-5:00
+invalid: there's no time 09:05:-1
+invalid: there's no time 9223372036854775807:00:00
+2026-07-01T09:30:00-04:00
+2026-12-28T09:30:00-05:00
+2026-03-08T03:30:00-04:00
+2026-11-01T01:30:00-04:00
+2262-04-11T19:30:00-04:00
+invalid: 2262-04-11T20:30:00 in America/Montreal is outside the times BinX can hold (1677-09-21 to 2262-04-11)
+invalid: there's no day 30 in 2026-02
