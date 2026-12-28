@@ -51,14 +51,14 @@ static void sha1_plain(uint32_t state[5], const unsigned char *data) {
 #include <sys/auxv.h>
 #endif
 
-__attribute__((target("sha2"))) static void sha1_own(uint32_t state[5], const unsigned char *data) {
+__attribute__((target("+crypto"))) static void sha1_own(uint32_t state[5], const unsigned char *data) {
     static const uint32_t K[4] = {0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xCA62C1D6};
     uint32x4_t abcd = vld1q_u32(state), w[4]; // w: the last 16 words of the schedule
     uint32_t e = state[4];
 
     // Four rounds at a time. (Written out by the compiler: choosing the kind
     // of round as it runs takes as long as the rounds.)
-#pragma clang loop unroll(full)
+#pragma GCC unroll 20
     for (int i = 0; i < 20; i++) {
         uint32x4_t *now = &w[i & 3];
         if (i < 4) *now = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(data + 16 * i)));
@@ -99,7 +99,7 @@ __attribute__((target("sha,sse4.1,ssse3"))) static void sha1_own(uint32_t state[
 
     // Four rounds at a time. (Written out by the compiler: choosing the kind
     // of round as it runs takes as long as the rounds.)
-#pragma clang loop unroll(full)
+#pragma GCC unroll 20
     for (int i = 0; i < 20; i++) {
         __m128i *now = &w[i & 3];
         if (i < 4) *now = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(data + 16 * i)), swap);
