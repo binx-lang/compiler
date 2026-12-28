@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Reading a constant table no longer slows a function down** ([docs](docs/language.md#constants-let-outside-functions)): `DAYS[i]`, or `"0123".byte(i)`, kept the whole function out of the fastest code. One that adds up the days before a month went from 13 ns to 5.5.
 - **A program holds only the enum cases it uses** ([docs](docs/language.md#an-enum-as-text)): `inflect.language("fr")` brought every language's words along, 1,221 KB, and takes 480 KB, like a call made for French alone. The arms of a `match` that no call can reach are left out.
 - **`shared`: a table that every process reads and writes, without a message** ([docs](docs/concurrency.md#a-table-that-every-process-reads)): `let prices: shared.Table[String, Int] = shared.table()`. What goes in and what comes out are copies, `update` never loses another process's change, and an entry can end after a time or when nobody reads it.
 - **`inflect.language("pt-BR")`: an enum's text, where the enum is expected** ([docs](docs/language.md#an-enum-as-text)): it's that case, checked when it compiles (`"pt-BT"` isn't one: did you mean `"pt-BR"`?), and the editor offers the texts inside the quotes. In arguments, fields, lists, results, comparisons and `match`. Before, only the case's name was taken: `inflect.PtBR`.

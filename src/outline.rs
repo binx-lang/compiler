@@ -426,6 +426,10 @@ impl Free {
     }
 
     fn used(&mut self, n: &str, ty: &Type) {
+        // A constant table is there in the loop's own function (tables.rs).
+        if crate::tables::is_table(n) {
+            return;
+        }
         if !self.declared(n) && !self.order.iter().any(|(m, _)| m == n) {
             self.order.push((n.to_string(), ty.clone()));
         }

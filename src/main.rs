@@ -71,6 +71,7 @@ mod signing;
 mod skills;
 mod sql;
 mod stdlib;
+mod tables;
 mod tags;
 mod takes;
 mod target;
@@ -1156,14 +1157,21 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0")
         && ir_compiler().is_some()
         && !opts.coverage;
+    // Constant tables are data in LLVM's code (tables.rs).
+    let tables = if use_llvm {
+        tables::name(&prog, &checked)
+    } else {
+        None
+    };
+    let quick = tables.as_ref().map_or(&prog, |t| &t.prog);
     let compute = if use_llvm {
-        llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names)
+        llvm::compute_functions(quick, &checked, opts.unchecked, &std_names)
     } else {
         HashSet::new()
     };
     // Loops that only compute, in the other functions: LLVM compiles them too.
     let outlined = if use_llvm {
-        llvm::outlines(&prog, &checked, &compute)
+        llvm::outlines(quick, &checked, &compute)
     } else {
         outline::Outlines::default()
     };
@@ -1223,7 +1231,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             c_overflow: opts.like_c,
             std_modules: &std_names,
         };
-        let ir = llvm::generate(&prog, &checked, &sm, &compute, &outlined, &o);
+        let known = tables.as_ref().map(|t| &t.all);
+        let ir = llvm::generate(quick, &checked, &sm, &compute, &outlined, known, &o);
         if opts.profiling {
             // Leaf functions too, so a sample in one finds its caller.
             ir.replace(

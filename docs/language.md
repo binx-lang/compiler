@@ -272,6 +272,7 @@ fn main() {
 - **No `var` outside functions.** BinX runs many processes at once, and one value they all change would be a data race. For a value that changes, give it one owner: a process, or `process.put` for values that follow the work (see [concurrency.md](concurrency.md)).
 - **A constant's name can't be reused** for a variable, parameter or loop variable in the same file: `MAX` always means the constant. The compiler says so if you try.
 - **Constants cost nothing:** the compiler writes a number, a text or `true`/`false` in each place that uses it. A list, a map or a value of your own type is made once, at its first use, and every process reads the same one.
+- **A table is as quick as its numbers:** a function that looks things up in a constant list of numbers (`DAYS[month]`), or in the bytes of a text (`"0123456789".byte(n)`), gets the fastest code, where the compiler knows each item and the length. So a check that the index is inside the list often disappears.
 - By convention, constants are written in capitals: `MAX_LINES`, `DEFAULT_CITY`.
 
 ## Functions
