@@ -1334,3 +1334,397 @@ fn generics_and_interfaces_in_the_editor() {
     assert!(lsp.child.wait().unwrap().success());
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Somebody typing in a program that uses another file: `|` is the cursor.
+/// Gives what the server answers to `method` there.
+struct Typing {
+    lsp: Lsp,
+    dir: PathBuf,
+    uri: String,
+    good: String,
+    version: usize,
+}
+
+impl Typing {
+    fn start(name: &str, files: &[(&str, &str)], good: &str) -> Typing {
+        let dir = temp(name);
+        let app = dir.join("app");
+        for (path, text) in files {
+            let path = app.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        fs::write(app.join("main.bx"), good).unwrap();
+        let uri = format!("file://{}", app.join("main.bx").display());
+        let mut lsp = Lsp::start(&dir.join("home"));
+        lsp.request("initialize", "{}");
+        lsp.notify(
+            "textDocument/didOpen",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+                json(good)
+            ),
+        );
+        let m = lsp.diagnostics(&uri);
+        assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+        Typing {
+            lsp,
+            dir,
+            uri,
+            good: good.to_string(),
+            version: 1,
+        }
+    }
+
+    /// `typed` in place of the line `// here`.
+    fn ask(&mut self, method: &str, typed: &str, context: &str) -> String {
+        let text = self.good.replace("// here", typed);
+        let at = text.find('|').expect("a cursor");
+        let (line, col) = (
+            text[..at].matches('\n').count(),
+            at - text[..at].rfind('\n').map_or(0, |p| p + 1),
+        );
+        let text = text.replacen('|', "", 1);
+        self.version += 1;
+        self.lsp.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{}","version":{}}},"contentChanges":[{{"text":{}}}]}}"#,
+                self.uri,
+                self.version,
+                json(&text)
+            ),
+        );
+        self.lsp.request(
+            &format!("textDocument/{method}"),
+            &format!(
+                r#"{{"textDocument":{{"uri":"{}"}},"position":{{"line":{line},"character":{col}}}{context}}}"#,
+                self.uri
+            ),
+        )
+    }
+
+    /// The labels that come first, as they fit there.
+    fn first(&mut self, typed: &str) -> Vec<String> {
+        let r = self.ask("completion", typed, "");
+        labels(&r, true)
+    }
+
+    /// All of them.
+    fn all(&mut self, typed: &str) -> Vec<String> {
+        let r = self.ask("completion", typed, "");
+        labels(&r, false)
+    }
+}
+
+impl Drop for Typing {
+    fn drop(&mut self) {
+        let _ = self.lsp.child.kill();
+        let _ = self.lsp.child.wait();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The labels of an answer; `first`: only those that are sorted first.
+fn labels(answer: &str, first: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in answer.split("\"label\": \"").skip(1) {
+        if !first || item.contains("\"sortText\": \"0") {
+            out.push(item[..item.find('"').unwrap()].to_string());
+        }
+    }
+    out
+}
+
+const INFLECT: &str = r#"export languages.locale.{Locale}
+
+type Inflector {
+  code: Locale
+
+  // The plural of a word.
+  fn plural(self, word: String) -> String {
+    "{word}s {self.code}"
+  }
+
+  fn also(self, code: Locale?, other: List[Locale]) -> Inflector {
+    let _ = code
+    let _ = other
+    self
+  }
+}
+
+enum Size {
+  Small
+  Boxed(width: Int, tall: Int)
+}
+
+private enum Hidden {
+  Secret
+}
+
+// The words of a language: `language(PtBR)`.
+fn language(code: Locale) -> Inflector {
+  let _ = Secret
+  Inflector(code)
+}
+
+fn locale(code: String) -> Inflector! {
+  Inflector(Locale.from(code))
+}
+
+fn fit(size: Size, times: Int) -> Int {
+  match size {
+    Small -> times
+    Boxed(w, h) -> w * h * times
+  }
+}
+"#;
+
+const LOCALE: &str = r#"enum Locale {
+  En = "en"
+  Pt = "pt"
+  PtBR = "pt-BR"
+}
+"#;
+
+const USES_INFLECT: &str = r#"import http
+import inflect
+
+enum Status {
+  Draft
+  Paid
+}
+
+type Order {
+  id: Int
+  status: Status = Draft
+  code: inflect.Locale = inflect.En
+  lines: List[String] = []
+
+  fn total(self) -> Int {
+    self.id
+  }
+}
+
+fn find(id: Int) -> Order! {
+  Order(id)
+}
+
+fn pick(state: Status, order: Order) -> Status {
+  var o = order
+  o.status = state
+  let ages = {"Ana": 3}
+  let _ = ages
+  // here
+  o.status
+}
+
+fn main() -> ! {
+  print(inflect.language(inflect.PtBR).plural("a"))
+  print("{inflect.fit(inflect.Small, 2)} {pick(Draft, find(1))}")
+  http.routes().get("/", fn(_req: http.Request) -> http.Response { http.text("") }).serve(8080)
+}
+"#;
+
+fn uses_inflect(name: &str) -> Typing {
+    let files = [("inflect.bx", INFLECT), ("languages/locale.bx", LOCALE)];
+    Typing::start(name, &files, USES_INFLECT)
+}
+
+/// Where an enum is expected its cases come first, written as the file has
+/// to write them.
+#[test]
+fn an_enums_cases_where_one_is_expected() {
+    let mut t = uses_inflect("expected");
+    let locales = ["inflect.En", "inflect.Pt", "inflect.PtBR"];
+    for typed in [
+        "inflect.language(|",
+        "inflect.language(Pt|",
+        "let w = inflect.language(in|)",
+        "print(inflect.locale(\"en\")?.also(|",
+        "print(inflect.language(inflect.En).also(none, [inflect.En, |])",
+        "inflect\n    .language(inflect.En)\n    .also(\n      inflect.En, [\n        |",
+        "if o.code == |",
+        "if (o.id == 1 and o.code != |",
+        "let l: inflect.Locale = |",
+        "let l: List[inflect.Locale] = [|",
+        "let l = Order(1, code: |",
+        "o.code = |",
+        "o.code = o.id == 1 ? |",
+        "o.code = o.id == 1 ? inflect.En : |",
+        "let l = inflect.language(o.id == 1 ? inflect.En : |",
+        "let l = inflect.language((|",
+        // (Names in a comment or a text aren't code.)
+        "inflect.language( /* pick( */ |",
+        "print(\"é ( {inflect.language(|",
+    ] {
+        assert_eq!(t.first(typed), locales, "{typed}");
+    }
+
+    // The file's own, and one's fields.
+    assert_eq!(t.first("let s = pick(|"), ["Draft", "Paid"]);
+    assert_eq!(t.first("return |"), ["Draft", "Paid"]);
+    assert_eq!(t.first("return o.id > 1 ? |"), ["Draft", "Paid"]);
+    assert_eq!(
+        t.first("let n = inflect.fit(|"),
+        ["inflect.Small", "inflect.Boxed"]
+    );
+
+    // After the module's name, the case alone.
+    assert_eq!(t.first("inflect.language(inflect.|"), ["En", "Pt", "PtBR"]);
+    let all = t.all("inflect.language(inflect.P|");
+    assert_eq!(all.iter().filter(|l| *l == "PtBR").count(), 1, "{all:?}");
+
+    // In a `match`, the cases that aren't there yet, by their own names.
+    assert_eq!(t.first("match o.code {\n    |"), ["En", "Pt", "PtBR"]);
+    assert_eq!(
+        t.first("match o.code {\n    En -> 1\n    Pt, |\n  }"),
+        ["PtBR"]
+    );
+    assert_eq!(
+        t.first("match pick(Draft, o) {\n    Dr|"),
+        ["Draft", "Paid"]
+    );
+
+    // Nothing is made up elsewhere.
+    for typed in [
+        "|",
+        "let x = |",
+        "print(|",
+        "inflect.nothing(|",
+        "inflect.locale(|",
+        "let x = [|",
+        "let x = ages[|",
+        "o.code + |",
+        "inflect.language(1 + |",
+        "match o.code {\n    En -> |",
+        "nobody.knows(|",
+        "o.total(|",
+        "inflect.language(inflect.En, |",
+    ] {
+        assert_eq!(t.first(typed), Vec::<String>::new(), "{typed}");
+    }
+
+    // What an editor needs to put it in place of what's typed.
+    let r = t.ask("completion", "inflect.language(Pt|", "");
+    assert!(r.contains("\"filterText\": \"PtBR inflect.PtBR\""), "{r}");
+    assert!(r.contains("\"newText\": \"inflect.PtBR\""), "{r}");
+    assert!(r.contains("Locale.PtBR = \\\"pt-BR\\\""), "{r}");
+
+    // By itself after a parenthesis or a space: only when something fits.
+    let by_itself = r#","context":{"triggerKind":2,"triggerCharacter":"("}"#;
+    let r = t.ask("completion", "inflect.language(|", by_itself);
+    assert_eq!(labels(&r, false), locales, "{r}");
+    assert!(r.contains("\"isIncomplete\": true"), "{r}");
+    let r = t.ask("completion", "print(|", by_itself);
+    assert_eq!(labels(&r, false), Vec::<String>::new(), "{r}");
+}
+
+/// After `inflect.`: the cases of its enums too, those it offers from
+/// another file included. After a call: what it gives.
+#[test]
+fn after_a_dot_in_the_editor() {
+    let mut t = uses_inflect("dots");
+    let all = t.all("inflect.|");
+    for name in ["Locale", "PtBR", "Small", "Boxed", "language"] {
+        assert!(all.iter().any(|l| l == name), "{name} in {all:?}");
+    }
+    assert!(
+        !all.iter().any(|l| l == "Secret" || l == "Hidden"),
+        "{all:?}"
+    );
+
+    for (typed, has) in [
+        ("inflect.language(inflect.En).|", "plural"),
+        ("inflect.locale(\"en\")?.|", "also"),
+        ("inflect.language(inflect.En).plural(\"(\").|", "upper"),
+        (
+            "inflect\n    .language(inflect.En) // the (first\n    .|",
+            "plural",
+        ),
+        ("http.routes().get(\"/\", home).|", "serve"),
+        ("find(1)?.|", "total"),
+        ("find(1)?.lines.|", "push"),
+        ("find(1)?.lines[0].|", "trim"),
+        ("(ages[\"Ana\"] ?? 0).|", ""),
+        ("(find(1)).|", "total"),
+        ("Order(1).|", "status"),
+        ("\"a\".|", "trim"),
+        ("o.lines.last().|", ""),
+    ] {
+        let all = t.all(typed);
+        if has.is_empty() {
+            assert_eq!(all, Vec::<String>::new(), "{typed}");
+        } else {
+            assert!(all.iter().any(|l| l == has), "{typed}: {has} in {all:?}");
+        }
+    }
+}
+
+/// A type being made: the fields that aren't given yet.
+#[test]
+fn the_fields_of_a_type_being_made() {
+    let mut t = uses_inflect("fields");
+    assert_eq!(
+        t.first("let x = Order(|"),
+        ["id:", "status:", "code:", "lines:"]
+    );
+    assert_eq!(
+        t.first("let x = Order(id: 1, code: inflect.En, |"),
+        ["status:", "lines:"]
+    );
+    assert_eq!(
+        t.first("let x = Order(1, |"),
+        ["Draft", "Paid", "status:", "code:", "lines:"]
+    );
+    assert_eq!(t.first("let x = inflect.Boxed(|"), ["width:", "tall:"]);
+    let r = t.ask("completion", "let x = Order(st|", "");
+    assert!(r.contains("status: Status = Draft"), "{r}");
+    assert!(r.contains("\"newText\": \"status: \""), "{r}");
+}
+
+/// The call the cursor is inside: what it takes, and which one is next.
+#[test]
+fn the_call_being_written() {
+    let mut t = uses_inflect("calls");
+    for (typed, label, at) in [
+        (
+            "inflect.fit(|",
+            "fn inflect.fit(size: Size, times: Int) -> Int",
+            0,
+        ),
+        (
+            "inflect.fit(inflect.Small, |",
+            "fn inflect.fit(size: Size, times: Int) -> Int",
+            1,
+        ),
+        (
+            "inflect.fit(inflect.Boxed(1, 2), 3|",
+            "fn inflect.fit(size: Size, times: Int) -> Int",
+            1,
+        ),
+        (
+            "inflect.fit(inflect.Boxed(1, |",
+            "Boxed(width: Int, tall: Int)",
+            1,
+        ),
+        ("let x = Order(1, lines: [|", "lines: List[String] = []", 3),
+        (
+            "inflect.locale(\"pt|",
+            "fn inflect.locale(code: String) -> Inflector!",
+            0,
+        ),
+        ("o.lines.push(|", "(String)", 0),
+    ] {
+        let r = t.ask("signatureHelp", typed, "");
+        assert!(r.contains(label), "{typed}: {r}");
+        assert!(
+            r.contains(&format!("\"activeParameter\": {at}")),
+            "{typed}: {r}"
+        );
+    }
+    let r = t.ask("signatureHelp", "inflect.language(|", "");
+    assert!(r.contains("The words of a language"), "{r}");
+    let r = t.ask("signatureHelp", "let x = |", "");
+    assert!(r.contains("\"result\": null"), "{r}");
+}

@@ -59,6 +59,8 @@ mod moves;
 mod owntext;
 #[path = "../../src/parser.rs"]
 mod parser;
+#[path = "../../src/reach.rs"]
+mod reach;
 #[path = "../../src/records.rs"]
 mod records;
 #[path = "../../src/rows.rs"]
@@ -346,18 +348,30 @@ pub unsafe extern "C" fn binx_complete(p: *const u8, n: usize, at: usize) -> *co
             None => ide::complete_text(None, &src, here),
         }
     });
-    let json: Vec<String> = done
-        .items
+    // What fits there comes first, and says what it writes and where.
+    let mut json: Vec<String> = done
+        .first
         .iter()
-        .map(|i| {
+        .map(|f| {
             format!(
-                "{{\"label\":{},\"kind\":{},\"detail\":{}}}",
-                esc(&i.label),
-                i.kind,
-                esc(&i.detail)
+                "{{\"label\":{},\"kind\":{},\"detail\":{},\"text\":{},\"at\":{},\"find\":{}}}",
+                esc(&f.item.label),
+                f.item.kind,
+                esc(&f.item.detail),
+                esc(&f.text),
+                utf16(&src, f.from),
+                esc(&f.find)
             )
         })
         .collect();
+    json.extend(done.items.iter().map(|i| {
+        format!(
+            "{{\"label\":{},\"kind\":{},\"detail\":{}}}",
+            esc(&i.label),
+            i.kind,
+            esc(&i.detail)
+        )
+    }));
     result(format!(
         "{{\"from\":{},\"items\":[{}]}}",
         utf16(&src, done.from),
