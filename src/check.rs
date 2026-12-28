@@ -1658,6 +1658,12 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
     }
 }
 
+/// `name` is written alone, and it's in the imported file `module`.
+pub fn in_import(name: &str, module: &str) -> String {
+    let file = module.rsplit('.').next().unwrap_or(module);
+    format!("it's in `{file}`: write `{file}.{name}(...)`, or import it by its name: `import {module}.{{{name}}}`")
+}
+
 /// `"/posts/{slug}"` where nothing is called `slug`: a route's path, whose
 /// `{slug}` belongs in single quotes.
 fn path_in_quotes(parts: &[InterpPart], x: &Expr, d: Diag) -> Diag {
@@ -7743,8 +7749,18 @@ impl Checker {
                 (true, "explode" | "split") => Some("splitting is a method of the text: `line.split(\",\")`".into()),
                 _ => None,
             };
+            // `Point(0)`, where the file imports `shapes`, which has it.
+            let there = self.imports.get(&self.module).into_iter().flatten();
+            let there = there.filter(|_| mine).find(|m| {
+                let key = format!("{m}.{bare}");
+                let own = |s: &Sig| !s.private && s.method.is_none();
+                self.sigs.get(&key).is_some_and(own)
+                    || (self.struct_ids.contains_key(&key) || self.case_ids.contains_key(&key))
+                        && !self.private_types.contains_key(&key)
+            });
             let help = match (other_language, did_you_mean(bare, names.into_iter())) {
                 (Some(h), _) => h,
+                _ if there.is_some() => in_import(bare, there.map_or("", |m| m)),
                 (None, Some(close)) => format!("did you mean `{close}`?"),
                 (None, None) if mine => format!(
                     "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`"

@@ -10657,6 +10657,69 @@ error: can't tell the type of this constant from this value
   = help: write its type: `let FIRST: Page[Int] = Page([1, 2])`
 ```
 
+### type `Address` is not defined
+
+```binx
+let SHOP = Address("Montreal", "H2X")
+
+fn main() {
+  print(SHOP.city)
+}
+```
+
+```text
+error: type `Address` is not defined
+ --> app.bx:1:12
+  |
+1 | let SHOP = Address("Montreal", "H2X")
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: declare it, `type Address { ... }`, or import the file that has it
+```
+
+### type `Adress` is not defined
+
+```binx
+type Address {
+  city: String
+}
+
+let SHOP = Adress("Montreal")
+
+fn main() {
+  print(SHOP.city)
+}
+```
+
+```text
+error: type `Adress` is not defined
+ --> app.bx:5:12
+  |
+5 | let SHOP = Adress("Montreal")
+  |            ^^^^^^^^^^^^^^^^^^
+  = help: did you mean `Address`?
+```
+
+### type `Time` is not defined
+
+```binx
+import time
+
+let START = Time(0)
+
+fn main() {
+  print(START.iso())
+}
+```
+
+```text
+error: type `Time` is not defined
+ --> app.bx:3:13
+  |
+3 | let START = Time(0)
+  |             ^^^^^^^
+  = help: it's in `time`: write `time.Time(...)`, or import it by its name: `import time.{Time}`
+```
+
 ## own_text
 
 ### this has text that the program didn't write, and `Conn.query` reads it as SQL

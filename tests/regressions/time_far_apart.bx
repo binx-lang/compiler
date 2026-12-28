@@ -1,0 +1,42 @@
+// native
+import time
+
+// Dates whose distance, or a step on the way to them, doesn't fit in an Int
+// of nanoseconds: they stopped the program.
+
+fn apart(a: time.Time, b: time.Time) {
+  print("{a.iso()} to {b.iso()}")
+  print("  {a.diff_in_years(b)} years, {a.diff_in_months(b)} months, {a.diff_in_weeks(b)} weeks")
+  print("  {a.diff_in_days(b)} days, {a.diff_in_hours(b)} hours, {a.diff_in_minutes(b)} minutes, {a.diff_in_seconds(b)} seconds")
+}
+
+fn main() -> ! {
+  let utc = time.date(2026, 1, 1)
+  let first = time.moment(-9_223_372_036_854_775_807, utc)
+  let last = time.moment(9_223_372_036_854_775_807, utc)
+  apart(first, last)
+  apart(last, first)
+  apart(first, first)
+
+  // Rounded toward zero, on both sides of 1970.
+  let before = time.moment(-1, utc)
+  let after = time.moment(86_399_999_999_998, utc)
+  apart(before, after)
+  apart(after, before)
+  apart(before, time.moment(86_399_999_999_999, utc))
+
+  print(time.date(1700, 1, 1).add_days(150_000).iso())
+  print(time.date(2110, 9, 8).add_days(-150_000).iso())
+  print(time.date(1700, 1, 1).add_weeks(20_000).iso())
+  print(first.add_date(584, 6, 20).iso())
+  print(first.add_months_no_overflow(0).iso())
+  print(first.add_months(7_000).iso())
+  print(last.add_days(0).iso())
+
+  // The time of day stays, also in a zone with clock changes.
+  let montreal = time.zone("America/Montreal")
+  let party = time.date_time(1950, 7, 1, 16, 30, 0).in_zone(montreal)
+  print("{party.iso()} {party.add_days(60_000).iso()} {party.add_days(-60_000).iso()}")
+
+  print(last.relative_to(first))
+}

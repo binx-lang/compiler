@@ -399,6 +399,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Error messages
 
+- **A name of an imported file, written alone, says where it is**: `Point(0)` with `import shapes` answers "it's in `shapes`: write `shapes.Point(...)`". In a constant it said that the value wasn't known when the program compiles.
 - **Better advice in three messages.** Listing a name a module doesn't have (`import math.{json}`) now says "`math` has no `json`" instead of suggesting `math.json`; "did you mean" only offers names that are really close (no more `sin` for `json`); and an empty map in a constant shows how to write a map's type, not a Decimal's.
 - **Friendlier errors:** every error was reviewed, and 83 were rewritten to say what's wrong in plain words and show the fix with your own code. Examples:
   - `print "aa"` and `time.zone "UTC"` say the parentheses are missing, and show `time.zone("UTC")`.
@@ -409,6 +410,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **Fixed: dates far from 1970 stopped the program.** `add_days` with a large number, `add_date`, and `diff_in_days` and the others between two times more than 292 years apart went past what an Int of nanoseconds holds on the way to a right answer.
 - **`file.flush()` and `file.moved()`** ([docs](docs/stdlib.md#files-and-folders-import-fs)): hand what's written to the system without closing the file, and notice that somebody renamed it (`logrotate`). A write that a full disk stopped halfway goes on where it stopped, where another try wrote the first half twice.
 - **`file.sync()` and `fs.sync(path)`** ([docs](docs/stdlib.md#safe-from-a-power-cut-sync)) wait until what was written is really on the disk, safe from a power cut. Other processes run meanwhile, also on one core. Under a seed they don't wait for the real disk, so tests of programs that sync a lot stay fast.
 - **`crypto.sha1` and `crypto.rsa_encrypt`**, for the MySQL driver's logins: SHA-1 for `mysql_native_password`, RSA with OAEP padding to send a password to a server without TLS (`caching_sha2_password`), both from mbedTLS like the rest of `crypto`. Checked against FIPS 180-1's vectors and by OpenSSL decrypting what BinX encrypts. See [crypto](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes).

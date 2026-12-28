@@ -138,7 +138,7 @@ type Time {
   // Calendar days: the same time of day `n` days later, even across a daylight
   // saving change (then the day lasts 23 or 25 hours), as Carbon and Go's AddDate.
   fn add_days(self, n: Int) -> Time {
-    from_local(self.local_ns() + n * 86400000000000, self)
+    local_at(self.local_secs() + n * 86400, floor_mod(self.ns, 1000000000), self)
   }
 
   // Calendar months. Like Go and PHP, a day past the month's end carries over:
@@ -153,13 +153,10 @@ type Time {
 
   // Years, months and days at once, like Go's AddDate.
   fn add_date(self, years: Int, months: Int, days: Int) -> Time {
-    let local = self.local_ns()
-    let day_ns = floor_mod(local, 86400000000000)
-    let d = floor_div(local, 86400000000000)
-    let y = year_of_days(d)
-    let m = month_of_days(d)
-    let dd = day_of_days(d)
-    from_local(civil_ns(y + years, m + months, dd + days, 0, 0, 0) + day_ns, self)
+    let local = self.local_secs()
+    let d = floor_div(local, 86400)
+    let day = civil_secs(year_of_days(d) + years, month_of_days(d) + months, day_of_days(d) + days, 0, 0, 0)
+    local_at(day + floor_mod(local, 86400), floor_mod(self.ns, 1000000000), self)
   }
 
   fn before(self, other: Time) -> Bool {
@@ -462,11 +459,12 @@ type Time {
   // Calendar months without carrying a day past the month's end: January 31
   // plus one month is February 28 (29 in a leap year).
   fn add_months_no_overflow(self, n: Int) -> Time {
-    let first = civil_ns(self.year(), self.month() + n, 1, 0, 0, 0)
-    let days = floor_div(first, 86400000000000)
+    let first = civil_secs(self.year(), self.month() + n, 1, 0, 0, 0)
+    let days = floor_div(first, 86400)
     let last = days_in_month(year_of_days(days), month_of_days(days))
     let d = if self.day() > last { last } else { self.day() }
-    from_local(first + (d - 1) * 86400000000000 + floor_mod(self.local_ns(), 86400000000000), self)
+    let secs = first + (d - 1) * 86400 + floor_mod(self.local_secs(), 86400)
+    local_at(secs, floor_mod(self.ns, 1000000000), self)
   }
 
   fn next_day(self) -> Time {
@@ -517,24 +515,40 @@ type Time {
     self.start_of_day_after(0 - back)
   }
 
+  // How many whole `unit`s from `self` to `other`, toward zero. Two times can
+  // be 585 years apart, twice what an Int of nanoseconds holds: each is
+  // divided first.
+  private fn whole(self, other: Time, unit: Int) -> Int {
+    let rest = other.ns % unit - self.ns % unit
+    let n = other.ns / unit - self.ns / unit + rest / unit
+    let left = rest % unit
+    if n > 0 and left < 0 {
+      return n - 1
+    }
+    if n < 0 and left > 0 {
+      return n + 1
+    }
+    n
+  }
+
   fn diff_in_seconds(self, other: Time) -> Int {
-    (other.ns - self.ns) / 1000000000
+    self.whole(other, 1000000000)
   }
 
   fn diff_in_minutes(self, other: Time) -> Int {
-    (other.ns - self.ns) / 60000000000
+    self.whole(other, 60000000000)
   }
 
   fn diff_in_hours(self, other: Time) -> Int {
-    (other.ns - self.ns) / 3600000000000
+    self.whole(other, 3600000000000)
   }
 
   fn diff_in_days(self, other: Time) -> Int {
-    (other.ns - self.ns) / 86400000000000
+    self.whole(other, 86400000000000)
   }
 
   fn diff_in_weeks(self, other: Time) -> Int {
-    (other.ns - self.ns) / 604800000000000
+    self.whole(other, 604800000000000)
   }
 
   // Calendar months: from January 31 to February 28 is 0 months, to March 31 is 2.
@@ -558,8 +572,8 @@ type Time {
 
   // How far into its month `t` is, in ns.
   private fn in_month_ns(self) -> Int {
-    let local = self.local_ns()
-    local - civil_ns(self.year(), self.month(), 1, 0, 0, 0)
+    let today = floor_mod(self.local_secs(), 86400) * 1000000000 + floor_mod(self.ns, 1000000000)
+    (self.day() - 1) * 86400000000000 + today
   }
 
   // "3 hours ago", "2 days from now", "just now": like Carbon's diffForHumans().
@@ -909,6 +923,30 @@ private fn from_local(local: Int, like: Time) -> Time {
       Time(ns, z.offset_at(floor_div(ns, 1000000000)), z)
     }
     none -> Time(local - like.offset * 1000000000, like.offset, none)
+  }
+}
+
+// The same from whole seconds and nanoseconds, for a sum that may pass what
+// an Int of nanoseconds holds on its way, or for good.
+private fn local_at(local: Int, frac: Int, like: Time) -> Time {
+  var off = like.offset
+  match like.zone {
+    some(z) -> {
+      off = z.offset_at(local)
+      let guess = local - off
+      if z.offset_at(guess) != off {
+        off = z.offset_at(guess)
+      }
+    }
+    none -> {}
+  }
+  match ns_within(local - off, frac) {
+    some(ns) -> moment(ns, like)
+    none -> {
+      let d = floor_div(local, 86400)
+      let date = "{year_of_days(d)}-{pad(month_of_days(d), 2)}-{pad(day_of_days(d), 2)}"
+      panic("{date} is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
+    }
   }
 }
 
