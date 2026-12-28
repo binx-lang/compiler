@@ -1,0 +1,76 @@
+/*
+  `Kind.from(text)` is a `match` on the enum's texts that BinX writes itself.
+  With five or more it finds its arm in one step, and answers written together
+  (`"sat", "sun" -> x`) are kept once. That was known by their place in the
+  file, which code nobody wrote doesn't have: all arms were taken for one, and
+  every text was refused. Forms, JSON, rows and marks read enums the same way.
+*/
+
+import http
+import json
+
+enum Kind {
+  None = "none"
+  Gzip = "gzip"
+  Snappy = "snappy"
+  Lz4 = "lz4"
+  Zstd = "zstd"
+}
+
+enum Many {
+  A
+  B
+  C
+  D
+  E
+  F
+  G
+  H
+  I
+  J
+  K
+  L
+}
+
+type Order {
+  kind: Kind
+  many: Many = "A"
+}
+
+fn tried(text: String) -> String {
+  let k = Kind.from(text) catch e {
+    return e.message
+  }
+  k.text()
+}
+
+fn day(name: String) -> String {
+  match name {
+    "sat", "sun" -> "weekend"
+    "mon" -> "first"
+    "tue", "wed", "thu" -> "middle"
+    "fri" -> "last"
+    _ -> "?"
+  }
+}
+
+fn main() -> ! {
+  for text in ["none", "gzip", "snappy", "lz4", "zstd", "", "GZIP", "gzip "] {
+    print("{text}: {tried(text)}")
+  }
+  var all = ""
+  for m in Many.all() {
+    all += Many.from(m.text()).text()
+  }
+  print(all)
+
+  let o: Order = json.decode("\{\"kind\": \"lz4\", \"many\": \"K\"}")
+  print("{o.kind} {o.many}")
+  let req = http.incoming("POST", "/orders").with_body("kind=zstd&many=C", "application/x-www-form-urlencoded")
+  let f: Order = req.validated()
+  print("{f.kind} {f.many}")
+
+  for name in ["sat", "sun", "mon", "tue", "wed", "thu", "fri", "x"] {
+    print("{name}: {day(name)}")
+  }
+}

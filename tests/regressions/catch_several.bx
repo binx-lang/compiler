@@ -1,0 +1,80 @@
+// Several `catch` in a row: each handles what the ones before it left.
+
+fn load(n: Int) -> Int! {
+  if n == 0 {
+    return Invalid("zero")
+  }
+  if n == 1 {
+    return NotFound("one")
+  }
+  if n == 2 {
+    return Forbidden("two")
+  }
+  n
+}
+
+fn price(n: Int) -> Decimal! {
+  let x = load(n)
+  x.to_decimal()
+}
+
+fn save(n: Int) -> ! {
+  let _ = load(n)
+}
+
+// Every kind handled: this one can't fail.
+fn look(n: Int) -> Int {
+  load(n) catch Invalid {
+    -1
+  } catch NotFound(e) {
+    0 - e.message.len()
+  } catch e {
+    print("other: {e.message}")
+    -3
+  }
+}
+
+// What neither names goes up.
+fn some_of(n: Int) -> Int! {
+  let x = load(n) catch Invalid {
+    -1
+  } catch NotFound {
+    -2
+  }
+  x * 10
+}
+
+// A failure of a block isn't the next one's.
+fn inside(n: Int) -> Int! {
+  load(n) catch Invalid {
+    load(1)?
+  } catch NotFound {
+    99
+  }
+}
+
+fn main() {
+  for i in 0..4 {
+    print("{look(i)}")
+  }
+  for i in 0..4 {
+    let s = match some_of(i) {
+      ok(v) -> "{v}"
+      err(e) -> "up: {e.message}"
+    }
+    print(s)
+  }
+  let s = match inside(0) {
+    ok(v) -> "{v}"
+    err(e) -> "up: {e.message}"
+  }
+  print(s)
+  let p = price(0) catch Invalid { 0.5 } catch _ { 1.25 }
+  print("{p + 1}")
+  save(0) catch Invalid(e) {
+    print("not saved: {e.message}")
+  } catch e {
+    print("never: {e.message}")
+  }
+  print("{load(1) catch Invalid { 7 } catch 8}")
+}

@@ -66,6 +66,14 @@ fn zones_match_go() {
     }
 }
 
+/// The nights the clocks change, as Python's zoneinfo sees them.
+#[test]
+fn skipped_and_repeated_hours_have_one_rule() {
+    if have_zone_files() {
+        check_modes("changes", false);
+    }
+}
+
 #[test]
 fn zone_names_json_and_the_playground() {
     if have_zone_files() {

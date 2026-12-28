@@ -1018,7 +1018,7 @@ type Row {
   fn timestamp(self, name: String) -> time.Time? {
     match self.value(name) {
       Null -> none
-      Integer(n) -> time.from_unix(n)
+      Integer(n) -> since_1970(n) ?? wrong_time(name, "{n}")
       Real(x) -> wrong_time(name, "{x}")
       Blob(_) -> wrong_time(name, "bytes")
       Text(s) -> moment(s) ?? wrong_time(name, s)
@@ -1177,7 +1177,7 @@ type Block {
 
   fn time_at(self, spot: Int, _column: Int) -> time.Time? {
     match self.data.byte(spot) {
-      1 -> time.from_unix(self.int_now(spot, 0))
+      1 -> since_1970(self.int_now(spot, 0))
       3 -> moment(self.piece(spot).to_string() ?? "")
       _ -> none
     }
@@ -1262,6 +1262,15 @@ private fn wrong_decimal(name: String, got: String) -> Decimal {
 
 private fn wrong_bool(name: String, got: String) -> Bool {
   panic("sqlite: column \"{name}\" holds {got}, not 0 or 1")
+}
+
+// Seconds since 1970, or none for a number no time can hold (milliseconds,
+// often).
+private fn since_1970(seconds: Int) -> time.Time? {
+  match time.parse_unix(seconds) {
+    ok(t) -> t
+    err(_) -> none
+  }
 }
 
 private fn wrong_time(name: String, got: String) -> time.Time {

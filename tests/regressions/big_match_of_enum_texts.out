@@ -1,0 +1,19 @@
+none: none
+gzip: gzip
+snappy: snappy
+lz4: lz4
+zstd: zstd
+: Kind must be one of none, gzip, snappy, lz4, zstd
+GZIP: Kind must be one of none, gzip, snappy, lz4, zstd
+gzip : Kind must be one of none, gzip, snappy, lz4, zstd
+ABCDEFGHIJKL
+lz4 K
+zstd C
+sat: weekend
+sun: weekend
+mon: first
+tue: middle
+wed: middle
+thu: middle
+fri: last
+x: ?

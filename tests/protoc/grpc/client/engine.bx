@@ -1,0 +1,330 @@
+/*
+  The engine: the process between a stream and its connection. What it
+  sends and what it hears are in the files beside this one.
+*/
+
+import time
+import protocols.h2
+import client.dialing.{CALL_CANCELLED, CONNECT, GRPC_WEB}
+import client.streams.{HEADERS, Outcome, RECEIVE, TRAILERS, outcome_failed}
+import messages.codes.{CANCELLED, DEADLINE_EXCEEDED, INTERNAL, OK, UNAVAILABLE, UNIMPLEMENTED}
+import messages.metadata.{metadata_from}
+import protocols.connect_rpc.{connect_error_json, metadata_json}
+import protocols.framing.{envelope, percent_encode, trailer_block}
+import client.{hearing, sending}
+
+type Engine {
+  server: Bool
+  notes: Channel[h2.Note]
+  sends: Channel[Outcome]
+  reads: Channel[Outcome]
+  inbox: Channel[h2.Event]? = none
+  id: Int = 0
+  opened: Bool = false
+  // A client's deadline (time.now_ms()), 0 for none, and its length.
+  deadline: Int = 0
+  limit_ms: Int = 0
+  max_in: Int
+  max_out: Int
+  gzip_out: Bool
+  // GRPC, GRPC_WEB or CONNECT; a server's answer content type.
+  protocol: Int = 0
+  content_type: String = "application/grpc"
+  // Smaller messages go uncompressed.
+  gzip_min: Int = 0
+  // Messages are JSON (a client checks the answer's content type).
+  json: Bool = false
+  // A client-streaming method: exactly one answer (counted in `answers`).
+  single: Bool = false
+  answers: Int = 0
+  // A server sent a message (gRPC-Web ends with trailers then).
+  sent_any: Bool = false
+  encoding_in: String = ""
+  // What arrived and isn't a whole message yet, and the whole messages
+  // not read yet.
+  buf: Bytes = "".to_bytes()
+  queue: List[Bytes] = []
+  queue_at: Int = 0
+  owed: Int = 0
+  // The other side's headers and trailers.
+  their_headers: List[String] = []
+  got_headers: Bool = false
+  their_trailers: List[String] = []
+  // The call ended, with this status.
+  done: Bool = false
+  code: Int = 0
+  text: String = ""
+  details: String = ""
+  // The other side sent all it will (a server's view of the client).
+  recv_end: Bool = false
+  // This side.
+  sending: Bool = false
+  closed_send: Bool = false
+  want: Int = 0
+  seen_end: Bool = false
+  // A server's answer headers and trailers.
+  out_headers: List[String] = []
+  headers_sent: Bool = false
+  out_trailers: List[String] = []
+  finished: Bool = false
+
+  var fn run(self) {
+    while true {
+      if self.server and self.finished {
+        break
+      }
+
+      var got: h2.Note? = none
+      if self.done and self.seen_end and not self.sending and self.want == 0 {
+        // Ended and read to the end: a little longer for a last question
+        // (its trailers), then the process ends.
+        got = self.notes.receive_within(30000).value()
+        match got {
+          none -> break
+          some(_) -> {}
+        }
+      } else if self.deadline > 0 and not self.done {
+        let left = self.deadline - time.now_ms()
+        if left <= 0 {
+          self.cancel_with(DEADLINE_EXCEEDED, "the deadline of {self.limit_ms} ms passed")
+          self.answer()
+          continue
+        }
+        got = self.notes.receive_within(left).value()
+      } else {
+        got = self.notes.receive()
+      }
+
+      match got {
+        some(n) -> self.note(n)
+        none -> {}
+      }
+      if not self.opened and self.done {
+        break
+      }
+      self.credit()
+      self.answer()
+    }
+    self.sends.close()
+    self.reads.close()
+  }
+
+  var fn note(self, n: h2.Note) {
+    match n {
+      Opened(id, mgr) -> {
+        self.id = id
+        self.inbox = mgr
+        self.opened = true
+        self.sends.send(Outcome())
+      }
+      Gone(why, unprocessed) -> {
+        let cancelled = why == CALL_CANCELLED
+        if cancelled and self.opened {
+          self.cancel_with(CANCELLED, why)
+          return
+        }
+        if not self.opened {
+          // Never started: cancelled, or the caller may try again.
+          self.sends.send(if cancelled { outcome_failed(CANCELLED, why, "") } else { outcome_failed(UNAVAILABLE, why, if unprocessed { "unsent" } else { "retry" }) })
+        }
+        self.end_with(if cancelled { CANCELLED } else { UNAVAILABLE }, why, "")
+      }
+      Written -> {
+        if self.sending {
+          self.sending = false
+          self.sends.send(Outcome())
+        }
+      }
+      Reset(code) -> {
+        if code == h2.CANCEL {
+          self.end_with(CANCELLED, "the other side cancelled the call", "")
+        } else {
+          self.end_with(INTERNAL, "the call was ended with HTTP/2 error {code}", "")
+        }
+      }
+      Headers(fields, end) -> self.headers(fields, end)
+      Data(bytes, end) -> self.data(bytes, end)
+      User(kind, data) -> self.user(kind, data)
+      _ -> {}
+    }
+  }
+
+  /*
+    A server's end: the status in the trailers (with the headers, when
+    none were sent: "trailers-only"). Once: the engine stops right after
+    (the first check of `run`).
+  */
+  var fn finish(self, code: Int, text: String, details: String) {
+    self.finished = true
+    if self.protocol == CONNECT {
+      self.send_headers()
+      self.to_manager(h2.Send(self.id, envelope(2, end_json(code, text, details, self.out_trailers).to_bytes()), true))
+      return
+    }
+    // Headers set by the handler go in their own block, as grpc-go does:
+    // clients read them as headers, not trailers.
+    if self.protocol == GRPC_WEB and (self.headers_sent or self.sent_any or self.out_headers.len() > 0) {
+      self.send_headers()
+      var t = status_fields(code, text, details)
+      for x in self.out_trailers {
+        t.push(x)
+      }
+      self.to_manager(h2.Send(self.id, envelope(128, trailer_block(t)), true))
+      return
+    }
+    if self.out_headers.len() > 0 {
+      self.send_headers()
+    }
+    // Nothing sent yet, and no headers set: "trailers-only".
+    var f: List[String] = []
+    if not self.headers_sent {
+      f = [":status", "200", "content-type", self.content_type]
+    }
+    for x in status_fields(code, text, details) {
+      f.push(x)
+    }
+    for x in self.out_trailers {
+      f.push(x)
+    }
+    self.to_manager(h2.Head(self.id, f, true))
+  }
+
+  var fn to_manager(self, e: h2.Event) {
+    match self.inbox {
+      some(mgr) -> mgr.send(e)
+      none -> {}
+    }
+  }
+
+  // Ends the call from this side: the other side is told (CANCEL).
+  var fn cancel_with(self, code: Int, text: String) {
+    if self.server {
+      self.finish(code, text, "")
+    } else {
+      self.to_manager(h2.Cancel(self.id, h2.CANCEL))
+    }
+    self.end_with(code, text, "")
+  }
+
+  var fn end_with(self, code: Int, text: String, details: String) {
+    if self.done {
+      return
+    }
+    self.done = true
+    // Past a client's deadline, the call ended because of it, whichever
+    // side noticed first (the server often cancels it then).
+    if not self.server and self.deadline > 0 and time.now_ms() >= self.deadline and code != OK {
+      self.code = DEADLINE_EXCEEDED
+      self.text = "the deadline of {self.limit_ms} ms passed"
+      self.details = ""
+    } else if not self.server and self.single and code == OK and self.answers == 0 {
+      self.code = UNIMPLEMENTED
+      self.text = "a client-streaming call needs exactly one answer, and got none"
+      self.details = ""
+    } else {
+      self.code = code
+      self.text = text
+      self.details = details
+    }
+  }
+
+  var fn took(self, n: Int) {
+    if n > 0 {
+      self.to_manager(h2.Took(self.id, n))
+    }
+  }
+
+  // Window is given back once every whole message was read: a reader that
+  // stops reading stops the sender.
+  var fn credit(self) {
+    if self.queue_at >= self.queue.len() and self.owed > 0 {
+      self.took(self.owed)
+      self.owed = 0
+    }
+  }
+
+  // Answers what the user waits for, if it can now.
+  var fn answer(self) {
+    if self.sending and self.done {
+      self.sending = false
+      // A close_send still being written when the call ended has nothing
+      // left to do: it succeeds, and receive gives the call's result (as
+      // Go's CloseSend). A message being sent didn't make it.
+      if self.closed_send {
+        self.sends.send(Outcome())
+      } else {
+        self.sends.send(outcome_failed(if self.code == OK { INTERNAL } else { self.code }, if self.code == OK { "the call has ended" } else { self.text }, self.details))
+      }
+    }
+
+    if self.want == RECEIVE {
+      // A client-streaming call's one answer counts once the call ended
+      // well: a missing status or a second answer fails it.
+      let ready = not self.single or self.done and self.code == OK
+      if self.queue_at < self.queue.len() and ready {
+        let m = self.queue[self.queue_at]
+        self.queue_at += 1
+        if self.queue_at >= self.queue.len() {
+          self.queue = []
+          self.queue_at = 0
+        }
+        self.want = 0
+        self.reads.send(Outcome(message: m))
+        self.credit()
+      } else if self.server and self.recv_end {
+        self.want = 0
+        self.reads.send(Outcome())
+      } else if self.done {
+        self.want = 0
+        self.seen_end = true
+        if self.code == OK {
+          self.reads.send(Outcome())
+        } else {
+          self.reads.send(outcome_failed(self.code, self.text, self.details))
+        }
+      }
+    } else if self.want == HEADERS {
+      if self.got_headers {
+        self.want = 0
+        self.reads.send(Outcome(pairs: metadata_from(self.their_headers).pairs))
+      } else if self.done {
+        self.want = 0
+        self.reads.send(Outcome())
+      }
+    } else if self.want == TRAILERS {
+      if self.done {
+        self.want = 0
+        self.seen_end = true
+        self.reads.send(Outcome(pairs: metadata_from(self.their_trailers).pairs))
+      }
+    }
+  }
+}
+
+// Connect's end of stream: the error (none when OK) and the trailers.
+fn end_json(code: Int, text: String, details: String, trailers: List[String]) -> String {
+  var parts: List[String] = []
+  if code != OK {
+    parts.push("\"error\":" + connect_error_json(code, text, details))
+  }
+  if trailers.len() > 0 {
+    parts.push("\"metadata\":" + metadata_json(trailers))
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
+// The status in trailers: grpc-status, and grpc-message and its details
+// when there are some.
+fn status_fields(code: Int, text: String, details: String) -> List[String] {
+  var f = ["grpc-status", "{code}"]
+  if text != "" {
+    f.push("grpc-message")
+    f.push(percent_encode(text))
+  }
+  if details != "" {
+    // Unpadded, as gRPC's spec asks of servers (clients read both).
+    f.push("grpc-status-details-bin")
+    f.push(details.replace("=", ""))
+  }
+  f
+}

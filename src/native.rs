@@ -224,6 +224,33 @@ pub fn glue(lib: &Library) -> String {
     out
 }
 
+/// How the glue of `f` begins, up to its `{`. On x86-64 a C function finds six
+/// arguments in registers and looks for the others on the stack, while BinX
+/// has x6 and x7 in the worker (src/x86.rs): they're read from there.
+fn opening(gives: &str, i: usize, f: &Func, params: &[String]) -> String {
+    const IN_REGISTERS: usize = 6;
+    let begin = |params: &[String]| {
+        let params = match params {
+            [] => "void".to_string(),
+            _ => params.join(", "),
+        };
+        format!(
+            "{gives} glue_{i}({params}) __asm__(\"{}\");\n{gives} glue_{i}({params}) {{\n",
+            label(&symbol(&f.module, &f.name))
+        )
+    };
+    if params.len() <= IN_REGISTERS {
+        return begin(params);
+    }
+    let mut out = format!("#ifdef __x86_64__\n{}", begin(&params[..IN_REGISTERS]));
+    for (n, p) in params.iter().enumerate().skip(IN_REGISTERS) {
+        let ty = p.trim_end_matches(&format!("a{n}"));
+        let at = n - IN_REGISTERS;
+        out.push_str(&format!("    {p} = ({ty})bx_tls_worker->xregs[{at}];\n"));
+    }
+    out + "#else\n" + &begin(params) + "#endif\n"
+}
+
 fn one(out: &mut String, lib: &Library, i: usize, f: &Func) {
     let ret = f.ret.as_ref().map(|t| kind(t).expect("checked"));
     let boxed = |(k, opt): (Kind, bool)| opt || matches!(k, Kind::String | Kind::Bytes);
@@ -244,16 +271,7 @@ fn one(out: &mut String, lib: &Library, i: usize, f: &Func) {
             }
         })
         .collect();
-    let params = if params.is_empty() {
-        "void".to_string()
-    } else {
-        params.join(", ")
-    };
-    let sym = symbol(&f.module, &f.name);
-    out.push_str(&format!(
-        "{gives} glue_{i}({params}) __asm__(\"{}\");\n{gives} glue_{i}({params}) {{\n",
-        label(&sym)
-    ));
+    out.push_str(&opening(gives, i, f, &params));
 
     // The arguments, as C has them.
     let mut args = Vec::new();
@@ -546,9 +564,6 @@ fn in_program(i: usize, f: &Func) -> String {
         params.push(format!("{t}a{n}"));
         puts.push_str(&format!("    bx_wire_put{put}(&w, a{n});\n"));
     }
-    if params.is_empty() {
-        params.push("void".into());
-    }
     let shown = crate::check::qualify(&f.module, &f.name).replace('$', ".");
     let answer = match ret {
         None => "    bx_wire_done(&w);\n".to_string(),
@@ -560,9 +575,8 @@ fn in_program(i: usize, f: &Func) -> String {
         Some((_, true)) => "    int64_t there = bx_wire_get(&w), v = bx_wire_get(&w);\n    bx_wire_done(&w);\n    return there ? bx_box(v) : NULL;\n".into(),
         Some((_, false)) => "    int64_t v = bx_wire_get(&w);\n    bx_wire_done(&w);\n    return v;\n".into(),
     };
-    let params = params.join(", ");
+    let opening = opening(gives, i, f, &params);
     format!(
-        "{gives} glue_{i}({params}) __asm__(\"{}\");\n{gives} glue_{i}({params}) {{\n    BxWire w;\n    bx_wire_start(&w);\n    bx_wire_put(&w, {i});\n{puts}    if (!bx_c_ask(&lib, &line, &w)) bx_c_crashed(&w, \"{shown}\");\n{answer}}}\n\n",
-        label(&symbol(&f.module, &f.name))
+        "{opening}    BxWire w;\n    bx_wire_start(&w);\n    bx_wire_put(&w, {i});\n{puts}    if (!bx_c_ask(&lib, &line, &w)) bx_c_crashed(&w, \"{shown}\");\n{answer}}}\n\n"
     )
 }

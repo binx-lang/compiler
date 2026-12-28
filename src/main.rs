@@ -833,7 +833,10 @@ fn for_the_check(a: &ast::Attr) -> bool {
 /// is fast is its own business.
 const SPEED_HINTS: [&str; 3] = ["inline", "noinline", "cold"];
 
-fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String> {
+/// `ship`: for `binx build`, which lists everything. The others leave out the
+/// sandbox: every new project has one, it only makes the program safer, and
+/// what comes first on the screen should be the program's own.
+fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -> Vec<String> {
     let mut lines = Vec::new();
     if !sanitize().is_empty() {
         lines.push(format!(
@@ -934,7 +937,7 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
             ));
         }
     }
-    if let Some(sb) = &l.sandbox {
+    if let Some(sb) = l.sandbox.as_ref().filter(|_| ship || l.critical.is_some()) {
         let mut can = vec![if sb.network {
             "the network"
         } else {
@@ -1009,8 +1012,8 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>) -> Vec<String
     lines
 }
 
-fn print_settings(l: &Loaded, strict: bool, profile: Option<&str>) {
-    let lines = settings_lines(l, strict, profile);
+fn print_settings(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) {
+    let lines = settings_lines(l, strict, profile, ship);
     if !lines.is_empty() {
         eprintln!("settings:");
         for x in lines {
@@ -1095,7 +1098,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     // `--profile` wins over binx.json's.
     let profile = opts.profile.or(l.profile);
     if !opts.quiet {
-        print_settings(&l, opts.strict, profile);
+        print_settings(&l, opts.strict, profile, opts.release);
     }
     let profile = profile.filter(|p| *p != "safe" && !opts.strict);
     // Your own `@unchecked` settings, before the profile adds its own (for
@@ -3512,7 +3515,7 @@ fn work() {
                     l.unused
                         .retain(|u| l.sm.file_line(u.diag.span.start).0 != wrapper);
                 }
-                print_settings(&l, false, l.profile);
+                print_settings(&l, false, l.profile, false);
                 enforce_rules(&l);
                 if !l.unused.is_empty() {
                     report_unused(&l, &file);

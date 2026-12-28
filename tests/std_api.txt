@@ -1115,6 +1115,8 @@ fn time.moment(ns: Int, like: Time) -> Time
 fn time.utc_moment(ns: Int) -> Time
 fn time.from_unix(seconds: Int) -> Time
 fn time.from_unix_ms(ms: Int) -> Time
+fn time.parse_unix(seconds: Int) -> Time!
+fn time.parse_unix_ms(ms: Int) -> Time!
 fn time.date(year: Int, month: Int, day: Int) -> Time
 fn time.date_time(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time
 fn time.civil_secs(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Int

@@ -1,0 +1,33 @@
+// native
+/*
+  fs.remove_all of folders so deep that their path is longer than the system
+  takes: it said "the path is too long", and so did the end of a program with
+  such a tree in its temporary folder, which stayed. The way back is right too.
+*/
+
+import fs
+
+fn main() -> ! {
+  let d = fs.temp_dir()
+
+  // Deeper than a path may be long: each new top folder takes the others in.
+  let name = "a-folder-with-a-name"
+  fs.make_dir("{d}/{name}")
+  fs.write("{d}/{name}/file", "deep")
+  for _i in 0..400 {
+    fs.make_dir("{d}/up")
+    fs.rename("{d}/{name}", "{d}/up/{name}")
+    fs.rename("{d}/up", "{d}/{name}")
+  }
+  for i in 0..300 {
+    fs.make_dir("{d}/{name}/side{i}/x")
+    fs.write("{d}/{name}/side{i}/x/f", "")
+  }
+  fs.write("{d}/kept", "x")
+  fs.link("{d}/kept", "{d}/{name}/link")
+  fs.remove_all("{d}/{name}")
+  print(fs.list(d).join(", "))
+  fs.remove_all("{d}/{name}") // nothing there: fine
+  fs.remove_all("{d}/kept")
+  print("{fs.list(d).len()}")
+}

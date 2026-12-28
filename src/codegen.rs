@@ -394,12 +394,6 @@ pub fn generate(
     text + "\n" + &data
 }
 
-/// Are these the arms of two patterns written together, with one answer?
-fn one_body(a: &Arm, b: &Arm) -> bool {
-    let place = |x: &Arm| x.body.first().map(|s| (s.span.start, s.span.end));
-    place(a).is_some() && place(a) == place(b)
-}
-
 /// From how many numbers, and texts, a `match` finds its arm (`find_arm`)
 /// instead of asking each in turn: measured where both take as long.
 const MANY_NUMBERS: usize = 5;
@@ -1905,13 +1899,10 @@ impl<'a> Gen<'a> {
             TypeExpr::Res(Some(x), _) => (x, true),
             _ => return None,
         };
-        let TypeExpr::Named(name, _) = &**x else {
-            return None;
-        };
-        let t = match name.as_str() {
-            "Int" => Type::Int,
-            "Float" => Type::Float,
-            "Bool" => Type::Bool,
+        let t = match x.plain()? {
+            t @ (Type::Int | Type::Float | Type::Bool) => t,
+            // (One byte alone is an Int.)
+            Type::Byte => Type::Int,
             _ => return None,
         };
         if !fails {
@@ -5751,7 +5742,7 @@ impl<'a> Gen<'a> {
         let found = self.find_arm(h, arms);
         for (i, arm) in arms.iter().enumerate() {
             // `"sat", "sun" -> x` is two arms with one body: written once.
-            if !found.is_empty() && arms.get(i + 1).is_some_and(|a| one_body(arm, a)) {
+            if !found.is_empty() && arm.as_next {
                 self.place(&found[i]);
                 continue;
             }

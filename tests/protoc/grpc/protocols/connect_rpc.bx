@@ -1,0 +1,286 @@
+/*
+  The Connect protocol: its names for the codes, its failures and its
+  metadata as JSON, and calls in a URL.
+*/
+
+import base64
+import protobuf
+import protocols.h2
+import messages.codes.{INTERNAL, PERMISSION_DENIED, UNAUTHENTICATED, UNAVAILABLE, UNIMPLEMENTED, UNKNOWN}
+import messages.metadata.{unbase64}
+import protocols.framing.{percent_decode}
+
+/*
+  Connect (connectrpc.com/docs/protocol): unary calls are a plain POST
+  (or GET) whose body is the message; errors are JSON with an HTTP
+  status; streams use gRPC's 5-byte envelopes and end with a JSON
+  message. Its codes are gRPC's, named in snake_case.
+*/
+let CONNECT_NAMES = ["ok", "canceled", "unknown", "invalid_argument", "deadline_exceeded", "not_found",
+  "already_exists", "permission_denied", "resource_exhausted", "failed_precondition", "aborted",
+  "out_of_range", "unimplemented", "internal", "unavailable", "data_loss", "unauthenticated"]
+
+// A code's name in Connect: `not_found`.
+fn connect_name(code: Int) -> String {
+  if code >= 0 and code < CONNECT_NAMES.len() { CONNECT_NAMES[code] } else { "unknown" }
+}
+
+// The code a Connect name stands for (UNKNOWN for a name it doesn't know).
+fn connect_code(name: String) -> Int {
+  let c = known_connect_code(name)
+  if c < 0 { UNKNOWN } else { c }
+}
+
+private fn known_connect_code(name: String) -> Int {
+  for i in 1..CONNECT_NAMES.len() {
+    if CONNECT_NAMES[i] == name {
+      return i
+    }
+  }
+  -1
+}
+
+// The HTTP status of a Connect unary call's error.
+fn http_status(code: Int) -> Int {
+  match code {
+    1 -> 499
+    3 -> 400
+    4 -> 504
+    5 -> 404
+    6 -> 409
+    7 -> 403
+    8 -> 429
+    9 -> 400
+    10 -> 409
+    11 -> 400
+    12 -> 501
+    14 -> 503
+    16 -> 401
+    _ -> 500
+  }
+}
+
+// What a Connect answer's HTTP status means, when it has no JSON error.
+fn connect_http_code(status: Int) -> Int {
+  match status {
+    400 -> INTERNAL
+    401 -> UNAUTHENTICATED
+    403 -> PERMISSION_DENIED
+    404 -> UNIMPLEMENTED
+    429 -> UNAVAILABLE
+    502 -> UNAVAILABLE
+    503 -> UNAVAILABLE
+    504 -> UNAVAILABLE
+    _ -> UNKNOWN
+  }
+}
+
+/*
+  A Connect error as JSON: `{"code":"not_found","message":"...",
+  "details":[{"type":"...","value":"..."}]}`. The details come from the
+  google.rpc.Status a failure carries (grpc-status-details-bin).
+*/
+fn connect_error_json(code: Int, text: String, details: String) -> String {
+  var parts = ["\"code\":" + protobuf.json_quote(connect_name(code))]
+  if text != "" {
+    parts.push("\"message\":" + protobuf.json_quote(text))
+  }
+  let d = details_json(details)
+  if d != "" {
+    parts.push("\"details\":[" + d + "]")
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
+// The Anys of a google.rpc.Status (base64), as Connect's detail objects.
+private fn details_json(details: String) -> String {
+  if details == "" {
+    return ""
+  }
+  let status = unbase64(details) ?? h2.empty()
+  let all = protobuf.fields(status) catch {
+    return ""
+  }
+  var out: List[String] = []
+  for f in all {
+    if f.number != 3 or f.wire != protobuf.LENGTH {
+      continue
+    }
+    var url = ""
+    var value = h2.empty()
+    let any = protobuf.fields(f.bytes()) catch {
+      continue
+    }
+    for x in any {
+      if x.number == 1 and x.wire == protobuf.LENGTH {
+        url = x.bytes().to_string() ?? ""
+      } else if x.number == 2 and x.wire == protobuf.LENGTH {
+        value = x.bytes()
+      }
+    }
+    let name = match url.find("/") {
+      some(_) -> url.slice(last_slash(url) + 1, url.len())
+      none -> url
+    }
+    out.push("\{\"type\":" + protobuf.json_quote(name) + ",\"value\":" + protobuf.json_quote(base64.encode(value).replace("=", "")) + "\}")
+  }
+  out.join(",")
+}
+
+private fn last_slash(url: String) -> Int {
+  var at = -1
+  for i in 0..url.len() {
+    if url.byte(i) == 47 {
+      at = i
+    }
+  }
+  at
+}
+
+// A Connect error read back: its code, message and details (as a
+// google.rpc.Status, base64, so details_of works for every protocol).
+type ConnectError {
+  code: Int
+  text: String
+  details: String
+}
+
+/*
+  `fallback`: the code when the JSON has none or one it doesn't know (a
+  unary call's comes from its HTTP status; a stream's is UNKNOWN).
+*/
+fn read_connect_error(doc: protobuf.JsonDoc, at: Int, fallback: Int) -> ConnectError? {
+  if doc.node(at).kind != protobuf.J_OBJECT {
+    return none
+  }
+  var code = fallback
+  match doc.get(at, "code") {
+    some(c) -> {
+      if doc.node(c).kind == protobuf.J_STRING {
+        let known = known_connect_code(doc.node(c).text)
+        if known > 0 {
+          code = known
+        }
+      }
+    }
+    none -> {}
+  }
+  var text = ""
+  match doc.get(at, "message") {
+    some(m) -> {
+      if doc.node(m).kind == protobuf.J_STRING {
+        text = doc.node(m).text
+      }
+    }
+    none -> {}
+  }
+  var anys: List[Bytes] = []
+  match doc.get(at, "details") {
+    some(d) -> {
+      for kid in doc.node(d).kids {
+        var w = protobuf.writer()
+        match doc.get(kid, "type") {
+          some(t) -> w.string(1, "type.googleapis.com/" + doc.node(t).text)
+          none -> {}
+        }
+        match doc.get(kid, "value") {
+          some(v) -> w.bytes(2, unbase64(doc.node(v).text) ?? h2.empty())
+          none -> {}
+        }
+        anys.push(w.done())
+      }
+    }
+    none -> {}
+  }
+  var details = ""
+  if anys.len() > 0 {
+    var st = protobuf.writer()
+    st.int(1, code)
+    if text != "" {
+      st.string(2, text)
+    }
+    for a in anys {
+      st.message(3, a)
+    }
+    details = base64.encode(st.done())
+  }
+  ConnectError(code, text, details)
+}
+
+// Metadata as Connect's end-of-stream JSON: `{"name":["value"]}`.
+fn metadata_json(pairs: List[String]) -> String {
+  var names: List[String] = []
+  var values: Map[String, List[String]] = {}
+  var i = 0
+  while i + 1 < pairs.len() {
+    let n = pairs[i]
+    if not values.has(n) {
+      names.push(n)
+      values[n] = []
+    }
+    var l = values[n] ?? []
+    l.push(protobuf.json_quote(pairs[i + 1]))
+    values[n] = l
+    i += 2
+  }
+  var parts: List[String] = []
+  for n in names {
+    parts.push(protobuf.json_quote(n) + ":[" + (values[n] ?? []).join(",") + "]")
+  }
+  "\{" + parts.join(",") + "\}"
+}
+
+// The pairs of an end-of-stream message's "metadata" object.
+fn metadata_from_json(doc: protobuf.JsonDoc, at: Int) -> List[String] {
+  var out: List[String] = []
+  let n = doc.node(at)
+  for k in 0..n.keys.len() {
+    for v in doc.node(n.kids[k]).kids {
+      out.push(n.keys[k].lower())
+      out.push(doc.node(v).text)
+    }
+  }
+  out
+}
+
+// A query string's values, as name, value pairs (percent-decoded, `+`
+// as a space).
+fn query_pairs(query: String) -> List[String] {
+  var out: List[String] = []
+  if query == "" {
+    return out
+  }
+  for part in query.split("&") {
+    if part == "" {
+      continue
+    }
+    match part.find("=") {
+      some(i) -> {
+        out.push(percent_decode(part.slice(0, i).replace("+", " ")))
+        out.push(percent_decode(part.slice(i + 1, part.len()).replace("+", " ")))
+      }
+      none -> {
+        out.push(percent_decode(part.replace("+", " ")))
+        out.push("")
+      }
+    }
+  }
+  out
+}
+
+// Text for a URL's query: letters, digits and `-_.~` as they are.
+fn query_escape(text: String) -> String {
+  var out: List[String] = []
+  let hex = "0123456789ABCDEF"
+  let b = text.to_bytes()
+  for i in 0..b.len() {
+    let x = b.byte(i)
+    let plain = (x >= 65 and x <= 90) or (x >= 97 and x <= 122) or (x >= 48 and x <= 57) or x == 45 or x == 95 or x == 46 or x == 126
+    if plain {
+      out.push(b.slice(i, i + 1).to_string() ?? "")
+    } else {
+      out.push("%" + hex.slice(x >> 4, (x >> 4) + 1) + hex.slice(x & 15, (x & 15) + 1))
+    }
+  }
+  out.join("")
+}

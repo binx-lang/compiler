@@ -1,0 +1,103 @@
+/*
+  What a stream's engine sends: headers, messages, the end.
+*/
+
+import gzip
+import protocols.h2
+import client.dialing.{CONNECT, GRPC}
+import client.engine.{Engine}
+import client.streams.{CANCEL, CLOSE, FINISH, HEADERS, Outcome, RECEIVE, SEND, SEND_HEADERS, SET_HEADER, SET_TRAILER, TRAILERS, outcome_failed, unpair}
+import messages.codes.{CANCELLED, INTERNAL, OK, RESOURCE_EXHAUSTED, UNKNOWN}
+import protocols.framing.{framed}
+
+extend Engine {
+  var fn user(self, kind: Int, data: Bytes) {
+    if kind == SEND {
+      self.send(data)
+    } else if kind == CLOSE {
+      if self.done or self.closed_send {
+        self.sends.send(Outcome())
+        return
+      }
+      self.closed_send = true
+      self.sending = true
+      self.to_manager(h2.Send(self.id, h2.empty(), true))
+    } else if kind == RECEIVE or kind == HEADERS or kind == TRAILERS {
+      self.want = kind
+    } else if kind == CANCEL {
+      if not self.done {
+        self.cancel_with(CANCELLED, "the call was cancelled")
+      }
+    } else if kind == SET_HEADER {
+      if self.headers_sent {
+        self.sends.send(outcome_failed(INTERNAL, "the headers were already sent", ""))
+        return
+      }
+      for x in unpair(data) {
+        self.out_headers.push(x)
+      }
+      self.sends.send(Outcome())
+    } else if kind == SEND_HEADERS {
+      self.send_headers()
+      self.sends.send(Outcome())
+    } else if kind == SET_TRAILER {
+      for x in unpair(data) {
+        self.out_trailers.push(x)
+      }
+      self.sends.send(Outcome())
+    } else if kind == FINISH {
+      let parts = (data.to_string() ?? "").split("\n")
+      let code = if parts.len() > 0 { parts[0].to_int() ?? UNKNOWN } else { UNKNOWN }
+      let text = if parts.len() > 1 { parts[1] } else { "" }
+      let details = if parts.len() > 2 { parts[2] } else { "" }
+      self.finish(code, text, details)
+    }
+  }
+
+  var fn send(self, message: Bytes) {
+    // The caller's own mistake first, so it's reported the same whether or
+    // not the call has ended meanwhile.
+    if self.closed_send or self.finished {
+      self.sends.send(outcome_failed(INTERNAL, "a message sent after close_send", ""))
+      return
+    }
+    if self.done {
+      let text = if self.code == OK { "the call has ended" } else { self.text }
+      self.sends.send(outcome_failed(if self.code == OK { INTERNAL } else { self.code }, text, self.details))
+      return
+    }
+    if self.max_out >= 0 and message.len() > self.max_out {
+      self.sends.send(outcome_failed(RESOURCE_EXHAUSTED, "a message of {message.len()} bytes, over the {self.max_out} allowed", ""))
+      return
+    }
+    if self.server {
+      self.send_headers()
+      self.sent_any = true
+    }
+    let zip = self.gzip_out and message.len() >= self.gzip_min
+    let body = if zip { framed(gzip.compress(message), true) } else { framed(message, false) }
+    self.sending = true
+    self.to_manager(h2.Send(self.id, body, false))
+  }
+
+  // A server's answer headers, once.
+  var fn send_headers(self) {
+    if self.headers_sent or not self.server {
+      return
+    }
+    self.headers_sent = true
+    var f = [":status", "200", "content-type", self.content_type]
+    if self.gzip_out {
+      f.push(if self.protocol == CONNECT { "connect-content-encoding" } else { "grpc-encoding" })
+      f.push("gzip")
+    }
+    if self.protocol != GRPC {
+      f.push(if self.protocol == CONNECT { "connect-accept-encoding" } else { "grpc-accept-encoding" })
+      f.push("gzip")
+    }
+    for x in self.out_headers {
+      f.push(x)
+    }
+    self.to_manager(h2.Head(self.id, f, false))
+  }
+}

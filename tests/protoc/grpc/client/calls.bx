@@ -1,0 +1,385 @@
+/*
+  A client, one call's settings, and cancelling it.
+*/
+
+import base64
+import protocols.h2
+import client.dialing.{CALL_CANCELLED, CONNECT, Dial, GRPC_WEB, VERSION}
+import client.streams.{Stream, open_stream}
+import client.unary.{unary}
+import messages.metadata.{Metadata, check_metadata}
+import protocols.framing.{timeout_text}
+
+/*
+  A connection to a server, to call its methods. A Client is a value:
+  copy it, send it to other processes; every copy shares the same
+  connection, and calls from many processes go on it at once.
+*/
+type Client {
+  keeper: Channel[h2.Event]
+  dial: Dial
+
+  // A unary call: one message there, one back.
+  fn call(self, method: String, request: Bytes) -> Bytes! {
+    self.options().call(method, request)
+  }
+
+  // `call`, with the answer's headers and trailers too.
+  fn call_full(self, method: String, request: Bytes) -> Reply! {
+    self.options().call_full(method, request)
+  }
+
+  // A streaming call: send and receive as many messages as the method
+  // takes.
+  fn stream(self, method: String) -> Stream! {
+    self.options().stream(method)
+  }
+
+  // Settings for one call, chained before it:
+  // `api.timeout(2_000).metadata("x-user", "7").call(...)`.
+  fn timeout(self, ms: Int) -> Call {
+    self.options().timeout(ms)
+  }
+
+  fn metadata(self, name: String, value: String) -> Call {
+    self.options().metadata(name, value)
+  }
+
+  fn metadata_bytes(self, name: String, value: Bytes) -> Call {
+    self.options().metadata_bytes(name, value)
+  }
+
+  fn compress(self) -> Call {
+    self.options().compress()
+  }
+
+  fn wait_for_ready(self) -> Call {
+    self.options().wait_for_ready()
+  }
+
+  // The client's settings, for one call.
+  fn options(self) -> Call {
+    Call(
+      client: self,
+      deadline_ms: self.dial.deadline_ms,
+      meta: self.dial.meta,
+      gzip_on: self.dial.gzip_on,
+      ready_wait: self.dial.ready_wait,
+      retry_max: self.dial.retry_max,
+      retry_codes: self.dial.retry_codes,
+      problem: "",
+    )
+  }
+
+  fn retry(self, attempts: Int, codes: List[Int]) -> Call {
+    self.options().retry(attempts, codes)
+  }
+
+  // Closes the connection once its calls have ended. Calls after it fail.
+  fn close(self) {
+    self.keeper.send(h2.Shut(false))
+  }
+}
+
+/*
+  Cancels calls from another process (connect-go's context cancel):
+
+      let stop = grpc.canceller()
+      spawn later(stop)                  // calls stop.cancel()
+      api.options().cancel_with(stop).call(...)   // fails with CANCELLED
+
+  A Canceller is for good: calls given one after cancel() fail at once.
+*/
+type Canceller {
+  watch: Channel[Channel[h2.Note]]
+  fired: Channel[Bool]
+
+  // Ends every call watching it, now and later.
+  fn cancel(self) {
+    match self.fired.receive_within(0).value() {
+      some(_) -> {}
+      none -> {}
+    }
+    self.fired.send(true)
+    while true {
+      match self.watch.receive_within(0).value() {
+        some(notes) -> notes.send(h2.Gone(CALL_CANCELLED, false))
+        none -> break
+      }
+    }
+  }
+
+  // Has cancel() been called?
+  fn cancelled(self) -> Bool {
+    match self.fired.receive_within(0).value() {
+      some(x) -> {
+        self.fired.send(x)
+        true
+      }
+      none -> false
+    }
+  }
+}
+
+fn canceller() -> Canceller {
+  Canceller(watch: channel(), fired: channel(1))
+}
+
+// A call's attempt watches the Canceller: registered first, then the
+// flag read, so a cancel() at any moment reaches it.
+fn watch_cancel(stop: Canceller?, notes: Channel[h2.Note]) {
+  match stop {
+    some(x) -> {
+      x.watch.send(notes)
+      if x.cancelled() {
+        notes.send(h2.Gone(CALL_CANCELLED, false))
+      }
+    }
+    none -> {}
+  }
+}
+
+// One call's settings.
+type Call {
+  client: Client
+  deadline_ms: Int
+  meta: List[String]
+  gzip_on: Bool
+  ready_wait: Bool
+  retry_max: Int
+  retry_codes: List[Int]
+  problem: String
+  // Connect: this call goes as GET (http_get, or the Dial's setting for a
+  // method without side effects).
+  get_on: Bool = false
+  stopper: Canceller? = none
+
+  // Stopped by `stop.cancel()`, from any process.
+  fn cancel_with(self, stop: Canceller) -> Call {
+    var c = self
+    c.stopper = stop
+    c
+  }
+
+  // Connect: this unary call as GET, whatever the method's options say.
+  fn http_get(self) -> Call {
+    var c = self
+    c.get_on = true
+    c
+  }
+
+  // The call's metadata so far, for interceptors.
+  fn metadata_so_far(self) -> Metadata {
+    Metadata(self.meta)
+  }
+
+  // Dial.retry, for this call.
+  fn retry(self, attempts: Int, codes: List[Int]) -> Call {
+    var c = self
+    if attempts < 1 or attempts > 10 {
+      c.problem = "retry takes 1 to 10 attempts, not {attempts}"
+      return c
+    }
+    c.retry_max = attempts
+    c.retry_codes = codes
+    c
+  }
+
+  // The call fails with DEADLINE_EXCEEDED (an Unavailable failure) if it
+  // hasn't ended within `ms`; the server is told to stop.
+  fn timeout(self, ms: Int) -> Call {
+    var c = self
+    c.deadline_ms = ms
+    c
+  }
+
+  fn metadata(self, name: String, value: String) -> Call {
+    var c = self
+    match check_metadata(name, value) {
+      ok -> {
+        c.meta.push(name)
+        c.meta.push(value)
+      }
+      err(e) -> c.problem = e.message
+    }
+    c
+  }
+
+  // Binary metadata: the name must end in -bin.
+  fn metadata_bytes(self, name: String, value: Bytes) -> Call {
+    var c = self
+    if not name.ends_with("-bin") {
+      c.problem = "binary metadata needs a name ending in -bin: `{name}` doesn't"
+      return c
+    }
+    match check_metadata(name, "") {
+      ok -> {
+        c.meta.push(name)
+        c.meta.push(base64.encode(value))
+      }
+      err(e) -> c.problem = e.message
+    }
+    c
+  }
+
+  fn compress(self) -> Call {
+    var c = self
+    c.gzip_on = true
+    c
+  }
+
+  fn wait_for_ready(self) -> Call {
+    var c = self
+    c.ready_wait = true
+    c
+  }
+
+  fn call(self, method: String, request: Bytes) -> Bytes! {
+    let r = self.call_full(method, request)?
+    r.message
+  }
+
+  fn call_full(self, method: String, request: Bytes) -> Reply! {
+    unary_chain(self.client.dial.unary_wrap, 0, self, method, request)
+  }
+
+  fn stream(self, method: String) -> Stream! {
+    stream_chain(self.client.dial.stream_wrap, 0, self, method)
+  }
+}
+
+fn has_code(codes: List[Int], code: Int) -> Bool {
+  for c in codes {
+    if c == code {
+      return true
+    }
+  }
+  false
+}
+
+// The interceptors from `i` on, then the call itself.
+private fn unary_chain(
+  wraps: List[fn(Call, String, Bytes, fn(Call, String, Bytes) -> Reply!) -> Reply!],
+  i: Int,
+  c: Call,
+  method: String,
+  request: Bytes,
+) -> Reply! {
+  if i >= wraps.len() {
+    return unary(c, method, request)
+  }
+  let wrap = wraps[i]
+  wrap(c, method, request, fn(c2: Call, m2: String, r2: Bytes) -> Reply! {
+    unary_chain(wraps, i + 1, c2, m2, r2)
+  })
+}
+
+private fn stream_chain(wraps: List[fn(Call, String, fn(Call, String) -> Stream!) -> Stream!], i: Int, c: Call, method: String) -> Stream! {
+  if i >= wraps.len() {
+    return open_stream(c, method)
+  }
+  let wrap = wraps[i]
+  wrap(c, method, fn(c2: Call, m2: String) -> Stream! {
+    stream_chain(wraps, i + 1, c2, m2)
+  })
+}
+
+// A unary call's answer, with its headers and trailers.
+type Reply {
+  message: Bytes
+  headers: Metadata
+  trailers: Metadata
+}
+
+// The headers a call starts with, for its protocol. `zip`: its body is
+// gzipped (a Connect unary call says so in content-encoding).
+fn request_fields(c: Call, method: String, left_ms: Int, streaming: Bool, zip: Bool) -> List[String] {
+  let d = c.client.dial
+  let authority = if d.authority_name != "" { d.authority_name } else { "{d.host}:{d.port}" }
+  let agent = if d.agent != "" { "{d.agent} grpc-binx/{VERSION}" } else { "grpc-binx/{VERSION}" }
+  let codec = if d.json_on { "json" } else { "proto" }
+  let scheme = if d.use_tls { "https" } else { "http" }
+  var f = [":method", "POST", ":scheme", scheme, ":path", method, ":authority", authority]
+  if d.proto_kind == CONNECT {
+    if not streaming {
+      f.push("content-type")
+      f.push("application/{codec}")
+      f.push("accept-encoding")
+      f.push("gzip")
+      if zip {
+        f.push("content-encoding")
+        f.push("gzip")
+      }
+    } else {
+      f.push("content-type")
+      f.push("application/connect+{codec}")
+      f.push("connect-accept-encoding")
+      f.push("gzip")
+      if c.gzip_on {
+        f.push("connect-content-encoding")
+        f.push("gzip")
+      }
+    }
+    f.push("connect-protocol-version")
+    f.push("1")
+    f.push("user-agent")
+    f.push(agent)
+    if left_ms > 0 {
+      f.push("connect-timeout-ms")
+      f.push("{left_ms}")
+    }
+  } else {
+    let web = d.proto_kind == GRPC_WEB
+    f.push("content-type")
+    f.push(if web { "application/grpc-web+{codec}" } else if d.json_on { "application/grpc+json" } else { "application/grpc" })
+    if web {
+      f.push("x-grpc-web")
+      f.push("1")
+    } else {
+      f.push("te")
+      f.push("trailers")
+    }
+    f.push("user-agent")
+    f.push(agent)
+    f.push("grpc-accept-encoding")
+    f.push("gzip")
+    if c.gzip_on {
+      f.push("grpc-encoding")
+      f.push("gzip")
+    }
+    if left_ms > 0 {
+      f.push("grpc-timeout")
+      f.push(timeout_text(left_ms))
+    }
+  }
+  for x in c.meta {
+    f.push(x)
+  }
+  f
+}
+
+// A Connect GET's headers: the message is in the URL.
+fn get_fields(c: Call, path: String, left_ms: Int) -> List[String] {
+  var f = request_fields(c, path, left_ms, false, false)
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < f.len() {
+    if f[i] == ":method" {
+      out.push(":method")
+      out.push("GET")
+    } else if f[i] != "content-type" and f[i] != "connect-protocol-version" {
+      out.push(f[i])
+      out.push(f[i + 1])
+    }
+    i += 2
+  }
+  out
+}
+
+// A method is "/package.Service/Method".
+fn check_method(method: String) -> ! {
+  let ok = method.starts_with("/") and method.len() > 3 and (method.slice(1, method.len()).find("/") ?? -1) > 0
+  if not ok {
+    return Invalid("a method is \"/package.Service/Method\", not `{method}`")
+  }
+}

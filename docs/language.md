@@ -991,11 +991,12 @@ print(raw.to_string() ?? "not text")                           // not text
 | `b.records(size)` | `List[Bytes]`: the whole records of `size` bytes, in order; a partial record at the end (`b.len() % size` bytes) is left out. Stops the program if `size` is under 1 | `raw.records(2)` is 2 records |
 | `b.find(x)` | `Int?`: where the Bytes `x` first appear, or `none` | |
 | `b.to_string()` | `String?`: the bytes as text, or `none` if they aren't valid UTF-8 | |
+| `b.to_string_lossy()` | `String`, always: what isn't valid UTF-8 becomes `�`, one for each broken letter, as in browsers. For showing and logging; what was lost can't be read back | `"Montr�al"` |
 | `b.hex()` | `String`: two hex digits per byte, for logs and debugging | `"4869"` |
 | `b.to_list()` | `List[Byte]`: a copy you can change ([docs](#many-bytes-listbyte)) | |
 | `Bytes.from_list(list)` | `Bytes?` from a `List[Int]`; `none` if an item isn't 0 to 255 | |
 
-`+` joins two Bytes, `==` and `!=` compare them, and `?:` gives a default for empty Bytes. Bytes can't be put into a string with `{...}` (they may not be text): use `{b.hex()}`, or `{b.to_string() ?? "?"}`. `dump(b)` shows them as `<4 bytes: c3 e4 01 2c>`.
+`+` joins two Bytes, `==` and `!=` compare them, and `?:` gives a default for empty Bytes. Bytes can't be put into a string with `{...}` (they may not be text): use `{b.hex()}`, or `{b.to_string_lossy()}`. `dump(b)` shows them as `<4 bytes: c3 e4 01 2c>`.
 
 **Big-endian and little-endian** are the two orders in which a number's bytes can be stored: 300 in two bytes is `01 2C` big-endian and `2C 01` little-endian. A file says which one it uses; reading with the wrong one gives a wrong number. The fixed-width reads stop the program if fewer bytes than they need are left after `at`, with how many they wanted. There's no `uint64` read yet, because an unsigned 64-bit number can be too big for an `Int`; it and 128-bit reads will come with `Int128`/`UInt128` ([roadmap](roadmap.md)).
 
@@ -1128,6 +1129,7 @@ In a function that can't fail, `find_discount(id) ?? 0` is an error, because the
 | `fetch_rates() catch cached_rates` | The value, or `cached_rates` if it failed. |
 | `find(id) catch e { ... }` | Any failure, named `e` (an `Error`). The block gives the value to use instead, or leaves with `return`. |
 | `find(id) catch NotFound { ... }` | Only `NotFound`; every other kind passes up to the caller. `catch NotFound(e) { ... }` also names it. |
+| `find(id) catch NotFound { ... } catch e { ... }` | One after the other, as in PHP: each kind its own block, and the last one takes the rest. Without a last `catch e`, what no block names passes up. A failure inside one block isn't caught by the next. |
 | `save(order) catch e { log(e.message) }` | After something that gives nothing (`-> !`): just do something. |
 | `charge(card) catch e { ... }`, whose block ends with `return e` | Clean up (`release(seats)`, on its own line), then pass **the same failure** up: kind, message and fields unchanged. |
 | `find(23) ?? guest` | Like `catch guest`. |

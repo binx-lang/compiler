@@ -115,7 +115,7 @@ The easiest way is [a type of yours](databases.md#rows-that-fill-a-type): `let s
 | `row.decimal(name) -> Decimal?` | An exact decimal: store money as text (`"12.50"`) or as integer cents, never as REAL. |
 | `row.bool(name) -> Bool?` | SQLite has no booleans: `0` is false and `1` is true. |
 | `row.bytes(name) -> Bytes?` | A BLOB as stored; text as its UTF-8 bytes. |
-| `row.timestamp(name) -> time.Time?` | A moment in UTC, from the text SQLite's date functions write (`2026-12-20 14:30:00`, `2026-12-20`, ISO 8601) or from seconds since 1970 (`unixepoch()`). |
+| `row.timestamp(name) -> time.Time?` | A moment in UTC, from the text SQLite's date functions write (`2026-12-20 14:30:00`, `2026-12-20`, ISO 8601) or from seconds since 1970 (`unixepoch()`; not milliseconds). |
 | `row.value(name) -> sqlite.Value` | The column exactly as SQLite stored it: `match` on `Null`, `Integer(n)`, `Real(x)`, `Text(s)`, `Blob(b)`. |
 | `row.columns_of() -> List[String]` | The names of the columns, in order. |
 

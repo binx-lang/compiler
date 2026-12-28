@@ -1332,11 +1332,12 @@ fn main() {
 
 ```
 Expr       = CatchExpr [ "?"t Expr ":" Expr ] ;
-CatchExpr  = Coalesce [ "catch" CatchTail ] ;
-CatchTail  = Block                                  (* "{" is the next token *)
-           | IDENT Block                            (* IDENT then "{" *)
-           | IDENT "(" IDENT ")" Block              (* IDENT starts with A-Z, then "(" IDENT ")" "{" *)
+CatchExpr  = Coalesce [ { "catch" CatchBlock } "catch" CatchTail ] ;
+CatchTail  = CatchBlock
            | CatchExpr ;                            (* anything else: a fallback value *)
+CatchBlock = Block                                  (* "{" is the next token *)
+           | IDENT Block                            (* IDENT then "{" *)
+           | IDENT "(" IDENT ")" Block ;            (* IDENT starts with A-Z, then "(" IDENT ")" "{" *)
 Coalesce   = OrExpr [ ( "??" | "?:" ) Coalesce ] ;
 OrExpr     = AndExpr { "or" AndExpr } ;
 AndExpr    = NotExpr { "and" NotExpr } ;
@@ -1388,9 +1389,13 @@ the form:
 | anything else | `v catch fallback`: a fallback expression, itself a `CatchExpr` |
 
 The block forms take the `{` only as the very next token (no line break
-before it). Only one block form may follow a value: `v catch A { } catch e
-{ }` is an error. The fallback form nests to the right: `a catch b catch c`
-is `a catch (b catch c)`.
+before it). Several may follow one another, on the line of the `}` before:
+`v catch NotFound { } catch Invalid(e) { } catch e { }`. All of them handle
+failures of `v`, never one that another's block lets out. Each kind stands
+once, and one that handles every kind comes last. When the last one names a
+kind too, the other kinds pass up to the caller. The fallback form can only
+be the last one, and nests to the right: `a catch b catch c` is `a catch (b
+catch c)`.
 
 ```binx
 fn half(n: Int) -> Int! {

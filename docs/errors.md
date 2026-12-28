@@ -4802,7 +4802,7 @@ error: cannot put Bytes into a string
   |
 3 |   print("data: {b}")
   |                 ^
-  = help: Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? "?"}`
+  = help: Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string_lossy()}`
 ```
 
 ### `+` cannot be used with Bytes and String
@@ -4874,7 +4874,7 @@ error: Bytes has no method `upper`
   |
 3 |   print(b.upper())
   |           ^^^^^
-  = help: Bytes methods: len, byte, slice, records, find, to_string, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
+  = help: Bytes methods: len, byte, slice, records, find, to_string, to_string_lossy, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
 ```
 
 ### the value of `s` must be String, but this is Bytes
@@ -11790,6 +11790,23 @@ error: expected `}` after the value, found number `2`
   = help: put one value inside `{...}` in a string, like "{a + b}"
 ```
 
+### expected `}` after the value, found `,`
+
+```binx
+fn main() {
+  print("public/*.{jpg,png}")
+}
+```
+
+```text
+error: expected `}` after the value, found `,`
+ --> app.bx:2:23
+  |
+2 |   print("public/*.{jpg,png}")
+  |                       ^
+  = help: for text that has `{...}` itself, like a pattern, use single quotes: '*.{jpg,png}'; to put a value in the text, only one goes in each `{...}`, like "{a + b}"
+```
+
 ### a Map here needs parentheses
 
 ```binx
@@ -12164,6 +12181,25 @@ error: `@endless` is for a function with one `while true` loop, and `beat` has n
 1 | @endless
   |  ^^^^^^^
   = help: take `@endless` out, or put it above the function whose loop runs until the program stops
+```
+
+### there's an extra `none` after string
+
+```binx
+fn main() {
+  let n: Int? = 5
+  let t = match n { some(_) -> "yes"  none -> "no" }
+  print(t)
+}
+```
+
+```text
+error: there's an extra `none` after string
+ --> app.bx:3:39
+  |
+3 |   let t = match n { some(_) -> "yes"  none -> "no" }
+  |                                       ^^^^
+  = help: each `match` arm goes on its own line; on one line, put a `,` between them: `some(n) -> n, none -> 0`
 ```
 
 ## results
@@ -12740,6 +12776,125 @@ error: `catch NotFound` passes other kinds of failure on to the caller, but `mai
   |
 6 |   let n = find() catch NotFound {
   |                        ^^^^^^^^
+  = help: handle every kind here with `catch e { ... }`, or make `main` return one: `-> !`
+```
+
+### the `catch` before this one handles every failure, so nothing reaches this one
+
+```binx
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch e {
+    print(e.message)
+    0
+  } catch NotFound {
+    1
+  }
+  print(n)
+}
+```
+
+```text
+error: the `catch` before this one handles every failure, so nothing reaches this one
+  --> app.bx:12:5
+   |
+12 |   } catch NotFound {
+   |     ^^^^^
+   = help: put the ones that name a kind first: `find(id) catch NotFound { ... } catch e { ... }`
+```
+
+### another `catch` before this one handles `Invalid` already
+
+```binx
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch Invalid {
+    1
+  } catch _ {
+    2
+  }
+  print(n)
+}
+```
+
+```text
+error: another `catch` before this one handles `Invalid` already
+  --> app.bx:11:11
+   |
+11 |   } catch Invalid {
+   |           ^^^^^^^
+   = help: remove one of them
+```
+
+### the values these `catch` give have different types: Int and String
+
+```binx
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch _ {
+    "none"
+  }
+  print(n)
+}
+```
+
+```text
+error: the values these `catch` give have different types: Int and String
+ --> app.bx:9:11
+  |
+9 |   let n = find(0) catch Invalid {
+  |           ^^^^^^^^^^^^^^^^^^^^^^^
+  = help: every branch must give a value of the same type: convert one of them (text from a number: "{n}"; a number from text: `s.to_int()`)
+```
+
+### `catch Invalid` passes other kinds of failure on to the caller, but `main` doesn't return a result
+
+```binx
+fn find(id: Int) -> Int! {
+  if id == 0 {
+    return Invalid("no such number")
+  }
+  id
+}
+
+fn main() {
+  let n = find(0) catch Invalid {
+    0
+  } catch NotFound {
+    1
+  }
+  print(n)
+}
+```
+
+```text
+error: `catch Invalid` passes other kinds of failure on to the caller, but `main` doesn't return a result
+ --> app.bx:9:25
+  |
+9 |   let n = find(0) catch Invalid {
+  |                         ^^^^^^^
   = help: handle every kind here with `catch e { ... }`, or make `main` return one: `-> !`
 ```
 

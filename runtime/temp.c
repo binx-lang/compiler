@@ -27,7 +27,7 @@
 
 #include "bx.h"
 
-int bx_remove_tree(char *p, size_t len, size_t cap); // fs.c
+int bx_remove_tree(const char *p); // fs.c
 int bx_sandbox_on(void);                             // sandbox.c
 
 // The helper's name: what `ps` shows, and how it knows what it is.
@@ -53,11 +53,7 @@ void bx_temp_helper(int argc, char **argv) {
     ssize_t n;
     do n = read(0, &c, 1);
     while (n > 0 || (n < 0 && errno == EINTR));
-    char p[PATH_MAX];
-    size_t len = strlen(argv[1]);
-    if (len >= sizeof p) _exit(1);
-    memcpy(p, argv[1], len + 1);
-    _exit(bx_remove_tree(p, len, sizeof p) < 0);
+    _exit(bx_remove_tree(argv[1]) < 0);
 }
 
 static int start_helper(char *path) {

@@ -1,0 +1,293 @@
+/*
+  One call with one message each way, in each protocol; and the failures
+  of any call.
+*/
+
+import gzip
+import process
+import protocols.h2
+import client.dialing.{CONNECT, GRPC_WEB}
+import client.engine.{end_json, status_fields}
+import client.streams.{FINISH}
+import messages.codes.{DEADLINE_EXCEEDED, INTERNAL, INVALID_ARGUMENT, RESOURCE_EXHAUSTED, UNIMPLEMENTED, code_of}
+import protocols.connect_rpc.{connect_error_json, http_status}
+import protocols.framing.{envelope, framed, split, trailer_block, unpack}
+import server.answering.{Wire}
+import server.contexts.{Answer, Context, ServerStream}
+import server.servers.{Server}
+
+fn answer_unary(s: Server, a: h2.Arrival, ctx: Context, w: Wire, run: fn(Context, Bytes) -> Answer!, get_message: Bytes) {
+  // The request, whole.
+  var buf = get_message
+  var ended = a.end or w.get
+  while not ended {
+    /*
+      A reset or a lost connection stops this process (it's the stream's
+      owner, `h2.Owner`), so only the request's data and trailers come
+      here. The stream's channel is never closed.
+    */
+    match a.notes.receive() ?? h2.Written {
+      Data(bytes, end) -> {
+        buf = buf + bytes
+        a.inbox.send(h2.Took(a.stream, bytes.len()))
+        if s.max_in >= 0 and buf.len() > s.max_in + 5 {
+          send_error(a, w, RESOURCE_EXHAUSTED, "a request over the {s.max_in} bytes this server accepts", "", [], [])
+          return
+        }
+        ended = end
+      }
+      Headers(_, end) -> ended = end
+      _ -> {}
+    }
+  }
+
+  var raw = h2.empty()
+  if w.protocol == CONNECT {
+    raw = buf
+    if w.encoding == "gzip" {
+      raw = match gzip.decompress(buf) {
+        ok(b) -> b
+        err(e) -> {
+          send_error(a, w, INVALID_ARGUMENT, "a request gzip can't read: {e.message}", "", [], [])
+          return
+        }
+      }
+    }
+    if s.max_in >= 0 and raw.len() > s.max_in {
+      send_error(a, w, RESOURCE_EXHAUSTED, "a request of {raw.len()} bytes, over the {s.max_in} this server accepts", "", [], [])
+      return
+    }
+  } else {
+    let parts = split(buf, 0, s.max_in, 1)
+    if parts.broken {
+      send_error(a, w, INTERNAL, "a message with a broken compression flag", "", [], [])
+      return
+    }
+    if parts.too_big >= 0 {
+      send_error(a, w, RESOURCE_EXHAUSTED, "a request of {parts.too_big} bytes, over the {s.max_in} this server accepts", "", [], [])
+      return
+    }
+    if parts.messages.len() != 1 or parts.next != buf.len() {
+      send_error(a, w, UNIMPLEMENTED, "a unary call takes exactly one message, and got {parts.messages.len()}", "", [], [])
+      return
+    }
+    raw = match unpack(parts.messages[0], parts.compressed[0], w.encoding) {
+      ok(m) -> m
+      err(e) -> {
+        send_error(a, w, code_of(e), e.message, "", [], [])
+        return
+      }
+    }
+    if s.max_in >= 0 and raw.len() > s.max_in {
+      send_error(a, w, RESOURCE_EXHAUSTED, "a request of {raw.len()} bytes, over the {s.max_in} this server accepts", "", [], [])
+      return
+    }
+  }
+  let request = match w.codec.back(w.codec.input, raw) {
+    ok(m) -> m
+    err(e) -> {
+      send_error(a, w, INVALID_ARGUMENT, "the request can't be read: {e.message}", "", [], [])
+      return
+    }
+  }
+
+  // Headers and trailers set on the Context, gathered after the handler.
+  let extra: Channel[List[String]] = channel(1000)
+  var with_extra = ctx
+  with_extra.extra = extra
+  let result = server_unary_chain(s.unary_wrap, 0, with_extra, request, run)
+  var more_head: List[String] = []
+  var more_tail: List[String] = []
+  while true {
+    match extra.receive_within(0).value() {
+      some(x) -> {
+        if x[0] == "header" {
+          more_head.push(x[1])
+          more_head.push(x[2])
+        } else {
+          more_tail.push(x[1])
+          more_tail.push(x[2])
+        }
+      }
+      none -> break
+    }
+  }
+  match result {
+    ok(answer) -> {
+      var own = answer.headers.pairs
+      for x in more_head {
+        own.push(x)
+      }
+      more_head = own
+      var tail = answer.trailers.pairs
+      for x in more_tail {
+        tail.push(x)
+      }
+      let message = match w.codec.out(w.codec.output, answer.message) {
+        ok(m) -> m
+        err(e) -> {
+          send_error(a, w, INTERNAL, "the answer can't be written: {e.message}", "", more_head, tail)
+          return
+        }
+      }
+      if s.max_out >= 0 and message.len() > s.max_out {
+        send_error(a, w, RESOURCE_EXHAUSTED, "an answer of {message.len()} bytes, over the {s.max_out} this server sends", "", more_head, tail)
+        return
+      }
+      let zip = w.gzip_out and message.len() >= w.gzip_min
+      let packed = if zip { gzip.compress(message) } else { message }
+      var head = [":status", "200", "content-type", w.content_type]
+      if zip {
+        head.push(if w.protocol == CONNECT { "content-encoding" } else { "grpc-encoding" })
+        head.push("gzip")
+      }
+      if w.protocol == CONNECT {
+        head.push("accept-encoding")
+        head.push("gzip")
+      } else if w.protocol == GRPC_WEB {
+        head.push("grpc-accept-encoding")
+        head.push("gzip")
+      }
+      for x in more_head {
+        head.push(x)
+      }
+      if w.protocol == CONNECT {
+        for x in prefixed_trailers(tail) {
+          head.push(x)
+        }
+        a.inbox.send(h2.Reply(a.stream, head, packed, []))
+        return
+      }
+      var status = ["grpc-status", "0"]
+      for x in tail {
+        status.push(x)
+      }
+      if w.protocol == GRPC_WEB {
+        a.inbox.send(h2.Reply(a.stream, head, framed(packed, zip) + envelope(128, trailer_block(status)), []))
+        return
+      }
+      a.inbox.send(h2.Reply(a.stream, head, framed(packed, zip), status))
+    }
+    err(e) -> send_error(a, w, code_of(e), e.message, e.fields["grpc-status-details-bin"] ?? "", more_head, more_tail)
+  }
+}
+
+// Trailers as Connect sends them on a unary answer: `trailer-` headers.
+private fn prefixed_trailers(pairs: List[String]) -> List[String] {
+  var out: List[String] = []
+  var i = 0
+  while i + 1 < pairs.len() {
+    out.push("trailer-" + pairs[i])
+    out.push(pairs[i + 1])
+    i += 2
+  }
+  out
+}
+
+private fn server_unary_chain(
+  wraps: List[fn(Context, Bytes, fn(Context, Bytes) -> Answer!) -> Answer!],
+  i: Int,
+  ctx: Context,
+  request: Bytes,
+  run: fn(Context, Bytes) -> Answer!,
+) -> Answer! {
+  if i >= wraps.len() {
+    return run(ctx, request)
+  }
+  let wrap = wraps[i]
+  wrap(ctx, request, fn(c2: Context, r2: Bytes) -> Answer! {
+    server_unary_chain(wraps, i + 1, c2, r2, run)
+  })
+}
+
+fn server_stream_chain(
+  wraps: List[fn(ServerStream, fn(ServerStream) -> !) -> !],
+  i: Int,
+  stream: ServerStream,
+  run: fn(ServerStream) -> !,
+) -> ! {
+  if i >= wraps.len() {
+    return run(stream)
+  }
+  let wrap = wraps[i]
+  wrap(stream, fn(s2: ServerStream) -> ! {
+    server_stream_chain(wraps, i + 1, s2, run)
+  })
+}
+
+/*
+  A call's end with an error, as its protocol says: gRPC and gRPC-Web, a
+  status alone in the headers ("trailers-only"); a Connect unary call,
+  JSON with an HTTP status; a Connect stream, its end message.
+*/
+fn send_error(a: h2.Arrival, w: Wire, code: Int, text: String, details: String, head: List[String], tail: List[String]) {
+  if w.protocol == CONNECT and not w.streaming {
+    var f = [":status", "{http_status(code)}", "content-type", "application/json"]
+    for x in head {
+      f.push(x)
+    }
+    for x in prefixed_trailers(tail) {
+      f.push(x)
+    }
+    a.inbox.send(h2.Reply(a.stream, f, connect_error_json(code, text, details).to_bytes(), []))
+    return
+  }
+  var f = [":status", "200", "content-type", w.content_type]
+  for x in head {
+    f.push(x)
+  }
+  if w.protocol == CONNECT {
+    a.inbox.send(h2.Reply(a.stream, f, envelope(2, end_json(code, text, details, tail).to_bytes()), []))
+    return
+  }
+  // Headers the handler set stay headers: the status follows them.
+  if head.len() > 0 {
+    var t = status_fields(code, text, details)
+    for x in tail {
+      t.push(x)
+    }
+    if w.protocol == GRPC_WEB {
+      a.inbox.send(h2.Reply(a.stream, f, envelope(128, trailer_block(t)), []))
+    } else {
+      a.inbox.send(h2.Head(a.stream, f, false))
+      a.inbox.send(h2.Head(a.stream, t, true))
+    }
+    return
+  }
+  for x in status_fields(code, text, details) {
+    f.push(x)
+  }
+  for x in tail {
+    f.push(x)
+  }
+  a.inbox.send(h2.Head(a.stream, f, true))
+}
+
+/*
+  Watches one call's process: stops it at the client's deadline
+  (DEADLINE_EXCEEDED), and answers INTERNAL if it crashed. A call that
+  ended on its own answered already, and the guard says nothing.
+*/
+fn guard(p: Process, ms: Int, a: h2.Arrival, streaming: Bool, w: Wire) {
+  let end = if ms > 0 { p.wait_within(ms) } else { p.wait() }
+  match end {
+    none -> {
+      p.stop_with("the client's deadline passed")
+      guard_status(a, streaming, w, DEADLINE_EXCEEDED, "the deadline of {ms} ms passed")
+    }
+    some(x) -> {
+      match x {
+        Crashed(_) -> guard_status(a, streaming, w, INTERNAL, "the server's handler crashed")
+        _ -> {}
+      }
+    }
+  }
+}
+
+private fn guard_status(a: h2.Arrival, streaming: Bool, w: Wire, code: Int, text: String) {
+  if streaming {
+    a.notes.send(h2.User(FINISH, "{code}\n{text}\n".to_bytes()))
+  } else {
+    send_error(a, w, code, text, "", [], [])
+  }
+}

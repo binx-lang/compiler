@@ -212,6 +212,7 @@ fn choose(
         arms.push(Arm {
             pat,
             pat_span: span,
+            as_next: false,
             body,
         });
     }
@@ -264,6 +265,7 @@ pub fn put(prog: &mut Program, all: &HashMap<usize, Put>, next_id: &mut usize) {
         let arm = |pat: Pattern, e: Expr| Arm {
             pat,
             pat_span: span,
+            as_next: false,
             body: vec![Stmt {
                 kind: StmtKind::Expr(e),
                 span,

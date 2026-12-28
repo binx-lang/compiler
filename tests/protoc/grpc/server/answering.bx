@@ -1,0 +1,363 @@
+/*
+  One call: checked, given to its handler, its answer sent.
+*/
+
+import process
+import protobuf
+import time
+import protocols.h2
+import client.dialing.{CONNECT, GRPC, GRPC_WEB, has_registry}
+import client.engine.{Engine}
+import client.streams.{FINISH, Outcome, run_engine}
+import messages.codecs.{Codec, codec_for, media_type}
+import messages.codes.{DEADLINE_EXCEEDED, INTERNAL, INVALID_ARGUMENT, UNIMPLEMENTED, code_of}
+import messages.metadata.{field, metadata_from, unbase64}
+import protocols.connect_rpc.{query_pairs}
+import protocols.framing.{timeout_ms}
+import server.answering_unary.{answer_unary, guard, send_error, server_stream_chain}
+import server.contexts.{Context, ServerStream}
+import server.servers.{Server}
+
+// How one call travels: its protocol, codec and compression.
+type Wire {
+  protocol: Int = 0
+  // A Connect stream (application/connect+...), and a Connect GET.
+  streaming: Bool = false
+  get: Bool = false
+  codec: Codec = Codec()
+  // The answer's content type.
+  content_type: String = "application/grpc"
+  // The request's compression, and whether the answer is gzipped.
+  encoding: String = ""
+  gzip_out: Bool = false
+  gzip_min: Int
+}
+
+fn answer(s: Server, a: h2.Arrival) {
+  let f = a.fields
+  let me = process.current()
+  // Stopped if the client cancels.
+  a.inbox.send(h2.Owner(a.stream, me))
+
+  let verb = field(f, ":method")
+  let full = field(f, ":path")
+  var path = full
+  var query = ""
+  match full.find("?") {
+    some(i) -> {
+      path = full.slice(0, i)
+      query = full.slice(i + 1, full.len())
+    }
+    none -> {}
+  }
+  let ct = media_type(field(f, "content-type"))
+  if ct.ends_with("json") and not charset_ok(field(f, "content-type")) {
+    unsupported(s, a)
+    return
+  }
+
+  // Which protocol, and which codec.
+  var w = Wire(gzip_min: s.gzip_min)
+  var json = false
+  if verb == "GET" and s.connect_on and query != "" {
+    w.protocol = CONNECT
+    w.get = true
+  } else if verb != "POST" {
+    a.inbox.send(h2.Head(a.stream, [":status", "405", "allow", if s.connect_on { "GET, POST" } else { "POST" }], true))
+    return
+  } else if ct.starts_with("application/grpc-web") and s.web_on {
+    w.protocol = GRPC_WEB
+    let sub = ct.slice(20, ct.len())
+    if sub != "" and sub != "+proto" and sub != "+json" {
+      unsupported(s, a)
+      return
+    }
+    json = sub == "+json"
+    w.content_type = "application/grpc-web+" + if json { "json" } else { "proto" }
+  } else if ct.starts_with("application/grpc") and not ct.starts_with("application/grpc-web") {
+    let sub = ct.slice(16, ct.len())
+    if sub != "" and sub != "+proto" and sub != "+json" {
+      unsupported(s, a)
+      return
+    }
+    json = sub == "+json"
+    w.content_type = if json { "application/grpc+json" } else { "application/grpc" }
+  } else if (ct == "application/connect+proto" or ct == "application/connect+json") and s.connect_on {
+    w.protocol = CONNECT
+    w.streaming = true
+    json = ct == "application/connect+json"
+    w.content_type = ct
+  } else if (ct == "application/proto" or ct == "application/json") and s.connect_on {
+    w.protocol = CONNECT
+    json = ct == "application/json"
+    w.content_type = ct
+  } else {
+    unsupported(s, a)
+    return
+  }
+
+  // A Connect GET: everything is in the query.
+  let q = query_pairs(query)
+  var get_message = h2.empty()
+  if w.get {
+    let enc = field(q, "encoding")
+    if enc != "proto" and enc != "json" {
+      unsupported(s, a)
+      return
+    }
+    json = enc == "json"
+    w.content_type = "application/" + enc
+    let version = field(q, "connect")
+    if version != "" and version != "v1" or version == "" and s.connect_header {
+      send_error(a, w, INVALID_ARGUMENT, "connect=v1 is needed, not `{version}`", "", [], [])
+      return
+    }
+    let text = field(q, "message")
+    if field(q, "base64") == "1" {
+      get_message = match unbase64(text.replace("-", "+").replace("_", "/")) {
+        some(b) -> b
+        none -> {
+          send_error(a, w, INVALID_ARGUMENT, "the message isn't base64", "", [], [])
+          return
+        }
+      }
+    } else {
+      get_message = text.to_bytes()
+    }
+  } else if w.protocol == CONNECT {
+    let version = field(f, "connect-protocol-version")
+    if version != "" and version != "1" or version == "" and s.connect_header {
+      send_error(a, w, INVALID_ARGUMENT, "Connect-Protocol-Version 1 is needed, not `{version}`", "", [], [])
+      return
+    }
+  }
+
+  w.codec = match codec_for(json, s.types, path) {
+    some(c) -> c
+    none -> {
+      unsupported(s, a)
+      return
+    }
+  }
+
+  // The deadline.
+  var ms = 0
+  if w.protocol == CONNECT {
+    let t = field(f, "connect-timeout-ms")
+    if has_field(f, "connect-timeout-ms") {
+      ms = if t == "" or t.len() > 10 or t.starts_with("+") or t.starts_with("-") { -1 } else { t.to_int() ?? -1 }
+      if ms < 0 {
+        send_error(a, w, INVALID_ARGUMENT, "a Connect-Timeout-Ms that isn't one: `{t}`", "", [], [])
+        return
+      }
+      if ms == 0 {
+        send_error(a, w, DEADLINE_EXCEEDED, "the deadline of 0 ms passed", "", [], [])
+        return
+      }
+    }
+  } else {
+    let timeout = field(f, "grpc-timeout")
+    if timeout != "" {
+      ms = timeout_ms(timeout)
+      if ms < 0 {
+        send_error(a, w, INTERNAL, "a grpc-timeout that isn't one: `{timeout}`", "", [], [])
+        return
+      }
+    }
+  }
+
+  // Compression, both ways.
+  var accepted = ""
+  if w.protocol == CONNECT and w.get {
+    w.encoding = field(q, "compression")
+    accepted = field(f, "accept-encoding")
+  } else if w.protocol == CONNECT and not w.streaming {
+    w.encoding = field(f, "content-encoding")
+    accepted = field(f, "accept-encoding")
+  } else if w.protocol == CONNECT {
+    w.encoding = field(f, "connect-content-encoding")
+    accepted = field(f, "connect-accept-encoding")
+  } else {
+    w.encoding = field(f, "grpc-encoding")
+    accepted = field(f, "grpc-accept-encoding")
+  }
+  if w.encoding != "" and w.encoding != "identity" and w.encoding != "gzip" {
+    send_error(a, w, UNIMPLEMENTED, "messages compressed with {w.encoding} aren't supported (gzip is)", "", [], [])
+    return
+  }
+  let mirror = w.protocol != GRPC and w.encoding == "gzip"
+  w.gzip_out = (s.gzip_on or mirror) and accepted.contains("gzip")
+
+  let started = time.now_ms()
+  let ctx = Context(
+    method: path,
+    metadata: metadata_from(f),
+    deadline: if ms > 0 { started + ms } else { 0 },
+    authority: field(f, ":authority"),
+    peer: a.peer,
+    protocol: w.protocol,
+    http_method: verb,
+    query: q,
+  )
+
+  let handler = match s.routes[path] {
+    some(h) -> h
+    none -> {
+      if w.protocol == CONNECT {
+        a.inbox.send(h2.Head(a.stream, [":status", "404", "content-type", "text/plain"], true))
+      } else {
+        send_error(a, w, UNIMPLEMENTED, unknown_method(s, path), "", [], [])
+      }
+      return
+    }
+  }
+
+  match handler {
+    Unary(run) -> {
+      if w.streaming {
+        unsupported(s, a)
+        return
+      }
+      if w.get and not get_allowed(s, path) {
+        a.inbox.send(h2.Head(a.stream, [":status", "405", "allow", "POST"], true))
+        return
+      }
+      spawn guard(me, ms, a, false, w)
+      answer_unary(s, a, ctx, w, run, get_message)
+    }
+    Streaming(run) -> {
+      if w.protocol == CONNECT and not w.streaming {
+        unsupported(s, a)
+        return
+      }
+      let sends: Channel[Outcome] = channel()
+      let reads: Channel[Outcome] = channel()
+      let e = Engine(
+        server: true,
+        notes: a.notes,
+        sends: sends,
+        reads: reads,
+        inbox: a.inbox,
+        id: a.stream,
+        opened: true,
+        max_in: s.max_in,
+        max_out: s.max_out,
+        gzip_out: w.gzip_out,
+        gzip_min: w.gzip_min,
+        protocol: w.protocol,
+        content_type: w.content_type,
+        encoding_in: w.encoding,
+        recv_end: a.end,
+      )
+      spawn run_engine(e)
+      spawn guard(me, ms, a, true, w)
+      let stream = ServerStream(notes: a.notes, sends: sends, reads: reads, context: ctx, codec: w.codec, single: single_request(s, path))
+      match server_stream_chain(s.stream_wrap, 0, stream, run) {
+        ok -> a.notes.send(h2.User(FINISH, "0\n\n".to_bytes()))
+        err(x) -> {
+          let details = x.fields["grpc-status-details-bin"] ?? ""
+          let text = x.message.replace("\n", " ")
+          a.notes.send(h2.User(FINISH, "{code_of(x)}\n{text}\n{details}".to_bytes()))
+        }
+      }
+    }
+  }
+}
+
+// A content type the server doesn't speak: 415, with the ones it does.
+private fn unsupported(s: Server, a: h2.Arrival) {
+  var types = ["application/grpc", "application/grpc+proto"]
+  if s.web_on {
+    types.push("application/grpc-web")
+    types.push("application/grpc-web+proto")
+  }
+  if s.connect_on {
+    types.push("application/proto")
+    types.push("application/connect+proto")
+  }
+  if has_registry(s.types) {
+    types.push("application/grpc+json")
+    if s.web_on {
+      types.push("application/grpc-web+json")
+    }
+    if s.connect_on {
+      types.push("application/json")
+      types.push("application/connect+json")
+    }
+  }
+  a.inbox.send(h2.Head(a.stream, [":status", "415", "accept", "application/grpc", "accept-post", types.join(", ")], true))
+}
+
+// A server-streaming method, by the registry.
+private fn single_request(s: Server, path: String) -> Bool {
+  match s.types {
+    some(r) -> {
+      match r.method(path) {
+        some(m) -> m.server_streaming and not m.client_streaming
+        none -> false
+      }
+    }
+    none -> false
+  }
+}
+
+// Does a content type's parameters allow it? Only a utf-8 charset is.
+fn charset_ok(content_type: String) -> Bool {
+  let parts = content_type.split(";")
+  for i in 1..parts.len() {
+    let p = parts[i].trim()
+    match p.find("=") {
+      some(at) -> {
+        if p.slice(0, at).trim().lower() == "charset" {
+          let v = p.slice(at + 1, p.len()).trim().replace("\"", "").lower()
+          if v != "utf-8" and v != "utf8" {
+            return false
+          }
+        }
+      }
+      none -> {}
+    }
+  }
+  true
+}
+
+// Is a header there at all, even empty?
+private fn has_field(fields: List[String], name: String) -> Bool {
+  var i = 0
+  while i + 1 < fields.len() {
+    if fields[i] == name {
+      return true
+    }
+    i += 2
+  }
+  false
+}
+
+// Connect's GET is for methods without side effects; a server without a
+// registry can't tell, and allows it.
+private fn get_allowed(s: Server, path: String) -> Bool {
+  match s.types {
+    some(r) -> {
+      match r.method(path) {
+        some(m) -> m.idempotency == protobuf.NO_SIDE_EFFECTS
+        none -> true
+      }
+    }
+    none -> true
+  }
+}
+
+// UNIMPLEMENTED's message: no such service, or no such method in it.
+private fn unknown_method(s: Server, path: String) -> String {
+  let rest = if path.starts_with("/") { path.slice(1, path.len()) } else { path }
+  let service = match rest.find("/") {
+    some(i) -> rest.slice(0, i)
+    none -> rest
+  }
+  for k in s.routes.keys() {
+    if k.starts_with("/{service}/") {
+      return "unknown method {path} for service {service}"
+    }
+  }
+  "unknown service {service}"
+}

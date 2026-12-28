@@ -236,6 +236,7 @@ fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Chec
     let arm = |pat: Pattern, body: Vec<Stmt>| Arm {
         pat,
         pat_span: span,
+        as_next: false,
         body,
     };
     let found = fresh(ExprKind::Var("$v".into()));
@@ -510,6 +511,7 @@ pub fn hiding(
     let arms = vec![Arm {
         pat: Pattern::Wildcard,
         pat_span: span,
+        as_next: false,
         body,
     }];
     vec![Stmt {

@@ -1,0 +1,195 @@
+/*
+  The connections of a client: a process that keeps them, and opens them
+  again when they drop.
+*/
+
+import net
+import time
+import tls
+import protocols.h2
+import client.dialing.{CLIENT_CLOSED, Dial}
+import messages.codes.{UNAVAILABLE, error_fields}
+
+// A new connection to server `i` of `d`.
+fn open_link(d: Dial, i: Int) -> h2.Link! {
+  let host = d.hosts[i]
+  let port = d.ports[i]
+  let address = "{host}:{port}"
+  if not d.use_tls {
+    return match net.connect_within(host, port, d.connect_limit) {
+      ok(c) -> h2.Link(plain: c, patience: d.ping_limit)
+      err(e) -> return Unavailable("can't connect to {address}: {e.message}", error_fields(UNAVAILABLE, ""))
+    }
+  }
+
+  var c = tls.client()
+  c.ca_file = d.ca
+  c.cert = d.cert_file
+  c.key = d.key_file
+  c.protocols = if d.use_http1 { ["http/1.1"] } else { ["h2"] }
+  let conn = match tls.connect_using(host, port, c, d.connect_limit) {
+    ok(x) -> x
+    err(e) -> return Unavailable("can't connect to {address} with TLS: {e.message}", error_fields(UNAVAILABLE, ""))
+  }
+  /*
+    gRPC needs HTTP/2. The client offers only h2, so a server that can't
+    speak it ends the handshake (RFC 7301), and one that picks something
+    else is refused by the TLS layer: either fails above.
+  */
+  h2.Link(secure: conn, patience: d.ping_limit)
+}
+
+/*
+  The process that keeps a client's connections, one per server: opens
+  go through it, a connection that ended is made again for the next call,
+  and a server that can't be reached is left alone for a while (1 s, then
+  1.6 times longer after each failure, up to 2 minutes, as Go does).
+*/
+fn keep(d: Dial, inbox: Channel[h2.Event], links: List[h2.Link?]) {
+  let n = d.hosts.len()
+  var conns: List[Channel[h2.Event]?] = []
+  var gens: List[Int] = []
+  // Every connection's manager until it's forgotten, by generation.
+  var live: Map[Int, Channel[h2.Event]] = {}
+  var retry_at: List[Int] = []
+  var backoff: List[Int] = []
+  var errors: List[String] = []
+  var gen = 0
+  for i in 0..n {
+    match links[i] {
+      some(l) -> {
+        gen += 1
+        let c = start_client_conn(d, l, inbox, gen)
+        conns.push(c)
+        live[gen] = c
+        gens.push(gen)
+      }
+      none -> {
+        conns.push(none)
+        gens.push(-1)
+      }
+    }
+    retry_at.push(0)
+    backoff.push(1000)
+    errors.push("")
+  }
+  var closed = false
+  var turn = 0
+
+  // The keeper's inbox is never closed: it lives as long as the client.
+  for e in inbox {
+    match e {
+      Ended(g) -> {
+        for i in 0..n {
+          if gens[i] == g {
+            conns[i] = none
+          }
+        }
+        // Nothing more will go to it: its process may end.
+        match live[g] {
+          some(c) -> c.send(h2.Forgotten)
+          none -> {}
+        }
+        live.remove(g)
+      }
+      Shut(now) -> {
+        closed = true
+        for i in 0..n {
+          match conns[i] {
+            some(c) -> c.send(h2.Shut(now))
+            none -> {}
+          }
+          conns[i] = none
+        }
+      }
+      // A new call: nothing else comes here.
+      _ -> {
+        let notes = h2.caller(e) ?? channel()
+        if closed {
+          notes.send(h2.Gone(CLIENT_CLOSED, false))
+          continue
+        }
+
+        // A server with a connection: the first one (pick_first), or the
+        // next in turn (round_robin).
+        let start = if d.first_only { 0 } else { turn }
+        var chosen = -1
+        for k in 0..n {
+          let i = (start + k) % n
+          match conns[i] {
+            some(_) -> {
+              if chosen < 0 {
+                chosen = i
+              }
+            }
+            none -> {}
+          }
+        }
+
+        // None: connect to the first one not waiting out a failure.
+        if chosen < 0 {
+          let now = time.now_ms()
+          for k in 0..n {
+            let i = (start + k) % n
+            if chosen < 0 and now >= retry_at[i] {
+              match open_link(d, i) {
+                ok(link) -> {
+                  gen += 1
+                  let c = start_client_conn(d, link, inbox, gen)
+                  conns[i] = c
+                  live[gen] = c
+                  gens[i] = gen
+                  backoff[i] = 1000
+                  chosen = i
+                }
+                err(x) -> {
+                  errors[i] = x.message
+                  retry_at[i] = now + backoff[i]
+                  backoff[i] = if backoff[i] * 16 / 10 > 120000 { 120000 } else { backoff[i] * 16 / 10 }
+                }
+              }
+            }
+          }
+        }
+
+        if chosen < 0 {
+          var why = ""
+          var soonest = 0
+          for i in 0..n {
+            if errors[i] != "" {
+              why = errors[i]
+            }
+            if soonest == 0 or retry_at[i] < soonest {
+              soonest = retry_at[i]
+            }
+          }
+          let wait = soonest - time.now_ms()
+          if wait > 0 and n == 1 {
+            why = "can't connect to {d.hosts[0]}:{d.ports[0]} (trying again in {wait} ms): {why}"
+          } else if n > 1 {
+            why = "can't connect to any of the {n} servers: {why}"
+          }
+          notes.send(h2.Gone(why, false))
+          continue
+        }
+        turn = (chosen + 1) % n
+        match conns[chosen] {
+          some(c) -> c.send(e)
+          none -> {}
+        }
+      }
+    }
+  }
+}
+
+private fn start_client_conn(d: Dial, link: h2.Link, keeper: Channel[h2.Event], gen: Int) -> Channel[h2.Event] {
+  let options = h2.Options(
+    server: false,
+    ping_every_ms: d.ping_every,
+    ping_timeout_ms: d.ping_limit,
+    stream_limit: d.calls_limit,
+    report: keeper,
+    generation: gen,
+  )
+  h2.start(link, options, none)
+}

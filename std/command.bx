@@ -35,7 +35,6 @@ extern fn bx_cmd_pid(id: Int) -> Int
 extern fn bx_cmd_claim(id: Int) -> Bool
 extern fn bx_cmd_signal(id: Int, sig: Int)
 extern fn bx_cmd_release(id: Int)
-extern fn bx_cmd_text(data: Bytes) -> String
 extern fn bx_cmd_reason(err: Int) -> String
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
@@ -368,14 +367,14 @@ type Output {
   }
 
   // What it wrote to its standard output, as text: bytes that aren't
-  // UTF-8 become U+FFFD, as Rust's from_utf8_lossy does.
+  // UTF-8 become `�` (`to_string_lossy`).
   fn output(self) -> String {
-    bx_cmd_text(self.stdout)
+    self.stdout.to_string_lossy()
   }
 
   // What it wrote to its standard error, as text.
   fn errors(self) -> String {
-    bx_cmd_text(self.stderr)
+    self.stderr.to_string_lossy()
   }
 
   // Itself when it exited with 0; else Failed, with its exit code (or the
