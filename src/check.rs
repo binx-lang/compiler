@@ -652,6 +652,18 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
         ret: BT::Str,
     },
     BuiltinMethod {
+        name: "trim_start",
+        sym: "bx_str_trim_start",
+        params: &[],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
+        name: "trim_end",
+        sym: "bx_str_trim_end",
+        params: &[],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
         name: "lower",
         sym: "bx_str_lower",
         params: &[],
@@ -9762,14 +9774,23 @@ impl Checker {
                 pats[i] = Pattern::Case(case, Vec::new());
             }
         }
-        // What a `some(...)` holds, looked at one pattern after the other.
-        let held = |e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v.starts_with(HELD));
-        let within = match &scrut.kind {
-            _ if held(scrut) => "some",
-            ExprKind::Field { base, .. } if held(base) => "err",
-            _ => "",
-        };
+        // What a `some(...)`, `ok(...)` or `err(...)` holds, looked at one
+        // pattern after the other: `$held$ok$some$12` is in an `ok(some(...))`.
+        let within: Vec<&str> = match &scrut.kind {
+            ExprKind::Var(v) => v.strip_prefix(HELD),
+            ExprKind::Field { base, .. } => match &base.kind {
+                ExprKind::Var(v) => v.strip_prefix(HELD),
+                _ => None,
+            },
+            _ => None,
+        }
+        .map(|v| v.split('$').filter(|p| p.starts_with(char::is_alphabetic)))
+        .map_or(Vec::new(), |parts| parts.collect());
         let in_some = !within.is_empty();
+        let whole = |p: &str| {
+            let around = within.iter().rev();
+            around.fold(p.to_string(), |inner, of| format!("{of}({inner})"))
+        };
         let mut branches = Vec::new();
         for (i, arm) in arms.iter().enumerate() {
             let pat = &pats[i];
@@ -9834,7 +9855,7 @@ impl Checker {
                     d.help = d.help.map(|h| {
                         h.replace(
                             "`_`, which",
-                            &format!("an arm for any `{within}(...)`, which"),
+                            &format!("an arm for any `{}`, which", whole("...")),
                         )
                     });
                 }
@@ -9891,24 +9912,36 @@ impl Checker {
         if !exhaustive {
             let missing;
             let help = match st {
-                Type::Opt(_) => "handle both `some(value) -> ...` and `none -> ...`",
-                Type::Bool if in_some => "handle both `some(true)` and `some(false)`",
-                Type::Bool => "handle both `true` and `false`",
+                Type::Opt(_) => {
+                    missing = format!(
+                        "handle both `{} -> ...` and `{} -> ...`",
+                        whole("some(value)"),
+                        whole("none")
+                    );
+                    &missing
+                }
+                Type::Bool => {
+                    missing = format!("handle both `{}` and `{}`", whole("true"), whole("false"));
+                    &missing
+                }
                 Type::Enum(eid) => {
                     let as_texts = arms.iter().any(|a| matches!(a.pat, Pattern::Str(_)));
                     let mut names = self.missing_cases(eid, &pats, as_texts);
-                    let mut rest = "_".to_string();
-                    if in_some {
-                        names.iter_mut().for_each(|n| *n = format!("{within}({n})"));
-                        rest = format!("{within}(_)");
-                    }
+                    names.iter_mut().for_each(|n| *n = whole(n));
+                    let rest = whole("_");
                     missing = format!(
                         "add the missing case(s): {}, or `{rest} -> ...` for every other case",
                         names.join(", ")
                     );
                     &missing
                 }
-                _ if in_some => "add `some(_) -> ...` to handle every other value it can hold",
+                _ if in_some => {
+                    missing = format!(
+                        "add `{} -> ...` to handle every other value it can hold",
+                        whole("_")
+                    );
+                    &missing
+                }
                 _ => "add `_ -> ...` to handle every other value",
             };
             return Err(
@@ -10073,6 +10106,9 @@ fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
             &["lower"]
         }
         "strip" | "trimmed" | "Trim" => &["trim"],
+        "ltrim" | "trimStart" | "trimLeft" | "trim_left" | "lstrip" | "TrimLeft" => &["trim_start"],
+        "rtrim" | "trimEnd" | "trimRight" | "trim_right" | "rstrip" | "TrimRight" | "chop"
+        | "chomp" => &["trim_end"],
         "str_repeat" | "times" | "Repeat" => &["repeat"],
         "padLeft" | "padStart" | "str_pad" | "PadLeft" | "rjust" | "zfill" => &["pad_left"],
         "padRight" | "padEnd" | "PadRight" | "ljust" => &["pad_right"],

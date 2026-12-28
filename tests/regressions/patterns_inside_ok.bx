@@ -1,0 +1,123 @@
+// The three outcomes of a `T?!`, each in an arm of its own: a value, nothing
+// there, and a failure. `ok(some(d))` was refused.
+enum Plan {
+  Free = "free"
+  Pro = "pro"
+}
+
+type Order {
+  id: Int
+  lines: List[String] = []
+}
+
+fn find(id: Int) -> Int?! {
+  if id == 0 {
+    return none
+  }
+  if id == -1 {
+    return Unavailable("the database is down")
+  }
+  if id < 0 {
+    return NotFound("no customer {id}")
+  }
+  id * 10
+}
+
+fn plan(id: Int) -> Plan?! {
+  match find(id) {
+    ok(some(10)) -> Free
+    ok(some(20)) -> Pro
+    ok(_) -> none
+    err(e) -> return e
+  }
+}
+
+fn name(id: Int) -> String! {
+  id < 0 ? Invalid("no") : id == 0 ? "" : "customer {id}"
+}
+
+fn order(id: Int) -> Order?! {
+  id < 0 ? Failed("broken") : id == 0 ? none : Order(id, ["latte", "croissant"])
+}
+
+fn saved(id: Int) -> ! {
+  if id < 0 {
+    return Conflict("already there")
+  }
+}
+
+fn outcome(id: Int) -> String {
+  match find(id) {
+    ok(some(d)) -> "{d}"
+    ok(none) -> "nothing"
+    err(e) -> e.message
+  }
+}
+
+fn main() {
+  for id in [-2, -1, 0, 7] {
+    print("{id}: {outcome(id)}")
+  }
+
+  // Values, and `_` for the rest: of the optional, and of everything.
+  for id in [-2, -1, 0, 1, 2, 3] {
+    let a = match find(id) {
+      ok(some(10)) -> "ten"
+      ok(some(20)) -> "twenty"
+      ok(some(d)) -> "another, {d}"
+      ok(none) -> "none"
+      err(NotFound) -> "not found"
+      err(e) -> "failed: {e.message}"
+    }
+    let b = match find(id) {
+      ok(none) -> "none"
+      ok(some(20)) -> "twenty"
+      _ -> "the rest"
+    }
+    let c = match find(id) {
+      ok(some(d)) -> d
+      _ -> -1
+    }
+    let d = match find(id) {
+      err(NotFound) -> "not found"
+      ok(some(_)) -> "a value"
+      _ -> "the rest"
+    }
+    print("{id}: {a} | {b} | {c} | {d}")
+  }
+
+  // Cases and texts, without `some`.
+  for id in [-1, 0, 1, 2, 3] {
+    let p = match plan(id) {
+      ok(some(Pro)) -> "pro"
+      ok(some("free")) -> "free"
+      ok(none) -> "no plan"
+      err(_) -> "unknown"
+    }
+    let n = match name(id) {
+      ok("") -> "nobody"
+      ok("customer 1") -> "the first"
+      ok(other) -> other
+      err(Invalid) -> "invalid"
+      err(e) -> e.message
+    }
+    print("{id}: {p}, {n}")
+  }
+
+  // Two patterns, one answer; values that take memory; and as a statement.
+  for id in [-1, 0, 5] {
+    match order(id) {
+      ok(some(o)) -> {
+        var mine = o
+        mine.lines.push("{o.id}")
+        print(mine.lines.join(" "))
+      }
+      ok(none), err(_) -> print("no order")
+    }
+    match saved(id) {
+      ok -> print("saved")
+      err(Conflict) -> print("already")
+      err(e) -> print(e.message)
+    }
+  }
+}

@@ -38,7 +38,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
    | `List[T]` | `len`, `push`, `join`, `contains`, `find` (gives `Int?`), `first`, `last` (give `T?`), `slice(a, b)`; changing a `var`: `sort`, `sort_by(fn(x) => x.name)`, `sort_with(fn(a, b) => a.price < b.price)`, `reverse`, `pop` (gives `T?`), `insert(i, v)`, `remove_at(i)`, `truncate(n)` |
    | `List[Byte]` | one byte per item (pixels, data to send): items read as `Int`, storing one outside 0 to 255 stops the program (`n & 255` keeps the lowest 8 bits). All of `List`'s, and `append(bytes)`, `to_bytes()`; `b.to_list()` makes one from `Bytes` |
    | `Map[K, V]` | `len`, `has`, `remove`, `keys`, `values`; `m[k]` gives `V?` |
-   | `String` | `len` (bytes), `byte`, `contains`, `starts_with`, `ends_with`, `find` (gives `Int?`), `replace`, `repeat(n)`, `pad_left(n, "0")`, `pad_right(n, " ")` (to `n` characters), `slice`, `split`, `trim`, `upper`, `lower`, `to_int`, `to_float`, `to_decimal` (each gives `T?`), `to_bytes` |
+   | `String` | `len` (bytes), `byte`, `contains`, `starts_with`, `ends_with`, `find` (gives `Int?`), `replace`, `repeat(n)`, `pad_left(n, "0")`, `pad_right(n, " ")` (to `n` characters), `slice`, `split`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `to_int`, `to_float`, `to_decimal` (each gives `T?`), `to_bytes` |
    | `Int` | `to_float`, `to_decimal` (no `abs`, `min` or `max`: `n < 0 ? -n : n`) |
    | `Float` | `abs`, `ceil`, `floor`, `round`, `trunc`, `sqrt`, `min`, `max`, `fixed`, `is_nan`, `to_int`, `to_decimal` |
    | `Decimal` | `round(n)`, `round_even(n)`, `trunc(n)`, `floor(n)`, `ceil(n)`, `abs`, `places`, `to_float`, `to_int` |
@@ -113,7 +113,8 @@ fn describe(p: Payment) -> String {
 
 // Several patterns with one answer: commas, and no names in them. `some(...)`
 // and `err(...)` can say what they hold: `some("a") ->`, `some(Paid) ->`,
-// `err(NotFound) ->`, then `some(x) ->`, `err(e) ->` for the rest.
+// `err(NotFound) ->`, then `some(x) ->`, `err(e) ->` for the rest. A `T?!` has
+// three outcomes: `ok(some(d)) ->`, `ok(none) ->`, `err(e) ->`.
 fn hours(day: String) -> String {
   match day {
     "sat", "sun" -> "10 to 4"

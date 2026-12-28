@@ -924,6 +924,7 @@ To indent a text with the code around it without those spaces being part of it, 
 | `s.slice(a, b)` | `String`: bytes `a` up to (not including) `b` | `"abc".slice(1, 3)` is `"bc"` |
 | `s.split(sep)` | `List[String]` | `"a,b,,c".split(",")` has 4 items |
 | `s.trim()` | `String` without surrounding whitespace | |
+| `s.trim_start()`, `s.trim_end()` | `String` without the whitespace before it, or after it (PHP's `ltrim`, `rtrim`) | |
 | `s.lower()` / `s.upper()` | `String` (ASCII letters) | |
 | `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
 | `s.repeat(n)` | `String`: the text `n` times, empty for 0 or less | `"-".repeat(3)` is `"---"` |
@@ -1121,6 +1122,31 @@ fn to_pay_anyway(id: Int) -> Int {
 ```
 
 In a function that can't fail, `find_discount(id) ?? 0` is an error, because the failure has nowhere to go. When it really doesn't matter: `(find_discount(id) catch _ { none }) ?? 0`.
+
+To answer all three in one place, `match` has an arm for each:
+
+```binx
+fn find_discount(id: Int) -> Int?! {
+  if id == 0 {
+    return Unavailable("the database is down")
+  }
+  id == 1 ? 15 : none
+}
+
+fn said(id: Int) -> String {
+  match find_discount(id) {
+    ok(some(d)) -> "{d}% off"
+    ok(none) -> "no discount"
+    err(e) -> "ask again later: {e.message}"
+  }
+}
+
+fn main() {
+  print(said(1))    // 15% off
+  print(said(2))    // no discount
+  print(said(0))    // ask again later: the database is down
+}
+```
 
 ### `catch`: handle a failure where you choose
 
@@ -1433,7 +1459,7 @@ A `match` must handle every possible value. For an optional, that means `some(..
 
 **The first arm that fits is the one that runs**, so an arm after `_`, or the same case twice, is an error. And a name inside a pattern is a new variable: `err(e)` calls the error `e`.
 
-**`some(...)` and `err(...)` can say what they must hold**: a text, a number, a Bool or a case in `some(...)`, and a [kind of failure](#errors-t-catch-and-failure-kinds) in `err(...)`. The arms below take the rest:
+**`some(...)`, `ok(...)` and `err(...)` can say what they must hold**: a text, a number, a Bool or a case in `some(...)` and `ok(...)`, and a [kind of failure](#errors-t-catch-and-failure-kinds) in `err(...)`. The arms below take the rest:
 
 ```binx
 fn discount(code: String?) -> Int {
@@ -1465,7 +1491,7 @@ fn main() {
 }
 ```
 
-A name in lowercase is a new variable, and one with a capital is a case: `some(Paid)`. Inside another case only names go: for `Order(Paid)`, write `Order(s) -> match s { Paid -> ... }`.
+A name in lowercase is a new variable, and one with a capital is a case: `some(Paid)`. For a function that gives a `T?!`, `ok(some(d))` and `ok(none)` tell a value from nothing ([below](#-and-failures)). Inside another case only names go: for `Order(Paid)`, write `Order(s) -> match s { Paid -> ... }`.
 
 ## Operators
 

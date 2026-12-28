@@ -2918,6 +2918,79 @@ error: `x` would have a value only for one of these patterns
   = help: write `_` for the values you don't need, or give this pattern an arm of its own
 ```
 
+### `d` would have a value only for one of these patterns
+
+```binx
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(d)), ok(none) -> print("{d}")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: `d` would have a value only for one of these patterns
+ --> app.bx:7:5
+  |
+7 |     ok(some(d)), ok(none) -> print("{d}")
+  |     ^^^^^^^^^^^
+  = help: write `_` for the values you don't need, or give this pattern an arm of its own
+```
+
+### this `match` does not handle every possible value
+
+```binx
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(3)) -> print("three")
+    ok(none) -> print("nothing")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:7:8
+  |
+7 |     ok(some(3)) -> print("three")
+  |        ^^^^^^^
+  = help: add `ok(some(_)) -> ...` to handle every other value it can hold
+```
+
+### this `match` does not handle every possible value
+
+```binx
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(d)) -> print("{d}")
+    err(e) -> print(e.message)
+  }
+}
+```
+
+```text
+error: this `match` does not handle every possible value
+ --> app.bx:7:5
+  |
+7 |     ok(some(d)) -> print("{d}")
+  |     ^^^^^^^^^^^
+  = help: handle both `ok(some(value)) -> ...` and `ok(none) -> ...`
+```
+
 ## Values, operators and calls
 
 ### `json.decode` takes one argument: the JSON text
@@ -3675,7 +3748,7 @@ error: String has no method `shout`
   |
 2 |   print("abc".shout())
   |               ^^^^^
-  = help: String methods: len, starts_with, ends_with, contains, find, byte, slice, split, trim, lower, upper, replace, repeat, pad_left, pad_right, to_int, to_float, to_decimal, to_bytes
+  = help: String methods: len, starts_with, ends_with, contains, find, byte, slice, split, trim, trim_start, trim_end, lower, upper, replace, repeat, pad_left, pad_right, to_int, to_float, to_decimal, to_bytes
 ```
 
 ### Int has no method `shout`

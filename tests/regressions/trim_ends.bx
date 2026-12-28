@@ -1,0 +1,6 @@
+// One end only: packages wrote these by hand, a slice at a time.
+fn main() {
+  for s in ["  Laval  ", "Laval", "", "   ", "\t\r\n x y \n\n", "é ", " é", "\0 a \0"] {
+    print("[{s.trim_start()}] [{s.trim_end()}] {s.trim_start().trim_end() == s.trim()} {s.trim_end().trim_start() == s.trim()}")
+  }
+}

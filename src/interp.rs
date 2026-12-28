@@ -3465,13 +3465,13 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             };
             V::List(shared(parts))
         }
-        "trim" => {
+        "trim" | "trim_start" | "trim_end" => {
             let b = s.as_bytes();
             let (mut i, mut j) = (0, b.len());
-            while i < j && is_space(b[i]) {
+            while name != "trim_end" && i < j && is_space(b[i]) {
                 i += 1;
             }
-            while j > i && is_space(b[j - 1]) {
+            while name != "trim_start" && j > i && is_space(b[j - 1]) {
                 j -= 1;
             }
             V::Str(s[i..j].into())

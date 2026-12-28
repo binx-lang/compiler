@@ -1854,6 +1854,7 @@ Pattern = "_"
         | STRING                                   (* plain, either quote *)
         | [ "-" ] INT                              (* see below *)
         | "some" "(" ( IDENT | Pattern ) ")"       (* see below *)
+        | "ok" "(" Pattern ")"                     (* see below *)
         | "err" "(" CASE ")"                       (* one kind of failure *)
         | IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] ;
 ```
@@ -1867,6 +1868,8 @@ Pattern = "_"
   a lowercase letter, or `_`, is a new variable. Anything else is a pattern
   that the value must fit: `some("a")`, `some(-1)`, `some(true)`,
   `some(Paid)`, `some(Circle(r))`. `some(none)` and `some(some(x))` are errors.
+- **`ok(some(d))`**, `ok(none)`, `ok("a")`, `ok(Paid)`: what a result must
+  hold, as in `some(...)`. `ok(name)` binds the value.
 - **`err(NotFound)`**, a `CASE` being an identifier that starts with a capital,
   is a failure of that kind. `err(e)` binds the error.
 - **Cases.** `Name` matches an enum case without reading its fields, and

@@ -278,3 +278,40 @@ fn main() {
     some(x), none -> print("{x}")
   }
 }
+
+// case: `d` would have a value only for one of these patterns
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(d)), ok(none) -> print("{d}")
+    err(e) -> print(e.message)
+  }
+}
+
+// case: this `match` does not handle every possible value
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(3)) -> print("three")
+    ok(none) -> print("nothing")
+    err(e) -> print(e.message)
+  }
+}
+
+// case: this `match` does not handle every possible value
+fn find(id: Int) -> Int?! {
+  id
+}
+
+fn main() {
+  match find(1) {
+    ok(some(d)) -> print("{d}")
+    err(e) -> print(e.message)
+  }
+}

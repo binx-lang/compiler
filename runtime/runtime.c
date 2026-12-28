@@ -1309,13 +1309,19 @@ void *bx_str_split(const BxStr *s, const BxStr *sep) {
     return l;
 }
 
-BxStr *bx_str_trim(const BxStr *s) {
+static BxStr *trimmed(const BxStr *s, int start, int end) {
     int64_t a = 0, b = s->len;
-    while (a < b && isspace((unsigned char)s->data[a])) a++;
-    while (b > a && isspace((unsigned char)s->data[b - 1])) b--;
+    while (start && a < b && isspace((unsigned char)s->data[a])) a++;
+    while (end && b > a && isspace((unsigned char)s->data[b - 1])) b--;
     if (b - a == s->len) return bx_retain((void *)s); // nothing to take off
     return bx_str_from(s->data + a, b - a);
 }
+
+BxStr *bx_str_trim(const BxStr *s) { return trimmed(s, 1, 1); }
+
+BxStr *bx_str_trim_start(const BxStr *s) { return trimmed(s, 1, 0); }
+
+BxStr *bx_str_trim_end(const BxStr *s) { return trimmed(s, 0, 1); }
 
 // The text with the letters from `first` on (26 of them) in the other case;
 // itself when it has none.
