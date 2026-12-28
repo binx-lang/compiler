@@ -393,7 +393,8 @@ private fn connected_within(fd: Int, host: String, port: Int, ms: Int) -> Conn! 
 type Peer {
   private raw: Bytes
 
-  // The IP address: "203.0.113.7", or "2001:db8::7".
+  // The IP address: "203.0.113.7", "2001:db8::7", or "fe80::7%en0", which
+  // says the network card too.
   fn address(self) -> String {
     bx_udp_peer_address(self.raw)
   }

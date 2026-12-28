@@ -1279,6 +1279,7 @@ fn main() -> ! {
 | `server.address()`, `server.port()` | The server's address, and the port on this side |
 | `socket.close()`, `server.close()` | Whoever waits in `receive` gets `none`, or a failure |
 
+- **Addresses that begin with `fe80::`** belong to one network card, and say which: `fe80::1%en0`. `net` takes them everywhere, for TCP too, and gives them back whole.
 - **Keep messages under about 1,200 bytes.** Larger ones are cut into pieces on the way, and losing one piece loses the message.
 - **One process receives.** When an answer takes long to make, `spawn` it: `spawn answer(socket, packet)`. Several processes may receive from one socket, each message going to one of them, but then they wait in line for the system.
 - **Anybody can write any sender on a message.** An answer much larger than its question helps somebody flood that address. Give strangers short answers, or ask them to repeat a number you sent first.

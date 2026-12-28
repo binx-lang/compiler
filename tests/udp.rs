@@ -601,3 +601,56 @@ fn main() -> ! {
         "10.0.0.1 and 10.0.0.1\ngone: []\n"
     );
 }
+
+/// Addresses that say which network card they mean, as routers at home
+/// give them out: both ways, over TCP and UDP.
+#[test]
+fn an_address_with_a_network_card() {
+    let d = Dir::new("card");
+    let card = if cfg!(target_os = "macos") {
+        "lo0"
+    } else {
+        "lo"
+    };
+    let src = r#"import net
+
+fn main() -> ! {
+  let l = net.listen_on("::1%CARD", 0)?
+  let c = net.connect("::1%CARD", l.port)?
+  match l.accept() {
+    some(s) -> print("tcp {s.address()}")
+    none -> print("nobody")
+  }
+  c.close()
+
+  let s = net.udp_on("::1%CARD", 0)?
+  let u = net.udp_connect("::1%CARD", s.port)?
+  u.send("hello".to_bytes())?
+  match s.receive_within(5_000)? {
+    some(p) -> print("udp {p.from.address()} {p.data.to_string_lossy()}")
+    none -> print("closed")
+  }
+
+  // The card comes back with an address that needs it.
+  print(net.peer("fe80::1%CARD", 53)?.text())
+  print(net.peer("fe80::1%1", 53)?.address() != "fe80::1")
+  print(net.peer("::1%CARD", 53)?.text())
+
+  for bad in ["::1%nocard0", "::1%", "fe80::1%-1"] {
+    match net.udp_on(bad, 0) {
+      ok(_) -> print("open")
+      err(Invalid) -> print("invalid")
+      err(e) -> print(e.message)
+    }
+  }
+}
+"#
+    .replace("CARD", card);
+    for llvm in [true, false] {
+        let exe = build(&d, &src, llvm);
+        assert_eq!(
+            run(&exe, &[]),
+            format!("tcp ::1\nudp ::1 hello\n[fe80::1%{card}]:53\ntrue\n[::1]:53\ninvalid\ninvalid\ninvalid\n")
+        );
+    }
+}

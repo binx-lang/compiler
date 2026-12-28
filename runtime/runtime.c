@@ -1519,11 +1519,14 @@ static int port_used_elsewhere(const struct sockaddr_storage *a, int64_t port) {
 
 // `address` as a socket address: "" is every one of the computer's (IPv4 and
 // IPv6), "localhost" 127.0.0.1. Its length, or 0 when it isn't one.
+int bx_ipv6(const char *text, struct in6_addr *out, uint32_t *card); // hosts.c
+void bx_ipv6_text(const struct in6_addr *a, uint32_t card, char *out, size_t cap);
+#define ADDRESS_TEXT (INET6_ADDRSTRLEN + 20) // with a network card's name
 socklen_t bx_socket_address(const BxStr *address, int64_t port, struct sockaddr_storage *out) {
     struct sockaddr_in *v4 = (struct sockaddr_in *)out;
     struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)out;
     memset(out, 0, sizeof *out);
-    char text[INET6_ADDRSTRLEN];
+    char text[ADDRESS_TEXT];
     if (address->len >= (int64_t)sizeof text || memchr(address->data, 0, (size_t)address->len)) return 0;
     memcpy(text, address->data, (size_t)address->len);
     text[address->len] = 0;
@@ -1534,7 +1537,9 @@ socklen_t bx_socket_address(const BxStr *address, int64_t port, struct sockaddr_
         return sizeof *v4;
     }
     v6->sin6_addr = in6addr_any;
-    if (*text && inet_pton(AF_INET6, text, &v6->sin6_addr) != 1) return 0;
+    uint32_t card = 0;
+    if (*text && !bx_ipv6(text, &v6->sin6_addr, &card)) return 0;
+    v6->sin6_scope_id = card;
     v6->sin6_family = AF_INET6;
     v6->sin6_port = htons((uint16_t)port);
     return sizeof *v6;
@@ -1595,7 +1600,7 @@ int64_t bx_net_port(int64_t h) {
 // The IP address at the other end of a connection, "" when it's gone.
 BxStr *bx_net_peer(int64_t h) {
     int64_t fd = bx_fd_of(h);
-    char text[INET6_ADDRSTRLEN] = "";
+    char text[ADDRESS_TEXT] = "";
     if (fd >= 0 && bx_simnet_is(fd)) {
         // Node 0 is 10.0.0.1, and so on.
         int64_t node = bx_simnet_peer(fd);
@@ -1612,7 +1617,7 @@ BxStr *bx_net_peer(int64_t h) {
         // A server listens for both kinds at once: IPv4 comes as ::ffff:1.2.3.4.
         const struct in6_addr *v6 = &((struct sockaddr_in6 *)&a)->sin6_addr;
         if (IN6_IS_ADDR_V4MAPPED(v6)) inet_ntop(AF_INET, v6->s6_addr + 12, text, sizeof text);
-        else inet_ntop(AF_INET6, v6, text, sizeof text);
+        else bx_ipv6_text(v6, ((struct sockaddr_in6 *)&a)->sin6_scope_id, text, sizeof text);
     }
     return bx_str_from(text, (int64_t)strlen(text));
 }

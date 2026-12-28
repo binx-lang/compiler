@@ -28,6 +28,9 @@
 // What a function gives instead of a socket or a count.
 enum { FAILED = -4, REFUSED = -5, NOT_AN_ADDRESS = -6 };
 
+void bx_ipv6_text(const struct in6_addr *a, uint32_t card, char *out, size_t cap); // hosts.c
+#define ADDRESS_TEXT (INET6_ADDRSTRLEN + 20) // with a network card's name
+
 // runtime.c
 socklen_t bx_socket_address(const BxStr *address, int64_t port, struct sockaddr_storage *out);
 int64_t bx_socket_failed(int e);
@@ -113,13 +116,14 @@ static socklen_t address_for(int family, const uint8_t *peer, struct sockaddr_st
 }
 
 BxStr *bx_udp_peer_address(const BxStr *peer) {
-    char text[INET6_ADDRSTRLEN] = "";
-    const struct in6_addr *a = (const struct in6_addr *)(const void *)peer->data;
+    char text[ADDRESS_TEXT] = "";
     if (peer->len == PEER_BYTES) {
         struct in6_addr v6;
-        memcpy(&v6, a, sizeof v6);
+        uint32_t card;
+        memcpy(&v6, peer->data, sizeof v6);
+        memcpy(&card, peer->data + 18, sizeof card);
         if (IN6_IS_ADDR_V4MAPPED(&v6)) inet_ntop(AF_INET, peer->data + 12, text, sizeof text);
-        else inet_ntop(AF_INET6, &v6, text, sizeof text);
+        else bx_ipv6_text(&v6, card, text, sizeof text);
     }
     return bx_str_from(text, (int64_t)strlen(text));
 }
@@ -239,11 +243,13 @@ static int shared(int fd) {
 }
 
 static int join_group(int fd, const struct sockaddr_storage *group) {
+    // (`ff02::fb%en0` joins on that card; without one, the system chooses.)
     if (group->ss_family == AF_INET) {
         struct ip_mreq m = {.imr_multiaddr = ((const struct sockaddr_in *)group)->sin_addr};
         return setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &m, sizeof m);
     }
-    struct ipv6_mreq m = {.ipv6mr_multiaddr = ((const struct sockaddr_in6 *)group)->sin6_addr};
+    struct ipv6_mreq m = {.ipv6mr_multiaddr = ((const struct sockaddr_in6 *)group)->sin6_addr,
+                          .ipv6mr_interface = ((const struct sockaddr_in6 *)group)->sin6_scope_id};
     return setsockopt(fd, IPPROTO_IPV6, IPV6_JOIN_GROUP, &m, sizeof m);
 }
 
@@ -358,7 +364,7 @@ static int64_t send_it(int64_t h, const BxStr *peer, const BxStr *data) {
         int64_t node = -1, port = 0;
         if (peer) {
             BxStr *address = bx_udp_peer_address(peer);
-            char text[INET6_ADDRSTRLEN];
+            char text[ADDRESS_TEXT];
             snprintf(text, sizeof text, "%.*s", (int)address->len, address->data);
             bx_release(address);
             port = bx_udp_peer_port(peer);

@@ -11,6 +11,7 @@
 //
 // scheme: "http", "https" or "any"; port: 0 for any; path: "-" for any.
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <string.h>
 #include <strings.h>
@@ -160,6 +161,37 @@ int bx_addr_public(const struct sockaddr *a) {
         return public_v6(v6.sin6_addr.s6_addr);
     }
     return 0;
+}
+
+/*
+  "fe80::1%en0" as an address and the number of its network card: every card
+  has its own fe80:: network, so these addresses say which. 0 when it isn't
+  an IPv6 address, or this computer has no such card. (Linux's inet_pton
+  refuses the card; macOS's gives it back inside the address.)
+*/
+int bx_ipv6(const char *text, struct in6_addr *out, uint32_t *card) {
+    char bare[INET6_ADDRSTRLEN];
+    const char *name = strchr(text, '%');
+    size_t n = name ? (size_t)(name - text) : strlen(text);
+    *card = 0;
+    if (n >= sizeof bare) return 0;
+    memcpy(bare, text, n);
+    bare[n] = 0;
+    if (inet_pton(AF_INET6, bare, out) != 1) return 0;
+    if (!name) return 1;
+    *card = if_nametoindex(++name);
+    if (!*card && *name && strspn(name, "0123456789") == strlen(name)) *card = (uint32_t)strtoul(name, NULL, 10);
+    return *card != 0;
+}
+
+// The text of an IPv6 address, with its card when it needs one.
+void bx_ipv6_text(const struct in6_addr *a, uint32_t card, char *out, size_t cap) {
+    char name[IF_NAMESIZE];
+    inet_ntop(AF_INET6, a, out, (socklen_t)cap);
+    size_t n = strlen(out);
+    if (!card || !(IN6_IS_ADDR_LINKLOCAL(a) || IN6_IS_ADDR_MC_LINKLOCAL(a))) return;
+    if (if_indextoname(card, name)) snprintf(out + n, cap - n, "%%%s", name);
+    else snprintf(out + n, cap - n, "%%%u", card);
 }
 
 // net.is_public: `text` as an address; false when it isn't one.

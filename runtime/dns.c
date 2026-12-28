@@ -30,6 +30,8 @@
 int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, socklen_t *lens, int max,
                   const char **why);
 
+int bx_ipv6(const char *text, struct in6_addr *out, uint32_t *card); // hosts.c
+
 static int add_numeric(const char *host, int port, struct sockaddr_storage *out, socklen_t *len) {
     struct sockaddr_in *a4 = (struct sockaddr_in *)out;
     struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)out;
@@ -40,8 +42,10 @@ static int add_numeric(const char *host, int port, struct sockaddr_storage *out,
         *len = sizeof *a4;
         return 1;
     }
-    if (inet_pton(AF_INET6, host, &a6->sin6_addr) == 1) {
+    uint32_t card;
+    if (bx_ipv6(host, &a6->sin6_addr, &card)) {
         a6->sin6_family = AF_INET6;
+        a6->sin6_scope_id = card;
         a6->sin6_port = htons((uint16_t)port);
         *len = sizeof *a6;
         return 1;
