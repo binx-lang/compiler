@@ -319,5 +319,6 @@ Change your code and run it again, and each line says how it moved since the las
 - **Tests run in parallel**, one per CPU core, so the whole suite takes about as long as the slowest few tests.
 - **Each test file is compiled once,** with a `fn main()` added at its end that runs the test it's asked for. Line numbers in messages are the ones in your file.
 - **Time limit:** a test still running after 10 seconds is stopped and reported as failed. Change it with `--timeout`.
+- **Nothing is left running:** if `binx test` itself is stopped, even by `kill -9`, the test it was running ends too. The same goes for `binx run`, `bench`, `watch` and `profile`.
 
 Folders named `target` and `node_modules`, and hidden folders, are skipped when looking for test files.

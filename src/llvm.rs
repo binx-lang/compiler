@@ -231,7 +231,9 @@ pub fn leaf(f: &Func, chk: &Checked) -> bool {
 
 /// Does `e` call a function of the program, or of the runtime?
 fn calls_any(e: &Expr, chk: &Checked) -> bool {
-    if matches!(chk.callees[e.id], Some(Callee::Func { .. })) {
+    // (A constant is a read of its place, not a call.)
+    if matches!(&chk.callees[e.id], Some(Callee::Func { sym, .. }) if !crate::consts::is_hidden(sym))
+    {
         return true;
     }
     let found = std::cell::Cell::new(false);
@@ -377,6 +379,13 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     fn var(&self, name: &str) -> Option<Var> {
+        // Tables are there in every function (tables.rs).
+        if crate::tables::is_list(name) {
+            return Some(Var::ParamList);
+        }
+        if crate::tables::is_text(name) {
+            return Some(Var::ParamStr);
+        }
         self.scopes.iter().rev().find_map(|s| s.get(name)).copied()
     }
 
@@ -2539,6 +2548,7 @@ pub fn generate(
     sm: &SourceMap,
     set: &HashSet<String>,
     outl: &crate::outline::Outlines,
+    tables: Option<&HashMap<String, crate::tables::Table>>,
     opt: &Options,
 ) -> String {
     let rec = recursive(prog, chk, set);
@@ -2598,6 +2608,7 @@ pub fn generate(
             consts: &consts,
             pbits: &pbits,
             list_lens: &list_lens,
+            tables,
             bits: HashMap::new(),
             proofs: true,
             env,
@@ -2754,6 +2765,46 @@ impl Globals {
         self.strings.insert(s.to_string(), name.clone());
         name
     }
+
+    /// A constant table, laid out as the runtime does (BxList and BxStr in
+    /// runtime/bx.h) and never counted; returns its global name.
+    fn table(&mut self, name: &str, t: &crate::tables::Table) -> String {
+        use crate::tables::Table;
+        if let Some(n) = self.strings.get(name) {
+            return n.clone();
+        }
+        let global = format!("@.{}", name.trim_start_matches('$'));
+        let bytes = |b: &[u8]| -> String { b.iter().map(|b| format!("\\{b:02X}")).collect() };
+        let (n, items) = match t {
+            Table::Text(s) => {
+                let _ = writeln!(
+                    self.text,
+                    "{global} = private unnamed_addr constant {{ i64, ptr, i64, [{} x i8] }} \
+                     {{ i64 -1, ptr null, i64 {}, [{0} x i8] c\"{}\\00\" }}, align 8",
+                    s.len() + 1,
+                    s.len(),
+                    bytes(s.as_bytes())
+                );
+                self.strings.insert(name.to_string(), global.clone());
+                return global;
+            }
+            Table::Ints(w) | Table::Floats(w) => {
+                let w: Vec<String> = w.iter().map(|n| format!("i64 {n}")).collect();
+                (w.len(), format!("[{} x i64] [{}]", w.len(), w.join(", ")))
+            }
+            Table::Bools(b) | Table::Bytes(b) => {
+                (b.len(), format!("[{} x i8] c\"{}\"", b.len(), bytes(b)))
+            }
+        };
+        let _ = writeln!(
+            self.text,
+            "{global}.items = private unnamed_addr constant {items}, align 8\n\
+             {global} = private unnamed_addr constant {{ i64, ptr, i64, i64, ptr }} \
+             {{ i64 -1, ptr null, i64 {n}, i64 {n}, ptr {global}.items }}, align 8"
+        );
+        self.strings.insert(name.to_string(), global.clone());
+        global
+    }
 }
 
 /// A value in the generated code: its LLVM operand and what it holds.
@@ -2776,6 +2827,8 @@ struct Fg<'a> {
     /// (a list literal, or a `let` bound to one): a parameter can't be
     /// changed, so its length is known throughout the function.
     list_lens: &'a HashMap<(String, usize), i64>,
+    /// The program's constant tables, by name (tables.rs).
+    tables: Option<&'a HashMap<String, crate::tables::Table>>,
     /// The current function's variables: bits their values can need (see `value_bits`).
     bits: HashMap<String, u32>,
     /// Whether `bits` may count on nothing overflowing (not in an
@@ -3053,6 +3106,30 @@ impl Fg<'_> {
                 }
             }
             self.scopes[0].insert(p.name.clone(), (a, *k));
+        }
+        // The constant tables it reads: like parameters that are always the
+        // same.
+        for name in crate::tables::used(&f.body) {
+            let table = &self.tables.expect("named by tables.rs")[&name];
+            let k = match table {
+                crate::tables::Table::Text(_) => K::Str,
+                crate::tables::Table::Ints(_) => K::List(Item::Int),
+                crate::tables::Table::Floats(_) => K::List(Item::Float),
+                crate::tables::Table::Bools(_) => K::List(Item::Bool),
+                crate::tables::Table::Bytes(_) => K::List(Item::Byte),
+            };
+            let v = V(self.globals.table(&name, table), Some(k));
+            let a = self.alloca(k);
+            self.store_var(&a, k, &v);
+            if k == K::Str {
+                let la = self.alloca(K::Int);
+                let len = self.raw_header(&v, 16, "i64");
+                self.ins(format!("store i64 {len}, ptr {la}"));
+                self.str_lens.insert(a.clone(), la);
+            } else {
+                self.shadow_init(&a, &v.0);
+            }
+            self.scopes[0].insert(name, (a, k));
         }
         let v = self.block(&f.body, ret.is_some());
         if let (Some(env), false) = (self.env.clone(), self.terminated) {

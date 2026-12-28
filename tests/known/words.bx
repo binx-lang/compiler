@@ -1,0 +1,118 @@
+// Which arms of a `match` stay in the program: see tests/known.rs, which
+// looks for each text in what's built.
+
+enum City {
+  Montreal = "montreal"
+  Laval = "laval"
+  Gatineau = "gatineau"
+  Quebec = "quebec"
+}
+
+fn slogan(c: City) -> String {
+  match c {
+    Montreal -> "stays: the bagels of Montreal"
+    Laval -> "stays: the parks of Laval"
+    Gatineau -> "goes: the bridges of Gatineau"
+    Quebec -> "goes: the walls of Quebec"
+  }
+}
+
+// Hands its own parameter on.
+fn shout(c: City) -> String {
+  "{slogan(c)}!"
+}
+
+// What's in an arm that goes counts for nothing either.
+fn only_quebec() -> String {
+  "goes: called from a dead arm"
+}
+
+fn note(c: City) -> String {
+  match c {
+    Quebec -> only_quebec()
+    Montreal, Laval -> "stays: known"
+    _ -> "goes: nobody is left for it"
+  }
+}
+
+// `other` is given another value, so nothing is known about it.
+fn renamed(c: City) -> String {
+  if true {
+    let c = City.from("quebec") ?? Laval
+    return match c {
+      Quebec -> "stays: another value under the same name"
+      _ -> "stays: the rest of them"
+    }
+  }
+  "never"
+}
+
+// Used as a value: it can be called with anything.
+fn as_value(c: City) -> String {
+  match c {
+    Gatineau -> "stays: a function kept in a variable"
+    _ -> "stays: its other cases"
+  }
+}
+
+// The second call comes with a value that's read while it runs.
+fn read(c: City) -> String {
+  match c {
+    Quebec -> "stays: read while it runs"
+    _ -> "stays: whatever else was read"
+  }
+}
+
+// Calls itself with a case that nobody else gives.
+fn turns(c: City, n: Int) -> String {
+  if n == 0 {
+    return match c {
+      Montreal -> "stays: the first turn"
+      Gatineau -> "stays: given by the function itself"
+      _ -> "goes: no turn gives it"
+    }
+  }
+  turns(Gatineau, n - 1)
+}
+
+type Shop {
+  name: String
+
+  fn line(self, c: City) -> String {
+    match c {
+      Laval -> "stays: {self.name} of Laval"
+      _ -> "goes: any other shop"
+    }
+  }
+}
+
+fn told(c: City, out: Channel[String]) {
+  match c {
+    Montreal -> out.send("stays: from a process")
+    _ -> out.send("goes: from no process")
+  }
+}
+
+fn main() {
+  print(shout(Montreal))
+  print(shout(Laval))
+  print(note(Montreal))
+  print(note(Laval))
+  print(renamed(Montreal))
+
+  let f = as_value
+  print(f(Gatineau))
+
+  print(read(Montreal))
+  for text in ["quebec", "laval"] {
+    print(read(City.from(text) ?? Laval))
+  }
+
+  print(turns(Montreal, 0))
+  print(turns(Montreal, 2))
+  print(Shop("The shop").line(Laval))
+
+  let out: Channel[String] = channel()
+  spawn told(Montreal, out)
+  print(out.receive() ?? "nothing")
+}

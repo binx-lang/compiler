@@ -12,6 +12,7 @@ mod behaviour;
 mod bench;
 mod calc;
 mod check;
+mod child;
 mod closures;
 mod codegen;
 mod consts;
@@ -35,8 +36,10 @@ mod imports;
 mod interfaces;
 mod interp;
 mod interp_http;
+mod interp_table;
 mod jsonv;
 mod kits;
+mod known;
 mod lexer;
 mod lists;
 mod llvm;
@@ -69,6 +72,7 @@ mod signing;
 mod skills;
 mod sql;
 mod stdlib;
+mod tables;
 mod tags;
 mod takes;
 mod target;
@@ -140,6 +144,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("float.c", include_str!("../runtime/float.c")),
     ("decimal.c", include_str!("../runtime/decimal.c")),
     ("map.c", include_str!("../runtime/map.c")),
+    ("table.c", include_str!("../runtime/table.c")),
     ("list.c", include_str!("../runtime/list.c")),
     ("fs.c", include_str!("../runtime/fs.c")),
     ("deflate.c", include_str!("../runtime/deflate.c")),
@@ -1143,6 +1148,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     // constant as run when something asks for it.
     if !opts.coverage {
         consts::inline(&mut prog, &checked);
+        known::cases(&mut prog, &checked);
         reachable_only(&mut prog, &checked);
     }
     let std_names: Vec<&str> = STD.iter().map(|(n, _)| *n).collect();
@@ -1152,14 +1158,21 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0")
         && ir_compiler().is_some()
         && !opts.coverage;
+    // Constant tables are data in LLVM's code (tables.rs).
+    let tables = if use_llvm {
+        tables::name(&prog, &checked)
+    } else {
+        None
+    };
+    let quick = tables.as_ref().map_or(&prog, |t| &t.prog);
     let compute = if use_llvm {
-        llvm::compute_functions(&prog, &checked, opts.unchecked, &std_names)
+        llvm::compute_functions(quick, &checked, opts.unchecked, &std_names)
     } else {
         HashSet::new()
     };
     // Loops that only compute, in the other functions: LLVM compiles them too.
     let outlined = if use_llvm {
-        llvm::outlines(&prog, &checked, &compute)
+        llvm::outlines(quick, &checked, &compute)
     } else {
         outline::Outlines::default()
     };
@@ -1219,7 +1232,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             c_overflow: opts.like_c,
             std_modules: &std_names,
         };
-        let ir = llvm::generate(&prog, &checked, &sm, &compute, &outlined, &o);
+        let known = tables.as_ref().map(|t| &t.all);
+        let ir = llvm::generate(quick, &checked, &sm, &compute, &outlined, known, &o);
         if opts.profiling {
             // Leaf functions too, so a sample in one finds its caller.
             ir.replace(
@@ -3692,11 +3706,7 @@ extern "C" fn leave_to_program(_: i32) {}
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
-    #[cfg(target_os = "linux")]
-    fn getppid() -> i32;
     fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
-    #[cfg(target_os = "linux")]
-    fn prctl(option: i32, ...) -> i32;
 }
 
 /*
@@ -3707,8 +3717,8 @@ extern "C" {
   systemd or a CI time limit) goes on to the program, which can then finish
   its work as it would on its own. INT, QUIT and HUP from the terminal
   reach the program directly (it shares the terminal), so binx only waits
-  for it, instead of leaving it running, or passing them twice. On Linux,
-  the program also gets TERM if binx itself is killed outright.
+  for it, instead of leaving it running, or passing them twice. The program
+  also gets TERM if binx itself is killed outright (child.rs).
 */
 fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
     use std::os::unix::process::ExitStatusExt;
@@ -3718,21 +3728,7 @@ fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
     const SIGTERM: i32 = 15;
     let mut cmd = Command::new(exe);
     cmd.arg0(name).args(args);
-    #[cfg(target_os = "linux")]
-    {
-        let parent = std::process::id() as i32;
-        unsafe {
-            cmd.pre_exec(move || {
-                // PR_SET_PDEATHSIG: TERM when binx goes. Had it gone
-                // already, the program stops at once.
-                prctl(1, SIGTERM);
-                if getppid() != parent {
-                    return Err(std::io::Error::other("binx run stopped"));
-                }
-                Ok(())
-            });
-        }
-    }
+    child::ends_with_binx(&mut cmd, child::End::Asked);
     // Handlers, not "ignore": an ignored signal would stay ignored in the
     // program too.
     unsafe {

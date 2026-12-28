@@ -107,21 +107,21 @@ impl Drop for MapV {
 }
 
 /// A Map key: an Int or a String.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum MKey {
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MKey {
     I(i64),
     S(Rc<str>),
 }
 
 impl MKey {
-    fn of(v: &V) -> MKey {
+    pub fn of(v: &V) -> MKey {
         match v {
             V::Int(n) => MKey::I(*n),
             V::Str(s) => MKey::S(s.clone()),
             _ => unreachable!("checked: Map keys are Int or String"),
         }
     }
-    fn value(&self) -> V {
+    pub fn value(&self) -> V {
         match self {
             MKey::I(n) => V::Int(*n),
             MKey::S(s) => V::Str(s.clone()),
@@ -298,6 +298,8 @@ enum Native {
     Http(String),
     /// An `extern fn` of std/math.bx.
     Math(String),
+    /// An `extern fn` of std/shared.bx (src/interp_table.rs).
+    Table(String),
     /// An `extern fn` of std/process.bx.
     Proc(String),
     /// An `extern fn` of this module: not available here.
@@ -1281,6 +1283,10 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
             Some(Native::Http(f.name.clone()))
         } else if f.is_extern && f.module == "math" {
             Some(Native::Math(f.name.clone()))
+        } else if f.is_extern && f.module == "shared" {
+            Some(Native::Table(
+                f.name.split('[').next().unwrap_or("").to_string(),
+            ))
         } else if f.is_extern && f.module == "process" {
             Some(Native::Proc(f.name.clone()))
         } else if f.is_extern {
@@ -1433,6 +1439,8 @@ pub struct Vm {
     /// Normal processes run since a low-priority one last did (as the runtime).
     lo_wait: u32,
     chans: Vec<Chan>,
+    /// Shared tables, by the channel each hangs on.
+    tables: HashMap<usize, crate::interp_table::Table>,
     /// (wake time, process), unordered.
     sleepers: Vec<(i64, usize)>,
     /// `receive_within` waits: (deadline, process, channel), unordered.
@@ -1529,6 +1537,7 @@ impl Vm {
             ready: VecDeque::from([0]),
             lo_wait: 0,
             chans: Vec::new(),
+            tables: HashMap::new(),
             sleepers: Vec::new(),
             timers: Vec::new(),
             named: HashMap::new(),
@@ -1963,6 +1972,21 @@ impl Vm {
                     _ => unreachable!("math {name}"),
                 };
                 self.procs[pid].as_mut().unwrap().stack.push(r);
+                Ok(Stop::Go)
+            }
+            Some(Native::Table(name)) => {
+                let v = if name == "bx_table_new" {
+                    let c = self.new_chan();
+                    self.tables.insert(c, Default::default());
+                    V::Chan(c)
+                } else {
+                    let Some(V::Chan(c)) = args.first() else {
+                        unreachable!("checked: a table's channel")
+                    };
+                    let now = (self.now)();
+                    self.tables.get_mut(c).expect("made by shared.table").call(name, &args, now)
+                };
+                self.procs[pid].as_mut().unwrap().stack.push(v);
                 Ok(Stop::Go)
             }
             Some(Native::Math(name)) => {

@@ -87,7 +87,7 @@ pub fn inline(prog: &mut Program, chk: &Checked) {
 
 /// A constant's value as a literal, if it's simple: numbers, text without
 /// parts, true/false, and Int arithmetic that can't fail.
-fn value(e: &Expr, bodies: &HashMap<String, &Expr>, chk: &Checked) -> Option<ExprKind> {
+pub fn value(e: &Expr, bodies: &HashMap<String, &Expr>, chk: &Checked) -> Option<ExprKind> {
     let int = |e: &Expr| match value(e, bodies, chk) {
         Some(ExprKind::Int(v)) => Some(v),
         _ => None,

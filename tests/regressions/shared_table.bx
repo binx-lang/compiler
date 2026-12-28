@@ -1,0 +1,123 @@
+// std/shared.bx: a table every process reads and writes without a message.
+import shared
+import time
+
+type Order {
+  id: Int
+  lines: List[String]
+}
+
+enum State {
+  Paid = "paid"
+  Sent = "sent"
+}
+
+fn count(visits: shared.Table[String, Int], page: String, done: Channel[Bool]) {
+  for _ in 0..500 {
+    visits.update(page, fn(n) => (n ?? 0) + 1)
+  }
+  done.send(true)
+}
+
+fn first(t: shared.Table[Int, Int], me: Int, won: Channel[Int]) {
+  won.send(t.add(1, me) ? 1 : 0)
+}
+
+fn lines(o: Order?) -> String {
+  match o {
+    some(x) -> "{x.id}: {x.lines.join(", ")}"
+    none -> "none"
+  }
+}
+
+fn main() {
+  // Nothing is there before the first write.
+  let prices: shared.Table[String, Int] = shared.table()
+  print("{prices.get("latte") ?? -1} {prices.has("latte")} {prices.len()} {prices.forget("latte")} {prices.clean()}")
+
+  // A key is its text, wherever the text came from.
+  for i in 0..300 {
+    prices.put("item {i}", i)
+  }
+  var sum = 0
+  for i in 0..300 {
+    sum += prices.get("item {i}") ?? -1_000
+  }
+  print("{prices.len()} {sum} {prices.keys().len()} {prices.get("item 300") ?? -1}")
+
+  // What comes out is a copy: changing it changes nothing in the table.
+  let orders: shared.Table[Int, Order] = shared.table()
+  orders.put(1, Order(1, ["latte"]))
+  match orders.get(1) {
+    some(o) -> {
+      var mine = o
+      mine.lines.push("croissant")
+      print(lines(mine))
+    }
+    none -> {}
+  }
+  print(lines(orders.get(1)))
+  print(lines(orders.get(2)))
+
+  // Values of every kind.
+  let names: shared.Table[Int, String] = shared.table()
+  names.put(1, "Zoé")
+  let rates: shared.Table[Int, Decimal] = shared.table()
+  rates.put(1, 9.975)
+  let states: shared.Table[Int, State] = shared.table()
+  states.put(1, Sent)
+  let open: shared.Table[Int, Bool] = shared.table()
+  open.put(1, false)
+  let temps: shared.Table[Int, Float] = shared.table()
+  temps.put(1, 0.0)
+  print("{names.get(1) ?? ""} {rates.get(1) ?? 0.0} {states.get(1) ?? Paid} {open.get(1) ?? true} {temps.get(1) ?? 1.0}")
+
+  // Eight processes count on two pages, and no visit is lost.
+  let visits: shared.Table[String, Int] = shared.table()
+  let done: Channel[Bool] = channel()
+  for i in 0..8 {
+    spawn count(visits, "/page/{i % 2}", done)
+  }
+  for _ in 0..8 {
+    let _ = done.receive()
+  }
+  print("{visits.get("/page/0") ?? 0} {visits.get("/page/1") ?? 0}")
+
+  // Of several that add the same key, one does.
+  let seats: shared.Table[Int, Int] = shared.table()
+  let won: Channel[Int] = channel()
+  for i in 0..10 {
+    spawn first(seats, i, won)
+  }
+  var winners = 0
+  for _ in 0..10 {
+    winners += won.receive() ?? 0
+  }
+  print("{winners} added")
+
+  // Taking out: by `pull`, `forget`, an `update` that gives nothing, `clear`.
+  print("{prices.pull("item 7") ?? -1} {prices.pull("item 7") ?? -1}")
+  print("{prices.forget("item 8")} {prices.forget("item 8")}")
+  print("{prices.update("item 9", fn(_n) => none) ?? -1} {prices.has("item 9")}")
+  print("{prices.update("nobody", fn(_n) => none) ?? -1} {prices.len()}")
+  prices.clear()
+  print("{prices.len()} {prices.has("item 10")}")
+
+  // Reads are counted; `peek` and `has` aren't reads.
+  prices.put("latte", 525)
+  let _ = prices.get("latte")
+  let _ = prices.get("latte")
+  let _ = prices.peek("latte")
+  print("{prices.reads_of("latte")} {prices.reads_of("latte")} {prices.reads_of("tea")}")
+  print("{orders.reads().hits} {orders.reads().misses}")
+
+  // Entries that end: at a time, or when nobody reads them.
+  prices.put_for("special", 495, 400)
+  prices.put_with("rare", 900, shared.Life(idle: 400))
+  prices.put_with("both", 1, shared.Life(ms: 60_000, idle: 60_000))
+  print("{prices.get("special") ?? -1} {prices.get("rare") ?? -1} {prices.get("both") ?? -1}")
+  time.sleep(700)
+  print("{prices.get("special") ?? -1} {prices.get("rare") ?? -1} {prices.get("both") ?? -1} {prices.len()} {prices.keys().len()}")
+  print("{prices.add("special", 500)} {prices.get("special") ?? -1}")
+  print("{prices.clean()} {prices.clean()} {prices.len()}")
+}

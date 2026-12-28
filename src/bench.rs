@@ -250,7 +250,9 @@ fn load(path: &Path) -> HashMap<String, f64> {
 
 /// Runs benchmark `index` of a compiled file: its output, or why it failed.
 fn run_one(exe: &Path, index: usize) -> Result<String, String> {
-    let mut child = Command::new(exe)
+    let mut cmd = Command::new(exe);
+    crate::child::ends_with_binx(&mut cmd, crate::child::End::AtOnce);
+    let mut child = cmd
         .env("BINX_TEST", index.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

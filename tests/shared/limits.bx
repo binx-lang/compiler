@@ -1,0 +1,47 @@
+// What is in a table is nobody's memory: a process writes far more than its
+// limit over one key, and another takes it all out, without being stopped.
+import process
+import shared
+
+fn page(n: Int) -> List[Int] {
+  var xs: List[Int] = []
+  for _ in 0..20_000 {
+    xs.push(n)
+  }
+  xs
+}
+
+fn write(t: shared.Table[Int, List[Int]], keys: Int) {
+  process.limit_memory("4MB")
+  for i in 0..400 {
+    t.put(i % keys, page(i))
+  }
+}
+
+fn empty(t: shared.Table[Int, List[Int]]) {
+  process.limit_memory("4MB")
+  t.clear()
+  var kept: List[List[Int]] = []
+  for i in 0..100 {
+    kept.push(page(i)) // 16 MB: this is its own, so it's stopped
+  }
+  print("not stopped: {kept.len()}")
+}
+
+fn end(p: Process) -> String {
+  match p.wait() {
+    Finished -> "finished"
+    Crashed(_m) -> "stopped"
+    Stopped(_m) -> "stopped"
+  }
+}
+
+fn main() {
+  let t: shared.Table[Int, List[Int]] = shared.table()
+  let one = spawn write(t, 1)
+  print("one key: {end(one)}")
+  let many = spawn write(t, 100)
+  print("a hundred keys: {end(many)}, {t.len()}")
+  let reader = spawn empty(t)
+  print("emptied, then its own: {end(reader)}, {t.len()}")
+}

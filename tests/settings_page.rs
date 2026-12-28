@@ -106,6 +106,7 @@ fn every_environment_variable_is_on_the_settings_page() {
         "BINX_RECORD",
         "BINX_SELF_UPDATE_ANY",
         "BINX_OWNER_PROVE",
+        "BINX_PARENT",
         "CI",
     ];
     let mut missing = Vec::new();

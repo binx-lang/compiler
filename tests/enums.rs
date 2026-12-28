@@ -142,5 +142,9 @@ fn what_isnt_used_isnt_there() {
         app.windows(13).any(|w| w == b"it is pending")
     };
     assert!(!has("name(Paid)"));
-    assert!(has("name(Paid), Paid"));
+    // One text is used, and it's another case's (src/known.rs).
+    assert!(!has("name(Paid), Paid"));
+    assert!(has("name(Paid), Pending"));
+    // Which case it is, only the running program knows.
+    assert!(has("[Paid, Pending][name(Paid).len()]"));
 }

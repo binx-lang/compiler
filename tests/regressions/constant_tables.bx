@@ -1,0 +1,124 @@
+// Constants that quick code reads: LLVM has its own copy of each (src/tables.rs).
+// Every kind of item, every way to read one, and the same answers everywhere.
+
+import json
+
+let DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+let SAME_DAYS = DAYS
+let RATES = [0.5, 1.25, -2.0, 1e300]
+let FLAGS = [true, false, true]
+let CODES: List[Byte] = [0, 7, 255]
+let EDGES = [-9223372036854775807, 9223372036854775807, 60 * 60, -1]
+let NOTHING: List[Int] = []
+let HEX = "0123456789abcdef"
+let ACCENTS = "é\"\\\n\{"
+let NAMES = ["Montreal", "Laval"]
+
+fn sum(xs: List[Int]) -> Int {
+  var n = 0
+  for x in xs {
+    n += x
+  }
+  n
+}
+
+// Read by index, by `len`, gone through, and handed to another function.
+fn days() -> Int {
+  var n = 0
+  for i in 0..DAYS.len() {
+    n += DAYS[i] * (i + 1)
+  }
+  for d in SAME_DAYS {
+    n += d
+  }
+  n + sum(DAYS) + sum(SAME_DAYS) + sum(NOTHING) + NOTHING.len()
+}
+
+fn rates(times: Int) -> Float {
+  var x = 0.0
+  for i in 0..times {
+    if FLAGS[i % 3] {
+      x += RATES[i & 1]
+    }
+  }
+  x + RATES[2]
+}
+
+fn codes() -> Int {
+  var n = 0
+  for c in CODES {
+    n = n * 256 + c
+  }
+  n * CODES.len()
+}
+
+fn edges() -> Int {
+  var n = 0
+  for i in 0..2 {
+    n += EDGES[i]
+  }
+  n + EDGES[2] + EDGES[3]
+}
+
+// A text by its bytes, as a constant, written in place, and handed on.
+fn spread(s: String) -> Int {
+  var n = 0
+  for i in 0..s.len() {
+    n = (n * 31 + s.byte(i)) & 1048575
+  }
+  n
+}
+
+fn texts() -> Int {
+  var n = 0
+  for i in 0..HEX.len() {
+    n += HEX.byte(i) * "ab".byte(i & 1)
+  }
+  n + spread(ACCENTS) + spread("") + spread("Montréal")
+}
+
+// A copy of a constant is changed; the constant never is.
+fn copied() -> Int {
+  var mine = DAYS
+  for i in 0..mine.len() {
+    mine[i] = mine[i] + 1
+  }
+  mine.push(100)
+  sum(mine) - sum(DAYS)
+}
+
+// A name of its own that a constant can't be mistaken for.
+fn around(times: Int) -> String {
+  var words = ""
+  for t in 0..times {
+    var n = 0
+    for i in 0..12 {
+      n += DAYS[i] * t
+    }
+    words = "{words} {n} {NAMES[t % 2]}"
+  }
+  words
+}
+
+fn past(i: Int) -> Int {
+  var n = 0
+  for k in 0..i {
+    n += DAYS[k + 1]
+  }
+  n
+}
+
+fn main() {
+  print(days(), " ", rates(7), " ", codes(), " ", edges())
+  print(texts(), " ", copied(), " ", copied())
+  print(around(3))
+  print(DAYS.len(), " ", json.encode(DAYS), " ", json.encode(FLAGS))
+
+  let ended: Channel[Int] = channel(1)
+  spawn try(ended)
+  print(ended.receive() ?? 0)
+}
+
+fn try(ended: Channel[Int]) {
+  ended.send(past(11))
+}

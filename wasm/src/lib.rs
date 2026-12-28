@@ -49,6 +49,8 @@ mod marks;
 mod interp;
 #[path = "../../src/interp_http.rs"]
 mod interp_http;
+#[path = "../../src/interp_table.rs"]
+mod interp_table;
 #[path = "../../src/lexer.rs"]
 mod lexer;
 #[path = "../../src/lists.rs"]

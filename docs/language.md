@@ -272,6 +272,7 @@ fn main() {
 - **No `var` outside functions.** BinX runs many processes at once, and one value they all change would be a data race. For a value that changes, give it one owner: a process, or `process.put` for values that follow the work (see [concurrency.md](concurrency.md)).
 - **A constant's name can't be reused** for a variable, parameter or loop variable in the same file: `MAX` always means the constant. The compiler says so if you try.
 - **Constants cost nothing:** the compiler writes a number, a text or `true`/`false` in each place that uses it. A list, a map or a value of your own type is made once, at its first use, and every process reads the same one.
+- **A table is as quick as its numbers:** a function that looks things up in a constant list of numbers (`DAYS[month]`), or in the bytes of a text (`"0123456789".byte(n)`), gets the fastest code, where the compiler knows each item and the length. So a check that the index is inside the list often disappears.
 - By convention, constants are written in capitals: `MAX_LINES`, `DEFAULT_CITY`.
 
 ## Functions
@@ -527,6 +528,8 @@ The text is what the enum is everywhere outside the program: in [JSON](stdlib.md
 - **An enum with a case that has fields has no text**, since the fields would be lost: write a `match` that says what each case is. `dump` shows any enum.
 
 It costs nothing in a program that doesn't use it. Where it's used, reading the text of a case is one step, and JSON with an enum is a little faster than with a `String`: nothing is escaped or copied.
+
+**A program holds only the cases it uses.** With a package that knows many languages, `inflect.language("fr")` brings the French words, and no others: the compiler follows each case written in your code through the functions it's given to, and leaves out the arms of a `match` that none of them reaches. When a case is only known while the program runs (`Locale.from(text)`), or the function is used as a value, every arm stays.
 
 ## Types and functions for any type: `[T]`
 

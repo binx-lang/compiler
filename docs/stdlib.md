@@ -1484,6 +1484,42 @@ print("{s.processes} processes alive, {s.ready} waiting for a turn, {s.memory / 
 
 Each number is exact when read; together they're a snapshot taken over a few nanoseconds, so `started - crashed - stopped` can differ from `processes - 1` by a process that is just ending. Under a seed (`binx test --seeds`, `BINX_SEED`) there is one worker and `uptime_ms` follows the virtual clock, so the numbers are the same in every run except `memory`. In the playground's interpreter, `workers` is 1 and `memory` is 0. The [`observe` package](https://github.com/binx-packages/observe) turns them into Prometheus metrics.
 
+## `shared`: a table that every process reads
+
+```binx
+import shared
+
+fn main() {
+  let prices: shared.Table[String, Int] = shared.table()
+
+  prices.put("latte", 525)
+  prices.put_for("special", 495, 60_000)
+  print("{prices.get("latte") ?? 0}")
+}
+```
+
+A `Table[K, V]` has Int or String keys and any values. Give it to a `spawn` or send it on a channel: every copy leads to the same entries. When to use one, and when a channel: [A table that every process reads](concurrency.md#a-table-that-every-process-reads). Times are in milliseconds.
+
+| | |
+|---|---|
+| `shared.table() -> Table[K, V]` | A new one, empty. Write its type where you keep it. |
+| `t.get(key) -> V?` | A copy of the value. |
+| `t.peek(key) -> V?` | The same, without counting as a read. |
+| `t.has(key) -> Bool` | Is it there? |
+| `t.put(key, value)` | Writes it, over the one that's there. |
+| `t.put_for(key, value, ms)` | The same, gone after `ms`. |
+| `t.put_with(key, value, life)` | The same, with a `shared.Life(ms: 60_000, idle: 5_000)`: gone after a minute, or when nobody has read it for 5 seconds. |
+| `t.add(key, value) -> Bool` | Writes it only if there's none. Of several processes that try at once, one gets `true`. |
+| `t.update(key, change) -> V?` | Writes what `change(value)` gives, and gives it. `change` gets `none` when there's no value, and takes the entry out by giving `none`. No other process's change is lost: `change` may be asked again. The entry then has no end. |
+| `t.pull(key) -> V?` | Takes it out, and gives it. Only one process gets it. |
+| `t.forget(key) -> Bool` | Takes it out. Was it there? |
+| `t.clear()` | Takes everything out. |
+| `t.len() -> Int` | How many there are. It looks at all of them. |
+| `t.keys() -> List[K]` | Every key, in no order. What others write meanwhile may be missing. |
+| `t.clean() -> Int` | Frees the entries that have ended, and says how many. They are never given, and each write frees a few: this frees the rest now. |
+| `t.reads_of(key) -> Int` | How often it was read since this was last asked. |
+| `t.reads() -> Reads` | Reads since the table was made: `hits` and `misses`. |
+
 ## `sim`: several machines in one test
 
 ```binx

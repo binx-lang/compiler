@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -131,4 +132,35 @@ void bx_http_drain(int64_t listener) {
     atomic_store(&http_draining, 1);
     int64_t fd = bx_fd_of(listener);
     if (fd >= 0) bx_fd_stop(fd);
+}
+
+// ---------------------------------------------------------------- with binx
+
+#ifdef __APPLE__
+static int parent_signal;
+
+static void *watch_parent(void *arg) {
+    pid_t parent = (pid_t)(intptr_t)arg;
+    // Somebody else's child now: the one that started us is gone.
+    while (getppid() == parent) usleep(500 * 1000);
+    kill(getpid(), parent_signal);
+    return NULL;
+}
+#endif
+
+// A program that `binx run` or `binx test` started ends when binx does, even
+// by `kill -9` (src/child.rs). Linux does it by itself; on macOS binx says who
+// it is in BINX_PARENT, "<pid> term" or "<pid> kill", and a thread looks.
+// The programs this one starts are not binx's: they don't see the variable.
+void bx_parent_watch(void) {
+#ifdef __APPLE__
+    const char *e = getenv("BINX_PARENT");
+    if (!e) return;
+    char *how;
+    long parent = strtol(e, &how, 10);
+    parent_signal = strcmp(how, " kill") ? SIGTERM : SIGKILL;
+    unsetenv("BINX_PARENT");
+    pthread_t t;
+    if (parent > 1 && !pthread_create(&t, NULL, watch_parent, (void *)(intptr_t)parent)) pthread_detach(t);
+#endif
 }

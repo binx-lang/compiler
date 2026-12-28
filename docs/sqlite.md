@@ -169,7 +169,7 @@ let id = db.transaction(fn(tx) -> Int! {
 })
 ```
 
-`transaction_with(mode, work)` chooses how it starts: `"deferred"` (the default: locks when first needed), `"immediate"` (takes the write lock at once, the usual choice for writes: two writers then never fail halfway with a lock conflict) or `"exclusive"`.
+`db.transaction_with("immediate", fn(tx) -> ! { ... })` chooses how it starts: `"deferred"` (the default: locks when first needed), `"immediate"` (takes the write lock at once, the usual choice for writes: two writers then never fail halfway with a lock conflict) or `"exclusive"`. They are the enum `sqlite.Begin`, so another word doesn't compile and the editor offers these. A choice that comes from a setting goes through `sqlite.Begin.from(text)`.
 
 By hand, use `begin()`, `commit()` and `rollback()`, and `in_transaction()` to know where you are. Savepoints mark a point inside a transaction to go back to:
 
