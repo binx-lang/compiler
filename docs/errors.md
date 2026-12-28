@@ -13037,7 +13037,7 @@ error: `find(1)` can fail, and `??` is only for a value that isn't there
   |
 9 |   print(find(1) ?? 0)
   |         ^^^^^^^
-  = help: let the failure pass up: change `fn main() {` to `fn main() -> ! {`; or, to go on without the value when it fails, `(find(1) catch _ { none }) ?? ...` (`catch e` names the failure, to look at it)
+  = help: let the failure pass up: write `-> !` before this function's `{`; or, to go on without the value when it fails, `(find(1) catch _ { none }) ?? ...` (`catch e` names the failure, to look at it)
 ```
 
 ### `?? none` changes nothing: `find(1)` gives none by itself when there is no value

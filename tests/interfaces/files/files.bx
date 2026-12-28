@@ -9,7 +9,8 @@ type FileCache implements Cache {
     if not fs.exists(path) {
       return none
     }
-    fs.read(path)
+    let text = fs.read(path)
+    text
   }
 
   fn put(self, key: String, value: String) -> ! {
