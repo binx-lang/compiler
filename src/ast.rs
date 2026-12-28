@@ -369,6 +369,37 @@ pub fn grouped(t: String) -> String {
 }
 
 impl TypeExpr {
+    /// `Int`, `Bool`, `Float`, `Decimal`, `String`, `Bytes` or `Byte`, whether
+    /// it's written by name or it's what a `T` stands for in the copy of a
+    /// generic function.
+    pub fn plain(&self) -> Option<crate::check::Type> {
+        use crate::check::Type;
+        match self {
+            TypeExpr::Named(n, _) => match n.as_str() {
+                "Int" => Some(Type::Int),
+                "Bool" => Some(Type::Bool),
+                "Float" => Some(Type::Float),
+                "Decimal" => Some(Type::Decimal),
+                "String" => Some(Type::Str),
+                "Bytes" => Some(Type::Bytes),
+                "Byte" => Some(Type::Byte),
+                _ => None,
+            },
+            TypeExpr::Known(t, _) => matches!(
+                t,
+                Type::Int
+                    | Type::Bool
+                    | Type::Float
+                    | Type::Decimal
+                    | Type::Str
+                    | Type::Bytes
+                    | Type::Byte
+            )
+            .then(|| t.clone()),
+            _ => None,
+        }
+    }
+
     /// The type as it would be written, built from its parts (types the
     /// compiler inferred have no source text of their own).
     pub fn written(&self) -> String {

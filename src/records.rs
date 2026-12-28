@@ -690,7 +690,7 @@ impl Lower<'_> {
         }
         let f = &self.orig[fi];
         let shape = !f.is_extern
-            && matches!(f.params.get(pi), Some(p) if matches!(&p.ty, TypeExpr::Named(t, _) if t == "Bytes"));
+            && matches!(f.params.get(pi), Some(p) if p.ty.plain() == Some(Type::Bytes));
         if !shape {
             self.can.insert((fi, pi), false);
             return false;

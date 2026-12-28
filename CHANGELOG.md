@@ -6,6 +6,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **Generic functions are as quick as ordinary ones** ([docs](docs/generics-and-interfaces.md)): the copy made for `Deque[Int]` didn't get two of the compiler's best steps. `line.first()` asked for a little memory at each call and takes 1.6 ns now instead of 10.4, and a loop in a generic function gets the fastest code.
+- **`price(id) catch _ { 0.5 }`** ([docs](docs/language.md)): the other value is read as what is caught, a Decimal, a Float or an enum's text, as after `??`. It was refused inside a text or a calculation: "Decimal and Float".
 - **A long constant text is in the program once**: a table of 56,000 letters was there twice when a fast loop read it, so the program is 49 KB smaller. One over 65,536 bytes kept its loops out of the fastest code, without a word; now up to 4 MB.
 - **Two files of one name, when only names from them are listed** ([docs](docs/language.md#using-names-without-the-module-import-shapessquare-rect)): `import x.settings.{one}` beside `import y.settings.{two}` was refused, and so was a file in a folder called like a standard module. Only writing `settings.` needs to say which.
 - **`replies.Nil` where `replies` is also a variable** says so; it said that a List has no field `Nil`.

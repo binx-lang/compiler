@@ -1890,13 +1890,10 @@ impl<'a> Gen<'a> {
             TypeExpr::Res(Some(x), _) => (x, true),
             _ => return None,
         };
-        let TypeExpr::Named(name, _) = &**x else {
-            return None;
-        };
-        let t = match name.as_str() {
-            "Int" => Type::Int,
-            "Float" => Type::Float,
-            "Bool" => Type::Bool,
+        let t = match x.plain()? {
+            t @ (Type::Int | Type::Float | Type::Bool) => t,
+            // (One byte alone is an Int.)
+            Type::Byte => Type::Int,
             _ => return None,
         };
         if !fails {

@@ -186,21 +186,18 @@ impl K {
 
     fn of_te(t: &TypeExpr) -> Option<K> {
         match t {
-            TypeExpr::Named(n, _) if n == "Int" => Some(K::Int),
-            TypeExpr::Named(n, _) if n == "Bool" => Some(K::Bool),
-            TypeExpr::Named(n, _) if n == "Float" => Some(K::Float),
-            TypeExpr::Named(n, _) if n == "Decimal" => Some(K::Dec),
-            TypeExpr::Named(n, _) if n == "String" || n == "Bytes" => Some(K::Str),
-            TypeExpr::List(i, _) if matches!(&**i, TypeExpr::Named(n, _) if n == "Byte") => {
-                Some(K::List(Item::Byte))
-            }
+            TypeExpr::List(i, _) if i.plain() == Some(Type::Byte) => Some(K::List(Item::Byte)),
             TypeExpr::List(i, _) => match K::of_te(i)? {
                 K::Int => Some(K::List(Item::Int)),
                 K::Bool => Some(K::List(Item::Bool)),
                 K::Float => Some(K::List(Item::Float)),
                 K::List(_) | K::Str | K::Dec => None,
             },
-            _ => None,
+            // (One byte alone is an Int.)
+            _ => match t.plain()? {
+                Type::Byte => Some(K::Int),
+                t => K::of_type(&t),
+            },
         }
     }
 
@@ -1573,7 +1570,7 @@ fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
         let sym = func_sym(f);
         let int_only = !opaque.contains(&sym) && !f.is_extern;
         for (i, p) in f.params.iter().enumerate() {
-            let int = matches!(&p.ty, crate::ast::TypeExpr::Named(n, _) if n == "Int");
+            let int = p.ty.plain() == Some(Type::Int);
             bits.insert((sym.clone(), i), if int && int_only { 0 } else { 64 });
         }
     }

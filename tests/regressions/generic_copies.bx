@@ -1,0 +1,126 @@
+/*
+  A copy of a generic function is as good as the same function written for
+  that type (ast.rs, `TypeExpr::plain`): it answers in registers, and its loops
+  get the fastest code. Every simple type that a `T` can stand for.
+*/
+
+type Few[T] {
+  held: List[T] = []
+
+  fn first(self) -> T? {
+    if self.held.len() == 0 {
+      return none
+    }
+    self.held[0]
+  }
+
+  fn at(self, i: Int) -> T! {
+    if i < 0 or i >= self.held.len() {
+      return NotFound("no number {i}")
+    }
+    self.held[i]
+  }
+}
+
+// A loop: LLVM's when T is a simple type.
+fn count[T](xs: List[T], x: T) -> Int {
+  var n = 0
+  for y in xs {
+    if y == x {
+      n += 1
+    }
+  }
+  n
+}
+
+fn sum[T: Number](xs: List[T], start: T) -> T {
+  var s = start
+  for x in xs {
+    s += x
+  }
+  s
+}
+
+fn most[T: Ordered](xs: List[T]) -> T? {
+  if xs.len() == 0 {
+    return none
+  }
+  var top = xs[0]
+  for x in xs {
+    if x > top {
+      top = x
+    }
+  }
+  top
+}
+
+fn turned[T](xs: List[T]) -> List[T] {
+  var out = xs
+  for i in 0..xs.len() {
+    out[xs.len() - 1 - i] = xs[i]
+  }
+  out
+}
+
+fn same[T](x: T) -> T {
+  x
+}
+
+fn numbers() {
+  let few = Few([4, 9, 4])
+  let none_yet: Few[Int] = Few()
+  print("{few.first() ?? 0} {none_yet.first() ?? -1} {count(few.held, 4)} {sum(few.held, 0)}")
+  print("{most(few.held) ?? 0} {turned([1, 2, 3])[0]} {same(7)}")
+  match few.at(5) {
+    ok(n) -> print("{n}")
+    err(e) -> print(e.message)
+  }
+  print("{few.at(1) catch _ { 0 }}")
+}
+
+fn floats() {
+  let few = Few([0.5, -2.25, 0.5])
+  let none_yet: Few[Float] = Few()
+  print("{few.first() ?? 0.0} {none_yet.first() ?? -1.5} {count(few.held, 0.5)} {sum(few.held, 0.0)}")
+  print("{most(few.held) ?? 0.0} {turned([1.5, 2.5])[0]} {same(7.25)}")
+  print("{few.at(1) catch _ { 0.0 }} {few.at(-1) catch _ { 9.5 }}")
+}
+
+fn bools() {
+  let few = Few([true, false, true])
+  let none_yet: Few[Bool] = Few()
+  print("{few.first() ?? false} {none_yet.first() ?? true} {count(few.held, true)}")
+  print("{turned([true, false])[0]} {same(true)} {few.at(1) catch _ { true }}")
+}
+
+fn decimals() {
+  let prices: List[Decimal] = [5.25, 7.10, 5.25]
+  let few = Few(prices)
+  print("{few.first() ?? 0.0} {count(prices, 5.25)} {sum(prices, 0.0)} {most(prices) ?? 0.0}")
+  print("{turned(prices)[1]} {few.at(1) catch _ { 0.0 }}")
+}
+
+fn bytes() {
+  var held: List[Byte] = []
+  held.push(200)
+  held.push(7)
+  held.push(200)
+  let few = Few(held)
+  print("{few.first() ?? 0} {count(held, 200)} {turned(held)[1]} {few.at(1) catch _ { 0 }}")
+}
+
+fn texts() {
+  let few = Few(["Laval", "Gatineau", "Laval"])
+  print("{few.first() ?? "nobody"} {count(few.held, "Laval")} {most(few.held) ?? ""} {same("ok")}")
+  let raw = Few(["a".to_bytes(), "b".to_bytes()])
+  print("{count(raw.held, "b".to_bytes())} {same("Granby".to_bytes()).len()}")
+}
+
+fn main() {
+  numbers()
+  floats()
+  bools()
+  decimals()
+  bytes()
+  texts()
+}

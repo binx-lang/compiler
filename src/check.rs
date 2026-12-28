@@ -6836,7 +6836,8 @@ impl Checker {
                     self.declare(b, *bs, Type::Struct(self.error_sid), false)?;
                 }
                 let unit = inner == Type::Unit;
-                self.num_want = num;
+                // `price(id) catch _ { 0.5 }`: a Decimal, like the price.
+                self.num_want = num.or_else(|| self.number_in(&inner));
                 let bt = self.block(body, need_value && !unit)?;
                 self.end_scope();
                 self.catches.push((e.id, unit));
