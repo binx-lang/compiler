@@ -5056,7 +5056,13 @@ impl Checker {
                     }
                 };
                 let diverges = self.types[value.id] == Type::Never;
-                self.declare_as(name, *name_span, declared, *mutable, true)?;
+                // `some(n)` beside a `some("a")`: a name in a pattern, which
+                // nobody has to use.
+                let in_pattern = matches!(&value.kind, ExprKind::Var(v) if v.starts_with(HELD));
+                if in_pattern {
+                    self.not_a_case(name, &declared, *name_span)?;
+                }
+                self.declare_as(name, *name_span, declared, *mutable, !in_pattern)?;
                 let removable = self.simple(value);
                 let known = if *mutable { None } else { self.known(value) };
                 if let Some(l) = self.scopes.last_mut().unwrap().get_mut(name) {
@@ -9259,12 +9265,12 @@ impl Checker {
         Ok(Type::Enum(eid))
     }
 
-    /// `err(NotFound)` and `some(Waiting)` read as "when it's this one", but a
-    /// name inside a pattern is a new variable: it would take every value.
+    /// `Moved(Waiting)` reads as "when it's this one", but a name inside a
+    /// case is a new variable: it would take every value.
     fn not_a_case(&self, name: &str, t: &Type, span: Span) -> R<()> {
         let error = matches!(t, Type::Struct(sid) if self.structs[*sid].name == "Error");
         let help = if error && FAILURE_KINDS.contains(&name) {
-            format!("to handle one kind of failure, write `err(e) -> match e.kind {{ {name} -> ...  _ -> ... }}`, or `catch {name} {{ ... }}` after the call")
+            format!("give the error a name and look at its kind inside: `e -> match e.kind {{ {name} -> ...  _ -> ... }}`")
         } else if matches!(t, Type::Enum(eid) if self.case_of(*eid, name, span).is_ok()) {
             format!("give the value a name and look at it inside: `x -> match x {{ {name} -> ...  _ -> ... }}`")
         } else {
@@ -9318,6 +9324,14 @@ impl Checker {
                 pats[i] = Pattern::Case(case, Vec::new());
             }
         }
+        // What a `some(...)` holds, looked at one pattern after the other.
+        let held = |e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v.starts_with(HELD));
+        let within = match &scrut.kind {
+            _ if held(scrut) => "some",
+            ExprKind::Field { base, .. } if held(base) => "err",
+            _ => "",
+        };
+        let in_some = !within.is_empty();
         let mut branches = Vec::new();
         for (i, arm) in arms.iter().enumerate() {
             let pat = &pats[i];
@@ -9377,7 +9391,10 @@ impl Checker {
                     }
                 }
             }
-            if let Some(d) = never_runs(&pats[..i], pat, arm.pat_span) {
+            if let Some(mut d) = never_runs(&pats[..i], pat, arm.pat_span) {
+                if in_some {
+                    d.help = d.help.map(|h| h.replace("`_`, which", &format!("an arm for any `{within}(...)`, which")));
+                }
                 return Err(d);
             }
             self.scopes.push(HashMap::new());
@@ -9432,15 +9449,23 @@ impl Checker {
             let missing;
             let help = match st {
                 Type::Opt(_) => "handle both `some(value) -> ...` and `none -> ...`",
+                Type::Bool if in_some => "handle both `some(true)` and `some(false)`",
                 Type::Bool => "handle both `true` and `false`",
                 Type::Enum(eid) => {
                     let as_texts = arms.iter().any(|a| matches!(a.pat, Pattern::Str(_)));
+                    let mut names = self.missing_cases(eid, &pats, as_texts);
+                    let mut rest = "_".to_string();
+                    if in_some {
+                        names.iter_mut().for_each(|n| *n = format!("{within}({n})"));
+                        rest = format!("{within}(_)");
+                    }
                     missing = format!(
-                        "add the missing case(s): {}, or `_ -> ...` for every other case",
-                        self.missing_cases(eid, &pats, as_texts).join(", ")
+                        "add the missing case(s): {}, or `{rest} -> ...` for every other case",
+                        names.join(", ")
                     );
                     &missing
                 }
+                _ if in_some => "add `some(_) -> ...` to handle every other value it can hold",
                 _ => "add `_ -> ...` to handle every other value",
             };
             return Err(

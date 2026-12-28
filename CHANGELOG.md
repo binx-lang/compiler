@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`some("a") -> ...`, `some(Paid) -> ...` and `err(NotFound) -> ...`** ([docs](docs/language.md#match)): a pattern can say what an optional holds, or which kind a failure has, and the arms below take the rest. Each needed a second `match` inside the arm.
 - **Fixed: a program went on without the `binx` that started it** ([docs](docs/testing.md#running-tests)): after a `kill -9` of `binx test`, a test in an endless loop kept a processor busy until somebody found it. What `binx run`, `test`, `bench`, `watch` and `profile` start now ends with them, on macOS too.
 - **Reading a constant table no longer slows a function down** ([docs](docs/language.md#constants-let-outside-functions)): `DAYS[i]`, or `"0123".byte(i)`, kept the whole function out of the fastest code. One that adds up the days before a month went from 13 ns to 5.5.
 - **A program holds only the enum cases it uses** ([docs](docs/language.md#an-enum-as-text)): `inflect.language("fr")` brought every language's words along, 1,221 KB, and takes 480 KB, like a call made for French alone. The arms of a `match` that no call can reach are left out.

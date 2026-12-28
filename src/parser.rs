@@ -3128,6 +3128,8 @@ impl Parser {
 
     fn arms_inside(&mut self) -> R<Vec<Arm>> {
         let mut arms = Vec::new();
+        // What each arm's `some(...)` holds, when it isn't a name.
+        let mut held = Vec::new();
         loop {
             self.skip_newlines();
             if self.eat(&Tok::RBrace) {
@@ -3143,14 +3145,15 @@ impl Parser {
             let mut pats = Vec::new();
             loop {
                 let pat_start = self.span();
-                let pat = self.pattern()?;
+                let (pat, inside) = self.pattern()?;
                 pats.push((pat, pat_start.to(self.prev_span())));
+                held.push(inside);
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
                 self.skip_newlines();
             }
-            self.several_patterns(&pats)?;
+            self.several_patterns(&pats, &held[arms.len()..])?;
             self.expect(Tok::Arrow, "after the pattern")?;
             let body = if self.at(&Tok::LBrace) {
                 let b = self.braced_block("this arm")?;
@@ -3182,12 +3185,103 @@ impl Parser {
                 });
             }
         }
-        Ok(arms)
+        Ok(self.look_inside(arms, held))
+    }
+
+    /// `some("a") -> x` and `some(b) -> y` become one `some(...)` arm, which
+    /// looks at its value with a `match` of its own; `err(NotFound) -> x` and
+    /// `err(e) -> y` one `err(...)` arm, which looks at the error's kind. So
+    /// nothing after the parser has to know that a pattern can hold another.
+    fn look_inside(&mut self, arms: Vec<Arm>, held: Vec<Option<(Pattern, Span)>>) -> Vec<Arm> {
+        if held.iter().all(|h| h.is_none()) {
+            return arms;
+        }
+        let value = format!("{HELD}{}", self.next_id);
+        let (mut out, mut inner): (Vec<Arm>, Vec<Arm>) = (Vec::new(), Vec::new());
+        let mut place = None;
+        let mut rest = None;
+        let mut error = false;
+        for (mut arm, inside) in arms.into_iter().zip(held) {
+            if arm.pat == Pattern::Wildcard {
+                rest = rest.or(Some(out.len()));
+            }
+            let name = match &arm.pat {
+                // (One after `_` stays: the checker says it never runs.)
+                Pattern::Some(name) if rest.is_none() => name.clone(),
+                Pattern::Case(n, binds) if n == "err" && rest.is_none() && binds.len() < 2 => {
+                    error = true;
+                    binds.first().cloned().unwrap_or("_".into())
+                }
+                _ => {
+                    out.push(arm);
+                    continue;
+                }
+            };
+            if place.is_none() {
+                place = Some((out.len(), arm.pat_span));
+                out.push(Arm {
+                    pat: if error {
+                        Pattern::Case("err".into(), vec![value.clone()])
+                    } else {
+                        Pattern::Some(value.clone())
+                    },
+                    pat_span: arm.pat_span,
+                    body: Vec::new(),
+                });
+            }
+            (arm.pat, arm.pat_span) = inside.unwrap_or((Pattern::Wildcard, arm.pat_span));
+            if arm.pat == Pattern::Wildcard && name != "_" {
+                let span = arm.pat_span;
+                let value = self.node(ExprKind::Var(value.clone()), span);
+                let kind = StmtKind::Let {
+                    name,
+                    name_span: span,
+                    mutable: false,
+                    ty: None,
+                    value,
+                };
+                arm.body.insert(0, Stmt { kind, span });
+            }
+            inner.push(arm);
+        }
+        let Some((at, span)) = place else {
+            return out;
+        };
+        // What the outer `_` takes, the values not named here are part of.
+        let all = inner.iter().any(|a| a.pat == Pattern::Wildcard);
+        if let (false, Some(i)) = (all, rest) {
+            let body = out[i].body.clone();
+            inner.push(Arm {
+                pat: Pattern::Wildcard,
+                pat_span: out[i].pat_span,
+                body: self.copy_of(&body),
+            });
+        }
+        let mut scrut = self.node(ExprKind::Var(value), span);
+        if error {
+            let kind = ExprKind::Field {
+                base: Box::new(scrut),
+                name: "kind".into(),
+                name_span: span,
+            };
+            scrut = self.node(kind, span);
+        }
+        let scrut = Box::new(scrut);
+        let look = self.node(ExprKind::Match { scrut, arms: inner }, span);
+        out[at].body = vec![Stmt {
+            kind: StmtKind::Expr(look),
+            span,
+        }];
+        out
     }
 
     /// Several patterns in one arm can't give names: which value would the
     /// name have?
-    fn several_patterns(&self, pats: &[(Pattern, Span)]) -> R<()> {
+    fn several_patterns(
+        &self,
+        pats: &[(Pattern, Span)],
+        held: &[Option<(Pattern, Span)>],
+    ) -> R<()> {
         if matches!(self.peek(), Tok::Pipe) {
             return Err(
                 Diag::new("several patterns are separated by commas", self.span())
@@ -3206,8 +3300,8 @@ impl Parser {
         if pats.len() < 2 {
             return Ok(());
         }
-        for (pat, at) in pats {
-            let name = match pat {
+        for ((pat, at), inside) in pats.iter().zip(held) {
+            let name = match inside.as_ref().map_or(pat, |(p, _)| p) {
                 Pattern::Some(n) if n != "_" => Some(n),
                 Pattern::Case(_, binds) => binds.iter().find(|b| *b != "_"),
                 _ => None,
@@ -3256,9 +3350,11 @@ impl Parser {
         }
     }
 
-    fn pattern(&mut self) -> R<Pattern> {
+    /// A pattern, and what's in its `some(...)` when that isn't a name.
+    fn pattern(&mut self) -> R<(Pattern, Option<(Pattern, Span)>)> {
         let t = self.advance();
-        Ok(match t.tok {
+        let mut inside = None;
+        let pat = match t.tok {
             Tok::None => Pattern::None,
             Tok::True => Pattern::Bool(true),
             Tok::False => Pattern::Bool(false),
@@ -3271,13 +3367,42 @@ impl Parser {
             Tok::Ident(n) if n == "_" => Pattern::Wildcard,
             Tok::Ident(n) if n == "some" => {
                 self.expect(Tok::LParen, "after `some`")?;
-                let (name, _) = self.ident("to bind the value")?;
+                // A name in lowercase is a new variable; anything else is
+                // what the value must be: `some("paid")`, `some(Paid)`.
+                let name = match self.peek() {
+                    Tok::Ident(n) if !n.starts_with(char::is_uppercase) => Some(n.clone()),
+                    _ => None,
+                };
+                let name = match name {
+                    Some(n) if n != "some" => {
+                        self.advance();
+                        n
+                    }
+                    _ => {
+                        let at = self.span();
+                        if matches!(self.peek(), Tok::None) || name.is_some() {
+                            return Err(Diag::new("`some(...)` always holds a value: there's no optional in it", at)
+                                .help("`none -> ...`, an arm of its own, is for when there's no value"));
+                        }
+                        let (p, _) = self.pattern()?;
+                        inside = Some((p, at.to(self.prev_span())));
+                        "_".to_string()
+                    }
+                };
                 self.expect(Tok::RParen, "to close `some(...)`")?;
                 Pattern::Some(name)
             }
             Tok::Ident(n) => {
                 let mut binds = Vec::new();
                 if self.eat(&Tok::LParen) {
+                    // `err(NotFound)`: one kind of failure.
+                    let kind = matches!(self.peek(), Tok::Ident(k) if k.starts_with(char::is_uppercase));
+                    if n == "err" && kind {
+                        let at = self.span();
+                        let (p, _) = self.pattern()?;
+                        inside = Some((p, at.to(self.prev_span())));
+                        binds.push("_".to_string());
+                    }
                     while !self.at(&Tok::RParen) {
                         let (b, _) = self.ident("to bind the case's field (or `_` to skip it)")?;
                         binds.push(b);
@@ -3293,7 +3418,8 @@ impl Parser {
                 return Err(Diag::new(format!("expected a pattern, found {}", other.describe()), t.span)
                     .help("patterns are: some(name), none, a number, a string, true, false, an enum case like Circle(r), or _ for anything else"))
             }
-        })
+        };
+        Ok((pat, inside))
     }
 }
 

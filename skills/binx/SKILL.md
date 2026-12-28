@@ -111,7 +111,9 @@ fn describe(p: Payment) -> String {
   }
 }
 
-// Several patterns with one answer: commas, and no names in them.
+// Several patterns with one answer: commas, and no names in them. `some(...)`
+// and `err(...)` can say what they hold: `some("a") ->`, `some(Paid) ->`,
+// `err(NotFound) ->`, then `some(x) ->`, `err(e) ->` for the rest.
 fn hours(day: String) -> String {
   match day {
     "sat", "sun" -> "10 to 4"

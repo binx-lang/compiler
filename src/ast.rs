@@ -606,6 +606,10 @@ pub enum Pattern {
     Case(String, Vec<String>),
 }
 
+/// How the variable starts that keeps what a `some(...)` holds while its
+/// patterns are tried (parser.rs, `look_inside`).
+pub const HELD: &str = "$held";
+
 impl Pattern {
     /// Every name the pattern binds: `n` in `some(n)`, `ok(n)`, `err(n)` and
     /// `Circle(n)` (`_` included). An analysis that follows variables by name

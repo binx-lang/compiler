@@ -382,7 +382,7 @@ them specially only in one place, so they remain usable as names elsewhere:
 | Word | Special where |
 |---|---|
 | `catch` | After a complete value in an expression (section 9.3). |
-| `some` | At the start of a pattern: `some(name)`. |
+| `some` | At the start of a pattern: `some(name)`, `some("a")`. |
 | `_` | As a whole pattern (wildcard), and as the name in `let _ = ...` / `var _ = ...`, where each use gets a fresh hidden name. |
 | `assert`, `assert_eq` | As the name of a call: the parser rewrites the call (section 9.15). |
 | `elseif`, `elif`, `elsif` | Where a statement should end: an error that suggests `else if`. |
@@ -1841,7 +1841,8 @@ Pattern = "_"
         | "true" | "false"
         | STRING                                   (* plain, either quote *)
         | [ "-" ] INT                              (* see below *)
-        | "some" "(" IDENT ")"
+        | "some" "(" ( IDENT | Pattern ) ")"       (* see below *)
+        | "err" "(" CASE ")"                       (* one kind of failure *)
         | IDENT [ "(" [ IDENT { "," IDENT } [ "," ] ] ")" ] ;
 ```
 
@@ -1850,8 +1851,12 @@ Pattern = "_"
   are not patterns.
 - **Strings.** Plain string literals only; an interpolated string is not a
   pattern.
-- **`some(name)`** binds the value inside an optional. Its argument must be
-  one identifier (`_` included), not a nested pattern.
+- **`some(name)`** binds the value inside an optional. A name that starts with
+  a lowercase letter, or `_`, is a new variable. Anything else is a pattern
+  that the value must fit: `some("a")`, `some(-1)`, `some(true)`,
+  `some(Paid)`, `some(Circle(r))`. `some(none)` and `some(some(x))` are errors.
+- **`err(NotFound)`**, a `CASE` being an identifier that starts with a capital,
+  is a failure of that kind. `err(e)` binds the error.
 - **Cases.** `Name` matches an enum case without reading its fields, and
   `Name(a, b)` binds its fields in order; `_` skips one. The bindings are
   identifiers only. The names `ok` and `err` used to match results are case
@@ -1860,8 +1865,8 @@ Pattern = "_"
   The arm means the same as one arm per pattern, in that order, each with the
   same body. When there are several, none of them may bind a name (`_` is
   allowed). A comma after the last one is an error.
-- There are no ranges, guards, or nested patterns, no `1 | 2`, and no
-  qualified case names (`m.Case`).
+- There are no ranges or guards, no patterns inside a case's fields, no
+  `1 | 2`, and no qualified case names (`m.Case`).
 
 ```binx
 fn main() {
@@ -1896,11 +1901,11 @@ fn main() {
 ```
 
 ```binx-error
-// error: expected a name to bind the value, found number `1`
+// error: `some(...)` always holds a value: there's no optional in it
 fn main() {
   let o: Int? = 1
   match o {
-    some(1) -> print("one")
+    some(none) -> print("nothing")
     _ -> print("other")
   }
 }

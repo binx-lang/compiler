@@ -2635,34 +2635,6 @@ error: every case of `Route` needs a `Route` value, so none could ever be create
   = help: give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list
 ```
 
-### `NotFound` here would be a new variable that takes every value, not the case `NotFound`
-
-```binx
-fn find(id: Int) -> String! {
-  if id != 1 {
-    return NotFound("order {id} not found")
-  }
-  "Laval"
-}
-
-fn main() {
-  match find(2) {
-    ok(city) -> print(city)
-    err(NotFound) -> print("no such order")
-    err(e) -> print(e.message)
-  }
-}
-```
-
-```text
-error: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
-  --> app.bx:11:5
-   |
-11 |     err(NotFound) -> print("no such order")
-   |     ^^^^^^^^^^^^^
-   = help: to handle one kind of failure, write `err(e) -> match e.kind { NotFound -> ...  _ -> ... }`, or `catch NotFound { ... }` after the call
-```
-
 ### `Waiting` here would be a new variable that takes every value, not the case `Waiting`
 
 ```binx
@@ -2671,23 +2643,78 @@ enum Status {
   Sent
 }
 
+enum Event {
+  Moved(to: Status)
+  Closed
+}
+
 fn main() {
-  let s: Status? = Sent
-  match s {
-    some(Waiting) -> print("soon")
-    some(_) -> print("on its way")
-    none -> print("no order")
+  let e = Moved(Sent)
+  match e {
+    Moved(Waiting) -> print("soon")
+    _ -> print("on its way")
   }
 }
 ```
 
 ```text
 error: `Waiting` here would be a new variable that takes every value, not the case `Waiting`
- --> app.bx:9:5
+  --> app.bx:14:5
+   |
+14 |     Moved(Waiting) -> print("soon")
+   |     ^^^^^^^^^^^^^^
+   = help: give the value a name and look at it inside: `x -> match x { Waiting -> ...  _ -> ... }`
+```
+
+### `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+
+```binx
+enum Step {
+  Done
+  Stopped(why: Error)
+}
+
+fn show(s: Step) {
+  match s {
+    Stopped(NotFound) -> print("nothing there")
+    _ -> print("done")
+  }
+}
+
+fn main() {
+  show(Done)
+}
+```
+
+```text
+error: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+ --> app.bx:8:5
   |
-9 |     some(Waiting) -> print("soon")
-  |     ^^^^^^^^^^^^^
-  = help: give the value a name and look at it inside: `x -> match x { Waiting -> ...  _ -> ... }`
+8 |     Stopped(NotFound) -> print("nothing there")
+  |     ^^^^^^^^^^^^^^^^^
+  = help: give the error a name and look at its kind inside: `e -> match e.kind { NotFound -> ...  _ -> ... }`
+```
+
+### `some(...)` always holds a value: there's no optional in it
+
+```binx
+fn main() {
+  let city: String? = "Laval"
+  match city {
+    some(none) -> print("no city")
+    some(c) -> print(c)
+    none -> print("nothing")
+  }
+}
+```
+
+```text
+error: `some(...)` always holds a value: there's no optional in it
+ --> app.bx:4:10
+  |
+4 |     some(none) -> print("no city")
+  |          ^^^^
+  = help: `none -> ...`, an arm of its own, is for when there's no value
 ```
 
 ### this arm never runs

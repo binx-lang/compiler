@@ -1392,7 +1392,41 @@ They can't give names, since only one of them has the value: write `Card(_), Cas
 
 A `match` must handle every possible value. For an optional, that means `some(...)` and `none`. For a Bool, `true` and `false`. For an enum, every case. For an Int or String, finish with `_`. Like `if`, `match` can produce a value. Its arms go between braces, one per line: `pattern -> statement`, or `pattern -> { ... }` for several lines. Short arms may also share a line, separated by commas: `match n { 0 -> "none", 1 -> "one", _ -> "many" }`.
 
-**The first arm that fits is the one that runs**, so an arm after `_`, or the same case twice, is an error. And a name inside a pattern is a new variable: `err(e)` calls the error `e`. `err(NotFound)` would take every error and call it `NotFound`, so that's refused too: look at the kind with `match e.kind { NotFound -> ... }`, or use [`catch NotFound`](#errors-t-catch-and-failure-kinds).
+**The first arm that fits is the one that runs**, so an arm after `_`, or the same case twice, is an error. And a name inside a pattern is a new variable: `err(e)` calls the error `e`.
+
+**`some(...)` and `err(...)` can say what they must hold**: a text, a number, a Bool or a case in `some(...)`, and a [kind of failure](#errors-t-catch-and-failure-kinds) in `err(...)`. The arms below take the rest:
+
+```binx
+fn discount(code: String?) -> Int {
+  match code {
+    some("SUMMER"), some("ÉTÉ") -> 10
+    some(other) -> other.len() > 20 ? 1 : 0
+    none -> 0
+  }
+}
+
+fn find(id: Int) -> String! {
+  id == 1 ? "Laval" : NotFound("order {id} not found")
+}
+
+fn status(id: Int) -> Int {
+  match find(id) {
+    ok(_) -> 200
+    err(NotFound) -> 404
+    err(e) -> {
+      print(e.message)
+      500
+    }
+  }
+}
+
+fn main() {
+  print("{discount("ÉTÉ")} {discount("winter")} {discount(none)}")   // 10 0 0
+  print("{status(1)} {status(2)}")                                   // 200 404
+}
+```
+
+A name in lowercase is a new variable, and one with a capital is a case: `some(Paid)`. Inside another case only names go: for `Order(Paid)`, write `Order(s) -> match s { Paid -> ... }`.
 
 ## Operators
 
