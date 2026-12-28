@@ -463,10 +463,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **A number that may be missing needs no box** ([docs](docs/language.md)): a function that gives an `Int?` or an `Int!` (or a Float, or a Bool) made a small object for each answer. It answers in two registers now, the value and whether it's there: 15 ns became 2. `match prices[name]` on a Map of numbers went from 19 ns to 8 in the same way.
 - **A big value is copied in fewer places** ([docs](docs/memory.md)): a field taken out, changed and put back (`var xs = self.items`, `xs[i] = v`, `self.items = xs`), the same with a variable, and a variable given to a function for the last time (`lines = add(old, n)`, `ll[0] = add(ll[0], n)`) change the value where it is. With a list of a million numbers, each of these took about 270 µs.
 - **Numbers in a shared table are written where they stand**: `put` over an Int, a Float or a Bool copies nothing (33 ns, 86 before), and `look` makes one value instead of two (`look`, then `write` with an end: 104 ns, 205 before).
 - **`time.now_ms()` on macOS** reads the processor's counter: 14 ns, 28 before.
-- **A call that can fail costs much less when it succeeds**: a `T!` that gives a type, a text, a list, a Map, `Bytes` or an enum takes no memory of its own (9 ns before, 2.6 now), and neither does a bare `!` (10 ns before, 1.6 now). A number, a Decimal or an optional still has its box.
+- **A call that can fail costs much less when it succeeds**: a `T!` that gives a type, a text, a list, a Map, `Bytes` or an enum takes no memory of its own (9 ns before, 2.6 now), and neither does a bare `!` (10 ns before, 1.6 now). A Decimal or an optional still has its box.
 - **Texts made of short pieces are quicker**: `"{a},{b}"` takes 10 to 27% less time. A piece of a few bytes is copied without calling the system's library.
 - **Reading a field and using it later takes one step less**, on every system. In the tightest loops (one small method, called for each item of a list) that's 10% of the time.
 - **Calling a function costs much less** ([how](docs/development.md)): the smallest functions are written out where they're called, without `@inline`, and a function that only looks at a value borrows it instead of counting it. So do loops over lists. A function that calls nothing else skips looking at the stack's room and saving registers. 100 million calls of a small method took 350 ms, and take 91 (Rust: 60, Go: 34); of a medium one, 608 and 141 (Rust: 205, Go: 137). `if a > b { n += 100 }` is computed without a jump. Through an interface: 207 (Rust and Go: about 260).
@@ -509,6 +510,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Fixes
 
+- **`time.sleep(5)` never ends early** ([docs](docs/stdlib.md#time-dates-durations-and-waiting)): it was counted from the start of the present millisecond, so it could take 4.03 ms. The same for every wait with a limit, as `receive_within(5)`.
 - **Times outside 1677–2262:** `time.parse` and `time.parse_format` now fail with `Invalid` ("... is outside the times BinX can hold"), and `json.decode` gives `none`, where before the program stopped with an integer overflow, or JSON read a wrong time. `time.date(1608, 7, 3)` now says the same instead of "integer overflow", and the very first time BinX holds can be printed. [examples/time_limits.bx](examples/time_limits.bx).
 - **A variable sent into a channel of results** (`Channel[Order!]`), or passed where a result is expected, now arrives as a result. Native code skipped the wrapping for a plain variable, and the receiver read the wrong memory (a value sent fresh, `send(Order(...))`, was fine). Found by the PostgreSQL pool; [examples/result_channels.bx](examples/result_channels.bx) keeps it fixed.
 - **A connection that fails** now always says why ("connection refused"...). Under load on macOS, about one in fifty said "Invalid argument" instead.

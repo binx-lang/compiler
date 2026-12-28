@@ -1,0 +1,348 @@
+/*
+  A function that gives an `Int?`, an `Int!`, or the same of a Float or a Bool,
+  answers in two registers instead of a box (codegen.rs, `Gen::func`). Every
+  way out of such a function, and every way to use its answer.
+*/
+
+let MOST: Int? = 5
+let LEAST: Int? = none
+
+interface Shelf {
+  fn count(self, item: String) -> Int?
+  fn price(self, item: String) -> Float!
+}
+
+type Bar implements Shelf {
+  stock: Map[String, Int]
+  open: Bool = true
+
+  fn count(self, item: String) -> Int? {
+    self.stock[item]
+  }
+
+  fn price(self, item: String) -> Float! {
+    if not self.open {
+      return Unavailable("closed")
+    }
+    let n = self.count(item) ?? 0
+    if n == 0 {
+      return NotFound("no {item}")
+    }
+    n.to_float() / 2.0
+  }
+}
+
+type Van implements Shelf {
+  only: String
+
+  fn count(self, item: String) -> Int? {
+    item == self.only ? 1 : none
+  }
+
+  fn price(self, item: String) -> Float! {
+    match self.count(item) {
+      some(n) -> 10.5 * n.to_float()
+      none -> return Invalid("only {self.only}")
+    }
+  }
+}
+
+fn total(s: Shelf, items: List[String]) -> Float! {
+  var sum = 0.0
+  for i in items {
+    sum += s.price(i)
+  }
+  sum
+}
+
+// ------------------------------------------------------------ ways out
+
+fn place(xs: List[Int], x: Int) -> Int? {
+  for i in 0..xs.len() {
+    if xs[i] == x {
+      return i
+    }
+  }
+  none
+}
+
+fn by_match(m: Map[String, List[Int]], key: String, x: Int) -> Int? {
+  let copy = m
+  match copy[key] {
+    some(xs) -> {
+      let mine = xs
+      place(mine, x)
+    }
+    none -> {
+      if x < 0 {
+        return none
+      }
+      -x
+    }
+  }
+}
+
+// An answer kept in a variable, a field and a list, and given back.
+type Kept {
+  last: Int? = none
+  all: List[Int?] = []
+}
+
+fn kept(xs: List[Int], x: Int) -> Int? {
+  let at = place(xs, x)
+  var k = Kept(at)
+  k.all.push(place(xs, x + 1))
+  k.all.push(at)
+  if x == 3 {
+    return k.all[0]
+  }
+  k.last
+}
+
+fn yes(n: Int) -> Bool? {
+  match n {
+    0 -> none
+    1 -> false
+    _ -> n % 2 == 0
+  }
+}
+
+fn checked(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("below zero", {"n": "{n}"})
+  }
+  if n == 7 {
+    // Another type's failure passes through.
+    let t = word(n)
+    return t.len()
+  }
+  if n == 8 {
+    let same: Int! = deeper(n)
+    return same
+  }
+  n * 2
+}
+
+fn word(n: Int) -> String! {
+  if n == 7 {
+    return Conflict("no word for {n}")
+  }
+  "word {n}"
+}
+
+fn deeper(n: Int) -> Int! {
+  let text = "held while it fails: {n}"
+  let v = checked(n - 10)
+  v + text.len()
+}
+
+fn down(n: Int) -> Int! {
+  if n == 0 {
+    return error("the bottom")
+  }
+  down(n - 1)
+}
+
+fn truth(n: Int) -> Bool! {
+  checked(n) > 5
+}
+
+// Texts made for the call are let go of after it.
+fn long(a: String, b: String) -> Int? {
+  a.len() > 20 ? a.len() + b.len() : none
+}
+
+// ------------------------------------------------------------ uses
+
+fn show(x: Int?) -> String {
+  match x {
+    some(n) -> "some {n}"
+    none -> "none"
+  }
+}
+
+fn say(r: Int!) -> String {
+  match r {
+    ok(n) -> "ok {n}"
+    err(e) -> "err {e.message}"
+  }
+}
+
+fn apply(f: fn(List[Int], Int) -> Int?, xs: List[Int], x: Int) -> Int? {
+  f(xs, x)
+}
+
+fn pick(n: Int) -> String {
+  let v = checked(n) catch e {
+    return match e.kind {
+      Invalid -> "invalid {n}"
+      _ -> e.message
+    }
+  }
+  "fine {v}"
+}
+
+fn only_invalid(n: Int) -> Int! {
+  checked(n) catch Invalid {
+    -1
+  }
+}
+
+fn many(turns: Int) -> Int {
+  let xs = [4, 5, 6]
+  var sum = 0
+  for i in 0..turns {
+    let x = i % 9
+    sum += place(xs, x) ?? -1
+    sum += checked(x - 1) ?? 100
+    match by_match({"a": [x]}, "a", 3) {
+      some(n) -> sum += n + 1
+      none -> {}
+    }
+    match checked(x) {
+      ok(n) -> sum += n
+      err(e) -> sum += e.message.len()
+    }
+    sum += long("text number {i} that is long", "b{i}") ?? 0
+    if yes(x) ?? true {
+      sum += 1
+    }
+  }
+  sum
+}
+
+// An error caught, and given back later.
+fn failure(rc: Int) -> ! {
+  if rc == 1 {
+    return Conflict("busy {rc}")
+  }
+  Failed("bad {rc}")
+}
+
+fn after(rc: Int) -> Int! {
+  if rc != 0 {
+    failure(rc) catch e {
+      print("let go of it")
+      return e
+    }
+  }
+  7
+}
+
+fn chosen(rc: Int) -> Bool! {
+  match after(rc) {
+    ok(n) -> n == 7
+    err(Conflict) -> false
+    err(e) -> {
+      return e
+    }
+  }
+}
+
+fn handed_on() {
+  for rc in 0..3 {
+    match chosen(rc) {
+      ok(yes) -> print("{say(after(rc))}, {yes}")
+      err(e) -> print("{say(after(rc))}, {e.message}")
+    }
+  }
+}
+
+// A Map of numbers or Bools, and one made for the question.
+fn look_up(m: Map[String, Int], key: String) -> String {
+  match m[key] {
+    some(n) -> "{n}"
+    none -> "no {key}"
+  }
+}
+
+fn made(n: Int) -> Map[String, Bool] {
+  { "key {n}": n % 2 == 0 }
+}
+
+fn maps() {
+  let m = {"a": 1, "b": 0}
+  print("{look_up(m, "a")} {look_up(m, "b")} {look_up(m, "c")}")
+  for n in 0..3 {
+    let word = match made(n)["key {n}"] {
+      some(even) -> even ? "even" : "odd"
+      none -> "?"
+    }
+    let other = match made(n)["key {n + 1}"] {
+      some(_) -> "there"
+      none -> "missing"
+    }
+    print("{word} {other} {made(n)["key {n}"] ?? made(1)["key 0"] ?? false}")
+  }
+  let half = {5: 0.5}
+  match half[5] {
+    some(x) -> print(x)
+    none -> print("none")
+  }
+  var tally: Map[Int, Int] = {}
+  for i in 0..100_000 {
+    match tally[i % 7] {
+      some(c) -> tally[i % 7] = c + 1
+      none -> tally[i % 7] = 1
+    }
+  }
+  print("{tally[0] ?? 0} {tally[6] ?? 0} {tally.len()}")
+}
+
+fn uses() -> ! {
+  let xs = [10, 20, 30]
+  print("{place(xs, 20) ?? -1} {place(xs, 21) ?? -1} {place(xs, 21) ?? xs.len() * 2}")
+  print("{show(place(xs, 30))} {show(place(xs, 31))} {show(kept([1, 2, 3], 2))} {show(kept([1, 2, 3], 3))}")
+  let m = {"a": xs}
+  print("{show(by_match(m, "a", 10))} {show(by_match(m, "b", 4))} {show(by_match(m, "b", -4))}")
+  print("{yes(0) ?? true} {yes(1) ?? true} {yes(2) ?? false} {yes(3) ?? true}")
+  for n in [-1, 3, 7, 8] {
+    print("{n}: {say(checked(n))}, {checked(n) ?? -5}, {pick(n)}, {say(only_invalid(n))}")
+  }
+  print(say(down(1_000)))
+  print("{truth(2)} {truth(3)} {truth(-3) ?? true}")
+  let f = place
+  let g = fn(n: Int) -> Int? => place(xs, n)
+  print("{show(apply(place, xs, 30))} {show(f(xs, 10))} {show(g(20))} {g(5) ?? 77}")
+  let both = [place(xs, 10), place(xs, 11)]
+  print("{show(both[0])} {show(both[1])}")
+  print("{long("a", "b") ?? 0} {long("twenty and a bit more", "{xs.len()}") ?? 0}")
+  let v = place(xs, 30) ?? place(xs, 20) ?? 9
+  let w = place(xs, 31) ?? place(xs, 20) ?? 9
+  print("{v} {w} {MOST ?? 0} {LEAST ?? 7} {show(MOST)}")
+
+  let shelves: List[Shelf] = [Bar({"tea": 3, "cake": 4}), Van("soup"), Bar({"tea": 1}, false)]
+  for s in shelves {
+    let sum = total(s, ["tea", "cake"]) catch e {
+      print("{e.message}, soup {s.price("soup") ?? 0.0}, tea {s.count("tea") ?? 0}")
+      continue
+    }
+    print(sum)
+  }
+
+  // From another process.
+  let ch: Channel[Int!] = channel()
+  spawn send(ch)
+  for i in 0..2 {
+    match ch.receive() {
+      some(r) -> print(say(r))
+      none -> {}
+    }
+  }
+  print(many(100_000))
+  let left = checked(-9)
+  print("never here {left}")
+}
+
+fn send(ch: Channel[Int!]) {
+  ch.send(checked(4))
+  ch.send(checked(-4))
+}
+
+fn main() {
+  handed_on()
+  maps()
+  uses() catch e {
+    print("{e.message} {e.fields["n"] ?? ""}")
+  }
+}

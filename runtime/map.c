@@ -251,6 +251,12 @@ int64_t bx_map_get_or(const BxMap *m, int64_t key, int64_t dflt) {
     return p < 0 ? dflt : m->e[p].val;
 }
 
+// Where m[key] is, for whoever looks at it at once; NULL when it isn't there.
+const int64_t *bx_map_look(const BxMap *m, int64_t key) {
+    int64_t p = find_fast(m, key, hash_key(m, key));
+    return p < 0 ? 0 : &m->e[p].val;
+}
+
 int64_t bx_map_has(const BxMap *m, int64_t key) { return find_fast(m, key, hash_key(m, key)) >= 0; }
 
 // Removes `key`; 1 if it was there.

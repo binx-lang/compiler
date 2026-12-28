@@ -4350,8 +4350,10 @@ static void deadline_arm(int64_t now) {
 
 // The time `ms` from now. Beyond what an Int holds it's the last one there is:
 // a wait of 300 million years, which nobody will see end.
+// Part of a millisecond counts as a whole one: a wait may last longer than
+// asked for, never less. (Seeded runs have a clock of their own.)
 static int64_t ms_from_now(int64_t ms) {
-    int64_t now = bx_time_now_ms();
+    int64_t now = sim_on ? bx_time_now_ms() : (steady_ns() + 999999) / 1000000;
     return ms <= 0 ? now : ms > INT64_MAX - now ? INT64_MAX : now + ms;
 }
 

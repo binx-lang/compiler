@@ -1910,7 +1910,7 @@ Anything else is copied. Put words in brackets so their letters aren't read as t
 |---|---|
 | `time.now_ms() -> Int` | Milliseconds from a fixed point in the past, never going backwards: for measuring how long something takes (the wall clock can be changed under you) |
 | `time.now_ns() -> Int` | The same clock in nanoseconds, for what takes less than a millisecond (reading it takes about 14 ns on an Apple M1) |
-| `time.sleep(ms)` | Pauses the calling process; the others keep running |
+| `time.sleep(ms)` | Pauses the calling process for `ms` milliseconds or a little more, never less; the others keep running |
 
 ## `url`: addresses, and the values in them
 
