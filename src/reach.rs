@@ -954,8 +954,8 @@ mod tests {
             ("a // b", None),
             ("a /* b", None),
             // Over several lines, finished and not.
-            ("a(\"b\n  (c\", ", Some("a(\"_______\", ")),
-            ("a('b\n  (c', ", Some("a(\"_______\", ")),
+            ("a(\"b\n  (c\", ", Some("a(\"______\", ")),
+            ("a('b\n  (c', ", Some("a(\"______\", ")),
             ("db.query(\"\n  select ", None),
             // A text nobody finished ends with its line.
             ("a(\"b\nc.", Some("a(  \nc.")),
