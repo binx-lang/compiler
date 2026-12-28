@@ -496,6 +496,7 @@ fn test_nodes() -> ! {
   let c = net.udp_connect("names", 5300)?
   assert_eq(ask(c, "one"), "names heard one from 10.0.0.1")
   assert_eq(net.peer("names", 5300)?.text(), "10.0.0.2:5300")
+  assert_eq(c.address(), "10.0.0.2")
 
   // A cut link loses messages: they don't wait for it to heal.
   sim.partition(sim.test(), node)
@@ -595,5 +596,8 @@ fn main() -> ! {
         true,
     );
     assert_eq!(run(&exe, &[]), "127.0.0.1 and 127.0.0.1\ngone: []\n");
-    assert_eq!(run(&exe, &[("BINX_SEED", "1")]), "10.0.0.1 and 10.0.0.1\ngone: []\n");
+    assert_eq!(
+        run(&exe, &[("BINX_SEED", "1")]),
+        "10.0.0.1 and 10.0.0.1\ngone: []\n"
+    );
 }

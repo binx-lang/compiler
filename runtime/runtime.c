@@ -1599,6 +1599,7 @@ BxStr *bx_net_peer(int64_t h) {
     if (fd >= 0 && bx_simnet_is(fd)) {
         // Node 0 is 10.0.0.1, and so on.
         int64_t node = bx_simnet_peer(fd);
+        if (node < 0) return bx_str_from("", 0);
         snprintf(text, sizeof text, "10.0.%d.%d", (int)(node / 250), (int)(node % 250) + 1);
         return bx_str_from(text, (int64_t)strlen(text));
     }

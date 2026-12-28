@@ -306,8 +306,8 @@ int64_t bx_simnet_listen(int64_t port, int local) {
     return fd;
 }
 
-// The node at the other end of a connection.
-int64_t bx_simnet_peer(int64_t fd) { return is_sim(fd) ? sock(fd)->from : 0; }
+// The node at the other end of a connection, -1 once it's closed.
+int64_t bx_simnet_peer(int64_t fd) { return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == UDP) ? sock(fd)->from : -1; }
 
 int64_t bx_simnet_port(int64_t fd) { return is_sim(fd) ? sock(fd)->port : 0; }
 
@@ -660,7 +660,7 @@ int bx_simnet_udp_is(int64_t fd) { return is_sim(fd) && sock(fd)->kind == UDP; }
 // A socket that only exchanges messages with `node`'s `port`.
 int64_t bx_simnet_udp_connect(int64_t node, int64_t port) {
     int64_t fd = bx_simnet_udp(0, 0);
-    sock(fd)->to = (int32_t)node;
+    sock(fd)->to = sock(fd)->from = (int32_t)node;
     sock(fd)->to_port = port;
     return fd;
 }
