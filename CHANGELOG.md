@@ -6,6 +6,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **`bytes.to_string_lossy()`** ([docs](docs/language.md#bytes)): always a text, with `�` for each letter that isn't UTF-8, for showing and logging. `to_string()` still says `none`. What a command wrote (`run.output()`) and what an address or a form held follow the same rule now, one `�` for a broken letter and not one for each of its bytes, as in browsers, PHP and Rust.
 - **Several `catch` in a row** ([docs](docs/language.md)): `find(id) catch NotFound { ... } catch Invalid(e) { ... } catch e { ... }`, as in PHP. Each handles what the ones before it left, and a failure inside one block isn't caught by the next. A second one was refused.
 - **Generic functions are as quick as ordinary ones** ([docs](docs/generics-and-interfaces.md)): the copy made for `Deque[Int]` didn't get two of the compiler's best steps. `line.first()` asked for a little memory at each call and takes 1.6 ns now instead of 10.4, and a loop in a generic function gets the fastest code.
 - **`price(id) catch _ { 0.5 }`** ([docs](docs/language.md)): the other value is read as what is caught, a Decimal, a Float or an enum's text, as after `??`. It was refused inside a text or a calculation: "Decimal and Float".

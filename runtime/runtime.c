@@ -2385,6 +2385,13 @@ BxStr *bx_bytes_to_string(const BxStr *s) {
     return bx_retain((void *)s);
 }
 
+// b.to_string_lossy(): what isn't UTF-8 becomes the replacement character.
+BxStr *bx_text_from(const char *p, int64_t n); // url.c
+BxStr *bx_bytes_to_string_lossy(const BxStr *s) {
+    if (bx_utf8_valid((const unsigned char *)s->data, s->len)) return bx_retain((void *)s);
+    return bx_text_from(s->data, s->len);
+}
+
 // b.hex(): two lowercase hex digits per byte.
 BxStr *bx_bytes_hex(const BxStr *s) {
     static const char digits[] = "0123456789abcdef";

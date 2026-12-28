@@ -698,11 +698,16 @@ impl Parser {
                     Tok::Newline | Tok::LBrace => String::new(),
                     t => format!(" after {}", t.describe()),
                 };
-                Err(Diag::new(
+                let extra = Diag::new(
                     format!("there's an extra {}{after}", other.describe()),
                     self.span(),
-                )
-                .help(
+                );
+                if self.in_arm {
+                    return Err(extra.help(
+                        "each `match` arm goes on its own line; on one line, put a `,` between them: `some(n) -> n, none -> 0`",
+                    ));
+                }
+                Err(extra.help(
                     "each statement ends at the end of its line: remove it, put it on a line of its own, or join the two with an operator, like `1 + 2`",
                 ))
             }

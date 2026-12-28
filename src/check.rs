@@ -764,6 +764,12 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
         ret: BT::OptStr,
     },
     BuiltinMethod {
+        name: "to_string_lossy",
+        sym: "bx_bytes_to_string_lossy",
+        params: &[],
+        ret: BT::Str,
+    },
+    BuiltinMethod {
         name: "to_list",
         sym: "bx_bytes_to_list",
         params: &[],
@@ -6455,7 +6461,7 @@ impl Checker {
                             let help = if let Some(help) = &forgot {
                                 help
                             } else if t == Type::Bytes {
-                                "Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? \"?\"}`"
+                                "Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string_lossy()}`"
                             } else {
                                 "only numbers, Bool and String values can go inside text; for a List of String: `{names.join(\", \")}`; for your own type, one field at a time: `{user.name}`"
                             };

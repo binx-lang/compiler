@@ -3805,6 +3805,7 @@ fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
             Ok(t) => V::Str(t.into()),
             Err(_) => V::None,
         },
+        "to_string_lossy" => V::Str(String::from_utf8_lossy(b).into()),
         "to_list" => V::List(shared(b.iter().map(|x| V::Int(*x as i64)).collect())),
         "hex" => {
             use std::fmt::Write;

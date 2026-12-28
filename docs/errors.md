@@ -4802,7 +4802,7 @@ error: cannot put Bytes into a string
   |
 3 |   print("data: {b}")
   |                 ^
-  = help: Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string() ?? "?"}`
+  = help: Bytes may not be text: show them as hex with `{b.hex()}`, or as text with `{b.to_string_lossy()}`
 ```
 
 ### `+` cannot be used with Bytes and String
@@ -4874,7 +4874,7 @@ error: Bytes has no method `upper`
   |
 3 |   print(b.upper())
   |           ^^^^^
-  = help: Bytes methods: len, byte, slice, records, find, to_string, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
+  = help: Bytes methods: len, byte, slice, records, find, to_string, to_string_lossy, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
 ```
 
 ### the value of `s` must be String, but this is Bytes
@@ -12181,6 +12181,25 @@ error: `@endless` is for a function with one `while true` loop, and `beat` has n
 1 | @endless
   |  ^^^^^^^
   = help: take `@endless` out, or put it above the function whose loop runs until the program stops
+```
+
+### there's an extra `none` after string
+
+```binx
+fn main() {
+  let n: Int? = 5
+  let t = match n { some(_) -> "yes"  none -> "no" }
+  print(t)
+}
+```
+
+```text
+error: there's an extra `none` after string
+ --> app.bx:3:39
+  |
+3 |   let t = match n { some(_) -> "yes"  none -> "no" }
+  |                                       ^^^^
+  = help: each `match` arm goes on its own line; on one line, put a `,` between them: `some(n) -> n, none -> 0`
 ```
 
 ## results

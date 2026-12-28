@@ -348,3 +348,10 @@ fn beat() {
 fn main() {
   beat()
 }
+
+// case: there's an extra `none` after string
+fn main() {
+  let n: Int? = 5
+  let t = match n { some(_) -> "yes"  none -> "no" }
+  print(t)
+}

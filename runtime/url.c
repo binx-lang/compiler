@@ -14,26 +14,45 @@ int bx_utf8_valid(const unsigned char *p, int64_t n);
 
 // ---------------------------------------------------------------- text
 
-// How many bytes the UTF-8 letter at `p` takes; 0 when there isn't one.
-static int64_t letter(const char *p, int64_t left) {
-    unsigned char c = (unsigned char)*p;
-    int64_t n = c < 128 ? 1 : c >= 194 && c < 224 ? 2 : c >= 224 && c < 240 ? 3 : c >= 240 && c < 245 ? 4 : 0;
-    return n && n <= left && bx_utf8_valid((const unsigned char *)p, n) ? n : 0;
+// How many bytes the UTF-8 letter at `p` takes, with `whole` set to 1. When
+// it isn't one, `whole` is 0 and the bytes are those that began a letter: one
+// broken letter becomes one replacement character, as in browsers, PHP and
+// Rust (Unicode 16, section 3.9, "maximal subparts").
+static int64_t letter(const char *p, int64_t left, int *whole) {
+    unsigned char c = (unsigned char)*p, low = 0x80, high = 0xBF;
+    int64_t n = c < 0x80 ? 1 : c >= 0xC2 && c < 0xE0 ? 2 : c >= 0xE0 && c < 0xF0 ? 3 : c >= 0xF0 && c < 0xF5 ? 4 : 0;
+    *whole = n > 0;
+    if (n < 2) return 1;
+    // What the second byte can't be: a letter written too long, half of a
+    // pair of UTF-16, or one past the last letter.
+    if (c == 0xE0) low = 0xA0;
+    if (c == 0xED) high = 0x9F;
+    if (c == 0xF0) low = 0x90;
+    if (c == 0xF4) high = 0x8F;
+    for (int64_t i = 1; i < n; i++, low = 0x80, high = 0xBF) {
+        if (i < left && (unsigned char)p[i] >= low && (unsigned char)p[i] <= high) continue;
+        *whole = 0;
+        return i;
+    }
+    return n;
 }
 
 // p[0..n] as text, which wasn't UTF-8 as it is.
 static BxStr *repaired(const char *p, int64_t n) {
     int64_t len = 0;
-    for (int64_t i = 0, l; i < n; i += l ? l : 1) {
-        l = letter(p + i, n - i);
-        len += l ? l : 3;
+    int whole;
+    for (int64_t i = 0; i < n;) {
+        int64_t l = letter(p + i, n - i, &whole);
+        len += whole ? l : 3;
+        i += l;
     }
     BxStr *r = bx_str_alloc(len);
     char *out = r->data;
-    for (int64_t i = 0, l; i < n; i += l ? l : 1) {
-        l = letter(p + i, n - i);
-        memcpy(out, l ? p + i : "\xef\xbf\xbd", (size_t)(l ? l : 3));
-        out += l ? l : 3;
+    for (int64_t i = 0; i < n;) {
+        int64_t l = letter(p + i, n - i, &whole);
+        memcpy(out, whole ? p + i : "\xef\xbf\xbd", (size_t)(whole ? l : 3));
+        out += whole ? l : 3;
+        i += l;
     }
     return r;
 }
