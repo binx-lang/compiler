@@ -459,6 +459,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Performance
 
+- **A call that can fail costs much less when it succeeds**: a `T!` that gives a type, a text, a list, a Map, `Bytes` or an enum takes no memory of its own (9 ns before, 2.6 now), and neither does a bare `!` (10 ns before, 1.6 now). A number, a Decimal or an optional still has its box.
 - **Texts made of short pieces are quicker**: `"{a},{b}"` takes 10 to 27% less time. A piece of a few bytes is copied without calling the system's library.
 - **Reading a field and using it later takes one step less**, on every system. In the tightest loops (one small method, called for each item of a list) that's 10% of the time.
 - **Calling a function costs much less** ([how](docs/development.md)): the smallest functions are written out where they're called, without `@inline`, and a function that only looks at a value borrows it instead of counting it. So do loops over lists. A function that calls nothing else skips looking at the stack's room and saving registers. 100 million calls of a small method took 350 ms, and take 91 (Rust: 60, Go: 34); of a medium one, 608 and 141 (Rust: 205, Go: 137). `if a > b { n += 100 }` is computed without a jump. Through an interface: 207 (Rust and Go: about 260).

@@ -1,0 +1,169 @@
+// The `ok` of a result is the value itself when that's an object: every kind
+// of value, made and opened in every way.
+type Order implements Priced {
+  id: Int
+  city: String = "Laval"
+
+  fn price(self) -> Int {
+    self.id * 100
+  }
+}
+
+enum Status {
+  Paid = "paid"
+  Sent = "sent"
+}
+
+enum Shape {
+  Circle(r: Int)
+  Point
+}
+
+interface Priced {
+  fn price(self) -> Int
+}
+
+type Kept {
+  last: Order!
+  all: List[String!]
+}
+
+fn check(n: Int) -> ! {
+  if n < 0 {
+    return Invalid("{n} is below 0")
+  }
+}
+
+fn order(n: Int) -> Order! {
+  check(n)
+  Order(n)
+}
+
+fn text(n: Int) -> String! {
+  check(n)
+  n == 0 ? "" : "text {n}"
+}
+
+fn list(n: Int) -> List[Int]! {
+  check(n)
+  var out: List[Int] = []
+  for i in 0..n {
+    out.push(i)
+  }
+  out
+}
+
+fn map(n: Int) -> Map[String, Int]! {
+  check(n)
+  { "n": n }
+}
+
+fn bytes(n: Int) -> Bytes! {
+  check(n)
+  "b{n}".to_bytes()
+}
+
+fn status(n: Int) -> Status! {
+  check(n)
+  n == 1 ? Paid : Sent
+}
+
+fn shape(n: Int) -> Shape! {
+  check(n)
+  n == 0 ? Point : Circle(n)
+}
+
+fn priced(n: Int) -> Priced! {
+  check(n)
+  Order(n)
+}
+
+fn maybe(n: Int) -> String?! {
+  check(n)
+  if n == 0 {
+    return none
+  }
+  "maybe {n}"
+}
+
+fn exact(n: Int) -> Decimal! {
+  check(n)
+  n.to_decimal() / 4
+}
+
+fn whole(n: Int) -> Int! {
+  check(n)
+  n * 2
+}
+
+fn sum(n: Int) -> String! {
+  let parts = [
+    "{order(n)?.city}", text(n)?, "{list(n)?.len()}", "{map(n)?["n"] ?? -1}", bytes(n)?.hex(),
+    "{status(n)?}", "{priced(n)?.price()}", maybe(n)? ?? "none", "{exact(n)?}", "{whole(n)?}",
+  ]
+  parts.join(" ")
+}
+
+fn send(out: Channel[Order!], n: Int) {
+  out.send(order(n))
+}
+
+fn keep() -> Kept {
+  Kept(last: order(6), all: [text(1), text(-1)])
+}
+
+fn main() -> ! {
+  print(sum(0)?)
+  print(sum(3)?)
+  print(sum(-3) catch e { "failed: {e.message}" })
+
+  // A default, a match, and a failure of one kind.
+  print("{(order(-1) ?? Order(9)).id} {text(-1) ?? "other"} {(list(-1) ?? [7]).len()}")
+  match shape(4) {
+    ok(s) -> match s {
+      Circle(r) -> print("circle {r}")
+      Point -> print("point")
+    }
+    err(e) -> print(e.message)
+  }
+  match check(-5) {
+    ok -> print("fine")
+    err(e) -> print("not fine: {e.message}")
+  }
+
+  // What's taken out and changed leaves the result as it was.
+  let kept: Order! = order(5)
+  var mine = kept catch _e { Order(0) }
+  mine.city = "Gatineau"
+  print("{mine.city} {(kept catch _e { Order(0) }).city}")
+  let numbers: List[Int]! = list(3)
+  var more = numbers ?? []
+  more.push(9)
+  print("{more.len()} {(numbers ?? []).len()}")
+
+  // In a field, in a list, and through a channel.
+  let k = keep()
+  var fine = 0
+  for t in k.all {
+    match t {
+      ok(_) -> fine++
+      err(_) -> {}
+    }
+  }
+  print("{fine} of {k.all.len()}")
+  let out: Channel[Order!] = channel()
+  spawn send(out, 7)
+  spawn send(out, -7)
+  var got: List[String] = []
+  for _ in 0..2 {
+    match out.receive() {
+      some(r) -> got.push(match r {
+        ok(o) -> "{o.id}"
+        err(e) -> e.message
+      })
+      none -> {}
+    }
+  }
+  got.sort()
+  print(got.join(", "))
+}

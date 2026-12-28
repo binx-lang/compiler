@@ -212,7 +212,7 @@ pub fn generate(
         let _ = writeln!(
             cases,
             ".p2align 3\nLcase{sid}:\n    .quad -1, Ldesc{sid}, {text}, {}",
-            chk.text_case(sid).expect("an enum with texts")
+            chk.text_case(sid).unwrap_or(0)
         );
     }
     // JSON descriptors may add strings (field keys), so they go first.
@@ -660,6 +660,13 @@ impl<'a> Gen<'a> {
     /// the `ok` case of a result, or an `Error` and its `err` case. A
     /// struct with no fields (`ok` of `!`) ignores x0.
     fn wrap_in(&mut self, sid: usize) {
+        if self.chk.ok_is_value(sid) {
+            return;
+        }
+        if self.chk.is_plain_ok(sid) {
+            self.case_objs.insert(sid);
+            return self.load_addr("x0", &format!("Lcase{sid}"));
+        }
         let fields = &self.chk.structs[sid].fields;
         if fields.is_empty() {
             self.load_addr("x0", &format!("Ldesc{sid}"));
@@ -758,8 +765,9 @@ impl<'a> Gen<'a> {
     /// x0 (owned) is the `ok` case of a result: replaces it with its value
     /// (owned), or nothing for `!`.
     fn unwrap_ok(&mut self, inner: &Type) {
-        if *inner == Type::Unit {
-            self.release_x0();
+        // `!`'s is there for as long as the program (`Lcase{sid}`), and a
+        // value that is an object has no box around it.
+        if *inner == Type::Unit || self.chk.unboxed(inner) {
             return;
         }
         // One call instead of a retain and a release that frees the result
@@ -3485,7 +3493,15 @@ impl<'a> Gen<'a> {
             Type::Enum(eid) => {
                 let cases = self.chk.enums[*eid].cases.clone();
                 let mut b = format!(".quad 12, {}", cases.len());
-                for sid in cases {
+                // An `ok` with no box around its value has no type to go by
+                // (0): it's what isn't the failure, which goes first.
+                let bare = self.chk.ok_is_value(cases[0]);
+                let cases = if bare {
+                    vec![cases[1], cases[0]]
+                } else {
+                    cases
+                };
+                for (at, sid) in cases.into_iter().enumerate() {
                     // An interface shows what's in it. (The 1 is where the
                     // case of an enum says that it has fields.)
                     if self.chk.interfaces.contains(eid) {
@@ -3502,6 +3518,10 @@ impl<'a> Gen<'a> {
                         continue;
                     }
                     let cl = self.dump_desc(&Type::Struct(sid));
+                    if bare && at == 1 {
+                        let _ = write!(b, "\n    .quad 0, {cl}");
+                        continue;
+                    }
                     let _ = write!(b, "\n    .quad Ldesc{sid}, {cl}");
                 }
                 b
@@ -5162,8 +5182,11 @@ impl<'a> Gen<'a> {
 
     /// Creates a value of a `type`: evaluates the fields in source order, then fills them in.
     fn construct(&mut self, sid: usize, args: &[Arg]) {
-        if self.chk.structs[sid].same.is_some() {
+        if self.chk.structs[sid].same.is_some() || self.chk.ok_is_value(sid) {
             return self.expr(&args[0].value, true);
+        }
+        if self.chk.is_plain_ok(sid) {
+            return self.wrap_in(sid);
         }
         if self.chk.text_case(sid).is_some() {
             self.case_objs.insert(sid);
@@ -5374,10 +5397,16 @@ impl<'a> Gen<'a> {
                     // An interface's is the type's own object (check.rs, `same`).
                     let same = self.chk.structs[sid].same;
                     self.load_slot(h);
-                    self.emit("ldr x1, [x0, #8]");
-                    self.load_addr("x2", &format!("Ldesc{}", same.unwrap_or(sid)));
-                    self.emit("cmp x1, x2");
-                    self.emit(format!("b.ne {next}"));
+                    // `ok(v)` of a value with no box: anything but the failure.
+                    let bare = self.chk.ok_is_value(sid);
+                    if bare {
+                        self.if_err(&next);
+                    } else {
+                        self.emit("ldr x1, [x0, #8]");
+                        self.load_addr("x2", &format!("Ldesc{}", same.unwrap_or(sid)));
+                        self.emit("cmp x1, x2");
+                        self.emit(format!("b.ne {next}"));
+                    }
                     let fields = self.chk.structs[sid].fields.clone();
                     let used = names_used(&arm.body);
                     for (i, (b, (_, ft))) in binds.iter().zip(&fields).enumerate() {
@@ -5385,7 +5414,7 @@ impl<'a> Gen<'a> {
                             continue;
                         }
                         self.load_slot(h);
-                        if same.is_none() {
+                        if same.is_none() && !bare {
                             self.emit(format!("ldr x0, [x0, #{}]", 16 + 8 * i));
                         }
                         let r = self.counted(ft);

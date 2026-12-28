@@ -1024,6 +1024,36 @@ impl Checked {
         }
     }
 
+    /// Is `t` always an object, one that says what it is? Then the `ok` case
+    /// of `t!` is the value itself, with no box around it: whatever isn't
+    /// the `err` case went well (codegen.rs, `if_err`).
+    pub fn unboxed(&self, t: &Type) -> bool {
+        match t {
+            Type::Str | Type::Bytes | Type::Struct(_) | Type::List(_) | Type::Map(..) => true,
+            Type::Enum(eid) => !self.enums[*eid].cases.contains(&self.err_sid),
+            _ => false,
+        }
+    }
+
+    /// Is the case `sid` the `ok` of a result, holding something or not?
+    fn ok_of(&self, sid: usize) -> Option<Option<&Type>> {
+        let (eid, 0) = self.structs[sid].case_of? else {
+            return None;
+        };
+        let result = self.enums[eid].cases.get(1) == Some(&self.err_sid);
+        result.then(|| self.structs[sid].fields.first().map(|(_, t)| t))
+    }
+
+    /// Is it the `ok` of a value with no box around it?
+    pub fn ok_is_value(&self, sid: usize) -> bool {
+        self.ok_of(sid).flatten().is_some_and(|t| self.unboxed(t))
+    }
+
+    /// Is it the `ok` of a `!`, which holds nothing?
+    pub fn is_plain_ok(&self, sid: usize) -> bool {
+        self.ok_of(sid) == Some(None)
+    }
+
     /// The texts of an enum that has them (enums.rs).
     pub fn texts(&self, t: &Type) -> Option<&[String]> {
         match t {
