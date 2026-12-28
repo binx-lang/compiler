@@ -567,7 +567,7 @@ When another process writes the same key in between, `update` asks your function
 | Several values that must change together | A process that owns them, asked through a channel |
 | Values with a maximum size, or computed once for everybody | The [`cache`](https://github.com/binx-packages/cache) package |
 
-An entry can end by itself: `prices.put_for("special", 495, 60_000)` is gone after a minute. Every method is in [the library's reference](stdlib.md#shared-a-table-that-every-process-reads).
+An entry can end by itself: `prices.put_for("special", 495, 60_000)` is gone after a minute. Every method is in [the library's reference](stdlib.md#shared-a-table-that-every-process-reads). Each write also has a version, so that a process can take out the value it knows and never a newer one: with that you can build [a cache or a pool of your own](stdlib.md#for-a-cache-or-a-pool-of-your-own).
 
 A table is freed with the last value that leads to it. What it holds counts for no process, so [memory limits](#memory-limits-a-runaway-process-is-stopped) don't see it: `clear`, `forget`, or give the entries an end. A connection or an open file can't be in one, because it belongs to one process.
 

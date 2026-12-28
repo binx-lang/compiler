@@ -1,0 +1,110 @@
+// std/shared.bx, what a cache is made of: entries by their version, their
+// ends, and what writes take out.
+import shared
+import time
+
+fn say(f: shared.Found[String]?) -> String {
+  match f {
+    some(x) -> "{x.value}{x.old ? " (old)" : ""}"
+    none -> "none"
+  }
+}
+
+fn left(t: shared.Table[String, String]) -> String {
+  var out: List[String] = []
+  for x in t.left() {
+    out.push("{x.key}={x.value}{x.ended ? " (ended)" : ""}")
+  }
+  out.join(", ")
+}
+
+fn main() {
+  let t: shared.Table[String, String] = shared.table()
+  print("{t.version_of("a")} {t.writes()} {t.bytes()} {t.drop("a", 1)} {t.take("a", 1) ?? "none"} {say(t.find("a"))} {t.expires_in("a") ?? -9}")
+
+  // Each write has a version of its own, higher than the last one.
+  let first = t.write("a", "one", shared.Life(), -1)
+  let second = t.write("a", "two", shared.Life(), first)
+  print("{first > 0} {second > first} {t.version_of("a") == second} {t.write("a", "no", shared.Life(), first)} {t.write("a", "no", shared.Life(), 0)}")
+  print("{say(t.look("a"))} {t.reads_of("a")} {say(t.find("a"))} {t.reads_of("a")} {t.reads().hits} {t.reads().misses}")
+
+  // The old version takes nothing out; a version never comes back.
+  print("{t.drop("a", first)} {t.take("a", first) ?? "none"} {t.drop("a", 0)} {t.drop("a", -1)} {t.has("a")}")
+  print("{t.take("a", second) ?? "none"} {t.has("a")} {t.swap("a", "no", second)} {t.swap("a", "no", 0)}")
+  let third = t.write("a", "three", shared.Life(), 0)
+  print("{third > second} {t.drop("a", second)} {t.drop("a", third)} {t.writes()}")
+  t.put("a", "four")
+  t.clear()
+  t.put("a", "five")
+  print("{t.version_of("a") > third + 1} {t.writes()}")
+  match t.look("a") {
+    some(x) -> print(x.version == t.version_of("a"))
+    none -> print("gone")
+  }
+
+  // Ends: `swap` keeps them, `touch` gives others.
+  let numbers: shared.Table[Int, Int] = shared.table()
+  let n = numbers.write(1, 10, shared.Life(ms: 60_000, fresh: 300), -1)
+  let m = numbers.swap(1, 11, n)
+  print("{m > n} {(numbers.expires_in(1) ?? 0) > 50_000} {numbers.get(1) ?? 0} {numbers.expires_in(2) ?? -9}")
+  numbers.put(2, 20)
+  let there = numbers.touch(2, shared.Life(ms: 60_000, idle: 30_000))
+  let quiet = numbers.expires_in(2) ?? 0
+  print("{there} {quiet > 20_000 and quiet <= 30_000} {numbers.touch(3, shared.Life(ms: 5))}")
+  numbers.put_with(4, 40, shared.Life(ms: 300))
+  numbers.put_with(5, 50, shared.Life(idle: 300))
+  numbers.put_with(6, 60, shared.Life(ms: 300))
+  let ended = numbers.version_of(4)
+  time.sleep(500)
+
+  // Old, and still given.
+  match numbers.find(1) {
+    some(x) -> print("{x.value} {x.old}")
+    none -> print("gone")
+  }
+  numbers.touch(1, shared.Life())
+  match numbers.look(1) {
+    some(x) -> print("{x.value} {x.old} {numbers.expires_in(1) ?? -9}")
+    none -> print("gone")
+  }
+
+  // Ended: nobody reads it, `take` and `drop` still find it.
+  print("{numbers.version_of(4)} {numbers.get(4) ?? -1} {numbers.expires_in(5) ?? -9} {numbers.pull(4) ?? -1} {numbers.forget(4)} {numbers.touch(4, shared.Life())} {numbers.swap(4, 41, ended)}")
+  print("{numbers.take(4, ended) ?? -1} {numbers.take(4, ended) ?? -1}")
+  print("{numbers.write(6, 61, shared.Life(), 0) > 0} {numbers.get(6) ?? -1}")
+
+  // What writes take out, in order, once.
+  t.clear()
+  t.put("b", "before")
+  t.put("b", "one")
+  print("[{left(t)}]")
+  t.follow()
+  t.put("b", "two")
+  t.put("b", "three")
+  t.put_for("c", "short", 300)
+  t.forget("b")
+  t.put("b", "four")
+  print(t.add("b", "no"))
+  time.sleep(500)
+  t.put("c", "new")
+  print("[{left(t)}] [{left(t)}]")
+  t.put("b", "five")
+  t.clear()
+  print("[{left(t)}]")
+
+  // With numbers as keys and values too.
+  numbers.follow()
+  numbers.put(1, 12)
+  for x in numbers.left() {
+    print("{x.key} {x.value} {x.ended} {x.version == m}")
+  }
+
+  // What it takes: something for an entry, more for a bigger one.
+  let small = t.bytes()
+  t.put("big", "x".repeat(10_000))
+  let big = t.bytes()
+  t.put("big", "y")
+  let less = t.bytes()
+  t.clear()
+  print("{small} {big > 0} {less <= big} {t.bytes()}")
+}
