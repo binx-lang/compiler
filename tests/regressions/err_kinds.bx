@@ -1,0 +1,64 @@
+// `err(NotFound) -> ...`: one kind of failure, in a `match`.
+
+fn find(id: Int) -> String! {
+  match id {
+    1 -> "Laval"
+    2 -> NotFound("order 2 not found")
+    3 -> Unauthorized("who are you?")
+    4 -> Invalid("not good", {"city": "is missing"})
+    _ -> error("broken")
+  }
+}
+
+fn code(id: Int) -> Int {
+  match find(id) {
+    ok(_) -> 200
+    err(NotFound) -> 404
+    err(Unauthorized), err(Forbidden) -> 401
+    err(e) -> e.message.len()
+  }
+}
+
+// The kinds not named here are part of `_`.
+fn there(id: Int) -> Bool {
+  match find(id) {
+    err(NotFound) -> false
+    _ -> true
+  }
+}
+
+// `err` without a name, and a name that's the same outside.
+fn said(id: Int) -> String {
+  let e = "outside"
+  match find(id) {
+    ok(city) -> city
+    err(Invalid) -> e
+    err(e) -> e.message
+  }
+}
+
+fn quiet(id: Int) -> String {
+  match find(id) {
+    ok(city) -> city
+    err(NotFound) -> "none"
+    err -> "failed"
+  }
+}
+
+// Passing the others up.
+fn or_montreal(id: Int) -> String! {
+  match find(id) {
+    ok(city) -> city
+    err(NotFound) -> "Montreal"
+    err(e) -> return e
+  }
+}
+
+fn main() {
+  for id in 1..6 {
+    let city = or_montreal(id) catch e {
+      "failed: {e.message}"
+    }
+    print("{code(id)} {there(id)} {said(id)} | {quiet(id)} | {city}")
+  }
+}

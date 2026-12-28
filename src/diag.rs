@@ -24,7 +24,12 @@ pub struct Diag {
     pub msg: String,
     pub span: Span,
     pub help: Option<String>,
+    /// The first error of each other function that has one.
+    pub more: Vec<Diag>,
 }
+
+/// How many errors the terminal shows at once.
+const SHOWN: usize = 10;
 
 thread_local! {
     /// Types that a file offers from another (exports.rs): the whole name of
@@ -62,6 +67,7 @@ impl Diag {
             msg: without_folders(msg.into(), ""),
             span,
             help: None,
+            more: Vec::new(),
         }
     }
 
@@ -339,6 +345,7 @@ impl SourceMap {
             msg: String::new(),
             span: Span::new(local, local + word),
             help: help.map(str::to_string),
+            more: Vec::new(),
         };
         let name = self.short_path(f);
         let text = f.render(&d, &name, false);
@@ -392,12 +399,28 @@ impl SourceMap {
             .replacen(")\n", "\n", 1)
     }
 
+    /// The error, and those of other functions that come with it.
     pub fn render(&self, d: &Diag, color: bool) -> String {
+        let mut text = self.render_one(d, color);
+        for other in d.more.iter().take(SHOWN - 1) {
+            text.push('\n');
+            text.push_str(&self.render_one(other, color));
+        }
+        let left = (d.more.len() + 1).saturating_sub(SHOWN);
+        if left > 0 {
+            let s = if left == 1 { "" } else { "s" };
+            text.push_str(&format!("\n{left} more function{s} with an error\n"));
+        }
+        text
+    }
+
+    fn render_one(&self, d: &Diag, color: bool) -> String {
         let f = self.file_at(d.span.start);
         let local = Diag {
             msg: d.msg.clone(),
             span: Span::new(d.span.start - f.base, d.span.end.saturating_sub(f.base)),
             help: d.help.clone(),
+            more: Vec::new(),
         };
         f.render(&local, &f.path, color)
     }
@@ -406,6 +429,29 @@ impl SourceMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ten_errors_at_once_and_how_many_are_left() {
+        let mut sm = SourceMap::default();
+        sm.add("a.bx".into(), "x\n".repeat(20));
+        let one = |i: usize| Diag::new(format!("wrong {i}"), Span::new(2 * i, 2 * i + 1));
+        let mut d = one(0);
+        assert_eq!(sm.render(&d, false).matches("error: wrong").count(), 1);
+
+        d.more = (1..10).map(one).collect();
+        let text = sm.render(&d, false);
+        assert_eq!(text.matches("error: wrong").count(), 10);
+        assert!(!text.contains("more function"));
+
+        d.more.push(one(10));
+        assert!(sm
+            .render(&d, false)
+            .ends_with("\n1 more function with an error\n"));
+        d.more.push(one(11));
+        let text = sm.render(&d, false);
+        assert_eq!(text.matches("error: wrong").count(), 10);
+        assert!(text.ends_with("\n2 more functions with an error\n"));
+    }
 
     #[test]
     fn a_module_in_a_folder_is_named_shortly() {

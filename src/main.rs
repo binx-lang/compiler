@@ -63,6 +63,7 @@ mod records;
 mod regprio;
 mod repl;
 mod report;
+mod routes;
 mod rows;
 mod sbom;
 mod schema;
@@ -1829,6 +1830,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         return Err(LoadError::Diag(sm, d));
     }
     if let Err(d) = owntext::check(&prog, &checked) {
+        return Err(LoadError::Diag(sm, d));
+    }
+    if let Err(d) = routes::check(&prog, &checked) {
         return Err(LoadError::Diag(sm, d));
     }
     let failure_report = failures::analyze(&prog, &checked, &sm);

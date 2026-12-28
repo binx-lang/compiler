@@ -140,34 +140,49 @@ type Stop {
 fn main() {
 }
 
-// case: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
-fn find(id: Int) -> String! {
-  if id != 1 {
-    return NotFound("order {id} not found")
-  }
-  "Laval"
-}
-
-fn main() {
-  match find(2) {
-    ok(city) -> print(city)
-    err(NotFound) -> print("no such order")
-    err(e) -> print(e.message)
-  }
-}
-
 // case: `Waiting` here would be a new variable that takes every value, not the case `Waiting`
 enum Status {
   Waiting
   Sent
 }
 
+enum Event {
+  Moved(to: Status)
+  Closed
+}
+
 fn main() {
-  let s: Status? = Sent
+  let e = Moved(Sent)
+  match e {
+    Moved(Waiting) -> print("soon")
+    _ -> print("on its way")
+  }
+}
+
+// case: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+enum Step {
+  Done
+  Stopped(why: Error)
+}
+
+fn show(s: Step) {
   match s {
-    some(Waiting) -> print("soon")
-    some(_) -> print("on its way")
-    none -> print("no order")
+    Stopped(NotFound) -> print("nothing there")
+    _ -> print("done")
+  }
+}
+
+fn main() {
+  show(Done)
+}
+
+// case: `some(...)` always holds a value: there's no optional in it
+fn main() {
+  let city: String? = "Laval"
+  match city {
+    some(none) -> print("no city")
+    some(c) -> print(c)
+    none -> print("nothing")
   }
 }
 

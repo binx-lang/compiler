@@ -1,6 +1,6 @@
 // Eight processes write, read and take out the same few keys. Each value is
 // a list whose items are all the same: a reader that saw one half written, or
-// after it was freed, would find two.
+// after it was freed, would find two. What writes take out is asked for by all.
 import shared
 
 fn whole(xs: List[Int]) -> Bool {
@@ -22,7 +22,7 @@ fn work(t: shared.Table[String, List[Int]], me: Int, done: Channel[Int]) {
     for _ in 0..size {
       xs.push(i * 8 + me)
     }
-    match i % 6 {
+    match i % 11 {
       0 -> t.put_for(key, xs, 1)
       1 -> t.put(key, xs)
       2 -> {
@@ -35,6 +35,33 @@ fn work(t: shared.Table[String, List[Int]], me: Int, done: Channel[Int]) {
         }
       }
       4 -> t.update(key, fn(_old) => xs)
+      5 -> {
+        // By version: a value is being copied while another takes it out.
+        match t.find(key) {
+          some(x) -> {
+            bad += whole(x.value) ? 0 : 1
+            let _ = i % 2 == 0 ? t.swap(key, xs, x.version) : 0
+            t.drop(key, x.version)
+          }
+          none -> {}
+        }
+      }
+      6 -> {
+        match t.take(key, t.version_of(key)) {
+          some(got) -> bad += whole(got) ? 0 : 1
+          none -> {}
+        }
+      }
+      7 -> {
+        t.touch(key, shared.Life(ms: 2, idle: 1, fresh: 1))
+        bad += (t.expires_in(key) ?? 0) > 2 ? 1 : 0
+      }
+      8 -> {
+        for x in t.left() {
+          bad += whole(x.value) ? 0 : 1
+        }
+      }
+      9 -> bad += t.write(key, xs, shared.Life(fresh: 1), 0) >= 0 and t.bytes() >= 0 and t.writes() > 0 ? 0 : 1
       _ -> {
         for k in t.keys() {
           match t.get(k) {
@@ -51,6 +78,7 @@ fn work(t: shared.Table[String, List[Int]], me: Int, done: Channel[Int]) {
 
 fn main() {
   let t: shared.Table[String, List[Int]] = shared.table()
+  t.follow()
   let done: Channel[Int] = channel()
   for me in 0..8 {
     spawn work(t, me, done)
@@ -59,13 +87,18 @@ fn main() {
   for _ in 0..8 {
     bad += done.receive() ?? 1
   }
+  for x in t.left() {
+    bad += whole(x.value) ? 0 : 1
+  }
   t.clear()
-  print("{bad} broken, {t.len()} left")
+  print("{bad} broken, {t.len()} left, {t.bytes()} bytes")
 
   // A thousand tables, each freed with its last holder, entries and all.
   var entries = 0
   for i in 0..1_000 {
     let one: shared.Table[String, String] = shared.table()
+    one.follow() // and what nobody asked for
+    one.put("name {i}", "old value {i}")
     one.put("name {i}", "value {i}")
     entries += one.len()
   }

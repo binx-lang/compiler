@@ -50,6 +50,37 @@ fn cases() -> Vec<Case> {
     out
 }
 
+/// The first mistake of each function, generic or not, and what an error
+/// left half read (a loop, a closure) doesn't change the next function.
+#[test]
+fn the_mistakes_of_every_function_at_once() {
+    let case = cases()
+        .into_iter()
+        .find(|c| c.file.ends_with("many.bx"))
+        .expect("tests/errors/many.bx");
+    let file = std::env::temp_dir().join(format!("binx-many-{}.bx", std::process::id()));
+    fs::write(&file, &case.src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("check")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = fs::remove_file(&file);
+    let err = String::from_utf8_lossy(&out.stderr);
+    let said: Vec<&str> = err.lines().filter(|l| l.starts_with("error: ")).collect();
+    assert_eq!(
+        said,
+        [
+            "error: Int has no method `twice` (in `doubled[Int]`)",
+            "error: `Order` has no field `town`",
+            "error: `price` is not declared",
+            "error: `+` cannot be used with Int and String",
+            "error: field `city` must be String, but this is Int",
+        ],
+        "{err}"
+    );
+}
+
 #[test]
 fn every_error_has_a_test() {
     let binx = env!("CARGO_BIN_EXE_binx");

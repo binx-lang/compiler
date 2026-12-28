@@ -73,7 +73,11 @@ pub fn must_be(texts: &[String]) -> String {
 /// `text` was written where the enum `name` is expected, and it's no text of
 /// its own.
 pub fn no_such_text(name: &str, texts: &[String], text: &str, span: Span) -> Diag {
-    let d = Diag::new(format!("\"{text}\" isn't a {name}"), span);
+    let a = match name.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']) {
+        true => "an",
+        false => "a",
+    };
+    let d = Diag::new(format!("\"{text}\" isn't {a} {name}"), span);
     let close = crate::check::did_you_mean(text, texts.iter().map(|t| t.as_str()));
     if let Some(close) = close {
         return d.help(format!("did you mean \"{close}\"?"));

@@ -366,7 +366,9 @@ fn stand_ins(all: &mut Program, key: &str, what: Of, asked: &mut Vec<Wanted>) {
 
 /// A mistake in generic code about a `T` that nothing is asked of: says what
 /// to ask.
-fn hint(d: Diag, prog: &Program) -> Diag {
+fn hint(mut d: Diag, prog: &Program) -> Diag {
+    let more = std::mem::take(&mut d.more);
+    d.more = more.into_iter().map(|m| hint(m, prog)).collect();
     let t = &prog.templates;
     let params = t.types.values().flat_map(|t| &t.generics);
     let methods = t.methods.values().flatten().chain(t.funcs.values());
@@ -418,7 +420,21 @@ fn hint(d: Diag, prog: &Program) -> Diag {
 
 /// Checks the program, making the copies its generic code needs.
 pub fn check(prog: &mut Program, next_id: &mut usize) -> Result<Checked, Diag> {
-    let mut warnings = written(prog, next_id)?;
+    let mut warnings = match written(prog, next_id) {
+        Ok(w) => w,
+        Err(mut d) => {
+            // The functions that aren't generic, too: every mistake at once.
+            if let Err(mut other) = check::check(prog, *next_id) {
+                let more = std::mem::take(&mut other.more);
+                for o in std::iter::once(other).chain(more) {
+                    if o.span != d.span && d.more.iter().all(|m| m.span != o.span) {
+                        d.more.push(o);
+                    }
+                }
+            }
+            return Err(d);
+        }
+    };
     loop {
         let mut checked = check::check(prog, *next_id)?;
         let asked = std::mem::take(&mut checked.asked);

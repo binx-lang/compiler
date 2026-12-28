@@ -2635,34 +2635,6 @@ error: every case of `Route` needs a `Route` value, so none could ever be create
   = help: give the enum a case without one, like `End`, or make the field optional (like `next: Chain?`) or a list
 ```
 
-### `NotFound` here would be a new variable that takes every value, not the case `NotFound`
-
-```binx
-fn find(id: Int) -> String! {
-  if id != 1 {
-    return NotFound("order {id} not found")
-  }
-  "Laval"
-}
-
-fn main() {
-  match find(2) {
-    ok(city) -> print(city)
-    err(NotFound) -> print("no such order")
-    err(e) -> print(e.message)
-  }
-}
-```
-
-```text
-error: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
-  --> app.bx:11:5
-   |
-11 |     err(NotFound) -> print("no such order")
-   |     ^^^^^^^^^^^^^
-   = help: to handle one kind of failure, write `err(e) -> match e.kind { NotFound -> ...  _ -> ... }`, or `catch NotFound { ... }` after the call
-```
-
 ### `Waiting` here would be a new variable that takes every value, not the case `Waiting`
 
 ```binx
@@ -2671,23 +2643,78 @@ enum Status {
   Sent
 }
 
+enum Event {
+  Moved(to: Status)
+  Closed
+}
+
 fn main() {
-  let s: Status? = Sent
-  match s {
-    some(Waiting) -> print("soon")
-    some(_) -> print("on its way")
-    none -> print("no order")
+  let e = Moved(Sent)
+  match e {
+    Moved(Waiting) -> print("soon")
+    _ -> print("on its way")
   }
 }
 ```
 
 ```text
 error: `Waiting` here would be a new variable that takes every value, not the case `Waiting`
- --> app.bx:9:5
+  --> app.bx:14:5
+   |
+14 |     Moved(Waiting) -> print("soon")
+   |     ^^^^^^^^^^^^^^
+   = help: give the value a name and look at it inside: `x -> match x { Waiting -> ...  _ -> ... }`
+```
+
+### `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+
+```binx
+enum Step {
+  Done
+  Stopped(why: Error)
+}
+
+fn show(s: Step) {
+  match s {
+    Stopped(NotFound) -> print("nothing there")
+    _ -> print("done")
+  }
+}
+
+fn main() {
+  show(Done)
+}
+```
+
+```text
+error: `NotFound` here would be a new variable that takes every value, not the case `NotFound`
+ --> app.bx:8:5
   |
-9 |     some(Waiting) -> print("soon")
-  |     ^^^^^^^^^^^^^
-  = help: give the value a name and look at it inside: `x -> match x { Waiting -> ...  _ -> ... }`
+8 |     Stopped(NotFound) -> print("nothing there")
+  |     ^^^^^^^^^^^^^^^^^
+  = help: give the error a name and look at its kind inside: `e -> match e.kind { NotFound -> ...  _ -> ... }`
+```
+
+### `some(...)` always holds a value: there's no optional in it
+
+```binx
+fn main() {
+  let city: String? = "Laval"
+  match city {
+    some(none) -> print("no city")
+    some(c) -> print(c)
+    none -> print("nothing")
+  }
+}
+```
+
+```text
+error: `some(...)` always holds a value: there's no optional in it
+ --> app.bx:4:10
+  |
+4 |     some(none) -> print("no city")
+  |          ^^^^
+  = help: `none -> ...`, an arm of its own, is for when there's no value
 ```
 
 ### this arm never runs
@@ -7612,7 +7639,7 @@ error: unterminated string
   |
 2 |   print("hello)
   |         ^^^^^^^
-  = help: close the string with `"` on the same line; text over several lines goes between `"""` lines
+  = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
 ```
 
 ### unterminated string
@@ -7629,7 +7656,7 @@ error: unterminated string
   |
 2 |   print('hello)
   |         ^^^^^^^
-  = help: close the string with `'` on the same line
+  = help: close it with `'`: a text can go on over several lines, but this one has no `'` where it seems to end
 ```
 
 ### unknown escape sequence
@@ -8126,6 +8153,81 @@ error: unknown escape sequence
 2 |   print("Bonjour \été")
   |                  ^^
   = help: valid escapes: \n \t \r \0 \\ \" \{ \}
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  print("hello)
+  print("bye")
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:9
+  |
+2 |   print("hello)
+  |         ^^^^^^^
+  = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  let a = "hello
+  let b = "bye"
+  print(b)
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:11
+  |
+2 |   let a = "hello
+  |           ^^^^^^
+  = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  print('hello)
+  print('bye')
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:9
+  |
+2 |   print('hello)
+  |         ^^^^^^^
+  = help: close it with `'`: a text can go on over several lines, but this one has no `'` where it seems to end
+```
+
+### unterminated string
+
+```binx
+fn main() {
+  print("hello)
+  if true {
+    print("{1 + 1} and")
+  }
+}
+```
+
+```text
+error: unterminated string
+ --> app.bx:2:9
+  |
+2 |   print("hello)
+  |         ^^^^^^^
+  = help: close it with `"`: a text can go on over several lines, but this one has no `"` where it seems to end
 ```
 
 ## list_tools
@@ -8636,6 +8738,86 @@ error: `==` cannot be used with List[unknown] and List[unknown]
 2 |   print([] == [])
   |         ^^^^^^^^
   = help: both sides are empty, and nothing says what they would hold: compare with a list or a Map that has a type
+```
+
+## many
+
+### Int has no method `twice` (in `doubled[Int]`)
+
+```binx
+type Order {
+  id: Int
+  city: String
+
+  fn label(self) -> String {
+    self.town
+  }
+}
+
+fn total(prices: List[Int]) -> Int {
+  var sum = 0
+  for p in prices {
+    sum += price
+  }
+  sum
+}
+
+fn doubled[T: Number](x: T) -> T {
+  x.twice()
+}
+
+fn each(xs: List[Int]) -> List[Int] {
+  while true {
+    let f = fn(x: Int) => x + "a"
+    return [f(1)]
+  }
+}
+
+fn right(n: Int) -> Int {
+  n + 1
+}
+
+fn main() {
+  let o = Order(1, 5)
+  print("{o.label()} {total([1])} {doubled(2)} {doubled(1.5)} {right(1)}")
+}
+```
+
+```text
+error: Int has no method `twice` (in `doubled[Int]`)
+  --> app.bx:19:5
+   |
+19 |   x.twice()
+   |     ^^^^^
+   = help: Int methods: to_float, to_decimal
+
+error: `Order` has no field `town`
+ --> app.bx:6:10
+  |
+6 |     self.town
+  |          ^^^^
+  = help: its fields are: id, city
+
+error: `price` is not declared
+  --> app.bx:13:12
+   |
+13 |     sum += price
+   |            ^^^^^
+   = help: did you mean `prices`?
+
+error: `+` cannot be used with Int and String
+  --> app.bx:24:27
+   |
+24 |     let f = fn(x: Int) => x + "a"
+   |                           ^^^^^^^
+   = help: to combine text with other values, use interpolation: "total: {n}"
+
+error: field `city` must be String, but this is Int
+  --> app.bx:34:20
+   |
+34 |   let o = Order(1, 5)
+   |                    ^
+   = help: turn it into text: `"{5}"`
 ```
 
 ## marks
@@ -10475,6 +10657,69 @@ error: can't tell the type of this constant from this value
   = help: write its type: `let FIRST: Page[Int] = Page([1, 2])`
 ```
 
+### type `Address` is not defined
+
+```binx
+let SHOP = Address("Montreal", "H2X")
+
+fn main() {
+  print(SHOP.city)
+}
+```
+
+```text
+error: type `Address` is not defined
+ --> app.bx:1:12
+  |
+1 | let SHOP = Address("Montreal", "H2X")
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: declare it, `type Address { ... }`, or import the file that has it
+```
+
+### type `Adress` is not defined
+
+```binx
+type Address {
+  city: String
+}
+
+let SHOP = Adress("Montreal")
+
+fn main() {
+  print(SHOP.city)
+}
+```
+
+```text
+error: type `Adress` is not defined
+ --> app.bx:5:12
+  |
+5 | let SHOP = Adress("Montreal")
+  |            ^^^^^^^^^^^^^^^^^^
+  = help: did you mean `Address`?
+```
+
+### type `Time` is not defined
+
+```binx
+import time
+
+let START = Time(0)
+
+fn main() {
+  print(START.iso())
+}
+```
+
+```text
+error: type `Time` is not defined
+ --> app.bx:3:13
+  |
+3 | let START = Time(0)
+  |             ^^^^^^^
+  = help: it's in `time`: write `time.Time(...)`, or import it by its name: `import time.{Time}`
+```
+
 ## own_text
 
 ### this has text that the program didn't write, and `Conn.query` reads it as SQL
@@ -12279,6 +12524,13 @@ error: the message of `Invalid` must be String, but this is Int
 2 |   return Invalid(42)
   |                  ^^
   = help: turn it into text: `"{42}"`
+
+error: `??` needs an optional on its left, but this is !
+ --> app.bx:6:9
+  |
+6 |   print(check() ?? 0)
+  |         ^^^^^^^
+  = help: `a ?? b` gives the value inside `a`, or `b` when `a` is none (or an error)
 ```
 
 ### the fields of `Invalid` must be Map[String, String], but this is List[String]
@@ -13859,6 +14111,27 @@ error: `add([1, 2, 3], 4)` gives List[Int], and nothing uses it
   = help: keep it (`let answer = add([1, 2, 3], 4)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = add([1, 2, 3], 4)`
 ```
 
+### `slug` is not declared
+
+```binx
+fn show(path: String) {
+  print(path)
+}
+
+fn main() {
+  show("/posts/{slug}")
+}
+```
+
+```text
+error: `slug` is not declared
+ --> app.bx:6:17
+  |
+6 |   show("/posts/{slug}")
+  |                 ^^^^
+  = help: a route's path goes in single quotes, where `{slug}` stays as written: `'/posts/{slug}'`; in double quotes it's the value of a variable
+```
+
 ## tags
 
 ### a tag needs at least one name in parentheses
@@ -14698,6 +14971,13 @@ error: `validated` needs to know which type to fill
 4 |   let order = req.validated()
   |                   ^^^^^^^^^
   = help: say it where the value goes: `let order: NewOrder = req.validated()`, with `NewOrder` a type of yours that has a field for each value
+
+error: http.Response! has no field `code`
+ --> app.bx:9:42
+  |
+9 |   print(store(http.incoming("GET", "/")).code)
+  |                                          ^^^^
+  = help: only your own types (declared with `type`) have fields
 ```
 
 ### `query_values` fills a type of yours, but this must be Int
@@ -14754,4 +15034,112 @@ error: enum Size can't be filled from a form or JSON
 13 |   req.validated()
    |       ^^^^^^^^^
    = help: its fields can be text, numbers, Bool, time.Time, enums whose cases have no fields, other types made of those, and lists and optionals of them
+
+error: a NewOrder can't be printed directly
+  --> app.bx:17:9
+   |
+17 |   print(store(http.incoming("GET", "/")) catch e { return })
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: print one field: `print(....name)`, or put several in a string: `print("{....name}")`; to see it all while debugging: `dump(...)`
+```
+
+### this path has no `{slug}` left for `req.param("slug")`
+
+```binx
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().get("/posts/{slug}", show).serve(8080)
+}
+```
+
+```text
+error: this path has no `{slug}` left for `req.param("slug")`
+ --> app.bx:9:30
+  |
+9 |   http.routes().get("/posts/{slug}", show).serve(8080)
+  |                              ^^^^
+  = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```
+
+### this path has no `{slug}` left for `req.param("slug")`
+
+```binx
+import http
+
+fn post(shop: String, req: http.Request) -> http.Response! {
+  http.text("{shop}: {req.param("slug").text() ?? "none"}")
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().get("/posts/{slug}", fn(req) => post("Laval", req)).serve(8080)
+}
+```
+
+```text
+error: this path has no `{slug}` left for `req.param("slug")`
+ --> app.bx:9:30
+  |
+9 |   http.routes().get("/posts/{slug}", fn(req) => post("Laval", req)).serve(8080)
+  |                              ^^^^
+  = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```
+
+### this path has no `{slug}` left for `req.param("slug")`
+
+```binx
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+fn posts() -> http.Routes {
+  http.routes().get('/all', show)
+}
+
+fn main() -> ! {
+  let slug = "hello"
+  http.routes().group("/posts/{slug}", posts()).serve(8080)
+}
+```
+
+```text
+error: this path has no `{slug}` left for `req.param("slug")`
+  --> app.bx:13:32
+   |
+13 |   http.routes().group("/posts/{slug}", posts()).serve(8080)
+   |                                ^^^^
+   = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```
+
+### this path has no `{slug}` left for `req.param("slug")`
+
+```binx
+import http
+
+fn show(req: http.Request) -> http.Response! {
+  http.text(req.param("slug").text() ?? "none")
+}
+
+let slug = "hello"
+
+fn main() -> ! {
+  http.routes().get("/posts/{slug}", show).serve(8080)
+}
+```
+
+```text
+error: this path has no `{slug}` left for `req.param("slug")`
+  --> app.bx:10:30
+   |
+10 |   http.routes().get("/posts/{slug}", show).serve(8080)
+   |                              ^^^^
+   = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
 ```

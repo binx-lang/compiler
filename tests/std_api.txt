@@ -724,9 +724,19 @@ fn process.Landmark.reached(self)
 fn process.Landmark.done(self)
 fn process.landmark(name: String, ms: Int) -> Landmark
 fn process.landmark_with(name: String, ms: Int, tell: fn(Alarm)) -> Landmark
+type shared.Found
+  shared.Found.value: V
+  shared.Found.version: Int
+  shared.Found.old: Bool
+type shared.Left
+  shared.Left.key: K
+  shared.Left.value: V
+  shared.Left.version: Int
+  shared.Left.ended: Bool
 type shared.Life
   shared.Life.ms: Int = 0
   shared.Life.idle: Int = 0
+  shared.Life.fresh: Int = 0
 type shared.Reads
   shared.Reads.hits: Int
   shared.Reads.misses: Int
@@ -748,6 +758,19 @@ fn shared.Table.len(self) -> Int
 fn shared.Table.keys(self) -> List[K]
 fn shared.Table.reads_of(self, key: K) -> Int
 fn shared.Table.reads(self) -> Reads
+fn shared.Table.find(self, key: K) -> Found[V]?
+fn shared.Table.look(self, key: K) -> Found[V]?
+fn shared.Table.version_of(self, key: K) -> Int
+fn shared.Table.expires_in(self, key: K) -> Int?
+fn shared.Table.write(self, key: K, value: V, life: Life, was: Int) -> Int
+fn shared.Table.swap(self, key: K, value: V, was: Int) -> Int
+@ignorable fn shared.Table.touch(self, key: K, life: Life) -> Bool
+fn shared.Table.take(self, key: K, was: Int) -> V?
+@ignorable fn shared.Table.drop(self, key: K, was: Int) -> Bool
+fn shared.Table.follow(self)
+fn shared.Table.left(self) -> List[Left[K, V]]
+fn shared.Table.writes(self) -> Int
+fn shared.Table.bytes(self) -> Int
 fn shared.table[K: Key, V]() -> Table[K, V]
 type sim.Node
   sim.Node.name: String

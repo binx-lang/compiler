@@ -434,6 +434,34 @@ fn an_editor_session() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The first mistake of each function, not only of the program.
+#[test]
+fn every_wrong_function_in_the_editor() {
+    let d = temp("many");
+    fs::create_dir_all(&d).unwrap();
+    let path = d.join("main.bx");
+    let text = "fn one() -> Int {\n  \"a\"\n}\n\nfn main() {\n  print(one() + two)\n}\n";
+    fs::write(&path, text).unwrap();
+    let uri = format!("file://{}", path.display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify("initialized", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"binx","version":1,"text":{}}}}}"#,
+            json(text)
+        ),
+    );
+    let said = lsp.diagnostics(&uri);
+    assert_eq!(said.matches("\"severity\": 1").count(), 2, "{said}");
+    assert!(said.contains("`two` is not declared"), "{said}");
+    lsp.request("shutdown", "null");
+    lsp.notify("exit", "null");
+    let _ = lsp.child.wait();
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// A critical program's rules (src/critical.rs), where you write.
 #[test]
 fn a_critical_program_in_the_editor() {

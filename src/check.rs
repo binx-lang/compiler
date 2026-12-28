@@ -1658,6 +1658,39 @@ pub fn literals(prog: &mut Program, checked: &Checked, sm: &SourceMap) -> Result
     }
 }
 
+/// `name` is written alone, and it's in the imported file `module`.
+pub fn in_import(name: &str, module: &str) -> String {
+    let file = module.rsplit('.').next().unwrap_or(module);
+    format!("it's in `{file}`: write `{file}.{name}(...)`, or import it by its name: `import {module}.{{{name}}}`")
+}
+
+/// `"/posts/{slug}"` where nothing is called `slug`: a route's path, whose
+/// `{slug}` belongs in single quotes.
+fn path_in_quotes(parts: &[InterpPart], x: &Expr, d: Diag) -> Diag {
+    let ExprKind::Var(name) = &x.kind else {
+        return d;
+    };
+    if d.msg != format!("`{name}` is not declared") {
+        return d;
+    }
+    let mut path = String::new();
+    for p in parts {
+        match p {
+            InterpPart::Lit(text) => path.push_str(text),
+            InterpPart::Expr(e) => match &e.kind {
+                ExprKind::Var(name) => path.push_str(&format!("{{{name}}}")),
+                _ => return d,
+            },
+        }
+    }
+    if !path.starts_with('/') || path.contains(|c: char| c.is_whitespace() || c == '\'') {
+        return d;
+    }
+    d.help(format!(
+        "a route's path goes in single quotes, where `{{{name}}}` stays as written: `'{path}'`; in double quotes it's the value of a variable"
+    ))
+}
+
 /// `name` inside `module` as a program-wide key: `listen` in `net` is `net.listen`.
 /// The candidate closest to `name` (a likely typo), if one is close enough:
 /// at most 1 edit for short names, 2 for longer ones.
@@ -2693,12 +2726,15 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         }
     }
 
+    // Each function is read even when one before it has an error, to show
+    // the first error of each at once.
+    let mut wrong: Vec<Diag> = Vec::new();
     for f in &prog.funcs {
         let copy = f.name.contains('[');
         if !f.is_extern && (copy || !prog.only_generic) {
             let warned = c.unused.len();
             c.in_mark = f.method.as_ref().and_then(|m| m.mark);
-            c.check_func(f).map_err(|d| match c.in_mark {
+            let checked = c.check_func(f).map_err(|d| match c.in_mark {
                 Some(i) => crate::marks::said_of(d, &prog.marked[i]),
                 // Said once for any `T`, or for the types that don't do.
                 None if copy && !f.name.contains(generics::UNSHOWN) => {
@@ -2706,12 +2742,24 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                     Diag { msg, ..d }
                 }
                 None => d,
-            })?;
+            });
+            if let Err(d) = checked {
+                // (Once for all the types a generic function is used with.)
+                if !wrong.iter().any(|w| w.span == d.span) {
+                    wrong.push(d);
+                }
+                c.leave_function();
+            }
             // A copy's warnings are its generic function's, said once.
             if copy && !prog.only_generic {
                 c.unused.truncate(warned);
             }
         }
+    }
+    if !wrong.is_empty() {
+        let mut first = wrong.remove(0);
+        first.more = wrong;
+        return Err(first);
     }
     // Imports a module never uses.
     let used = c.used_imports.borrow().clone();
@@ -4455,6 +4503,24 @@ impl Checker {
         })
     }
 
+    /// Forgets where an error left the reading of a function.
+    fn leave_function(&mut self) {
+        self.scopes.clear();
+        self.frames.borrow_mut().clear();
+        self.bound.clear();
+        self.loops = 0;
+        self.allow_result = false;
+        self.ends_missing = false;
+        self.closure_infer = false;
+        self.closure_takes = None;
+        self.tail_want = None;
+        self.fill_want = None;
+        self.closure_want = None;
+        self.item_want = None;
+        self.num_want = None;
+        self.stmt_expr = None;
+    }
+
     fn check_func(&mut self, f: &Func) -> R<()> {
         self.module = f.module.clone();
         let sig = &self.sigs[&qualify(&f.module, &f.name)];
@@ -5056,7 +5122,13 @@ impl Checker {
                     }
                 };
                 let diverges = self.types[value.id] == Type::Never;
-                self.declare_as(name, *name_span, declared, *mutable, true)?;
+                // `some(n)` beside a `some("a")`: a name in a pattern, which
+                // nobody has to use.
+                let in_pattern = matches!(&value.kind, ExprKind::Var(v) if v.starts_with(HELD));
+                if in_pattern {
+                    self.not_a_case(name, &declared, *name_span)?;
+                }
+                self.declare_as(name, *name_span, declared, *mutable, !in_pattern)?;
                 let removable = self.simple(value);
                 let known = if *mutable { None } else { self.known(value) };
                 if let Some(l) = self.scopes.last_mut().unwrap().get_mut(name) {
@@ -6200,7 +6272,9 @@ impl Checker {
             ExprKind::Interp(parts) => {
                 for p in parts {
                     if let InterpPart::Expr(x) = p {
-                        let mut t = self.expr(x, true)?;
+                        let mut t = self
+                            .expr(x, true)
+                            .map_err(|d| path_in_quotes(parts, x, d))?;
                         // A copied literal reads as its original did:
                         // `assert_eq(price, 100.00)` says "expected 100.00".
                         let twin = self.twins.get(&x.id).copied();
@@ -7675,8 +7749,18 @@ impl Checker {
                 (true, "explode" | "split") => Some("splitting is a method of the text: `line.split(\",\")`".into()),
                 _ => None,
             };
+            // `Point(0)`, where the file imports `shapes`, which has it.
+            let there = self.imports.get(&self.module).into_iter().flatten();
+            let there = there.filter(|_| mine).find(|m| {
+                let key = format!("{m}.{bare}");
+                let own = |s: &Sig| !s.private && s.method.is_none();
+                self.sigs.get(&key).is_some_and(own)
+                    || (self.struct_ids.contains_key(&key) || self.case_ids.contains_key(&key))
+                        && !self.private_types.contains_key(&key)
+            });
             let help = match (other_language, did_you_mean(bare, names.into_iter())) {
                 (Some(h), _) => h,
+                _ if there.is_some() => in_import(bare, there.map_or("", |m| m)),
                 (None, Some(close)) => format!("did you mean `{close}`?"),
                 (None, None) if mine => format!(
                     "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`"
@@ -9259,12 +9343,12 @@ impl Checker {
         Ok(Type::Enum(eid))
     }
 
-    /// `err(NotFound)` and `some(Waiting)` read as "when it's this one", but a
-    /// name inside a pattern is a new variable: it would take every value.
+    /// `Moved(Waiting)` reads as "when it's this one", but a name inside a
+    /// case is a new variable: it would take every value.
     fn not_a_case(&self, name: &str, t: &Type, span: Span) -> R<()> {
         let error = matches!(t, Type::Struct(sid) if self.structs[*sid].name == "Error");
         let help = if error && FAILURE_KINDS.contains(&name) {
-            format!("to handle one kind of failure, write `err(e) -> match e.kind {{ {name} -> ...  _ -> ... }}`, or `catch {name} {{ ... }}` after the call")
+            format!("give the error a name and look at its kind inside: `e -> match e.kind {{ {name} -> ...  _ -> ... }}`")
         } else if matches!(t, Type::Enum(eid) if self.case_of(*eid, name, span).is_ok()) {
             format!("give the value a name and look at it inside: `x -> match x {{ {name} -> ...  _ -> ... }}`")
         } else {
@@ -9318,6 +9402,14 @@ impl Checker {
                 pats[i] = Pattern::Case(case, Vec::new());
             }
         }
+        // What a `some(...)` holds, looked at one pattern after the other.
+        let held = |e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v.starts_with(HELD));
+        let within = match &scrut.kind {
+            _ if held(scrut) => "some",
+            ExprKind::Field { base, .. } if held(base) => "err",
+            _ => "",
+        };
+        let in_some = !within.is_empty();
         let mut branches = Vec::new();
         for (i, arm) in arms.iter().enumerate() {
             let pat = &pats[i];
@@ -9377,7 +9469,15 @@ impl Checker {
                     }
                 }
             }
-            if let Some(d) = never_runs(&pats[..i], pat, arm.pat_span) {
+            if let Some(mut d) = never_runs(&pats[..i], pat, arm.pat_span) {
+                if in_some {
+                    d.help = d.help.map(|h| {
+                        h.replace(
+                            "`_`, which",
+                            &format!("an arm for any `{within}(...)`, which"),
+                        )
+                    });
+                }
                 return Err(d);
             }
             self.scopes.push(HashMap::new());
@@ -9432,15 +9532,23 @@ impl Checker {
             let missing;
             let help = match st {
                 Type::Opt(_) => "handle both `some(value) -> ...` and `none -> ...`",
+                Type::Bool if in_some => "handle both `some(true)` and `some(false)`",
                 Type::Bool => "handle both `true` and `false`",
                 Type::Enum(eid) => {
                     let as_texts = arms.iter().any(|a| matches!(a.pat, Pattern::Str(_)));
+                    let mut names = self.missing_cases(eid, &pats, as_texts);
+                    let mut rest = "_".to_string();
+                    if in_some {
+                        names.iter_mut().for_each(|n| *n = format!("{within}({n})"));
+                        rest = format!("{within}(_)");
+                    }
                     missing = format!(
-                        "add the missing case(s): {}, or `_ -> ...` for every other case",
-                        self.missing_cases(eid, &pats, as_texts).join(", ")
+                        "add the missing case(s): {}, or `{rest} -> ...` for every other case",
+                        names.join(", ")
                     );
                     &missing
                 }
+                _ if in_some => "add `some(_) -> ...` to handle every other value it can hold",
                 _ => "add `_ -> ...` to handle every other value",
             };
             return Err(

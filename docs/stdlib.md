@@ -1520,6 +1520,42 @@ A `Table[K, V]` has Int or String keys and any values. Give it to a `spawn` or s
 | `t.reads_of(key) -> Int` | How often it was read since this was last asked. |
 | `t.reads() -> Reads` | Reads since the table was made: `hits` and `misses`. |
 
+### For a cache or a pool of your own
+
+A process that remembers something about an entry needs to know later whether it's still the same one. Each write has a **version**: a number that is higher than the one of any earlier write of that key, also when the key was taken out in between. With it, a process never takes out or writes over a value that is newer than the one it knows:
+
+```binx
+import shared
+
+fn main() {
+  let rooms: shared.Table[Int, String] = shared.table()
+  let mine = rooms.write(12, "Zoé", shared.Life(), 0)    // only if nobody has it
+  rooms.put(12, "Noah")                                  // somebody writes over it
+
+  print(rooms.drop(12, mine))                            // false: it's not mine any more
+  print(rooms.get(12) ?? "")                             // Noah
+}
+```
+
+| | |
+|---|---|
+| `t.find(key) -> Found[V]?` | As `get`, with more: `value`, `version`, and `old` (older than its `Life.fresh`). |
+| `t.look(key) -> Found[V]?` | As `find`, without counting as a read. |
+| `t.version_of(key) -> Int` | The version, `0` when there's no entry. It copies nothing. |
+| `t.write(key, value, life, was) -> Int` | Writes only over the version `was` (`0`: only if there's none; `-1`: over anything). Gives the new version, or `0` when it wrote nothing. |
+| `t.swap(key, value, was) -> Int` | The same over an entry of version `was`, which then ends when it would have ended. |
+| `t.touch(key, life) -> Bool` | Gives an entry other ends, from now on. The value and the version stay. |
+| `t.expires_in(key) -> Int?` | The milliseconds it has left: `-1` without an end, `none` when it isn't there. |
+| `t.take(key, was) -> V?` | Takes out the version `was`, and gives it. Unlike the other functions, it also finds an entry that has ended and isn't freed yet. |
+| `t.drop(key, was) -> Bool` | The same, without giving the value. |
+| `t.follow()` | From now on, keeps the entries that writes take out: those they're written over, and those that had ended. |
+| `t.left() -> List[Left[K, V]]` | Those entries, the first one first: `key`, `value`, `version`, and `ended`. Each is given once, however many processes ask. |
+| `t.writes() -> Int` | Writes since the table was made. |
+| `t.bytes() -> Int` | What all entries take in memory. |
+
+- `shared.Life(fresh: 60_000)` marks a value as old after a minute. It's still given, and `find` says `old: true`: time to compute a new one, without making anybody wait.
+- **After `follow`, somebody has to call `left` from time to time.** The table keeps what left until then, or until the table itself is gone, and no limit stops it. What `pull`, `forget`, `take`, `drop`, `update` (giving `none`) and `clear` take out isn't in it: who calls those knows.
+
 ## `sim`: several machines in one test
 
 ```binx

@@ -606,6 +606,10 @@ pub enum Pattern {
     Case(String, Vec<String>),
 }
 
+/// How the variable starts that keeps what a `some(...)` holds while its
+/// patterns are tried (parser.rs, `look_inside`).
+pub const HELD: &str = "$held";
+
 impl Pattern {
     /// Every name the pattern binds: `n` in `some(n)`, `ok(n)`, `err(n)` and
     /// `Circle(n)` (`_` included). An analysis that follows variables by name
@@ -957,27 +961,27 @@ pub fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
     for s in b {
         match &s.kind {
             StmtKind::Let { value, .. } | StmtKind::Spawn(value) | StmtKind::Expr(value) => {
-                expr(value, f)
+                each_inside(value, f)
             }
             StmtKind::Return(v) => {
                 if let Some(v) = v {
-                    expr(v, f)
+                    each_inside(v, f)
                 }
             }
             StmtKind::Assign { target, value } => {
-                expr(target, f);
-                expr(value, f);
+                each_inside(target, f);
+                each_inside(value, f);
             }
             StmtKind::While { cond, body } => {
-                expr(cond, f);
+                each_inside(cond, f);
                 each_expr(body, f);
             }
             StmtKind::For { iter, body, .. } => {
                 match iter {
-                    ForIter::List(x) => expr(x, f),
+                    ForIter::List(x) => each_inside(x, f),
                     ForIter::Range(a, b) => {
-                        expr(a, f);
-                        expr(b, f);
+                        each_inside(a, f);
+                        each_inside(b, f);
                     }
                 }
                 each_expr(body, f);
@@ -985,62 +989,63 @@ pub fn each_expr<'a>(b: &'a Block, f: &mut dyn FnMut(&'a Expr)) {
             StmtKind::Break | StmtKind::Continue => {}
         }
     }
-    fn expr<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
-        f(e);
-        match &e.kind {
-            ExprKind::Interp(parts) => {
-                for p in parts {
-                    if let InterpPart::Expr(x) = p {
-                        expr(x, f);
-                    }
+}
+
+/// `e` and every expression inside it, outermost first.
+pub fn each_inside<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
+    f(e);
+    match &e.kind {
+        ExprKind::Interp(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(x) = p {
+                    each_inside(x, f);
                 }
             }
-            ExprKind::List(items) => items.iter().for_each(|x| expr(x, f)),
-            ExprKind::Map(entries) => {
-                for (k, v) in entries {
-                    expr(k, f);
-                    expr(v, f);
-                }
-            }
-            ExprKind::Unary(_, x)
-            | ExprKind::Try(x)
-            | ExprKind::Spawn(x)
-            | ExprKind::AsFunc(x, _) => expr(x, f),
-            ExprKind::CodeAddr(_) => {}
-            ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
-                expr(l, f);
-                expr(r, f);
-            }
-            ExprKind::Call { args, .. } => args.iter().for_each(|a| expr(&a.value, f)),
-            ExprKind::Method { recv, args, .. } => {
-                expr(recv, f);
-                args.iter().for_each(|a| expr(&a.value, f));
-            }
-            ExprKind::Field { base, .. } => expr(base, f),
-            ExprKind::Index { base, index } => {
-                expr(base, f);
-                expr(index, f);
-            }
-            ExprKind::If { cond, then, els } => {
-                expr(cond, f);
-                each_expr(then, f);
-                if let Some(b) = els {
-                    each_expr(b, f);
-                }
-            }
-            ExprKind::Match { scrut, arms } => {
-                expr(scrut, f);
-                for a in arms {
-                    each_expr(&a.body, f);
-                }
-            }
-            ExprKind::Catch { value, body, .. } => {
-                expr(value, f);
-                each_expr(body, f);
-            }
-            ExprKind::Closure { body, .. } => each_expr(body, f),
-            _ => {}
         }
+        ExprKind::List(items) => items.iter().for_each(|x| each_inside(x, f)),
+        ExprKind::Map(entries) => {
+            for (k, v) in entries {
+                each_inside(k, f);
+                each_inside(v, f);
+            }
+        }
+        ExprKind::Unary(_, x) | ExprKind::Try(x) | ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => {
+            each_inside(x, f)
+        }
+        ExprKind::CodeAddr(_) => {}
+        ExprKind::Binary(_, l, r) | ExprKind::Coalesce(l, r) | ExprKind::Elvis(l, r) => {
+            each_inside(l, f);
+            each_inside(r, f);
+        }
+        ExprKind::Call { args, .. } => args.iter().for_each(|a| each_inside(&a.value, f)),
+        ExprKind::Method { recv, args, .. } => {
+            each_inside(recv, f);
+            args.iter().for_each(|a| each_inside(&a.value, f));
+        }
+        ExprKind::Field { base, .. } => each_inside(base, f),
+        ExprKind::Index { base, index } => {
+            each_inside(base, f);
+            each_inside(index, f);
+        }
+        ExprKind::If { cond, then, els } => {
+            each_inside(cond, f);
+            each_expr(then, f);
+            if let Some(b) = els {
+                each_expr(b, f);
+            }
+        }
+        ExprKind::Match { scrut, arms } => {
+            each_inside(scrut, f);
+            for a in arms {
+                each_expr(&a.body, f);
+            }
+        }
+        ExprKind::Catch { value, body, .. } => {
+            each_inside(value, f);
+            each_expr(body, f);
+        }
+        ExprKind::Closure { body, .. } => each_expr(body, f),
+        _ => {}
     }
 }
 

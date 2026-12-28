@@ -415,6 +415,8 @@ What it can't do yet, like the playground: no files (`fs`), no named time zones 
 
 Type-checks a program and everything it imports without producing any code. It prints `ok: <file>`, or the errors. It's quick, so it works well in an editor's save hook.
 
+**Mistakes in several functions are shown at once**: the first one of each function, for up to ten functions, then how many are left. A mistake that comes before the functions, such as a missing `}` or an unknown type, is shown alone, since what follows it can't be read yet.
+
 A file without `fn main` is checked too: a module (a package's `money.bx`) is checked as a library, so the functions it offers don't count as unused, and a test file (`money_test.bx`) with the `main` that [`binx test`](#binx-test) gives it. `binx build` and `binx run` still need a `main`.
 
 ### Unused code is an error

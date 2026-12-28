@@ -408,3 +408,30 @@ let EMPTY = Page([1])
 fn main() {
   print("{EMPTY.items.len()}")
 }
+
+// case: type `Address` is not defined
+let SHOP = Address("Montreal", "H2X")
+
+fn main() {
+  print(SHOP.city)
+}
+
+// case: type `Adress` is not defined
+type Address {
+  city: String
+}
+
+let SHOP = Adress("Montreal")
+
+fn main() {
+  print(SHOP.city)
+}
+
+// case: type `Time` is not defined
+import time
+
+let START = Time(0)
+
+fn main() {
+  print(START.iso())
+}

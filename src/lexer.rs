@@ -153,7 +153,7 @@ fn skip_code(b: &[u8], mut k: usize, n: usize, inside: &mut usize) -> Option<usi
 
 /// The text of a string from `i`, into `parts` (interpolations) and `bytes`
 /// (literal text not yet in `parts`). With `quoted`, it ends at the closing
-/// `"`, whose next position is returned, and a line end is an error;
+/// `"`, whose next position is returned, on this line or a later one;
 /// without, it's one line of a `"""` text, read up to `end`, where `"` is a
 /// character like any other.
 #[allow(clippy::too_many_arguments)]
@@ -169,16 +169,16 @@ fn string_body(
 ) -> Result<usize, Diag> {
     let n = b.len();
     loop {
-        if quoted && (i >= end || b[i] == b'\n') {
-            return Err(Diag::new("unterminated string", Span::new(start, i)).help(
-                "close the string with `\"` on the same line; text over several lines goes between `\"\"\"` lines",
-            ));
+        if quoted && i >= end {
+            return Err(unfinished(b, start));
         }
         if !quoted && i >= end {
             return Ok(i);
         }
         match b[i] {
             b'"' if quoted => return Ok(i + 1),
+            // A line break is one byte, whatever the file's own are.
+            b'\r' if quoted && b.get(i + 1) == Some(&b'\n') => i += 1,
             b'\\' => {
                 let esc = if i + 1 < end { b[i + 1] } else { 0 };
                 let ch = match esc {
@@ -243,6 +243,61 @@ fn string_body(
             }
         }
     }
+}
+
+/// The end of the line that `i` is on.
+fn line_end(b: &[u8], i: usize) -> usize {
+    let rest = b[i..].iter().position(|&c| c == b'\n');
+    rest.map_or(b.len(), |p| i + p)
+}
+
+/// The text that starts at `start` is never closed, or only by a quote that
+/// was meant to open another one.
+fn unfinished(b: &[u8], start: usize) -> Diag {
+    let q = b[start] as char;
+    let mut end = line_end(b, start);
+    if b[end - 1] == b'\r' {
+        end -= 1;
+    }
+    Diag::new("unterminated string", Span::new(start, end)).help(format!(
+        "close it with `{q}`: a text can go on over several lines, but this one has no `{q}` where it seems to end"
+    ))
+}
+
+/// Does the line that `start` is on end as code does, `hello)`? Then the text
+/// that starts there was meant to end there.
+fn ends_as_code(b: &[u8], start: usize) -> bool {
+    let line = b[start + 1..line_end(b, start)].trim_ascii_end();
+    matches!(line.last(), Some(b')' | b',' | b'{' | b'[' | b']' | b'}'))
+}
+
+/// A text over several lines ends before `i`. Was the quote that ends it
+/// meant to open the next text? `print("hello)` and then `print("bye")`: what
+/// follows the text is `bye")`.
+fn took_the_next(b: &[u8], i: usize, quote: u8) -> bool {
+    let rest = b[i..line_end(b, i)].trim_ascii_end();
+    let Some(&next) = rest.first() else {
+        return false;
+    };
+    if next.is_ascii_alphanumeric() || next >= 128 || matches!(next, b'_' | b'"' | b'\'') {
+        return true;
+    }
+    // Another quote on the line that has no pair, and isn't the start of
+    // another text over several lines.
+    let quotes = rest.iter().filter(|&&c| c == quote).count();
+    let first = rest.trim_ascii_start()[0];
+    quotes % 2 == 1 && rest.last() != Some(&quote) && !b"),.;:]}+=!?".contains(&first)
+}
+
+/// Where the text whose quote is at `start` ends, if it's closed on a later
+/// line: for editors, whose code is often unfinished.
+pub fn text_over_lines(b: &[u8], start: usize) -> Option<usize> {
+    let quote = b[start];
+    let mut i = start + 1;
+    while i < b.len() && b[i] != quote {
+        i += if b[i] == b'\\' { 2 } else { 1 };
+    }
+    (i < b.len() && !took_the_next(b, i + 1, quote)).then_some(i + 1)
 }
 
 /// A string's token: plain text, or text with `{values}`.
@@ -954,7 +1009,21 @@ fn lex_range(
             b'"' => {
                 let mut parts: Vec<IPart> = Vec::new();
                 let mut bytes: Vec<u8> = Vec::new();
-                i = string_body(src, b, i + 1, n, true, start, &mut parts, &mut bytes)?;
+                // Only the text itself is looked at: a line can hold many.
+                let over_lines = |to: usize| b[start..to].contains(&b'\n');
+                i = string_body(src, b, i + 1, n, true, start, &mut parts, &mut bytes)
+                    .and_then(|i| match over_lines(i) && took_the_next(b, i, c) {
+                        true => Err(unfinished(b, start)),
+                        false => Ok(i),
+                    })
+                    // A mistake on a later line of a text that seems to end
+                    // on its first one: it's code, not text.
+                    .map_err(
+                        |d| match over_lines(d.span.start) && ends_as_code(b, start) {
+                            true => unfinished(b, start),
+                            false => d,
+                        },
+                    )?;
                 out.push(Token {
                     tok: string_tok(parts, bytes),
                     span: Span::new(start, i),
@@ -967,15 +1036,18 @@ fn lex_range(
                 i += 1;
                 let mut bytes: Vec<u8> = Vec::new();
                 loop {
-                    if i >= n || b[i] == b'\n' {
-                        return Err(Diag::new("unterminated string", Span::new(start, i))
-                            .help("close the string with `'` on the same line"));
+                    if i >= n {
+                        return Err(unfinished(b, start));
                     }
                     match b[i] {
                         b'\'' => {
                             i += 1;
+                            if b[start..i].contains(&b'\n') && took_the_next(b, i, c) {
+                                return Err(unfinished(b, start));
+                            }
                             break;
                         }
+                        b'\r' if b.get(i + 1) == Some(&b'\n') => i += 1,
                         b'\\' if i + 1 < n && (b[i + 1] == b'\'' || b[i + 1] == b'\\') => {
                             bytes.push(b[i + 1]);
                             i += 2;

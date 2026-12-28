@@ -284,6 +284,21 @@ impl Known<'_> {
             {
                 args(a)
             }
+            // A type that isn't here. A function starts with a small letter.
+            ExprKind::Call { name, .. } if name.starts_with(char::is_uppercase) => {
+                let d = Diag::new(format!("type `{name}` is not defined"), e.span);
+                let mut imported = self.imports.get(module).into_iter().flatten();
+                let here = self.builders.iter().filter(|(m, _)| m == module);
+                Err(match imported.find(|m| has(&self.builders, m, name)) {
+                    Some(m) => d.help(crate::check::in_import(name, m)),
+                    None => match crate::check::did_you_mean(name, here.map(|(_, n)| n.as_str())) {
+                        Some(close) => d.help(format!("did you mean `{close}`?")),
+                        None => d.help(format!(
+                            "declare it, `type {name} {{ ... }}`, or import the file that has it"
+                        )),
+                    },
+                })
+            }
             ExprKind::Call { name, .. } | ExprKind::Method { name, .. } => {
                 Err(not_fixed(&format!("calling `{name}`")))
             }

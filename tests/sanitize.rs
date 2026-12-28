@@ -260,7 +260,7 @@ fn check(name: &str) {
     );
     assert_eq!(
         out(&o),
-        "0 broken, 0 left\n1000 tables\n",
+        "0 broken, 0 left, 0 bytes\n1000 tables\n",
         "shared/busy, {name}"
     );
 

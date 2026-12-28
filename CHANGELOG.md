@@ -6,10 +6,14 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Language
 
+- **A route whose `{slug}` was filled in by accident is refused** ([docs](docs/web.md)): with a variable called `slug`, `.get("/posts/{slug}", show)` in double quotes answered only that one address, and `req.param("slug")` was always missing. It's an error now when the function reads that part. A value in a path on purpose stays allowed.
+- **`"..."` and `'...'` can go on over several lines**, as in PHP, Ruby and Rust: the text is kept exactly as written. `"""` stays for text indented with the code, whose indentation is removed. A forgotten quote is still reported at the line where the text started. And `"/posts/{slug}"` in double quotes now says that a route's path goes in single quotes.
+- **`binx check` shows the first mistake of every function** ([docs](docs/cli.md)), up to ten at once, and the editor shows them all. It stopped at the first one of the program, so five mistakes took five rounds.
+- **`some("a") -> ...`, `some(Paid) -> ...` and `err(NotFound) -> ...`** ([docs](docs/language.md#match)): a pattern can say what an optional holds, or which kind a failure has, and the arms below take the rest. Each needed a second `match` inside the arm.
 - **Fixed: a program went on without the `binx` that started it** ([docs](docs/testing.md#running-tests)): after a `kill -9` of `binx test`, a test in an endless loop kept a processor busy until somebody found it. What `binx run`, `test`, `bench`, `watch` and `profile` start now ends with them, on macOS too.
 - **Reading a constant table no longer slows a function down** ([docs](docs/language.md#constants-let-outside-functions)): `DAYS[i]`, or `"0123".byte(i)`, kept the whole function out of the fastest code. One that adds up the days before a month went from 13 ns to 5.5.
 - **A program holds only the enum cases it uses** ([docs](docs/language.md#an-enum-as-text)): `inflect.language("fr")` brought every language's words along, 1,221 KB, and takes 480 KB, like a call made for French alone. The arms of a `match` that no call can reach are left out.
-- **`shared`: a table that every process reads and writes, without a message** ([docs](docs/concurrency.md#a-table-that-every-process-reads)): `let prices: shared.Table[String, Int] = shared.table()`. What goes in and what comes out are copies, `update` never loses another process's change, and an entry can end after a time or when nobody reads it.
+- **`shared`: a table that every process reads and writes, without a message** ([docs](docs/concurrency.md#a-table-that-every-process-reads)): `let prices: shared.Table[String, Int] = shared.table()`. What goes in and what comes out are copies, `update` never loses another process's change, and an entry can end after a time or when nobody reads it. Each write has a version, for [a cache or a pool of your own](docs/stdlib.md#for-a-cache-or-a-pool-of-your-own).
 - **`inflect.language("pt-BR")`: an enum's text, where the enum is expected** ([docs](docs/language.md#an-enum-as-text)): it's that case, checked when it compiles (`"pt-BT"` isn't one: did you mean `"pt-BR"`?), and the editor offers the texts inside the quotes. In arguments, fields, lists, results, comparisons and `match`. Before, only the case's name was taken: `inflect.PtBR`.
 - **`db.transaction_with("immediate", ...)` takes one of a list** ([docs](docs/sqlite.md#transactions)), the enum `sqlite.Begin`: a wrong word failed when the program ran, and doesn't compile now. A text in a variable goes through `sqlite.Begin.from(text)`.
 - **A mark can hold an enum** ([docs](docs/attributes.md#rules-for-marks)): `#[Option(kind: "size")]` is checked where it's written, and the editor offers the texts. It had to be a text that the package checked itself.
@@ -395,6 +399,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Error messages
 
+- **A name of an imported file, written alone, says where it is**: `Point(0)` with `import shapes` answers "it's in `shapes`: write `shapes.Point(...)`". In a constant it said that the value wasn't known when the program compiles.
 - **Better advice in three messages.** Listing a name a module doesn't have (`import math.{json}`) now says "`math` has no `json`" instead of suggesting `math.json`; "did you mean" only offers names that are really close (no more `sin` for `json`); and an empty map in a constant shows how to write a map's type, not a Decimal's.
 - **Friendlier errors:** every error was reviewed, and 83 were rewritten to say what's wrong in plain words and show the fix with your own code. Examples:
   - `print "aa"` and `time.zone "UTC"` say the parentheses are missing, and show `time.zone("UTC")`.
@@ -405,6 +410,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Standard library
 
+- **Fixed: dates far from 1970 stopped the program.** `add_days` with a large number, `add_date`, and `diff_in_days` and the others between two times more than 292 years apart went past what an Int of nanoseconds holds on the way to a right answer.
 - **`file.flush()` and `file.moved()`** ([docs](docs/stdlib.md#files-and-folders-import-fs)): hand what's written to the system without closing the file, and notice that somebody renamed it (`logrotate`). A write that a full disk stopped halfway goes on where it stopped, where another try wrote the first half twice.
 - **`file.sync()` and `fs.sync(path)`** ([docs](docs/stdlib.md#safe-from-a-power-cut-sync)) wait until what was written is really on the disk, safe from a power cut. Other processes run meanwhile, also on one core. Under a seed they don't wait for the real disk, so tests of programs that sync a lot stay fast.
 - **`crypto.sha1` and `crypto.rsa_encrypt`**, for the MySQL driver's logins: SHA-1 for `mysql_native_password`, RSA with OAEP padding to send a password to a server without TLS (`caching_sha2_password`), both from mbedTLS like the rest of `crypto`. Checked against FIPS 180-1's vectors and by OpenSSL decrypting what BinX encrypts. See [crypto](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes).

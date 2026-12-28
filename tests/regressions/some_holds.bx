@@ -1,0 +1,129 @@
+// `some(...)` can say what it must hold: a text, a number, a Bool, or a case.
+
+enum Format {
+  Csv = "csv"
+  Json = "json"
+  Xml = "xml"
+}
+
+enum Shape {
+  Circle(r: Int)
+  Rect(w: Int, h: Int)
+  Dot
+}
+
+fn by_text(s: String?) -> String {
+  match s {
+    some("a"), some("b") -> "a or b"
+    some("") -> "empty"
+    some(x) -> "other {x}"
+    none -> "nothing"
+  }
+}
+
+fn by_number(n: Int?) -> String {
+  match n {
+    none -> "nothing"
+    some(0) -> "zero"
+    some(-1) -> "minus one"
+    some(_) -> "a number"
+  }
+}
+
+fn by_bool(b: Bool?) -> Int {
+  match b {
+    some(true) -> 1
+    some(false) -> 0
+    none -> -1
+  }
+}
+
+fn by_case(f: Format?) -> Int {
+  match f {
+    some(Csv) -> 1
+    some("json") -> 2
+    some(Xml), none -> 3
+  }
+}
+
+// `_` takes the other values too, not only none.
+fn with_rest(f: Format?) -> Int {
+  match f {
+    some(Csv) -> 1
+    _ -> 2
+  }
+}
+
+fn area(s: Shape?) -> Int {
+  match s {
+    some(Circle(r)) -> 3 * r * r
+    some(Rect(w, h)) -> w * h
+    some(Dot) -> 0
+    none -> -1
+  }
+}
+
+// A name in one arm isn't seen by the others.
+fn own_names(s: String?) -> String {
+  let x = "outside"
+  match s {
+    some("a") -> x
+    some(x) -> "inside {x}"
+    none -> x
+  }
+}
+
+// One inside another, and arms that do something.
+fn nested(a: String?, b: Int?) -> Int {
+  var n = 0
+  match a {
+    some("go") -> match b {
+      some(1) -> {
+        n += 10
+      }
+      some(k) -> {
+        n += k
+      }
+      none -> {
+        n = -5
+      }
+    }
+    some(_) -> {
+      n = 100
+    }
+    none -> {}
+  }
+  n
+}
+
+fn leaves(items: List[String?]) -> Int {
+  var seen = 0
+  for i in items {
+    match i {
+      some("stop") -> return seen
+      some("skip") -> continue
+      some(t) -> {
+        seen += t.len()
+      }
+      none -> break
+    }
+  }
+  -seen
+}
+
+fn main() {
+  for s in [some_text("a"), some_text("b"), some_text(""), some_text("zoé"), none] {
+    print("{by_text(s)}, {own_names(s)}")
+  }
+  print("{by_number(0)}, {by_number(-1)}, {by_number(7)}, {by_number(none)}")
+  print("{by_bool(true)} {by_bool(false)} {by_bool(none)}")
+  print("{by_case(Csv)} {by_case(Json)} {by_case(Xml)} {by_case(none)}")
+  print("{with_rest(Csv)} {with_rest(Json)} {with_rest(none)}")
+  print("{area(Circle(2))} {area(Rect(3, 4))} {area(Dot)} {area(none)}")
+  print("{nested("go", 1)} {nested("go", 7)} {nested("go", none)} {nested("no", 1)} {nested(none, 1)}")
+  print("{leaves(["ab", "skip", "c", "stop", "d"])} {leaves(["ab", none, "c"])} {leaves(["ab", "cd"])}")
+}
+
+fn some_text(s: String) -> String? {
+  s
+}
