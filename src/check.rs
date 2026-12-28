@@ -6935,6 +6935,8 @@ impl Checker {
                                 bad.help("Bytes join only with Bytes: turn text into Bytes with `s.to_bytes()`, or Bytes into text with `b.to_string()`")
                             } else if *op == BinOp::Add && (lt == Type::Str || rt == Type::Str) {
                                 bad.help("to combine text with other values, use interpolation: \"total: {n}\"")
+                            } else if *op == BinOp::Add && matches!(lt, Type::List(_)) && matches!(rt, Type::List(_)) {
+                                bad.help("lists don't join with `+`: put one at the end of the other in a loop, `for x in more { all.push(x) }`, with `all` a `var`")
                             } else if matches!(lt, Type::Opt(_)) || matches!(rt, Type::Opt(_)) {
                                 bad.help("an optional might be none: unwrap it with `match` or `??` first")
                             } else {

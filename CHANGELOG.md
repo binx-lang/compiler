@@ -402,6 +402,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Tools
 
+- **`--sanitize address` finds a C compiler that can** ([docs](docs/testing.md#sanitizers-checking-the-c-runtime)): with the one of Xcode on macOS 27, even an empty C program freezes, so `binx test` waited for ever without a word. BinX tries it first, takes Homebrew's when that one works, or says what to install.
+- **A test program that freezes at its start is stopped** ([docs](docs/testing.md)): starting it once to warm up had no time limit, and killing `binx` left it running.
+- **`binx build` into a folder says so** ([docs](docs/cli.md)): `-o out`, when `out` is a folder, showed the linker's "errno=21" and called it a bug of the compiler.
 - **`run`, `test` and `check` no longer begin with the sandbox** ([docs](docs/sandbox.md)): every new project has one, so its line came before the program's own first words, each time. `binx build` still lists it, and a setting that weakens a check is still shown everywhere.
 - **`binx profile` says which loop could be faster** ([docs](docs/speed.md#loops-that-only-calculate)): when much of the time is in a loop that the fastest code can't take, the summary names the loop and what keeps it out. In the docs' example, following it makes the loop four times as fast.
 - **Fixed: `binx profile` called some of your functions `[system] bxl_...` or `... (inner part)`**: those that LLVM compiles, and those that only read what they're given. They have their own name now.

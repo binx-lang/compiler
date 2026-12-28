@@ -63,12 +63,17 @@ fn run_for(cmd: &mut Command, secs: u64) -> Option<Output> {
 /// macOS sets Homebrew's LLVM: Xcode 16's ThreadSanitizer reports a write
 /// race at one instruction, on a global it can't name, that no other
 /// sanitizer build finds: Linux with GCC or clang, or LLVM 23 on macOS; see
-/// docs/testing.md), else CC, else `cc`.
+/// docs/testing.md), else CC, else Homebrew's LLVM (Xcode's freezes on some
+/// macOS versions, and these tests were skipped there), else `cc`.
 fn c_compiler() -> String {
     ["BINX_TEST_SANITIZE_CC", "CC"]
         .iter()
         .find_map(|v| std::env::var(v).ok().filter(|c| !c.trim().is_empty()))
-        .unwrap_or_else(|| "cc".to_string())
+        .unwrap_or_else(|| {
+            let brew = "/opt/homebrew/opt/llvm/bin/clang";
+            let there = cfg!(target_os = "macos") && Path::new(brew).is_file();
+            (if there { brew } else { "cc" }).to_string()
+        })
 }
 
 /// Can this system run a C program built with `-fsanitize=<name>`?
@@ -413,5 +418,17 @@ fn sanitize_mistakes() {
         assert_eq!(o.status.code(), Some(1), "{args:?}");
         assert!(err(&o).contains(want), "{args:?}:\n{}", err(&o));
     }
+
+    // The compiler that `CC` names can't do it (`cat` makes no program).
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "--sanitize", "undefined", "hello.bx"])
+        .current_dir(&d)
+        .env("CC", "/bin/cat")
+        .env("BINX_HOME", d.join("home"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let want = "an empty C program built by `/bin/cat` with it fails or freezes too";
+    assert!(err(&o).contains(want), "{}", err(&o));
     let _ = fs::remove_dir_all(&d);
 }

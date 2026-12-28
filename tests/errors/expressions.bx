@@ -123,6 +123,12 @@ fn main() {
   print(n + 1)
 }
 
+// case: lists don't join with `+`: put one at the end of the other in a loop
+fn main() {
+  let all = [525, 725] + [350]
+  print("{all.len()}")
+}
+
 // case: arithmetic works on Int values
 fn main() {
   print(true + true)

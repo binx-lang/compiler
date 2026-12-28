@@ -65,6 +65,30 @@ fn usage_errors() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The linker's "errno=21" and "this is a compiler bug" reached the user.
+#[test]
+fn build_into_a_folder() {
+    let d = temp("build-folder");
+    fs::write(d.join("app.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    fs::create_dir_all(d.join("out")).unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "out"]);
+    fails_with(
+        &o,
+        1,
+        "`out` is a folder: name the program's file, like `binx build app.bx -o out/app`",
+    );
+    fs::create_dir_all(d.join("app")).unwrap();
+    let o = binx(&d, &["build", "app.bx"]);
+    fails_with(
+        &o,
+        1,
+        "`app` is a folder, and the program would have its name",
+    );
+    let o = binx(&d, &["build", "app.bx", "-o", "out/app"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn build_writes_a_program_and_its_assembly() {
     let d = temp("build");

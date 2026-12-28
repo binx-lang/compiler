@@ -329,10 +329,11 @@ pub fn test_cmd(args: &[String]) {
     thread::scope(|s| {
         for exe in exes.iter().chain(&fast_exes).filter(|e| e.is_file()) {
             s.spawn(move || {
-                let _ = Command::new(exe)
+                let mut cmd = Command::new(exe);
+                cmd.stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                    .stderr(Stdio::null());
+                let _ = crate::child::within(&mut cmd, timeout);
             });
         }
     });

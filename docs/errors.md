@@ -3320,6 +3320,24 @@ error: `+` cannot be used with Int? and Int
   = help: an optional might be none: unwrap it with `match` or `??` first
 ```
 
+### `+` cannot be used with List[Int] and List[Int]
+
+```binx
+fn main() {
+  let all = [525, 725] + [350]
+  print("{all.len()}")
+}
+```
+
+```text
+error: `+` cannot be used with List[Int] and List[Int]
+ --> app.bx:2:13
+  |
+2 |   let all = [525, 725] + [350]
+  |             ^^^^^^^^^^^^^^^^^^
+  = help: lists don't join with `+`: put one at the end of the other in a loop, `for x in more { all.push(x) }`, with `all` a `var`
+```
+
 ### `+` cannot be used with Bool and Bool
 
 ```binx

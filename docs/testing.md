@@ -241,10 +241,10 @@ It also sees a value used or freed after it was freed. What it doesn't see: what
 |---|---|---|
 | `owner` | ✅ | ✅ |
 | `undefined` | ✅ | ✅ |
-| `address` | ✅ | ✅ with Xcode 16, or Homebrew's LLVM (`brew install llvm`, then `CC=/opt/homebrew/opt/llvm/bin/clang binx test --sanitize address`). Xcode's clang 17 on macOS 27 can't: its sanitizers hang or crash at start, for any C program. Xcode 16's ThreadSanitizer (GitHub's macOS runners) reports one write race, at a single instruction in the scheduler's loop, on a global it can't name; ThreadSanitizer on Linux (GCC and clang) and Homebrew's LLVM 23 on macOS find nothing there, so BinX's CI checks macOS with Homebrew's LLVM, and the report stays open until it's explained |
+| `address` | ✅ | ✅ with Homebrew's LLVM (`brew install llvm`), or Xcode 16. Xcode's clang 17 on macOS 27 can't: its sanitizers freeze or crash at start, for any C program. Xcode 16's ThreadSanitizer (GitHub's macOS runners) reports one write race, at a single instruction in the scheduler's loop, on a global it can't name; ThreadSanitizer on Linux (GCC and clang) and Homebrew's LLVM 23 on macOS find nothing there, so BinX's CI checks macOS with Homebrew's LLVM, and the report stays open until it's explained |
 | `thread` | ✅; in Docker, start the container with `--security-opt seccomp=unconfined`; on Ubuntu 24.04, `sudo sysctl vm.mmap_rnd_bits=28` first | Same as `address` |
 
-The other three come from the C compiler on the computer (`cc`, or the one `CC` names), so the program is built for that computer only: `--sanitize` with `--target` is refused. On Linux, a sanitized program uses the system's C library instead of a built-in one, as with `--system-libc`, because the sanitizer replaces parts of it. `address` and `thread` can't be in one program: run them one after the other.
+The other three come from the C compiler on the computer. BinX first tries it on an empty C program: where that fails or freezes, it takes another one that works (Homebrew's, or `/usr/bin/clang` on Linux) and says so, or tells what to install. `CC=/path/to/clang` names one yourself. That's also why the program is built for that computer only: `--sanitize` with `--target` is refused. On Linux, a sanitized program uses the system's C library instead of a built-in one, as with `--system-libc`, because the sanitizer replaces parts of it. `address` and `thread` can't be in one program: run them one after the other.
 
 ## Coverage
 
