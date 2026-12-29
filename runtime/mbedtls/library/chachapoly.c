@@ -11,6 +11,7 @@
 #if defined(MBEDTLS_CHACHAPOLY_C)
 
 #include "mbedtls/chachapoly.h"
+#include "../../aead/aead.h" /* BinX */
 #include "mbedtls/platform_util.h"
 #include "mbedtls/error.h"
 #include "mbedtls/constant_time.h"
@@ -261,6 +262,19 @@ static int chachapoly_crypt_and_tag(mbedtls_chachapoly_context *ctx,
                                     unsigned char tag[16])
 {
     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+
+    /* BinX: whole messages with the processor's instructions (../../aead). The state's
+     * words 4 to 11 are the key. */
+    unsigned char bx_key[32];
+    for (int i = 0; i < 8; i++) {
+        MBEDTLS_PUT_UINT32_LE(ctx->chacha20_ctx.state[4 + i], bx_key, 4 * i);
+    }
+    ret = (mode == MBEDTLS_CHACHAPOLY_ENCRYPT ? bx_chacha_seal : bx_chacha_open)(
+        bx_key, nonce, aad, aad_len, input, length, output, tag);
+    mbedtls_platform_zeroize(bx_key, sizeof(bx_key));
+    if (ret) {
+        return 0;
+    }
 
     ret = mbedtls_chachapoly_starts(ctx, nonce, mode);
     if (ret != 0) {

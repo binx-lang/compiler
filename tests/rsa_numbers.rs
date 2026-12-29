@@ -23,6 +23,7 @@ fn build(cc: &str, args: &[&str], files: &[String], out: &Path) {
         .args(["-O2", "-w", "-I.", "-Imbedtls/include", "-Imbedtls/library"])
         .arg("-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"")
         .arg("-DMLK_CONFIG_FILE=\"mlkem_config.h\"")
+        .args(["-Iaead/include", "-DBORINGSSL_PREFIX=bx"])
         .args(args)
         .args(files)
         .arg("-o")
@@ -41,16 +42,17 @@ fn compare(name: &str, cc: &str, flags: &[&str], rounds: &str) {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    let mut library: Vec<String> = fs::read_dir(root.join("runtime/mbedtls/library"))
-        .unwrap()
+    let mut library: Vec<String> = ["runtime/mbedtls/library", "runtime/aead/boringssl"]
+        .iter()
+        .flat_map(|folder| fs::read_dir(root.join(folder)).unwrap())
         .map(|f| f.unwrap().path())
-        .filter(|f| f.extension().is_some_and(|e| e == "c"))
+        .filter(|f| f.extension().is_some_and(|e| e == "c" || e == "S"))
         .map(|f| f.to_string_lossy().to_string())
         .collect();
     let more = ["sha2/sha256_x86.c", "sha2/sha1.c", "tls_hybrid.c"]
         .into_iter()
         .chain(["p256/p256.c", "p256/ecdsa_any.c", "p256/p256_ecdsa.c"])
-        .chain(["mlkem/mlkem.c", "mlkem/mlkem_asm.S"]);
+        .chain(["mlkem/mlkem.c", "mlkem/mlkem_asm.S", "aead/aead.c"]);
     library.extend(more.map(String::from));
     build(cc, &["-r"], &library, &dir.join("library.o"));
 

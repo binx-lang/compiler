@@ -55,6 +55,8 @@ extern "C" {
 /**
  * \brief          The GCM context structure.
  */
+#include "../../../aead/aead.h" /* BinX */
+
 typedef struct mbedtls_gcm_context {
 #if defined(MBEDTLS_BLOCK_CIPHER_C)
     mbedtls_block_cipher_context_t MBEDTLS_PRIVATE(block_cipher_ctx);  /*!< The cipher context used. */
@@ -71,6 +73,7 @@ typedef struct mbedtls_gcm_context {
                                                               #MBEDTLS_GCM_ENCRYPT or
                                                               #MBEDTLS_GCM_DECRYPT. */
     unsigned char MBEDTLS_PRIVATE(acceleration);             /*!< The acceleration to use. */
+    bx_gcm_key MBEDTLS_PRIVATE(bx);                          /* BinX: the same key for ../../../aead */
 }
 mbedtls_gcm_context;
 

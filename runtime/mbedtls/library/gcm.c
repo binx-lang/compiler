@@ -239,6 +239,12 @@ int mbedtls_gcm_setkey(mbedtls_gcm_context *ctx,
         return ret;
     }
 
+    /* BinX: AES with the processor's instructions, for whole messages (../../aead) */
+    ctx->bx.way = 0;
+    if (cipher == MBEDTLS_CIPHER_ID_AES) {
+        bx_gcm_ready(&ctx->bx, key, keybits);
+    }
+
     return 0;
 }
 
@@ -746,6 +752,16 @@ int mbedtls_gcm_crypt_and_tag(mbedtls_gcm_context *ctx,
 {
     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
     size_t olen;
+
+    /* BinX: the usual nonce, and the tag's length that GCM allows (../../aead) */
+    if (iv_len == 12 && tag_len >= 4 && tag_len <= 16) {
+        unsigned char bx_tag[16];
+        if ((mode == MBEDTLS_GCM_ENCRYPT ? bx_gcm_seal : bx_gcm_open)(
+                &ctx->bx, iv, add, add_len, input, length, output, bx_tag)) {
+            memcpy(tag, bx_tag, tag_len);
+            return 0;
+        }
+    }
 
     if ((ret = mbedtls_gcm_starts(ctx, mode, iv, iv_len)) != 0) {
         return ret;

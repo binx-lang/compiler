@@ -607,6 +607,15 @@ fn the_docs_describe_it() {
     }
 }
 
+/// The `.S` files of a folder.
+fn assembler(folder: &str) -> Vec<PathBuf> {
+    fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(folder))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .filter(|f| f.extension().is_some_and(|e| e == "S"))
+        .collect()
+}
+
 /// runtime/p256's arithmetic and signatures against fiat-crypto's proven
 /// arithmetic and mbedTLS (tests/p256/compare.c), with a new seed each time.
 #[test]
@@ -628,6 +637,8 @@ fn the_same_as_proven_arithmetic_and_as_mbedtls() {
         .arg("sha2/sha256_x86.c")
         .arg("sha2/sha1.c")
         .args(["tls_hybrid.c", "rsa/rsa_two.c", "rsa/rsa_public.c"])
+        .args(["-Iaead/include", "-DBORINGSSL_PREFIX=bx", "aead/aead.c"])
+        .args(assembler("runtime/aead/boringssl"))
         .args(["mlkem/mlkem.c", "mlkem/mlkem_asm.S"])
         .args(library)
         .arg("-o")

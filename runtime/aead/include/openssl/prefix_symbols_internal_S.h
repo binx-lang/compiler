@@ -1,0 +1,80 @@
+// prefix_symbols_internal_S.h: BoringSSL's own place for giving its functions another name
+// (asm_base.h includes it with BORINGSSL_PREFIX). With `bx_` before them, a package whose C
+// brings a BoringSSL of its own isn't in the way.
+// Made from the `.globl` lines of ../../boringssl/*.S.
+
+#if defined(__APPLE__)
+#define _aes_gcm_dec_kernel _bx_aes_gcm_dec_kernel
+#define _aes_gcm_dec_kernel_eor3 _bx_aes_gcm_dec_kernel_eor3
+#define _aes_gcm_dec_update_vaes_avx2 _bx_aes_gcm_dec_update_vaes_avx2
+#define _aes_gcm_enc_kernel _bx_aes_gcm_enc_kernel
+#define _aes_gcm_enc_kernel_eor3 _bx_aes_gcm_enc_kernel_eor3
+#define _aes_gcm_enc_update_vaes_avx2 _bx_aes_gcm_enc_update_vaes_avx2
+#define _aes_hw_cbc_encrypt _bx_aes_hw_cbc_encrypt
+#define _aes_hw_ctr32_encrypt_blocks _bx_aes_hw_ctr32_encrypt_blocks
+#define _aes_hw_decrypt _bx_aes_hw_decrypt
+#define _aes_hw_ecb_encrypt _bx_aes_hw_ecb_encrypt
+#define _aes_hw_encrypt _bx_aes_hw_encrypt
+#define _aes_hw_encrypt_key_to_decrypt_key _bx_aes_hw_encrypt_key_to_decrypt_key
+#define _aes_hw_set_decrypt_key _bx_aes_hw_set_decrypt_key
+#define _aes_hw_set_encrypt_key _bx_aes_hw_set_encrypt_key
+#define _aes_hw_set_encrypt_key_alt _bx_aes_hw_set_encrypt_key_alt
+#define _aes_hw_set_encrypt_key_base _bx_aes_hw_set_encrypt_key_base
+#define _aesni_gcm_decrypt _bx_aesni_gcm_decrypt
+#define _aesni_gcm_encrypt _bx_aesni_gcm_encrypt
+#define _chacha20_poly1305_open _bx_chacha20_poly1305_open
+#define _chacha20_poly1305_open_avx2 _bx_chacha20_poly1305_open_avx2
+#define _chacha20_poly1305_open_sse41 _bx_chacha20_poly1305_open_sse41
+#define _chacha20_poly1305_seal _bx_chacha20_poly1305_seal
+#define _chacha20_poly1305_seal_avx2 _bx_chacha20_poly1305_seal_avx2
+#define _chacha20_poly1305_seal_sse41 _bx_chacha20_poly1305_seal_sse41
+#define _gcm_ghash_avx _bx_gcm_ghash_avx
+#define _gcm_ghash_clmul _bx_gcm_ghash_clmul
+#define _gcm_ghash_v8 _bx_gcm_ghash_v8
+#define _gcm_ghash_vpclmulqdq_avx2 _bx_gcm_ghash_vpclmulqdq_avx2
+#define _gcm_gmult_avx _bx_gcm_gmult_avx
+#define _gcm_gmult_clmul _bx_gcm_gmult_clmul
+#define _gcm_gmult_v8 _bx_gcm_gmult_v8
+#define _gcm_gmult_vpclmulqdq_avx2 _bx_gcm_gmult_vpclmulqdq_avx2
+#define _gcm_init_avx _bx_gcm_init_avx
+#define _gcm_init_clmul _bx_gcm_init_clmul
+#define _gcm_init_v8 _bx_gcm_init_v8
+#define _gcm_init_vpclmulqdq_avx2 _bx_gcm_init_vpclmulqdq_avx2
+#else
+#define aes_gcm_dec_kernel bx_aes_gcm_dec_kernel
+#define aes_gcm_dec_kernel_eor3 bx_aes_gcm_dec_kernel_eor3
+#define aes_gcm_dec_update_vaes_avx2 bx_aes_gcm_dec_update_vaes_avx2
+#define aes_gcm_enc_kernel bx_aes_gcm_enc_kernel
+#define aes_gcm_enc_kernel_eor3 bx_aes_gcm_enc_kernel_eor3
+#define aes_gcm_enc_update_vaes_avx2 bx_aes_gcm_enc_update_vaes_avx2
+#define aes_hw_cbc_encrypt bx_aes_hw_cbc_encrypt
+#define aes_hw_ctr32_encrypt_blocks bx_aes_hw_ctr32_encrypt_blocks
+#define aes_hw_decrypt bx_aes_hw_decrypt
+#define aes_hw_ecb_encrypt bx_aes_hw_ecb_encrypt
+#define aes_hw_encrypt bx_aes_hw_encrypt
+#define aes_hw_encrypt_key_to_decrypt_key bx_aes_hw_encrypt_key_to_decrypt_key
+#define aes_hw_set_decrypt_key bx_aes_hw_set_decrypt_key
+#define aes_hw_set_encrypt_key bx_aes_hw_set_encrypt_key
+#define aes_hw_set_encrypt_key_alt bx_aes_hw_set_encrypt_key_alt
+#define aes_hw_set_encrypt_key_base bx_aes_hw_set_encrypt_key_base
+#define aesni_gcm_decrypt bx_aesni_gcm_decrypt
+#define aesni_gcm_encrypt bx_aesni_gcm_encrypt
+#define chacha20_poly1305_open bx_chacha20_poly1305_open
+#define chacha20_poly1305_open_avx2 bx_chacha20_poly1305_open_avx2
+#define chacha20_poly1305_open_sse41 bx_chacha20_poly1305_open_sse41
+#define chacha20_poly1305_seal bx_chacha20_poly1305_seal
+#define chacha20_poly1305_seal_avx2 bx_chacha20_poly1305_seal_avx2
+#define chacha20_poly1305_seal_sse41 bx_chacha20_poly1305_seal_sse41
+#define gcm_ghash_avx bx_gcm_ghash_avx
+#define gcm_ghash_clmul bx_gcm_ghash_clmul
+#define gcm_ghash_v8 bx_gcm_ghash_v8
+#define gcm_ghash_vpclmulqdq_avx2 bx_gcm_ghash_vpclmulqdq_avx2
+#define gcm_gmult_avx bx_gcm_gmult_avx
+#define gcm_gmult_clmul bx_gcm_gmult_clmul
+#define gcm_gmult_v8 bx_gcm_gmult_v8
+#define gcm_gmult_vpclmulqdq_avx2 bx_gcm_gmult_vpclmulqdq_avx2
+#define gcm_init_avx bx_gcm_init_avx
+#define gcm_init_clmul bx_gcm_init_clmul
+#define gcm_init_v8 bx_gcm_init_v8
+#define gcm_init_vpclmulqdq_avx2 bx_gcm_init_vpclmulqdq_avx2
+#endif

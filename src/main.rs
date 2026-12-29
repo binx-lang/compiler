@@ -2907,7 +2907,9 @@ fn tls_objects(scratch: &Path) -> Vec<PathBuf> {
         "-Imbedtls/include",
         "-Imbedtls/library",
         "-Imonocypher",
+        "-Iaead/include",
         "-I.",
+        "-DBORINGSSL_PREFIX=bx",
         "-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"",
         "-DMLK_CONFIG_FILE=\"mlkem_config.h\"",
         "-DMLD_CONFIG_FILE=\"mldsa_config.h\"",
@@ -3074,10 +3076,12 @@ fn compiled_alone(name: &str) -> bool {
         "mldsa/mldsa_asm.S",
     ];
     let part = name.starts_with("mlkem/") || name.starts_with("mldsa/");
-    whole.contains(&name) || (!part && name.ends_with(".c"))
+    // BoringSSL's assembler: the files for other systems come out empty.
+    let assembler = name.starts_with("aead/") && name.ends_with(".S");
+    whole.contains(&name) || assembler || (!part && name.ends_with(".c"))
 }
 
-/// Compiles the `.c` files of `files` (written out with their folders,
+/// Compiles the source files of `files` (written out with their folders,
 /// headers included) with `flags`, in that folder, and keeps the objects in
 /// ~/.binx/cache/<label>-<hash of everything>, made once.
 fn cached_objects(

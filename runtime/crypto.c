@@ -1,7 +1,7 @@
 // The `crypto` and `base64` modules: hashing, HMAC, PBKDF2, signatures,
 // secure random bytes and base64, from mbedTLS (runtime/mbedtls) and, for
-// Ed25519, Monocypher (runtime/monocypher). BinX implements no cryptography
-// itself. Linked, with mbedTLS, only into programs that call it.
+// Ed25519, Monocypher (runtime/monocypher). The parts where speed counts have
+// folders of their own, each with a README: p256, rsa, sha2, aead. Linked, with mbedTLS, only into programs that call it.
 
 #include "bx.h"
 
@@ -15,6 +15,9 @@
 #include "mbedtls/base64.h"
 #include "mbedtls/ecdsa.h"
 #include "mbedtls/ecp.h"
+#include "aead/aead.h"
+#include "mbedtls/chachapoly.h"
+#include "mbedtls/constant_time.h"
 #include "mbedtls/gcm.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/md.h"
@@ -690,50 +693,91 @@ void *bx_crypto_from_base64(const BxStr *text) {
 }
 
 /*
- * AES-256-GCM: authenticated encryption. `seal` gives the ciphertext followed
- * by its 16-byte tag; `open` checks the tag and gives the plaintext, or NULL
- * (none) when the key, nonce, data or extra data don't match. The BinX side
- * checks the lengths (32-byte key, 12-byte nonce) before calling.
+ * AES-GCM, ChaCha20-Poly1305 and XChaCha20-Poly1305: authenticated encryption,
+ * with the processor's instructions (runtime/aead) or else Mbed TLS. `seal`
+ * gives the ciphertext followed by its 16-byte tag; `open` checks the tag and
+ * gives the plaintext, or NULL (none) when the key, nonce, data or extra data
+ * don't match. The BinX side checks the lengths of keys and nonces first.
  */
-void *bx_crypto_aes256_gcm_seal(const BxStr *key, const BxStr *nonce, const BxStr *plain, const BxStr *aad) {
-    mbedtls_gcm_context g;
-    mbedtls_gcm_init(&g);
-    if (mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, (const unsigned char *)key->data, 256) != 0) {
-        bx_fatal("crypto.aes256_gcm_seal: the key wasn't accepted");
+enum { AES_GCM, CHACHA, XCHACHA };   // the numbers std/crypto.bx gives
+
+// Seals (`open` 0) or opens `n` bytes. False: they aren't what was sealed.
+static bool aead(int64_t kind, int open, const BxStr *key, const BxStr *nonce, const BxStr *aad,
+                 const unsigned char *in, size_t n, unsigned char *out, unsigned char *tag) {
+    const unsigned char *k = (const unsigned char *)key->data, *iv = (const unsigned char *)nonce->data;
+    const unsigned char *ad = (const unsigned char *)aad->data;
+    const size_t ad_len = (size_t)aad->len;
+    unsigned char found[16];
+    bool done;
+
+    if (kind == AES_GCM) {
+        bx_gcm_key ready;
+        bx_gcm_ready(&ready, k, (unsigned)key->len * 8);
+        done = (open ? bx_gcm_open : bx_gcm_seal)(&ready, iv, ad, ad_len, in, n, out, found);
+        mbedtls_platform_zeroize(&ready, sizeof ready);
+        if (!done) {
+            // A processor without AES: Mbed TLS's tables.
+            mbedtls_gcm_context g;
+            mbedtls_gcm_init(&g);
+            int r = mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, k, (unsigned)key->len * 8);
+            if (r == 0) {
+                r = mbedtls_gcm_crypt_and_tag(&g, open ? MBEDTLS_GCM_DECRYPT : MBEDTLS_GCM_ENCRYPT, n, iv, 12, ad, ad_len,
+                                              in, out, 16, found);
+            }
+            mbedtls_gcm_free(&g);
+            if (r != 0) bx_fatal("crypto: AES-GCM takes at most 64 GB in one message");
+        }
+    } else {
+        // XChaCha: a key of its own from the nonce's first 16 bytes, then the other 8.
+        unsigned char own[32], rest[12] = {0};
+        if (kind == XCHACHA) {
+            crypto_chacha20_h(own, k, iv);
+            memcpy(rest + 4, iv + 16, 8);
+            iv = rest;
+        } else {
+            memcpy(own, k, 32);
+        }
+        done = (open ? bx_chacha_open : bx_chacha_seal)(own, iv, ad, ad_len, in, n, out, found);
+        if (!done) {
+            mbedtls_chachapoly_context c;
+            mbedtls_chachapoly_init(&c);
+            int r = mbedtls_chachapoly_setkey(&c, own);
+            r |= mbedtls_chachapoly_starts(&c, iv, open ? MBEDTLS_CHACHAPOLY_DECRYPT : MBEDTLS_CHACHAPOLY_ENCRYPT);
+            r |= mbedtls_chachapoly_update_aad(&c, ad, ad_len);
+            r |= mbedtls_chachapoly_update(&c, n, in, out);
+            r |= mbedtls_chachapoly_finish(&c, found);
+            mbedtls_chachapoly_free(&c);
+            if (r != 0) bx_fatal("crypto: ChaCha20-Poly1305 takes at most 256 GB in one message");
+        }
+        mbedtls_platform_zeroize(own, sizeof own);
     }
-    unsigned char *out = malloc((size_t)plain->len + 16 + 1);
-    if (!out) bx_fatal("out of memory");
-    int r = mbedtls_gcm_crypt_and_tag(&g, MBEDTLS_GCM_ENCRYPT, (size_t)plain->len,
-        (const unsigned char *)nonce->data, (size_t)nonce->len,
-        (const unsigned char *)aad->data, (size_t)aad->len,
-        (const unsigned char *)plain->data, out, 16, out + plain->len);
-    mbedtls_gcm_free(&g);
-    if (r != 0) bx_fatal("crypto.aes256_gcm_seal: encryption failed");
-    void *s = bx_str_from((const char *)out, plain->len + 16);
-    free(out);
+
+    if (!open) {
+        memcpy(tag, found, 16);
+        return true;
+    }
+    return mbedtls_ct_memcmp(tag, found, 16) == 0;
+}
+
+// The sealed bytes, and their tag of 16 bytes after them.
+void *bx_crypto_aead_seal(int64_t kind, const BxStr *key, const BxStr *nonce, const BxStr *plain, const BxStr *aad) {
+    BxStr *s = bx_str_alloc(plain->len + 16);
+    unsigned char *out = (unsigned char *)s->data;
+    aead(kind, 0, key, nonce, aad, (const unsigned char *)plain->data, (size_t)plain->len, out, out + plain->len);
     return s;
 }
 
-void *bx_crypto_aes256_gcm_open(const BxStr *key, const BxStr *nonce, const BxStr *sealed, const BxStr *aad) {
+void *bx_crypto_aead_open(int64_t kind, const BxStr *key, const BxStr *nonce, const BxStr *sealed, const BxStr *aad) {
     if (sealed->len < 16) return NULL;
-    mbedtls_gcm_context g;
-    mbedtls_gcm_init(&g);
-    if (mbedtls_gcm_setkey(&g, MBEDTLS_CIPHER_ID_AES, (const unsigned char *)key->data, 256) != 0) {
-        bx_fatal("crypto.aes256_gcm_open: the key wasn't accepted");
-    }
-    size_t n = (size_t)sealed->len - 16;
-    unsigned char *out = malloc(n + 1);
-    if (!out) bx_fatal("out of memory");
-    int r = mbedtls_gcm_auth_decrypt(&g, n,
-        (const unsigned char *)nonce->data, (size_t)nonce->len,
-        (const unsigned char *)aad->data, (size_t)aad->len,
-        (const unsigned char *)sealed->data + n, 16,
-        (const unsigned char *)sealed->data, out);
-    mbedtls_gcm_free(&g);
-    void *s = r == 0 ? bx_str_from((const char *)out, (int64_t)n) : NULL;
-    mbedtls_platform_zeroize(out, n);
-    free(out);
-    return s;
+    const int64_t n = sealed->len - 16;
+    const unsigned char *in = (const unsigned char *)sealed->data;
+    BxStr *s = bx_str_alloc(n);
+    unsigned char tag[16];
+    memcpy(tag, in + n, 16);
+    if (aead(kind, 1, key, nonce, aad, in, (size_t)n, (unsigned char *)s->data, tag)) return s;
+    mbedtls_platform_zeroize(s->data, (size_t)n);
+    bx_release(s);
+    return NULL;
 }
 
 // ---------------------------------------------------------------- HMAC-SHA-1, PBKDF2-SHA-512
