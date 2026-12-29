@@ -34,12 +34,14 @@ struct Place(PathBuf);
 
 impl Place {
     fn new(name: &str) -> Place {
+        Place::from("tests/native", name)
+    }
+
+    /// The same of another folder.
+    fn from(folder: &str, name: &str) -> Place {
         let d = std::env::temp_dir().join(format!("binx-native-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
-        copy(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native"),
-            &d,
-        );
+        copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join(folder), &d);
         Place(d.canonicalize().unwrap())
     }
 
@@ -635,4 +637,39 @@ fn the_guides_examples_run() {
             .unwrap();
         has(&text, &format!("adler {n}\n"));
     }
+}
+
+/// os.descriptor: a process sleeps until the system says something about a
+/// file descriptor that a package's C has. What isn't read stays ready, the
+/// time limit ends a wait, and so does `close`, for every process that waits.
+#[test]
+fn a_process_waits_for_a_descriptor_of_c_code() {
+    let p = Place::from("tests/native-descriptor", "descriptor");
+    let want = fs::read_to_string(p.0.join("main.out")).unwrap();
+    for llvm in ["1", "0"] {
+        let (code, text) = p.binx(&["run", "main.bx"], &[("BINX_LLVM", llvm)]);
+        assert_eq!(code, Some(0), "{text}");
+        assert_eq!(text, want);
+    }
+    for kind in ["address", "thread"] {
+        let (code, text) = p.binx(&["run", "--sanitize", kind, "main.bx"], &[]);
+        assert_eq!(code, Some(0), "{kind}: {text}");
+        // (Its own work isn't measured: a checked program has more of it.)
+        for line in want.lines().filter(|l| *l != "quiet") {
+            has(&text, line);
+        }
+    }
+
+    // In a program of its own, its numbers are other ones.
+    p.change(
+        "binx.json",
+        "\"permissions\"",
+        "\"c\": \"isolated\", \"permissions\"",
+    );
+    let (code, text) = p.binx(&["run", "main.bx"], &[]);
+    assert_ne!(code, Some(0));
+    has(
+        &text,
+        "this package's C runs in a program of its own (\"c\": \"isolated\" in binx.json)",
+    );
 }

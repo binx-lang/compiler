@@ -729,6 +729,14 @@ type os.Usage
 fn os.usage() -> Usage
 fn os.signals() -> Channel[String]
 fn os.listen_signals(mask: Int) -> Channel[String]
+fn os.descriptor(fd: Int) -> Descriptor!
+type os.Descriptor
+fn os.Descriptor.readable(self) -> Bool
+fn os.Descriptor.readable_within(self, ms: Int) -> Bool
+fn os.Descriptor.writable(self) -> Bool
+fn os.Descriptor.writable_within(self, ms: Int) -> Bool
+fn os.Descriptor.is_open(self) -> Bool
+fn os.Descriptor.close(self)
 enum process.Exit
   process.Exit.Finished
   process.Exit.Crashed(message: String)

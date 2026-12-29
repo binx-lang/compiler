@@ -1,0 +1,18 @@
+false true
+true true 3 true 4
+false
+3997
+quiet
+-1
+false false
+false false
+false false
+false false false
+true 5
+true
+false
+true
+true true
+file descriptor -1: it isn't open
+file descriptor 900: it isn't open
+file descriptor 5000000000: it isn't open
