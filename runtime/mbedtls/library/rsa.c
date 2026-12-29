@@ -1470,6 +1470,9 @@ cleanup:
  */
 #define RSA_EXPONENT_BLINDING 28
 
+/* BinX: ../../rsa/rsa_two.c, 0 when it is not for there */
+int bx_rsa_private(const mbedtls_rsa_context *rsa, const unsigned char *in, unsigned char *out);
+
 /*
  * Do an RSA private key operation
  */
@@ -1512,6 +1515,11 @@ int mbedtls_rsa_private(mbedtls_rsa_context *ctx,
     if (rsa_check_context(ctx, 1 /* private key checks */,
                           1 /* blinding on        */) != 0) {
         return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+    }
+
+    /* BinX: both primes at once, where the processor can (../../rsa) */
+    if (bx_rsa_private(ctx, input, output)) {
+        return 0;
     }
 
 #if defined(MBEDTLS_THREADING_C)

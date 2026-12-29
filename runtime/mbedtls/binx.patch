@@ -246,3 +246,29 @@ index e7dfc67..af1e17c 100644
                  ssl, key_exchange - 2, key_exchange_len + 2);
              if (ret != 0) {
                  return ret;
+diff --git a/runtime/mbedtls/library/rsa.c b/runtime/mbedtls/library/rsa.c
+index e2b8fdd..487fc32 100644
+--- a/runtime/mbedtls/library/rsa.c
++++ b/runtime/mbedtls/library/rsa.c
+@@ -1470,6 +1470,9 @@ cleanup:
+  */
+ #define RSA_EXPONENT_BLINDING 28
+ 
++/* BinX: ../../rsa/rsa_two.c, 0 when it is not for there */
++int bx_rsa_private(const mbedtls_rsa_context *rsa, const unsigned char *in, unsigned char *out);
++
+ /*
+  * Do an RSA private key operation
+  */
+@@ -1514,6 +1517,11 @@ int mbedtls_rsa_private(mbedtls_rsa_context *ctx,
+         return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+     }
+ 
++    /* BinX: both primes at once, where the processor can (../../rsa) */
++    if (bx_rsa_private(ctx, input, output)) {
++        return 0;
++    }
++
+ #if defined(MBEDTLS_THREADING_C)
+     if ((ret = mbedtls_mutex_lock(&ctx->mutex)) != 0) {
+         return ret;
