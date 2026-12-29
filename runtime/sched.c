@@ -1320,6 +1320,43 @@ int64_t bx_fd_of(int64_t h) {
     return (atomic_load(&fd_gens[fd]) & 0x7fffffff) == g ? fd : -1;
 }
 
+/*
+  Between "is it open?" and the system call that uses it, another process may
+  close the socket, and the system may give its number to a new one: the call
+  would read what was meant for somebody else. So a worker first says which one
+  it's about to use, and then looks whether it's open. Who closes makes the
+  handle find nothing, and then waits until no worker uses the number: one of
+  the two always sees the other. These calls never wait for the network, so
+  that takes a moment.
+*/
+
+// The descriptor behind `h`, which stays this one until bx_fd_let; -1 when it's
+// closed. One at a time, and without switching to another process.
+int64_t bx_fd_hold(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    BxWorker *w = bx_tls_worker;
+    if (fd < 0 || fd >= SIM_FD_FIRST || !w) return fd;
+    atomic_store(&w->holds, fd + 1);
+    if (bx_fd_of(h) == fd) return fd;
+    bx_fd_let();
+    return -1;
+}
+
+void bx_fd_let(void) {
+    if (bx_tls_worker) atomic_store_explicit(&bx_tls_worker->holds, 0, memory_order_release);
+}
+
+// Whose handle finds nothing any more: comes back when no other worker uses it.
+void bx_fd_unused(int64_t fd) {
+    for (int i = 0; i < nworkers; i++) {
+        BxWorker *w = &workers[i];
+        for (int turns = 0; w != bx_tls_worker && atomic_load(&w->holds) == fd + 1; turns++) {
+            if (turns < 100) bx_cpu_relax();
+            else sched_yield();
+        }
+    }
+}
+
 // For closing: the descriptor behind `h`, and `h` no longer finds it; -1
 // if it was closed already. Of two closing at once, one gets it.
 int64_t bx_fd_take(int64_t h) {
@@ -5560,6 +5597,7 @@ static void close_what_it_used(BxProc *p) {
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
         if (!bx_fd_claim(fd, p->serial)) continue;
         bx_fd_retire(fd);
+        bx_fd_unused(fd);
         bx_fd_forget(fd);
         close((int)fd);
     }

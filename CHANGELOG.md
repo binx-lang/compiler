@@ -8,6 +8,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **UDP in `net`** ([docs](docs/stdlib.md#messages-without-a-connection-udp)): `net.udp(5300)` takes messages from anybody, and `net.udp_connect(host, port)` talks with one server. For name servers, metrics, games and QUIC. Seeded tests simulate it, and `--faults` has two new ones, `lose` and `twice`.
 - **`conn.address()`** ([docs](docs/stdlib.md#net-tcp-and-udp)): the IP address at the other end of a `net` or `tls` connection.
+- **Fixed: `net.udp(0)` could be a port of another program** on a Mac: one that it had for IPv4 only. That program then got the messages. `net.udp(port)` with such a port now fails, as on Linux.
+- **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 
 ### Dates and addresses from strangers
 

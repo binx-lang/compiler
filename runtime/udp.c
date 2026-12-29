@@ -47,6 +47,8 @@ void bx_fd_messages(int64_t fd, int ipv4);
 int bx_fd_ipv4(int64_t fd);
 void bx_fd_receiving(int64_t fd);
 void bx_fd_received(int64_t fd);
+int64_t bx_fd_hold(int64_t h);
+void bx_fd_let(void);
 
 // simnet.c
 int bx_simnet_active(void);
@@ -58,9 +60,9 @@ int64_t bx_simnet_udp_connect(int64_t node, int64_t port);
 int64_t bx_simnet_udp_send(int64_t fd, int64_t node, int64_t port, const char *data, int64_t len);
 int64_t bx_simnet_udp_recv(int64_t fd, char *buf, int64_t *node, int64_t *port);
 
-// The socket of a handle, -1 when it's closed.
+// The socket of a handle, held until bx_fd_let; -1 when it's closed.
 static int64_t open_socket(int64_t h) {
-    int64_t fd = bx_fd_of(h);
+    int64_t fd = bx_fd_hold(h);
     return fd >= 0 && bx_simnet_is(fd) && !bx_simnet_udp_is(fd) ? -1 : fd;
 }
 
@@ -225,6 +227,32 @@ static int udp_socket(int family) {
     return fd;
 }
 
+#ifdef __APPLE__
+/*
+  macOS gives a socket for every address a port that another program has on IPv4
+  already, also when it may choose a free one: the messages then go to the other
+  program. (Linux refuses, and chooses another.) So the port is first taken on
+  IPv4 alone, which fails when anybody has it, and held until ours has it too:
+  `a` gets its number. The socket to close then, -1 when the port is in use, -2
+  when there is nothing to hold.
+*/
+static int hold_port(struct sockaddr_storage *a) {
+    struct sockaddr_in6 *six = (struct sockaddr_in6 *)a;
+    if (a->ss_family != AF_INET6 || !IN6_IS_ADDR_UNSPECIFIED(&six->sin6_addr)) return -2;
+    int fd = udp_socket(AF_INET);
+    if (fd < 0) return -2;
+    struct sockaddr_in four = {.sin_family = AF_INET, .sin_port = six->sin6_port};
+    socklen_t len = sizeof four;
+    if (bind(fd, (struct sockaddr *)&four, len) < 0 || getsockname(fd, (struct sockaddr *)&four, &len) < 0) {
+        int why = errno;
+        close(fd);
+        return why == EADDRINUSE ? -1 : -2;
+    }
+    six->sin6_port = four.sin_port;
+    return fd;
+}
+#endif
+
 static int64_t opened(int fd, int family) {
     bx_fd_register(fd);
     bx_fd_messages(fd, family == AF_INET);
@@ -285,8 +313,17 @@ int64_t bx_udp_open(const BxStr *address, int64_t port, int64_t group) {
         int64_t fd = bx_simnet_udp(port, is_local(&a));
         return fd < 0 ? fd : bx_fd_opened(fd);
     }
+    int held = -2;
+#ifdef __APPLE__
+    // (Many programs may be in a group with the same port.)
+    if (!group && (held = hold_port(&a)) == -1) return bx_socket_failed(EADDRINUSE);
+#endif
     int fd = udp_socket(a.ss_family), off = 0;
-    if (fd < 0) return bx_socket_failed(errno);
+    if (fd < 0) {
+        int why = errno;
+        if (held >= 0) close(held);
+        return bx_socket_failed(why);
+    }
     if (a.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
     any = a;
     if (group) {
@@ -295,10 +332,14 @@ int64_t bx_udp_open(const BxStr *address, int64_t port, int64_t group) {
         if (a.ss_family == AF_INET) ((struct sockaddr_in *)&any)->sin_addr.s_addr = htonl(INADDR_ANY);
         else ((struct sockaddr_in6 *)&any)->sin6_addr = in6addr_any;
     }
-    if ((group && shared(fd) < 0) || bind(fd, (struct sockaddr *)&any, len) < 0 || (group && join_group(fd, &a) < 0)) {
-        int64_t why = bx_socket_failed(errno);
+    int bad = (group && shared(fd) < 0) || bind(fd, (struct sockaddr *)&any, len) < 0 || (group && join_group(fd, &a) < 0);
+    int why = errno;
+    if (held >= 0) close(held);
+    if (bad) {
         close(fd);
-        return why;
+        // Chosen on IPv4, and taken on IPv6 alone: another one, then.
+        if (port == 0 && held >= 0 && why == EADDRINUSE) return bx_udp_open(address, port, group);
+        return bx_socket_failed(why);
     }
     return opened(fd, a.ss_family);
 }
@@ -353,8 +394,7 @@ int64_t bx_udp_connect(const BxStr *host, int64_t port) {
   With bx_io_wait_needed(), the caller parks and tries again. `peer` NULL:
   the one it's connected to.
 */
-static int64_t send_it(int64_t h, const BxStr *peer, const BxStr *data) {
-    int64_t fd = open_socket(h);
+static int64_t send_held(int64_t h, int64_t fd, const BxStr *peer, const BxStr *data) {
     if (fd < 0) {
         why_is("the socket is closed");
         return -1;
@@ -399,6 +439,12 @@ static int64_t send_it(int64_t h, const BxStr *peer, const BxStr *data) {
     }
 }
 
+static int64_t send_it(int64_t h, const BxStr *peer, const BxStr *data) {
+    int64_t done = send_held(h, open_socket(h), peer, data);
+    bx_fd_let();
+    return done;
+}
+
 int64_t bx_udp_send(int64_t h, const BxStr *data) { return send_it(h, NULL, data); }
 int64_t bx_udp_send_to(int64_t h, const BxStr *peer, const BxStr *data) { return send_it(h, peer, data); }
 
@@ -409,8 +455,7 @@ int64_t bx_udp_send_to(int64_t h, const BxStr *peer, const BxStr *data) { return
   tries again; else it's closed ("" recorded) or the network said no (the
   reason recorded). Who sent it waits in the process for bx_udp_from.
 */
-void *bx_udp_receive(int64_t h, int64_t connected) {
-    int64_t fd = open_socket(h);
+static void *receive_held(int64_t h, int64_t fd, int64_t connected) {
     char *buf = bx_socket_buffer();
     uint8_t peer[PEER_BYTES];
     BxProc *p = bx_current();
@@ -454,6 +499,12 @@ void *bx_udp_receive(int64_t h, int64_t connected) {
     }
 }
 
+void *bx_udp_receive(int64_t h, int64_t connected) {
+    void *got = receive_held(h, open_socket(h), connected);
+    bx_fd_let();
+    return got;
+}
+
 // Who sent what bx_udp_receive just gave.
 void *bx_udp_from(void) {
     BxProc *p = bx_current();
@@ -467,8 +518,7 @@ void *bx_udp_from(void) {
 // ---------------------------------------------------------------- settings
 
 // Room for `bytes` of messages that came and wait: what it got, -1 closed.
-int64_t bx_udp_room(int64_t h, int64_t bytes) {
-    int64_t fd = open_socket(h);
+static int64_t room_held(int64_t fd, int64_t bytes) {
     if (fd < 0) return -1;
     if (bx_simnet_is(fd)) return bytes;
     int want = bytes > 1 << 30 ? 1 << 30 : bytes < 1 ? 1 : (int)bytes, got = 0;
@@ -482,10 +532,17 @@ int64_t bx_udp_room(int64_t h, int64_t bytes) {
     return got;
 }
 
+int64_t bx_udp_room(int64_t h, int64_t bytes) {
+    int64_t got = room_held(open_socket(h), bytes);
+    bx_fd_let();
+    return got;
+}
+
 // Lets it send to every computer of the network at once (255.255.255.255).
 int64_t bx_udp_broadcast(int64_t h) {
     int64_t fd = open_socket(h);
     int on = 1;
-    if (fd < 0) return 0;
-    return bx_simnet_is(fd) || setsockopt((int)fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on) == 0;
+    int done = fd >= 0 && (bx_simnet_is(fd) || setsockopt((int)fd, SOL_SOCKET, SO_BROADCAST, &on, sizeof on) == 0);
+    bx_fd_let();
+    return done;
 }

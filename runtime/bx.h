@@ -511,6 +511,7 @@ typedef struct BxWorker {
     // crashed, and stopped). Each worker counts its own: nothing shared.
     _Atomic int64_t n_started, n_ended, n_crashed, n_stopped;
     _Atomic uint64_t turns;  // processes run so far (the monitor watches it)
+    _Atomic int64_t holds;   // the socket a system call of its uses now, plus 1 (bx_fd_hold)
     // binx top: the live processes started on this worker (only when the
     // program is built with it), and how many it has started (numbers them).
     _Alignas(128) bx_lock_t top_lock;
@@ -568,6 +569,9 @@ int64_t bx_net_keep(int64_t h);
 // a descriptor's number.
 int64_t bx_fd_handle(int64_t fd);
 int64_t bx_fd_of(int64_t h);
+int64_t bx_fd_hold(int64_t h);
+void bx_fd_let(void);
+void bx_fd_unused(int64_t fd);
 int64_t bx_fd_take(int64_t h);
 void bx_fd_retire(int64_t fd);
 // The running process's serial (BxProc.serial), 0 outside any process.

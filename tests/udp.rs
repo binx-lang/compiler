@@ -654,3 +654,158 @@ fn main() -> ! {
         );
     }
 }
+
+const FREE: &str = r#"import net
+import os
+
+fn main() -> ! {
+  var theirs: Map[Int, Bool] = {}
+  var refused = 0
+  for a in os.args() {
+    let port = a.to_int() ?? 0
+    theirs[port] = true
+    let _ = net.udp(port) catch Unavailable(_) {
+      refused++
+      continue
+    }
+  }
+  var given = 0
+  for _ in 0..6_000 {
+    let s = net.udp(0) ?? panic("no port")
+    if theirs.has(s.port) {
+      given++
+    }
+    s.close()
+  }
+  print("refused {refused}, given {given}")
+}
+"#;
+
+/// macOS gave a socket for every address a port that another program had on IPv4,
+/// also as "any free one", and that program got the messages.
+#[test]
+fn a_port_of_another_program_is_neither_given_nor_had() {
+    let d = Dir::new("free");
+    let exe = build(&d, FREE, true);
+    let theirs: Vec<std::net::UdpSocket> = (0..100)
+        .map(|i| {
+            std::net::UdpSocket::bind(if i % 2 == 0 {
+                "0.0.0.0:0"
+            } else {
+                "127.0.0.1:0"
+            })
+            .unwrap()
+        })
+        .collect();
+    let o = Command::new(&exe)
+        .args(
+            theirs
+                .iter()
+                .map(|s| s.local_addr().unwrap().port().to_string()),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(text(&o), "refused 100, given 0\n");
+}
+
+/// A system whose calls take a while to begin: what may happen between looking
+/// whether a socket is open and using it, then does.
+const SLOW: &str = r#"// A system whose recvfrom and recv take their time to begin.
+#define _GNU_SOURCE
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+static void wait_a_little(void) {
+    struct timespec t = {0, 2000000};
+    nanosleep(&t, NULL);
+}
+
+#ifdef __APPLE__
+static ssize_t slow_recvfrom(int fd, void *to, size_t n, int flags, struct sockaddr *a, socklen_t *len) {
+    wait_a_little();
+    return recvfrom(fd, to, n, flags, a, len);
+}
+static ssize_t slow_recv(int fd, void *to, size_t n, int flags) {
+    wait_a_little();
+    return recv(fd, to, n, flags);
+}
+__attribute__((used, section("__DATA,__interpose"))) static struct {
+    const void *mine, *theirs;
+} all[] = {{(const void *)slow_recvfrom, (const void *)recvfrom}, {(const void *)slow_recv, (const void *)recv}};
+#else
+#include <sys/syscall.h>
+ssize_t recvfrom(int fd, void *restrict to, size_t n, int flags, struct sockaddr *restrict a, socklen_t *restrict len) {
+    wait_a_little();
+    return syscall(SYS_recvfrom, fd, to, n, flags, a, len);
+}
+ssize_t recv(int fd, void *to, size_t n, int flags) {
+    wait_a_little();
+    return syscall(SYS_recvfrom, fd, to, n, flags, NULL, NULL);
+}
+#endif
+"#;
+
+const REUSED: &str = r#"import net
+
+// All that comes to a socket, until it's closed.
+fn listen(s: net.Udp, got: Channel[String]) {
+  while true {
+    match s.receive() {
+      some(p) -> got.send(p.data.to_string_lossy())
+      none -> {
+        got.send("end")
+        return
+      }
+    }
+  }
+}
+
+fn main() -> ! {
+  let out = net.udp(0)
+  let got: Channel[String] = channel()
+  var wrong = 0
+  for _ in 0..40 {
+    let first = net.udp(0)
+    spawn listen(first, got)
+    out.send(net.peer("127.0.0.1", first.port)?, "Laval".to_bytes())
+    let _ = got.receive()
+    first.close()
+
+    // The system gives it the number that the first one had.
+    let second = net.udp(0)
+    out.send(net.peer("127.0.0.1", second.port)?, "Montreal".to_bytes())
+    while (got.receive() ?? "end") != "end" {
+      wrong++
+    }
+    second.close()
+  }
+  print("{wrong} messages of another socket")
+}
+"#;
+
+/// A socket was closed while another process was about to read from it, the next one
+/// got its number, and the reader took a message that was sent to that one.
+#[test]
+fn a_closed_socket_gets_nothing_of_the_next_one() {
+    let d = Dir::new("reused");
+    let exe = build(&d, REUSED, true);
+    fs::write(d.0.join("slow.c"), SLOW).unwrap();
+    let o = Command::new("cc")
+        .args(["-shared", "-fPIC", "-O1", "slow.c", "-o", "slow.so"])
+        .current_dir(&d.0)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let slow = d.0.join("slow.so");
+    let name = if cfg!(target_os = "macos") {
+        "DYLD_INSERT_LIBRARIES"
+    } else {
+        "LD_PRELOAD"
+    };
+    assert_eq!(
+        run(&exe, &[(name, slow.to_str().unwrap())]),
+        "0 messages of another socket\n"
+    );
+}
