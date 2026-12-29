@@ -1432,6 +1432,22 @@ static inline int watch_in(int q, FdSlot *s, int64_t fd, int bit) {
     return 0;
 }
 
+// tests/udp.rs builds the runtime with this, to make a moment that is almost
+// never hit last long enough to be hit every time. Nothing in a real build.
+#ifdef BX_STRETCH_WAITS
+static void stretch(int64_t ns) { // busy, not asleep: a sleep gives the core away, and changes who comes when
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    int64_t until = t.tv_sec * 1000000000LL + t.tv_nsec + ns, now = 0;
+    while (now < until) {
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        now = t.tv_sec * 1000000000LL + t.tv_nsec;
+    }
+}
+#else
+#define stretch(ns) ((void)0)
+#endif
+
 static void remember_wait(BxProc *p, int64_t fd, int64_t dir);
 int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     if (fd < 0 || fd >= nfds) { // not in the table: one-shot wait
@@ -1447,8 +1463,13 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     if (PEEK(s->quiet)) atomic_fetch_add(&quiet_waits, 1);
     BxProc *none = NULL;
     if (atomic_compare_exchange_strong(&s->waiter[dir], &none, p)) {
+        stretch(500); // something comes in just now...
         if (atomic_exchange(&s->ready[dir], 0)) {
-            if (atomic_exchange(&s->waiter[dir], NULL)) { // took it back: retry now
+            stretch(200000); // ...and somebody else begins to wait
+            // Only itself: an event may have taken it out, and another process
+            // may stand here by now, whom nobody would wake again.
+            BxProc *me = p;
+            if (atomic_compare_exchange_strong(&s->waiter[dir], &me, NULL)) { // took it back: retry now
                 add_io(-1);
                 if (PEEK(s->quiet)) atomic_fetch_sub(&quiet_waits, 1);
                 return 0;
