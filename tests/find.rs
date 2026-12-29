@@ -209,6 +209,19 @@ fn main() {
       found += text.replace(word, "").len() - text.len()
     }
   }
+
+  // A word that's nowhere but looks right everywhere, and another one after
+  // every 5,000 letters: each search ends at the near one.
+  let marked = "{"a".repeat(5000)}x".repeat(1600)
+  let two = ["a".repeat(6000), "x"]
+  var at = 0
+  while at < marked.len() {
+    let next = marked.find_any(two, at) ?? marked.len()
+    if next < marked.len() and (marked.find_any_ignoring_case(two, at) ?? -1) == next {
+      found += 1
+    }
+    at = next + 1
+  }
   let ms = (time.now().ns - start) / 1_000_000
   print("{found} {if ms < 2_000 { "quick" } else { "slow: {ms} ms" }}")
 }
@@ -216,7 +229,7 @@ fn main() {
 
 #[test]
 fn no_text_makes_it_slow() {
-    assert_eq!(run("hostile", HOSTILE, "1"), "0 quick\n");
+    assert_eq!(run("hostile", HOSTILE, "1"), "1600 quick\n");
 }
 
 /// `find` from a place on, and `find_last`: at the ends, with an empty word, and

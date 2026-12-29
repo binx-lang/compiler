@@ -416,21 +416,32 @@ static uint8_t *in_lower(const uint8_t *s, int64_t n) {
 }
 
 // Word by word, for a text with false hopes everywhere: `bx_find` takes no
-// longer for those.
+// longer for those. In pieces that grow, so that a word that isn't there
+// doesn't cost the whole text when another one begins nearby.
 static int64_t one_by_one(const Several *f, const uint8_t *s, int64_t n, int64_t at) {
-    uint8_t *text = f->any_case ? in_lower(s + at, n - at) : NULL;
-    int64_t best = -1;
-    for (int64_t i = 0; i < f->n; i++) {
-        const BxFindWord *w = &f->words[i];
-        uint8_t *word = f->any_case ? in_lower(w->data, w->len) : NULL;
-        // Only what begins before the best one is still of use.
-        int64_t end = best < 0 || best - 1 + w->len > n - at ? n - at : best - 1 + w->len;
-        int64_t p = bx_find(text ? (char *)text : (const char *)s + at, end, word ? (char *)word : (const char *)w->data, w->len);
-        free(word);
-        if (p >= 0) best = p;
+    int64_t longest = 0, size = AT_FIRST;
+    for (int64_t i = 0; i < f->n; i++)
+        if (f->words[i].len > longest) longest = f->words[i].len;
+    if (size < longest) size = longest;
+
+    for (; at < n; at += size, size *= 2) {
+        // The places `at` to `at + size`, and what a word there can need.
+        int64_t left = n - at, end = size - 1 + longest < left ? size - 1 + longest : left, best = -1;
+        uint8_t *text = f->any_case ? in_lower(s + at, end) : NULL;
+        for (int64_t i = 0; i < f->n; i++) {
+            const BxFindWord *w = &f->words[i];
+            // Only what begins before the best one is still of use.
+            int64_t need = (best < 0 ? size : best) - 1 + w->len;
+            uint8_t *word = f->any_case ? in_lower(w->data, w->len) : NULL;
+            int64_t p = bx_find(text ? (char *)text : (const char *)s + at, need < end ? need : end,
+                                word ? (char *)word : (const char *)w->data, w->len);
+            free(word);
+            if (p >= 0) best = p;
+        }
+        free(text);
+        if (best >= 0) return at + best;
     }
-    free(text);
-    return best < 0 ? -1 : at + best;
+    return -1;
 }
 
 // Where the first of `words` begins, from `at` on, or -1.
