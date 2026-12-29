@@ -3103,7 +3103,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     }
     // Names listed in an import's braces that the file never uses.
     for (module, name, span) in &prog.named_unused {
-        if for_programs(module, name) {
+        if prog.only_generic || for_programs(module, name) {
             continue;
         }
         c.unused.push(Unused {

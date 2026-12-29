@@ -31,6 +31,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Fixed
 
 - **Programs that use a package with thousands of names are checked in moments again**: the time grew with the number of names a package offers with `export`, times the number of calls. A program with the `kubernetes` package's 337 types took 19 seconds or more to check.
+- **A name in an import's braces that nobody uses is said once**: a program with a generic function anywhere, its packages included, said it twice.
 - **The compiler crashed when a variable that holds a value or a failure got a new one**: `var out: Int! = 0`, then `out = half(4)`. Changing a part of one (`order.city = "Laval"` with an `Order!`) crashed too, and is now an error that says what to do.
 
 ### Safer packages
