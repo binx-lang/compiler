@@ -16,3 +16,4 @@ the JSON must be an object, like {"city": "Laval"} 0
 5
 hsots isn't expected (did you mean hosts?)
 "" must be a whole number
+L1. must be a whole number

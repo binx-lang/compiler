@@ -67,4 +67,11 @@ fn main() -> ! {
     ok(_) -> print("fine")
     err(e) -> print(e.message)
   }
+
+  // Further in, the dot says that there is a name (the toml package reads it).
+  let lines: Map[String, Map[String, Int]]! = json.decode('{"L1": {"": "x"}}')
+  match lines {
+    ok(_) -> print("fine")
+    err(e) -> print(e.message)
+  }
 }

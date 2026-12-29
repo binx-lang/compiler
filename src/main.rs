@@ -2749,6 +2749,11 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
         ] {
             cflags.push(f.to_string());
         }
+        // Its counters are written by every core: the race detector would
+        // report them, and not only what BinX itself does.
+        if c_sanitize().contains("thread") {
+            cflags.push("-fprofile-update=atomic".to_string());
+        }
     }
     let cc_version = c_compiler_id();
     let mut h = sha256::Sha256::new();
