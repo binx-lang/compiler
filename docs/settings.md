@@ -271,6 +271,6 @@ Details: [Environment variables](cli.md#environment-variables-for-the-compiler).
 
 Things you might expect to set, and where they stand on the [roadmap](roadmap.md):
 
-- **Targeting this exact processor** (`-march=native`) and **optimizing from a real run** (PGO): planned, item 32.
+- **Targeting this exact processor** (`-march=native`) and **optimizing from a real run** (PGO): planned.
 - **Cross-compiling to Windows**, and to boards without an operating system: planned (Linux on ARM and Intel already works: `--target`).
 - **Stack size per process**: grows by itself (fixed at 8 MB with `--like-c`).

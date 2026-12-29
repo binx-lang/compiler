@@ -59,6 +59,7 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `bench/compare/` | Concurrency benchmarks (a million processes, and the JSON server) against Go, Rust, Erlang and Elixir. |
 | `docs/` | This documentation. The website renders it. |
 | `CHANGELOG.md`, `IDEAS.md`, `SECURITY.md` | What changed, ideas not on the roadmap yet, and how to report a vulnerability. |
+| `docs/roadmap.md` | Being built now, next and later: one line each, no numbers. What's finished leaves the lists. |
 
 ## Building and testing
 

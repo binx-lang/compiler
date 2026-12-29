@@ -6,8 +6,8 @@
 use std::fs;
 use std::path::Path;
 
-/// The guide whose subject is another language, and the diary of what was done.
-const APART: &[&str] = &["from-php.md", "roadmap.md"];
+/// The guide whose subject is another language.
+const APART: &[&str] = &["from-php.md"];
 
 const NAMES: &[&str] = &[
     "PHP",
@@ -95,4 +95,32 @@ fn the_check_sees_a_name() {
     );
     // A longer word that holds a name isn't that name.
     assert_eq!(named("Going to Javanese cafés"), Vec::<&str>::new());
+}
+
+/// The site takes the roadmap apart by these lines, and a reader finds nothing
+/// in a page that mixes what's planned with what's done.
+#[test]
+fn the_roadmap_is_one_plain_list_per_stage() {
+    let page = fs::read_to_string("docs/roadmap.md").unwrap();
+    for stage in ["Being built now", "Next", "Later"] {
+        let start = page.find(&format!("\n## {stage}\n")).expect(stage);
+        let part = &page[start + 4..];
+        let part = &part[..part.find("\n## ").unwrap_or(part.len())];
+        let entries: Vec<&str> = part.lines().filter(|l| l.starts_with("- ")).collect();
+        assert!(!entries.is_empty(), "{stage} has nothing");
+        for entry in entries {
+            let shape = entry
+                .strip_prefix("- **")
+                .and_then(|e| e.split_once("** ("))
+                .and_then(|(_, e)| e.split_once("): "));
+            assert!(
+                shape.is_some_and(|(area, text)| !area.contains(' ') && text.len() > 10),
+                "{stage}: write it as `- **Title** (Area): text`:\n{entry}"
+            );
+            assert!(
+                !entry.contains('✅') && !entry.contains("~~"),
+                "{stage}: finished work moves to \"Already here\":\n{entry}"
+            );
+        }
+    }
 }

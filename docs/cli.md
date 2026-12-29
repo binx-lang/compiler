@@ -161,8 +161,8 @@ Every language that compiles to machine code lets you trade something for speed.
 | Inline / don't / rarely runs | `@inline`, `@noinline`, `@cold` | `inline`, `__attribute__((noinline, cold))` | `#[inline]`, `#[inline(never)]`, `#[cold]` | `inline fn`, `@branchHint(.cold)` | `//go:noinline` |
 | Read a fixed-width number from bytes | `b.int32_be(at)` | `memcpy` + `ntohl` | `i32::from_be_bytes` | `std.mem.readInt` | `binary.BigEndian.Uint32` |
 | Turn every check back on for an audit | `--strict` (and `binx test` compares automatically) | sanitizers | debug build | `Debug` | — |
-| Use this exact processor's newest instructions | planned ([roadmap](roadmap.md), item 32) | `-march=native` | `-C target-cpu=native` | `-mcpu=native` | `GOAMD64=v3` |
-| Optimize from a real run | planned (item 32) | PGO (`-fprofile-use`) | PGO | — | PGO (`default.pgo`) |
+| Use this exact processor's newest instructions | planned | `-march=native` | `-C target-cpu=native` | `-mcpu=native` | `GOAMD64=v3` |
+| Optimize from a real run | [planned](roadmap.md#later) | PGO (`-fprofile-use`) | PGO | — | PGO (`default.pgo`) |
 | Whole-program optimization | always: the whole program, packages included, is one unit | LTO | LTO | always | always |
 
 **When each pays off**, from what we measured:

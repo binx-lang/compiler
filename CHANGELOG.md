@@ -14,6 +14,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### The docs
 
+- **A shorter roadmap:** [what's being built, what's next and what comes later](docs/roadmap.md), one line each, apart from what's already here.
+- **Nothing public without its docs:** a test compares every function, type and constant of the standard library with these pages.
 - **Setting up an editor, step by step:** [Editors and autocomplete](docs/editors.md#setting-it-up) now has every step for VS Code, Cursor, the JetBrains IDEs, Sublime Text, Neovim and Helix, and says what each one shows. It used to say that Zed takes a language server from its settings: it needs an extension of its own, which BinX doesn't have yet.
 - **Every page says what BinX does, without leaning on other languages.** The comparisons that help people who know PHP or Laravel are together in [their guide](docs/from-php.md).
 

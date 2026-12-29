@@ -501,8 +501,8 @@ The test passes only if it stops with a panic whose message contains that text; 
 
 ## Coming later
 
-Planned, on the [roadmap](roadmap.md):
+Planned:
 
-- **Attributes a package reads** (roadmap item 76): validation rules on fields (`#[Email]`, `#[Min(18)]`), routes on web handlers, column names for a database package, read when the program is compiled, so they cost nothing at run time. Until then, these names are errors.
+- **Attributes a package reads**: validation rules on fields (`#[Email]`, `#[Min(18)]`), routes on web handlers, column names for a database package, read when the program is compiled, so they cost nothing at run time. Until then, these names are errors.
 
 Nothing here will change the meaning of code that compiles today: new settings and attributes are new names, and an unknown name is already an error.

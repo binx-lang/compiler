@@ -46,7 +46,7 @@ What it does guarantee:
 
 **Calls into C code.** Files, DNS, TLS and other system calls run on the worker thread of the process that makes them. While one blocks, the other worker threads (one per CPU core by default) keep running every other process, and take over the waiting ones. Network sockets never block a thread: a process waiting on one is parked, and its thread runs others. With `BINX_WORKERS=1`, a blocking call does hold up everything, so keep several workers for a service.
 
-**For hard real-time** (brakes, pacemakers, flight control), use a real-time operating system and a language certified for it (Ada/SPARK, MISRA C). BinX on microcontrollers without an operating system is [on the roadmap](roadmap.md#hardware-and-iot), certification is not.
+**For hard real-time** (brakes, pacemakers, flight control), use a real-time operating system and a language certified for it (Ada/SPARK, MISRA C). BinX on microcontrollers without an operating system is [on the roadmap](roadmap.md#later), certification is not.
 
 ## The boundary with C code
 
@@ -135,4 +135,4 @@ Being honest about the gaps is part of being trustworthy:
 - **A machine-checked proof** of the specification (as for CompCert or seL4). The [specification](spec.md) is written in precise prose and EBNF, and every example in it is tested, but nothing proves the compiler correct for every possible program.
 - **Simulating machines that aren't BinX.** [Nodes](network-faults.md#several-machines-in-one-test) simulate several BinX programs in one test, but a real database or broker in Docker stays real: its timing can't be replayed, and no faults are added to it. Test against a pretend server written in BinX (a node) for the replayable part.
 - **Certification** for safety standards (DO-178C, IEC 62304, ISO 26262).
-- **Hard real-time** guarantees, and microcontrollers without an operating system ([planned](roadmap.md#hardware-and-iot)).
+- **Hard real-time** guarantees, and microcontrollers without an operating system ([planned](roadmap.md#later)).
