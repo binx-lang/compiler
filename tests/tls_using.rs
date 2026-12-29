@@ -74,8 +74,9 @@ fn main() -> ! {{
   let conn = tls.connect_using("localhost", {port}, c, 5000)?
   let _ = conn.write("hello")
   print(conn.read() ?? "nothing")
-  print("server '{{conn.peer_subject()}}'")
+  print("server '{{conn.peer_subject()}}' at {{conn.address() == "127.0.0.1" or conn.address() == "::1"}}")
   conn.close()
+  print("closed: '{{conn.address()}}'")
 
   // Without a certificate: refused during the handshake.
   var anon = tls.client()
@@ -120,7 +121,8 @@ fn main() -> ! {{
     assert_eq!(
         out,
         "alpn 'h2' client 'CN=montreal-payments'\n\
-         server 'CN=localhost'\n\
+         server 'CN=localhost' at true\n\
+         closed: ''\n\
          refused\n\
          alpn '' client ''\n\
          ca: true\n\

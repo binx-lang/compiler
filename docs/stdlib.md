@@ -620,13 +620,13 @@ fn main() {
 | `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
 | `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. Go calls this `NextProtos`. |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
-| `tls.listen_on(address, port, cert, key) -> tls.Listener!` | `listen`, on one of this computer's addresses only, like [`net.listen_on`](#net-tcp). |
+| `tls.listen_on(address, port, cert, key) -> tls.Listener!` | `listen`, on one of this computer's addresses only, like [`net.listen_on`](#net-tcp-and-udp). |
 | `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins, as in Go). A client offering only others is refused; one offering none gets in. |
 | `c.key_exchange() -> String` | How the connection's keys were agreed on: `"X25519MLKEM768"` (which [holds against quantum computers](#quantum-computers) too), `"X25519"`, `"P-256"` or `"P-384"`. `""` before the handshake: on a server, ask after the first read or write. |
 | `c.alpn() -> String` | The protocol ALPN agreed on (`"h2"`, `"http/1.1"`...), or `""` if none was (the other side doesn't do ALPN). |
 | `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
 | `tls.upgrade(tcp, host) -> tls.Conn!`, `tls.upgrade_with(tcp, host, ca_file)` | TLS on a connection opened with `net.connect`, for protocols that start in plain text and then switch (PostgreSQL, SMTP's STARTTLS). On an error, `tcp` is closed. |
-| `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp), encrypted. `close` tells the other side, as TLS asks. Closing twice, or using a closed connection, is harmless: reads give `none`, writes `false`. |
+| `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp-and-udp), encrypted. `close` tells the other side, as TLS asks. Closing twice, or using a closed connection, is harmless: reads give `none`, writes `false`. |
 | `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time. The connection stays open. |
 | `conn.read_bytes() -> Bytes?`, `conn.write_bytes(data) -> Bool` | The same for binary data. |
 | `conn.read_bytes_within(ms: Int) -> Bytes?!` | As `read_bytes`, but waits at most `ms` milliseconds. It tells the three outcomes apart: the data, `none` when the other side closed the connection, or an `Unavailable` failure when nothing arrived in time (the connection stays open). |
@@ -1165,7 +1165,7 @@ let seat = math.random_int(1, 180)
 
 The same as Go's `math/rand` and Rust's `rand` (with PHP's `random_int` meaning for the range: both ends included).
 
-## `net`: TCP
+## `net`: TCP and UDP
 
 ```
 import net
@@ -1211,12 +1211,79 @@ fn main() {
 | `conn.write_bytes_within(data, ms: Int) -> Bool!` | As `write_bytes`, but gives up after `ms` milliseconds with an `Unavailable` failure: `write_bytes` waits for as long as the other side doesn't read. Part of the data may have been sent, so close the connection then. |
 | `conn.read_bytes_up_to(max: Int) -> Bytes?` | As `read_bytes`, but never more than `max` bytes: for a server that must stop at an exact point, like where TLS starts after a plain request (MySQL's SSLRequest, SMTP's STARTTLS), then hands the connection to `tls.wrap`. Stops the program if `max` is under 1. |
 | `conn.keep() -> Bool` | This process keeps the connection from now on. A connection belongs to the process that read or wrote it last (before that, to the one that got it last, with `spawn` or from a channel), and closes when that one crashes or is stopped; a pool that lends connections calls `keep` on each one that comes back, so stopping whoever used it doesn't close it. `false` if it's closed already: don't lend it again. The same on a `tls` connection |
+| `conn.address() -> String` | The IP address at the other end, `""` when the connection is gone. The same on a `tls` connection |
 | `conn.close()` | Closes the connection |
 | `listener.close_listener()` | Stops listening |
 
 Every operation that can fail returns an optional, a result or a `Bool`, so a failure can't go unnoticed. Calls that would block park only the calling process; its thread meanwhile runs other processes.
 
 Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, as Go does, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). An answer too long for one packet (a name with dozens of addresses) is asked for again over TCP. On macOS it uses the system's.
+
+### Messages without a connection (UDP)
+
+TCP is a phone call: both sides are there, and everything arrives in order. UDP is a postcard. Each message arrives whole or not at all, now and then twice, or after one sent later, and nobody tells you which. In exchange there's no connection to open and keep, so one server can talk with a million visitors. Name servers, metrics (StatsD), games and QUIC use it.
+
+A server takes messages from anybody, and answers whoever sent one:
+
+```binx
+import net
+
+fn main() -> ! {
+  let socket = net.udp(5300)?
+
+  while true {
+    match socket.receive() {
+      some(packet) -> socket.send(packet.from, packet.data)?
+      none -> return
+    }
+  }
+}
+```
+
+A client talks with one server. A question or its answer can get lost, so it asks again:
+
+```binx
+import net
+
+fn ask(server: net.UdpConn, question: Bytes) -> Bytes! {
+  for _ in 0..3 {
+    server.send(question)?
+    match server.receive_within(1_000) {
+      ok(answer) -> return answer
+      err(_) -> continue
+    }
+  }
+  Unavailable("no answer after three questions")
+}
+
+fn main() -> ! {
+  let server = net.udp_connect("127.0.0.1", 5300)?
+  print(ask(server, "hello".to_bytes())?.to_string_lossy())
+}
+```
+
+| Function | Meaning |
+|---|---|
+| `net.udp(port) -> net.Udp!` | A socket for messages from anybody, on every address of this computer. Port 0 takes any free one, and the socket's `port` says which. Fails as `listen_at` does |
+| `net.udp_on(address, port) -> net.Udp!` | `udp`, on one of this computer's addresses only: `"127.0.0.1"` is for programs on this computer |
+| `net.udp_group(group, port) -> net.Udp!` | Gets what is sent to a group of computers (multicast): `"224.0.0.251"` on port 5353 is where printers and televisions say their names. Other programs of this computer may be in the same group |
+| `socket.receive() -> net.Packet?` | Waits for the next message: `packet.data`, and `packet.from`, who sent it. `none` once the socket is closed |
+| `socket.receive_within(ms: Int) -> net.Packet?!` | `receive`, waiting at most `ms` milliseconds: `Unavailable` when nothing came in time |
+| `socket.send(to: net.Peer, data: Bytes) -> !` | Sends one message, at most 65,507 bytes (`Invalid` when it's larger). That it worked says it left, not that it arrived |
+| `net.peer(host, port) -> net.Peer!` | Where to send, by name or IP address. Look a name up once and keep the answer |
+| `peer.address()`, `peer.port()`, `peer.text()` | `"203.0.113.7"`, `53` and `"203.0.113.7:53"`. The text is good as a map's key |
+| `socket.room(bytes) -> Int` | Asks the system for room for messages that wait to be received (it drops what doesn't fit), and says how much it gave. 1 to 8 MB for a busy server |
+| `socket.allow_broadcast() -> !` | Lets it send to every computer of the network at once (`255.255.255.255`) |
+| `net.udp_connect(host, port) -> net.UdpConn!` | A socket for one server: the system drops what anybody else sends. Nothing is sent yet, so it works also when nobody is there |
+| `server.send(data) -> !`, `server.receive() -> Bytes!`, `server.receive_within(ms: Int) -> Bytes!` | `Unavailable` when nothing came in time, or when the other computer said that nothing listens there |
+| `server.address()`, `server.port()` | The server's address, and the port on this side |
+| `socket.close()`, `server.close()` | Whoever waits in `receive` gets `none`, or a failure |
+
+- **Addresses that begin with `fe80::`** belong to one network card, and say which: `fe80::1%en0`. `net` takes them everywhere, for TCP too, and gives them back whole.
+- **Keep messages under about 1,200 bytes.** Larger ones are cut into pieces on the way, and losing one piece loses the message.
+- **One process receives.** When an answer takes long to make, `spawn` it: `spawn answer(socket, packet)`. Several processes may receive from one socket, each message going to one of them, but then they wait in line for the system.
+- **Anybody can write any sender on a message.** An answer much larger than its question helps somebody flood that address. Give strangers short answers, or ask them to repeat a number you sent first.
+- **In seeded tests** the network is simulated, as for TCP, and `--faults` also [loses, repeats and reorders](network-faults.md#the-faults) messages.
 
 ## `io`: the keyboard, the screen and pipes
 

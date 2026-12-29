@@ -40,6 +40,7 @@ extern fn bx_ssl_set_alpn(config: Int, list: String) -> Int
 extern fn bx_ssl_alpn(session: Int) -> String
 extern fn bx_ssl_key_exchange(session: Int) -> String
 extern fn bx_ssl_peer_subject(session: Int) -> String
+extern fn bx_ssl_peer_address(session: Int) -> String
 extern fn bx_ssl_about(session: Int, what: Int) -> String
 extern fn bx_ssl_peer_certificate(session: Int) -> List[String]
 extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
@@ -129,6 +130,11 @@ type Conn {
       time.from_unix(0)
     }
     Certificate(c[0], c[1], c[2], c[3], from, until)
+  }
+
+  // The IP address at the other end, "" when the connection is gone.
+  fn address(self) -> String {
+    bx_ssl_peer_address(self.session)
   }
 
   // "TLS 1.3" or "TLS 1.2"; "" before the handshake.

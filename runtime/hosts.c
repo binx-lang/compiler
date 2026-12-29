@@ -11,6 +11,7 @@
 //
 // scheme: "http", "https" or "any"; port: 0 for any; path: "-" for any.
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <string.h>
 #include <strings.h>
@@ -160,6 +161,16 @@ int bx_addr_public(const struct sockaddr *a) {
         return public_v6(v6.sin6_addr.s6_addr);
     }
     return 0;
+}
+
+// The text of an IPv6 address, with its card when it needs one.
+void bx_ipv6_text(const struct in6_addr *a, uint32_t card, char *out, size_t cap) {
+    char name[IF_NAMESIZE];
+    inet_ntop(AF_INET6, a, out, (socklen_t)cap);
+    size_t n = strlen(out);
+    if (!card || !(IN6_IS_ADDR_LINKLOCAL(a) || IN6_IS_ADDR_MC_LINKLOCAL(a))) return;
+    if (if_indextoname(card, name)) snprintf(out + n, cap - n, "%%%s", name);
+    else snprintf(out + n, cap - n, "%%%u", card);
 }
 
 // net.is_public: `text` as an address; false when it isn't one.

@@ -23,11 +23,15 @@
 //   partition  the link between them is cut, one way or both, for 100 ms
 //              to 10 seconds: messages wait, connects hang
 //   skew       (when a node starts) its wall clock is off by up to a second
+// Two on messages without a connection (net.udp), whose `delay` also changes
+// their order, since each one takes its own time:
+//   lose    a message never arrives
+//   twice   a message arrives two times
 // And one on files:
 //   disk    the disk stands still: a sync takes 1 to 30 seconds
 // Each is a percentage, `name:percent` (BINX_FAULTS=reset:10,delay), with a
 // default: delay 50, split 50, reset 2, refuse 5, stall 2, crash 1,
-// partition 2, skew 50, disk 2.
+// partition 2, skew 50, disk 2, lose 5, twice 2.
 //
 // What stays real: connections to other hosts, and to a local port the
 // program doesn't listen on itself (a database in Docker, say). Those go
@@ -63,13 +67,16 @@ typedef struct Seg {
     struct Seg *next;
     int64_t at; // virtual ms when it arrives
     int64_t len, off;
+    int32_t node; // a message's sender (net.udp): its node and port
+    int32_t port;
     char data[];
 } Seg;
 
 // CLOSED: a listener that was closed. Its port stays the program's: a
 // connection there is refused inside the simulation, never sent to the
 // real network, whose timing would end the replay.
-enum { FREE, LISTENER, CONN, CLOSED };
+// UDP: a socket for messages. What came waits in `in`, the soonest first.
+enum { FREE, LISTENER, CONN, CLOSED, UDP };
 
 // A segment held by a partition: it arrives when the link heals.
 #define HELD INT64_MAX
@@ -109,6 +116,8 @@ typedef struct {
     int peer_closed; // no more data will come
     int broken; // reset
     int late_write; // wrote once after the other end closed (lost)
+    // UDP: the node (`to`) and port it only exchanges messages with (0: any).
+    int64_t to_port;
     // Processes waiting: [0] to accept or read, [1] for a connect to go
     // through. (Writes never wait: the network takes everything written.)
     Waiters waiters[2];
@@ -119,9 +128,9 @@ static int64_t nsocks, capsocks;
 
 // Network mode and faults, read once from the environment.
 static int net_mode = -1; // 1 simulated, 0 real
-enum { F_DELAY, F_SPLIT, F_RESET, F_REFUSE, F_STALL, F_CRASH, F_PARTITION, F_SKEW, F_DISK, NFAULTS };
-static const char *fault_names[NFAULTS] = {"delay", "split", "reset", "refuse", "stall", "crash", "partition", "skew", "disk"};
-static const int fault_default[NFAULTS] = {50, 50, 2, 5, 2, 1, 2, 50, 2};
+enum { F_DELAY, F_SPLIT, F_RESET, F_REFUSE, F_STALL, F_CRASH, F_PARTITION, F_SKEW, F_DISK, F_LOSE, F_TWICE, NFAULTS };
+static const char *fault_names[NFAULTS] = {"delay", "split", "reset", "refuse", "stall", "crash", "partition", "skew", "disk", "lose", "twice"};
+static const int fault_default[NFAULTS] = {50, 50, 2, 5, 2, 1, 2, 50, 2, 5, 2};
 static int fault_pct[NFAULTS]; // 0: off
 
 static int roll(int f) { return fault_pct[f] && (int)(bx_sim_rand() % 100) < fault_pct[f]; }
@@ -173,7 +182,7 @@ void bx_simnet_init(int seeded) {
         if (!found) {
             char msg[300];
             snprintf(msg, sizeof msg,
-                     "BINX_FAULTS: unknown fault \"%.*s\": the faults are delay, split, reset, refuse, stall, crash, partition, skew and disk (or all)",
+                     "BINX_FAULTS: unknown fault \"%.*s\": the faults are delay, split, reset, refuse, stall, crash, partition, skew, disk, lose and twice (or all)",
                      (int)nlen, s);
             bx_fatal(msg);
         }
@@ -297,8 +306,8 @@ int64_t bx_simnet_listen(int64_t port, int local) {
     return fd;
 }
 
-// The node at the other end of a connection.
-int64_t bx_simnet_peer(int64_t fd) { return is_sim(fd) ? sock(fd)->from : 0; }
+// The node at the other end of a connection, -1 once it's closed.
+int64_t bx_simnet_peer(int64_t fd) { return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == UDP) ? sock(fd)->from : -1; }
 
 int64_t bx_simnet_port(int64_t fd) { return is_sim(fd) ? sock(fd)->port : 0; }
 
@@ -530,9 +539,33 @@ int bx_simnet_ready(int64_t fd) {
     return s->broken || (!s->in && s->peer_closed) || (s->in && s->in->at <= bx_sim_ms());
 }
 
-// Writes all `len` bytes: len, or -1 if the connection is closed or broke.
 static void node_crash(int64_t id, int64_t restart_in);
 
+// Faults between two nodes, by the seed, as `me` sends to `them`. 1: one of
+// the two crashed (never the test itself), and the message went with it.
+static int node_faults(int32_t me, int32_t them) {
+    if (me == them) return 0;
+    if (roll(F_CRASH) && (me || them)) {
+        int64_t victim = !me ? them : !them ? me : (bx_sim_rand() % 2 ? me : them);
+        node_crash(victim, 1000 + (int64_t)(bx_sim_rand() % 4001));
+        bx_sim_check_stop(); // the sender's own node: it stops here
+        return 1;
+    }
+    if (roll(F_PARTITION)) {
+        int64_t until = bx_sim_ms() + 100 + (int64_t)(bx_sim_rand() % 9901);
+        int both = (int)(bx_sim_rand() % 2);
+        if (ncuts + 2 > capcuts) {
+            capcuts = capcuts ? capcuts * 2 : 16;
+            cuts = realloc(cuts, sizeof(Cut) * (size_t)capcuts);
+            if (!cuts) bx_fatal("out of memory");
+        }
+        cuts[ncuts++] = (Cut){me, them, until};
+        if (both) cuts[ncuts++] = (Cut){them, me, until};
+    }
+    return 0;
+}
+
+// Writes all `len` bytes: len, or -1 if the connection is closed or broke.
 
 int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     bx_sim_check_stop();
@@ -553,27 +586,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     }
     int64_t peer = s->peer;
     int32_t me = s->node, them = sock(peer)->node;
-    if (me != them) {
-        // Faults between two nodes, by the seed. A crash takes one of the
-        // two (never the test itself) and its message with it.
-        if (roll(F_CRASH) && (me || them)) {
-            int64_t victim = !me ? them : !them ? me : (bx_sim_rand() % 2 ? me : them);
-            node_crash(victim, 1000 + (int64_t)(bx_sim_rand() % 4001));
-            bx_sim_check_stop(); // the sender's own node: it stops here
-            return -1;
-        }
-        if (roll(F_PARTITION)) {
-            int64_t until = bx_sim_ms() + 100 + (int64_t)(bx_sim_rand() % 9901);
-            int both = (int)(bx_sim_rand() % 2);
-            if (ncuts + 2 > capcuts) {
-                capcuts = capcuts ? capcuts * 2 : 16;
-                cuts = realloc(cuts, sizeof(Cut) * (size_t)capcuts);
-                if (!cuts) bx_fatal("out of memory");
-            }
-            cuts[ncuts++] = (Cut){me, them, until};
-            if (both) cuts[ncuts++] = (Cut){them, me, until};
-        }
-    }
+    if (node_faults(me, them)) return -1;
     if (roll(F_RESET)) {
         break_conn(fd);
         break_conn(peer);
@@ -599,6 +612,120 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     else p->in = g;
     p->in_tail = g;
     if (!held && at <= now) wake(p, 0);
+    bx_sim_yield();
+    return len;
+}
+
+// ------------------------------------------------------------ messages (net.udp)
+
+static int64_t udp_at(int32_t node, int64_t port) {
+    for (int64_t i = 0; i < nsocks; i++)
+        if (socks[i].kind == UDP && socks[i].node == node && socks[i].port == port) return SIM_FD_BASE + i;
+    return -1;
+}
+
+// A socket for messages on `port` (0: any free one), or -1 when this node
+// has one there.
+int64_t bx_simnet_udp(int64_t port, int local) {
+    bx_sim_check_stop();
+    int32_t me = bx_sim_node_current();
+    if (port && udp_at(me, port) >= 0) return -1;
+    if (!port)
+        for (port = 49152; udp_at(me, port) >= 0;) port++;
+    int64_t fd = new_sock(UDP);
+    sock(fd)->port = port;
+    sock(fd)->local = local;
+    return fd;
+}
+
+// The simulated node that `host` is, -1 when it's a real computer. To
+// connect, this node's own port counts only if a socket is there: else it's
+// another program's (a name server in Docker, say).
+int64_t bx_simnet_udp_node(const char *host, int64_t port, int for_connect) {
+    if (net_mode != 1) return -1;
+    nodes_ready();
+    int32_t me = bx_sim_node_current();
+    BxStr *h = bx_str_from(host, (int64_t)strlen(host));
+    int64_t to = local_host(h) ? me : !strcmp(host, "test") ? 0 : node_named(h);
+    bx_release(h);
+    int a, b;
+    char end;
+    if (to < 0 && sscanf(host, "10.0.%3d.%3d%c", &a, &b, &end) == 2 && b >= 1 && b <= 250 && a * 250 + b - 1 < nnodes) to = a * 250 + b - 1;
+    return for_connect && to == me && udp_at(me, port) < 0 ? -1 : to;
+}
+
+// Is it a socket for messages, still open? (A closed one keeps its number.)
+int bx_simnet_udp_is(int64_t fd) { return is_sim(fd) && sock(fd)->kind == UDP; }
+
+// A socket that only exchanges messages with `node`'s `port`.
+int64_t bx_simnet_udp_connect(int64_t node, int64_t port) {
+    int64_t fd = bx_simnet_udp(0, 0);
+    sock(fd)->to = sock(fd)->from = (int32_t)node;
+    sock(fd)->to_port = port;
+    return fd;
+}
+
+static void message(int64_t to, int32_t node, int64_t port, const char *data, int64_t len) {
+    int64_t now = bx_sim_ms(), at = now;
+    if (roll(F_DELAY)) at += 1 + (int64_t)(bx_sim_rand() % 100);
+    if (roll(F_STALL)) at += 1000 + (int64_t)(bx_sim_rand() % 29001);
+    Seg *g = malloc(sizeof(Seg) + (size_t)len);
+    if (!g) bx_fatal("out of memory");
+    *g = (Seg){.at = at, .len = len, .node = node, .port = (int32_t)port};
+    memcpy(g->data, data, (size_t)len);
+    Seg **p = &sock(to)->in;
+    while (*p && (*p)->at <= at) p = &(*p)->next;
+    g->next = *p;
+    *p = g;
+    if (at <= now) wake(sock(to), 0);
+}
+
+// Sends one message to `node`'s `port` (-1: the one it's connected to). 0,
+// also when it gets lost, as on a real network; -1 when a connected one's
+// other side isn't there.
+int64_t bx_simnet_udp_send(int64_t fd, int64_t node, int64_t port, const char *data, int64_t len) {
+    bx_sim_check_stop();
+    link_heals();
+    if (!is_sim(fd) || sock(fd)->kind != UDP) return -1;
+    int connected = node < 0;
+    if (connected) {
+        node = sock(fd)->to;
+        port = sock(fd)->to_port;
+    }
+    int32_t me = sock(fd)->node, them = (int32_t)node;
+    int64_t my_port = sock(fd)->port;
+    if (node_faults(me, them)) return 0;
+    int64_t to = udp_at(them, port);
+    if (to >= 0 && sock(to)->local && me != them) to = -1;
+    // A connected one hears from the other computer that nobody is there.
+    if (to < 0) return connected && nodes[them].alive && !cut(me, them) && !cut(them, me) ? -1 : 0;
+    // One that is connected takes only its own server's messages.
+    if (sock(to)->to_port && (sock(to)->to != me || sock(to)->to_port != my_port)) return 0;
+    if (cut(me, them) || roll(F_LOSE)) return 0;
+    int times = roll(F_TWICE) ? 2 : 1;
+    while (times--) message(to, me, my_port, data, len);
+    bx_sim_yield();
+    return 0;
+}
+
+// The next message into `buf`: its length and who sent it; -1 closed, -2
+// when the caller must park.
+int64_t bx_simnet_udp_recv(int64_t fd, char *buf, int64_t *node, int64_t *port) {
+    bx_sim_check_stop();
+    link_heals();
+    if (!is_sim(fd) || sock(fd)->kind != UDP) return -1;
+    SimSock *s = sock(fd);
+    Seg *g = s->in;
+    if (!g || g->at > bx_sim_ms()) {
+        wait_on(fd, 0);
+        return -2;
+    }
+    int64_t len = g->len;
+    memcpy(buf, g->data, (size_t)len);
+    *node = g->node;
+    *port = g->port;
+    s->in = g->next;
+    free(g);
     bx_sim_yield();
     return len;
 }
@@ -644,6 +771,12 @@ static void close_sock(int64_t fd) {
         s->kind = CLOSED;
         return;
     }
+    if (s->kind == UDP) {
+        free_segs(s);
+        wake(s, 0);
+        s->kind = FREE;
+        return;
+    }
     if (s->kind != CONN) return;
     tell_closed(fd);
     s = sock(fd);
@@ -656,7 +789,7 @@ static void close_sock(int64_t fd) {
 
 // Where the owner of socket `fd` is written, or NULL once it's closed.
 uint64_t *bx_simnet_owner(int64_t fd) {
-    return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == LISTENER) ? &sock(fd)->owner : NULL;
+    return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == LISTENER || sock(fd)->kind == UDP) ? &sock(fd)->owner : NULL;
 }
 
 // Where its opener is written, or NULL.
@@ -736,7 +869,7 @@ static void node_crash(int64_t id, int64_t restart_in) {
         int64_t fd = SIM_FD_BASE + i;
         SimSock *s = sock(fd);
         if (s->node != id) continue;
-        if (s->kind == LISTENER) {
+        if (s->kind == LISTENER || s->kind == UDP) {
             close_sock(fd);
         } else if (s->kind == CONN) {
             if (s->peer >= 0) {
@@ -854,8 +987,10 @@ void bx_simnet_heal(int64_t from, int64_t to) {
     bx_sim_yield();
 }
 
-// Does node `id` listen on `port` now? (sim's Node.wait_for)
+// Does node `id` listen on `port` now, for connections or for messages?
+// (sim's Node.wait_for)
 int64_t bx_simnet_listening(int64_t id, int64_t port) {
+    if (udp_at((int32_t)id, port) >= 0) return 1;
     for (int64_t i = 0; i < nsocks; i++)
         if (socks[i].kind == LISTENER && socks[i].node == id && socks[i].port == port && !socks[i].stopped) return 1;
     return 0;
@@ -893,7 +1028,7 @@ int64_t bx_simnet_next(void) {
     int64_t next = INT64_MAX;
     for (int64_t i = 0; i < nsocks; i++) {
         SimSock *s = &socks[i];
-        if (s->kind == CONN && s->waiters[0].n && s->in && s->in->at < next) next = s->in->at;
+        if ((s->kind == CONN || s->kind == UDP) && s->waiters[0].n && s->in && s->in->at < next) next = s->in->at;
         if (s->kind == CONN && s->waiters[1].n && s->connecting && s->give_up_at < next) next = s->give_up_at;
     }
     for (int64_t i = 0; i < ncuts; i++)
@@ -913,7 +1048,7 @@ int bx_simnet_fire(int64_t upto) {
         }
     for (int64_t i = 0; i < nsocks; i++) {
         SimSock *s = &socks[i];
-        if (s->kind == CONN && s->waiters[0].n && s->in && s->in->at <= upto) woke += wake(s, 0);
+        if ((s->kind == CONN || s->kind == UDP) && s->waiters[0].n && s->in && s->in->at <= upto) woke += wake(s, 0);
         s = &socks[i];
         if (s->kind == CONN && s->waiters[1].n && s->connecting && s->give_up_at <= upto)
             woke += wake(s, 1);

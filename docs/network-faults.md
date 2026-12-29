@@ -60,6 +60,8 @@ Under a seed, `net.listen(9000)` doesn't open a real port, so the test also runs
 | `crash` | One of two [nodes](#several-machines-in-one-test) exchanging a message crashes, and starts again 1 to 5 seconds later | 1% of messages between nodes | A retry that repeats work already done, state kept only in memory, a client that doesn't reconnect |
 | `partition` | The link between two nodes is cut, one way or both, for 100 ms to 10 seconds | 2% of messages between nodes | Two servers that each think the other is gone, answers that never come back, missing time limits |
 | `skew` | A node's wall clock starts up to a second fast or slow | 50% of nodes | Leases, expiries and "who wrote last" decided by comparing two machines' clocks |
+| `lose` | A message sent [without a connection](stdlib.md#messages-without-a-connection-udp) never arrives | 5% of messages | A client that waits for ever, or never asks again |
+| `twice` | Such a message arrives two times | 2% of messages | Work done twice: an order placed again, a counter that runs ahead |
 | `disk` | A file's `sync()` takes 1 to 30 seconds: the disk stands still, as cloud disks do now and then | 2% of syncs | A process that waits for the disk while others wait for it: a lock kept for too long, a server that looks dead to the others |
 
 - **Pick some:** `--faults split,reset`. **All of them:** `--faults all`. **None:** `--faults none`, the same as leaving the flag out.
@@ -71,6 +73,8 @@ Some things happen under a seed even without `--faults`, because real TCP does t
 - The first write after the other end has closed is sometimes accepted, and its bytes are lost. The error only shows up on the next write. A successful `conn.write` means the system took the bytes. It doesn't mean they arrived.
 - A connection nobody accepted is closed when its listener closes.
 - Writing to a closed connection fails. Reading one gives what was already sent, then `none`.
+
+Messages without a connection (`net.udp`) have the faults that real ones have. `delay` gives each its own time, so they also change order. A cut link loses them: they don't wait for it to heal, as TCP's bytes do. An open socket (`net.udp`) of a seeded test reaches only the program itself and its nodes; `net.udp_connect` still reaches a real server.
 
 ## Several machines in one test
 

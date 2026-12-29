@@ -839,7 +839,7 @@ Runs the tests: every function named `test_...` in every file ending in `_test.b
 binx test                      # every *_test.bx in this folder and below
 binx test money_test.bx src    # these files and folders
 binx test --filter taxes       # only tests or files whose name contains "taxes"
-binx test --timeout 30         # stop a test after 30 s instead of 10
+binx test --timeout 30s        # stop a test after 30 s instead of 10
 binx test --memory "8 GB"      # stop a test above 8 GB instead of a quarter of the machine's memory
 binx test --unchecked          # also --no-preempt, --like-c: test that build too
 binx test --unchecked --no-compare   # only that build, skipping the default one

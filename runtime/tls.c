@@ -1024,6 +1024,10 @@ static int64_t session_socket(int64_t sess) {
     return sock;
 }
 
+// The address at the other end, "" once it's gone.
+BxStr *bx_net_peer(int64_t h);
+BxStr *bx_ssl_peer_address(int64_t sess) { return bx_net_peer(session_socket(sess)); }
+
 static void cleanup_on(void) {
     bx_tls_cleanup = close_owned;
     bx_tls_socket = session_socket;

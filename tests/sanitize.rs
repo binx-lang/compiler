@@ -432,3 +432,75 @@ fn sanitize_mistakes() {
     assert!(err(&o).contains(want), "{}", err(&o));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// Messages: several processes on one socket, closed while they wait.
+const MESSAGES: &str = r#"import net
+
+fn echo(s: net.Udp, done: Channel[Bool]) {
+  while true {
+    match s.receive() {
+      some(p) -> s.send(p.from, p.data) catch _e {}
+      none -> {
+        done.send(true)
+        return
+      }
+    }
+  }
+}
+
+fn ask(port: Int, done: Channel[Int]) {
+  var sum = 0
+  let c = net.udp_connect("127.0.0.1", port) catch _e {
+    done.send(-1)
+    return
+  }
+  for i in 0..200 {
+    c.send("{i}".to_bytes()) catch _e {}
+    let back = c.receive_within(10_000) catch _e {
+      "0".to_bytes()
+    }
+    sum += back.to_string_lossy().to_int() ?? 0
+  }
+  c.close()
+  done.send(sum)
+}
+
+fn main() -> ! {
+  let s = net.udp_on("127.0.0.1", 0)?
+  let ended: Channel[Bool] = channel()
+  for _ in 0..4 {
+    spawn echo(s, ended)
+  }
+  let sums: Channel[Int] = channel()
+  for _ in 0..4 {
+    spawn ask(s.port, sums)
+  }
+  var all = 0
+  for _ in 0..4 {
+    all += sums.receive() ?? 0
+  }
+  s.close()
+  for _ in 0..4 {
+    ended.receive()
+  }
+  print(all)
+}
+"#;
+
+#[test]
+fn messages_have_no_race_and_no_memory_error() {
+    for name in ["thread", "address", "undefined"] {
+        let d = dir(&format!("messages-{name}"));
+        if works(&d, name) {
+            fs::write(d.join("messages.bx"), MESSAGES).unwrap();
+            let o = binx(&d, &["run", "--sanitize", name, "messages.bx"]);
+            assert_eq!(out(&o), "79600\n", "--sanitize {name}:\n{}", err(&o));
+            assert!(
+                !err(&o).contains("Sanitizer") && !err(&o).contains("runtime error:"),
+                "--sanitize {name}:\n{}",
+                err(&o)
+            );
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+}

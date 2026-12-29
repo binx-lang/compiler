@@ -1189,7 +1189,7 @@ pub fn conn_bit(name: &str) -> u64 {
     match name {
         "net.Conn" => 1 << 63,
         "tls.Conn" => 1 << 62,
-        "fs.File" | "net.Listener" => OPEN_OTHER,
+        "fs.File" | "net.Listener" | "net.Udp" | "net.UdpConn" => OPEN_OTHER,
         _ => 0,
     }
 }
