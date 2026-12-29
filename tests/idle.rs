@@ -190,3 +190,37 @@ fn main() {
         "round 0: in time\nround 1: in time\nround 2: in time\n"
     );
 }
+
+/// Eight seconds of nothing, and the naps become minutes: a timer, and work for
+/// every core after it, still come at once.
+#[test]
+fn a_long_quiet_ends_at_once() {
+    let (said, n) = run(
+        "long",
+        r#"import time
+
+fn work(n: Int, done: Channel[Int]) {
+  time.sleep(n * 10)
+  done.send(n)
+}
+
+fn main() {
+  let from = time.now_ms()
+  time.sleep(11_000)
+  let late = time.now_ms() - from - 11_000
+  print(late < 500 ? "in time" : "{late} ms late")
+  let done: Channel[Int] = channel()
+  for n in 0..16 {
+    spawn work(n, done)
+  }
+  var total = 0
+  for _ in 0..16 {
+    total += done.receive() ?? 0
+  }
+  print("{total} {time.now_ms() - from < 13_000}")
+}
+"#,
+    );
+    assert_eq!(said, "in time\n120 true\n");
+    assert!(n < 900, "it woke {n} times");
+}
