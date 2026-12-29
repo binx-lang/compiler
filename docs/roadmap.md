@@ -7,7 +7,6 @@ What's being built, what comes next, and what comes later. Finished work moves t
 What the days go to, right now.
 
 - **The first release** (Tools): BinX 0.1.0 comes out in January 2027. From then on, code that compiles [keeps compiling](stability.md).
-- **Faster encryption and signatures** (Speed): HTTPS, stored data and login tokens, up to five times faster.
 - **kubernetes** (Packages): programs that start, watch and repair what runs in a Kubernetes cluster.
 - **mongodb** (Packages): the MongoDB database, with documents that fill your own types.
 
@@ -78,5 +77,5 @@ The short version. Every link has the whole story.
 - **Databases:** SQLite built in; PostgreSQL, MySQL and Redis as packages; SQL checked against your migrations while compiling. [Databases](databases.md)
 - **Packages:** more than 90 official ones, from queues and logins to Kafka, matrices and image files. [Packages](packages.md)
 - **Tools:** tests with coverage, a formatter, a profiler, a language server, and skills that teach AI assistants to write BinX. [The `binx` command](cli.md)
-- **Safety:** programs that can only reach what you allow, permissions for packages, and a strict mode for critical systems. [Security](security-guide.md)
+- **Safety:** encryption and signatures built in, programs that can only reach what you allow, permissions for packages, and a strict mode for critical systems. [Security](security-guide.md)
 - **Science and business:** DNA reads, matrices, and mainframe files from COBOL. [What BinX is good for](use-cases.md)
