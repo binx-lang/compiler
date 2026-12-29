@@ -11,6 +11,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: `net.udp(0)` could be a port of another program** on a Mac: one that it had for IPv4 only. That program then got the messages. `net.udp(port)` with such a port now fails, as on Linux.
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 
+### Faster builds
+
+- **A package is optimized once, not at every build** ([docs](docs/cli.md#how-long-a-build-takes)): its machine code is kept in `~/.binx/cache`. A small program with the `brotli` package took 12.6 seconds to build each time; now the first build takes 6, and the next ones 1.3.
+- **Large programs are optimized in pieces, side by side** on the computer's cores. They run as fast as before.
+
 ### Dates and addresses from strangers
 
 - **`binx test --timeout 2m`** ([docs](docs/testing.md#how-it-works)): a time with its unit. A plain number is still seconds, and one of an hour or more is refused: `60000` was meant as a minute, and gave 16 hours.

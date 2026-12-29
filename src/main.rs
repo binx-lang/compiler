@@ -85,6 +85,7 @@ mod testrun;
 mod textdiff;
 mod top;
 mod trust;
+mod units;
 mod update;
 mod upgrade;
 mod waiting;
@@ -413,6 +414,8 @@ struct Opts {
     profiling: bool,
     /// `binx test`: what the program does can be recorded (acts.c).
     testing: bool,
+    /// `--emit-asm`: LLVM's part in one file, for whoever reads it.
+    emit_asm: bool,
 }
 
 impl Opts {
@@ -459,7 +462,7 @@ impl Opts {
 /// the compute-only functions (src/llvm.rs), if there are any.
 struct Compiled {
     asm: String,
-    ir: Option<String>,
+    ir: Vec<String>,
     /// With `coverage`: the file and line of each counted statement.
     cov_lines: Vec<(String, usize)>,
     /// Link the C library in (Linux, unless `--system-libc`).
@@ -1236,7 +1239,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         opts.coverage.then_some(&mut cov),
     );
     let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
-    let ir = (!compute.is_empty() || !outlined.funcs.is_empty()).then(|| {
+    let ir = if compute.is_empty() && outlined.funcs.is_empty() {
+        Vec::new()
+    } else {
         let o = llvm::Options {
             unchecked: opts.unchecked,
             preempt: !opts.no_preempt,
@@ -1249,19 +1254,21 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
                 });
                 texts.filter(|n| asm.contains(&format!("_{n}:"))).collect()
             }),
+            one_piece: opts.emit_asm,
         };
         let known = tables.as_ref().map(|t| &t.all);
-        let ir = llvm::generate(quick, &checked, &sm, &compute, &outlined, known, &o);
+        let mut ir = llvm::generate(quick, &checked, &sm, &compute, &outlined, known, &o);
         if opts.profiling {
             // Leaf functions too, so a sample in one finds its caller.
-            ir.replace(
-                "\"frame-pointer\"=\"non-leaf\"",
-                "\"frame-pointer\"=\"all\"",
-            )
-        } else {
-            ir
+            for piece in &mut ir {
+                *piece = piece.replace(
+                    "\"frame-pointer\"=\"non-leaf\"",
+                    "\"frame-pointer\"=\"all\"",
+                );
+            }
         }
-    });
+        ir
+    };
     // What `binx profile` says about the loops of your functions.
     let slow_loops = outlined
         .left
@@ -2628,7 +2635,11 @@ fn clang_headers(clang: &Path) -> PathBuf {
 /// What the compiled runtime depends on, for its cache: the C compiler's
 /// version, and the target (and kit) it compiles for.
 fn c_compiler_id() -> Vec<u8> {
-    let mut id = c_compiler()
+    compiler_id(c_compiler())
+}
+
+fn compiler_id(mut compiler: Command) -> Vec<u8> {
+    let mut id = compiler
         .arg("--version")
         .output()
         .map(|o| o.stdout)
@@ -3298,56 +3309,27 @@ fn link(prog: &Compiled, out: &Path) {
     // `--emit-asm`) instead, to try an idea before teaching it to the
     // compiler. See docs/development.md.
     let edited = env::var("BINX_IR_FILE").ok().map(|f| {
-        fs::read_to_string(&f)
-            .unwrap_or_else(|e| fail(format!("BINX_IR_FILE: cannot read {f}: {e}")))
+        vec![fs::read_to_string(&f)
+            .unwrap_or_else(|e| fail(format!("BINX_IR_FILE: cannot read {f}: {e}")))]
     });
-    if let Some(ir) = edited.as_ref().or(prog.ir.as_ref()) {
-        let p = dir.join("compute.ll");
-        fs::write(&p, ir).unwrap_or_else(|e| fail(format!("cannot write LLVM IR: {e}")));
-        match ir_compiler() {
-            Some(clang) => {
-                // To assembly first, for the rewrites in `peephole`.
-                let s_path = dir.join("compute.s");
-                let clang_cmd = || {
-                    if kit.is_some() {
-                        c_compiler()
-                    } else {
-                        Command::new(&clang)
-                    }
-                };
-                let mut c = clang_cmd();
-                // A loop the optimizer was asked to unroll but couldn't is
-                // still correct: no warning for it.
-                c.args(["-O2", "-S", "-Wno-override-module", "-Wno-pass-failed"]);
-                let size = format!("-pragma-unroll-threshold={}", llvm::UNROLL_SIZE);
-                c.args(["-mllvm", &size]);
-                if !target::linux() {
-                    c.arg("-mmacosx-version-min=11.0");
-                }
-                let ok = c.arg("-o").arg(&s_path).arg(&p).status().is_ok_and(|s| s.success());
-                if !ok {
-                    fail(format!("compiling the compute functions with {} failed (this is a compiler bug; please report it)", clang.display()));
-                }
-                let text = fs::read_to_string(&s_path).unwrap_or_else(|e| fail(format!("cannot read assembly: {e}")));
-                let text = if target::x86_64() { text } else { peephole::swap_compares(&text) };
-                fs::write(&s_path, text)
-                    .unwrap_or_else(|e| fail(format!("cannot write assembly: {e}")));
-                // Assembled by the same clang: on Linux `cc` is often GCC,
-                // whose assembler doesn't know clang's directives.
-                let obj = dir.join("compute.o");
-                let ok = clang_cmd()
-                    .args(["-c", "-o"])
-                    .arg(&obj)
-                    .arg(&s_path)
-                    .status()
-                    .is_ok_and(|s| s.success());
-                if !ok {
-                    fail(format!("assembling the compute functions with {} failed (this is a compiler bug; please report it)", clang.display()));
-                }
-                cmd.arg(&obj);
-            }
-            None => fail("compute functions need clang to compile (this is a compiler bug: they should have been left out)"),
-        }
+    let pieces = edited.as_ref().unwrap_or(&prog.ir);
+    if !pieces.is_empty() {
+        let Some(clang) = ir_compiler() else {
+            fail("compute functions need clang to compile (this is a compiler bug: they should have been left out)");
+        };
+        let run = || match kit {
+            Some(_) => c_compiler(),
+            None => Command::new(&clang),
+        };
+        cmd.args(units::objects(
+            pieces,
+            &dir,
+            &units::Clang {
+                shown: clang.display().to_string(),
+                command: &run,
+                id: compiler_id(run()),
+            },
+        ));
     }
     cmd.args(runtime_objects(&dir, prog.profiling));
     // mbedTLS only for programs that use it: std/tls.bx calls `bx_ssl_*`,
@@ -3671,7 +3653,6 @@ fn work() {
         "build" => {
             let mut file = None;
             let mut out = None;
-            let mut emit_asm = false;
             let mut opts = Opts {
                 release: true,
                 ..Opts::default()
@@ -3680,7 +3661,7 @@ fn work() {
             while let Some(a) = it.next() {
                 match a.as_str() {
                     "-o" => out = Some(PathBuf::from(it.next().unwrap_or_else(|| usage()))),
-                    "--emit-asm" => emit_asm = true,
+                    "--emit-asm" => opts.emit_asm = true,
                     _ if a.starts_with("--target=") => {
                         let name = &a["--target=".len()..];
                         let t = target::Target::parse(name).unwrap_or_else(|| {
@@ -3747,7 +3728,7 @@ fn work() {
                 fs::create_dir_all(dir)
                     .unwrap_or_else(|e| fail(format!("cannot create {}: {e}", dir.display())));
             }
-            if emit_asm {
+            if opts.emit_asm {
                 let p = out.with_extension("s");
                 let asm = if target::x86_64() {
                     x86::translate(&prog.asm)
@@ -3756,7 +3737,7 @@ fn work() {
                 };
                 fs::write(&p, asm)
                     .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));
-                if let Some(ir) = &prog.ir {
+                if let [ir] = &prog.ir[..] {
                     let p = out.with_extension("ll");
                     fs::write(&p, ir)
                         .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", p.display())));

@@ -1452,9 +1452,10 @@ pub struct Options<'a> {
     pub std_modules: &'a [&'a str],
     /// The long texts that BinX's own code has in it (`tables::label`).
     pub kept: HashSet<String>,
+    /// All of it in one file, for people who read or change it.
+    pub one_piece: bool,
 }
 
-/// LLVM IR for the compute functions of `prog`.
 /// Parameters that get the same whole-number literal at every call, as
 /// (function symbol, parameter index) -> value. Compute functions use the
 /// value itself, so LLVM can fold it in, as C and Rust do once they inline:
@@ -2642,6 +2643,8 @@ fn expr_bits(e: &Expr, env: &HashMap<String, u32>, checked: bool) -> u32 {
     }
 }
 
+/// LLVM IR for the compute functions of `prog`: one file, or several for a
+/// large program (see `pieces`).
 pub fn generate(
     prog: &Program,
     chk: &Checked,
@@ -2650,16 +2653,11 @@ pub fn generate(
     outl: &crate::outline::Outlines,
     tables: Option<&HashMap<String, crate::tables::Table>>,
     opt: &Options,
-) -> String {
+) -> Vec<String> {
     let rec = recursive(prog, chk, set);
     let consts = constant_params(prog, chk, false);
     let pbits = param_bits(prog, chk);
     let list_lens = constant_params(prog, chk, true);
-    let mut globals = Globals {
-        kept: opt.kept.clone(),
-        ..Globals::default()
-    };
-    let mut funcs = String::new();
     // Taken from the whole functions, so it covers their outlined loops
     // too (an outlined loop's expressions keep their ids).
     let tally: HashSet<usize> = prog.funcs.iter().flat_map(|f| tally_ids(f, chk)).collect();
@@ -2670,7 +2668,8 @@ pub fn generate(
         }
     }
     let whole = prog.funcs.iter().filter(|f| set.contains(&func_sym(f)));
-    for f in whole.chain(outl.funcs.iter()) {
+    let all: Vec<&Func> = whole.chain(outl.funcs.iter()).collect();
+    let make = |f: &Func, globals: &mut Globals| -> String {
         // An outlined loop takes its variables through an environment.
         let env = outl
             .env_of(&func_sym(f))
@@ -2684,7 +2683,7 @@ pub fn generate(
             chk,
             sm,
             sigs: &sigs,
-            globals: &mut globals,
+            globals,
             checks,
             bounds,
             preempt: opt.preempt,
@@ -2716,9 +2715,159 @@ pub fn generate(
             proofs: true,
             env,
         };
-        funcs.push_str(&g.func(f, rec.contains(&func_sym(f))));
+        g.func(f, rec.contains(&func_sym(f)))
+    };
+    let new = || Globals {
+        kept: opt.kept.clone(),
+        ..Globals::default()
+    };
+    let mut globals = new();
+    let texts: Vec<String> = all.iter().map(|f| make(f, &mut globals)).collect();
+    let text = inline_small(&texts.concat());
+    let parts = if opt.one_piece {
+        Vec::new()
+    } else {
+        pieces(&all, &texts)
+    };
+    if parts.len() < 2 {
+        return vec![module(&globals, &text)];
     }
 
+    // Each piece is made again, with the texts and marks that are its own: so
+    // it's the same as long as its functions are, whatever else the program has.
+    let known: HashMap<&str, usize> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (defined(t), i))
+        .collect();
+    let heads: Vec<&str> = text.lines().filter(|l| l.starts_with("define ")).collect();
+    let inlined = |i: usize| heads[i].ends_with(" #1 {");
+    parts
+        .iter()
+        .map(|own| {
+            let mut globals = new();
+            let mut body = String::new();
+            let mut here: HashSet<usize> = own.iter().copied().collect();
+            let mut todo: Vec<(usize, bool)> = own.iter().rev().map(|i| (*i, true)).collect();
+            let mut others = std::collections::BTreeSet::new();
+            while let Some((i, mine)) = todo.pop() {
+                let made = make(all[i], &mut globals);
+                let (_, rest) = made.split_once('\n').unwrap_or_default();
+                // A helper of another piece that is inlined here: LLVM gets its
+                // code to do so, and leaves the function itself to that piece.
+                let head = if mine {
+                    heads[i].to_string()
+                } else {
+                    heads[i].replacen("define ", "define available_externally ", 1)
+                };
+                let _ = write!(body, "{head}\n{rest}");
+                for name in called(rest) {
+                    let Some(&k) = known.get(name) else { continue };
+                    if here.contains(&k) {
+                        continue;
+                    }
+                    if inlined(k) {
+                        here.insert(k);
+                        todo.push((k, false));
+                    } else {
+                        others.insert(k);
+                    }
+                }
+            }
+            for k in others {
+                body.push_str(&declared(heads[k]));
+            }
+            module(&globals, &body)
+        })
+        .collect()
+}
+
+/// A program with fewer lines of LLVM code than this is compiled in one
+/// piece: that takes a second or two, and LLVM sees all of it at once.
+const ONE_PIECE: usize = 20_000;
+
+/// The least that is worth a piece of its own, and the most that one has
+/// (functions aren't cut). LLVM takes a second for 10,000 to 15,000 lines.
+const LEAST: usize = 2_000;
+const MOST: usize = 12_000;
+
+/// Which functions are compiled together, by their numbers. Each package is
+/// apart, in several pieces when it's large: what isn't changed isn't
+/// compiled again (src/units.rs). The program and small packages are one.
+fn pieces(all: &[&Func], texts: &[String]) -> Vec<Vec<usize>> {
+    let lines: Vec<usize> = texts.iter().map(|t| t.lines().count()).collect();
+    if lines.iter().sum::<usize>() < ONE_PIECE {
+        return Vec::new();
+    }
+    let mut packages: Vec<(&str, Vec<usize>)> = Vec::new();
+    for (i, f) in all.iter().enumerate() {
+        let name = f.module.split('$').next().unwrap_or("");
+        match packages.iter_mut().find(|p| p.0 == name) {
+            Some(p) => p.1.push(i),
+            None => packages.push((name, vec![i])),
+        }
+    }
+    let size = |of: &[usize]| of.iter().map(|i| lines[*i]).sum::<usize>();
+    let (large, small): (Vec<_>, Vec<_>) = packages
+        .into_iter()
+        .map(|p| p.1)
+        .partition(|p| size(p) >= LEAST);
+    let mut out = Vec::new();
+    for group in large.into_iter().chain([small.concat()]) {
+        let mut piece = Vec::new();
+        for i in group {
+            if !piece.is_empty() && size(&piece) + lines[i] > MOST {
+                out.push(std::mem::take(&mut piece));
+            }
+            piece.push(i);
+        }
+        if !piece.is_empty() {
+            out.push(piece);
+        }
+    }
+    out
+}
+
+/// The name of the function that `text` defines.
+fn defined(text: &str) -> &str {
+    called(text).next().unwrap_or("")
+}
+
+/// The compute functions named in `text`.
+fn called(text: &str) -> impl Iterator<Item = &str> {
+    text.split("@bxl_").skip(1).scan(text, |text, rest| {
+        let n = rest
+            .find(|c: char| !c.is_ascii_alphanumeric() && !"_$.".contains(c))
+            .unwrap_or(rest.len());
+        let at = rest.as_ptr() as usize - text.as_ptr() as usize;
+        Some(&text[at - "bxl_".len()..at + n])
+    })
+}
+
+/// `define i64 @f(i64 %p0, ptr %p1) #0 {` as what another piece says of it.
+fn declared(head: &str) -> String {
+    let (what, _) = head.rsplit_once(" #").unwrap_or((head, ""));
+    let mut out = String::from("declare ");
+    let mut name = false;
+    for c in what.trim_start_matches("define ").chars() {
+        match c {
+            '%' => {
+                name = true;
+                out.pop();
+            }
+            ',' | ')' => {
+                name = false;
+                out.push(c);
+            }
+            _ if name => {}
+            _ => out.push(c),
+        }
+    }
+    out + " nounwind\n"
+}
+
+/// A whole file of LLVM code around these functions.
+fn module(globals: &Globals, funcs: &str) -> String {
     let mut out = String::new();
     out.push_str("; Generated by the BinX compiler: compute-only functions, for LLVM.\n\n");
     out.push_str(&globals.text);
@@ -2798,7 +2947,7 @@ pub fn generate(
          declare double @log2(double) nounwind\n\
          declare double @pow(double, double) nounwind\n\n",
     );
-    out.push_str(&inline_small(&funcs));
+    out.push_str(funcs);
     // On ARM x27/x28 reserved (see the top of this file); frame records kept, so
     // a panic can walk back into the process's stack. TBAA: a list's
     // header (length, capacity, items pointer) never aliases its items, so
