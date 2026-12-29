@@ -975,3 +975,32 @@ fn a_name_that_nobody_uses_is_said_once() {
     assert!(!ok && times == 1, "{said}");
     assert!(!said.contains("`B`"), "{said}");
 }
+
+/// A mark from a package's door was used only as `#[Schema]`, and the
+/// import that brought it was called unused.
+#[test]
+fn a_mark_from_the_door_counts_as_used() {
+    let d = Dir::new(&[
+        (
+            "inner/marks.bx",
+            "#[Mark]\ntype Schema {\n  text: String = \"\"\n}\n\nextend #[Schema] {\n  \
+             fn hello() -> String {\n    Self.text\n  }\n}\n",
+        ),
+        ("kit.bx", "export inner.marks.{Schema}\n"),
+        (
+            "main.bx",
+            "import kit.{Schema}\n\n#[Schema(text: \"hi\")]\ntype Order {\n  id: Int\n}\n\n\
+             fn main() {\n  print(Order.hello())\n}\n",
+        ),
+        (
+            "unused.bx",
+            "import kit.{Schema}\n\ntype Order {\n  id: Int\n}\n\n\
+             fn main() {\n  print(Order(1).id)\n}\n",
+        ),
+    ]);
+    let (ok, said) = d.check("main.bx");
+    assert!(ok, "{said}");
+
+    let (ok, said) = d.check("unused.bx");
+    assert!(!ok && said.contains("is imported but never used"), "{said}");
+}

@@ -11,6 +11,7 @@ How to answer web requests: which function answers which address, reading what a
 - [Redirects](#redirects)
 - [Who is asking](#who-is-asking)
 - [Testing](#testing)
+- [A page that describes your API](#a-page-that-describes-your-api)
 - [Your own methods on a request](#your-own-methods-on-a-request)
 - [Coming from Laravel](#coming-from-laravel)
 
@@ -316,6 +317,10 @@ fn test_a_visitor_adds_an_order() {
 ```
 
 `.with_header(name, value)`, `.with_form(fields)` and `.with_body(text, content_type)` complete it.
+
+## A page that describes your API
+
+People who call your API need to know its addresses, what each one takes, and what it gives back. The package [`openapi`](https://github.com/binx-packages/openapi) writes that from your routes and types, in the OpenAPI format that other tools read (Swagger), and shows it as a page. It can also check each request against it before your function runs.
 
 ## Your own methods on a request
 

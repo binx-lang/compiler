@@ -1,0 +1,58 @@
+/*
+  Functions that call themselves, and what they make of a visitor's text: the
+  compiler follows them, so a tree becomes HTML without `@trusted`.
+*/
+
+import http
+
+type Item {
+  name: String
+  inside: List[Item] = []
+}
+
+// By itself.
+fn wrapped(n: Int, name: String) -> String {
+  n == 0 ? http.escape(name) : "<b>{wrapped(n - 1, name)}</b>"
+}
+
+// Through another one.
+fn list(items: List[Item]) -> String {
+  var out = "<ul>"
+  for i in items {
+    out = out + entry(i)
+  }
+  out + "</ul>"
+}
+
+fn entry(i: Item) -> String {
+  let more = i.inside.len() == 0 ? "" : list(i.inside)
+  "<li>{http.escape(i.name)}{more}</li>"
+}
+
+// A type that writes itself.
+type Page {
+  body: String = ""
+
+  var fn boxes(self, n: Int, name: String) {
+    if n == 0 {
+      self.body = self.body + http.escape(name)
+      return
+    }
+
+    self.body = self.body + "<div>"
+    self.boxes(n - 1, name)
+    self.body = self.body + "</div>"
+  }
+}
+
+fn main() {
+  let visitor = "<script>".replace("s", "S")
+  print(http.html(wrapped(2, visitor)).body)
+
+  let menu = [Item("coffee", [Item("latte"), Item("caf\u{e9} <au lait>")]), Item(visitor)]
+  print(http.html(list(menu)).body)
+
+  var page = Page()
+  page.boxes(2, visitor)
+  print(http.html(page.body).body)
+}

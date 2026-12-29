@@ -34,7 +34,7 @@ fn param(i: usize) -> From {
 pub const KINDS: &[(&str, &str)] = &[("sql", "SQL"), ("html", "HTML"), ("code", "code")];
 
 /// What a function does with text.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Does {
     answer: From,
     /// What a `var fn` leaves in `self`.
@@ -44,9 +44,19 @@ struct Does {
 struct Own<'a> {
     checked: &'a Checked,
     funcs: HashMap<String, &'a Func>,
-    /// Function and kind -> what it does; `None` while it's being worked out.
-    done: HashMap<(String, usize), Option<Does>>,
+    /// Function and kind -> what it does.
+    done: HashMap<Key, Does>,
+    /// The same for functions that call themselves, also through others,
+    /// while that's worked out: at first nothing, then what each look found.
+    guess: HashMap<Key, Does>,
+    /// Those looked at in this round.
+    round: HashSet<Key>,
+    /// How often a guess was used, and how many functions are open.
+    guesses_used: usize,
+    open: usize,
 }
+
+type Key = (String, usize);
 
 pub fn check(prog: &Program, checked: &Checked) -> Result<(), Diag> {
     let marked = |f: &Func| KINDS.iter().any(|(k, _)| f.attr(k).is_some());
@@ -64,6 +74,10 @@ pub fn check(prog: &Program, checked: &Checked) -> Result<(), Diag> {
             .map(|f| (symbol(&f.module, &f.name, f.is_extern), f))
             .collect(),
         done: HashMap::new(),
+        guess: HashMap::new(),
+        round: HashSet::new(),
+        guesses_used: 0,
+        open: 0,
     };
     for f in &prog.funcs {
         for kind in 0..KINDS.len() {
@@ -145,7 +159,12 @@ impl Own<'_> {
             itself: OUTSIDE,
         };
         if let Some(d) = self.done.get(&key) {
-            return d.unwrap_or(unknown); // it calls itself: not followed
+            return *d;
+        }
+        // It calls itself, or was looked at in this round with a guess.
+        if self.round.contains(&key) {
+            self.guesses_used += 1;
+            return self.guess.get(&key).copied().unwrap_or_default();
         }
         let Some(f) = self.funcs.get(sym).copied() else {
             return unknown;
@@ -159,14 +178,40 @@ impl Own<'_> {
         if f.is_extern {
             return unknown;
         }
-        self.done.insert(key.clone(), None);
+        loop {
+            let (before, known) = (self.guesses_used, self.guess.clone());
+            self.round.insert(key.clone());
+            self.open += 1;
+            let d = self.look_at(f, kind);
+            self.open -= 1;
+            if self.guesses_used == before {
+                self.round.remove(&key);
+                self.done.insert(key, d);
+                return d;
+            }
+            self.guess.insert(key.clone(), d);
+            if self.open > 0 {
+                return d; // the first one of the circle decides
+            }
+            // Text only ever comes from more places, so this ends: when a
+            // whole round finds what was guessed, the guesses are right.
+            let round = std::mem::take(&mut self.round);
+            if self.guess == known {
+                for k in round {
+                    let d = self.guess.remove(&k).unwrap_or_default();
+                    self.done.insert(k, d);
+                }
+                return d;
+            }
+        }
+    }
+
+    fn look_at(&mut self, f: &Func, kind: usize) -> Does {
         let mut b = Body::new(self, f, kind);
         b.settle(&f.body);
         let answer = b.block(&f.body) | b.given;
         let itself = b.vars.get(&("self".to_string(), 0)).copied().unwrap_or(0);
-        let d = Does { answer, itself };
-        self.done.insert(key, Some(d));
-        d
+        Does { answer, itself }
     }
 }
 
