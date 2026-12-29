@@ -26,7 +26,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | Flag | Meaning |
 |---|---|
 | `-o <path>` | Where to write the executable, creating its folder if needed. The default is the source file's name without `.bx`, in the current folder. |
-| `--emit-asm` | Also writes the generated ARM64 assembly next to the output, as `<output>.s`, and the LLVM IR of compute functions as `<output>.ll`. Useful for seeing what the compiler produces, and for compiler work. |
+| `--emit-asm` | Also writes the generated ARM64 assembly next to the output, as `<output>.s`, and the LLVM IR of compute functions as `<output>.ll`. Useful for seeing what the compiler produces, and for compiler work. With it LLVM gets the whole program at once, as one file (see [How long a build takes](#how-long-a-build-takes)). |
 | `--profile <name>` | Turns off the checks another language's usual fast build skips, in your code: `safe`, `go`, `rust` or `c`. Also `--profile=rust`, or `"build": {"profile": "rust"}` in `binx.json` (the flag wins). See [Profiles](#profiles-another-languages-trade-offs). |
 | `--unchecked` | Leaves the integer-overflow and list-bounds checks out of your code and the packages you use (not the standard library). Faster for number-heavy loops, but an overflow wraps around to a wrong number and a bad index corrupts memory. Read [security.md](security.md#--unchecked-speed-in-exchange-for-safety) before using it. |
 | `--like-c` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
@@ -36,6 +36,15 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
 | `--with-top` | Lets [`binx top`](#binx-top) watch the program while it runs. Off by default for `binx build`, because keeping the list of live processes makes starting and ending one slightly slower (measured: 2.4% on the million-process benchmark). Also `"build": {"top": true}` in `binx.json`; `--no-top` turns it off again. `binx run` includes it unless you add `--no-top`. |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes, as with Rust's tokio. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
+
+### How long a build takes
+
+Nearly all of it is LLVM, which optimizes the functions that calculate. Two things keep it short:
+
+- **What didn't change isn't optimized again.** The result is kept in `~/.binx/cache`, by everything it depends on: the code, the settings and the version of clang. So a large package takes its time in the first build, and none in the next ones, also in other programs that use it the same way.
+- **A large program is optimized in pieces, side by side**: every large package or folder apart, and your program and the small ones together. Small functions are still inlined from one piece into another, so the program runs as fast.
+
+A program that uses the `brotli` package takes 6 seconds to build the first time on an Apple M1, and 1.3 seconds after a change of your own. `BINX_LLVM=0` leaves LLVM out altogether: the build takes about a second, and programs that calculate a lot are slower.
 
 `--unchecked` and `--no-preempt` combine:
 
@@ -960,7 +969,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | `BINX_IR_FILE=<path>` | For compiler work: `binx build` links this LLVM IR file instead of the one it generated (start from the `.ll` that `--emit-asm` writes, edit it by hand). A quick way to try an optimization before teaching it to the compiler. |
 | `BINX_RUNTIME_COVERAGE=1` | For compiler work: programs are built with a runtime compiled with clang's coverage counters, so `ci/coverage.sh` can measure which lines of the C runtime the tests run (macOS; the runtime gets its own cache). A sandboxed program may still write the counters' folder. |
 | `BINX_RUNTIME_PROFILE=<path>` | With `BINX_RUNTIME_COVERAGE`: where the counters go, apart from the Rust compiler's own (`%8m` merges every run into a few files). |
-| `BINX_HOME=path` | Where downloaded packages (`packages/`), the compiled runtime (`cache/`) and the last update check (`update-check`) are kept. The default is `~/.binx`. |
+| `BINX_HOME=path` | Where downloaded packages (`packages/`), the compiled runtime and the optimized code of earlier builds (`cache/`, at most 256 MB of the second) and the last update check (`update-check`) are kept. The default is `~/.binx`. |
 | `BINX_STILL_AFTER=seconds` | A download, a build step or a test that takes long says so: `binx: still waiting for https://example.com/shop (10 s)`, again at 30 and 60 seconds, then every minute. This changes when the first note comes (10 by default); `0` turns them off. |
 | `BINX_OFFLINE=1` | Same as `--offline` on every command: nothing is downloaded (packages, kits, the update check). See [Building offline](packages.md#building-offline---offline). |
 | `BINX_NO_UPDATE_CHECK=1` | No "binx X is out" note, and no check for one. It's also off when `CI` is set and when the output isn't a terminal. |
