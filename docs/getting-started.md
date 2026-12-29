@@ -118,7 +118,7 @@ If you already write PHP, [the guide for PHP developers](from-php.md) shows both
 
 ## Your editor
 
-Install the [BinX extension for VS Code](https://github.com/binx-lang/editors/tree/main/vscode): highlighting, errors as you type, the type of anything you hover, go to definition, completion and formatting. Other editors (Neovim, Helix, Zed, Sublime Text, JetBrains) use the same language server, `binx lsp`: [setup for each](editors.md#setting-it-up). [Editors and autocomplete](editors.md) explains what the editor suggests and warns about.
+Your editor shows errors as you type, the type of anything you hover, go to definition, completion and formatting. [Setting up your editor](editors.md#setting-it-up) has the steps for VS Code, Cursor, PhpStorm and the other JetBrains IDEs, Sublime Text, Neovim and Helix. The rest of [that page](editors.md) explains what the editor suggests and warns about.
 
 ## Where next
 

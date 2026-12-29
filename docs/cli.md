@@ -804,7 +804,7 @@ To watch a server in production, build it with `--with-top` and copy `binx` to t
 binx lsp
 ```
 
-The language server: what an editor talks to for BinX. It speaks the Language Server Protocol over stdin and stdout, so it works in VS Code (the [BinX extension](https://github.com/binx-lang/editors/tree/main/vscode)), Neovim, Helix, Zed, Sublime Text and JetBrains IDEs ([setup for each](https://github.com/binx-lang/editors#other-editors)). You don't run it yourself: the editor starts it.
+The language server: what an editor talks to for BinX. It speaks the Language Server Protocol over stdin and stdout, so it works in VS Code, Cursor, JetBrains IDEs, Sublime Text, Neovim and Helix ([setup for each](editors.md#setting-it-up)). You don't run it yourself: the editor starts it.
 
 What it gives the editor:
 
