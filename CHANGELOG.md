@@ -17,6 +17,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Functions that call themselves are followed** when BinX looks for a visitor's text in HTML, SQL or code: a menu inside a menu, or a tree of comments, becomes HTML without `@trusted`. What isn't escaped is still refused, also when it goes through several functions that call each other.
 - Fixed: `import kit.{Schema}` was "imported but never used" when `Schema` was only written as a mark, `#[Schema]`, and `kit` offers it from another file with `export`.
 
+### Safer packages
+
+- **The warning about names that look alike knows every BinX package** ([docs](docs/packages.md#names-that-look-alike)): 50 newer ones, `oauth`, `jwt` and `markdown` among them, weren't on its list, so `binx add github.com/acme/oauht` said nothing.
+- **The day each version of BinX's own packages was first seen is public** ([docs](docs/packages.md#new-versions-wait)): `binx add` takes a new version after 7 days, or at once when you ask for it by its number.
+
 ### Calculating
 
 - **`x.multiply_add(y, z)`** ([docs](docs/language.md#multiplying-and-adding-in-one-step)): `x * y + z` in one step, rounded once, as Rust's `mul_add`. Loops over many products, as in matrices, take up to half the time. The answer is the same on every processor, and `math.has_multiply_add()` tells whether this one has the instruction.
