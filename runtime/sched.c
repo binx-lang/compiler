@@ -1530,6 +1530,45 @@ int64_t bx_fd_stopped(int64_t fd) {
     return fd >= 0 && fd < nfds && atomic_load(&fds[fd].stopped);
 }
 
+/*
+  A program that stands still: no process had a turn for STILL_LOOKS looks of
+  the monitor, and every worker sleeps. Then the naps, which are only there
+  to look again, get far longer, and so does the monitor's: eight workers
+  that nap as usual wake 150 times a second, 0.4% of a core for a program
+  that does nothing, and a laptop or a small device feels it.
+
+  Events, timers and other workers wake a sleeper as ever. The worker that
+  finds something to run first ends it (`stir`): the monitor wakes, and
+  wakes the others, which go back to their usual naps. Unless all sleep
+  again a moment later: a timer that rings once a second needs one worker for
+  a moment, and not all of them for half the time.
+
+  Nothing may fall between the two. The monitor says `still` and then looks
+  at the workers once more; a worker is awake first and then looks at
+  `still`. One that goes to sleep says so, and then looks at `still` and at
+  the queues.
+*/
+static const struct timespec NO_WAIT = {0, 0};
+static const struct timespec IDLE_WAIT = {0, 10000000}; // 10 ms: recheck for stealable work
+static _Atomic int still;
+static int monitor_q, monitor_wake;
+#define STILL_LOOKS 3
+// In step they would see each other awake, and take it for work.
+static const struct timespec STILL_WAIT = {2, 0};          // the poller's
+static const struct timespec STILL_NAP = {5, 300000000};   // the other workers'
+static const struct timespec STILL_LOOK = {7, 700000000};  // the monitor's
+
+static void stir(void) {
+    if (__builtin_expect(atomic_load(&still), 0) && atomic_exchange(&still, 0)) q_wake(monitor_q, monitor_wake);
+}
+
+// Said to sleep already: may the nap be a long one?
+static int may_nap_long(void) {
+    if (!atomic_load(&still)) return 0;
+    atomic_thread_fence(memory_order_seq_cst);
+    return !any_queued();
+}
+
 // Collects ready I/O and timer events from the shared kqueue and wakes
 // their processes onto this worker's queue. Only one worker polls at a time;
 // returns -1 if another one is polling. `timeout` NULL blocks.
@@ -1538,6 +1577,7 @@ static int poll_io(BxWorker *w, const struct timespec *timeout) {
     if (!atomic_compare_exchange_strong(&poll_role, &expect, 1)) return -1;
     int blocking = timeout == NULL || timeout->tv_sec || timeout->tv_nsec;
     if (blocking) atomic_store(&w->sleeping, POLLING);
+    if (timeout == &IDLE_WAIT && may_nap_long()) timeout = &STILL_WAIT;
     QEvent evs[1024];
     int n = q_wait(gkq, evs, 1024, timeout);
     if (blocking) roused = atomic_exchange(&w->sleeping, AWAKE) == AWAKE;
@@ -1590,8 +1630,6 @@ static void check_deadlock(void) {
     deadlock();
 }
 
-static const struct timespec NO_WAIT = {0, 0};
-static const struct timespec IDLE_WAIT = {0, 10000000}; // 10 ms: recheck for stealable work
 // One idle worker rechecks that often: the one that listens to the network.
 // The others, asleep until they're woken, do it less and less: 20, 40, 80,
 // then 160 ms. (Eight that wake a hundred times a second each disturb the
@@ -1804,6 +1842,7 @@ static inline void dead_help(BxWorker *w) {
     }
 }
 
+static BxProc *look_for_work(BxWorker *w);
 static BxProc *find_work(BxWorker *w) {
     if (sim_on) {
         // What's due is looked for each time the clock shows another
@@ -1818,7 +1857,15 @@ static BxProc *find_work(BxWorker *w) {
     }
     BxProc *p = dequeue(w);
     if (p) return p;
-    if ((p = rest(w))) return p;
+    p = look_for_work(w);
+    stir();
+    return p;
+}
+
+// Its own queue is empty: takes from the others, listens, sleeps.
+static BxProc *look_for_work(BxWorker *w) {
+    BxProc *p = rest(w);
+    if (p) return p;
 #ifdef __linux__
     // Nothing to run anywhere, and what comes next comes from outside: sleep
     // at once. Often it's an answer from a program on this computer (a
@@ -1886,7 +1933,7 @@ static BxProc *find_work(BxWorker *w) {
             if (woke < 0) {
                 atomic_store(&w->sleeping, SLEEPING);
                 struct timespec nap = idle_nap();
-                if (!any_queued()) q_sleep(w->kq, &nap);
+                if (!any_queued()) q_sleep(w->kq, may_nap_long() ? &STILL_NAP : &nap);
                 atomic_store(&w->sleeping, AWAKE);
                 woke = 0;
             }
@@ -5619,8 +5666,26 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
 // asked to yield: its worker's stack limit is set so that the next stack
 // check (every function call and loop turn already does one) fails into
 // bx_morestack, which yields. Running code pays nothing extra for this.
+// Every worker sleeps, with nothing to do.
+static int all_asleep(void) {
+    for (int i = 0; i < nworkers; i++)
+        if (atomic_load(&workers[i].sleeping) == AWAKE) return 0;
+    return !any_queued();
+}
+
+// And none had a turn since `turns` was counted.
+static int all_still(uint64_t *turns) {
+    uint64_t sum = 0;
+    for (int i = 0; i < nworkers; i++) sum += atomic_load_explicit(&workers[i].turns, memory_order_relaxed);
+    int same = sum == *turns;
+    *turns = sum;
+    return same && all_asleep();
+}
+
 static void *monitor(void *arg) {
     (void)arg;
+    uint64_t turns = 0;
+    int looks = 0;
     uint64_t *seen = calloc((size_t)nworkers, sizeof(uint64_t));
     int64_t *queued = calloc((size_t)nworkers, sizeof(int64_t));
     if (!seen || !queued) return NULL;
@@ -5648,7 +5713,22 @@ static void *monitor(void *arg) {
             queued[i] = q;
         }
         if (guard_fd >= 0 && !sim_on) guard_beat();
-        // Idle programs: wake up rarely.
+        // Idle programs: wake up rarely, and hardly ever when they stand still.
+        looks = !busy && !sim_on && guard_fd < 0 && all_still(&turns) ? looks + 1 : 0;
+        if (looks >= STILL_LOOKS) {
+            // (Not a whole slice: that's the nap of the one that woke.)
+            static const struct timespec moment = {0, TIME_SLICE_MS * 400000L};
+            atomic_store(&still, 1);
+            if (all_asleep()) q_sleep(monitor_q, &STILL_LOOK);
+            else atomic_store(&still, 0);
+            if (atomic_load(&still)) continue; // nobody stirred
+            nanosleep(&moment, NULL);
+            (void)all_still(&turns); // what ran meanwhile is counted
+            if (all_asleep()) continue;
+            looks = 0;
+            for (int i = 0; i < nworkers; i++) notify(&workers[i]);
+            continue;
+        }
         struct timespec ts = {0, (busy ? TIME_SLICE_MS : 100) * 1000000L};
         nanosleep(&ts, NULL);
     }
@@ -6226,6 +6306,7 @@ int main(int argc, char **argv) {
     // the thread's stack, and refuses one they don't fit in (command.c's is
     // 64 KB). Only the pages used cost memory.
     pthread_attr_setstacksize(&small, 1 << 20);
+    monitor_q = q_new(&monitor_wake);
     start_thread(&small, monitor, NULL);
     worker_loop(&workers[0]);
     return 0;

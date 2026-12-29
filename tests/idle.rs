@@ -2,9 +2,13 @@
 //! and longer instead of waking a hundred times a second (`idle_nap` in
 //! runtime/sched.c), and still notice new work at once.
 //!
-//! Alone in its file: it counts what this process's children did.
+//! Alone in their file, and one after another: they count what this process's
+//! children did.
 
 use std::process::Command;
+use std::sync::Mutex;
+
+static ALONE: Mutex<()> = Mutex::new(());
 
 extern "C" {
     fn getrusage(who: i32, usage: *mut i64) -> i32;
@@ -19,12 +23,36 @@ fn waits() -> i64 {
     usage[4 + 12] + usage[4 + 13]
 }
 
+/// Runs a program on eight workers: what it printed, and how often it waited.
+fn run(name: &str, program: &str) -> (String, i64) {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("binx-idle-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("idle.bx"), program).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "idle.bx", "-o", "idle"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let before = waits();
+    let o = Command::new(dir.join("idle"))
+        .env("BINX_WORKERS", "8")
+        .output()
+        .unwrap();
+    let n = waits() - before;
+    let _ = std::fs::remove_dir_all(&dir);
+    (String::from_utf8_lossy(&o.stdout).into_owned(), n)
+}
+
 #[test]
 fn a_waiting_program_lets_its_cores_sleep() {
-    let dir = std::env::temp_dir().join(format!("binx-idle-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("idle.bx"),
+    let (said, n) = run(
+        "waiting",
         r#"import time
 
 fn count(n: Int, out: Channel[Int]) {
@@ -51,26 +79,86 @@ fn main() {
   print(total)
 }
 "#,
-    )
-    .unwrap();
-    let built = Command::new(env!("CARGO_BIN_EXE_binx"))
-        .args(["build", "idle.bx", "-o", "idle"])
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
     );
-    let before = waits();
-    let o = Command::new(dir.join("idle"))
-        .env("BINX_WORKERS", "8")
-        .output()
-        .unwrap();
-    let n = waits() - before;
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "960009600064\n");
+    assert_eq!(said, "960009600064\n");
     // About 1,000; it was 6,000 when they all woke every 10 ms.
     assert!(n < 3000, "it woke {n} times in three seconds");
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Nothing at all happens: then even the naps that only look again nearly stop
+/// (`still` in runtime/sched.c). It was 0.4% of a core, for ever.
+#[test]
+fn a_program_that_stands_still_costs_nothing() {
+    let (said, n) = run(
+        "still",
+        "import time\n\nfn main() {\n  time.sleep(6000)\n  print(\"awake\")\n}\n",
+    );
+    assert_eq!(said, "awake\n");
+    // About 270, most of them before it settles; it was 1,700.
+    assert!(n < 800, "it woke {n} times in six seconds");
+}
+
+/// A timer that rings now and then needs one core for a moment, not all of them.
+#[test]
+fn a_timer_does_not_keep_the_others_awake() {
+    let (said, n) = run(
+        "timer",
+        "import time\n\nfn main() {\n  for _ in 0..12 {\n    time.sleep(500)\n  }\n  print(\"rang\")\n}\n",
+    );
+    assert_eq!(said, "rang\n");
+    // About 400; it was 1,700.
+    assert!(n < 900, "it woke {n} times in six seconds");
+}
+
+/// After such a quiet, what comes finds everything as before: the other cores
+/// take their part, and a process that computes lets the others in.
+#[test]
+fn a_program_that_stood_still_is_all_there_at_once() {
+    let (said, _) = run(
+        "again",
+        r#"import time
+
+fn work(ms: Int, done: Channel[Int]) {
+  let until = time.now_ms() + ms
+  var n = 0
+  while time.now_ms() < until {
+    n++
+  }
+  done.send(n > 0 ? 1 : 0)
+}
+
+fn tick(rounds: Int, said: Channel[Int]) {
+  for i in 0..rounds {
+    said.send(i)
+  }
+}
+
+fn main() {
+  for round in 0..3 {
+    time.sleep(900)
+    // More that compute than there are cores: only a slice each, or `tick` would
+    // wait for the end of one of them.
+    let from = time.now_ms()
+    let done: Channel[Int] = channel(16)
+    let said: Channel[Int] = channel()
+    for _ in 0..16 {
+      spawn work(3000, done)
+    }
+    spawn tick(3, said)
+    for i in 0..3 {
+      assert_eq(said.receive(), i)
+    }
+    let late = time.now_ms() - from
+    print(late < 2000 ? "round {round}: in time" : "round {round}: {late} ms late")
+    for _ in 0..16 {
+      assert_eq(done.receive(), 1)
+    }
+  }
+}
+"#,
+    );
+    assert_eq!(
+        said,
+        "round 0: in time\nround 1: in time\nround 2: in time\n"
+    );
 }
