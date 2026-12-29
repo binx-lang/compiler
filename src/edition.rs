@@ -39,30 +39,21 @@ pub const FIRST: &str = "2027";
 /// `binx upgrade` to read code that still uses those words as names.
 pub const UNRESERVED: &str = "";
 
-/// Words edition 2027 keeps for features to come: (word, what it's for,
-/// the languages it's taken from).
-pub const RESERVED: &[(&str, &str, &str)] = &[
-    ("as", "type conversions", "Rust, Kotlin and Swift"),
-    (
-        "const",
-        "values fixed when the program compiles",
-        "C, Rust, Go and Zig",
-    ),
-    ("defer", "cleanup when a block ends", "Go, Zig and Swift"),
-    ("impl", "implementing shared behavior for a type", "Rust"),
-    (
-        "interface",
-        "shared behavior across types",
-        "Go, PHP and Java",
-    ),
-    ("is", "testing which case a value is", "Kotlin and Swift"),
-    ("macro", "code that writes code when compiling", "Rust"),
-    ("pub", "the public part of a package", "Rust and Zig"),
-    ("select", "waiting on several channels at once", "Go"),
-    ("trait", "shared behavior across types", "Rust and PHP"),
-    ("unsafe", "direct memory access for hardware", "Rust and Go"),
-    ("where", "conditions on shared behavior", "Rust and Swift"),
-    ("yield", "generators", "Rust, PHP, Python and JavaScript"),
+/// Words edition 2027 keeps for features to come: (word, what it's for).
+pub const RESERVED: &[(&str, &str)] = &[
+    ("as", "type conversions"),
+    ("const", "values fixed when the program compiles"),
+    ("defer", "cleanup when a block ends"),
+    ("impl", "implementing shared behavior for a type"),
+    ("interface", "shared behavior across types"),
+    ("is", "testing which case a value is"),
+    ("macro", "code that writes code when compiling"),
+    ("pub", "the public part of a package"),
+    ("select", "waiting on several channels at once"),
+    ("trait", "shared behavior across types"),
+    ("unsafe", "direct memory access for hardware"),
+    ("where", "conditions on shared behavior"),
+    ("yield", "generators"),
 ];
 
 /// Whether `edition` reserves the words in `RESERVED`.
@@ -78,8 +69,8 @@ pub struct Use {
     pub manual: bool,
 }
 
-pub fn reserved(word: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    RESERVED.iter().find(|(w, _, _)| *w == word).copied()
+pub fn reserved(word: &str) -> Option<(&'static str, &'static str)> {
+    RESERVED.iter().find(|(w, _)| *w == word).copied()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -151,7 +142,7 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 opened = stack.pop().map_or(i, |(_, at)| at);
             }
             Tok::Ident(name) => {
-                let Some((word, _, _)) = reserved(name) else {
+                let Some((word, _)) = reserved(name) else {
                     continue;
                 };
                 // After a dot: a field, a method or another module's name.
@@ -209,9 +200,9 @@ pub fn help(word: &str, to: &str) -> String {
     if let Some(instead) = instead {
         return format!("{instead}; as a name, call it for example `{to}` (`binx upgrade --fix` renames it everywhere)");
     }
-    let (_, what, from) = reserved(word).expect("reserved");
+    let (_, what) = reserved(word).expect("reserved");
     format!(
-        "edition 2027 keeps `{word}` for a feature to come ({what}, as in {from}); rename it, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"
+        "edition 2027 keeps `{word}` for a feature to come ({what}); rename it, for example to `{to}` (`binx upgrade --fix` renames it everywhere)"
     )
 }
 

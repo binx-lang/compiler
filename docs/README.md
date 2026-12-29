@@ -1,10 +1,10 @@
 # BinX documentation
 
-BinX is a simple, safe and fast programming language. It compiles to native machine code, has no garbage collector, and can run millions of lightweight processes.
+BinX is a language that's a pleasure to write, with the power to run millions of processes in very little memory. It compiles to native machine code, and has no garbage collector.
 
 | Guide | What it covers |
 |---|---|
-| [Getting started](getting-started.md) | Installing, your first program, and a quick comparison with PHP |
+| [Getting started](getting-started.md) | Installing, your first program, and your editor |
 | [BinX for PHP developers](from-php.md) | PHP on the left, BinX on the right: variables, strings, arrays, classes, `null`, errors, debugging and a web endpoint |
 | [FAQ](faq.md) | Why BinX has no classes, no `null`, no `try`/`catch` and no garbage collector, how fast it really is, and other questions |
 | [Language reference](language.md) | Every keyword, type, operator and statement, with examples |
@@ -15,7 +15,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [Standard library](stdlib.md) | `net`, `http`, `json`, `time`, `crypto` and every other module |
 | [Databases](databases.md) | Rows that fill your types, values inside the SQL, queries checked against your migrations when they compile, and writing a driver |
 | [SQLite](sqlite.md) | A database in a file, built in: queries, transactions, prepared statements, backups, time limits and pools |
-| [Calling other servers: the HTTP client](http-client.md) | `http.get(url)`: tokens, JSON, forms, time limits, retries, redirects, kept connections, several requests at once, mutual TLS, proxies, tracing, and fakes for tests, like Laravel's client |
+| [Calling other servers: the HTTP client](http-client.md) | `http.get(url)`: tokens, JSON, forms, time limits, retries, redirects, kept connections, several requests at once, mutual TLS, proxies, tracing, and fakes for tests |
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
 | [When work gets stuck](stuck-work.md) | Landmarks and `binx guard`: be told when work stops moving or the program freezes |
 | [Security made easy](security-guide.md) | The practical guide: forms, SQL, secrets, packages, and locking a program down |
@@ -23,7 +23,7 @@ BinX is a simple, safe and fast programming language. It compiles to native mach
 | [The promise: your code keeps working](stability.md) | What never breaks when you update BinX, how editions work, and what the promise doesn't cover |
 | [For systems that can't fail](critical-systems.md) | What BinX guarantees for payment, control, telecom or medical software: memory, real-time, the boundary with C, supply chain, compatibility, and the gaps |
 | [Critical mode](critical-mode.md) | `"critical": true` in `binx.json`: loops, waits, queues and memory all need a limit, and code that breaks a rule isn't built |
-| [How memory works](memory.md) | No garbage collector: reference counting, copy-on-write, what it costs, and how it compares with Rust, Swift, Go and Erlang |
+| [How memory works](memory.md) | No garbage collector: reference counting, copy-on-write, what it costs, and when each value is freed |
 | [Testing](testing.md) | `binx test`, `assert`, `assert_eq` and `panic` |
 | [The sandbox](sandbox.md) | `"sandbox"` in `binx.json`: the operating system stops the program from doing more than it declared (other files, the network, starting other programs). `"strict_network"`: the only servers it may connect to |
 | [Network failures you can replay](network-faults.md) | `binx test --seeds --faults`: a simulated network that delays, splits, drops and refuses, by a seed, so network bugs are found and replayed exactly |

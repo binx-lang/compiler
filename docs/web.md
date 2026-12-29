@@ -13,7 +13,7 @@ How to answer web requests: which function answers which address, reading what a
 - [Testing](#testing)
 - [A page that describes your API](#a-page-that-describes-your-api)
 - [Your own methods on a request](#your-own-methods-on-a-request)
-- [Coming from Laravel](#coming-from-laravel)
+- [Not here yet](#not-here-yet)
 
 ## A small API
 
@@ -122,7 +122,7 @@ What it answers:
 
 **Paths.** `{id}` takes one part of a path, whatever it is, and `{path...}`, at the end, everything that's left. A path with either goes in **single quotes**: in double quotes, `{id}` would put a variable called `id` there. To put a value in a path on purpose, join it, `prefix + '/orders/{id}'`, keep the part with a backslash, `"{prefix}/orders/\{id}"`, or use `group(prefix, orders())`. When a path in double quotes has filled in `{id}` and the function still reads `req.param("id")`, the program doesn't compile. A `/` at the end of an address changes nothing.
 
-**Which one wins.** A fixed path wins over one with `{id}`, whatever the order they're written in: `/orders/new` works even after `/orders/{id}`. With `.in_order()`, the first one written wins, as in Laravel. Two routes that would answer exactly the same requests stop the program when it starts, and so does a path that can't work.
+**Which one wins.** A fixed path wins over one with `{id}`, whatever the order they're written in: `/orders/new` works even after `/orders/{id}`. With `.in_order()`, the first one written wins. Two routes that would answer exactly the same requests stop the program when it starts, and so does a path that can't work.
 
 **Before and around.** `before` is for a yes or no:
 
@@ -179,11 +179,11 @@ Each gives a [`url.Value`](stdlib.md#url-addresses-and-the-values-in-them), read
 | `.float()` | `Float?` | `2.5` |
 | `.bool()` | `Bool?` | `1`, `true`, `on` or `yes`; `0`, `false`, `off` or `no`. A box left unchecked isn't sent at all: `?? false` |
 | `.date()` | `time.Time?` | `2026-12-26`, `2026-12-26T14:30`, and the other forms [`time.parse`](stdlib.md#time-dates-durations-and-waiting) reads |
-| `.list()` | `List[String]` | Every value with this name: `?tag=a&tag=b`, or PHP's `?tag[]=a&tag[]=b` |
+| `.list()` | `List[String]` | Every value with this name: `?tag=a&tag=b`, or `?tag[]=a&tag[]=b` |
 | `.sent()` | `Bool` | Whether it was sent, even empty |
 | `.required()` | `String!` | The value; missing or empty, `Invalid` with `{name: "required"}` |
 
-There is no function that looks in both the address and the form, as Laravel's `input()` does: a visitor could then put in a link what you expect from a form.
+There is no function that looks in both the address and the form: a visitor could then put in a link what you expect from a form.
 
 ## Filling a type
 
@@ -221,8 +221,8 @@ fn index(req: http.Request) -> http.Response! {
 - **Every field that's missing or wrong is in the answer at once**, a 422 like `{"error": "some values are missing or wrong", "fields": {"pallets": "must be a whole number"}}`. To answer something else: `let order: NewOrder = req.validated() catch e { ... }`, where `e.fields` has them.
 - A field with a default uses it when nothing was sent; an optional one is none. Anything sent that your type doesn't have is ignored, so nobody can set a field you didn't ask for.
 - **In a form or an address, a value left empty counts as not sent**, since browsers send every field of a form. In JSON, `""` is a text like another.
-- A `Bool` that a form doesn't send is `false`: that's how browsers send a box left unchecked. (With a default of `true`, add a hidden field with `0`, as in PHP.)
-- A type inside a type, and lists of them, are sent as PHP reads them: `address[city]`, `lines[0][sku]`. A wrong one is named `lines.0.sku`.
+- A `Bool` that a form doesn't send is `false`: that's how browsers send a box left unchecked. (With a default of `true`, add a hidden field with `0`.)
+- A type inside a type, and lists of them, are sent with brackets: `address[city]`, `lines[0][sku]`. A wrong one is named `lines.0.sku`.
 - Checks of your own come after, with the same kind of failure: `return Invalid("some values are missing or wrong", {"pallets": "at most 26 fit in a truck"})`.
 
 Fields can be text, numbers, `Bool`, `time.Time`, other types made of those, and lists, Maps and optionals of them.
@@ -324,7 +324,7 @@ People who call your API need to know its addresses, what each one takes, and wh
 
 ## Your own methods on a request
 
-[`extend`](language.md#adding-methods-to-other-types-extend) adds methods to types that aren't yours, like Laravel's macros. In a file `web.bx`:
+[`extend`](language.md#adding-methods-to-other-types-extend) adds methods to types that aren't yours. In a file `web.bx`:
 
 ```
 import http
@@ -343,21 +343,6 @@ extend http.Request {
 
 Every file with `import web` can then write `req.bearer_token()`.
 
-## Coming from Laravel
+## Not here yet
 
-| Laravel | BinX |
-|---|---|
-| `Route::get('/orders/{id}', [OrderController::class, 'show'])` | `.get('/orders/{id}', orders.show)` |
-| `Route::prefix('admin')->middleware('admin')->group(...)` | `.group("/admin", admin.before(only_admins))` |
-| Middleware | `.before(check)`, `.around(wrap)` |
-| `$request->query('page', 1)` | `req.query("page").int() ?? 1` |
-| `$request->input('email')` | `req.form("email").text()` |
-| `$request->validate([...])`, a Form Request | `let order: NewOrder = req.validated()` |
-| `$request->file('photo')->store('photos')` | `photo.store("photos")` |
-| `$request->ip()`, `->url()`, `->header('X')` | `req.ip()`, `req.url().text()`, `req.header("X")` |
-| `$request->cookie('theme')` | `req.cookie("theme").text()` |
-| `response('...')->cookie('theme', 'dark', 43200)` | `.set_cookie(http.Cookie(name: "theme", value: "dark", days: 30))` |
-| `redirect('/orders')` | `http.redirect("/orders")` |
-| `Request::macro('bearerToken', ...)` | `extend http.Request { ... }` |
-
-Sessions, logging in, named routes, validation rules (`min:3`, `email`) and protection against forged forms (CSRF) aren't in BinX itself: they belong to the framework that is [planned](roadmap.md).
+Sessions, logging in, named routes, validation rules (`min:3`, `email`) and protection against forged forms (CSRF) aren't in BinX itself: they belong to the framework that is [planned](roadmap.md). People who come from Laravel find each of its words, and BinX's, in [the guide for PHP developers](from-php.md#requests-and-routes).

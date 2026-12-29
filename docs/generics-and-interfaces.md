@@ -92,7 +92,7 @@ text from 514-555-0100 to Luc: Thank you!
 
 `receipt` is written once. Tomorrow's third way to send is a new type that `implements Sender`, and `receipt` doesn't change.
 
-**If you know Laravel**, you've used this every day: `Cache::get('x')` works the same with files, Redis or the database, because each of these drivers implements the same interface. You change a line in the settings, not your code.
+A cache works the same way: with files, Redis or a database behind it, `cache.get("x")` stays as it is, because each of them implements the same interface. You change a line in the settings, not your code.
 
 ## What generics are for
 
@@ -147,7 +147,7 @@ fn main() {
 
 You already use generics: `List[Int]`, `Map[String, Order]` and `Channel[Job]` are the same idea, and now you can write your own.
 
-**If you know PHP**, this is what the comments `@return Collection<int, Order>` are for. PHP can't check them, so tools like PHPStan read the comments. In BinX it's part of the language: always checked, and the editor knows what's inside.
+It's part of the language, not a comment: always checked, and the editor knows what's inside.
 
 ## Interfaces
 
@@ -592,7 +592,7 @@ fn main() {
 }
 ```
 
-`numbered` gives a `List[Order]`: the orders still have their city. It's what PHP's `static` is for.
+`numbered` gives a `List[Order]`: the orders still have their city.
 
 ## Which one do I need?
 

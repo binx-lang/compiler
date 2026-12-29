@@ -114,34 +114,7 @@ See [`binx new`](cli.md#binx-new) for what each template contains.
 
 A program made with `binx new` starts in a [sandbox](sandbox.md): the operating system lets it do only what its `binx.json` lists. The web server may use the network; reading a file means adding its folder to `"read"`, and the build tells you so.
 
-## Coming from PHP
-
-For the full side-by-side guide, see [BinX for PHP developers](from-php.md). The short version:
-
-| PHP | BinX |
-|---|---|
-| `$name = "Ana";` | `let name = "Ana"` (can't change) or `var name = "Ana"` (can change) |
-| `function add(int $a, int $b): int { return $a + $b; }` | `fn add(a: Int, b: Int) -> Int { a + b }` |
-| `"Hello, {$user->name}"` | `"Hello, {user.name}"` |
-| `'single quotes, no interpolation'` | `'single quotes, no interpolation'` (the same) |
-| `null` | `none`, and only for optional types such as `String?` |
-| `$user?->name ?? "anon"` | `match` on the optional, or `user_name ?? "anon"` |
-| `!`, `&&`, `\|\|` | `not`, `and`, `or` |
-| `foreach ($items as $item)` | `for item in items` |
-| `for ($i = 0; $i < 10; $i++)` | `for i in 0..10` |
-| `switch` / `match` | `match` (the compiler checks that every case is handled) |
-| `class User { public string $name; }` | `type User { name: String }` |
-| `$a->method()` | `a.method()`: a method, written inside `type A { ... }`. A plain function is called `describe(a)` |
-| `"1" == 1` is `true` | a compile error: BinX never converts types silently |
-| `json_encode($user)` | `json.encode(user)`: the encoder is generated at compile time |
-| One process per request (PHP-FPM) | One lightweight process per connection, inside one small binary |
-
-The compiler recognises common PHP habits and explains the BinX way. For example, writing `$x = 1;` gives:
-
-```
-error: unexpected character `$`
-  = help: BinX variables have no `$`: write `name`, not `$name`
-```
+If you already write PHP, [the guide for PHP developers](from-php.md) shows both side by side.
 
 ## Your editor
 

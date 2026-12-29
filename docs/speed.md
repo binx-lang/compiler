@@ -84,7 +84,7 @@ How it works: 1000 times per second of CPU the program is paused for an instant,
 
 ## Loops that only calculate
 
-The fastest loops use only numbers (`Int`, `Float`, `Bool`, `Decimal`), lists of `Int`, `Float`, `Bool` or `Byte`, and the bytes of a text (`text.byte(i)`). BinX gives those to LLVM, the optimizer that C and Rust use too. Any other loop goes through BinX's own code generator, which is good but simpler.
+The fastest loops use only numbers (`Int`, `Float`, `Bool`, `Decimal`), lists of `Int`, `Float`, `Bool` or `Byte`, and the bytes of a text (`text.byte(i)`). BinX gives those to LLVM, one of the best optimizers there is. Any other loop goes through BinX's own code generator, which is good but simpler.
 
 When much of the time goes into a loop of the second kind, `binx profile` names it, with the first thing in it that keeps it out:
 

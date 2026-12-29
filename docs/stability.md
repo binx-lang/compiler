@@ -60,4 +60,4 @@ We'd rather say it here than surprise you:
 
 ## How others do it
 
-Go promises that Go 1 programs keep compiling. Rust adds editions, with `cargo fix` for most changes. BinX takes both, and goes one step further: a change that can't be fixed automatically doesn't enter.
+The promise that old programs keep compiling was shown to work by Go, and editions by Rust. BinX takes both, and goes one step further: a change that can't be fixed automatically doesn't enter.

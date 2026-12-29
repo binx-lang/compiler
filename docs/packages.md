@@ -1,6 +1,6 @@
 # Packages
 
-A package is BinX code someone else wrote that you add to your project, like a Composer package in PHP. Packages come straight from git repositories (GitHub, GitLab, your company's server), as in Go, so there's no package server to depend on.
+A package is BinX code someone else wrote that you add to your project. Packages come straight from git repositories (GitHub, GitLab, your company's server), so there's no package server to depend on.
 
 ## Using packages
 
@@ -33,7 +33,7 @@ fn main() {
 
 ## The shared store
 
-Like Go, and unlike Composer's `vendor/` folder in every project, BinX downloads each package version **once per computer**, into `~/.binx/packages`, and every project uses it from there.
+BinX downloads each package version **once per computer**, into `~/.binx/packages`, and every project uses it from there.
 
 - **Several versions live side by side.** Each version has its own folder, named after its git commit. One project can use `tax` 1.0 while another uses `tax` 2.0, with no conflict.
 - **Each project still chooses its own versions.** `binx.json` and `binx.lock` decide what a project gets; sharing the download never changes that. If a file in the store is changed, the build stops (see [`binx.lock`](#binxlock)).
@@ -107,7 +107,7 @@ Offline, nothing else downloads either: no cross-build kits, no daily "newer bin
 
 - **`name`**: the project's name, in lowercase letters, digits and `_`. For a package, it's also the name people import it by.
 - **`edition`**: the rules its code is written in, like `"2027"` (see [Editions](language.md#editions)). Without it, `"2027"`, the first. Each package is read in its own edition, so packages of different editions work together; `binx upgrade` moves a project to the newest.
-- **`binx`**: the oldest binx the project builds with, like `">= 0.2"` or `">= 0.2.1"` (as Rust's `rust-version` and Composer's `"php"` do). With an older binx, the build stops at once with one clear message, instead of a confusing error about a word or a function it doesn't know yet:
+- **`binx`**: the oldest binx the project builds with, like `">= 0.2"` or `">= 0.2.1"`. With an older binx, the build stops at once with one clear message, instead of a confusing error about a word or a function it doesn't know yet:
 
   ```
   binx: binx.json: this needs binx 0.2 or newer, and this is binx 0.1.3: run `binx self-update` to get the newest
@@ -151,7 +151,7 @@ You found a bug in `protobuf` and want to try your fix. But you also use `grpc`,
 }
 ```
 
-On the left, the package's address, without a version. On the right, what to use instead: a folder, or another repository with its version (`"github.com/you/protobuf@fix-dates"`). It's like Go's `replace` and Composer's path repositories.
+On the left, the package's address, without a version. On the right, what to use instead: a folder, or another repository with its version (`"github.com/you/protobuf@fix-dates"`).
 
 Only your project's `"replace"` counts: one inside a package you use is ignored, so no package can swap another behind your back. Take it out when the fix is published.
 
