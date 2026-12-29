@@ -932,7 +932,7 @@ To indent a text with the code around it without those spaces being part of it, 
 | `s.split(sep)` | `List[String]` | `"a,b,,c".split(",")` has 4 items |
 | `s.trim()` | `String` without surrounding whitespace | |
 | `s.trim_start()`, `s.trim_end()` | `String` without the whitespace before it, or after it (PHP's `ltrim`, `rtrim`) | |
-| `s.lower()` / `s.upper()` | `String` (ASCII letters) | |
+| `s.lower()` / `s.upper()` | `String` with `a` to `z` changed, and nothing else: right for codes, header names and keys. For people's words, `É` too, `text.upper(s)` of the [text](https://github.com/binx-packages/text) package | `"Québec".upper()` is `"QUéBEC"` |
 | `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
 | `s.repeat(n)` | `String`: the text `n` times, empty for 0 or less | `"-".repeat(3)` is `"---"` |
 | `s.pad_left(n, fill)` / `s.pad_right(n, fill)` | `String` made `n` characters long with `fill`, put before or after; already that long, it stays as it is. Counts characters, not bytes, so `"Québec"` is 6 | `"7".pad_left(2, "0")` is `"07"` |
