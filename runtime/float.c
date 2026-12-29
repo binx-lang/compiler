@@ -196,6 +196,31 @@ int64_t bx_float_round(int64_t v) { return B(round(F(v))); }
 int64_t bx_float_trunc(int64_t v) { return B(trunc(F(v))); }
 int64_t bx_float_min(int64_t a, int64_t b) { return B(fmin(F(a), F(b))); }
 int64_t bx_float_max(int64_t a, int64_t b) { return B(fmax(F(a), F(b))); }
+
+// x * y + z, rounded once. An ARM processor has an instruction for it, and so
+// have Intel's since 2013; `fma` does the same in many steps on an older one.
+// What LLVM compiles asks `bx_has_fma` (two_ways in src/llvm.rs).
+#if defined(__x86_64__)
+uint8_t bx_has_fma;
+
+__attribute__((constructor)) static void look_for_fma(void) {
+    __builtin_cpu_init();
+    bx_has_fma = __builtin_cpu_supports("fma") && __builtin_cpu_supports("avx2");
+}
+
+__attribute__((target("fma"))) static double fused(double x, double y, double z) { return __builtin_fma(x, y, z); }
+
+int64_t bx_float_multiply_add(int64_t x, int64_t y, int64_t z) {
+    return B(bx_has_fma ? fused(F(x), F(y), F(z)) : fma(F(x), F(y), F(z)));
+}
+
+int64_t bx_math_has_multiply_add(void) { return bx_has_fma; }
+#else
+int64_t bx_float_multiply_add(int64_t x, int64_t y, int64_t z) { return B(fma(F(x), F(y), F(z))); }
+
+int64_t bx_math_has_multiply_add(void) { return 1; }
+#endif
+
 int64_t bx_float_is_nan(int64_t v) { return isnan(F(v)); }
 
 // Toward zero; none when the number has no Int (NaN, infinite, too large).

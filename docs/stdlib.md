@@ -1143,6 +1143,7 @@ let dist = 2.0 * 6371.0 * math.asin(math.sin(dlat * rad / 2).sqrt())
 | `math.exp(x)` | e raised to `x` |
 | `math.ln(x)`, `math.log10(x)`, `math.log2(x)` | Logarithms; `NaN` for negative numbers, `-inf` for 0 |
 | `math.pow(x, y)` | `x` raised to `y` |
+| `math.has_multiply_add()` | `Bool`: does this processor do [`x.multiply_add(y, z)`](language.md#multiplying-and-adding-in-one-step) in one instruction? |
 | `math.float_bits(x)` | The 64 bits of `x`, as IEEE 754 lays them out (sign, exponent, fraction), as an `Int`: what binary formats and protocols store. Exact for every Float, NaN and infinities included |
 | `math.float_from_bits(bits)` | The Float with those 64 bits: `math.float_from_bits(math.float_bits(x))` is `x` |
 | `math.float32_bits(x)` | The 32 bits of `x` as a single-precision float, rounded to the nearest one (0 to 4294967295) |

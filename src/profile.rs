@@ -83,7 +83,9 @@ fn shown(sym: &str, names: &HashMap<String, String>) -> String {
         Some(rest) => format!("bx_{rest}"),
         None => sym.replace("$look", ""),
     };
-    let sym = own.as_str();
+    // On Intel, one that uses `multiply_add` is there twice (llvm.rs, two_ways).
+    let own = own.trim_end_matches(".fused").trim_end_matches(".steps");
+    let sym = own;
     if let Some(n) = names.get(sym) {
         return n.clone();
     }
@@ -651,6 +653,8 @@ mod tests {
         assert_eq!(shown("bx_str_concat", &names), "[runtime] str_concat");
         // The other versions of a function are the function.
         assert_eq!(shown("bxl_fib", &names), "fib");
+        assert_eq!(shown("bxl_fib.fused", &names), "fib");
+        assert_eq!(shown("bxl_fib.steps", &names), "fib");
         assert_eq!(shown("bx_fib$look", &names), "fib");
         assert_eq!(shown("bx_fib$look$loop0", &names), "fib (inner part)");
         assert_eq!(shown("bxl_fib$loop0", &names), "fib (inner part)");

@@ -2005,6 +2005,10 @@ impl Vm {
                 self.procs[pid].as_mut().unwrap().stack.push(v);
                 Ok(Stop::Go)
             }
+            Some(Native::Math(name)) if name == "bx_math_has_multiply_add" => {
+                self.procs[pid].as_mut().unwrap().stack.push(V::Bool(true));
+                Ok(Stop::Go)
+            }
             Some(Native::Math(name)) if name == "bx_math_random" => {
                 self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
                 let mut z = self.rng;
@@ -3315,6 +3319,7 @@ fn float_method(name: &str, x: f64, a: &[V]) -> V {
         "trunc" => V::Float(x.trunc()),
         "min" => V::Float(x.min(arg(0))),
         "max" => V::Float(x.max(arg(0))),
+        "multiply_add" => V::Float(x.mul_add(arg(0), arg(1))),
         "is_nan" => V::Bool(x.is_nan()),
         // The shortest text of the Float, read exactly (as runtime/decimal.c).
         "to_decimal" if x.is_finite() => Dec::parse(&fmt_float(x)).map_or(V::None, V::Dec),
