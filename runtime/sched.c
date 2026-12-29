@@ -1531,8 +1531,8 @@ int64_t bx_fd_stopped(int64_t fd) {
 }
 
 /*
-  A program that stands still: no process had a turn for STILL_LOOKS looks of
-  the monitor, and every worker sleeps. Then the naps, which are only there
+  A program that stands still: no process had a turn for STILL_AFTER_MS, and
+  every worker sleeps. Then the naps, which are only there
   to look again, get far longer, and so does the monitor's: eight workers
   that nap as usual wake 150 times a second, 0.4% of a core for a program
   that does nothing, and a laptop or a small device feels it.
@@ -1552,7 +1552,7 @@ static const struct timespec NO_WAIT = {0, 0};
 static const struct timespec IDLE_WAIT = {0, 10000000}; // 10 ms: recheck for stealable work
 static _Atomic int still;
 static int monitor_q, monitor_wake;
-#define STILL_LOOKS 3
+#define STILL_AFTER_MS 250 // the third look, usually
 // In step they would see each other awake, and take it for work.
 static const struct timespec STILL_WAIT = {2, 0};          // the poller's
 static const struct timespec STILL_NAP = {5, 300000000};   // the other workers'
@@ -5673,19 +5673,40 @@ static int all_asleep(void) {
     return !any_queued();
 }
 
-// And none had a turn since `turns` was counted.
-static int all_still(uint64_t *turns) {
+// No process had a turn since `turns` was counted, and none runs or waits for
+// a worker. A worker may be awake for all that: it only looks around, and on a
+// slow computer, or one with much to do, that takes a while.
+static int nothing_ran(uint64_t *turns) {
     uint64_t sum = 0;
-    for (int i = 0; i < nworkers; i++) sum += atomic_load_explicit(&workers[i].turns, memory_order_relaxed);
+    int runs = 0;
+    for (int i = 0; i < nworkers; i++) {
+        sum += atomic_load_explicit(&workers[i].turns, memory_order_relaxed);
+        if (atomic_load(&workers[i].sleeping) == AWAKE && PEEK(workers[i].current)) runs = 1;
+    }
     int same = sum == *turns;
     *turns = sum;
-    return same && all_asleep();
+    return same && !runs && !any_queued();
+}
+
+// After a stir: was it only for a moment? True once every worker sleeps again,
+// and false as soon as there is more to do.
+static int soon_asleep(uint64_t *turns) {
+    // (Not a whole slice: that's the nap of the one that woke.)
+    static const struct timespec moment = {0, TIME_SLICE_MS * 400000L};
+    nanosleep(&moment, NULL);
+    (void)nothing_ran(turns); // what ran meanwhile is counted
+    for (int tries = 0; tries < 10; tries++) {
+        if (all_asleep()) return 1;
+        nanosleep(&moment, NULL);
+        if (!nothing_ran(turns)) return 0;
+    }
+    return 0;
 }
 
 static void *monitor(void *arg) {
     (void)arg;
     uint64_t turns = 0;
-    int looks = 0;
+    int64_t ran_at = steady_ns() / 1000000; // when something last ran
     uint64_t *seen = calloc((size_t)nworkers, sizeof(uint64_t));
     int64_t *queued = calloc((size_t)nworkers, sizeof(int64_t));
     if (!seen || !queued) return NULL;
@@ -5714,18 +5735,16 @@ static void *monitor(void *arg) {
         }
         if (guard_fd >= 0 && !sim_on) guard_beat();
         // Idle programs: wake up rarely, and hardly ever when they stand still.
-        looks = !busy && !sim_on && guard_fd < 0 && all_still(&turns) ? looks + 1 : 0;
-        if (looks >= STILL_LOOKS) {
-            // (Not a whole slice: that's the nap of the one that woke.)
-            static const struct timespec moment = {0, TIME_SLICE_MS * 400000L};
+        // (By the clock: on a slow computer a nap of 100 ms can take 200.)
+        int64_t now = steady_ns() / 1000000;
+        if (sim_on || guard_fd >= 0 || !nothing_ran(&turns)) ran_at = now;
+        if (now - ran_at >= STILL_AFTER_MS && all_asleep()) {
             atomic_store(&still, 1);
             if (all_asleep()) q_sleep(monitor_q, &STILL_LOOK);
             else atomic_store(&still, 0);
             if (atomic_load(&still)) continue; // nobody stirred
-            nanosleep(&moment, NULL);
-            (void)all_still(&turns); // what ran meanwhile is counted
-            if (all_asleep()) continue;
-            looks = 0;
+            if (soon_asleep(&turns)) continue;
+            ran_at = steady_ns() / 1000000;
             for (int i = 0; i < nworkers; i++) notify(&workers[i]);
             continue;
         }

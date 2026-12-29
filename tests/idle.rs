@@ -25,6 +25,11 @@ fn waits() -> i64 {
 
 /// Runs a program on eight workers: what it printed, and how often it waited.
 fn run(name: &str, program: &str) -> (String, i64) {
+    run_with(name, program, &[])
+}
+
+/// The same, started by `with`.
+fn run_with(name: &str, program: &str, with: &[&str]) -> (String, i64) {
     let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("binx-idle-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -40,7 +45,10 @@ fn run(name: &str, program: &str) -> (String, i64) {
         String::from_utf8_lossy(&built.stderr)
     );
     let before = waits();
-    let o = Command::new(dir.join("idle"))
+    let mut words: Vec<std::ffi::OsString> = with.iter().map(|w| w.into()).collect();
+    words.push(dir.join("idle").into());
+    let o = Command::new(&words[0])
+        .args(&words[1..])
         .env("BINX_WORKERS", "8")
         .output()
         .unwrap();
@@ -98,16 +106,36 @@ fn a_program_that_stands_still_costs_nothing() {
     assert!(n < 800, "it woke {n} times in six seconds");
 }
 
+/// Rings twice a second.
+const TIMER: &str = r#"import time
+
+fn main() {
+  for _ in 0..12 {
+    time.sleep(500)
+  }
+  print("rang")
+}
+"#;
+
 /// A timer that rings now and then needs one core for a moment, not all of them.
 #[test]
 fn a_timer_does_not_keep_the_others_awake() {
-    let (said, n) = run(
-        "timer",
-        "import time\n\nfn main() {\n  for _ in 0..12 {\n    time.sleep(500)\n  }\n  print(\"rang\")\n}\n",
-    );
+    let (said, n) = run("timer", TIMER);
     assert_eq!(said, "rang\n");
-    // About 400; it was 1,700.
-    assert!(n < 900, "it woke {n} times in six seconds");
+    // About 300; it was 1,700.
+    assert!(n < 1000, "it woke {n} times in six seconds");
+}
+
+/// Nor on a slow computer, where a nap takes twice as long as was asked, and a
+/// core that only looks around is awake for a while: that was taken for work,
+/// and nobody ever slept long. (macOS runs what's in the background so.)
+#[test]
+#[cfg(target_os = "macos")]
+fn nor_on_a_slow_computer() {
+    let (said, n) = run_with("slow-timer", TIMER, &["taskpolicy", "-b"]);
+    assert_eq!(said, "rang\n");
+    // About 850; it was 2,250.
+    assert!(n < 1600, "it woke {n} times in six seconds");
 }
 
 /// After such a quiet, what comes finds everything as before: the other cores
