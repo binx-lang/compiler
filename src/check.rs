@@ -6221,8 +6221,10 @@ impl Checker {
     /// The type `t` in the short form that `Filler` (std/http.bx) reads:
     /// `{!city s~page i!tags [s!note ?s}`. One letter per kind; a field has
     /// `~` before its name when it has a default value, `!` when not. An enum
-    /// is `e32["a","b","must be one of a, b"]` (enums.rs).
-    /// `inside`: the types around it; one of them again is `x`.
+    /// is `e32["a","b","must be one of a, b"]` (enums.rs). `m` is a Map with
+    /// texts for its keys, `n` one with numbers.
+    /// `inside`: the types around it, the outermost first; the second of them
+    /// again is `r1.`.
     fn shape(&self, t: &Type, inside: &mut Vec<usize>) -> String {
         match t {
             Type::Str => "s".into(),
@@ -6231,11 +6233,17 @@ impl Checker {
             Type::Decimal => "d".into(),
             Type::Bool => "b".into(),
             Type::List(x) => format!("[{}", self.shape(x, inside)),
-            Type::Map(_, v) => format!("m{}", self.shape(v, inside)),
+            Type::Map(k, v) => {
+                let kind = if **k == Type::Int { 'n' } else { 'm' };
+                format!("{kind}{}", self.shape(v, inside))
+            }
             Type::Opt(x) => format!("?{}", self.shape(x, inside)),
             Type::Enum(eid) => crate::enums::shape(&self.enums[*eid].texts),
             Type::Struct(sid) if is_time_struct(&self.structs[*sid].name) => "t".into(),
-            Type::Struct(sid) if inside.contains(sid) => "x".into(),
+            Type::Struct(sid) if inside.contains(sid) => {
+                let at = inside.iter().position(|s| s == sid).unwrap_or(0);
+                format!("r{at}.")
+            }
             Type::Struct(sid) => {
                 inside.push(*sid);
                 let ty = &self.structs[*sid];

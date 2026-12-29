@@ -836,6 +836,13 @@ int64_t bx_json_broken_at(const BxStr *text) {
     return r.p - p;
 }
 
+// Is that because it goes over 200 levels?
+int64_t bx_json_too_deep(const BxStr *text) {
+    const unsigned char *p = (const unsigned char *)text->data;
+    Rd r = {p, p + text->len, 0, {0, 0}};
+    return !skip_value(&r) && r.depth > MAX_DEPTH;
+}
+
 // The text of a JSON string; "" when it isn't one.
 BxStr *bx_json_unquote(const BxStr *text) {
     const unsigned char *p = (const unsigned char *)text->data;

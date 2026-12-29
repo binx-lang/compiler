@@ -4567,6 +4567,12 @@ pub fn json_broken_at(b: &[u8]) -> i64 {
     r.i as i64
 }
 
+/// Is that because it goes over 200 levels?
+pub fn json_too_deep(b: &[u8]) -> bool {
+    let mut r = Rd { b, i: 0, depth: 0 };
+    !r.skip() && r.depth > 200
+}
+
 /// The text of a JSON string; "" when it isn't one.
 pub fn json_unquote(b: &[u8]) -> String {
     let mut r = Rd { b, i: 0, depth: 0 };

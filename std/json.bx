@@ -48,6 +48,7 @@ fn encode_with_secrets(value: Json) -> String {
 // ================================================================ what is wrong
 
 extern fn bx_json_broken_at(text: String) -> Int
+extern fn bx_json_too_deep(text: String) -> Bool
 extern fn bx_json_is_time(quoted: String) -> Bool
 extern fn bx_json_unquote(quoted: String) -> String
 
@@ -59,6 +60,9 @@ extern fn bx_json_unquote(quoted: String) -> String
 */
 private fn refused(text: String, shape: String, request: Bool) -> ! {
   let at = bx_json_broken_at(text)
+  if at >= 0 and bx_json_too_deep(text) {
+    return Invalid("{request ? "the body" : "the JSON"} is nested more than 200 levels deep")
+  }
   if at >= 0 {
     return Invalid(if request { "the body isn't valid JSON" } else { "the text isn't valid JSON: {place(text, at)}" })
   }
@@ -80,7 +84,7 @@ private fn refused(text: String, shape: String, request: Bool) -> ! {
 }
 
 private fn root(kind: Int, why: String) -> String {
-  if kind == 123 or kind == 109 {
+  if kind == 123 or kind == 109 or kind == 110 {
     return "must be an object, like \{\"city\": \"Laval\"}"
   }
   why == "required" ? "can't be null" : why
@@ -122,6 +126,20 @@ private fn whole(number: String) -> Bool {
   }
 }
 
+private fn fits_float(number: String) -> Bool {
+  match number.to_float() {
+    some(_) -> true
+    none -> false
+  }
+}
+
+private fn fits_decimal(number: String) -> Bool {
+  match number.to_decimal() {
+    some(_) -> true
+    none -> false
+  }
+}
+
 private fn piece(text: Bytes, from: Int, end: Int) -> String {
   text.slice(from, end).to_string() ?? ""
 }
@@ -130,8 +148,15 @@ private fn piece(text: Bytes, from: Int, end: Int) -> String {
 private fn past_type(shape: Bytes, from: Int) -> Int {
   var at = from
   // A list, a Map or an optional: of what follows.
-  while shape.byte(at) == 91 or shape.byte(at) == 109 or shape.byte(at) == 63 {
+  while shape.byte(at) == 91 or shape.byte(at) == 109 or shape.byte(at) == 110 or shape.byte(at) == 63 {
     at += 1
+  }
+  // A type around this one, again: `r0.`.
+  if shape.byte(at) == 114 {
+    while shape.byte(at) != 46 {
+      at += 1
+    }
+    return at + 1
   }
   // An enum: `e32["a","b","must be one of a, b"]`, with the list's length.
   if shape.byte(at) == 101 {
@@ -201,8 +226,8 @@ private fn must_be(kind: Int, value: String) -> String {
   match kind {
     115 -> "must be text"
     105 -> not_an_int(value)
-    102 -> "must be a number"
-    100 -> "must be a number"
+    102 -> not_a_float(value)
+    100 -> not_a_decimal(value)
     98 -> "must be true or false"
     116 -> "must be a date"
     91 -> "must be a list"
@@ -225,6 +250,20 @@ private fn not_an_int(text: String) -> String {
   below ? "is too small" : "is too big"
 }
 
+// What's wrong with `text`, which isn't a Float: 1e999 is a number too.
+private fn not_a_float(text: String) -> String {
+  is_number(text) ? "is too big" : "must be a number"
+}
+
+// A Decimal keeps 38 digits, before and after the point.
+private fn not_a_decimal(text: String) -> String {
+  is_number(text) ? "has more digits than fit (38)" : "must be a number"
+}
+
+private fn is_number(text: String) -> Bool {
+  text.len() > 0 and (text.byte(0) == 45 or text.byte(0) >= 48 and text.byte(0) <= 57)
+}
+
 // Finds what is wrong in JSON that didn't fill a type: only used once it
 // failed, so it can take its time.
 private type JsonCheck {
@@ -232,6 +271,10 @@ private type JsonCheck {
   shape: Bytes
   at: Int = 0
   in_shape: Int = 0
+
+  // Where the types start whose fields are being read, the outermost first:
+  // `r0.` in the shape is the first of them again.
+  open: List[Int] = []
   broken: Bool = false
   wrong: Map[String, String] = {}
 
@@ -246,6 +289,10 @@ private type JsonCheck {
     self.at = past_spaces(self.text, self.at)
     let from = self.in_shape
     let kind = self.shape.byte(from)
+    if kind == 114 {
+      self.check_again(path)
+      return
+    }
     let c = self.next()
     let nothing = c == 110
     if kind == 63 and not nothing {
@@ -256,8 +303,8 @@ private type JsonCheck {
 
     if kind == 91 and c == 91 {
       self.check_list(path)
-    } else if (kind == 123 or kind == 109) and c == 123 {
-      self.check_object(path, kind == 109)
+    } else if (kind == 123 or kind == 109 or kind == 110) and c == 123 {
+      self.check_object(path, kind)
     } else {
       let end = past_value(self.text, self.at)
       let value = piece(self.text, self.at, end)
@@ -279,6 +326,18 @@ private type JsonCheck {
     self.in_shape = past_type(self.shape, from)
   }
 
+  // `r0.`: a type around this one, as in a comment that has answers.
+  private var fn check_again(self, path: String) {
+    let after = past_type(self.shape, self.in_shape)
+    let which = piece(self.shape, self.in_shape + 1, after - 1).to_int() ?? 0
+    let before = self.open
+    self.in_shape = before[which]
+    self.open = before.slice(0, which)
+    self.check(path)
+    self.open = before
+    self.in_shape = after
+  }
+
   private var fn check_list(self, path: String) {
     let item = self.in_shape + 1
     var i = 0
@@ -292,8 +351,12 @@ private type JsonCheck {
     self.at = past_spaces(self.text, self.at) + 1
   }
 
-  private var fn check_object(self, path: String, any_name: Bool) {
+  private var fn check_object(self, path: String, kind: Int) {
     let start = self.in_shape
+    let any_name = kind != 123
+    if not any_name {
+      self.open.push(start)
+    }
     let before = if path == "" { "" } else { "{path}." }
     var seen: Map[String, Bool] = {}
     self.at += 1
@@ -312,6 +375,9 @@ private type JsonCheck {
       let place = if any_name { start + 1 } else { place_of(self.shape, start, name) }
       if place < 0 {
         self.at = past_value(self.text, past_spaces(self.text, self.at))
+      } else if kind == 110 and not whole(name) {
+        self.wrong[before + name] = "must have a whole number for its name"
+        self.at = past_value(self.text, past_spaces(self.text, self.at))
       } else {
         self.in_shape = place
         self.check(before + name)
@@ -328,6 +394,9 @@ private type JsonCheck {
         self.wrong[before + name] = "required"
       }
       at = past_type(self.shape, space + 1)
+    }
+    if not any_name {
+      let _ = self.open.pop()
     }
   }
 
@@ -405,8 +474,8 @@ private fn fits_kind(kind: Int, c: Int, value: String) -> Bool {
   match kind {
     115 -> c == 34
     105 -> number and whole(value)
-    102 -> number
-    100 -> number
+    102 -> number and fits_float(value)
+    100 -> number and fits_decimal(value)
     98 -> c == 116 or c == 102
     116 -> c == 34 and bx_json_is_time(value)
     120 -> true

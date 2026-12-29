@@ -896,6 +896,7 @@ private type Filler {
       123 -> self.fill_fields(name)
       91 -> self.fill_list(name)
       109 -> self.fill_map(name)
+      110 -> self.fill_map(name)
       63 -> {
         self.at += 1
         if self.has(name) {
@@ -1027,8 +1028,15 @@ private type Filler {
 private fn past_type(shape: Bytes, from: Int) -> Int {
   var at = from
   // A list, a Map or an optional: of what follows.
-  while shape.byte(at) == 91 or shape.byte(at) == 109 or shape.byte(at) == 63 {
+  while shape.byte(at) == 91 or shape.byte(at) == 109 or shape.byte(at) == 110 or shape.byte(at) == 63 {
     at += 1
+  }
+  // A type around this one, again: `r0.`.
+  if shape.byte(at) == 114 {
+    while shape.byte(at) != 46 {
+      at += 1
+    }
+    return at + 1
   }
   // An enum: `e32["a","b","must be one of a, b"]`, with the list's length.
   if shape.byte(at) == 101 {

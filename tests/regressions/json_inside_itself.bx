@@ -1,0 +1,62 @@
+// What's wrong with JSON for a type that holds itself (a comment and its
+// answers), for numbers that are too long, for a Map whose keys are numbers,
+// and for text with too many levels: it only said "the JSON holds a value its
+// type can't", or that the text isn't JSON.
+import json
+
+type Comment {
+  text: String
+  stars: Int = 0
+  answers: List[Comment] = []
+  best: Comment?
+}
+
+type Folder {
+  name: String
+  inside: Map[String, Folder] = {}
+  notes: List[Note] = []
+}
+
+type Note {
+  title: String
+  folder: Folder?
+}
+
+type Prices {
+  exact: Decimal = 0.0
+  about: Float = 0.0
+  by_year: Map[Int, Decimal] = {}
+}
+
+fn why[T](text: String, _like: T) {
+  let got: T! = json.decode(text)
+  match got {
+    ok(v) -> print("fine: {json.encode(v).len()}")
+    err(e) -> print("{e.message} {e.fields.len()}")
+  }
+}
+
+fn main() {
+  let c = Comment(text: "", best: none)
+  why('{"text": "a", "answers": [{"text": "b", "answers": [{"text": "c"}]}]}', c)
+  why('{"text": "a", "answers": [{"text": "b", "answers": [{"text": "c"}, {"stars": 1}]}]}', c)
+  why('{"text": "a", "answers": [{"text": 1, "best": {"text": "b", "stars": "x"}}], "best": 5}', c)
+  why('{"text": "a", "best": {"text": "b", "best": {"answers": {}}}, "stars": 1.5}', c)
+  why('[{"text": 1}, {"text": "b", "answers": [{}]}]', [c])
+
+  let f = Folder(name: "")
+  why('{"name": "a", "inside": {"b": {"name": "b", "notes": [{"title": "t", "folder": {"name": 1}}]}}}', f)
+  why('{"name": "a", "notes": [{"title": "t", "folder": {"name": "x", "notes": [{"folder": null}], "inside": {"y": {}}}}]}', f)
+
+  let p = Prices()
+  why('{"exact": 1e300}', p)
+  why('{"exact": 0.1234567890123456789012345678901234567890}', p)
+  why('{"about": -1e999, "exact": "5"}', p)
+  why('{"by_year": {"2026": 5.5, "last": 6}}', p)
+  why('{"by_year": {"2026": "x"}}', p)
+  why('{"by_year": {"2026": 5.5}}', p)
+  why('{"x": {"\u0031": [1, 2, {"a": "}"}]}, "about": true}', p)
+
+  why("\{\"text\": \"a\", \"answers\": {"[".repeat(300)}", c)
+  why("[{"[".repeat(250)}{"]".repeat(250)}]", [1])
+}
