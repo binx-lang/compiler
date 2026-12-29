@@ -3381,6 +3381,11 @@ fn link(prog: &Compiled, out: &Path) {
         }
         cmd.arg(format!("-l{name}"));
     }
+    if kit.is_none() && !target::linux() {
+        for name in natives.iter().flat_map(|l| &l.settings.frameworks) {
+            cmd.args(["-framework", name]);
+        }
+    }
     if let Some(k) = kit {
         let lib = k.sysroot.join("lib");
         cmd.arg("--start-group")

@@ -123,6 +123,7 @@ In the package's own `binx.json`, all optional:
 ```json
 "c": {
   "libraries": ["z"],
+  "frameworks": ["CoreServices"],
   "defines": ["WIDTH=8"],
   "parallel": true
 }
@@ -131,6 +132,7 @@ In the package's own `binx.json`, all optional:
 | Setting | What it does |
 |---|---|
 | `"libraries"` | Libraries installed on the computer, by the name after `-l`: `"z"` is zlib. The program can then only be built on the system it's for, not with `--target`. To avoid that, put the library's own `.c` files in `c/` |
+| `"frameworks"` | A Mac's own libraries, by their name in `/System/Library/Frameworks`: `"WebKit"`, `"CoreServices"`. On Linux they're left out, so one package can serve both: put the code that uses them between `#ifdef __APPLE__` and `#endif` |
 | `"defines"` | Names the C code is compiled with, like `-D` |
 | `"parallel"` | `true`: these functions may run on several cores at once. Without it they run **one at a time**, because much C keeps things in shared variables. Set it when every function works only with what it's given |
 
