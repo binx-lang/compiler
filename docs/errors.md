@@ -5168,6 +5168,57 @@ error: function `range` is not defined
   = help: loop over numbers with `for i in 0..10 {`
 ```
 
+### function `mb_strlen` is not defined
+
+```binx
+fn main() {
+  print("{mb_strlen("Québec")}")
+}
+```
+
+```text
+error: function `mb_strlen` is not defined
+ --> app.bx:2:11
+  |
+2 |   print("{mb_strlen("Québec")}")
+  |           ^^^^^^^^^
+  = help: `name.len()` counts bytes; for characters: `text.code_point_count(name)`, from github.com/binx-packages/text
+```
+
+### function `mb_strtoupper` is not defined
+
+```binx
+fn main() {
+  print(mb_strtoupper("Québec"))
+}
+```
+
+```text
+error: function `mb_strtoupper` is not defined
+ --> app.bx:2:9
+  |
+2 |   print(mb_strtoupper("Québec"))
+  |         ^^^^^^^^^^^^^
+  = help: `name.upper()` changes a to z; for every letter: `text.upper(name)`, from github.com/binx-packages/text
+```
+
+### function `mb_ereg` is not defined
+
+```binx
+fn main() {
+  print("{mb_ereg("Québec")}")
+}
+```
+
+```text
+error: function `mb_ereg` is not defined
+ --> app.bx:2:11
+  |
+2 |   print("{mb_ereg("Québec")}")
+  |           ^^^^^^^
+  = help: a String is always UTF-8, and its own methods never cut a letter in half; what goes by characters is in the `text` package, from github.com/binx-packages/text
+```
+
 ### function `var_dump` is not defined
 
 ```binx
