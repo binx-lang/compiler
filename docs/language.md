@@ -61,25 +61,25 @@ Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `n
 
 ### Reserved words
 
-From edition 2027 (see [Editions](#editions)), these words can't name your variables, parameters, functions, types or enum cases. BinX keeps them for features to come, so adding those features later breaks nobody. Each was picked from the keywords of other languages, for a feature BinX might add:
+From edition 2027 (see [Editions](#editions)), these words can't name your variables, parameters, functions, types or enum cases. BinX keeps them for features to come, so adding those features later breaks nobody. Each stands for a feature BinX might add:
 
-| Word | Kept for | As in |
-|---|---|---|
-| `as` | type conversions | Rust, Kotlin and Swift |
-| `const` | values fixed when the program compiles | C, Rust, Go and Zig |
-| `defer` | cleanup when a block ends | Go, Zig and Swift |
-| `impl` | (BinX's word is `implements`) | Rust |
-| `interface` | (no longer kept: it declares an [interface](generics-and-interfaces.md)) | Go, PHP and Java |
-| `is` | testing which case a value is | Kotlin and Swift |
-| `macro` | code that writes code when compiling | Rust |
-| `pub` | the public part of a package | Rust and Zig |
-| `select` | waiting on several channels at once | Go |
-| `trait` | (BinX's word is `interface`) | Rust and PHP |
-| `unsafe` | direct memory access for hardware | Rust and Go |
-| `where` | conditions on shared behavior | Rust and Swift |
-| `yield` | generators | Rust, PHP, Python and JavaScript |
+| Word | Kept for |
+|---|---|
+| `as` | type conversions |
+| `const` | values fixed when the program compiles |
+| `defer` | cleanup when a block ends |
+| `impl` | (BinX's word is `implements`) |
+| `interface` | (no longer kept: it declares an [interface](generics-and-interfaces.md)) |
+| `is` | testing which case a value is |
+| `macro` | code that writes code when compiling |
+| `pub` | the public part of a package |
+| `select` | waiting on several channels at once |
+| `trait` | (BinX's word is `interface`) |
+| `unsafe` | direct memory access for hardware |
+| `where` | conditions on shared behavior |
+| `yield` | generators |
 
-They stay allowed where they can't be mistaken for a keyword: as field names (`select: Int` in a type, `Job(select: 2)`) and after a dot (`job.select`, `lib.select()`), as JavaScript allows `obj.class`. Not reserved, on purpose: the words of features BinX doesn't want (`class`, `try`, `null`, `async`, `goto`), and common names that would break a lot of code for little gain (`test`, `default`, `case`, `loop`).
+They stay allowed where they can't be mistaken for a keyword: as field names (`select: Int` in a type, `Job(select: 2)`) and after a dot (`job.select`, `lib.select()`). Not reserved, on purpose: the words of features BinX doesn't want (`class`, `try`, `null`, `async`, `goto`), and common names that would break a lot of code for little gain (`test`, `default`, `case`, `loop`).
 
 ## Editions
 
@@ -87,7 +87,7 @@ An edition is the set of rules your code is written in. It's not the compiler's 
 
 - **New compiler versions** (0.2, 0.3, later 1.1, 1.2) bring new functions, new syntax, better messages and faster code, and never break your code.
 - **[The promise](stability.md):** a change that would break code only enters an edition if `binx upgrade --fix` can make it for you.
-- **A new edition** comes only with a change that would break existing code, such as a word becoming a keyword or an operator changing what it does. Such changes are collected and released together, every few years, as Rust does (2015, 2018, 2021, 2024).
+- **A new edition** comes only with a change that would break existing code, such as a word becoming a keyword or an operator changing what it does. Such changes are collected and released together, every few years.
 
 BinX starts with one edition, **2027**, the year of its first release. One compiler will know every edition and read each module in its own, so a project on a future edition can use a package still on 2027, in one program, and 2027 code keeps compiling unchanged with every newer compiler. Where a rule differs between editions, code in the older edition is translated to the newest form as the compiler reads it, so everything after that knows only the newest language: older editions never slow down the compiler's work or your program, and each difference is tested in both editions.
 
@@ -123,14 +123,14 @@ let total = price * quantity   // also after code
 let tax = total * 15 / 100 /* or inside a line */
 ```
 
-- `//`, `#` and `/* */` all work, so code from PHP, JavaScript, C or Python reads naturally. `/* */` comments don't nest, as in those languages.
-- **BinX's own code writes `//`**, as PHP, JavaScript, Go and Rust do, and keeps `#` for attributes (`#[...]`), so a comment and an attribute never look alike. `#` comments keep working.
-- A `/* */` comment over several lines ends a statement like a line break does (as in Go).
-- `#[` starts an attribute, as PHP 8 and Rust write them, like [`#[Sensitive]`](#hiding-secrets-sensitive), so it can't start a comment: write `# [note]` with a space. Settings on a function are written `@name`, like `@unchecked`.
+- `//`, `#` and `/* */` all work. `/* */` comments don't nest.
+- **BinX's own code writes `//`**, and keeps `#` for attributes (`#[...]`), so a comment and an attribute never look alike. `#` comments keep working.
+- A `/* */` comment over several lines ends a statement like a line break does.
+- `#[` starts an attribute, like [`#[Sensitive]`](#hiding-secrets-sensitive), so it can't start a comment: write `# [note]` with a space. Settings on a function are written `@name`, like `@unchecked`.
 - `binx fmt` keeps every comment, and the lines inside a `/* */` exactly as written.
 - The comments right above a function or a type are its documentation: an editor shows them when you hover its name, whichever kind they are. A common style is `/* */` for a long explanation (a file's header, a note with an example in it) and `#` for a short note; the [postgres package](https://github.com/binx-packages/postgres/blob/main/postgres.bx) is written that way.
 
-Each statement sits on its own line, and no semicolons are needed. A line that ends with a comma or `=` goes on to the next one, and so does everything inside `(...)` or `[...]`. A line that **starts** with `.` continues the one before, so a chain of calls can put one call per line, as in Laravel. The [grammar](spec-grammar.md#31-when-the-lexer-emits-nl) lists every case.
+Each statement sits on its own line, and no semicolons are needed. A line that ends with a comma or `=` goes on to the next one, and so does everything inside `(...)` or `[...]`. A line that **starts** with `.` continues the one before, so a chain of calls can put one call per line. The [grammar](spec-grammar.md#31-when-the-lexer-emits-nl) lists every case.
 
 ```
 let users = [
@@ -193,14 +193,14 @@ for code in codes {
 
 `total += match ... { none -> continue }` works too, and `f()?` can be anywhere: passing a failure up is what it's for. A block inside a calculation can have variables and loops of its own.
 
-Blocks are written in curly braces, as in PHP, C, Rust and Go: `fn main() {` ... `}`. The `{` goes at the end of the line that opens the block, and `else` goes right after the `}`: `} else {`. A `{` or `else` on a line of its own still compiles, and `binx fmt` moves it up, so all BinX code looks the same. Parentheses around a condition are optional: `if x > 3 {` and `if (x > 3) {` are the same. Indentation is only for readers; the convention is two spaces, and `binx fmt` applies it.
+Blocks are written in curly braces: `fn main() {` ... `}`. The `{` goes at the end of the line that opens the block, and `else` goes right after the `}`: `} else {`. A `{` or `else` on a line of its own still compiles, and `binx fmt` moves it up, so all BinX code looks the same. Parentheses around a condition are optional: `if x > 3 {` and `if (x > 3) {` are the same. Indentation is only for readers; the convention is two spaces, and `binx fmt` applies it.
 
 ## Values and types
 
 | Type | Values | Notes |
 |---|---|---|
 | `Int` | 64-bit signed whole numbers: `-9223372036854775808` to `9223372036854775807` | Literals may use `_`: `1_000_000`. Overflow stops the program unless built with `--unchecked`. |
-| `Float` | 64-bit floating-point numbers: `3.14`, `-0.5`, `2e9`, `1.5e-7` | IEEE 754, as in C, Rust and Go. See [Numbers](#numbers). |
+| `Float` | 64-bit floating-point numbers: `3.14`, `-0.5`, `2e9`, `1.5e-7` | IEEE 754, the usual format. See [Numbers](#numbers). |
 | `Decimal` | Exact base-10 numbers: `19.99`, `0.05` | For money. Up to 38 digits. See [Decimal](#decimal). |
 | `Bool` | `true`, `false` | |
 | `String` | Immutable UTF-8 text: `"hello"`, `'hello'` | See [Strings](#strings). |
@@ -241,7 +241,7 @@ var found: User? = none
 - Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=`. They work on variables, fields and list items: `xs[0] *= 2`, `user.age += 1`.
 - `i++` and `i--` add or subtract 1. They're statements of their own, on their own line, never part of an expression: `let j = i++` is an error, which avoids the classic "was it incremented before or after?" confusion.
 - **A call's answer nobody uses is an error** too: see [An answer nobody uses](#an-answer-nobody-uses).
-- **Unused variables are errors**, as in Go: a `let` or `var` whose value is never used stops the build. A plain assignment (`y = 3`) doesn't count as using it. Remove the variable, or start its name with `_` (`let _reply = conn.read()`) when ignoring a value is intended, or write `let _ = conn.read()` (a block can have any number of those). `binx check --fix` removes them for you after showing the change (see [cli.md](cli.md#binx-check)). Function parameters and `for` loop variables are exempt.
+- **Unused variables are errors**: a `let` or `var` whose value is never used stops the build. A plain assignment (`y = 3`) doesn't count as using it. Remove the variable, or start its name with `_` (`let _reply = conn.read()`) when ignoring a value is intended, or write `let _ = conn.read()` (a block can have any number of those). `binx check --fix` removes them for you after showing the change (see [cli.md](cli.md#binx-check)). Function parameters and `for` loop variables are exempt.
 - A name can't be declared twice in the same block. An inner block (inside `if`, `for` and so on) may declare a new variable with the same name; it hides the outer one until that block ends.
 - Function parameters are immutable.
 
@@ -333,7 +333,7 @@ fn checksum(data: Bytes) -> Int {
 | `@sql(name)`, `@html(name)`, `@code(name)` | That parameter takes only text the program wrote itself, never a visitor's (see [Text that is code](attributes.md#text-that-is-code)) | none lost |
 | `@trusted` | The function's answer counts as such text | that check, for its answer |
 | `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none lost |
-| `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked in this function: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. As in Rust's release builds and C | a wrong number instead of a stop |
+| `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked in this function: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked in this function. As in C | a bad index reads or writes outside the list |
 | `@unchecked` | Both | both |
 | `@checked` | Every check on in this function, whatever the [profile](cli.md#profiles-another-languages-trade-offs) turns off elsewhere (for code handling money or outside input) | none lost: it adds safety |
@@ -367,7 +367,7 @@ print(a.name)
 ```
 
 - **Fields go one per line**, as above. Commas between them work too, for a short type on one line: `type Point { x: Float, y: Float }`. `binx fmt` puts them back one per line.
-- Give every field a value: in the order of the type, by name (in any order), or the first ones in order and the others by name, as in PHP. Fields with a default (below) can be left out: the last ones, or any of them when what follows has names: `Order(5, city: "Laval")`.
+- Give every field a value: in the order of the type, by name (in any order), or the first ones in order and the others by name. Fields with a default (below) can be left out: the last ones, or any of them when what follows has names: `Order(5, city: "Laval")`.
 - A field or a method can have any word as its name, even one of the language's own: `type: String` for JSON's `"type"`, then `event.type` and `Event(type: "left")`. (Variables, parameters and functions can't: `let type = 1` is an error.)
 - Read fields with `.`. Change them with `.` on a `var`: `user.age += 1`.
 - A type can't contain itself directly (it could never be created), but `next: Node?` and `children: List[Node]` are fine.
@@ -519,7 +519,7 @@ fn main() {
 
 It works wherever the type is known: an argument, a field, a `let` with its type, a list or a Map of them, a result, a comparison and the arms of a `match`. It costs nothing: the compiler puts the case there. Only a text written in the code does it. One that arrives while the program runs (a visitor's, a file's) may be anything, so it's read with `Locale.from(text)`, which can fail.
 
-The text is what the enum is everywhere outside the program: in [JSON](stdlib.md#json), in [forms and addresses](web.md#filling-a-type), in [SQL and database rows](databases.md#enums), and in [settings from variables](stdlib.md#env-environment-variables-and-the-programs-arguments). A text that isn't one of its own never gets in.
+The text is what the enum is everywhere outside the program: in [JSON](stdlib.md#json), in [forms and addresses](web.md#filling-a-type), in [SQL and database rows](databases.md#enums), and in [settings from variables](stdlib.md#env-environment-variables-and-env-files). A text that isn't one of its own never gets in.
 
 - **Rename a case freely.** With `= "paid"` written, what's in your database and in other people's JSON stays the same. Without it, the name is the text, and renaming the case changes it.
 - **Two cases can't have the same text**, and it must be a plain text in quotes: a number is written `High = "2"`.
@@ -617,7 +617,7 @@ Everything a List can do, besides `len`, `push` and `join`:
 | `xs.remove_at(i)` | Takes the item at `i` out and gives it |
 | `xs.truncate(n)` | Keeps the first `n` items; a shorter list stays as it is |
 
-`sort` to `truncate`, and `append`, change the list itself, so it must be in a `var`. Copies made before keep what they had, as always. (In PHP: `in_array`, `array_search`, `array_merge` for `append`, `array_slice`, `sort`, `usort`, `array_reverse`, `array_pop`, `array_splice`.)
+`sort` to `truncate`, and `append`, change the list itself, so it must be in a `var`. Copies made before keep what they had, as always.
 
 ```binx
 fn main() {
@@ -682,7 +682,7 @@ var marks = List.filled(20_000_000, true)    // 20 million `true`s
 var grid = List.filled(9, ".")               // [".", ".", ".", ...]
 ```
 
-`List.filled(count, value)` allocates the whole list at once and fills it, like Rust's `vec![value; count]`, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/compute/sieve_tuned.bx`). A count below 0 stops the program with an error.
+`List.filled(count, value)` allocates the whole list at once and fills it, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/compute/sieve_tuned.bx`). A count below 0 stops the program with an error.
 
 ### Many bytes: `List[Byte]`
 
@@ -720,7 +720,7 @@ It measures the result first and makes it in one step. Building a long text with
 
 ## Maps
 
-A `Map[K, V]` maps keys to values, like a PHP array with keys, a Python `dict` or a Go `map`. Keys are `Int` or `String`; values can be any type except an optional.
+A `Map[K, V]` maps keys to values: a name to a price, a word to how often it appears. Keys are `Int` or `String`; values can be any type except an optional.
 
 ```
 var population = {"Montreal": 1_762_949, "Laval": 438_366}   // Map[String, Int]
@@ -736,7 +736,7 @@ for city in population.keys() {
 ```
 
 - **Reading** `m[key]` gives `V?`: `none` when the key isn't there, so a missing key can never be used by mistake. Unwrap it with `??` or `match`.
-- **Order:** keys come out in the order they were first added. Replacing a value keeps its place; removing and adding again moves it to the end. That's PHP's and Python's order, not Go's random one.
+- **Order:** keys come out in the order they were first added. Replacing a value keeps its place; removing and adding again moves it to the end.
 - **An empty Map** needs its type from somewhere: `var counts: Map[String, Int] = {}`.
 - **Maps are values**, like lists: `var b = a` copies (cheaply, sharing memory until one side changes).
 - **Nested Maps:** `m["a"]["b"] = 1` isn't allowed, because `m["a"]` might be missing. Take the inner Map out, change it and put it back: `var inner = m["a"] ?? {}`, `inner["b"] = 1`, `m["a"] = inner`.
@@ -781,7 +781,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 
 **Float literals** have a point with digits on both sides, an exponent, or both: `1.0`, `0.5`, `2e9`, `6.02e23`, `1.5e-7`, `1_000.25`. `1.` and `.5` aren't numbers, and `x.5` is an error (a name must follow `.`).
 
-**Arithmetic** is IEEE 754, the same as C, Rust and Go, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. `%` works only on `Int`.
+**Arithmetic** is IEEE 754, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. `%` works only on `Int`.
 
 **Printing** writes the shortest text that reads back as the same number: `0.1`, `2.5`, `1.0`, `0.30000000000000004`. Very large and very small numbers switch to scientific notation (`1e16`, `1.5e-7`). For a fixed number of decimals, use `x.fixed(2)`.
 
@@ -801,7 +801,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 
 ### Multiplying and adding in one step
 
-`x.multiply_add(y, z)` is Rust's `mul_add`, Go's `math.FMA` and C's `fma`. It's for loops that add up many products: matrices, sound, pictures, physics.
+`x.multiply_add(y, z)` (a "fused multiply-add") is for loops that add up many products: matrices, sound, pictures, physics.
 
 ```
 let weights = [0.2, 0.3, 0.5]
@@ -889,8 +889,6 @@ let sql = """
 - Text can't follow the opening `"""` on its line, and the closing `"""` starts its line (after the indentation): a method or a `)` can come after it, like `""".trim()`.
 - `binx fmt` leaves everything between the two `"""` exactly as you wrote it.
 
-Python, Java, Swift, Kotlin and C# write text over several lines the same way; Java, Swift and C# also remove the closing `"""`'s indentation. PHP's heredoc does too, with a name of your choosing instead of `"""`.
-
 ### Putting text together
 
 There are three ways, each best at something:
@@ -911,17 +909,17 @@ line += " 42"                              // add to the end of a `var`
 print(["Montreal", "Quebec", "Laval"].join(", "))
 ```
 
-- **Numbers aren't text by themselves.** `"Total: " + 5` is an error, as in Rust and Go, so a number never turns into text (or text into a number) by surprise, as `"5" + 5` can in PHP or JavaScript. Put it in braces instead: `"Total: {5}"`. The same goes for `Float`, `Decimal` and `Bool`.
+- **Numbers aren't text by themselves.** `"Total: " + 5` is an error, so a number never turns into text (or text into a number) by surprise. Put it in braces instead: `"Total: {5}"`. The same goes for `Float`, `Decimal` and `Bool`.
 - **Interpolation takes any expression**, not just names: `"{price * 2}"`, `"{user.name}"`, `"{names.len()} names"`.
 - **Inside a loop, collect and join.** `text += piece` copies everything built so far on each pass, which gets slow for thousands of pieces. Push the pieces into a `List[String]` and `join("")` once at the end: it measures the result first and builds it in one step.
 - **Bytes join with `+` too**: `header + body` gives new `Bytes` with both.
 - **Lists don't join with `+` yet** (that's on the [roadmap](roadmap.md)); add items with `push` in a loop.
 
-**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`, and `\u{a0}` for a character by its number, as in PHP: for those nobody sees in the code, like a space that doesn't break the line. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
+**Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`, and `\u{a0}` for a character by its number: for those nobody sees in the code, like a space that doesn't break the line. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
 
-**Single-quoted strings** are taken literally, as in PHP. The only escapes are `\'` and `\\`. They're handy for JSON.
+**Single-quoted strings** are taken literally. The only escapes are `\'` and `\\`. They're handy for JSON.
 
-Both kinds can go on over several lines, as in PHP. Everything between the quotes is kept as written, line breaks and spaces at the start of a line included:
+Both kinds can go on over several lines. Everything between the quotes is kept as written, line breaks and spaces at the start of a line included:
 
 ```binx
 let sql = "
@@ -942,14 +940,14 @@ To indent a text with the code around it without those spaces being part of it, 
 | `s.ends_with(t)` | `Bool` | |
 | `s.contains(t)` | `Bool` | |
 | `s.find(t)` | `Int?`: byte position of the first match, or `none` | `"hello".find("l")` is 2 |
-| `s.find(t, from)` | The same, from byte `from` on (PHP's `strpos` with an offset). It stops the program if `from` is outside the string; its end is still inside | `"hello".find("l", 3)` is 3 |
-| `s.find_last(t)` | `Int?`: byte position of the last match (PHP's `strrpos`) | `"photo.old.jpg".find_last(".")` is 9 |
+| `s.find(t, from)` | The same, from byte `from` on. It stops the program if `from` is outside the string; its end is still inside | `"hello".find("l", 3)` is 3 |
+| `s.find_last(t)` | `Int?`: byte position of the last match | `"photo.old.jpg".find_last(".")` is 9 |
 | `s.find_any(words)`, `s.find_any(words, from)` | `Int?`: where the first of several words begins, in one look over the text | `"café, thé".find_any(["thé", "é"])` is 3 |
 | `s.find_any_ignoring_case(words)` | The same, also with a `from`, and `a` to `z` match `A` to `Z` | `"Un CAFÉ".find_any_ignoring_case(["caf"])` is 3 |
 | `s.slice(a, b)` | `String`: bytes `a` up to (not including) `b` | `"abc".slice(1, 3)` is `"bc"` |
 | `s.split(sep)` | `List[String]` | `"a,b,,c".split(",")` has 4 items |
 | `s.trim()` | `String` without surrounding whitespace | |
-| `s.trim_start()`, `s.trim_end()` | `String` without the whitespace before it, or after it (PHP's `ltrim`, `rtrim`) | |
+| `s.trim_start()`, `s.trim_end()` | `String` without the whitespace before it, or after it | |
 | `s.lower()` / `s.upper()` | `String` with `a` to `z` changed, and nothing else: right for codes, header names and keys. For people's words, `É` too, `text.upper(s)` of the [text](https://github.com/binx-packages/text) package | `"Québec".upper()` is `"QUéBEC"` |
 | `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
 | `s.repeat(n)` | `String`: the text `n` times, empty for 0 or less | `"-".repeat(3)` is `"---"` |
@@ -1056,7 +1054,7 @@ for rec in b.records(100) {
 
 Each `rec` is one record's bytes, so a field's position is counted from the start of its record, as a copybook or a file format describes it, and reading past the end of a record stops the program there, even when more data follows. Nothing else can go wrong: there's no position to keep up to date, so no forgotten `at += size` (an endless loop) and no offset that reads the wrong field. `break` and `continue` work as in any loop.
 
-**It copies nothing.** The compiler reads each record where it is in the buffer, as Rust's `chunks_exact` does: `rec.byte(i)`, the fixed-width reads and `rec.len()` become direct reads, with one check against the record's size instead of the buffer's (and none when the compiler can prove it, like `rec.int32_be(18)` in 100-byte records). A function you pass `rec` to, like `cobol.packed(rec, 10, 8)`, gets a version that also reads it in place. If you use `rec` another way (print it, keep it, slice it, pass it to a function that does), that loop copies each record instead, with the same result. Either way the program behaves exactly as if each `rec` were a copy: the same values, and a mistake stops with the same error, at the same line.
+**It copies nothing.** The compiler reads each record where it is in the buffer: `rec.byte(i)`, the fixed-width reads and `rec.len()` become direct reads, with one check against the record's size instead of the buffer's (and none when the compiler can prove it, like `rec.int32_be(18)` in 100-byte records). A function you pass `rec` to, like `cobol.packed(rec, 10, 8)`, gets a version that also reads it in place. If you use `rec` another way (print it, keep it, slice it, pass it to a function that does), that loop copies each record instead, with the same result. Either way the program behaves exactly as if each `rec` were a copy: the same values, and a mistake stops with the same error, at the same line.
 
 On the COBOL benchmark (2 GB of 100-byte records), `records` made the default build 15% faster than the same loop written with `while at + size <= b.len()` and tied Rust with the tuned settings ([bench/cobol](../bench/cobol/README.md)). The `while` form still works and is still checked once per loop; it's what you write when records aren't all the same size.
 
@@ -1120,7 +1118,7 @@ fn save(u: User) -> ! {              // nothing, or an error
 
 ### Failures pass up by themselves
 
-In a function that returns a result, a failure nobody handles goes to the caller, as Laravel's exceptions do, but checked by the compiler:
+In a function that returns a result, a failure nobody handles goes to the caller, and the compiler checks that somebody handles it:
 
 ```
 fn checkout(cart: Cart) -> Receipt! {
@@ -1194,7 +1192,7 @@ fn main() {
 | `fetch_rates() catch cached_rates` | The value, or `cached_rates` if it failed. |
 | `find(id) catch e { ... }` | Any failure, named `e` (an `Error`). The block gives the value to use instead, or leaves with `return`. |
 | `find(id) catch NotFound { ... }` | Only `NotFound`; every other kind passes up to the caller. `catch NotFound(e) { ... }` also names it. |
-| `find(id) catch NotFound { ... } catch e { ... }` | One after the other, as in PHP: each kind its own block, and the last one takes the rest. Without a last `catch e`, what no block names passes up. A failure inside one block isn't caught by the next. |
+| `find(id) catch NotFound { ... } catch e { ... }` | One after the other: each kind its own block, and the last one takes the rest. Without a last `catch e`, what no block names passes up. A failure inside one block isn't caught by the next. |
 | `save(order) catch e { log(e.message) }` | After something that gives nothing (`-> !`): just do something. |
 | `charge(card) catch e { ... }`, whose block ends with `return e` | Clean up (`release(seats)`, on its own line), then pass **the same failure** up: kind, message and fields unchanged. |
 | `find(23) ?? guest` | Like `catch guest`. |
@@ -1255,7 +1253,7 @@ fn main() {
 }
 ```
 
-It's `return` that makes the function fail, as `throw` does in PHP: `new Exception("...")` alone stops nothing.
+It's `return` that makes the function fail: a failure that is only made, and not returned, stops nothing.
 
 `catch` is a word only after a value, so variables and functions named `catch` keep working.
 
@@ -1396,7 +1394,7 @@ match find_order(id) {
 
 **Your own names win.** The kinds are only used when your program has no function, type or enum case with the same name, so a program that already has its own `NotFound` keeps working.
 
-**Why kinds and not HTTP codes:** the kind says what went wrong, not how one protocol reports it. The same `find_order` runs in a web request, a queue job and a command-line tool, and only the web server turns `NotFound` into 404 (Laravel's `findOrFail` works the same way).
+**Why kinds and not HTTP codes:** the kind says what went wrong, not how one protocol reports it. The same `find_order` runs in a web request, a queue job and a command-line tool, and only the web server turns `NotFound` into 404.
 
 ## Control flow
 
@@ -1438,7 +1436,7 @@ fn first_free(seats: List[Bool]) -> Int {
 
 ### The short `if`
 
-`condition ? value_if_true : value_if_false` picks one of two values, as in PHP, C and JavaScript. It is exactly `if condition { value_if_true } else { value_if_false }`, so the same rules apply: the condition is a `Bool`, both values have the same type, and only the chosen one is computed.
+`condition ? value_if_true : value_if_false` picks one of two values. It is exactly `if condition { value_if_true } else { value_if_false }`, so the same rules apply: the condition is a `Bool`, both values have the same type, and only the chosen one is computed.
 
 ```
 let label = n > 0 ? "positive" : "not positive"
@@ -1453,12 +1451,12 @@ let shipping = total >= 5000     // the only calculation whose lines may start w
 
 - **Spaces matter around `?`.** A `?` with a space before it starts a short `if`; a `?` stuck to a value is the error operator (`read_line(f)?`). Both can appear in one line: `let h = half(n)?` and then `h > 10 ? h : 0`. Writing `n > 0? "yes" : "no"` is a compile error that says to add the space. `binx fmt` puts one space on each side of the short `if`'s `?` and `:`.
 - **It is done last.** Everything else in the condition is worked out first: `a + b > 10 ? x : y` compares `a + b` with 10. `??` takes everything after it, so write `(city ?? "Quebec") == "Quebec" ? ...` with parentheses.
-- **Chains read right to left.** `a ? x : b ? y : z` is `a ? x : (b ? y : z)`, the same as `if a { x } else if b { y } else { z }`. (PHP once read it the other way round, which is why it now refuses chains without parentheses; BinX follows C, JavaScript and Swift.)
+- **Chains read right to left.** `a ? x : b ? y : z` is `a ? x : (b ? y : z)`, the same as `if a { x } else if b { y } else { z }`.
 - **For more than a value, use `if`.** Both sides of a short `if` are single expressions. When a branch needs statements, write the long form.
 
 ### A default for empty values: `?:`
 
-`a ?: b` is `a`, or `b` when `a` is empty: `""`, `[]` or `{}`. It is PHP's `?:` for text, Lists and Maps.
+`a ?: b` is `a`, or `b` when `a` is empty: `""`, `[]` or `{}`.
 
 ```
 let display = name ?: "Anonymous"
@@ -1467,7 +1465,7 @@ let first = nickname ?: username ?: "guest"   // the first one that isn't empty
 let city = (form_city ?? "") ?: "Montreal"    // none or empty: `??` first
 ```
 
-- **Only text, Lists and Maps can be empty.** In PHP, `0`, `"0"` and `false` count as empty too, so `$qty ?: 1` silently turns a real quantity of 0 into 1. In BinX, `qty ?: 1` is a compile error that says to write the rule out: `qty > 0 ? qty : 1`.
+- **Only text, Lists and Maps can be empty.** A 0 is a real quantity, not a missing one, so `qty ?: 1` is a compile error that says to write the rule out: `qty > 0 ? qty : 1`.
 - **`??` is for missing values, `?:` for empty ones.** `?:` on an optional (`String?`) is an error that points to `??`. For "missing or empty", use both: `(city ?? "") ?: "Montreal"`.
 - Both sides have the same type, `b` is only computed when `a` is empty, and like `??` it takes everything after it.
 
@@ -1502,7 +1500,7 @@ match user {
 | `Cash`, `Card` | A case of an enum, without reading its fields |
 | `_` | Anything |
 
-**Several patterns with one answer** go before the same arrow, separated by commas, as in PHP:
+**Several patterns with one answer** go before the same arrow, separated by commas:
 
 ```binx
 fn hours(day: String) -> String {
@@ -1614,7 +1612,7 @@ fn main() {
 - A type that holds a function, a channel or a process has no `==`: compare the fields you need.
 - A `NaN` in a field makes a value different from itself, as `NaN == NaN` is `false`.
 
-**Bit operators** work on the 64 bits of an `Int` (two's complement, as in C, Rust and Go), and bind as in Rust: `a & mask == 0` compares `a & mask` with 0. `&&` and `||` aren't BinX: the compiler says to write `and` and `or`, and `&` on two `Bool`s points there too.
+**Bit operators** work on the 64 bits of an `Int` (two's complement), and bind before comparisons: `a & mask == 0` compares `a & mask` with 0. `&&` and `||` aren't BinX: the compiler says to write `and` and `or`, and `&` on two `Bool`s points there too.
 
 ```
 let flags = 0b0101
@@ -1636,7 +1634,7 @@ for i in 0..text.len() {
 }
 ```
 
-They're the processor's plain arithmetic, with no check, so they're as fast as C's. Other languages have the same thing: Zig `+%`, Rust `wrapping_add`, Swift `&+`. To make every `+ - *` of one function wrap, use [`@unchecked(overflow)`](#settings-on-a-function-inline-unchecked-) instead.
+They're the processor's plain arithmetic, with no check, so they're as fast as C's. To make every `+ - *` of one function wrap, use [`@unchecked(overflow)`](#settings-on-a-function-inline-unchecked-) instead.
 
 Integer division truncates toward zero: `-7 / 2` is `-3` and `-7 % 2` is `-1`. Dividing an `Int` by zero stops the program, in every build mode. `Float` division follows IEEE 754 instead (`1.0 / 0.0` is `inf`).
 
@@ -1671,7 +1669,7 @@ fn main() {
 - `import name` first looks for a standard-library module (`http`, `json`, `fs`, `sqlite`, `time`... [all of them](stdlib.md)), then for `name.bx` in the same folder as the importing file, then in the project's folder (the one with `binx.json`). Files in folders are [below](#files-in-folders-import-modelsorder).
 - Use a module's types and functions through its name: `shapes.Rect` and `shapes.square`.
 - Each module is loaded once, however many files import it.
-- **An `import` that's never used is an error** (`module json is imported but never used`), as in Go, so unused imports can't pile up. `binx check --fix` removes the line.
+- **An `import` that's never used is an error** (`module json is imported but never used`), so unused imports can't pile up. `binx check --fix` removes the line.
 - Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 130 KB in all on a Mac.
 
 ### Using names without the module: `import shapes.{square, Rect}`
@@ -1753,7 +1751,7 @@ import models.order.{Order, empty}       // names from one file
 
 There's nothing to declare: no `namespace` line and no list of modules. The folder is the name. And a program made of folders is as fast as one in a single file.
 
-BinX doesn't ask for any folder in particular. `models` and `controllers` are the names people coming from Laravel expect; `orders/` with everything about orders inside works just as well.
+BinX doesn't ask for any folder in particular. `models` and `controllers` are names many people know; `orders/` with everything about orders inside works just as well.
 
 ### Calling a module by another name: `import math as m`
 
@@ -1800,7 +1798,7 @@ fn main() {
 - Not the names of BinX's own modules: a program that needs `http.Request` imports `http` itself.
 - One name, one meaning: a name exported twice, or also declared in the file, is an error. One file may have several `export` lines, each with its own names, so they can stand in groups under a comment.
 
-`export` is a word only at the start of a line outside functions. In other languages: `pub use` in Rust, `export { Message } from "./message"` in JavaScript. PHP needs nothing like it, because each class is found by its namespace, wherever its file is, and that's also why a PHP package can't keep a class to itself.
+`export` is a word only at the start of a line outside functions.
 
 ### Private functions and types: `private`
 
@@ -1818,13 +1816,9 @@ private fn taxes(price: Int) -> Int {
 ```
 
 - `shop.total(100)` works anywhere; `shop.taxes(100)` in another file is an error that says it's private to `shop`, and editors don't offer it after `shop.`. So a package can change or remove its private steps without breaking anyone's code.
-- **Your tests can call it:** a test file (a name ending in `_test.bx`, like `shop_test.bx` or `tests/prices_test.bx`) calls `shop.taxes` like any function, as Go's tests can. That holds for all of your project's files, those in folders too. A package's private functions stay private even to your tests: you test a package through what it offers.
+- **Your tests can call it:** a test file (a name ending in `_test.bx`, like `shop_test.bx` or `tests/prices_test.bx`) calls `shop.taxes` like any function. That holds for all of your project's files, those in folders too. A package's private functions stay private even to your tests: you test a package through what it offers.
 - **A field can be private too**: [`private cents: Int`](#private-fields) in a type.
 - `private type` and `private enum` do the same for a type only this file needs: other files can't name it. A type's methods take `private` too: [`private fn`](#methods) inside a type is called only by that type's methods. Constants are always usable by the files that import them.
-
-In other languages: Go marks the same thing with a lowercase first letter, Rust with the absence of `pub`; in PHP it's like a `private` method of a class that only groups functions.
-
-Coming from PHP: `use App\Services\Billing;` is `import billing`, `use ... as B;` is `import billing as b`, and `use function App\Helpers\money_format;` is `import helpers.{money_format}`. Coming from Python: `from stats import average` is `import stats.{average}`.
 
 ## Methods
 
@@ -1916,7 +1910,7 @@ fn main() {
 }
 ```
 
-In PHP it's any method that changes `$this` and has a `return`. Here one rule comes with it: **the call is the first thing its line does**, so nobody has to guess whether the rest of the line saw the value before the change or after. These are fine:
+One rule comes with it: **the call is the first thing its line does**, so nobody has to guess whether the rest of the line saw the value before the change or after. These are fine:
 
 ```
 let word = r.next()
@@ -1934,7 +1928,7 @@ out.write(data) catch e { ... }
 
 `print(r.next())`, `r.next() + r.next()` and `while r.next() { ... }` are refused, and the message shows what to write: the answer in a variable, on a line of its own.
 
-If the method fails halfway, what it had changed by then stays changed, as in PHP. An answer nobody uses is an error, as [everywhere](#an-answer-nobody-uses): `let _ = r.next()` says it's on purpose.
+If the method fails halfway, what it had changed by then stays changed. An answer nobody uses is an error, as [everywhere](#an-answer-nobody-uses): `let _ = r.next()` says it's on purpose.
 
 ### Private fields
 
@@ -1967,15 +1961,15 @@ In another file, `account.owner` and `account.balance()` work, and `account.cent
 - **JSON, forms and rows don't fill it, and `json.encode` doesn't write it**: a type with a private field is refused there, when the program compiles. Write a type with what others may see (`type AccountView { owner: String  balance: Int }`), and make one from the other.
 - `==`, `dump` and copies take the whole value, private fields included. To keep a password out of logs, use [`#[Sensitive]`](attributes.md).
 
-It's PHP's `private int $cents`, except that it belongs to the file and not only to the class, as in Go and Rust.
+A private field belongs to the file, and not only to the type.
 
 Methods cost nothing extra: `order.total()` compiles to the same direct call as a plain function, with no table to look it up in.
 
-How this compares with PHP: `type` is a class without inheritance, `fn` inside it is a public method, `private fn` a private one, and values are copies, never shared objects. See [faq.md](faq.md#why-doesnt-binx-have-classes) for why.
+There is no inheritance, and values are copies, never shared objects. See [faq.md](faq.md#why-doesnt-binx-have-classes) for why.
 
 ### Functions of a type: `Order.find(1)`
 
-A function inside a type that doesn't take `self` belongs to the type, not to one of its values. It's called on the type's name, like a static method in PHP (`Order::find(1)`):
+A function inside a type that doesn't take `self` belongs to the type, not to one of its values. It's called on the type's name:
 
 ```
 type Order {
@@ -2013,7 +2007,7 @@ It costs the same as any function call.
 
 ### Adding methods to other types: `extend`
 
-A file can add methods to a type that isn't its own: one of another file or package, or a built-in one like `String` or `List[Int]`. It's what macros are in Laravel (`Str::macro`), checked by the compiler:
+A file can add methods to a type that isn't its own: one of another file or package, or a built-in one like `String` or `List[Int]`. The compiler checks them like any other method:
 
 ```
 // web.bx
@@ -2045,7 +2039,7 @@ Every file that imports `web` can then write `req.expects_json()` and `"Old Port
   web.wants_json(req)
   ```
 - The added methods work like any other: they take `self` first, `var fn` changes it, `private fn` is for this file's own steps. They can't reach the type's private methods, nor add fields.
-- **A type of your own can be in several files.** When the type's own file imports the file with the `extend`, what it adds is a part of the type: it's there wherever the type is, with no other `import`, and the parts can call each other's private methods. It's what `use SomeTrait;` does inside a PHP class.
+- **A type of your own can be in several files.** When the type's own file imports the file with the `extend`, what it adds is a part of the type: it's there wherever the type is, with no other `import`, and the parts can call each other's private methods.
 
   ```
   // order.bx
@@ -2073,8 +2067,6 @@ Every file that imports `web` can then write `req.expects_json()` and `"Old Port
 - The method can have types of its own: `extend box.Box { fn pairs[T](self, x: T) -> List[T] { ... } }`.
 
 `extend` is a word only at the start of a line outside functions: a variable can still be called `extend`.
-
-In other languages: `extension` in Swift and Kotlin's extension functions; Go has nothing like it, and Rust needs a trait.
 
 ## Functions as values
 
@@ -2109,7 +2101,7 @@ print(twice(shop.price, 200))           // 264
 let app = http.routes().get('/orders/{id}', orders.show)     // a route, answered by a method
 ```
 
-In PHP it's `$shop->price(...)`. A `var fn` can't be passed: it would change a copy.
+A `var fn` can't be passed: it would change a copy.
 
 **A function that can't fail goes where one that may is wanted**: `fn(Int) -> Int` fits `fn(Int) -> Int!`, and `fn(Int)` fits `fn(Int) -> !`. The other way round is an error, since a failure would have nowhere to go.
 
@@ -2200,12 +2192,6 @@ Without the parentheses, `fn(String) -> String?` is a function that gives back a
 
 **What a closure costs:** one that uses nothing from outside costs exactly what a named function costs. One that copies variables makes one small object when it's created (the copies, plus where its code is), freed after its last use; each call then costs one extra memory read. A web handler written as a closure (`http.serve(8080, fn(req) => ...)`) is made once, when the server starts.
 
-| PHP | JavaScript | BinX |
-|---|---|---|
-| `fn($x) => $x * 2` | `x => x * 2` | `fn(x: Int) => x * 2` |
-| `function ($x) use ($rate) { ... }` | `function (x) { ... }` | `fn(x: Int) -> Int { ... }` (uses `rate` by itself) |
-| `use (&$total)` (by reference) | changing an outer `let` | not possible: return the new value |
-
 ## Processes and channels
 
 ```
@@ -2257,7 +2243,7 @@ A parameter of type `Json` accepts any encodable value and receives its JSON tex
 
 ## Hiding secrets: `#[Sensitive]`
 
-Mark a field that holds a secret (a password, an API key, a card number) with `#[Sensitive]` on the line above it, like PHP's `#[SensitiveParameter]`:
+Mark a field that holds a secret (a password, an API key, a card number) with `#[Sensitive]` on the line above it:
 
 ```binx
 import json
@@ -2330,7 +2316,7 @@ All settings and attributes on one page: [Settings and attributes](attributes.md
 | `assert(condition)`, `assert(condition, "message")` | Panics if the condition is `false`: with `assertion failed`, or with your message. |
 | `assert_eq(actual, expected)` | Panics if the two values differ, showing both: `assert_eq failed: got 114.98, expected 100.00` (two `Decimal`s). Works with everything [`==` compares](#comparing-with-): lists, Maps, types and enums are shown whole, as `dump` shows them. And with optionals: `assert_eq(xs.first(), 5)`, `assert_eq(find(7), none)`. |
 | `dump(a, b, ...)` | Debugging: prints any values readably, then the program goes on. See below. |
-| `dd(a, b, ...)` | Debugging: prints like `dump`, then stops the whole program ("dump and die", from Laravel). |
+| `dd(a, b, ...)` | Debugging: prints like `dump`, then stops the whole program ("dump and die"). |
 
 Their names can't be reused for your own functions: `fn panic(...)` is a compile error.
 

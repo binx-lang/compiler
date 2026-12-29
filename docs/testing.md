@@ -75,7 +75,7 @@ fn test_an_order_is_saved() -> ! {
       the test returned a failure: postgres: relation "orders" does not exist (at character 13 of the SQL) [42P01]
 ```
 
-The message is the failure's own, without a source line: the failure was made where it happened, not in the test. Rust tests do the same with `-> Result`.
+The message is the failure's own, without a source line: the failure was made where it happened, not in the test.
 
 `assert_eq` compares with `==`, so it works with numbers, text, lists, Maps, enums and your own types, and it evaluates each side once. Write the value you got first and the value you expected second, so the message reads the right way round.
 

@@ -41,6 +41,9 @@ If you write PHP, you already know most of BinX. This page shows the PHP you'd w
 | `strrpos($s, ".")` | `s.find_last(".")` |
 | `strpbrk($s, "<>&")` | `s.find_any(["<", ">", "&"])`: the place, not the rest of the text |
 | `str_replace("Mont", "Belle", $s)` | `s.replace("Mont", "Belle")` |
+| `ltrim($s)`, `rtrim($s)` | `s.trim_start()`, `s.trim_end()` |
+| `<<<TEXT ... TEXT;` (heredoc) | `""" ... """`: the closing line's indentation is removed too ([Strings](language.md#strings)) |
+| `$name ?: "friend"` | `name ?: "friend"`, for text, Lists and Maps. A `0` isn't empty: `qty ?: 1` doesn't compile |
 | `(int) "42"` | `"42".to_int() ?? 0` (`to_int` gives `none` if it isn't a number) |
 
 ### The `mb_` functions
@@ -329,6 +332,7 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `file_exists`, `is_dir`, `mkdir($p, 0755, true)`, `unlink` | `fs.exists`, `fs.is_dir`, `fs.make_dir`, `fs.remove` |
 | `copy`, `chmod($p, 0755)`, `touch`, `symlink`, `readlink`, `realpath` | `fs.copy`, `fs.set_permissions(p, "755")`, `fs.set_changed(p, time.now())`, `fs.link`, `fs.read_link`, `fs.real_path` |
 | `filemtime`, `fileperms`, `stat` | `fs.info(p).changed`, `fs.info(p).permissions()`, `fs.info(p)` |
+| `#[SensitiveParameter]` | [`#[Sensitive]`](language.md#hiding-secrets-sensitive), on a field |
 | `getenv('DB_HOST')`, `.env` with `vlucas/phpdotenv` | `env.get("DB_HOST")` gives a `String?`; `env.load()?` reads `.env` (after `import env`) |
 | `$argv`, `exit(2)` | `os.args()` (without the program's name) and `os.exit(2)` |
 
@@ -368,16 +372,21 @@ fn main() -> ! {
 | PHP | BinX |
 |---|---|
 | `fn ($x) => $x * 2` | `fn(x: Int) => x * 2`; it copies the variables it uses |
+| `function ($x) use ($rate) { ... }` | `fn(x: Int) -> Int { ... }`: it uses `rate` by itself. `use (&$total)` isn't possible: return the new value |
+| `$shop->price(...)`, a method given to a function | `shop.price` |
 | `sort($cities)`, `usort(...)` | `cities.sort()`, `orders.sort_by(fn(o) => o.total)`, on a `var` |
 | `in_array("Laval", $cities)` | `cities.contains("Laval")` |
 | `array_slice($xs, 0, 3)`, `array_pop($xs)` | `xs.slice(0, 3)`, `xs.pop()` |
+| `array_search`, `array_merge`, `array_reverse` | `xs.find(x)` (an `Int?`), `xs.append(more)`, `xs.reverse()`; the last two change `xs`, a `var` |
 | `array_map`, `array_filter`, `$c->map(...)` | A `for` loop that pushes to a new list: lists have no `map` or `filter` yet |
 | `foreach ($xs as $i => $x)` | `for i in 0..xs.len() { let x = xs[i] ... }` |
 | `foreach ($ages as $name => $age)` | `for name in ages.keys() { let age = ages[name] ?? 0 ... }` |
 | `str_repeat("-", 20)`, `str_pad($n, 6, "0", STR_PAD_LEFT)` | `"-".repeat(20)`, `n.pad_left(6, "0")` |
 | `number_format($x, 2)` | `x.fixed(2)` for a `Float`, `price.round(2)` for a `Decimal` (no thousands separator) |
 | `abs($n)`, `min($a, $b)` on whole numbers | `n < 0 ? -n : n`, `a < b ? a : b` |
-| `date("Y-m-d")` | `time.now().format("YYYY-MM-DD")` |
+| `date("Y-m-d")`, `date("Y-m-d H:i:s")` | `time.now().format("YYYY-MM-DD")`, `.format("YYYY-MM-DD HH:mm:ss")` |
+| `random_int(1, 6)` | `math.random_int(1, 6)`, both ends included; for secrets, `crypto` |
+| `fgets(STDIN)`, `fwrite(STDERR, $s)` | `io.read_line()`, `io.print_error(s)` |
 | `password_hash`, `password_verify` | `crypto.password_hash(pw)?`, `crypto.password_verify(pw, stored, crypto.Argon2())` |
 | `htmlspecialchars($name)`, `e($name)` | `http.escape(name)` |
 | `$_GET['page'] ?? 1`, `$_POST`, `$_COOKIE`, `$_FILES` | `req.query("page").int() ?? 1`, `req.form(...)`, `req.cookie(...)`, `req.file(...)` ([how](web.md#reading-what-was-sent)) |
@@ -387,7 +396,7 @@ fn main() -> ! {
 
 **SQL and HTML take only text your program wrote.** Building a query from a visitor's text, SQL injection's way in, doesn't compile: `db.query("... where city = '{city}'", [])` is an error, and `db.query("... where city = ?", [city])` is right. In HTML, `http.escape(name)` makes a visitor's text safe ([more](attributes.md#text-that-is-code)).
 
-`match` in BinX takes one value per arm: PHP's `1, 2 => ...` is two arms, and a range is an `if`.
+`match` takes several values per arm, like PHP's: `1, 2 -> ...`. A range is an `if`.
 
 ## From Laravel
 
@@ -401,14 +410,56 @@ fn main() -> ! {
 | `Redis::` | [`redis`](https://github.com/binx-packages/redis) |
 | `Cache::lock`, `onOneServer()`, `Cache::add` | `team.lock`, `team.lead` and `stock.add` of [`cluster`](https://github.com/binx-packages/cluster), without a Redis in the middle: the servers agree among themselves |
 | Blade | [`template`](https://github.com/binx-packages/template) |
+| `$this->ask()`, `$this->secret()` in a command | `io.ask`, `io.ask_secret` |
+| `Process::run(...)` | [`command`](stdlib.md#command-run-other-programs), built in |
+| Carbon: `addMonthNoOverflow`, `isToday`, `startOfWeek` | [`time`](stdlib.md#time-dates-durations-and-waiting), with nearly the same names |
+| `Hash::needsRehash` | `crypto.password_needs_rehash` |
 | `Http::` | [`http`](http-client.md), built in, with nearly the same words |
 | Reverb, broadcasting | [`websocket`](stdlib.md#websocket-two-way-connections), built in |
 | `Route::get('/orders/{id}', ...)`, middleware, groups | `http.routes().get('/orders/{id}', orders.show)`, `.before(check)`, `.group("/admin", ...)` ([Routes](web.md#routes)) |
-| `$request->query('page', 1)`, `->file('photo')`, `->ip()` | `req.query("page").int() ?? 1`, `req.file("photo")`, `req.ip()` ([all of them](web.md#coming-from-laravel)) |
+| `$request->query('page', 1)`, `->file('photo')`, `->ip()` | `req.query("page").int() ?? 1`, `req.file("photo")`, `req.ip()` ([all of them](#requests-and-routes)) |
 | `$request->validate([...])`, Form Requests | `let order: NewOrder = req.validated()` ([Filling a type](web.md#filling-a-type)) |
 | `Order::find(1)`, any static method | `Order.find(1)`: [a function in the type without `self`](language.md#functions-of-a-type-orderfind1) |
 | `#[Attribute]` classes, read with reflection; a trait's static methods | [`#[Mark]` and `extend #[Model]`](attributes.md#marks-of-your-own-mark), read when the program compiles |
 | Macros (`Request::macro`, `Str::macro`) | [`extend`](language.md#adding-methods-to-other-types-extend) |
+
+### Requests and routes
+
+[Requests, forms and routes](web.md) explains each of these.
+
+| Laravel | BinX |
+|---|---|
+| `Route::get('/orders/{id}', [OrderController::class, 'show'])` | `.get('/orders/{id}', orders.show)` |
+| `Route::prefix('admin')->middleware('admin')->group(...)` | `.group("/admin", admin.before(only_admins))` |
+| Middleware | `.before(check)`, `.around(wrap)` |
+| `$request->query('page', 1)` | `req.query("page").int() ?? 1` |
+| `$request->input('email')` | `req.form("email").text()` |
+| `$request->validate([...])`, a Form Request | `let order: NewOrder = req.validated()` |
+| `$request->file('photo')->store('photos')` | `photo.store("photos")` |
+| `$request->ip()`, `->url()`, `->header('X')` | `req.ip()`, `req.url().text()`, `req.header("X")` |
+| `$request->cookie('theme')` | `req.cookie("theme").text()` |
+| `response('...')->cookie('theme', 'dark', 43200)` | `.set_cookie(http.Cookie(name: "theme", value: "dark", days: 30))` |
+| `redirect('/orders')` | `http.redirect("/orders")` |
+| `Request::macro('bearerToken', ...)` | `extend http.Request { ... }` |
+
+### The HTTP client
+
+[Calling other servers](http-client.md) explains each of these.
+
+| Laravel | BinX |
+|---|---|
+| `Http::get($url)` | `http.get(url)?` |
+| `Http::withToken($t)->get($url)` | `http.with_token(t).get(url)?` |
+| `Http::post($url, [...])` | `http.post(url, value)?` |
+| `Http::asForm()->post($url, [...])` | `http.with_form({...}).send("POST", url)?` |
+| `Http::timeout(5)` | `.timeout(5_000)` (milliseconds) |
+| `Http::retry(3, 100)` | `.retry(3, 100)` |
+| `Http::withOptions(['cert' => ...])` | `.with_cert(cert, key)` |
+| `$response->json()` | `json.decode(r.body)` into a type |
+| `$response->throw()` | `r.or_fail()?` |
+| `Http::pool(fn ($pool) => [...])` | `http.pool([...])` |
+| `Http::fake([...])`, `Http::assertSent(...)` | `http.fake({...})`, `http.assert_sent(...)` |
+| `Http::fake(function ($request) { ... })` | `http.fake_with(fn(s) => ...)` |
 
 ## What PHP has that BinX doesn't yet
 

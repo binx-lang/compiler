@@ -8,29 +8,29 @@ Short answers to the questions people ask most about BinX, and why it was design
 
 Because most of what classes give you, BinX already gives you more simply, and the parts it leaves out are the ones that cause trouble.
 
-- **Data and behaviour still go together.** A `type` holds its fields and its methods, written inside it with `self`, so `user.is_adult()` works just like PHP's `$user->isAdult()`. `private fn` hides a type's inner steps, and `var fn` changes the value it's called on. See [Methods](language.md#methods).
-- **No inheritance, on purpose.** Deep class hierarchies are hard to change: a change to a base class can break every class below it (the "fragile base class" problem). Go and Rust left inheritance out for the same reason. BinX reuses code by composition (a type that contains another type), and [enums](language.md#enums) cover the "one of several kinds" cases that hierarchies are often used for, with the compiler checking that every kind is handled.
-- **No shared, changeable objects.** In PHP, an object is a reference: pass `$user` to a function and it can change your `$user`. In BinX every value is a copy (a cheap one, see below), so a function can never change your data behind your back. This also keeps memory free of reference cycles, which is why BinX doesn't need a garbage collector.
+- **Data and behaviour still go together.** A `type` holds its fields and its methods, written inside it with `self`, so you write `user.is_adult()`. `private fn` hides a type's inner steps, and `var fn` changes the value it's called on. See [Methods](language.md#methods).
+- **No inheritance, on purpose.** Deep class hierarchies are hard to change: a change to a base class can break every class below it (the "fragile base class" problem). BinX reuses code by composition (a type that contains another type), and [enums](language.md#enums) cover the "one of several kinds" cases that hierarchies are often used for, with the compiler checking that every kind is handled.
+- **No shared, changeable objects.** Where objects are references, a function you call can change your `user` without you seeing it. In BinX every value is a copy (a cheap one, see below), so a function can never change your data behind your back. This also keeps memory free of reference cycles, which is why BinX doesn't need a garbage collector.
 
-- **No type-level variables** (PHP's `static $count`). Millions of processes changing one value at once is a data race; a value that changes has one owner instead, a process. Fixed values are constants: `let MAX = 50` at the top of the file.
+- **No type-level variables.** Millions of processes changing one value at once is a data race; a value that changes has one owner instead, a process. Fixed values are constants: `let MAX = 50` at the top of the file.
 
-So `type` is BinX's class: fields, public and private methods, no inheritance, no shared state. Behaviour shared by several types is an [interface](generics-and-interfaces.md), which a type says it `implements`, as in PHP.
+So `type` is BinX's class: fields, public and private methods, no inheritance, no shared state. Behaviour shared by several types is an [interface](generics-and-interfaces.md), which a type says it `implements`.
 
 ### Why is there no `null`?
 
-In PHP, almost anything can be `null`, and you find out at run time with "Call to a member function on null". In BinX, only a type marked with `?` (like `User?`) can be missing, and the compiler won't let you use it until you've said what happens when it's missing, with `match` or a default (`??`). A whole class of crashes can't happen. See [Optionals](language.md#optionals-and-none).
+When anything can be `null`, you find out while the program runs, in front of a visitor. In BinX, only a type marked with `?` (like `User?`) can be missing, and the compiler won't let you use it until you've said what happens when it's missing, with `match` or a default (`??`). A whole class of crashes can't happen. See [Optionals](language.md#optionals-and-none).
 
-### Why is there no `try`/`catch` like PHP's?
+### Why is there no `try`/`catch`?
 
 Exceptions are invisible: nothing in a function's signature tells you it can throw, so errors are easy to forget. In BinX:
 
 - **Failures are values, in the function's type.** A function that can fail returns `User!` (a user, or an error saying why) or `!` (nothing, or an error). Inside another function that can fail, it passes up by itself, as an exception would, so there's nothing to write; `catch` handles it where you choose (`find(id) catch NotFound { ... }`). In a function that can't fail, the compiler won't let you ignore it. Failure kinds (`NotFound`, `Invalid`...) let a web server answer with the right status by itself. See [Errors](language.md#errors-t-catch-and-failure-kinds).
-- **Bugs stop only their own process.** A `panic` (a bad index, an overflow, your own `panic(...)`) stops the process it happens in; the rest of the program keeps running, as in Erlang. One bad web request can't take the server down.
+- **Bugs stop only their own process.** A `panic` (a bad index, an overflow, your own `panic(...)`) stops the process it happens in; the rest of the program keeps running. One bad web request can't take the server down.
 - **Simple "not there" answers are optionals** (`T?`), like a missing Map key, when no reason is needed.
 
 ### Why are unused variables and imports errors, not warnings?
 
-Warnings get ignored, and leftover code hides bugs (a variable you meant to use but didn't). Go made the same choice. `binx check --fix` removes them for you, and shows what it removes first.
+Warnings get ignored, and leftover code hides bugs (a variable you meant to use but didn't). `binx check --fix` removes them for you, and shows what it removes first.
 
 ### Why can't `dd` and `dump` be in a build?
 
@@ -38,15 +38,15 @@ They're for debugging, and a forgotten `dd` would stop a production program. `bi
 
 ### Why `and` and `or` instead of `&&` and `||`?
 
-They read like English, as in Python and Ruby, and PHP has them too. Today `&&` and `||` give an error that tells you what to write instead. Accepting both spellings, with the formatter picking one, is being considered: see [IDEAS.md](../IDEAS.md).
+They read like English. Today `&&` and `||` give an error that tells you what to write instead. Accepting both spellings, with the formatter picking one, is being considered: see [IDEAS.md](../IDEAS.md).
 
 ### Why curly braces?
 
-BinX first used `end`, like Visual Basic and Ruby. It switched to braces because PHP, C, Go, Rust and JavaScript all use them, so most developers can read BinX at first sight. There are still no semicolons.
+BinX first used the word `end`. It switched to braces because most developers read them at first sight, and every editor knows how to fold them. There are still no semicolons.
 
 ### Why `snake_case`?
 
-Like PHP's own functions (`str_contains`), Rust and Python: `starts_with`, `now_ms`. Types use `PascalCase` (`User`). See [IDEAS.md](../IDEAS.md) for the discussion.
+Because the words stay apart, and are easy to read: `starts_with`, `now_ms`. Types use `PascalCase` (`User`). See [IDEAS.md](../IDEAS.md) for the discussion.
 
 ## Speed and memory
 
@@ -64,11 +64,11 @@ A copy shares memory with the original until one of them changes (copy-on-write)
 
 ### Why processes instead of threads or `async`/`await`?
 
-A BinX process starts with a 256-byte stack and grows only if it needs to, so a program can run millions of them (a million in about a third of a gigabyte). Code that waits for the network is written plainly, top to bottom, with no `async` or `await`: the scheduler pauses a waiting process and runs another, as Go and Erlang do. Processes share nothing, so there are no data races.
+A BinX process starts with a 256-byte stack and grows only if it needs to, so a program can run millions of them (a million in about a third of a gigabyte). Code that waits for the network is written plainly, top to bottom, with no `async` or `await`: the scheduler pauses a waiting process and runs another. Processes share nothing, so there are no data races.
 
-### Why compile to native code instead of a virtual machine like PHP or Erlang?
+### Why compile to native code instead of a virtual machine?
 
-Speed and simplicity of deployment: a BinX program is one small executable with no runtime to install. Number-heavy functions also go through LLVM, the optimizer behind Clang and Rust.
+Speed and simplicity of deployment: a BinX program is one small executable with no runtime to install. Number-heavy functions also go through LLVM, one of the best optimizers there is.
 
 ### Does BinX use LLVM? Do I need to install it?
 
@@ -89,19 +89,19 @@ No. `binx build` makes one file with everything in it. On Linux the C library is
 
 Not yet. It's version 0.1.0-dev: the language can still change until the first release. It runs on macOS (Apple Silicon) and on Linux, on 64-bit ARM (Raspberry Pi, AWS Graviton) and on Intel/AMD (x86-64). Intel Macs and Windows come later: see the [roadmap](roadmap.md).
 
-### Why not just use Go, Rust or Elixir?
+### When is BinX a good choice?
 
-Each is excellent, and each made a trade-off BinX avoids: Go has a garbage collector, Rust has the borrow checker and `async`, Elixir runs on a virtual machine. BinX tries to keep the simplicity of PHP, the processes of Erlang and the speed of C in one language. Whether that holds up in large programs is still being proven.
+When you want code that's easy to read, many things happening at once, and one small file to deploy: APIs, real-time servers, workers, command-line tools. It isn't yet for Windows or phone apps, for programs with windows and buttons, or for a project that needs a library nobody has written for BinX. BinX is young, and how it holds up in very large programs is still being proven. [What BinX is good for](use-cases.md) has the long answer.
 
 ### If this combination is so good, why hasn't it been done before?
 
-Mostly it has, in pieces: Erlang had cheap processes, Go small growable stacks, Swift reference counting. The research that makes counting fast (Perceus, 2021) is recent, and LLVM matured only in the 2010s. Older languages can't change their basic choices without breaking millions of lines of code; BinX can only because it's new. The hard part of any language is the years of packages, tools and community that follow.
+Mostly it has, in pieces, and BinX is grateful for them: cheap, isolated processes were proven by Erlang, small stacks that grow by Go, and reference counting by Swift. The research that makes counting fast (Perceus, 2021) is recent, and LLVM matured only in the 2010s. Older languages can't change their basic choices without breaking millions of lines of code; BinX can only because it's new. The hard part of any language is the years of packages, tools and community that follow.
 
 ### Will updating BinX break my code?
 
-From the first release (0.1.0, planned for January 2027), no: a new BinX version never breaks code that compiled before ([what exactly is promised](stability.md)). Some day a change will need to break something (a new keyword, say): it goes into a new [edition](language.md#editions), and your project stays on its edition until you choose to move. Then `binx upgrade` lists what changes and why, and `binx upgrade --fix` makes the changes for you, showing them first. Packages keep their own edition, so you never wait for a library to catch up. This is how BinX stays open to new ideas without becoming a trap, as Rust has done since 2015.
+From the first release (0.1.0, planned for January 2027), no: a new BinX version never breaks code that compiled before ([what exactly is promised](stability.md)). Some day a change will need to break something (a new keyword, say): it goes into a new [edition](language.md#editions), and your project stays on its edition until you choose to move. Then `binx upgrade` lists what changes and why, and `binx upgrade --fix` makes the changes for you, showing them first. Packages keep their own edition, so you never wait for a library to catch up. This is how BinX stays open to new ideas without becoming a trap.
 
-That's also why edition 2027 already reserves words like `select`, `defer` and `trait`, taken from Go, Rust, PHP and others: features BinX may add later can use them without breaking anyone.
+That's also why edition 2027 already reserves words like `select`, `defer` and `trait`: features BinX may add later can use them without breaking anyone.
 
 ### What is BinX good for?
 

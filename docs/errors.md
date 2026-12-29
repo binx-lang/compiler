@@ -1200,13 +1200,13 @@ error: `select` is a reserved word in edition 2027
   |
 2 |   let select = 1
   |       ^^^^^^
-  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once, as in Go); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
+  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
 error: `select` is a reserved word in edition 2027
  --> app.bx:3:9
   |
 3 |   print(select)
   |         ^^^^^^
-  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once, as in Go); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
+  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
 
 2 names use a word reserved in edition 2027: `binx upgrade --fix` renames them
 ```
@@ -1229,13 +1229,13 @@ error: `unsafe` is a reserved word in edition 2027
   |
 1 | fn copy(unsafe: Int) -> Int {
   |         ^^^^^^
-  = help: edition 2027 keeps `unsafe` for a feature to come (direct memory access for hardware, as in Rust and Go); rename it, for example to `unsafe_` (`binx upgrade --fix` renames it everywhere)
+  = help: edition 2027 keeps `unsafe` for a feature to come (direct memory access for hardware); rename it, for example to `unsafe_` (`binx upgrade --fix` renames it everywhere)
 error: `unsafe` is a reserved word in edition 2027
  --> app.bx:2:3
   |
 2 |   unsafe
   |   ^^^^^^
-  = help: edition 2027 keeps `unsafe` for a feature to come (direct memory access for hardware, as in Rust and Go); rename it, for example to `unsafe_` (`binx upgrade --fix` renames it everywhere)
+  = help: edition 2027 keeps `unsafe` for a feature to come (direct memory access for hardware); rename it, for example to `unsafe_` (`binx upgrade --fix` renames it everywhere)
 
 2 names use a word reserved in edition 2027: `binx upgrade --fix` renames them
 ```

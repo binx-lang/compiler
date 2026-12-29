@@ -34,7 +34,7 @@ fn main() {
 | `env.settings(Type) -> Type!` | Fills a type from environment variables, or fails listing every missing or unreadable one (below) |
 | `env.settings(Type, prefix) -> Type!` | The same, with every variable's name starting with `prefix` (`"APP_"`) |
 
-The `.env` format is the usual one, as in Laravel:
+The `.env` format is the usual one:
 
 ```
 # comments start with #
@@ -148,7 +148,7 @@ fn main() {
 | `fs.entries(path) -> List[fs.Entry]!` | The names in a folder, sorted, with the `kind` of each: `Entry(name, kind)`. Quicker than `is_dir` for each one |
 | `fs.copy(from, to) -> !` | Copies one file, as it is (a gzip file stays packed), replacing what `to` holds. A new file gets the same permissions; one that was there keeps its own |
 | `fs.set_permissions(path, "755") -> !` | Who may read, write and run it, as `chmod` writes it. In a [sandbox](sandbox.md) on Linux it's refused |
-| `fs.set_changed(path, time.now()) -> !` | Changes when the file says it changed last (PHP's `touch`). In a sandbox on Linux it's refused |
+| `fs.set_changed(path, time.now()) -> !` | Changes when the file says it changed last. In a sandbox on Linux it's refused |
 | `fs.link(target, path) -> !` | Creates a symbolic link at `path` that leads to `target`. A `target` that doesn't start with `/` is looked for from the link's own folder |
 | `fs.read_link(path) -> String!` | Where a link leads, as it's written in it |
 | `fs.real_path(path) -> String!` | The whole path from `/`, without links, `.` or `..`. It has to exist |
@@ -183,7 +183,7 @@ fn main() -> ! {
 |---|---|
 | `kind` | `fs.Regular` (an ordinary file, `"file"` as a text), `fs.Folder`, `fs.Link` (only from `link_info` and `entries`) or `fs.Other` (a socket, a device) |
 | `size` | In bytes |
-| `changed` | When it changed last, a [`time.Time`](#time-clock-dates-and-sleeping) in UTC |
+| `changed` | When it changed last, a [`time.Time`](#time-dates-durations-and-waiting) in UTC |
 | `permissions()` | As `chmod` writes them: `"644"`, `"755"`. `mode` has them as a number |
 | `owner`, `group` | The numbers of the user and the group it belongs to |
 | `same_file(other)` | Whether both are one file under two names. `disk` and `number` are what it compares |
@@ -217,7 +217,7 @@ The disk takes some milliseconds for each `sync` (about 5 on a Mac's), and other
 
 **gzip is built in.** `fs.open` and `fs.read` recognise gzip by its first bytes (not by the name), including files of several gzip parts such as the `bgzip` files used for sequencing data (`.fastq.gz`, `.vcf.gz`). The data's checksum is verified: a damaged file gives `its checksum doesn't match: the data is damaged`, and a cut-off one `the file ends too early (it is truncated)`, never silently wrong data. To write gzip, use [`gzip.compress`](#gzip) and `fs.write_bytes`. Zstandard, LZ4, Snappy and ZIP are [packages](packages.md).
 
-**Speed.** Reading is buffered (64 KB at a time) and line splitting uses the C library's fastest search. Counting the lines of a 204 MB FASTQ file takes 0.20 s plain and 0.47 s gzipped (36 MB) on an M-series Mac. A file operation keeps its thread busy while the disk answers (as in Go); other threads keep running the other processes.
+**Speed.** Reading is buffered (64 KB at a time) and line splitting uses the C library's fastest search. Counting the lines of a 204 MB FASTQ file takes 0.20 s plain and 0.47 s gzipped (36 MB) on an M-series Mac. A file operation keeps its thread busy while the disk answers; other threads keep running the other processes.
 
 ## `http`: an HTTP/1.1 server
 
@@ -249,7 +249,7 @@ fn main() -> ! {
 |---|---|
 | `http.serve(port: Int, handler: fn(http.Request) -> http.Response) -> !` | Listens on `port` (all interfaces) and calls `handler` for every request, until the program is asked to stop (then it shuts down gracefully and returns). It fails when it can't listen: `Unavailable` when another program already uses the port ("port 8080 is already in use"), `Forbidden` when this one may not use it. With `?`, the program says so and stops; with `catch e`, it can try another port. |
 | `http.serve_on(listener, 0, handler, shutdown, http.start_plain)` | Serves on a listener you opened yourself (`net.listen`), without TLS: `spawn` it in a test, and stop it with the process. |
-| `http.serve_with(port, handler, shutdown) -> !` | The same, choosing what a stop request does: `http.Graceful(seconds)` or `http.Immediate`. |
+| `http.serve_with(port, handler, shutdown) -> !` | The same, choosing what a stop request does (an `http.Shutdown`): `http.Graceful(seconds)` or `http.Immediate`. |
 | `http.serve_at(address, port, handler, shutdown) -> !` | `serve_with`, on one of this computer's addresses only: `http.serve_at("127.0.0.1", 8080, route, http.Graceful(30))` answers programs on this computer, such as nginx in front of it, and nobody else. |
 | `http.serve_tls(port, cert, key, handler) -> !` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used, it fails and says why (`the private key "key.pem" doesn't belong to the certificate "cert.pem"`). |
 | `http.serve_tls_with(port, cert, key, handler, shutdown) -> !` | `serve_tls`, choosing what a stop request does. |
@@ -276,7 +276,7 @@ They cover only waits for the client: a handler, and an answer it streams, take 
 
 ### Stopping: graceful shutdown
 
-When the server gets `SIGTERM` (from `kill`, Docker, Kubernetes or a system shutdown) or Ctrl+C, it shuts down the way Go's servers do:
+When the server gets `SIGTERM` (from `kill`, Docker, Kubernetes or a system shutdown) or Ctrl+C, it finishes what it began before it ends:
 
 1. It stops accepting connections at once, so a load balancer sends new clients elsewhere.
 2. Requests already in progress run to the end, and their answers say `Connection: close`. Idle keep-alive connections are simply closed.
@@ -325,7 +325,7 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `http.json(value)` | 200, `application/json`. `value` is any encodable value (see `json`). |
 | `http.text(body)` | 200, `text/plain; charset=utf-8` |
 | `http.html(body)` | 200, `text/html; charset=utf-8`. Only HTML the program wrote: a visitor's text goes through `http.escape` first ([why](attributes.md#text-that-is-code)) |
-| `http.escape(text)` | The text made safe inside HTML: `<`, `>`, `&` and both quotes become `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&#39;` (PHP's `htmlspecialchars`, Laravel's `e()`) |
+| `http.escape(text)` | The text made safe inside HTML: `<`, `>`, `&` and both quotes become `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&#39;` |
 | `http.bytes(data, content_type)` | 200 with binary data as the body (`Bytes`): an image, a download, gzipped or protobuf data. `http.bytes(gzip.compress(page.to_bytes()), "text/html").with_header("Content-Encoding", "gzip")` |
 | `res.status(code)` | The same response with another status code |
 | `res.with_header(name, value)` | The same response with an extra header |
@@ -618,10 +618,10 @@ fn main() {
 |---|---|
 | `tls.connect(host, port) -> tls.Conn!` | Connects and checks the server's certificate against the certificate authorities this computer trusts. |
 | `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
-| `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. Go calls this `NextProtos`. |
+| `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
 | `tls.listen_on(address, port, cert, key) -> tls.Listener!` | `listen`, on one of this computer's addresses only, like [`net.listen_on`](#net-tcp-and-udp). |
-| `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins, as in Go). A client offering only others is refused; one offering none gets in. |
+| `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins). A client offering only others is refused; one offering none gets in. |
 | `c.key_exchange() -> String` | How the connection's keys were agreed on: `"X25519MLKEM768"` (which [holds against quantum computers](#quantum-computers) too), `"X25519"`, `"P-256"` or `"P-384"`. `""` before the handshake: on a server, ask after the first read or write. |
 | `c.alpn() -> String` | The protocol ALPN agreed on (`"h2"`, `"http/1.1"`...), or `""` if none was (the other side doesn't do ALPN). |
 | `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
@@ -665,7 +665,7 @@ fn main() {
 
 The errors say what's wrong: only one of the certificate and key given, a file that can't be read, a key that doesn't belong to its certificate, or a handshake that took too long.
 
-**Which authorities "the system's" means.** On Linux, the distribution's bundle (`/etc/ssl/certs/...`). On macOS, the Keychain's trusted roots, the ones Safari uses, as Go does. `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` (a folder of them) replace them on both.
+**Which authorities "the system's" means.** On Linux, the distribution's bundle (`/etc/ssl/certs/...`). On macOS, the Keychain's trusted roots, the ones Safari uses. `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` (a folder of them) replace them on both.
 
 **The certificate is always checked**, and there is no way to turn that off. It must be for the name you connected to (or the IP address), unexpired, and signed by a trusted authority. When it isn't, the error says which:
 
@@ -759,7 +759,7 @@ fn main() -> ! {
 | `crypto.password_hash(password) -> String!` | Argon2id with OWASP's costs and a new 16-byte salt, as `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`. |
 | `crypto.password_hash_with(password, costs: crypto.Argon2) -> String!` | The same with other costs, or a secret. |
 | `crypto.password_verify(password, hash, costs) -> Bool` | Whether `password` is the one `hash` was made from, compared in constant time. The memory, passes and lanes come from `hash` (so hashes made with older costs still work); only `costs.secret` (and `costs.data`) are used. bcrypt hashes (`$2y$`, `$2b$`, `$2a$`: PHP's and Laravel's default) are checked too, with bcrypt's rules (only a password's first 72 bytes count), so the passwords a PHP app stored keep working after the move; `password_needs_rehash` then says to store an Argon2id hash. `false`, never a panic, for anything else: an `argon2i` hash, a damaged text, costs out of range. |
-| `crypto.password_needs_rehash(hash, costs) -> Bool` | Whether `hash` was made with other costs than `costs` (or isn't an Argon2id hash: a bcrypt one, say). After raising the costs, check it at each successful sign-in and store a new hash, as Laravel's `Hash::needsRehash` does. |
+| `crypto.password_needs_rehash(hash, costs) -> Bool` | Whether `hash` was made with other costs than `costs` (or isn't an Argon2id hash: a bcrypt one, say). After raising the costs, check it at each successful sign-in and store a new hash, |
 | `crypto.argon2id(password: Bytes, salt: Bytes, costs) -> Bytes!` | Argon2id itself: `costs.len` bytes. For deriving a key from a password; `salt` must be at least 8 bytes (16 random ones from `random_bytes` is right). |
 | `crypto.Argon2(memory_kib: 19456, passes: 2, lanes: 1, len: 32, secret, data)` | The costs, OWASP's by default. More memory is the better defence: raise it as far as the server allows (RFC 9106 suggests 64 MiB with 3 passes: `crypto.Argon2(memory_kib: 65536, passes: 3)`). `secret` is an optional key kept outside the database (a "pepper": a stolen table alone is then useless); `data` is optional associated data. |
 
@@ -793,7 +793,7 @@ Keys are PEM text: private keys as `-----BEGIN PRIVATE KEY-----` (PKCS#8, what O
 | `crypto.p256_sign(private_key, data) -> Bytes!` | The signature of `data`: `r` and `s`, 32 bytes each (64 in all), the form JWS (`ES256`) and WebAuthn's COSE keys use. `Invalid` when the key isn't a P-256 private key. |
 | `crypto.p256_sign_der(private_key, data) -> Bytes!` | The same signature in DER (ASN.1): what X.509, TLS, `openssl dgst -sign`, Java and most libraries use. |
 | `crypto.p256_verify(public_key, data, signature) -> Bool` | Whether the 64-byte `signature` signs `data` for `public_key` (PEM). `false`, never a panic, for a wrong key, data or signature, and anything malformed. |
-| `crypto.p256_verify_der(public_key, data, signature) -> Bool` | The same for a DER signature (WebAuthn assertions, X.509, OpenSSL). Only strict DER is accepted, as in Go: the same signature written in BER's longer forms is `false`. |
+| `crypto.p256_verify_der(public_key, data, signature) -> Bool` | The same for a DER signature (WebAuthn assertions, X.509, OpenSSL). Only strict DER is accepted: the same signature written in BER's longer forms is `false`. |
 | `crypto.p256_point(public_key) -> Bytes!` | The public point, uncompressed: `0x04`, then `x` and `y`, 32 bytes each (65 bytes). What WebCrypto's `raw` export and Web Push's keys are. |
 | `crypto.p256_from_point(point) -> String!` | A public key (PEM) from its point: 65 bytes uncompressed, or 33 compressed (`0x02` or `0x03`, then `x`). `Invalid` when it isn't a point on the curve. |
 | `crypto.p256_to_jwk(key) -> String!` | A key (private or public PEM) as a JSON Web Key (RFC 7517): `{"kty":"EC","crv":"P-256","x":"...","y":"..."}`, with `"d"` too for a private key. For a JWKS endpoint, publish only public ones. |
@@ -1106,7 +1106,7 @@ match read('{"port": "eighty", "hosts": ["a", 5]}') {
 }
 ```
 
-A text that isn't JSON says where it goes wrong: `the text isn't valid JSON: line 2, column 11`. If you know Laravel, `e.fields` is like `$validator->errors()`. With a default, `let s: Server = json.decode(text) ?? Server(80, [])` works in any function. Asking for the reasons costs nothing when the text is right: they are looked for only after it failed.
+A text that isn't JSON says where it goes wrong: `the text isn't valid JSON: line 2, column 11`. With a default, `let s: Server = json.decode(text) ?? Server(80, [])` works in any function. Asking for the reasons costs nothing when the text is right: they are looked for only after it failed.
 
 It doesn't fit when:
 
@@ -1213,7 +1213,7 @@ let seat = math.random_int(1, 180)
 - **Fast**: a few nanoseconds, no lock (each worker thread has its own generator, splitmix64).
 - **Not for secrets.** Its numbers can be predicted from earlier ones. For keys, tokens, session ids and passwords use `crypto.random_bytes(n)`, which always comes from the operating system's secure generator, seed or no seed.
 
-The same as Go's `math/rand` and Rust's `rand` (with PHP's `random_int` meaning for the range: both ends included).
+The numbers are quick and well spread, for games, samples and tests; for secrets, use `crypto`.
 
 ## `net`: TCP and UDP
 
@@ -1248,7 +1248,7 @@ fn main() {
 | `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. Port 0 takes any free one, and the listener's `port` says which: handy in tests. |
 | `net.listen_at(port) -> net.Listener!` | `listen`, saying why when it can't: `Unavailable` when another program uses the port, `Forbidden` when this one may not, `Invalid` when it isn't a port. |
 | `net.listen_on(address, port) -> net.Listener!` | `listen_at`, on one of this computer's addresses only: `"127.0.0.1"`, `"::1"` or `"localhost"` is for programs on this computer, `""` is every address. `Invalid` when it isn't an IP address, `Unavailable` when it isn't this computer's. |
-| `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. A name with several addresses (`localhost` is often `::1`, then `127.0.0.1`) has each tried in turn until one answers, as in Go and Rust. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). In [strict network mode](sandbox.md#strict-network-mode), a server that isn't listed is `Forbidden`. |
+| `net.connect(host, port) -> net.Conn!` | Connects to a server: a name (`example.com`) or an IP address. A name with several addresses (`localhost` is often `::1`, then `127.0.0.1`) has each tried in turn until one answers. The error says why it couldn't (`connection refused (nothing is listening on that port)`, `no such host`). In [strict network mode](sandbox.md#strict-network-mode), a server that isn't listed is `Forbidden`. |
 | `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `net.connect_public(host, port, ms: Int) -> net.Conn!` | `connect_within` for an address that came from a stranger: `Forbidden` when it leads to this computer, a private network or a cloud's own services (`169.254.169.254`), whatever its name says. The addresses that are checked are the ones it connects to. For HTTP: [`public_only`](http-client.md#an-address-from-a-stranger). |
 | `net.is_public(address) -> Bool` | Whether an IP address is one of the internet: `false` for `10.0.0.5`, `127.0.0.1`, `fc00::1`, reserved ones, and text that isn't an IP address. The package [ip](https://github.com/binx-packages/ip) says more about an address. |
@@ -1267,7 +1267,7 @@ fn main() {
 
 Every operation that can fail returns an optional, a result or a `Bool`, so a failure can't go unnoticed. Calls that would block park only the calling process; its thread meanwhile runs other processes.
 
-Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, as Go does, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). An answer too long for one packet (a name with dozens of addresses) is asked for again over TCP. On macOS it uses the system's.
+Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). An answer too long for one packet (a name with dozens of addresses) is asked for again over TCP. On macOS it uses the system's.
 
 ### Messages without a connection (UDP)
 
@@ -1364,7 +1364,7 @@ fn main() -> ! {
 }
 ```
 
-**Other processes run while one waits for the keyboard**, and several may read the same input: each line goes whole to one of them. If you know PHP: `io.read_line()` is `fgets(STDIN)`, `io.print_error` is `fwrite(STDERR, ...)`, and `io.ask` and `io.ask_secret` are Laravel's `$this->ask()` and `$this->secret()`.
+**Other processes run while one waits for the keyboard**, and several may read the same input: each line goes whole to one of them.
 
 | Function | Meaning |
 |---|---|
@@ -1477,7 +1477,7 @@ fn main() {
 
 They run where the program does, so the playground and `binx repl` can't use them.
 
-**Signals.** By default a `SIGTERM` or Ctrl+C ends a BinX program at once, as in C, Rust and Go. To finish your work first, like Laravel's queue workers do, listen for them:
+**Signals.** By default a `SIGTERM` or Ctrl+C ends a BinX program at once. To finish your work first, listen for them:
 
 ```
 import os
@@ -1522,7 +1522,7 @@ fn main() -> ! {
 }
 ```
 
-Like Laravel's `Process`, Go's `os/exec` and Rust's `std::process::Command`. Build the command step by step, then `run()` it:
+Build the command step by step, then `run()` it:
 
 ```binx
 let sent = command.new("sendmail")
@@ -1546,14 +1546,14 @@ The program gets its three standard files and nothing else that's open here: no 
 | `.args(list)`, `.arg(a)` | Its arguments, added in order |
 | `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
 | `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
-| `.output_limit(bytes)` | The most it may write, on its output and on its errors each: 64 MB when this isn't called. A program that writes more is stopped and the run fails with `Failed`, so it can't fill this one's memory |
+| `.output_limit(bytes)` | The most it may write, on its output and on its errors each: 64 MB (`command.OUTPUT_LIMIT`) when this isn't called. A program that writes more is stopped and the run fails with `Failed`, so it can't fill this one's memory |
 | `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name) |
 | `.clean_env()` | Only the variables given with `env`, none of this program's own |
 | `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |
 | `.run() -> Output!` | Runs it to the end |
 | `.start() -> Running!` | Starts it, and gives it back while it runs |
 
-**Any exit code is an `Output`**, not a failure (as in Laravel): many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now, `Invalid` when its name, an argument, a variable or its folder has a zero byte, where the system would cut it short), or runs past its time limit.
+**Any exit code is an `Output`**, not a failure: many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now, `Invalid` when its name, an argument, a variable or its folder has a zero byte, where the system would cut it short), or runs past its time limit.
 
 | `Output` | |
 |---|---|
@@ -1627,7 +1627,7 @@ match worker.wait() {
 
 **Process values: what follows the work**
 
-A process can hold a few named values (a request id, a trace, the user it works for). Every process it starts gets a copy, so the value follows the work without being passed to each function, like Go's `context` or Java's `ScopedValue`, but with nothing to thread through your code.
+A process can hold a few named values (a request id, a trace, the user it works for). Every process it starts gets a copy, so the value follows the work without being passed to each function, and there's nothing to thread through your code.
 
 ```
 fn handle(req: http.Request) -> http.Response {
@@ -1910,7 +1910,7 @@ let flight = time.parse("2026-12-17T09:30:00-05:00")?
 if started.since().in_seconds() > 5 { print("slow") }
 ```
 
-A `time.Time` is a moment (the field `t.ns`: nanoseconds since 1970 UTC, from 1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z, as in Go) plus where it's seen from:
+A `time.Time` is a moment (the field `t.ns`: nanoseconds since 1970 UTC, from 1677-09-21T00:12:43.145224192Z to 2262-04-11T23:47:16.854775807Z) plus where it's seen from:
 - **UTC**, the default: `time.now()`, `time.date(...)`;
 - **a fixed offset**, kept from text like `2026-12-17T09:30:00-05:00` (`t.offset` is in seconds east of UTC);
 - **a named zone**, like `America/Montreal`, whose offset follows daylight saving time by itself.
@@ -1921,7 +1921,7 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 
 | Function or method | Gives |
 |---|---|
-| `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database Go, PHP and Linux use): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Capitals don't matter (`"america/sao_paulo"` works, as in PHP), and `zone_name()` gives the official spelling, `America/Sao_Paulo`, on every system. Editors complete the names inside the quotes and warn about one your computer doesn't have. Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
+| `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Capitals don't matter (`"america/sao_paulo"` works, as in PHP), and `zone_name()` gives the official spelling, `America/Sao_Paulo`, on every system. Editors complete the names inside the quotes and warn about one your computer doesn't have. Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
 | `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset |
 | `z.now_in()`, `z.today_in()` | Now, or midnight today, in a zone |
 | `z.date_in(y, m, d)`, `z.date_time_in(y, m, d, h, min, s)` | The first moment of a day, or a local date and time, in a zone: `montreal.date_time_in(2026, 12, 17, 9, 30, 0)` |
@@ -1990,12 +1990,12 @@ What to take from it:
 2. **A `Time` is one moment.** `f.departs.add_minutes(590)` is the same instant wherever it's seen from; `.in_zone(sao_paulo)` only changes how it reads (09:55 in São Paulo is 12:55 UTC). Comparisons (`before`, `same`) and `between` use the moment, so a Montreal time and a São Paulo time compare correctly.
 3. **Calendar days and hours aren't the same thing.** On the night the clocks go back, `add_days(1)` keeps the time of day (12:00 to 12:00, 25 hours later), and `add(time.hours(24))` adds exactly 24 hours (11:00). Use `add_days`, `add_months` and the `next_*` helpers for calendar steps, and `add`/`add_hours` for durations.
 4. **The abbreviation is the zone's own.** `z` shows what the zone files call it: `EST`/`EDT` for Montreal, `-03` for São Paulo (Brazil has no official abbreviation, so the database writes the offset). Use `Z` (`-03:00`) when you want a number every time.
-5. **Text keeps its offset.** `time.parse("...-05:00")` gives a Time at -05:00 (as Go does); JSON writes it back with that offset. Call `.utc()` or `.in_zone(z)` to see it from somewhere else.
+5. **Text keeps its offset.** `time.parse("...-05:00")` gives a Time at -05:00; JSON writes it back with that offset. Call `.utc()` or `.in_zone(z)` to see it from somewhere else.
 6. **Store moments in UTC, show them in the user's zone.** Save `t.utc().iso()` (or `t.unix_ms()`) in the database, keep each user's zone name (`"America/Montreal"`) next to their profile, and convert when showing: `stored.in_zone(user_zone)`.
 
 **Zone names**
 
-- They're the IANA names every system uses (Linux, macOS, PHP, Go, Java, JavaScript): `Continent/City`, like `America/Montreal`, `America/Sao_Paulo`, `Europe/Paris`, `Asia/Kolkata`, plus `UTC`. `binx` reads the operating system's copy, so a server follows its own `tzdata` updates; PHP uses a copy built into PHP instead.
+- They're the IANA names every system uses: `Continent/City`, like `America/Montreal`, `America/Sao_Paulo`, `Europe/Paris`, `Asia/Kolkata`, plus `UTC`. `binx` reads the operating system's copy, so a server follows its own `tzdata` updates.
 - Capitals don't matter: `"america/sao_paulo"` works and `zone_name()` gives `America/Sao_Paulo`, the same on macOS (whose file names ignore capitals) and Linux (whose don't).
 - Some names are old aliases: `America/Montreal` points to `America/Toronto` (the same rules since 1970), and `US/Eastern`, `Brazil/East` or `Canada/Eastern` still work on most systems. Newer Linux distributions can move old aliases to a separate package (Debian's `tzdata-legacy`), so prefer the main name (`America/Toronto`) for a server you don't control.
 - Editors complete the names inside the quotes from your computer's list, and warn about one it doesn't have, with the closest names ("did you mean \"America/Montreal\"?"). See [Editors and autocomplete](editors.md#time-zone-names).
@@ -2026,11 +2026,11 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 |---|---|
 | `time.now() -> Time` | The computer's clock |
 | `time.date(y, m, d)` | Midnight UTC of that day: `time.date(2026, 12, 17)` (`z.date_in(y, m, d)` for a zone) |
-| `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over, as in Go: month 13 is January of the next year, day 0 the last day of the month before |
+| `time.date_time(y, m, d, h, min, s)` | That moment in UTC. Values past their range carry over: month 13 is January of the next year, day 0 the last day of the month before |
 | `time.parse_date(y, m, d)` / `time.parse_date_time(y, m, d, h, min, s)` | The same for numbers from outside (a form, a file): fails with `Invalid` for a date that isn't in the calendar (February 30, month 13) or that no time can hold, where the ones above carry over, and stop the program. In a zone: `z.parse_date_time_in(y, m, d, h, min, s)` |
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
 | `time.parse_unix(seconds)` / `time.parse_unix_ms(ms)` | The same for a number from outside (a request, a file, a table): fails with `Invalid` when no time can hold it, where `from_unix` stops the program |
-| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`, `1850-01-01T00:00:00-05:17:32`. The offset is kept, as in Go (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
+| `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`, `1850-01-01T00:00:00-05:17:32`. The offset is kept (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
 | `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970. Outside the range above: `Invalid` |
 
 **Reading a Time**
@@ -2039,7 +2039,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 |---|---|
 | `t.year()`, `t.month()` (1–12), `t.day()` (1–31) | The date |
 | `t.hour()`, `t.minute()`, `t.second()`, `t.nanosecond()` | The time of day |
-| `t.weekday()` | 1 for Monday to 7 for Sunday (ISO 8601, PHP's `N`) |
+| `t.weekday()` | 1 for Monday to 7 for Sunday (ISO 8601) |
 | `t.year_day()` | 1 for January 1st, up to 366 |
 | `t.month_name()`, `t.weekday_name()` | `"December"`, `"Thursday"` |
 | `t.unix()`, `t.unix_ms()` | Seconds or milliseconds since 1970 |
@@ -2054,11 +2054,11 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `t.add(d)`, `t.subtract(d)` | Plus or minus a Duration |
 | `t.add_seconds(n)`, `add_minutes`, `add_hours` | Plus `n` of them, exactly (negative goes back) |
 | `t.add_days(n)` | `n` calendar days later, at the same time of day (in a zone, across a daylight saving change too) |
-| `t.add_months(n)`, `t.add_years(n)`, `t.add_date(years, months, days)` | Calendar arithmetic. A day past the month's end carries over, as in Go and PHP: January 31 plus a month is March 3 (March 2 in a leap year) |
+| `t.add_months(n)`, `t.add_years(n)`, `t.add_date(years, months, days)` | Calendar arithmetic. A day past the month's end carries over: January 31 plus a month is March 3 (March 2 in a leap year) |
 | `t.start_of_day()`, `t.start_of_month()` | The first moment of that day, or of the month, where `t` is seen from: midnight, unless the clocks skipped it |
 | `t.truncate(d)` | Rounded down to a multiple of `d`: `t.truncate(time.minutes(15))` |
 
-**Laravel-style helpers**, like Carbon's (every one gives what Carbon 3 gives for the same dates; the tests check it). They work where `t` is seen from: for a Time in Montreal's zone, `is_today()` means today in Montreal.
+**Helpers that read like speech** (the tests compare each one with Carbon 3, on the same dates). They work where `t` is seen from: for a Time in Montreal's zone, `is_today()` means today in Montreal.
 
 | Kind | Functions and methods |
 |---|---|
@@ -2071,7 +2071,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | For people | `t.ago()`: `"3 hours ago"`, `"2 days from now"`, `"0 seconds ago"`; `t.relative_to(u)` measures from `u` instead of now |
 | Month lengths | `t.days_in_its_month()`, and `time.days_in_month(year, month)`, `time.is_leap_year(year)` |
 
-`next_month()` and `next_year()` stay in the month they reach: January 31 gives February 28, and February 29 gives February 28 the year after (Carbon's `addMonthNoOverflow`). `add_months(1)` carries over instead, as Go and PHP do: January 31 gives March 3. `add_months_no_overflow(n)` is the first kind for any `n`.
+`next_month()` and `next_year()` stay in the month they reach: January 31 gives February 28, and February 29 gives February 28 the year after. `add_months(1)` carries over instead: January 31 gives March 3. `add_months_no_overflow(n)` is the first kind for any `n`.
 
 **Durations**
 
@@ -2083,7 +2083,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `d.in_ms()`, `in_seconds()`, `in_minutes()`, `in_hours()`, `in_days()` | Whole units, toward zero |
 | `d.exact_seconds()` | A Float with the fraction: `1.5` |
 | `d.plus(e)`, `d.times(n)` | Sums and multiples |
-| `d.text()` | As Go writes it: `1h30m0s`, `2.5s`, `350ms` |
+| `d.text()` | A short text: `1h30m0s`, `2.5s`, `350ms` |
 
 **Layout tokens** for `format` and `parse_format`:
 
@@ -2098,9 +2098,9 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `Z` / `ZZ` | `-05:00` / `-0500` | `z` | `EST`, the zone's abbreviation |
 | `[text]` | `text`, as written | | |
 
-Anything else is copied. Put words in brackets so their letters aren't read as tokens: `"D MMMM [at] HH:mm"` gives `17 December at 14:30`. (These are the tokens of Moment.js, Day.js and Carbon's `isoFormat`; Go's `"2006-01-02"` becomes `"YYYY-MM-DD"`, PHP's `"Y-m-d H:i:s"` becomes `"YYYY-MM-DD HH:mm:ss"`.)
+Anything else is copied. Put words in brackets so their letters aren't read as tokens: `"D MMMM [at] HH:mm"` gives `17 December at 14:30`. (The tokens are those of Moment.js and Day.js.)
 
-**In JSON,** a `time.Time` field is written as `t.iso()` writes it, with its offset (`"2026-12-17T09:30:00-05:00"`), and read from any text `time.parse` accepts, keeping its offset, as Go and JavaScript do. Text that isn't a date, or a date outside the range above, makes `json.decode` give `none`.
+**In JSON,** a `time.Time` field is written as `t.iso()` writes it, with its offset (`"2026-12-17T09:30:00-05:00"`), and read from any text `time.parse` accepts, keeping its offset. Text that isn't a date, or a date outside the range above, makes `json.decode` give `none`.
 
 **Outside the range,** reading text gives a failure, as above. Building a time from numbers (`time.date(1608, 7, 3)`, or `add_years` past 2262) stops the program with the message `1608-07-03 is outside the times BinX can hold (1677-09-21 to 2262-04-11)`, since a constructor has no failure to return. For older or later dates, keep the year, month and day as numbers or text.
 

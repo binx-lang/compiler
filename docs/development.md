@@ -59,6 +59,7 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `bench/compare/` | Concurrency benchmarks (a million processes, and the JSON server) against Go, Rust, Erlang and Elixir. |
 | `docs/` | This documentation. The website renders it. |
 | `CHANGELOG.md`, `IDEAS.md`, `SECURITY.md` | What changed, ideas not on the roadmap yet, and how to report a vulnerability. |
+| `docs/roadmap.md` | Being built now, next and later: one line each, no numbers. What's finished leaves the lists. |
 
 ## Building and testing
 
@@ -182,6 +183,7 @@ Most uncovered lines are error paths. The cheapest way to cover one is an exampl
 ## Conventions
 
 - **Error messages are part of the language.** Say what's wrong in plain words, point at the exact span, and add a `.help(...)` with the fix. Anticipate habits from PHP and other languages.
+- **BinX's texts stand on their own.** Say what a thing does, and show it; never begin with what it resembles. Another language may be named when it's a fact (a benchmark, a format, a program the tests compare with), or once, to credit an idea. What helps people who come from PHP goes in [their guide](from-php.md). `tests/voice.rs` refuses a page whose title or first paragraph names another language.
 - **Every feature gets an example** in `examples/`, run by `cargo test`.
 - **Safety first.** A new optimization must keep every check that it can't *prove* unnecessary, and must never change a program's output. Run the tests in both modes, and the leak checks.
 - **Measure, don't guess.** Performance changes come with before and after numbers from `bench/`.

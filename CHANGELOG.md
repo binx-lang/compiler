@@ -12,6 +12,13 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 - **Fixed: a program that had every file number in use could end by itself**, with "cannot create epoll" or "cannot start a timer": when it was quicker than BinX's own start, and on Linux when it slept for the first time. BinX now makes what it needs before the program begins.
 
+### The docs
+
+- **A shorter roadmap:** [what's being built, what's next and what comes later](docs/roadmap.md), one line each, apart from what's already here.
+- **Nothing public without its docs:** a test compares every function, type and constant of the standard library with these pages.
+- **Setting up an editor, step by step:** [Editors and autocomplete](docs/editors.md#setting-it-up) now has every step for VS Code, Cursor, the JetBrains IDEs, Sublime Text, Neovim and Helix, and says what each one shows. It used to say that Zed takes a language server from its settings: it needs an extension of its own, which BinX doesn't have yet.
+- **Every page says what BinX does, without leaning on other languages.** The comparisons that help people who know PHP or Laravel are together in [their guide](docs/from-php.md).
+
 ### Faster encryption
 
 - **HTTPS and `crypto.aes256_gcm_seal` encrypt up to 5 times faster** ([docs](docs/stdlib.md#encrypting), [how](runtime/aead/README.md)): AES-GCM and ChaCha20-Poly1305 use what the processor has, with BoringSSL's assembler. On an Apple M1, 64 KB sealed with AES-256-GCM goes from 1.1 GB a second to 5.7.

@@ -115,7 +115,7 @@ What it answers:
 | `{"email": "ana@example.com", "password": "short"}` | `422` `{"error":"check the form","fields":{"password":"at least 12 characters"}}` |
 | `{"email": "' or '1' = '1", "password": "poutine-in-montreal"}` | `200`, and that odd text is stored as an email, nothing more |
 
-If you know Laravel, `Invalid(...)` with fields is what a failed validation gives you.
+`Invalid(...)` with fields is also what a form that isn't right gives you.
 
 **Searching in what they sent can't be made slow:** `find`, `contains`, `split` and `replace` take time for the length of the text, even when both the text and the word were made to be the worst there is.
 
@@ -156,7 +156,7 @@ The `;` is just a character.
 http.html("<h1>Hello {http.escape(name)}</h1>")
 ```
 
-It's Laravel's `e()`. For whole pages, the [`template`](https://github.com/binx-packages/template) package escapes by itself, as Blade's `{{ }}` does. Inside a tag, always put quotes around the value: `<a title="{http.escape(name)}">`. Never put a visitor's text inside `<script>` or a link's address: escaping doesn't help there.
+For whole pages, the [`template`](https://github.com/binx-packages/template) package escapes by itself. Inside a tag, always put quotes around the value: `<a title="{http.escape(name)}">`. Never put a visitor's text inside `<script>` or a link's address: escaping doesn't help there.
 
 ## 3. Keep secrets out of logs
 
@@ -179,7 +179,7 @@ new customer: {"email":"ana@example.com","password":"[hidden]"}
 
 Code that reads `form.password` on purpose still gets the real value. A whole type can be marked too, so an API key stays hidden wherever it goes: see [Hiding secrets](language.md#hiding-secrets-sensitive).
 
-**Passwords** are stored with `crypto.password_hash`. It uses Argon2id, OWASP's first choice, with a new salt each time. `crypto.password_verify` also reads the bcrypt hashes that PHP and Laravel made, so your users keep their passwords when you move. See [Passwords](stdlib.md#passwords-argon2id).
+**Passwords** are stored with `crypto.password_hash`. It uses Argon2id, OWASP's first choice, with a new salt each time. `crypto.password_verify` also reads the bcrypt hashes that other systems made, so your users keep their passwords when you move. See [Passwords](stdlib.md#passwords-argon2id).
 
 **Webhooks and tokens.** Compare secrets with `crypto.equal`, never `==`: a normal comparison stops at the first difference, and that timing can be measured.
 

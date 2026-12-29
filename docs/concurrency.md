@@ -1,6 +1,6 @@
 # Concurrency
 
-BinX runs code in **lightweight processes**, in the spirit of Erlang and Go. A process is far cheaper than an operating-system thread: a million of them fit in about 353 MB. You write ordinary code that looks blocking, and there's no `async`/`await`.
+BinX runs code in **lightweight processes**, each isolated from the others. A process is far cheaper than an operating-system thread: a million of them fit in about 353 MB. You write ordinary code that looks blocking, and there's no `async`/`await`.
 
 ## Starting processes
 
@@ -138,11 +138,11 @@ let price = prices.receive_within(200).value() ?? 0
 - A message that arrives just as the time runs out is never lost: either `receive_within` returns it, or it stays in the channel for the next `receive`. A test races thousands of them to check.
 - `0` (or less) takes only what's already there, without waiting.
 - On a closed and empty channel, `receive_within` answers `Closed` at once. Messages sent before the close still come first.
-- All these waits, and `time.sleep`, share one timer in the runtime (as in Go), not one per wait: 200,000 sleeping processes take a quarter of a second, and a server can put a limit on every read.
+- All these waits, and `time.sleep`, share one timer in the runtime, not one per wait: 200,000 sleeping processes take a quarter of a second, and a server can put a limit on every read.
 
 ## Channels with a size: a slow reader slows the writer
 
-On `channel()`, a writer faster than its reader makes messages pile up, and with enough of them the program runs out of memory. That is Erlang's best-known weak spot: a process's mailbox has no limit. Give the channel a size and the writer waits instead:
+On `channel()`, a writer faster than its reader makes messages pile up, and with enough of them the program runs out of memory. Give the channel a size and the writer waits instead:
 
 ```
 let jobs: Channel[Order] = channel(1000)   // at most 1000 waiting
@@ -195,7 +195,7 @@ fn main() {
 process stopped: it used more than 256 MB, its memory limit
 ```
 
-- The size has its unit: `"64 MB"`, `"512 KB"`, `"2 GB"`, `"100 B"`, in any case, with or without a space; `"64M"` works too (as PHP writes it). Anything else stops the program with a message saying what to write.
+- The size has its unit: `"64 MB"`, `"512 KB"`, `"2 GB"`, `"100 B"`, in any case, with or without a space; `"64M"` works too. Anything else stops the program with a message saying what to write.
 - A process over its limit stops as [`stop`](#stopping-a-process) stops it, at its next function call or loop turn, with the reason `it used more than 256 MB, its memory limit`. `wait()` gives `Stopped(reason)`. Going over a limit is a fault, not a decision, so [a supervisor restarts it](#supervisors-restart-what-crashes), like a child that crashed. When `main` goes over its limit, the program ends with exit code 101.
 - The limit is inherited: processes started after `limit_memory` get the same one. A process can call `limit_memory` itself for a different size (a report worker that needs `"2 GB"`).
 - There's no limit unless you set one: any default would be wrong for some program.
@@ -293,7 +293,7 @@ fn import_all(files: List[String]) {
 }
 ```
 
-Start 10,000 processes there, and at most 4 run at the same moment; the others take turns. The web server beside it keeps the other cores. It's like the number of workers of a Laravel queue, for any part of the program.
+Start 10,000 processes there, and at most 4 run at the same moment; the others take turns. The web server beside it keeps the other cores.
 
 - **A process that waits doesn't count.** While one waits for a message, the network or a timer, another one runs in its place. (Work inside C code, such as a big file being read, does count.)
 - **`os.cores()` gives the limit** to the processes that have one, so code that splits a job into one part per core makes 4 parts.
@@ -313,7 +313,7 @@ The program then starts with 4 worker threads, `main` included. The environment 
 
 ## Crashes stay inside their process
 
-When a process panics (overflow, a bad index, division by zero, a bad string slice, stack overflow), only that process stops, as in Erlang:
+When a process panics (overflow, a bad index, division by zero, a bad string slice, stack overflow), only that process stops:
 
 ```
 panic: list index out of bounds: the index is 7, but the list has 5 items (indexes 0 to 4) (at server.bx:42)
@@ -346,7 +346,7 @@ A panic in `main` ends the whole program with exit status 101.
 
 ## Knowing when a process ends, and why
 
-`spawn` used as a value gives a `Process`. The [`process`](stdlib.md#process-know-when-processes-end-and-restart-them) module waits for it, or watches it (a monitor, as in Erlang):
+`spawn` used as a value gives a `Process`. The [`process`](stdlib.md#process-know-when-processes-end-and-restart-them) module waits for it, or watches it (a monitor):
 
 ```
 import process
@@ -407,7 +407,7 @@ fn main() {
 
 ## Links: processes that live and die together
 
-`process.link(p)` links the current process with `p`, as Erlang's links do: if either crashes or is stopped, the other is stopped too, with the reason (`a linked process crashed: ...`). A process that finishes normally doesn't stop the other. Use it for processes that only make sense together, like a connection and the process writing to it.
+`process.link(p)` links the current process with `p`: if either crashes or is stopped, the other is stopped too, with the reason (`a linked process crashed: ...`). A process that finishes normally doesn't stop the other. Use it for processes that only make sense together, like a connection and the process writing to it.
 
 If `main` is stopped through a link, the program ends with exit status 101 and the reason:
 
@@ -417,7 +417,7 @@ stopped: a linked process crashed: list index out of bounds: ... (at server.bx:4
 
 ## Supervisors: restart what crashes
 
-"Let it crash" works because someone notices and restarts. `process.supervise` does that, as an Erlang supervisor does:
+"Let it crash" works because someone notices and restarts. `process.supervise` does that (supervision is an idea that Erlang proved, over decades of telephone networks):
 
 ```
 import process
@@ -464,7 +464,7 @@ fn watchdog(alarms: Channel[String]) {
 | `Normal` | The default. Processes take turns, each for up to 10 ms at a time. |
 | `Low` | When nothing more urgent waits, and also after every 8 turns of normal processes, so it's slowed down but never stopped: logs, reports, clean-up. |
 
-- **Keep high-priority work short.** A high-priority process that never waits keeps the others from running, as in Erlang. Do the urgent part at high priority, and hand the rest to a normal process.
+- **Keep high-priority work short.** A high-priority process that never waits keeps the others from running. Do the urgent part at high priority, and hand the rest to a normal process.
 - **It's per process.** Processes it starts begin at `Normal`. Each one chooses for itself, usually as its first line.
 - **What it's not:** a hard real-time guarantee. BinX runs on Linux and macOS, whose own schedulers decide when its threads run. Priorities decide the order among BinX's processes; for microsecond deadlines on dedicated hardware, see [real-time](critical-systems.md#real-time).
 
@@ -505,7 +505,7 @@ mail.send(Email("ana@example.com", "Bienvenue"))
 ```
 
 - The first call makes the channel; every later call, from any process, gets the same one. It lasts as long as the program.
-- A restarted mailer asks for its inbox again and gets the same channel, **with every message sent while it was down still in it**. (In Erlang, messages sent to a name while its process is down are lost.)
+- A restarted mailer asks for its inbox again and gets the same channel, **with every message sent while it was down still in it**.
 - Everyone using a name must agree on what it carries: the type comes from where you keep it (`let inbox: Channel[Email] = ...`), and asking for `"mailer"` as a `Channel[String]` somewhere else stops that process with `the channel named "mailer" carries another type of message`.
 
 **Process names**, to find a process itself (to watch it, wait for it, or stop it):
@@ -597,7 +597,7 @@ fn log(message: String) {
 - **A copy, not a shared value.** A change (`put`, `remove`) is seen by the process that makes it and the processes it starts afterwards, never by the one that started it or by processes already running. Nothing is shared, so nothing needs a lock.
 - **Restarts:** `p.restart()` starts the new process with the values of the one restarting it (usually a supervisor), like any `spawn`.
 - **Cost:** none for a program that never calls `process.put`; otherwise each `spawn` copies the values, so keep them few and short (ids, not documents).
-- It's what Go's `context.Context` and Java's `ScopedValue` carry, without a parameter on every function. The [`observe` package](https://github.com/binx-packages/observe) uses it to carry an OpenTelemetry trace through every process a request starts.
+- No function needs a parameter for it. The [`observe` package](https://github.com/binx-packages/observe) uses it to carry an OpenTelemetry trace through every process a request starts.
 
 `process.get(name) -> String?`, `process.remove(name)` and `process.values()` (each with `name` and `value`) read and change them; see [the reference](stdlib.md#process-know-when-processes-end-and-restart-them).
 
@@ -629,8 +629,8 @@ The opposite can't be your program's fault: processes are ready to run, and none
 - **M:N scheduling.** BinX starts one worker thread per CPU core (change this with `BINX_WORKERS`; see [cli.md](cli.md)) and spreads processes across them. Each worker has its own run queue. An idle worker steals up to 64 processes from a busy one. A process that wakes another one keeps it on its own worker, since most of the time it soon waits itself, and that costs no system call. If it computes on instead, a free core takes the waiting one, 0.04 ms later on an Apple M1: an idle worker looks for such work while others are busy, and a process that did this before gets help at once. A queue gets a second core once its last process would wait 0.2 ms: many tiny requests stay together, which is faster than passing them around, and longer work spreads out. A core that spends a third of its time or more in line for one channel stops taking more of that work, and rests for half a millisecond: a crowd on one channel is served faster by two cores than by eight.
 - **Small, growable stacks.** A process is a record of 96 bytes. It gets a stack, of 256 bytes, when it first runs: one that's still waiting for its first turn doesn't need it, and by then a finished process has often left its own to use again. Every function checks for stack room on entry with two instructions. When the stack runs out, it's moved to a block twice as large. BinX has no pointers into the stack, so moving is always safe. A stack can grow up to 1 GB; past that the process stops with `stack overflow (is there a function that calls itself forever?)`.
 - **Preemption without counters.** A monitor thread checks the workers every 10 ms. When one process has run for a whole time slice, the monitor lowers that worker's stack limit. The process's next function call or loop turn then fails the stack check it was already doing and yields. A busy loop can't freeze the other processes, and normal code pays nothing extra.
-- **Compute functions on their own stack.** Functions that only compute (numbers, true/false and lists of them) are compiled by LLVM, the optimizer behind C's clang and Rust. LLVM code can't have its stack moved, so a process calling one switches to a large, fixed compute stack: 16 MB of address space, of which only the pages actually used take memory. Those functions check the time slice every 4,096 loop turns and on entry to recursive functions, so they stay preemptible too.
-- **`--no-preempt`.** Turns time slicing off for the whole program: processes switch only when they wait or finish, like Rust's tokio. See [cli.md](cli.md).
+- **Compute functions on their own stack.** Functions that only compute (numbers, true/false and lists of them) are compiled by LLVM, the optimizer. LLVM code can't have its stack moved, so a process calling one switches to a large, fixed compute stack: 16 MB of address space, of which only the pages actually used take memory. Those functions check the time slice every 4,096 loop turns and on entry to recursive functions, so they stay preemptible too.
+- **`--no-preempt`.** Turns time slicing off for the whole program: processes switch only when they wait or finish. See [cli.md](cli.md).
 - **I/O with kqueue (macOS) or epoll (Linux).** Each worker waits on its own network events and timers, so there's no single shared I/O queue to fight over.
 - **Memory without atomics.** A process's values are only ever touched by one thread at a time, so reference counting uses plain, cheap instructions. Channels and Process handles are the only shared objects.
 - **Memory per process for free.** Each worker thread counts the bytes it allocates and frees, with one addition next to work the allocator does anyway. When a process's turn ends, the difference goes to that process. The limit is checked only when the allocator takes new memory, never on memory it reuses. Measured side by side with and without it: the same time and memory for a million processes, about 150,000 requests per second for the JSON web server, the same both ways.

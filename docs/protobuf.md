@@ -101,7 +101,7 @@ A mistake in a `.proto` file stops binx with the file, the line and the column, 
 | proto2 `group` | a type like a message, written as a group on the wire |
 | a field named like a BinX word (`type`, `match`) | the word with `_` after it: `type_` |
 
-**Numbers.** Every whole-number type (`int32`, `int64`, `uint32`, `uint64`, `sint32`, `sint64`, `fixed32`, `fixed64`, `sfixed32`, `sfixed64`) is an `Int`, and `float` and `double` are `Float`. A `uint64` above 9,223,372,036,854,775,807 reads as a negative `Int` with the same bits, as in Java.
+**Numbers.** Every whole-number type (`int32`, `int64`, `uint32`, `uint64`, `sint32`, `sint64`, `fixed32`, `fixed64`, `sfixed32`, `sfixed64`) is an `Int`, and `float` and `double` are `Float`. A `uint64` above 9,223,372,036,854,775,807 reads as a negative `Int` with the same bits.
 
 **Every field has a default**, so a message is built by name with only what it needs: `order_pb.Order(city: "Laval")`. See [default values](language.md#default-values).
 
@@ -131,7 +131,7 @@ A message from outside the program (the network, a file) can't make the program 
 
 Protobuf is made so that programs built from different versions of a `.proto` file still talk:
 
-- **Unknown fields are kept.** A field the program's `.proto` file doesn't have is kept in `unknown_fields` and written back by `encode()`, byte for byte. A service can read a message, change one field and pass it on without losing what a newer service added. (Rust's prost drops them; BinX keeps them, like Go and Java.)
+- **Unknown fields are kept.** A field the program's `.proto` file doesn't have is kept in `unknown_fields` and written back by `encode()`, byte for byte. A service can read a message, change one field and pass it on without losing what a newer service added.
 - **Unknown enum numbers are kept**, as `...Unlisted(number)` (proto3), or as unknown fields for proto2's closed enums, as the spec says.
 - **Fields at their default aren't written** in proto3 (0, `""`, `false`, an empty list), so adding a field costs nothing to messages that don't use it.
 

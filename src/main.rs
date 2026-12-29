@@ -360,9 +360,9 @@ fn reserved_diag(u: &edition::Use, ed: &str, to: &str) -> diag::Diag {
         u.span,
     );
     if u.manual {
-        let (_, what, from) = edition::reserved(u.word).expect("reserved");
+        let (_, what) = edition::reserved(u.word).expect("reserved");
         d.help(format!(
-            "edition {ed} keeps `{}` for a feature to come ({what}, as in {from}); this module's file is named after it: rename the file (for example to `{to}.bx`) and its imports",
+            "edition {ed} keeps `{}` for a feature to come ({what}); this module's file is named after it: rename the file (for example to `{to}.bx`) and its imports",
             u.word
         ))
     } else {
