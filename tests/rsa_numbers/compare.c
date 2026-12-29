@@ -1,5 +1,5 @@
-// runtime/rsa against Mbed TLS: both ways of doing the private operation give the same,
-// with new keys each time, with numbers at the edges, and with primes at the edges, where a
+// runtime/rsa against Mbed TLS's plain powers: the same answers for both operations, with
+// new keys each time, with numbers at the edges, and with primes at the edges, where a
 // lost carry hides. And what isn't sound is refused, with nothing given out.
 //
 //     compare ROUNDS SEED
@@ -13,6 +13,7 @@
 #include "mbedtls/bignum.h"
 #include "mbedtls/rsa.h"
 
+int bx_rsa_public(const mbedtls_rsa_context *rsa, const unsigned char *in, unsigned char *out);
 int bx_rsa_private(const mbedtls_rsa_context *rsa, const unsigned char *in, unsigned char *out);
 
 static uint64_t state;
@@ -32,6 +33,107 @@ static int any(void *no, unsigned char *out, size_t n) {
 #define OK(x) MUST((x) == 0)
 static char where[80];
 
+// ================================================================ the public operation
+
+// x^e mod n, for every n and e that is allowed.
+static void public_one(const mbedtls_rsa_context *k, const mbedtls_mpi *x) {
+    unsigned char in[512], out[512], want[512];
+    mbedtls_mpi m, w;
+    mbedtls_mpi_init(&m);
+    mbedtls_mpi_init(&w);
+    OK(mbedtls_mpi_mod_mpi(&m, x, &k->N));
+    OK(mbedtls_mpi_write_binary(&m, in, k->len));
+    OK(mbedtls_mpi_exp_mod(&w, &m, &k->E, &k->N, NULL));
+    OK(mbedtls_mpi_write_binary(&w, want, k->len));
+    MUST(bx_rsa_public(k, in, out) == 1);
+    OK(memcmp(out, want, k->len));
+    // The same place for both, as Mbed TLS allows.
+    MUST(bx_rsa_public(k, in, in) == 1);
+    OK(memcmp(in, want, k->len));
+    mbedtls_mpi_free(&m);
+    mbedtls_mpi_free(&w);
+}
+
+static void public_refused(const mbedtls_rsa_context *k, int fill) {
+    unsigned char in[1024], out[1024], none[1024];
+    memset(in, fill, sizeof in);
+    memset(out, 0xaa, sizeof out);
+    memset(none, 0xaa, sizeof none);
+    MUST(bx_rsa_public(k, in, out) == 0);
+    OK(memcmp(out, none, sizeof out));
+}
+
+static void public_all(int rounds) {
+    const uint64_t exponents[] = {65537, 3, 5, 0xffffffffffffffffull, 0x8000000000000001ull};
+    for (size_t bits = 1024; bits <= 4096; bits += 256) {
+        for (int shape = 0; shape < 5; shape++) {
+            mbedtls_rsa_context k;
+            mbedtls_mpi x;
+            mbedtls_rsa_init(&k);
+            mbedtls_mpi_init(&x);
+            k.len = bits / 8;
+            // Any number, and those where every digit is as large or as small as it can be.
+            OK(mbedtls_mpi_fill_random(&k.N, k.len, any, NULL));
+            if (shape == 1 || shape == 2) {
+                OK(mbedtls_mpi_lset(&k.N, 1));
+                OK(mbedtls_mpi_shift_l(&k.N, bits));
+                OK(mbedtls_mpi_sub_int(&k.N, &k.N, shape == 1 ? 1 : 3));
+            }
+            if (shape == 3) OK(mbedtls_mpi_lset(&k.N, 1));
+            if (shape == 4) OK(mbedtls_mpi_shift_r(&k.N, bits / 2));
+            OK(mbedtls_mpi_set_bit(&k.N, bits - 1, 1));
+            OK(mbedtls_mpi_set_bit(&k.N, 0, 1));
+            for (int e = 0; e < 5; e++) {
+                sprintf(where, "public, %zu bits, shape %d, exponent %d", bits, shape, e);
+                OK(mbedtls_mpi_lset(&k.E, 1));
+                k.E.p[0] = exponents[e];
+                for (int i = 0; i < 3; i++) {
+                    OK(mbedtls_mpi_lset(&x, i));
+                    public_one(&k, &x);
+                    OK(mbedtls_mpi_sub_int(&x, &k.N, i + 1));
+                    public_one(&k, &x);
+                }
+                for (int i = 0; i < (e ? 2 : rounds); i++) {
+                    OK(mbedtls_mpi_fill_random(&x, k.len, any, NULL));
+                    public_one(&k, &x);
+                }
+            }
+
+            // What isn't for here: x not below n, an even n or e, e of 1, too short a number.
+            public_refused(&k, 0xff);
+            const int not_ones[] = {0, 1, 4};
+            for (int i = 0; i < 3; i++) {
+                sprintf(where, "public, %zu bits, exponent %d", bits, not_ones[i]);
+                OK(mbedtls_mpi_lset(&k.E, not_ones[i]));
+                public_refused(&k, 0);
+            }
+            OK(mbedtls_mpi_lset(&k.E, 65537));
+            sprintf(where, "public, %zu bits, a wrong n", bits);
+            OK(mbedtls_mpi_set_bit(&k.N, 0, 0));
+            public_refused(&k, 0);
+            OK(mbedtls_mpi_set_bit(&k.N, 0, 1));
+            OK(mbedtls_mpi_set_bit(&k.N, bits - 1, 0));
+            public_refused(&k, 0);
+            OK(mbedtls_mpi_set_bit(&k.N, bits - 1, 1));
+            // A length that says more or less than the number has.
+            k.len -= 32;
+            public_refused(&k, 0);
+            k.len += 64;
+            public_refused(&k, 0);
+            OK(mbedtls_mpi_lset(&k.E, 1));
+            OK(mbedtls_mpi_shift_l(&k.E, 64));
+            OK(mbedtls_mpi_set_bit(&k.E, 0, 1));
+            k.len -= 32;
+            public_refused(&k, 0);
+            mbedtls_rsa_free(&k);
+            mbedtls_mpi_free(&x);
+        }
+    }
+}
+
+// ================================================================ the private one
+
+#ifdef __aarch64__
 // c^d with Mbed TLS's plain power, without the primes.
 static void both_ways(const mbedtls_rsa_context *k, const mbedtls_mpi *c) {
     unsigned char in[512], out[512], want[512];
@@ -145,10 +247,7 @@ static void near(mbedtls_mpi *x, size_t bits, int add) {
     OK(mbedtls_mpi_add_int(x, x, add));
 }
 
-int main(int argc, char **argv) {
-    const int rounds = argc > 1 ? atoi(argv[1]) : 20;
-    state = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
-
+static void private_all(int rounds) {
     for (int bits = 2048; bits <= 4096; bits += 1024) {
         sprintf(where, "a new key of %d bits", bits);
         mbedtls_rsa_context k, turned;
@@ -206,6 +305,16 @@ int main(int argc, char **argv) {
     OK(mbedtls_rsa_gen_key(&small, any, NULL, 1024, 65537));
     refused(&small);
     mbedtls_rsa_free(&small);
+}
+#endif
+
+int main(int argc, char **argv) {
+    const int rounds = argc > 1 ? atoi(argv[1]) : 20;
+    state = argc > 2 ? strtoull(argv[2], NULL, 10) : 1;
+    public_all(rounds);
+#ifdef __aarch64__
+    private_all(rounds);
+#endif
     puts("ok");
     return 0;
 }

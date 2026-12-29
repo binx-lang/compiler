@@ -247,20 +247,33 @@ index e7dfc67..af1e17c 100644
              if (ret != 0) {
                  return ret;
 diff --git a/runtime/mbedtls/library/rsa.c b/runtime/mbedtls/library/rsa.c
-index e2b8fdd..487fc32 100644
+index e2b8fdd..a5ca4b7 100644
 --- a/runtime/mbedtls/library/rsa.c
 +++ b/runtime/mbedtls/library/rsa.c
-@@ -1470,6 +1470,9 @@ cleanup:
-  */
- #define RSA_EXPONENT_BLINDING 28
+@@ -1218,6 +1218,10 @@ int mbedtls_rsa_check_pub_priv(const mbedtls_rsa_context *pub,
+     return 0;
+ }
  
-+/* BinX: ../../rsa/rsa_two.c, 0 when it is not for there */
++/* BinX: ../../rsa, 0 when it is not for there */
++int bx_rsa_public(const mbedtls_rsa_context *rsa, const unsigned char *in, unsigned char *out);
 +int bx_rsa_private(const mbedtls_rsa_context *rsa, const unsigned char *in, unsigned char *out);
 +
  /*
-  * Do an RSA private key operation
+  * Do an RSA public key operation
   */
-@@ -1514,6 +1517,11 @@ int mbedtls_rsa_private(mbedtls_rsa_context *ctx,
+@@ -1233,6 +1237,11 @@ int mbedtls_rsa_public(mbedtls_rsa_context *ctx,
+         return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+     }
+ 
++    /* BinX: the usual sizes (../../rsa) */
++    if (bx_rsa_public(ctx, input, output)) {
++        return 0;
++    }
++
+     mbedtls_mpi_init(&T);
+ 
+ #if defined(MBEDTLS_THREADING_C)
+@@ -1514,6 +1523,11 @@ int mbedtls_rsa_private(mbedtls_rsa_context *ctx,
          return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
      }
  

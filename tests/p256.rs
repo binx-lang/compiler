@@ -627,7 +627,7 @@ fn the_same_as_proven_arithmetic_and_as_mbedtls() {
         .arg("p256/p256_ecdsa.c")
         .arg("sha2/sha256_x86.c")
         .arg("sha2/sha1.c")
-        .args(["tls_hybrid.c", "rsa/rsa_two.c"])
+        .args(["tls_hybrid.c", "rsa/rsa_two.c", "rsa/rsa_public.c"])
         .args(["mlkem/mlkem.c", "mlkem/mlkem_asm.S"])
         .args(library)
         .arg("-o")

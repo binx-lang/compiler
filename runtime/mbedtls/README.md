@@ -9,7 +9,7 @@ This folder is [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) **
 **What BinX adds** is in [`binx.patch`](binx.patch), and marked `BinX` in the files. Everything else is unchanged:
 
 - The key exchange X25519MLKEM768, which this version doesn't have: about 70 lines that only call [`../tls_hybrid.c`](../tls_hybrid.c), where the work is.
-- `mbedtls_rsa_private` asks [`../rsa`](../rsa/README.md) first, which works with both primes of a key at once: 8 lines in `library/rsa.c`.
+- `mbedtls_rsa_public` and `mbedtls_rsa_numbers` ask [`../rsa`](../rsa/README.md) first, which does the usual sizes faster: a dozen lines in `library/rsa.c`.
 
 Only what BinX builds is here: `include/` (all public headers), the private headers in `library/`, and the `library/*.c` files that contain code under BinX's configuration ([`../tls_config.h`](../tls_config.h), applied on top of the default one). Tests, programs, docs and build files are left out.
 
@@ -19,5 +19,5 @@ BinX compiles these files once per machine, the first time a program uses TLS, a
 
 1. Download the new 3.6.x release archive and check its SHA-256 against the one in the release notes.
 2. Replace `include/`, `library/` and `LICENSE` the same way (keep the `.c` files that compile to code with `../tls_config.h`, plus `aesni.c` and `padlock.c` for x86-64).
-3. Put the addition back: `git apply runtime/mbedtls/binx.patch` in the repository's folder (`tests/quantum.rs` and `tests/rsa_private.rs` fail without it).
+3. Put the addition back: `git apply runtime/mbedtls/binx.patch` in the repository's folder (`tests/quantum.rs` and `tests/rsa_numbers.rs` fail without it).
 4. Update the version and checksum above, and run the TLS tests on every platform (`cargo test --release --test tls`, `ci/linux/test.sh`, `ci/linux/test.sh --amd64`).

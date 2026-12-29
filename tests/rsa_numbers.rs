@@ -1,7 +1,7 @@
-//! runtime/rsa: signing with both primes of an RSA key at once, against Mbed TLS's own way
-//! (tests/rsa_private/compare.c), with new keys each time, and once more with the memory
-//! and arithmetic checks of clang. What `crypto` does with it is in tests/rsa_sign.rs and
-//! tests/signatures.rs, beside OpenSSL.
+//! runtime/rsa: RSA's two operations against Mbed TLS's plain powers
+//! (tests/rsa_numbers/compare.c), with new keys each time, and once more with clang's
+//! checks for memory and arithmetic. What `crypto` does with them is in tests/rsa_sign.rs
+//! and tests/signatures.rs, beside OpenSSL.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,10 +15,10 @@ fn text(o: &Output) -> String {
     )
 }
 
-/// clang, in runtime/, with what every file here needs.
-fn clang(args: &[&str], files: &[String], out: &Path) {
+/// A C compiler, in runtime/, with what every file here needs.
+fn build(cc: &str, args: &[&str], files: &[String], out: &Path) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let o = Command::new("clang")
+    let o = Command::new(cc)
         .current_dir(root.join("runtime"))
         .args(["-O2", "-w", "-I.", "-Imbedtls/include", "-Imbedtls/library"])
         .arg("-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"")
@@ -34,10 +34,10 @@ fn clang(args: &[&str], files: &[String], out: &Path) {
 
 /// `flags` are for BinX's part and the test. Mbed TLS makes the keys, which would take
 /// minutes with clang's checks in it.
-fn compare(name: &str, flags: &[&str], rounds: &str) {
+fn compare(name: &str, cc: &str, flags: &[&str], rounds: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir: PathBuf =
-        std::env::temp_dir().join(format!("binx-rsa-private-{name}-{}", std::process::id()));
+        std::env::temp_dir().join(format!("binx-rsa-numbers-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
@@ -52,14 +52,15 @@ fn compare(name: &str, flags: &[&str], rounds: &str) {
         .chain(["p256/p256.c", "p256/ecdsa_any.c", "p256/p256_ecdsa.c"])
         .chain(["mlkem/mlkem.c", "mlkem/mlkem_asm.S"]);
     library.extend(more.map(String::from));
-    clang(&["-r"], &library, &dir.join("library.o"));
+    build(cc, &["-r"], &library, &dir.join("library.o"));
 
     let ours = [
         "rsa/rsa_two.c".to_string(),
-        "../tests/rsa_private/compare.c".to_string(),
+        "rsa/rsa_public.c".to_string(),
+        "../tests/rsa_numbers/compare.c".to_string(),
         dir.join("library.o").to_string_lossy().to_string(),
     ];
-    clang(flags, &ours, &dir.join("compare"));
+    build(cc, flags, &ours, &dir.join("compare"));
 
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -73,23 +74,47 @@ fn compare(name: &str, flags: &[&str], rounds: &str) {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[cfg(target_arch = "aarch64")]
 #[test]
 fn the_same_as_mbedtls() {
-    compare("plain", &[], "400");
+    compare("fast", "clang", &[], "200");
 }
 
-/// Apple's clang can hang before `main` with the memory checks (a `hello` does too), so
-/// those are for Linux.
-#[cfg(target_arch = "aarch64")]
+/// What Intel's processors do, on any processor.
+#[test]
+fn the_same_in_plain_c() {
+    compare("plain", "clang", &["-DBX_RSA_PLAIN"], "200");
+}
+
+/// With the first compiler here that can check: not every system has clang's library for
+/// it, and Apple's clang can hang before `main` with the memory checks (a `hello` too).
 #[test]
 fn nothing_wrong_with_memory_or_arithmetic() {
-    let checks = if cfg!(target_os = "macos") {
-        "-fsanitize=undefined"
+    let ways: &[(&str, &str)] = if cfg!(target_os = "macos") {
+        &[("clang", "-fsanitize=undefined")]
     } else {
-        "-fsanitize=address,undefined"
+        &[
+            ("clang", "-fsanitize=address,undefined"),
+            ("gcc", "-fsanitize=address,undefined"),
+        ]
     };
-    compare("checked", &[checks, "-fno-sanitize-recover=all"], "8");
+    let dir = std::env::temp_dir().join(format!("binx-rsa-numbers-probe-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("p.c"), "int main(void) { return 0; }\n").unwrap();
+    let (cc, checks) = ways
+        .iter()
+        .find(|(cc, checks)| {
+            Command::new(cc)
+                .args([checks, "p.c", "-o", "p"])
+                .current_dir(&dir)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        })
+        .expect("a C compiler with its checks");
+    let _ = fs::remove_dir_all(&dir);
+
+    let stop = "-fno-sanitize-recover=all";
+    compare("checked", cc, &[checks, stop], "4");
+    compare("checked-plain", cc, &[checks, stop, "-DBX_RSA_PLAIN"], "4");
 }
 
 /// Its code is plain C: it has to compile without a warning.
@@ -101,7 +126,7 @@ fn no_warnings() {
         .args(["-O2", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"])
         .args(["-I.", "-Imbedtls/include"])
         .arg("-DMBEDTLS_USER_CONFIG_FILE=\"tls_config.h\"")
-        .arg("rsa/rsa_two.c")
+        .args(["rsa/rsa_two.c", "rsa/rsa_public.c"])
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", text(&o));

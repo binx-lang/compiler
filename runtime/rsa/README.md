@@ -12,7 +12,7 @@ It is used for keys of 2048, 3072 and 4096 bits on ARM processors (Apple's, and 
 
 ## The files
 
-- `rsa_two.c`: the helpers, the three sizes, and `bx_rsa_private`, which Mbed TLS asks first (see `../mbedtls/binx.patch`).
+- `rsa_two.c`: the helpers, the three sizes, and `bx_rsa_numbers`, which Mbed TLS asks first (see `../mbedtls/binx.patch`).
 - `two_lanes.h`: the work itself, included once for each size.
 
 ## How it works
@@ -35,4 +35,4 @@ This says how it was written, not that a laboratory has measured it.
 
 ## How it's checked
 
-`cargo test --release --test rsa_private` (`tests/rsa_private/compare.c`) compares it with Mbed TLS: new keys of each size every time, with the smaller prime first and last, numbers at the edges (0, 1, n - 1, multiples of a prime), and the largest and smallest primes a key can have, where a lost carry hides. Each number of a key is damaged one bit at a time: the answer has to be refused, and nothing given out. It runs once more with clang's checks for memory and arithmetic. `tests/signatures.rs` and `tests/rsa_sign.rs` compare the finished signatures with OpenSSL's.
+`cargo test --release --test rsa_numbers` (`tests/rsa_numbers/compare.c`) compares it with Mbed TLS: new keys of each size every time, with the smaller prime first and last, numbers at the edges (0, 1, n - 1, multiples of a prime), and the largest and smallest primes a key can have, where a lost carry hides. Each number of a key is damaged one bit at a time: the answer has to be refused, and nothing given out. It runs once more with clang's checks for memory and arithmetic. `tests/signatures.rs` and `tests/rsa_sign.rs` compare the finished signatures with OpenSSL's.
