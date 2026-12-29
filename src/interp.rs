@@ -281,7 +281,7 @@ enum Op {
     JsonEnc(Rc<Type>, bool),
     /// The type to read, and which fields (type, position) the values
     /// pushed after the text are the defaults of.
-    JsonDec(Rc<(Type, Vec<(usize, usize)>)>),
+    JsonDec(Rc<(Type, Vec<(usize, usize)>, bool)>),
 }
 
 enum Native {
@@ -1107,7 +1107,8 @@ impl<'a> Comp<'a> {
                             panic!("interp: json.decode type")
                         };
                         let places = defaults.iter().map(|d| (d.sid, d.field)).collect();
-                        self.emit(Op::JsonDec(Rc::new((*inner, places))));
+                        let strict = crate::check::is_strict(e);
+                        self.emit(Op::JsonDec(Rc::new((*inner, places, strict))));
                     }
                     c => panic!("interp: unexpected callee {c:?} for a method"),
                 }
@@ -3040,7 +3041,7 @@ impl Vm {
                     .push(V::Str(s.into()));
             }
             Op::JsonDec(what) => {
-                let (t, places) = &*what;
+                let (t, places, strict) = &*what;
                 let values = st.split_off(st.len() - places.len());
                 let defaults: Defaults = places.iter().copied().zip(values).collect();
                 let V::Str(s) = st.pop().unwrap() else {
@@ -3050,6 +3051,7 @@ impl Vm {
                     b: s.as_bytes(),
                     i: 0,
                     depth: 0,
+                    strict: *strict,
                 };
                 let v = match json_decode(&mut r, t, &self.p.structs, &defaults) {
                     Some(v) => {
@@ -4096,6 +4098,8 @@ struct Rd<'a> {
     b: &'a [u8],
     i: usize,
     depth: u32,
+    /// A name the type doesn't have is a mistake.
+    strict: bool,
 }
 
 impl Rd<'_> {
@@ -4557,7 +4561,12 @@ fn time_parse(s: &str) -> Option<(i64, i64)> {
 
 /// Where `b` stops being JSON (or goes over 200 levels), -1 when it's fine.
 pub fn json_broken_at(b: &[u8]) -> i64 {
-    let mut r = Rd { b, i: 0, depth: 0 };
+    let mut r = Rd {
+        b,
+        i: 0,
+        depth: 0,
+        strict: false,
+    };
     if r.skip() {
         r.ws();
         if r.i == b.len() {
@@ -4569,19 +4578,34 @@ pub fn json_broken_at(b: &[u8]) -> i64 {
 
 /// Is that because it goes over 200 levels?
 pub fn json_too_deep(b: &[u8]) -> bool {
-    let mut r = Rd { b, i: 0, depth: 0 };
+    let mut r = Rd {
+        b,
+        i: 0,
+        depth: 0,
+        strict: false,
+    };
     !r.skip() && r.depth > 200
 }
 
 /// The text of a JSON string; "" when it isn't one.
 pub fn json_unquote(b: &[u8]) -> String {
-    let mut r = Rd { b, i: 0, depth: 0 };
+    let mut r = Rd {
+        b,
+        i: 0,
+        depth: 0,
+        strict: false,
+    };
     r.string().unwrap_or_default()
 }
 
 /// Whether a JSON string is a moment a `time.Time` can be read from.
 pub fn json_is_time(b: &[u8]) -> bool {
-    let mut r = Rd { b, i: 0, depth: 0 };
+    let mut r = Rd {
+        b,
+        i: 0,
+        depth: 0,
+        strict: false,
+    };
     r.string().is_some_and(|s| time_parse(&s).is_some())
 }
 
@@ -4686,6 +4710,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> 
                             b: key.as_bytes(),
                             i: 0,
                             depth: 0,
+                            strict: false,
                         };
                         let n = kr.int()?;
                         if kr.i != key.len() {
@@ -4737,7 +4762,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> 
                             vals[fi] = Some(json_decode(r, &fields[fi].1, structs, defaults)?)
                         }
                         None => {
-                            if !r.skip() {
+                            if r.strict || !r.skip() {
                                 return None;
                             }
                         }

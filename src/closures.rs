@@ -133,7 +133,7 @@ fn adapt(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
 ///       let $value: NewOrder? = json.decode($text)
 ///       match $value {
 ///         some($v) -> $v
-///         none -> { json.refused($text, "{!city s!pallets i}", true)?  panic(...) }
+///         none -> { json.refused($text, "{!city s!pallets i}", true, false)?  panic(...) }
 ///       }
 ///     }
 ///
@@ -202,7 +202,12 @@ fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Chec
         "filled_text",
         vec![shape(), ExprKind::Bool(info.query)],
     );
-    let value = call("$json", "decode", vec![ExprKind::Var("$text".into())]);
+    let decode = if info.strict {
+        "decode_strict"
+    } else {
+        "decode"
+    };
+    let value = call("$json", decode, vec![ExprKind::Var("$text".into())]);
     let request = info.request.is_some();
     let refused = call(
         "$json",
@@ -211,6 +216,7 @@ fn filler(name: &str, info: &Filled, span: Span, next_id: &mut usize, chk: &Chec
             ExprKind::Var("$text".into()),
             shape(),
             ExprKind::Bool(request),
+            ExprKind::Bool(info.strict),
         ],
     );
 

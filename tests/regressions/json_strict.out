@@ -1,0 +1,18 @@
+fine: 8080 1 2
+prot isn't expected (did you mean port?) 1
+Port isn't expected (did you mean port?), host isn't expected (did you mean hosts?), place.postalcode isn't expected (did you mean postal_code?) 3
+inside.0.inside.0.limit isn't expected (did you mean limits?), place.city is required 2
+the text isn't valid JSON: line 1, column 26 0
+x isn't expected, zebra isn't expected, port must be a whole number 3
+"" isn't expected, é isn't expected, aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa isn't expected 3
+fine: 80 0 0
+the text isn't valid JSON: line 1, column 13 0
+the JSON must be an object, like {"city": "Laval"} 0
+-1
+1
+9
+1.zip isn't expected
+7
+5
+hsots isn't expected (did you mean hosts?)
+"" must be a whole number

@@ -30,7 +30,8 @@
 //   }
 //
 // Missing optional fields become none; keys the type doesn't have are
-// ignored. Ints must be whole numbers that fit; nesting is limited to 200.
+// ignored, or are mistakes with `json.decode_strict(text)`: for settings that
+// people write by hand. Ints must be whole numbers that fit; nesting is limited to 200.
 // (decode is built into the compiler, so it has no definition here.)
 
 fn encode(value: Json) -> String {
@@ -56,9 +57,10 @@ extern fn bx_json_unquote(quoted: String) -> String
   Why `text` didn't fill a type: the compiler writes the call, for
   `let c: Config = json.decode(text)` and for `req.validated()`, and says
   what the type has (Checker::shape, src/check.rs). `request`: it's the body
-  of a web request, and the answer names the fields apart.
+  of a web request, and the answer names the fields apart. `strict`: a name
+  the type doesn't have is wrong too.
 */
-private fn refused(text: String, shape: String, request: Bool) -> ! {
+private fn refused(text: String, shape: String, request: Bool, strict: Bool) -> ! {
   let at = bx_json_broken_at(text)
   if at >= 0 and bx_json_too_deep(text) {
     return Invalid("{request ? "the body" : "the JSON"} is nested more than 200 levels deep")
@@ -66,7 +68,7 @@ private fn refused(text: String, shape: String, request: Bool) -> ! {
   if at >= 0 {
     return Invalid(if request { "the body isn't valid JSON" } else { "the text isn't valid JSON: {place(text, at)}" })
   }
-  var r = JsonCheck(text.to_bytes(), shape.to_bytes())
+  var r = JsonCheck(text.to_bytes(), shape.to_bytes(), strict)
   r.check("")
   if r.broken or r.wrong.len() == 0 {
     return Invalid(if request { "the body isn't valid JSON" } else { "the JSON holds a value its type can't" })
@@ -269,6 +271,7 @@ private fn is_number(text: String) -> Bool {
 private type JsonCheck {
   text: Bytes
   shape: Bytes
+  strict: Bool
   at: Int = 0
   in_shape: Int = 0
 
@@ -374,13 +377,16 @@ private type JsonCheck {
       seen[name] = true
       let place = if any_name { start + 1 } else { place_of(self.shape, start, name) }
       if place < 0 {
+        if self.strict {
+          self.wrong[before + shown(name)] = not_expected(name, names_of(self.shape, start))
+        }
         self.at = past_value(self.text, past_spaces(self.text, self.at))
       } else if kind == 110 and not whole(name) {
-        self.wrong[before + name] = "must have a whole number for its name"
+        self.wrong[before + shown(name)] = "must have a whole number for its name"
         self.at = past_value(self.text, past_spaces(self.text, self.at))
       } else {
         self.in_shape = place
-        self.check(before + name)
+        self.check(before + shown(name))
       }
       self.comma(125)
     }
@@ -391,7 +397,7 @@ private type JsonCheck {
       let space = space_after(self.shape, at)
       let name = piece(self.shape, at + 1, space)
       if self.shape.byte(at) == 33 and self.shape.byte(space + 1) != 63 and not seen.has(name) {
-        self.wrong[before + name] = "required"
+        self.wrong[before + shown(name)] = "required"
       }
       at = past_type(self.shape, space + 1)
     }
@@ -466,6 +472,72 @@ private fn place_of(shape: Bytes, from: Int, name: String) -> Int {
     at = past_type(shape, space + 1)
   }
   -1
+}
+
+// A name can be empty, and "" is the whole text's own place.
+private fn shown(name: String) -> String {
+  name == "" ? "\"\"" : name
+}
+
+// The fields that start at `from`.
+private fn names_of(shape: Bytes, from: Int) -> List[String] {
+  var out: List[String] = []
+  var at = from + 1
+  while shape.byte(at) != 125 {
+    let space = space_after(shape, at)
+    out.push(piece(shape, at + 1, space))
+    at = past_type(shape, space + 1)
+  }
+  out
+}
+
+// "isn't expected (did you mean port?)"
+private fn not_expected(name: String, fields: List[String]) -> String {
+  var best = ""
+  var least = name.len() < 5 ? 2 : 3
+  for field in fields {
+    let away = distance(name.lower(), field.lower())
+    if away < least {
+      least = away
+      best = field
+    }
+  }
+  best == "" ? "isn't expected" : "isn't expected (did you mean {best}?)"
+}
+
+/*
+  How many letters to add, leave out, change or swap with the next one to get
+  from `a` to `b`. Two long names are far apart: a stranger can send any name.
+*/
+private fn distance(a: String, b: String) -> Int {
+  if a.len() > 60 or b.len() > 60 {
+    return 99
+  }
+  var before: List[Int] = []
+  var last: List[Int] = []
+  for j in 0..b.len() + 1 {
+    last.push(j)
+  }
+  for i in 0..a.len() {
+    var row = [i + 1]
+    for j in 0..b.len() {
+      let same = a.byte(i) == b.byte(j) ? 0 : 1
+      var least = last[j] + same
+      if last[j + 1] + 1 < least {
+        least = last[j + 1] + 1
+      }
+      if row[j] + 1 < least {
+        least = row[j] + 1
+      }
+      if i > 0 and j > 0 and a.byte(i) == b.byte(j - 1) and a.byte(i - 1) == b.byte(j) and before[j - 1] + 1 < least {
+        least = before[j - 1] + 1
+      }
+      row.push(least)
+    }
+    before = last
+    last = row
+  }
+  last[b.len()]
 }
 
 // Whether a JSON value, which starts with the byte `c`, is of a kind.

@@ -2275,6 +2275,13 @@ pub struct Filled {
     pub shape: String,
     /// From the address's query string, not the body.
     pub query: bool,
+    /// `json.decode_strict`: a name the type doesn't have is a mistake.
+    pub strict: bool,
+}
+
+/// Is `e` the call `json.decode_strict(text)`? (It's `json.decode` or that.)
+pub fn is_strict(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Method { name, .. } if name == "decode_strict")
 }
 
 /// The calls whose answer is what `e` gives: itself, under a `?` or a
@@ -6090,7 +6097,8 @@ impl Checker {
         }
     }
 
-    /// The arguments of `json.decode(...)`, if `e` is that call.
+    /// The arguments of `json.decode(...)` or `json.decode_strict(...)`, if
+    /// `e` is that call.
     fn json_decode_call<'e>(&self, e: &'e Expr) -> Option<&'e [Arg]> {
         let ExprKind::Method {
             recv, name, args, ..
@@ -6102,7 +6110,7 @@ impl Checker {
             return None;
         };
         // `$json`: written by closures::lower, in any file.
-        (name == "decode"
+        (matches!(name.as_str(), "decode" | "decode_strict")
             && (m == "$json"
                 || self.lookup(m).is_none() && self.import_target(m).as_deref() == Some("json")))
         .then_some(args.as_slice())
@@ -6121,8 +6129,13 @@ impl Checker {
     /// Whether `inner` can be read from the JSON text in `args`.
     fn reads_json(&mut self, e: &Expr, args: &[Arg], inner: &Type) -> R<()> {
         if args.len() != 1 || args[0].name.is_some() {
+            let name = if is_strict(e) {
+                "decode_strict"
+            } else {
+                "decode"
+            };
             return Err(Diag::new(
-                "`json.decode` takes one argument: the JSON text",
+                format!("`json.{name}` takes one argument: the JSON text"),
                 e.span,
             ).help("the type to read comes from where the value goes: `let user: User? = json.decode(text)`"));
         }
@@ -6175,6 +6188,7 @@ impl Checker {
             shape: self.shape(&inner, &mut Vec::new()),
             ty: inner.clone(),
             query: false,
+            strict: is_strict(e),
         };
         self.filled.insert(e.id, filled);
         Ok(self.result_type(inner))
@@ -6213,6 +6227,7 @@ impl Checker {
                 shape: self.shape(&ty, &mut Vec::new()),
                 ty: ty.clone(),
                 query: name != "validated",
+                strict: false,
             },
         );
         Ok(self.result_type(ty))

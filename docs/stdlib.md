@@ -1029,6 +1029,7 @@ let user: User? = json.decode('{"name": "Ana", "age": 31}')
 | `json.encode(value) -> String` | Converts any encodable value to JSON text; [`#[Sensitive]`](language.md#hiding-secrets-sensitive) fields are written `"[hidden]"` |
 | `json.encode_with_secrets(value) -> String` | The same, with `#[Sensitive]` fields as they are: only where a secret must be sent |
 | `json.decode(text)` | Reads JSON into the type its result is stored as: a `T` or `T!` (an error says what's wrong), or a `T?` (`none`) |
+| `json.decode_strict(text)` | The same, and a name the type doesn't have [is a mistake too](#names-the-type-doesnt-have) |
 
 **Encodable values:**
 
@@ -1098,6 +1099,27 @@ type Filters {
 
 let f: Filters? = json.decode('{"page": 3}')     // Filters("Montreal", 3)
 ```
+
+### Names the type doesn't have
+
+`json.decode` leaves them out: a service can add fields to its answers, and your program goes on. In a file that people write by hand, a misspelled name is a trap: `"prot": 8080` would change nothing, and say nothing. `json.decode_strict` refuses it, and knows what was meant:
+
+```
+type Config {
+  port: Int = 80
+}
+
+fn read(text: String) -> Config! {
+  json.decode_strict(text)
+}
+
+match read('{"prot": 8080}') {
+  ok(c) -> print("{c.port}")
+  err(e) -> print(e.message)   // prot isn't expected (did you mean port?)
+}
+```
+
+It's as quick as `json.decode`.
 
 A full JSON API is in `examples/servers/users_api.bx`.
 

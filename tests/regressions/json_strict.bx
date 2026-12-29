@@ -1,0 +1,70 @@
+// json.decode_strict: a name the type doesn't have is a mistake, with the name
+// that was meant; json.decode goes on ignoring it.
+import json
+
+type Place {
+  city: String
+  postal_code: String?
+}
+
+type Settings {
+  port: Int = 80
+  hosts: List[String] = []
+  place: Place?
+  inside: List[Settings] = []
+  limits: Map[String, Int] = {}
+}
+
+fn why(text: String) {
+  let got: Settings! = json.decode_strict(text)
+  match got {
+    ok(s) -> print("fine: {s.port} {s.hosts.len()} {s.limits.len()}")
+    err(e) -> print("{e.message} {e.fields.len()}")
+  }
+}
+
+fn first(text: String) -> Settings! {
+  let s: Settings = json.decode_strict(text)
+  s
+}
+
+fn main() -> ! {
+  why('{"port": 8080, "hosts": ["a"], "limits": {"any": 1, "name": 2}}')
+  why('{"prot": 8080}')
+  why('{"Port": 8080, "host": [], "place": {"city": "Laval", "postalcode": "H7A"}}')
+  why('{"inside": [{"inside": [{"limit": {}}]}], "place": {}}')
+  why('{"x": 1, "zebra": {"a": [}]}')
+  why('{"x": 1, "zebra": {"a": ["}"]}, "port": "a"}')
+  why("\{\"\": 1, \"é\": 2, \"{"a".repeat(100)}\": 3}")
+  why('{}')
+  why('{"port": 1} 2')
+  why('[]')
+
+  // Where only a value or nothing goes.
+  let maybe: Settings? = json.decode_strict('{"prot": 1}')
+  print((maybe ?? Settings(port: -1, place: none)).port)
+  let sure: Settings? = json.decode_strict('{"port": 1}')
+  print((sure ?? Settings(port: -1, place: none)).port)
+  let before: Settings = json.decode('{"prot": 8080, "port": 9}')
+  print(before.port)
+  let list: List[Place]! = json.decode_strict('[{"city": "Laval"}, {"city": "Lévis", "zip": 1}]')
+  match list {
+    ok(all) -> print(all.len())
+    err(e) -> print(e.message)
+  }
+  let known = first('{"port": 7}')
+  print(known.port)
+  let n: Int = json.decode_strict("5")
+  print(n)
+  match first('{"hsots": []}') {
+    ok(_) -> print("fine")
+    err(e) -> print(e.message)
+  }
+
+  // An empty name isn't the whole text.
+  let ages: Map[String, Int]! = json.decode('{"": "x", "Ana": 31}')
+  match ages {
+    ok(_) -> print("fine")
+    err(e) -> print(e.message)
+  }
+}

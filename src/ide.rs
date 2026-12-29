@@ -1035,6 +1035,19 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                     out.push(name_item(l, g));
                 }
             }
+            if real == "json" {
+                // Built into the compiler: the type they fill is where the
+                // value goes.
+                for name in ["decode", "decode_strict"] {
+                    out.push(Item {
+                        label: name.into(),
+                        kind: 3,
+                        detail: format!(
+                            "fn {name}(text: String) -> your type!, as in let c: Config = json.{name}(text)"
+                        ),
+                    });
+                }
+            }
             for t in types_written(l) {
                 if t.module == real && !t.private && !t.name.contains('$') {
                     out.push(type_item(l, t));

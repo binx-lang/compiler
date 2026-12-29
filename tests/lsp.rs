@@ -1557,7 +1557,8 @@ const LOCALE: &str = r#"enum Locale {
 }
 "#;
 
-const USES_INFLECT: &str = r#"import http
+const USES_INFLECT: &str = r#"import json
+import http
 import inflect
 
 enum Status {
@@ -1584,7 +1585,7 @@ fn pick(state: Status, order: Order) -> Status {
   var o = order
   o.status = state
   let ages = {"Ana": 3}
-  let _ = ages
+  let _ = json.encode(ages)
   // here
   o.status
 }
@@ -1820,6 +1821,8 @@ fn after_a_dot_in_the_editor() {
         ("(find(1)).|", "total"),
         ("Order(1).|", "status"),
         ("\"a\".|", "trim"),
+        ("json.|", "decode"),
+        ("json.|", "decode_strict"),
         ("o.lines.last().|", ""),
     ] {
         let all = t.all(typed);

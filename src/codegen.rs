@@ -4152,7 +4152,11 @@ impl<'a> Gen<'a> {
                     self.emit(format!("ldr x0, [sp, #{}]", 16 * given.len()));
                     self.load_addr("x1", &desc);
                     self.defaults_args(&defaults, "x2", "x3");
-                    self.call("bx_json_decode");
+                    self.call(if crate::check::is_strict(e) {
+                        "bx_json_decode_strict"
+                    } else {
+                        "bx_json_decode"
+                    });
                     for o in given.into_iter().rev() {
                         self.drop_base(o);
                     }
