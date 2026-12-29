@@ -579,18 +579,19 @@ fn rsa_pss_verify(public_key: String, data: Bytes, signature: Bytes, hash: Hash)
 }
 
 // The public half of an RSA private key (PEM), as DER SubjectPublicKeyInfo:
-// what a DKIM DNS record holds, in base64. Invalid when it isn't one.
+// what a DKIM DNS record holds, in base64. Invalid when it isn't one, or when its
+// numbers don't belong together: a quick proof that a key from outside is sound.
 fn rsa_public_key(private_key: String) -> Bytes! {
   match bx_crypto_rsa_public_key(private_key) {
     some(b) -> b
-    none -> Invalid("crypto.rsa_public_key: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)")
+    none -> Invalid("crypto.rsa_public_key: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one), or its numbers don't belong together")
   }
 }
 
 // The same as PEM: what rsa_verify, rsa_encrypt and other programs read.
 fn rsa_public_pem(private_key: String) -> String! {
   let der = rsa_public_key(private_key) catch _ {
-    return Invalid("crypto.rsa_public_pem: not an RSA private key in PEM")
+    return Invalid("crypto.rsa_public_pem: not an RSA private key in PEM, or its numbers don't belong together")
   }
   pem("PUBLIC KEY", der)
 }

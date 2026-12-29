@@ -209,9 +209,87 @@ fn main() -> ! {
 crypto.rsa_sign: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)\n\
 crypto.rsa_sign: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)\n\
 crypto.rsa_sign: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)\n\
-crypto.rsa_public_key: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)\n\
+crypto.rsa_public_key: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one), or its numbers don't belong together\n\
 256 bytes\n";
     assert_eq!(out, want);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A key with one bit of one of its numbers changed: asking for its public half refuses
+/// it, whichever number it was, and the key as it was made is fine.
+#[test]
+fn a_key_whose_numbers_dont_belong_together() {
+    let dir = temp("damaged");
+    let made = [
+        ["genrsa", "-out", "key.pem", "2048"].as_slice(),
+        &[
+            "rsa",
+            "-in",
+            "key.pem",
+            "-traditional",
+            "-outform",
+            "DER",
+            "-out",
+            "key.der",
+        ],
+    ];
+    for args in made {
+        let o = Command::new("openssl")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o));
+    }
+    let out = run(
+        &dir,
+        r#"import base64
+
+// Where each number of a PKCS#1 key begins, and its length: 0x02, the length, the bytes.
+type Place {
+  at: Int
+  len: Int
+}
+
+fn places(der: Bytes) -> List[Place] {
+  var found: List[Place] = []
+  var at = 4 // the sequence around them
+  while at < der.len() {
+    var size = der.byte(at + 1)
+    var head = 2
+    if size > 128 {
+      head += size - 128
+      size = size == 129 ? der.byte(at + 2) : der.byte(at + 2) * 256 + der.byte(at + 3)
+    }
+    found.push(Place(at + head, size))
+    at += head + size
+  }
+  found
+}
+
+fn pem(der: Bytes) -> String {
+  "-----BEGIN RSA PRIVATE KEY-----\n{base64.encode(der)}\n-----END RSA PRIVATE KEY-----\n"
+}
+
+fn main() -> ! {
+  let der = fs.read_bytes("key.der")?
+  print(crypto.rsa_public_key(pem(der))?.len())
+  let names = ["version", "n", "e", "d", "p", "q", "dp", "dq", "qinv"]
+  let all = places(der)
+  assert_eq(all.len(), 9)
+  for i in 1..9 {
+    let middle = all[i].at + all[i].len / 2
+    let changed = der.slice(0, middle) + (Bytes.from_list([der.byte(middle) ^ 4]) ?? panic("a byte")) + der.slice(middle + 1, der.len())
+    match crypto.rsa_public_key(pem(changed)) {
+      ok(_) -> print("{names[i]}: taken")
+      err(_) -> print("{names[i]}: refused")
+    }
+  }
+}
+"#,
+    );
+    let refused = ["n", "e", "d", "p", "q", "dp", "dq", "qinv"].map(|n| format!("{n}: refused\n"));
+    assert_eq!(out, format!("294\n{}", refused.concat()));
     let _ = fs::remove_dir_all(&dir);
 }
 

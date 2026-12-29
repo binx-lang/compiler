@@ -361,7 +361,8 @@ void *bx_crypto_rsa_public_key(const BxStr *pem) {
     mbedtls_pk_context pk;
     mbedtls_pk_init(&pk);
     void *result = NULL;
-    if (rsa_private(&pk, pem) == 0) {
+    // A key whose numbers don't belong together is found here, before anything is signed with it.
+    if (rsa_private(&pk, pem) == 0 && mbedtls_rsa_check_privkey(mbedtls_pk_rsa(pk)) == 0) {
         unsigned char buf[4096];
         // The DER is written at the end of the buffer.
         int n = mbedtls_pk_write_pubkey_der(&pk, buf, sizeof buf);
