@@ -311,10 +311,14 @@ fn an_editor_session() {
             col + 5
         ),
     );
-    for f in ["find(String, from: Int = 0) -> Int?", "\"find_last\""] {
+    for f in [
+        "find(String, from: Int = 0) -> Int?",
+        "\"find_last\"",
+        "find_any(List[String], from: Int = 0) -> Int?",
+    ] {
         assert!(c.contains(f), "{f} in {c}");
     }
-    assert!(!c.contains("$find_from"), "{c}");
+    assert!(!c.contains("$find"), "{c}");
     lsp.notify(
         "textDocument/didChange",
         &format!(

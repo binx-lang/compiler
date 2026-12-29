@@ -57,6 +57,16 @@ fn plain(text: Bytes, word: Bytes, from: Int) -> Int {
   -1
 }
 
+// Some of its letters as capitals.
+fn mix(text: String, seed: Int) -> String {
+  var out: List[Byte] = []
+  let b = text.to_bytes()
+  for i in 0..b.len() {
+    out.push((seed >> (i % 40)) & 1 == 1 ? b.byte(i) - 32 : b.byte(i))
+  }
+  out.to_bytes().to_string() ?? ""
+}
+
 // Is `at` the last place? The word is there, and nowhere after it.
 fn is_last(text: Bytes, word: Bytes, at: Int) -> Bool {
   if word.len() == 0 {
@@ -124,6 +134,30 @@ fn main() {
       wrong += 1
     }
 
+    // The first of several words: this one, some letters, and a part of the text.
+    d.roll()
+    var words = [p]
+    for _ in 0..d.below(d.below(4) == 0 ? 40 : 4) {
+      d.roll()
+      let a = d.below(size + 1)
+      d.roll()
+      let b = a + d.below(size - a + 1)
+      d.roll()
+      words.push(s.slice(a, d.below(3) > 0 and b > a + 6 ? a + 6 : b))
+    }
+    var first = -1
+    for one in words {
+      let at = plain(t, one.to_bytes(), begin)
+      first = at >= 0 and (first < 0 or at < first) ? at : first
+    }
+    if (t.find_any(words, begin) ?? -1) != first or (s.find_any(words, begin) ?? -1) != first {
+      wrong += 1
+    }
+    let mixed = mix(s, d.seed)
+    if (mixed.find_any_ignoring_case(words, begin) ?? -1) != first or (s.find_any(words) ?? -1) != (t.find_any_ignoring_case(words) ?? -1) {
+      wrong += 1
+    }
+
     // Every place it is, one after the other.
     if len > 0 {
       var parts = 1
@@ -171,6 +205,7 @@ fn main() {
       }
       found += (text.find(word) ?? 0) + text.split(word).len() - 1
       found += (text.find(word, 7) ?? 0) + (text.find_last(word) ?? 0)
+      found += (text.find_any([word, "x"]) ?? 0) + (text.find_any_ignoring_case([word, "x", word]) ?? 0)
       found += text.replace(word, "").len() - text.len()
     }
   }

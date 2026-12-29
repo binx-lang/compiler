@@ -1456,7 +1456,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
             continue;
         }
         let mut ps: Vec<String> = m.params.iter().map(|p| type_name(c, &p.ty())).collect();
-        if m.name == "find" {
+        if check::takes_from(m.name) {
             ps.push("from: Int = 0".into());
         }
         method(

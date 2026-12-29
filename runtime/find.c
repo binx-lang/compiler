@@ -258,3 +258,209 @@ int64_t bx_find_last(const char *text, int64_t n, const char *word, int64_t m) {
     }
     return -1;
 }
+
+// ---------------------------------------------------------------- one of several words
+//
+// Each word is in one of 8 groups. For one, two or three places in the words
+// two small tables say which groups may have a byte with this lower half there,
+// and which one with this upper half. So 16 bytes are asked at once, and only
+// where a group is left after all of them is the text compared with the group's
+// words. (The idea is Teddy's, by Geoffrey Langdale, in Intel's Hyperscan.
+// There it's always the first three bytes; here it's the places where these
+// words have bytes that texts have least, and as few of them as will do.)
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+typedef uint8x16_t Row;
+#define CAN_LOOK_UP 1
+#define WITH_LOOK_UP
+#define ROW(p) vld1q_u8(p)
+#define LOOK_UP(table, v) vqtbl1q_u8(table, v)
+#define LOWER(v) vandq_u8(v, vdupq_n_u8(15))
+#define UPPER(v) vshrq_n_u8(v, 4)
+#define BOTH(a, b) vandq_u8(a, b)
+#define EITHER(a, b) vorrq_u8(a, b)
+#define NOTHING(v) (vmaxvq_u32(vreinterpretq_u32_u8(v)) == 0)
+#else
+#include <tmmintrin.h>
+typedef __m128i Row;
+#define CAN_LOOK_UP __builtin_cpu_supports("ssse3")
+#define WITH_LOOK_UP __attribute__((target("ssse3")))
+#define ROW(p) _mm_loadu_si128((const __m128i *)(p))
+#define LOOK_UP(table, v) _mm_shuffle_epi8(table, v)
+#define LOWER(v) _mm_and_si128(v, _mm_set1_epi8(15))
+#define UPPER(v) _mm_and_si128(_mm_srli_epi16(v, 4), _mm_set1_epi8(15))
+#define BOTH(a, b) _mm_and_si128(a, b)
+#define EITHER(a, b) _mm_or_si128(a, b)
+#define NOTHING(v) (_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) == 0xffff)
+#endif
+
+typedef struct {
+    const BxFindWord *words;
+    int64_t n;
+    int any_case;
+    int ways, place[3];     // how many places in the words are asked, and which
+    uint8_t low[3][16], high[3][16];
+    uint8_t groups[256];    // for one byte at a time, at place[0]
+    int64_t cost;           // of false hopes
+} Several;
+
+static int is_letter(uint8_t c) { return (c | 32) >= 'a' && (c | 32) <= 'z'; }
+
+static int same_but_case(const uint8_t *a, const uint8_t *b, int64_t n) {
+    for (int64_t i = 0; i < n; i++)
+        if (a[i] != b[i] && !((a[i] ^ b[i]) == 32 && is_letter(a[i]))) return 0;
+    return 1;
+}
+
+static int begins(Several *f, const uint8_t *s, int64_t left, unsigned groups) {
+    for (int64_t i = 0; i < f->n; i++) {
+        const BxFindWord *w = &f->words[i];
+        if (!(groups >> (i & 7) & 1) || w->len > left) continue;
+        if (f->any_case ? same_but_case(s, w->data, w->len) : memcmp(s, w->data, (size_t)w->len) == 0) return 1;
+        f->cost += w->len;
+    }
+    return 0;
+}
+
+// Which part of a text is this byte, about? COMMON has only the order: 12
+// steps down are half as many.
+static double part(uint8_t c, int any_case) {
+    double all = (double)((12 + COMMON[c] % 12) << (COMMON[c] / 12)) * 2.5e-9;
+    return any_case && is_letter(c) ? all + (double)((12 + COMMON[c ^ 32] % 12) << (COMMON[c ^ 32] / 12)) * 2.5e-9 : all;
+}
+
+// The places to ask: one more only if it saves more than it costs.
+static void choose(Several *f, int64_t shortest, double *hope) {
+    double best = 1e9;
+    for (int64_t i = 0; i < f->n; i++) hope[i] = 1;
+    f->ways = 0;
+    for (int way = 0; way < 3 && way < shortest; way++) {
+        double least = 1e9;
+        int at = 0;
+        for (int o = 0; o < shortest; o++) {
+            if ((way > 0 && o == f->place[0]) || (way > 1 && o == f->place[1])) continue;
+            double sum = 0;
+            for (int64_t i = 0; i < f->n; i++) sum += hope[i] * part(f->words[i].data[o], f->any_case);
+            if (sum < least) least = sum, at = o;
+        }
+        double cost = 0.025 * (way + 1) + 6 * least;
+        if (cost >= best) break;
+        best = cost;
+        f->place[way] = at;
+        f->ways = way + 1;
+        for (int64_t i = 0; i < f->n; i++) hope[i] *= part(f->words[i].data[at], f->any_case);
+    }
+    for (int64_t i = 0; i < f->n; i++)
+        for (int way = 0; way < f->ways; way++) {
+            uint8_t c = f->words[i].data[f->place[way]], group = (uint8_t)(1 << (i & 7));
+            for (int turn = 0; turn < 2; turn++) {
+                f->low[way][c & 15] |= group;
+                f->high[way][c >> 4] |= group;
+                if (way == 0) f->groups[c] |= group;
+                if (!f->any_case || !is_letter(c)) break;
+                c ^= 32;
+            }
+        }
+}
+
+WITH_LOOK_UP static inline __attribute__((always_inline)) Row left_over(const uint8_t *s, const Several *f, const Row *low,
+                                                                        const Row *high, int ways) {
+    Row v = ROW(s + f->place[0]);
+    Row r = BOTH(LOOK_UP(low[0], LOWER(v)), LOOK_UP(high[0], UPPER(v)));
+    for (int way = 1; way < ways; way++) {
+        v = ROW(s + f->place[way]);
+        r = BOTH(r, BOTH(LOOK_UP(low[way], LOWER(v)), LOOK_UP(high[way], UPPER(v))));
+    }
+    return r;
+}
+
+// Where one begins, from `at` on. Or -2 - the place where it stopped: at the
+// last bytes of the text, or because false hopes cost too much.
+WITH_LOOK_UP static inline __attribute__((always_inline)) int64_t rows(Several *f, const uint8_t *s, int64_t n, int64_t at, int ways) {
+    Row low[3], high[3];
+    for (int way = 0; way < 3; way++) low[way] = ROW(f->low[way]), high[way] = ROW(f->high[way]);
+    const int64_t from = at;
+    for (; at + 64 + 32 <= n; at += 64) {
+        Row a = left_over(s + at, f, low, high, ways), b = left_over(s + at + 16, f, low, high, ways);
+        Row c = left_over(s + at + 32, f, low, high, ways), d = left_over(s + at + 48, f, low, high, ways);
+        if (__builtin_expect(NOTHING(EITHER(EITHER(a, b), EITHER(c, d))), 1)) continue;
+        uint64_t eights[8];
+        memcpy(eights, &a, 16);
+        memcpy(eights + 2, &b, 16);
+        memcpy(eights + 4, &c, 16);
+        memcpy(eights + 6, &d, 16);
+        for (int i = 0; i < 8; i++)
+            for (uint64_t left = eights[i]; left;) {
+                int bit = __builtin_ctzll(left) & ~7;
+                int64_t p = at + i * 8 + bit / 8;
+                if (begins(f, s + p, n - p, (unsigned)(left >> bit) & 255)) return p;
+                left &= ~(0xffull << bit);
+            }
+        if (f->cost > AT_FIRST + PATIENCE * (at - from)) return -2 - (at + 64);
+    }
+    return -2 - at;
+}
+
+WITH_LOOK_UP static int64_t by_rows(Several *f, const uint8_t *s, int64_t n, int64_t at) {
+    if (f->ways == 1) return rows(f, s, n, at, 1);
+    if (f->ways == 2) return rows(f, s, n, at, 2);
+    return rows(f, s, n, at, 3);
+}
+
+static uint8_t *in_lower(const uint8_t *s, int64_t n) {
+    uint8_t *b = malloc((size_t)n + 1);
+    if (!b) bx_panic_msg("out of memory");
+    for (int64_t i = 0; i < n; i++) b[i] = s[i] >= 'A' && s[i] <= 'Z' ? s[i] | 32 : s[i];
+    return b;
+}
+
+// Word by word, for a text with false hopes everywhere: `bx_find` takes no
+// longer for those.
+static int64_t one_by_one(const Several *f, const uint8_t *s, int64_t n, int64_t at) {
+    uint8_t *text = f->any_case ? in_lower(s + at, n - at) : NULL;
+    int64_t best = -1;
+    for (int64_t i = 0; i < f->n; i++) {
+        const BxFindWord *w = &f->words[i];
+        uint8_t *word = f->any_case ? in_lower(w->data, w->len) : NULL;
+        // Only what begins before the best one is still of use.
+        int64_t end = best < 0 || best - 1 + w->len > n - at ? n - at : best - 1 + w->len;
+        int64_t p = bx_find(text ? (char *)text : (const char *)s + at, end, word ? (char *)word : (const char *)w->data, w->len);
+        free(word);
+        if (p >= 0) best = p;
+    }
+    free(text);
+    return best < 0 ? -1 : at + best;
+}
+
+// Where the first of `words` begins, from `at` on, or -1.
+int64_t bx_find_any(const char *text, int64_t n, const BxFindWord *words, int64_t count, int64_t at, int any_case) {
+    const uint8_t *s = (const uint8_t *)text;
+    if (count == 0) return -1;
+    int64_t shortest = 32;
+    for (int64_t i = 0; i < count; i++)
+        if (words[i].len < shortest) shortest = words[i].len;
+    if (shortest == 0) return at;
+    if (count == 1 && !any_case) {
+        int64_t p = bx_find(text + at, n - at, (const char *)words[0].data, words[0].len);
+        return p < 0 ? -1 : at + p;
+    }
+
+    Several f = {.words = words, .n = count, .any_case = any_case};
+    double few[32], *hope = count <= 32 ? few : malloc((size_t)count * sizeof *hope);
+    if (!hope) bx_panic_msg("out of memory");
+    choose(&f, shortest, hope);
+    if (hope != few) free(hope);
+
+    const int64_t from = at;
+    if (CAN_LOOK_UP && n - at >= 96) {
+        int64_t p = by_rows(&f, s, n, at);
+        if (p >= 0) return p;
+        at = -2 - p;
+    }
+    for (const int64_t ask = f.place[0]; at + shortest <= n; at++) {
+        if (f.groups[s[at + ask]] && begins(&f, s + at, n - at, f.groups[s[at + ask]])) return at;
+        if (f.cost > AT_FIRST + PATIENCE * (at - from)) return one_by_one(&f, s, n, at + 1);
+    }
+    return -1;
+}

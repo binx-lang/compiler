@@ -259,6 +259,11 @@ unsigned char *bx_deflate_part(const unsigned char *src, size_t from, size_t to,
 int bx_fmt_float(char *out, double x);
 int64_t bx_find(const char *text, int64_t n, const char *word, int64_t m); // find.c: where, or -1
 int64_t bx_find_last(const char *text, int64_t n, const char *word, int64_t m);
+typedef struct {
+    const uint8_t *data;
+    int64_t len;
+} BxFindWord;
+int64_t bx_find_any(const char *text, int64_t n, const BxFindWord *words, int64_t count, int64_t at, int any_case);
 int bx_float_syntax(const char *p, int64_t n);
 int bx_float_parse(const char *p, int64_t n, double *out);
 void *bx_struct_new(const BxDesc *desc);

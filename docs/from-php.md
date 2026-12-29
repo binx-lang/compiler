@@ -39,6 +39,7 @@ If you write PHP, you already know most of BinX. This page shows the PHP you'd w
 | `str_contains($s, "real")` | `s.contains("real")` |
 | `strpos($s, "real")`, `strpos($s, "real", 10)` | `s.find("real")`, `s.find("real", 10)`: an `Int?`, `none` where PHP gives `false` |
 | `strrpos($s, ".")` | `s.find_last(".")` |
+| `strpbrk($s, "<>&")` | `s.find_any(["<", ">", "&"])`: the place, not the rest of the text |
 | `str_replace("Mont", "Belle", $s)` | `s.replace("Mont", "Belle")` |
 | `(int) "42"` | `"42".to_int() ?? 0` (`to_int` gives `none` if it isn't a number) |
 

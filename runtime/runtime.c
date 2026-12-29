@@ -1282,13 +1282,16 @@ void *bx_str_find(const BxStr *s, const BxStr *p) {
 }
 
 // The same from byte `from` on: a place after what was found before.
+static void begin_inside(const BxStr *s, int64_t from, const char *who) {
+    if (from >= 0 && from <= s->len) return;
+    char buf[128];
+    snprintf(buf, sizeof buf, "`%s` can't begin at byte %lld: there %s %lld byte%s", who, (long long)from,
+             s->len == 1 ? "is" : "are", (long long)s->len, s->len == 1 ? "" : "s");
+    bx_panic_msg(buf);
+}
+
 void *bx_str_find_from(const BxStr *s, const BxStr *p, int64_t from) {
-    if (from < 0 || from > s->len) {
-        char buf[128];
-        snprintf(buf, sizeof buf, "`find` can't begin at byte %lld: there %s %lld byte%s", (long long)from,
-                 s->len == 1 ? "is" : "are", (long long)s->len, s->len == 1 ? "" : "s");
-        bx_panic_msg(buf);
-    }
+    begin_inside(s, from, "find");
     int64_t i = str_index(s, p, from);
     return i < 0 ? NULL : bx_box(i);
 }
@@ -1297,6 +1300,28 @@ void *bx_str_find_from(const BxStr *s, const BxStr *p, int64_t from) {
 void *bx_str_find_last(const BxStr *s, const BxStr *p) {
     int64_t i = bx_find_last(s->data, s->len, p->data, p->len);
     return i < 0 ? NULL : bx_box(i);
+}
+
+// Of the first place where one of several words begins.
+static void *find_any(const BxStr *s, const BxList *words, int64_t from, int any_case) {
+    BxFindWord few[16], *w = words->len <= 16 ? few : malloc((size_t)words->len * sizeof *w);
+    if (!w) bx_panic_msg("out of memory");
+    BxStr **items = (BxStr **)words->items;
+    for (int64_t i = 0; i < words->len; i++) w[i] = (BxFindWord){(const uint8_t *)items[i]->data, items[i]->len};
+    int64_t at = bx_find_any(s->data, s->len, w, words->len, from, any_case);
+    if (w != few) free(w);
+    return at < 0 ? NULL : bx_box(at);
+}
+
+void *bx_str_find_any(const BxStr *s, const BxList *words) { return find_any(s, words, 0, 0); }
+void *bx_str_find_any_from(const BxStr *s, const BxList *words, int64_t from) {
+    begin_inside(s, from, "find_any");
+    return find_any(s, words, from, 0);
+}
+void *bx_str_find_any_ignoring_case(const BxStr *s, const BxList *words) { return find_any(s, words, 0, 1); }
+void *bx_str_find_any_ignoring_case_from(const BxStr *s, const BxList *words, int64_t from) {
+    begin_inside(s, from, "find_any_ignoring_case");
+    return find_any(s, words, from, 1);
 }
 
 // Bytes [start, end). Panics if out of range or if it would cut a UTF-8

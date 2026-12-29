@@ -3471,6 +3471,7 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
         "contains" => V::Bool(s.contains(&*st(0))),
         "find" => place(s.as_bytes(), st(0).as_bytes(), 0)?,
         "$find_from" => place(s.as_bytes(), st(0).as_bytes(), int(1))?,
+        n if n.contains("find_any") => first_place(s.as_bytes(), n, a)?,
         "find_last" => last_place(s.as_bytes(), st(0).as_bytes()),
         "byte" => {
             let i = int(0);
@@ -3743,20 +3744,52 @@ fn dump_bytes(b: &[u8], out: &mut String) {
 
 /// Where `word` is first, from `from` on.
 fn place(text: &[u8], word: &[u8], from: i64) -> Result<V, String> {
-    if from < 0 || from as usize > text.len() {
-        return Err(format!(
-            "`find` can't begin at byte {from}: there {} {} byte{}",
-            if text.len() == 1 { "is" } else { "are" },
-            text.len(),
-            if text.len() == 1 { "" } else { "s" }
-        ));
-    }
+    begin_inside(text, from, "find")?;
     if word.is_empty() {
         return Ok(V::Int(from));
     }
     let from = from as usize;
     let at = text[from..].windows(word.len()).position(|w| w == word);
     Ok(at.map_or(V::None, |i| V::Int((from + i) as i64)))
+}
+
+fn begin_inside(text: &[u8], from: i64, who: &str) -> Result<(), String> {
+    if from >= 0 && from as usize <= text.len() {
+        return Ok(());
+    }
+    Err(format!(
+        "`{who}` can't begin at byte {from}: there {} {} byte{}",
+        if text.len() == 1 { "is" } else { "are" },
+        text.len(),
+        if text.len() == 1 { "" } else { "s" }
+    ))
+}
+
+/// `find_any`, `find_any_ignoring_case`, and both with a place to begin
+/// (`$find_any_from`): where the first of several words begins.
+fn first_place(text: &[u8], method: &str, a: &[V]) -> Result<V, String> {
+    let V::List(words) = &a[0] else {
+        unreachable!()
+    };
+    let from = match a.get(1) {
+        Some(V::Int(n)) => *n,
+        _ => 0,
+    };
+    let who = method.trim_start_matches('$').trim_end_matches("_from");
+    begin_inside(text, from, who)?;
+    let any_case = who.ends_with("case");
+    for at in from as usize..=text.len() {
+        for w in words.iter() {
+            let V::Str(w) = w else { unreachable!() };
+            let here = text.get(at..at + w.len());
+            if here.is_some_and(|t| {
+                t == w.as_bytes() || any_case && t.eq_ignore_ascii_case(w.as_bytes())
+            }) {
+                return Ok(V::Int(at as i64));
+            }
+        }
+    }
+    Ok(V::None)
 }
 
 /// Where `word` is last.
@@ -3859,6 +3892,7 @@ fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
             let V::Bytes(n) = &a[0] else { unreachable!() };
             place(b, n, 0)?
         }
+        n if n.contains("find_any") => first_place(b, n, a)?,
         "$find_from" => {
             let V::Bytes(n) = &a[0] else { unreachable!() };
             place(b, n, int(1))?
