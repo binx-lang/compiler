@@ -311,7 +311,7 @@ It compares with BinX's own packages, and with the ones your project already has
 
 ### New versions wait
 
-A hijacked version is usually found out in hours or days. So `binx update` takes a version only when it has been out for **7 days**, and so does `binx add` for the packages in the index. For any other package, or when the index can't be reached, `binx add` takes the newest version at once, and a branch (`@main`) never waits:
+A hijacked version is usually found out in hours or days. So `binx update` takes a version only when it has been out for **7 days**, and so does `binx add` for BinX's own packages. For any other package, or when [the list of days](#new-versions-wait) can't be reached, `binx add` takes the newest version at once, and a branch (`@main`) never waits:
 
 ```
 $ binx update
@@ -323,7 +323,7 @@ everything is up to date
 - **A security fix doesn't wait.** If the version you use has a known problem and the new one fixes it ([the list](#security-binx-audit)), it's taken right away.
 - **Your own repositories on this computer don't wait** (`file://` addresses and folders).
 - **Change it** in `binx.json`: `"packages": {"wait_days": 14}`, or `0` for no wait.
-- **How BinX knows how old a version is:** not from the author's dates, which anyone can make up. It counts from the day the version was first seen, and of which code. A public list of those days, kept by the packages index, isn't published yet: until it is, `binx update` counts from the day your computer first saw that version, and `binx add` takes the newest one at once. A company can keep a list of its own ([`BINX_SEEN_URL`](settings.md)). If a tag moves to other code, it's new again.
+- **How BinX knows how old a version is:** not from the author's dates, which anyone can make up. It counts from the day the version was first seen, and of which code. For BinX's own packages, [a public list](https://github.com/binx-packages/packages#when-each-version-was-first-seen) has those days: a job adds the new versions once a day. For any other package, `binx update` counts from the day your computer first saw that version. A company can keep a list of its own ([`BINX_SEEN_URL`](settings.md)). If a tag moves to other code, it's new again.
 - When a package has no version older than that, `binx add` takes its newest: there's nothing safer to offer.
 
 ### What an update changed

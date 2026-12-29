@@ -15,6 +15,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Safer packages
 
 - **The warning about names that look alike knows every BinX package** ([docs](docs/packages.md#names-that-look-alike)): 50 newer ones, `oauth`, `jwt` and `markdown` among them, weren't on its list, so `binx add github.com/acme/oauht` said nothing.
+- **The day each version of BinX's own packages was first seen is public** ([docs](docs/packages.md#new-versions-wait)): `binx add` takes a new version after 7 days, or at once when you ask for it by its number.
 
 ### Calculating
 
