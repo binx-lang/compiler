@@ -361,7 +361,9 @@ fn meant(
                 return Err(Diag::new(format!("`{m}` isn't imported here"), span)
                     .help(format!("add `import {m}` at the top of the file")));
             }
-            used.insert((module.to_string(), m.to_string()));
+            // (A mark that `m` exports: the import is written `m`. exports.rs)
+            let written = m.rsplit(crate::generics::UNSHOWN).next().unwrap_or(m);
+            used.insert((module.to_string(), written.to_string()));
             let target = prog.aliases.get(module).and_then(|a| a.get(m));
             (
                 target.cloned().unwrap_or_else(|| m.to_string()),

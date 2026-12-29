@@ -12,6 +12,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 - **Fixed: a program that had every file number in use could end by itself**, with "cannot create epoll" or "cannot start a timer": when it was quicker than BinX's own start, and on Linux when it slept for the first time. BinX now makes what it needs before the program begins.
 
+### HTML and SQL that a program builds
+
+- **Functions that call themselves are followed** when BinX looks for a visitor's text in HTML, SQL or code: a menu inside a menu, or a tree of comments, becomes HTML without `@trusted`. What isn't escaped is still refused, also when it goes through several functions that call each other.
+- Fixed: `import kit.{Schema}` was "imported but never used" when `Schema` was only written as a mark, `#[Schema]`, and `kit` offers it from another file with `export`.
+
 ### Safer packages
 
 - **The warning about names that look alike knows every BinX package** ([docs](docs/packages.md#names-that-look-alike)): 50 newer ones, `oauth`, `jwt` and `markdown` among them, weren't on its list, so `binx add github.com/acme/oauht` said nothing.
