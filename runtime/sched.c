@@ -296,11 +296,16 @@ static int64_t nfds; // size of the socket table (sched.c, "sockets")
 static int q_new(int *wakefd) {
     *wakefd = -1;
     int q = kqueue();
-    if (q < 0) bx_fatal("cannot create kqueue");
     struct kevent ev;
     EV_SET(&ev, WAKE_IDENT, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, NULL);
-    if (kevent(q, &ev, 1, NULL, 0, NULL) < 0) bx_fatal("cannot set up kqueue");
-    return q;
+    if (q < 0 || kevent(q, &ev, 1, NULL, 0, NULL) == 0) return q;
+    close(q);
+    return -1;
+}
+
+static int q_clock(int q, int urgent) { // a kqueue has timers of its own
+    (void)q, (void)urgent;
+    return 0;
 }
 
 static void q_wake(int q, int wakefd) {
@@ -407,17 +412,25 @@ static int q_handle(int q, QEvent *evs, int n) {
 static int deadline_fds[2] = {-1, -1}; // for the shared queue, and for the urgent one
 static int deadlines_fire(void);
 
-// The one timer behind every time-limited wait (bx_chan_recv_within): a
-// timerfd set to the earliest deadline.
+// Makes the one timer behind every time-limited wait (bx_chan_recv_within),
+// for the queue `q`: a timerfd, which q_deadline sets to the earliest
+// deadline. Before it's needed: when a process sleeps, the program may have
+// taken every file number there is. -1 when there is none.
+static int q_clock(int q, int urgent) {
+    int fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    if (fd < 0) return -1;
+    struct epoll_event ev = {.events = EPOLLIN, .data.u64 = DEADLINE_TAG};
+    if (epoll_ctl(q, EPOLL_CTL_ADD, fd, &ev) < 0) {
+        close(fd);
+        return -1;
+    }
+    deadline_fds[urgent] = fd;
+    return 0;
+}
+
 static void q_deadline(int q, int64_t ns) {
     if (sim_on) return; // sim_fire reads the deadline heap itself
     int *fd = &deadline_fds[q == uq];
-    if (*fd < 0) {
-        *fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-        if (*fd < 0) bx_fatal("cannot start a timer (timerfd_create failed)");
-        struct epoll_event ev = {.events = EPOLLIN, .data.u64 = DEADLINE_TAG};
-        if (epoll_ctl(q, EPOLL_CTL_ADD, *fd, &ev) < 0) bx_fatal("cannot start a timer (epoll_ctl failed)");
-    }
     if (ns < 0) ns = 0;
     if (ns > LONGEST_TIMER_NS) ns = LONGEST_TIMER_NS;
     struct itimerspec its = {.it_value = {ns / 1000000000, ns % 1000000000 + (ns == 0)}};
@@ -431,13 +444,14 @@ typedef struct {
 
 static int q_new(int *wakefd) {
     int q = epoll_create1(EPOLL_CLOEXEC);
-    if (q < 0) bx_fatal("cannot create epoll");
+    if (q < 0) return -1;
     // Edge-triggered and never read: each write is a new event (as mio does).
     *wakefd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (*wakefd < 0) bx_fatal("cannot create eventfd");
     struct epoll_event ev = {.events = EPOLLIN | EPOLLET, .data.u64 = WAKE_TAG};
-    if (epoll_ctl(q, EPOLL_CTL_ADD, *wakefd, &ev) < 0) bx_fatal("cannot set up epoll");
-    return q;
+    if (*wakefd >= 0 && epoll_ctl(q, EPOLL_CTL_ADD, *wakefd, &ev) == 0) return q;
+    if (*wakefd >= 0) close(*wakefd);
+    close(q);
+    return -1;
 }
 
 static void q_wake(int q, int wakefd) {
@@ -6230,10 +6244,27 @@ static void *lookout(void *arg) {
 }
 
 static void start_thread(pthread_attr_t *attr, void *(*fn)(void *), void *arg);
+// The queues and the timer that no program goes without, made before it runs.
+static int first_queue(int *wakefd) {
+    int q = q_new(wakefd);
+    if (q < 0) bx_fatal("cannot start: the system gives no file number for BinX's own use (see `ulimit -n`)");
+    return q;
+}
+
 static void lookout_start(void) {
     static _Atomic int asked;
     if (sim_on || atomic_load(&asked) || atomic_exchange(&asked, 1)) return;
-    uq = q_new(&uwake);
+    int wake, q = q_new(&wake);
+    if (q < 0 || q_clock(q, 1) < 0) {
+        // No free file number: without it, for now. The next process that is
+        // urgent asks again.
+        if (q >= 0) close(q);
+        if (q >= 0 && wake >= 0) close(wake);
+        atomic_store(&asked, 0);
+        return;
+    }
+    uwake = wake;
+    uq = q;
     atomic_store_explicit(&has_lookout, 1, memory_order_release);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -6340,13 +6371,17 @@ int main(int argc, char **argv) {
     fds = calloc((size_t)nfds, sizeof(FdSlot));
     if (!fds) bx_fatal("out of memory");
     if (bx_opt_proc_together) project_group = group_new(bx_opt_proc_together);
-    gkq = q_new(&gwake);
+    gkq = first_queue(&gwake);
+    if (q_clock(gkq, 0) < 0) bx_fatal("cannot start: the system gives no file number for BinX's own use (see `ulimit -n`)");
     for (int i = 0; i < nworkers; i++) {
         BxWorker *w = &workers[i];
         w->id = i;
         w->lock = BX_LOCK_INIT;
-        w->kq = q_new(&w->wakefd);
+        w->kq = first_queue(&w->wakefd);
     }
+    // Before the first thread: from then on the program runs, and it may take
+    // every file number there is.
+    monitor_q = first_queue(&monitor_wake);
 
     BxProc *m = new_proc((void *)bx_main);
     m->is_main = 1;
@@ -6368,7 +6403,6 @@ int main(int argc, char **argv) {
     // the thread's stack, and refuses one they don't fit in (command.c's is
     // 64 KB). Only the pages used cost memory.
     pthread_attr_setstacksize(&small, 1 << 20);
-    monitor_q = q_new(&monitor_wake);
     start_thread(&small, monitor, NULL);
     worker_loop(&workers[0]);
     return 0;
