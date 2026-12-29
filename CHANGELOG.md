@@ -12,6 +12,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 - **Fixed: a program that had every file number in use could end by itself**, with "cannot create epoll" or "cannot start a timer": when it was quicker than BinX's own start, and on Linux when it slept for the first time. BinX now makes what it needs before the program begins.
 
+### Safer packages
+
+- **The warning about names that look alike knows every BinX package** ([docs](docs/packages.md#names-that-look-alike)): 50 newer ones, `oauth`, `jwt` and `markdown` among them, weren't on its list, so `binx add github.com/acme/oauht` said nothing.
+
 ### Calculating
 
 - **`x.multiply_add(y, z)`** ([docs](docs/language.md#multiplying-and-adding-in-one-step)): `x * y + z` in one step, rounded once, as Rust's `mul_add`. Loops over many products, as in matrices, take up to half the time. The answer is the same on every processor, and `math.has_multiply_add()` tells whether this one has the instruction.

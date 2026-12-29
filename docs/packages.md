@@ -323,7 +323,7 @@ everything is up to date
 - **A security fix doesn't wait.** If the version you use has a known problem and the new one fixes it ([the list](#security-binx-audit)), it's taken right away.
 - **Your own repositories on this computer don't wait** (`file://` addresses and folders).
 - **Change it** in `binx.json`: `"packages": {"wait_days": 14}`, or `0` for no wait.
-- **How BinX knows how old a version is:** not from the author's dates, which anyone can make up. The packages index writes down when it first saw each version, and of which code. For a package the index doesn't have, `binx update` counts from the day your computer first saw that version. If a tag moves to other code, it's new again.
+- **How BinX knows how old a version is:** not from the author's dates, which anyone can make up. It counts from the day the version was first seen, and of which code. A public list of those days, kept by the packages index, isn't published yet: until it is, `binx update` counts from the day your computer first saw that version, and `binx add` takes the newest one at once. A company can keep a list of its own ([`BINX_SEEN_URL`](settings.md)). If a tag moves to other code, it's new again.
 - When a package has no version older than that, `binx add` takes its newest: there's nothing safer to offer.
 
 ### What an update changed
