@@ -65,6 +65,10 @@ extern fn bx_http_closing(sock: Int) -> Int
 extern fn bx_http_enforce()
 extern fn bx_http_log_err(line: String)
 extern fn bx_net_gone(h: Int) -> Bool
+extern fn bx_net_open(h: Int) -> Bool
+extern fn bx_net_close(h: Int)
+extern fn bx_os_sig_listen(mask: Int) -> Int
+extern fn bx_os_sig_next(h: Int) -> Int
 extern fn bx_tls_gone(h: Int) -> Bool
 extern fn bx_io_broken() -> Bool
 extern fn bx_ws_socket(session: Int) -> Int
@@ -1999,8 +2003,12 @@ private fn serve_secure(server: tls.Listener, handler: fn(Request) -> Response, 
 // The listening socket closes as soon as accepting stops, so new
 // connections are refused while the ones in progress finish.
 fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response)) {
-  // Listen for TERM (2) and INT (4); HUP keeps its usual meaning.
-  spawn watch_stop(os.listen_signals(6), server.fd, shutdown)
+  // INT (2) and TERM (4); HUP keeps its usual meaning.
+  let signals = bx_os_sig_listen(6)
+  if signals < 0 {
+    panic("http: too many servers and listeners for signals in one program (at most 32)")
+  }
+  spawn watch_stop(signals, server.fd, shutdown)
   let look = bx_http_watch()
   if look > 0 {
     spawn watch_limits(look)
@@ -2012,9 +2020,12 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
     match server.accept() {
       some(conn) -> start(conn, config, kept)
       none -> {
-        if bx_http_draining() {
+        if bx_http_draining() or not bx_net_open(server.fd) {
           break
         }
+        // No room for one more connection (too many open files): some may
+        // close in a moment.
+        time.sleep(10)
       }
     }
   }
@@ -2027,6 +2038,7 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   while bx_http_busy_count() > 0 and time.now_ms() < deadline {
     time.sleep(10)
   }
+  bx_net_close(signals)
 }
 
 fn start_plain(conn: net.Conn, _config: Int, handler: fn(Request) -> Response) {
@@ -2116,15 +2128,21 @@ private fn watch_limits(ms: Int) {
   }
 }
 
-private fn watch_stop(stops: Channel[String], listener: Int, shutdown: Shutdown) {
-  match stops.receive() {
-    some(sig) -> {
+// Waits for a stop signal, until the server has ended (then `signals` closes).
+private fn watch_stop(signals: Int, listener: Int, shutdown: Shutdown) {
+  while true {
+    let n = bx_os_sig_next(signals)
+    if n == 0 {
+      return
+    }
+    if n > 0 {
       match shutdown {
-        Immediate -> os.exit(if sig == "INT" { 130 } else { 143 })
+        Immediate -> os.exit(128 + n)
         Graceful(_) -> bx_http_drain(listener)
       }
+      return
     }
-    none -> {}
+    bx_park()
   }
 }
 

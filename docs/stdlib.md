@@ -1404,6 +1404,7 @@ fn main() {
 | `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
 | `os.listen_signals(which) -> Channel[String]` | The same for some of them, added together: 1 for `HUP`, 2 for `INT`, 4 for `TERM`. `os.listen_signals(6)` leaves `SIGHUP` alone. |
 | `os.signals() -> Channel[String]` | From now on, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGHUP` no longer stop the program: each arrives as a message, `"TERM"`, `"INT"` or `"HUP"`. |
+| `os.descriptor(fd) -> os.Descriptor!` | For a package with C: a process waits for a file descriptor that the C has, without asking again and again ([how](c-libraries.md#waiting-for-something-that-c-has)) |
 | `os.hostname() -> String` | The machine's name (`"db-montreal-2"`; in a container, the container's) |
 | `os.pid() -> Int` | The operating system's number for this program |
 | `os.system() -> String` | `"linux"` or `"macos"` |
@@ -1442,7 +1443,21 @@ fn main() {
 }
 ```
 
-A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal.
+A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal. The channel closes when the process that asked for it is stopped or crashes. When nobody listens any more, a signal ends the program again.
+
+A web server listens for them by itself (see [stopping](#stopping-graceful-shutdown)). To stop one server and go on with the program, stop the process that runs it:
+
+```
+import http
+import process
+import time
+
+fn main() {
+  let admin = spawn http.serve_with(18081, fn(_r) => http.text("numbers"), http.Immediate)
+  time.sleep(60_000)
+  admin.stop()        // the rest of the program goes on
+}
+```
 
 With `binx run`, everything after the file name goes to the program: `binx run report.bx input.csv --verbose`.
 

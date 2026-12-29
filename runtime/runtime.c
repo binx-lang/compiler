@@ -1489,8 +1489,8 @@ int64_t bx_socket_failed(int e) {
 // already uses on one of them (127.0.0.1, or IPv4 only), or the other way
 // round: both would "work", and clients would reach either one. Taking the
 // addresses that overlap with `a` first, for a moment, finds that out; Linux
-// refuses by itself.
-static int port_used_elsewhere(const struct sockaddr_storage *a, int64_t port) {
+// refuses by itself. `ours`: this program has the port on `a` already.
+static int port_used_elsewhere(const struct sockaddr_storage *a, int64_t port, int ours) {
     int is4 = a->ss_family == AF_INET, every;
     if (is4) every = ((const struct sockaddr_in *)a)->sin_addr.s_addr == htonl(INADDR_ANY);
     else every = IN6_IS_ADDR_UNSPECIFIED(&((const struct sockaddr_in6 *)a)->sin6_addr);
@@ -1502,6 +1502,7 @@ static int port_used_elsewhere(const struct sockaddr_storage *a, int64_t port) {
         if (four != is4 && !(four && every)) continue;
         // One address overlaps with "every address", not with 127.0.0.1.
         if (loopback && !every) continue;
+        if (ours && every && !loopback) continue;
         v4.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
         v6.sin6_addr = loopback ? in6addr_loopback : in6addr_any;
         int fd = tcp_socket(four ? AF_INET : AF_INET6), on = 1;
@@ -1559,21 +1560,41 @@ static int64_t raw_listen(const BxStr *address, int64_t port) {
     if (bx_simnet_active()) return bx_simnet_listen(port, is_loopback(&addr));
     signal(SIGPIPE, SIG_IGN); // a client hanging up must not kill the server
 #ifdef __APPLE__
-    if (port != 0 && port_used_elsewhere(&addr, port)) return PORT_IN_USE;
+    if (port != 0 && port_used_elsewhere(&addr, port, 0)) return PORT_IN_USE;
 #endif
-    int fd = tcp_socket(addr.ss_family);
-    if (fd < 0) return bx_socket_failed(errno);
     int on = 1, off = 0;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    if (addr.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
-    if (bind(fd, (struct sockaddr *)&addr, len) < 0 || listen(fd, 4096) < 0) {
-        int64_t why = bx_socket_failed(errno);
-        close(fd);
-        return why;
+    for (int tries = 0;; tries++) {
+        int fd = tcp_socket(addr.ss_family);
+        if (fd < 0) return bx_socket_failed(errno);
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        if (addr.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off); // IPv4 too
+        if (bind(fd, (struct sockaddr *)&addr, len) < 0) {
+            int64_t why = bx_socket_failed(errno);
+            close(fd);
+            return why;
+        }
+#ifdef __APPLE__
+        // Any free port: macOS gives them one after another, those too that
+        // another program has on 127.0.0.1 only. Then the next one.
+        struct sockaddr_storage got;
+        socklen_t n = sizeof got;
+        if (port == 0 && tries < 20000 && !getsockname(fd, (struct sockaddr *)&got, &n) &&
+            port_used_elsewhere(&addr, ntohs(((struct sockaddr_in *)&got)->sin_port), 1)) {
+            close(fd);
+            continue;
+        }
+#else
+        (void)tries;
+#endif
+        if (listen(fd, 4096) < 0) {
+            int64_t why = bx_socket_failed(errno);
+            close(fd);
+            return why;
+        }
+        set_nonblocking(fd);
+        bx_fd_register(fd);
+        return fd;
     }
-    set_nonblocking(fd);
-    bx_fd_register(fd);
-    return fd;
 }
 
 // A listening socket's handle, or why there is none (PORT_IN_USE...).
@@ -1763,6 +1784,7 @@ int64_t bx_net_peer_gone_fd(int64_t fd) {
     }
 }
 
+int64_t bx_net_open(int64_t h) { return bx_fd_of(h) >= 0; }
 int64_t bx_net_gone(int64_t h) { return bx_net_peer_gone_fd(bx_fd_of(h)); }
 
 void bx_net_close(int64_t fd);

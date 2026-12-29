@@ -483,3 +483,57 @@ fn main() -> ! {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// `net.listen(0)` is a port that nobody has, on any of the computer's
+/// addresses. macOS gives them one after another, and with them those that
+/// another program has on 127.0.0.1 only: clients reached that program.
+#[test]
+fn any_free_port_is_nobody_elses() {
+    let dir = std::env::temp_dir().join(format!("binx-free-port-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("main.bx"),
+        r#"import net
+import os
+
+fn main() {
+  var taken: Map[Int, Bool] = {}
+  for a in os.args() {
+    taken[a.to_int() ?? 0] = true
+  }
+  var given = 0
+  // Once round all the ports that macOS gives.
+  for _ in 0..17_000 {
+    let l = net.listen(0) ?? panic("no port")
+    if taken.has(l.port) {
+      given += 1
+    }
+    l.close_listener()
+  }
+  print("{taken.len()} {given}")
+}
+"#,
+    )
+    .unwrap();
+    let theirs: Vec<std::net::TcpListener> = (0..100)
+        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "main.bx"])
+        .args(
+            theirs
+                .iter()
+                .map(|l| l.local_addr().unwrap().port().to_string()),
+        )
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "100 0\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
