@@ -3823,7 +3823,7 @@ error: String has no method `shout`
   |
 2 |   print("abc".shout())
   |               ^^^^^
-  = help: String methods: len, starts_with, ends_with, contains, find, byte, slice, split, trim, trim_start, trim_end, lower, upper, replace, repeat, pad_left, pad_right, to_int, to_float, to_decimal, to_bytes
+  = help: String methods: len, starts_with, ends_with, contains, find, find_last, byte, slice, split, trim, trim_start, trim_end, lower, upper, replace, repeat, pad_left, pad_right, to_int, to_float, to_decimal, to_bytes
 ```
 
 ### Int has no method `shout`
@@ -5022,7 +5022,7 @@ error: Bytes has no method `upper`
   |
 3 |   print(b.upper())
   |           ^^^^^
-  = help: Bytes methods: len, byte, slice, records, find, to_string, to_string_lossy, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
+  = help: Bytes methods: len, byte, slice, records, find, find_last, to_string, to_string_lossy, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
 ```
 
 ### the value of `s` must be String, but this is Bytes

@@ -3467,10 +3467,9 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
         "starts_with" => V::Bool(s.as_bytes().starts_with(st(0).as_bytes())),
         "ends_with" => V::Bool(s.as_bytes().ends_with(st(0).as_bytes())),
         "contains" => V::Bool(s.contains(&*st(0))),
-        "find" => match s.find(&*st(0)) {
-            Some(i) => V::Int(i as i64),
-            None => V::None,
-        },
+        "find" => place(s.as_bytes(), st(0).as_bytes(), 0)?,
+        "$find_from" => place(s.as_bytes(), st(0).as_bytes(), int(1))?,
+        "find_last" => last_place(s.as_bytes(), st(0).as_bytes()),
         "byte" => {
             let i = int(0);
             let b = s.as_bytes();
@@ -3740,6 +3739,33 @@ fn dump_bytes(b: &[u8], out: &mut String) {
     out.push('>');
 }
 
+/// Where `word` is first, from `from` on.
+fn place(text: &[u8], word: &[u8], from: i64) -> Result<V, String> {
+    if from < 0 || from as usize > text.len() {
+        return Err(format!(
+            "`find` can't begin at byte {from}: there {} {} byte{}",
+            if text.len() == 1 { "is" } else { "are" },
+            text.len(),
+            if text.len() == 1 { "" } else { "s" }
+        ));
+    }
+    if word.is_empty() {
+        return Ok(V::Int(from));
+    }
+    let from = from as usize;
+    let at = text[from..].windows(word.len()).position(|w| w == word);
+    Ok(at.map_or(V::None, |i| V::Int((from + i) as i64)))
+}
+
+/// Where `word` is last.
+fn last_place(text: &[u8], word: &[u8]) -> V {
+    if word.is_empty() {
+        return V::Int(text.len() as i64);
+    }
+    let at = text.windows(word.len()).rposition(|w| w == word);
+    at.map_or(V::None, |i| V::Int(i as i64))
+}
+
 /// The methods of `Bytes`: `BYTES_METHODS`.
 /// `int32_be` and the others: (width in bytes, big-endian, signed).
 pub fn fixed_read(name: &str) -> Option<(usize, bool, bool)> {
@@ -3829,12 +3855,15 @@ fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
         }
         "find" => {
             let V::Bytes(n) = &a[0] else { unreachable!() };
-            let at = if n.is_empty() {
-                Some(0)
-            } else {
-                b.windows(n.len()).position(|w| w == &n[..])
-            };
-            at.map_or(V::None, |i| V::Int(i as i64))
+            place(b, n, 0)?
+        }
+        "$find_from" => {
+            let V::Bytes(n) = &a[0] else { unreachable!() };
+            place(b, n, int(1))?
+        }
+        "find_last" => {
+            let V::Bytes(n) = &a[0] else { unreachable!() };
+            last_place(b, n)
         }
         "to_string" => match std::str::from_utf8(b) {
             Ok(t) => V::Str(t.into()),

@@ -1281,6 +1281,24 @@ void *bx_str_find(const BxStr *s, const BxStr *p) {
     return i < 0 ? NULL : bx_box(i);
 }
 
+// The same from byte `from` on: a place after what was found before.
+void *bx_str_find_from(const BxStr *s, const BxStr *p, int64_t from) {
+    if (from < 0 || from > s->len) {
+        char buf[128];
+        snprintf(buf, sizeof buf, "`find` can't begin at byte %lld: there %s %lld byte%s", (long long)from,
+                 s->len == 1 ? "is" : "are", (long long)s->len, s->len == 1 ? "" : "s");
+        bx_panic_msg(buf);
+    }
+    int64_t i = str_index(s, p, from);
+    return i < 0 ? NULL : bx_box(i);
+}
+
+// And of the last one.
+void *bx_str_find_last(const BxStr *s, const BxStr *p) {
+    int64_t i = bx_find_last(s->data, s->len, p->data, p->len);
+    return i < 0 ? NULL : bx_box(i);
+}
+
 // Bytes [start, end). Panics if out of range or if it would cut a UTF-8
 // character in half (a String is always valid UTF-8).
 // A bad `s.byte(i)` on a String or Bytes (the same text as the interpreter, src/interp.rs).

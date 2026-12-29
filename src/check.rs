@@ -644,6 +644,19 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
         params: &[BT::Str],
         ret: BT::OptInt,
     },
+    // `find` with a place to begin: see `with_from`.
+    BuiltinMethod {
+        name: "$find_from",
+        sym: "bx_str_find_from",
+        params: &[BT::Str, BT::Int],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "find_last",
+        sym: "bx_str_find_last",
+        params: &[BT::Str],
+        ret: BT::OptInt,
+    },
     BuiltinMethod {
         name: "byte",
         sym: "bx_str_byte",
@@ -783,6 +796,19 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod {
         name: "find",
         sym: "bx_str_find",
+        params: &[BT::Bytes],
+        ret: BT::OptInt,
+    },
+    // `find` with a place to begin: see `with_from`.
+    BuiltinMethod {
+        name: "$find_from",
+        sym: "bx_str_find_from",
+        params: &[BT::Bytes, BT::Int],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "find_last",
+        sym: "bx_str_find_last",
         params: &[BT::Bytes],
         ret: BT::OptInt,
     },
@@ -7861,10 +7887,13 @@ impl Checker {
                     {
                         no_named(args)?;
                         let table = builtin_table(&rt);
+                        // `text.find("é", 10)`: from there on.
+                        let from = name == "find" && args.len() == 2;
+                        let known = if from { "$find_from" } else { name.as_str() };
                         let (idx, m) = table
                             .iter()
                             .enumerate()
-                            .find(|(_, m)| m.name == name)
+                            .find(|(_, m)| m.name == known)
                             .unwrap();
                         if args.len() != m.params.len() {
                             return Err(Diag::new(
@@ -7964,6 +7993,7 @@ impl Checker {
                                     STR_METHODS
                                         .iter()
                                         .map(|m| m.name)
+                                        .filter(|n| !n.starts_with('$'))
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 ),
@@ -10581,6 +10611,13 @@ fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
         "substr" | "substring" | "Substring" => &["slice"],
         "includes" | "Contains" | "str_contains" => &["contains"],
         "indexOf" | "index" | "strpos" | "IndexOf" => &["find"],
+        "lastIndexOf" | "rindex" | "strrpos" | "LastIndex" | "rfind" | "find_from" => {
+            if name == "find_from" {
+                &["find"]
+            } else {
+                &["find_last"]
+            }
+        }
         "startsWith" | "startswith" | "StartsWith" | "str_starts_with" => &["starts_with"],
         "endsWith" | "endswith" | "EndsWith" | "str_ends_with" => &["ends_with"],
         "replaceAll" | "str_replace" | "Replace" => &["replace"],

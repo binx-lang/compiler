@@ -1,4 +1,4 @@
-// BinX runtime: where one text is in another (String and Bytes: find, contains,
+// BinX runtime: where one text is in another (String and Bytes: find, find_last, contains,
 // replace, split; the parts of a form in http.c).
 //
 // The usual texts take the quick way: 64 places at a time, by the first and the
@@ -9,6 +9,7 @@
 // rest is searched the Two-Way way, which looks at each byte twice at most.
 
 #include "bx.h"
+#include <stdlib.h>
 #include <string.h>
 
 typedef uint8_t Bytes16 __attribute__((vector_size(16)));
@@ -166,5 +167,52 @@ int64_t bx_find(const char *text, int64_t n, const char *word, int64_t m) {
     }
     for (; at < places; at++)
         if (s[at] == w[0] && f[at] == w[far] && memcmp(s + at, w, (size_t)m) == 0) return at;
+    return -1;
+}
+
+// ---------------------------------------------------------------- the last one
+
+// Text and word turned around: the last one is the first.
+static int64_t turned(const uint8_t *s, int64_t n, const uint8_t *w, int64_t m) {
+    uint8_t *b = malloc((size_t)(n + m));
+    if (!b) bx_panic_msg("out of memory");
+    for (int64_t i = 0; i < n; i++) b[i] = s[n - 1 - i];
+    for (int64_t i = 0; i < m; i++) b[n + i] = w[m - 1 - i];
+    int64_t at = two_way(b, n, b + n, m);
+    free(b);
+    return at < 0 ? -1 : n - at - m;
+}
+
+// Where the last `w` is, or -1: the quick way from the end.
+int64_t bx_find_last(const char *text, int64_t n, const char *word, int64_t m) {
+    const uint8_t *s = (const uint8_t *)text, *w = (const uint8_t *)word;
+    if (m == 0) return n;
+    if (n < m) return -1;
+    int64_t far = m - 1;
+    while (far > 1 && w[far] == w[0]) far--;
+    if (w[far] == w[0]) far = m - 1;
+
+    // `at`: the places below it are still to be looked at.
+    int64_t at = n - m + 1, cost = 0;
+    const int64_t places = at;
+    const uint8_t *f = s + far;
+    const Bytes16 one = (Bytes16){0} + w[0], two = (Bytes16){0} + w[far];
+    while (at > 0) {
+        if (at >= 64 && !any(HOPES(at - 16) | HOPES(at - 32) | HOPES(at - 48) | HOPES(at - 64))) {
+            at -= 64;
+            continue;
+        }
+        if (at >= 16 && !any(HOPES(at - 16))) {
+            at -= 16;
+            continue;
+        }
+        for (int64_t stop = at >= 16 ? at - 16 : 0; at > stop;) {
+            at--;
+            if (s[at] != w[0] || f[at] != w[far]) continue;
+            if (memcmp(s + at, w, (size_t)m) == 0) return at;
+            cost += m;
+            if (cost > AT_FIRST + PATIENCE * (places - at)) return turned(s, at + m - 1, w, m);
+        }
+    }
     return -1;
 }

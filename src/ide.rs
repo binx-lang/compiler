@@ -1439,7 +1439,13 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         method(out, "len", "len() -> Int".into());
     }
     for m in check::builtin_table(t) {
-        let ps: Vec<String> = m.params.iter().map(|p| type_name(c, &p.ty())).collect();
+        if m.name.starts_with('$') {
+            continue;
+        }
+        let mut ps: Vec<String> = m.params.iter().map(|p| type_name(c, &p.ty())).collect();
+        if m.name == "find" {
+            ps.push("from: Int = 0".into());
+        }
         method(
             out,
             m.name,
