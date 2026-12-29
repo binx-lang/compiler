@@ -26,7 +26,8 @@ fn run(name: &str, program: &str) -> String {
         let o = c.output().unwrap();
         // (Where it stopped is told in other ways: only the message counts.)
         let said = String::from_utf8_lossy(&o.stderr).into_owned();
-        let said = said.lines().next().unwrap_or("").to_string();
+        let said = said.lines().next().unwrap_or("");
+        let said = said.split(" (in `").next().unwrap_or("");
         outs.push(format!("{}{said}", String::from_utf8_lossy(&o.stdout)));
     }
     assert_eq!(outs[0], outs[1], "the two back ends differ");
