@@ -19,6 +19,9 @@ extern fn bx_crypto_sha512(data: Bytes) -> Bytes
 // `kind`: 0 is AES-GCM (the key's length says which), 1 ChaCha20-Poly1305, 2 XChaCha20-Poly1305.
 extern fn bx_crypto_aead_seal(kind: Int, key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
 extern fn bx_crypto_aead_open(kind: Int, key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+extern fn bx_crypto_aes_ctr(key: Bytes, counter: Bytes, data: Bytes) -> Bytes
+extern fn bx_crypto_chacha20(key: Bytes, nonce: Bytes, counter: Int, data: Bytes) -> Bytes
+extern fn bx_crypto_poly1305(key: Bytes, data: Bytes) -> Bytes
 extern fn bx_crypto_x25519_public(key: Bytes) -> Bytes
 extern fn bx_crypto_x25519_shared(key: Bytes, other: Bytes) -> Bytes?
 extern fn bx_crypto_sha384(data: Bytes) -> Bytes
@@ -226,6 +229,44 @@ private fn check_chacha(name: String, size: Int, key: Bytes, nonce: Bytes) {
   if nonce.len() != size {
     panic("crypto.{name}: the nonce is {size} bytes, got {nonce.len()}")
   }
+}
+
+/*
+  The parts that sealing is made of, for a protocol that puts them together in
+  its own way, like SSH and QUIC. They hide data and don't notice when somebody
+  changes it: for anything else, use the functions with `_seal` and `_open`.
+
+  AES in counter mode, with a key of 16, 24 or 32 bytes. `counter` is the first
+  counter block, 16 bytes: it goes up by one, as one big number, for every 16
+  bytes of data. The same call hides the data and shows it again.
+*/
+fn aes_ctr(key: Bytes, counter: Bytes, data: Bytes) -> Bytes {
+  if key.len() != 16 and key.len() != 24 and key.len() != 32 {
+    panic("crypto.aes_ctr: an AES key is 16, 24 or 32 bytes, got {key.len()}")
+  }
+  if counter.len() != 16 {
+    panic("crypto.aes_ctr: the counter is 16 bytes, got {counter.len()}")
+  }
+  bx_crypto_aes_ctr(key, counter, data)
+}
+
+// ChaCha20 (RFC 8439) without its seal: `counter` is the number of the first
+// block of 64 bytes. The same call hides the data and shows it again.
+fn chacha20(key: Bytes, nonce: Bytes, counter: Int, data: Bytes) -> Bytes {
+  check_chacha("chacha20", 12, key, nonce)
+  if counter < 0 or counter + (data.len() + 63) / 64 > 4_294_967_296 {
+    panic("crypto.chacha20: blocks are numbered from 0 to 4294967295, got {data.len()} bytes from block {counter}")
+  }
+  bx_crypto_chacha20(key, nonce, counter, data)
+}
+
+// Poly1305 (RFC 8439): a seal of 16 bytes for `data`. A key of 32 bytes seals
+// one message only: a second one with the same key gives the key away.
+fn poly1305(key: Bytes, data: Bytes) -> Bytes {
+  if key.len() != 32 {
+    panic("crypto.poly1305: the key is 32 bytes, got {key.len()}")
+  }
+  bx_crypto_poly1305(key, data)
 }
 
 /*

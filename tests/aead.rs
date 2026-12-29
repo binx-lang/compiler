@@ -295,6 +295,30 @@ fn wrong_sizes_are_named() {
             "crypto.xchacha20_poly1305_open: the key is 32 bytes, got 31",
         ),
         (
+            "aes_ctr(b(20), b(16), b(1))",
+            "crypto.aes_ctr: an AES key is 16, 24 or 32 bytes, got 20",
+        ),
+        (
+            "aes_ctr(b(16), b(12), b(1))",
+            "crypto.aes_ctr: the counter is 16 bytes, got 12",
+        ),
+        (
+            "chacha20(b(32), b(8), 0, b(1))",
+            "crypto.chacha20: the nonce is 12 bytes, got 8",
+        ),
+        (
+            "chacha20(b(32), b(12), 4_294_967_295, b(65))",
+            "crypto.chacha20: blocks are numbered from 0 to 4294967295, got 65 bytes from block 4294967295",
+        ),
+        (
+            "chacha20(b(32), b(12), -1, b(1))",
+            "crypto.chacha20: blocks are numbered from 0 to 4294967295, got 1 bytes from block -1",
+        ),
+        (
+            "poly1305(b(16), b(1))",
+            "crypto.poly1305: the key is 32 bytes, got 16",
+        ),
+        (
             "x25519_public_key(b(31))",
             "crypto.x25519_public_key: a private key is 32 bytes, got 31",
         ),
@@ -315,6 +339,92 @@ fn wrong_sizes_are_named() {
         );
         assert!(out.contains(message), "{call}: {out}");
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// AES's counter mode, ChaCha20 and Poly1305 alone, with the numbers their
+/// standards print, and how QUIC and SSH use them.
+#[test]
+fn the_parts_of_a_seal_give_the_standards_numbers() {
+    let dir = temp("parts");
+    let out = run(
+        &dir,
+        r#"import crypto
+
+fn hex(text: String) -> Bytes {
+  let digits = "0123456789abcdef"
+  var out: List[Int] = []
+  for i in 0..text.len() / 2 {
+    let high = digits.find(text.slice(2 * i, 2 * i + 1)) ?? 0
+    let low = digits.find(text.slice(2 * i + 1, 2 * i + 2)) ?? 0
+    out.push(high * 16 + low)
+  }
+  Bytes.from_list(out) ?? "".to_bytes()
+}
+
+fn main() {
+  // NIST SP 800-38A, F.5: the three sizes of key.
+  let counter = hex("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+  let plain = hex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")
+  let keys = [
+    "2b7e151628aed2a6abf7158809cf4f3c",
+    "8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b",
+    "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4",
+  ]
+  for key in keys {
+    let hidden = crypto.aes_ctr(hex(key), counter, plain)
+    print(hidden.hex(), crypto.aes_ctr(hex(key), counter, hidden) == plain)
+  }
+
+  // RFC 8439, 2.3.2 and 2.5.2.
+  let key = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+  let zeros = hex("00000000000000000000000000000000")
+  print(crypto.chacha20(key, hex("000000090000004a00000000"), 1, zeros).hex())
+  let once = hex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+  print(crypto.poly1305(once, "Cryptographic Forum Research Group".to_bytes()).hex())
+
+  // RFC 9001, A.2 and A.5: how QUIC hides a packet's number.
+  let sample = hex("d1b1c98dd7689fb8ec11d242b123dc9b")
+  print(crypto.aes_ctr(hex("9f50449e04a0e810283a1e9933adedd2"), sample, zeros).slice(0, 5).hex())
+  let hp = hex("25a282b9e82f06f21f488917a4fc8f1b73573685608597d0efcb076b0ab7a7a4")
+  let other = hex("5e5cd55c41f69080575d7999c25a5bfb")
+  print(crypto.chacha20(hp, other.slice(4, 16), other.uint32_le(0), zeros).slice(0, 5).hex())
+
+  // Sealing is these three together: the first block makes Poly1305's key,
+  // the data starts at the second.
+  let nonce = crypto.random_bytes(12)
+  let secret = crypto.random_bytes(32)
+  for size in [0, 1, 63, 64, 65, 4_096, 100_001] {
+    let data = crypto.random_bytes(size)
+    let sealed = crypto.chacha20_poly1305_seal(secret, nonce, data, "".to_bytes())
+    if crypto.chacha20(secret, nonce, 1, data) != sealed.slice(0, size) {
+      print("ChaCha20 differs at {size} bytes")
+    }
+    // From the middle on, as from the beginning.
+    let half = size / 128 * 64
+    let whole = crypto.chacha20(secret, nonce, 7, data)
+    if crypto.chacha20(secret, nonce, 7 + half / 64, data.slice(half, size)) != whole.slice(half, size) {
+      print("ChaCha20 differs from the middle on at {size} bytes")
+    }
+  }
+
+  // The last block there is.
+  print(crypto.chacha20(secret, nonce, 4_294_967_295, zeros).len())
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdfftrue
+1abc932417521ca24f2b0459fe7e6e0b090339ec0aa6faefd5ccc2c6f4ce8e94true
+601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c5true
+10f1e7e4d13b5915500fdd1fa32071c4
+a8061dc1305136c6c22b8baf0c0127a9
+437b9aec36
+aefefe7d03
+16
+"
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

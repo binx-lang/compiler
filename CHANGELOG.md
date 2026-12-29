@@ -20,6 +20,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **HTTPS and `crypto.aes256_gcm_seal` encrypt up to 5 times faster** ([docs](docs/stdlib.md#encrypting), [how](runtime/aead/README.md)): AES-GCM and ChaCha20-Poly1305 use what the processor has, with BoringSSL's assembler. On an Apple M1, 64 KB sealed with AES-256-GCM goes from 1.1 GB a second to 5.7.
 - **HTTPS connections begin faster**: X25519, the key exchange, with [s2n-bignum](runtime/x25519/README.md), whose arithmetic is proven correct by a computer.
+- **The parts of a seal, for protocols with a way of their own** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes)): `crypto.aes_ctr`, `crypto.chacha20` and `crypto.poly1305`, which SSH and HTTP/3 are built on.
 - **New in `crypto`** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes)): `aes128_gcm_seal`, `chacha20_poly1305_seal` and `xchacha20_poly1305_seal`, each with its `_open`; `x25519_public_key` and `x25519_shared`; `hkdf`, `hkdf_extract` and `hkdf_expand`.
 
 ### Faster signatures
