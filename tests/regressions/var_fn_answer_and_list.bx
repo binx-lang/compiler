@@ -1,0 +1,113 @@
+// A `var fn` that answers a number or a Bool, or a failure or nothing, and only
+// looks at a list, a text or a value: it didn't link (`_bx_...$bare`).
+
+type Counter {
+  steps: Int = 0
+  seen: List[String] = []
+
+  var fn count(self, words: List[String]) -> Int! {
+    self.steps += 1
+    if words.len() == 0 {
+      return Invalid("no words")
+    }
+    self.seen.push(words[0])
+    words.len()
+  }
+
+  var fn half(self, words: List[String], by: String) -> Float? {
+    self.steps += 1
+    if words.len() < by.len() {
+      return none
+    }
+    words.len().to_float() / 2.0
+  }
+
+  var fn is_new(self, word: String) -> Bool! {
+    self.steps += 1
+    if word == "" {
+      return Invalid("an empty word")
+    }
+    let new = not self.seen.contains(word)
+    self.seen.push(word)
+    new
+  }
+}
+
+// The same behind an interface.
+interface Tally {
+  var fn add(self, words: List[String]) -> Int!
+}
+
+type Long implements Tally {
+  total: Int = 0
+
+  var fn add(self, words: List[String]) -> Int! {
+    for w in words {
+      self.total += w.len()
+    }
+    if self.total > 23 {
+      return Failed("too long: {self.total}")
+    }
+    self.total
+  }
+}
+
+type Many implements Tally {
+  total: Int = 0
+
+  var fn add(self, words: List[String]) -> Int! {
+    self.total += words.len()
+    self.total
+  }
+}
+
+fn twice(words: List[String]) -> Int! {
+  var c = Counter()
+  let first = c.count(words)
+  let second = c.count(words)
+  first + second + c.steps
+}
+
+fn main() -> ! {
+  var c = Counter()
+  let n = c.count(["a", "b"])
+  let list = ["Laval", "Gatineau", "Montréal"]
+  let m = c.count(list)
+  print("{n} {m} {c.steps} {c.seen.join(",")}")
+
+  match c.count([]) {
+    ok(x) -> print("{x}")
+    err(e) -> print("{e.message} after {c.steps}")
+  }
+  let half = c.half(list, "ab") ?? 0.0
+  print("{half} {c.steps}")
+  let too_long = c.half(list, "abcd") ?? -1.0
+  print("{too_long} {c.steps}")
+
+  let new = c.is_new("Québec")
+  let old = c.is_new("Québec")
+  let none_at_all = c.is_new("") catch _ {
+    false
+  }
+  print("{new} {old} {none_at_all} {c.seen.len()} {list.len()}")
+
+  print("{twice(list)}")
+  let nothing = twice([]) catch e {
+    print(e.message)
+    -1
+  }
+  print(nothing)
+
+  for start in [0, 1] {
+    var t: Tally = Many(start)
+    if start == 1 {
+      t = Long(start)
+    }
+    let a = t.add(list)
+    let b = t.add(["x"]) catch e {
+      print(e.message)
+      0
+    }
+    print("{a} {b}")
+  }
+}
