@@ -627,6 +627,7 @@ let io.PRETEND
 fn io.pretend(input: String)
 fn json.encode(value: Json) -> String
 fn json.encode_with_secrets(value: Json) -> String
+fn math.has_multiply_add() -> Bool
 fn math.pi() -> Float
 fn math.tau() -> Float
 fn math.e() -> Float

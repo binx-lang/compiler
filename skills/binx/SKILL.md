@@ -40,7 +40,7 @@ BinX compiles to a single native executable. It reads like PHP or Go, checks typ
    | `Map[K, V]` | `len`, `has`, `remove`, `keys`, `values`; `m[k]` gives `V?` |
    | `String` | `len` (bytes), `byte`, `contains`, `starts_with`, `ends_with`, `find` (gives `Int?`; `find(t, from)` begins at byte `from`), `find_last`, `find_any(["<", "&"])` (where the first of several begins), `find_any_ignoring_case`, `replace`, `repeat(n)`, `pad_left(n, "0")`, `pad_right(n, " ")` (to `n` characters), `slice`, `split`, `trim`, `trim_start`, `trim_end`, `upper`, `lower`, `to_int`, `to_float`, `to_decimal` (each gives `T?`), `to_bytes` |
    | `Int` | `to_float`, `to_decimal` (no `abs`, `min` or `max`: `n < 0 ? -n : n`) |
-   | `Float` | `abs`, `ceil`, `floor`, `round`, `trunc`, `sqrt`, `min`, `max`, `fixed`, `is_nan`, `to_int`, `to_decimal` |
+   | `Float` | `abs`, `ceil`, `floor`, `round`, `trunc`, `sqrt`, `min`, `max`, `multiply_add` (`x * y + z` rounded once, quicker in long loops), `fixed`, `is_nan`, `to_int`, `to_decimal` |
    | `Decimal` | `round(n)`, `round_even(n)`, `trunc(n)`, `floor(n)`, `ceil(n)`, `abs`, `places`, `to_float`, `to_int` |
    | `Bytes` | `len`, `byte`, `slice`, `records`, `find` (also `find(b, from)`), `find_last`, `find_any`, `to_string` (gives `String?`), `to_string_lossy` (always a `String`, with `�` for what isn't UTF-8), `to_list`, `hex`, `int16_be`/`int32_be`/`int64_be`, `uint16_be`/`uint32_be`, and the same ending in `_le` |
    | `Channel[T]` | `send`, `send_within(x, ms)` (gives `Bool`), `receive`, `receive_within(ms)`, `close` |

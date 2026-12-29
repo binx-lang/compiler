@@ -20,6 +20,7 @@ extern fn bx_math_log10(x: Float) -> Float
 extern fn bx_math_log2(x: Float) -> Float
 extern fn bx_math_pow(x: Float, y: Float) -> Float
 extern fn bx_math_random() -> Int
+extern fn bx_math_has_multiply_add() -> Bool
 extern fn bx_math_float_bits(x: Float) -> Int
 extern fn bx_math_float_from_bits(bits: Int) -> Float
 extern fn bx_math_float32_bits(x: Float) -> Int
@@ -31,6 +32,16 @@ extern fn bx_math_ctz(n: Int) -> Int
 extern fn bx_math_ones(n: Int) -> Int
 extern fn bx_math_rotl(n: Int, by: Int) -> Int
 extern fn bx_math_rotl32(n: Int, by: Int) -> Int
+
+/*
+  Does this processor have one instruction for `x.multiply_add(y, z)`? Every ARM one
+  does, and so do Intel's and AMD's since 2013. Without it the answer is the same,
+  and takes many times longer: a program that only wants to be quick can write
+  `x * y + z` then.
+*/
+fn has_multiply_add() -> Bool {
+  bx_math_has_multiply_add()
+}
 
 // π, the ratio of a circle's circumference to its diameter.
 fn pi() -> Float {
