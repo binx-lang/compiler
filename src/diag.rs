@@ -1,5 +1,7 @@
 //! Diagnostics: source spans and friendly, Rust-style error rendering.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -32,33 +34,64 @@ pub struct Diag {
 const SHOWN: usize = 10;
 
 thread_local! {
-    /// Types that a file offers from another (exports.rs): the whole name of
-    /// each, and the one people write.
-    static KNOWN_AS: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Names that a file offers from another (exports.rs): the whole name of
+    /// each, `mail$parts$$message.Message`, and the one people write,
+    /// `mail.Message`.
+    static KNOWN_AS: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
 }
 
-/// From here on, messages about these names say them the second way.
-pub fn known_as(names: Vec<(String, String)>) {
-    KNOWN_AS.with(|k| *k.borrow_mut() = names);
-}
-
-/// `mail.Message` for `mail$parts$$message.Message`.
-fn by_known_names(mut text: String) -> String {
-    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
-    KNOWN_AS.with(|k| {
-        for (whole, short) in k.borrow().iter() {
-            let mut from = 0;
-            while let Some(at) = text[from..].find(whole.as_str()).map(|i| i + from) {
-                let end = at + whole.len();
-                from = end;
-                if !text[..at].ends_with(word) && !text[end..].starts_with(word) {
-                    text.replace_range(at..end, short);
-                    from = at + short.len();
-                }
+/// From here on, messages about these names say them the second way. Of two
+/// ways to say one, the first of the alphabet: the same at each build.
+pub fn known_as(names: impl IntoIterator<Item = (String, String)>) {
+    let mut known: HashMap<String, String> = HashMap::new();
+    for (whole, short) in names {
+        match known.get_mut(&whole) {
+            Some(other) if *other <= short => {}
+            Some(other) => *other = short,
+            None => {
+                known.insert(whole, short);
             }
         }
-    });
-    text
+    }
+    KNOWN_AS.with(|k| *k.borrow_mut() = known);
+}
+
+/// `mail.Message` for `mail$parts$$message.Message`. The compiler makes many
+/// messages that nobody sees, and a package can offer thousands of names: so
+/// it looks up the words around each dot, and not each name in the text.
+fn by_known_names(text: String) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    KNOWN_AS.with(|k| {
+        let known = k.borrow();
+        if known.is_empty() {
+            return text;
+        }
+        let mut out = String::new();
+        let mut done = 0;
+        for (dot, _) in text.match_indices('.') {
+            if dot < done {
+                continue;
+            }
+            // From after the last character that isn't of a word, to the next one.
+            let start = text[done..dot]
+                .char_indices()
+                .rfind(|(_, c)| !word(*c))
+                .map_or(done, |(i, c)| done + i + c.len_utf8());
+            let end = text[dot + 1..]
+                .find(|c| !word(c))
+                .map_or(text.len(), |i| dot + 1 + i);
+            if let Some(short) = known.get(&text[start..end]) {
+                out.push_str(&text[done..start]);
+                out.push_str(short);
+                done = end;
+            }
+        }
+        if done == 0 {
+            return text;
+        }
+        out.push_str(&text[done..]);
+        out
+    })
 }
 
 impl Diag {
@@ -429,6 +462,35 @@ impl SourceMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whole names only, wherever they stand, and always the same of two ways to say one.
+    #[test]
+    fn names_as_people_write_them() {
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        known_as([
+            pair("mail$parts$$message.Message", "post.Message"),
+            pair("mail$parts$$message.Message", "mail.Message"),
+            pair("inner.T1", "door.T1"),
+        ]);
+        for (text, want) in [
+            ("", ""),
+            ("no name. None", "no name. None"),
+            (
+                "`mail$parts$$message.Message`, not inner.T1",
+                "`mail.Message`, not door.T1",
+            ),
+            ("inner.T1 é inner.T1.", "door.T1 é door.T1."),
+            (
+                "inner.T12 xinner.T1 éinner.T1",
+                "inner.T12 xinner.T1 éinner.T1",
+            ),
+            ("List[inner.T1]? — 1.5 ...", "List[door.T1]? — 1.5 ..."),
+        ] {
+            assert_eq!(by_known_names(text.to_string()), want);
+        }
+        known_as([]);
+        assert_eq!(by_known_names("inner.T1".into()), "inner.T1");
+    }
 
     #[test]
     fn ten_errors_at_once_and_how_many_are_left() {

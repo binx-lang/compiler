@@ -27,6 +27,9 @@ const MLDSA_NATIVE: &str = "2.1.0";
 const FIAT_CRYPTO: &str = "88d4884b1206953d47654a6d91b0fab7849a4866";
 const SECP256K1: &str = "813a75ea98aa5fde3956951114bdab0000e7d66d";
 const BORINGSSL: &str = "9ad24e37bd811266de61a78e96e79b115c74ce1a";
+/// The assembler in runtime/aead and in runtime/x25519, by commit: see their README.md.
+const BORINGSSL_AEAD: &str = "f24cd3cd5e22fcfda0080cfe2da127db5b26e8d3";
+const S2N_BIGNUM: &str = "8426974d94b1d64539658dffcba70ae8eca135f0";
 /// SQLite in runtime/sqlite (the `sqlite` module): see its README.md.
 const SQLITE: &str = "3.55.0";
 
@@ -143,6 +146,20 @@ pub fn build(root: &Path) -> Result<String, String> {
             "Apache-2.0",
             format!("pkg:github/google/boringssl@{BORINGSSL}"),
             "The method BinX's P-256 signatures follow (runtime/p256/p256.c), in BinX programs that use std/tls or std/crypto",
+        ),
+        (
+            "BoringSSL",
+            BORINGSSL_AEAD,
+            "Apache-2.0",
+            format!("pkg:github/google/boringssl@{BORINGSSL_AEAD}"),
+            "AES-GCM and ChaCha20-Poly1305 in assembler, built into BinX programs that use std/tls or std/crypto",
+        ),
+        (
+            "s2n-bignum",
+            S2N_BIGNUM,
+            "Apache-2.0 OR ISC OR MIT-0",
+            format!("pkg:github/awslabs/s2n-bignum@{S2N_BIGNUM}"),
+            "X25519 in assembler, built into BinX programs that use std/tls or std/crypto",
         ),
     ];
 

@@ -1,0 +1,59 @@
+// A `var` that holds a value or a failure, and gets another: the compiler crashed.
+
+type Order {
+  city: String = "Montreal"
+}
+
+type Kept {
+  last: Int! = 0
+}
+
+fn half(n: Int) -> Int! {
+  if n % 2 == 1 {
+    return Invalid("{n} is odd")
+  }
+  n / 2
+}
+
+fn last_of(numbers: List[Int]) -> Int! {
+  var out: Int! = Failed("no numbers")
+  for n in numbers {
+    out = half(n)
+  }
+  out
+}
+
+fn said(r: Int!) -> String {
+  match r {
+    ok(n) -> "{n}"
+    err(e) -> e.message
+  }
+}
+
+fn moved(o: Order!) -> Order! {
+  var there: Order! = o
+  var plain = there
+  plain.city = "Laval"
+  there = plain
+  there
+}
+
+fn kept() -> Int! {
+  var k = Kept()
+  k.last = half(5)
+  k.last = half(6)
+  k.last
+}
+
+fn main() -> ! {
+  print(said(last_of([4, 8])))
+  print(said(last_of([4, 5])))
+  print(said(last_of([5, 4])))
+  print(said(last_of([])))
+  print(moved(Order())?.city)
+  match moved(NotFound("no order")) {
+    ok(o) -> print(o.city)
+    err(e) -> print(e.message)
+  }
+  print(said(kept()))
+}

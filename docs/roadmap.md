@@ -125,6 +125,8 @@ A small website or API should need nothing but BinX, and a framework should buil
 177. ✅ **Tests that can't take the whole computer** ([docs](testing.md#how-it-works)): `binx test` sets a memory limit from what the machine has
 178. ✅ **UDP** ([docs](stdlib.md#messages-without-a-connection-udp)): `net.udp` and `net.udp_connect`, on the simulated network of seeded tests too.
 179. ✅ **Waiting for what C code has** ([docs](c-libraries.md#waiting-for-something-that-c-has)): `os.descriptor(fd).readable()`
+180. ✅ **Faster RSA, and an end to endless output** ([docs](stdlib.md#crypto-hashing-macs-and-secure-random-bytes)): RSA signatures take a fifth of the time on ARM and are checked in a quarter; `command` keeps at most 64 MB of what a program writes, or your `output_limit`.
+181. ✅ **Faster encryption, and the missing pieces for protocols** ([docs](stdlib.md#encrypting)): AES-GCM, ChaCha20-Poly1305 and X25519 with the processor's instructions, for HTTPS too; AES-128-GCM, XChaCha20-Poly1305 and HKDF in `crypto`. QUIC and SSH need them.
 134. ✅ **A method passed by name**: `.get('/orders/{id}', orders.show)` instead of `fn(req) => orders.show(req)` ([how](language.md#functions-as-values)).
 135. ✅ **Your own type filled from a form or a query string**, by code the compiler writes, as for JSON. A wrong or missing field gives a 422 that names it ([how](web.md#filling-a-type)).
 136. ✅ **Default values used when a field is missing**: with `page: Int = 1`, `json.decode` gives 1 when the text has no `page` (it used to give `none` for the whole value). Forms and query strings do the same.

@@ -56,6 +56,29 @@ fn running_other_programs() {
     }
 }
 
+/// A limit that would allow nothing is a mistake in the program.
+#[test]
+fn a_limit_of_nothing() {
+    let d = temp("nothing");
+    fs::write(
+        d.join("main.bx"),
+        "import command\n\nfn main() -> ! {\n  let out = command.new(\"true\").output_limit(0).run()\n  print(out.code)\n}\n",
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "main.bx"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("command: output_limit needs at least 1 byte, not 0"),
+        "{err}"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// The playground and `binx repl` have no operating system to start
 /// programs in: they say so instead of failing strangely.
 #[test]

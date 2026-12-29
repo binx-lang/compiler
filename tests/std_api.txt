@@ -2,6 +2,7 @@ fn base64.encode(data: Bytes) -> String
 fn base64.decode(text: String) -> Bytes?
 fn base64.url_encode(data: Bytes) -> String
 fn base64.url_decode(text: String) -> Bytes?
+let command.OUTPUT_LIMIT
 type command.Command
   command.Command.program: String
   command.Command.arguments: List[String]
@@ -10,11 +11,13 @@ type command.Command
   command.Command.vars: List[String]
   command.Command.inherit: Bool
   command.Command.folder: String
+  command.Command.most: Int = OUTPUT_LIMIT
 fn command.Command.args(self, more: List[String]) -> Command
 fn command.Command.arg(self, a: String) -> Command
 fn command.Command.input(self, text: String) -> Command
 fn command.Command.input_bytes(self, data: Bytes) -> Command
 fn command.Command.within(self, ms: Int) -> Command
+fn command.Command.output_limit(self, bytes: Int) -> Command
 fn command.Command.env(self, name: String, value: String) -> Command
 fn command.Command.clean_env(self) -> Command
 fn command.Command.dir(self, path: String) -> Command
@@ -24,8 +27,8 @@ fn command.new(program: String) -> Command
 type command.Running
   command.Running.program: String
   command.Running.cid: Int
-  command.Running.outs: Channel[Bytes]
-  command.Running.errs: Channel[Bytes]
+  command.Running.outs: Channel[Bytes!]
+  command.Running.errs: Channel[Bytes!]
   command.Running.limit: Int
   command.Running.started: Int
   command.Running.fed: Bool
@@ -37,7 +40,7 @@ fn command.Running.running(self) -> Bool
 fn command.Running.wait(self) -> Output!
 fn command.Running.stop(self)
 fn command.feed(cid: Int, data: Bytes)
-fn command.collect(fd: Int, to: Channel[Bytes])
+fn command.collect(program: String, most: Int, cid: Int, fd: Int, name: String, to: Channel[Bytes!])
 type command.Output
   command.Output.code: Int
   command.Output.signal: Int
@@ -66,6 +69,17 @@ fn crypto.sha512(data: Bytes) -> Bytes
 fn crypto.hmac_sha512(key: Bytes, msg: Bytes) -> Bytes
 fn crypto.aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
 fn crypto.aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+fn crypto.aes128_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
+fn crypto.aes128_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+fn crypto.chacha20_poly1305_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
+fn crypto.chacha20_poly1305_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+fn crypto.xchacha20_poly1305_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
+fn crypto.xchacha20_poly1305_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+fn crypto.x25519_public_key(private_key: Bytes) -> Bytes
+fn crypto.x25519_shared(private_key: Bytes, public_key: Bytes) -> Bytes!
+fn crypto.hkdf(hash: Hash, secret: Bytes, salt: Bytes, info: Bytes, len: Int) -> Bytes
+fn crypto.hkdf_extract(hash: Hash, secret: Bytes, salt: Bytes) -> Bytes
+fn crypto.hkdf_expand(hash: Hash, key: Bytes, info: Bytes, len: Int) -> Bytes
 fn crypto.ed25519_public_key(seed: Bytes) -> Bytes
 fn crypto.ed25519_sign(seed: Bytes, msg: Bytes) -> Bytes
 fn crypto.ed25519_verify(public_key: Bytes, msg: Bytes, signature: Bytes) -> Bool

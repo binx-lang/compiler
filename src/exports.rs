@@ -66,8 +66,7 @@ pub fn lower(prog: &mut Program) -> Result<(), Diag> {
             .map(|((module, name), home)| {
                 let short = module.rsplit('$').next().unwrap_or(module);
                 (format!("{home}.{name}"), format!("{short}.{name}"))
-            })
-            .collect(),
+            }),
     );
 
     let mut numbers: Vec<&String> = homes.values().collect();

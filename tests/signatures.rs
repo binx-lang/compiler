@@ -593,7 +593,7 @@ fn new_rsa_keys() {
 2056 2056 true 2056
 3072 3072 true 3072
 false
-crypto.rsa_public_pem: not an RSA private key in PEM
+crypto.rsa_public_pem: not an RSA private key in PEM, or its numbers don't belong together
 "
     );
     if openssl_here() {

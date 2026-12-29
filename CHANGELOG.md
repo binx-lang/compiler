@@ -12,6 +12,28 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 - **Fixed: a program that had every file number in use could end by itself**, with "cannot create epoll" or "cannot start a timer": when it was quicker than BinX's own start, and on Linux when it slept for the first time. BinX now makes what it needs before the program begins.
 
+### Faster encryption
+
+- **HTTPS and `crypto.aes256_gcm_seal` encrypt up to 5 times faster** ([docs](docs/stdlib.md#encrypting), [how](runtime/aead/README.md)): AES-GCM and ChaCha20-Poly1305 use what the processor has, with BoringSSL's assembler. On an Apple M1, 64 KB sealed with AES-256-GCM goes from 1.1 GB a second to 5.7.
+- **HTTPS connections begin faster**: X25519, the key exchange, with [s2n-bignum](runtime/x25519/README.md), whose arithmetic is proven correct by a computer.
+- **New in `crypto`** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes)): `aes128_gcm_seal`, `chacha20_poly1305_seal` and `xchacha20_poly1305_seal`, each with its `_open`; `x25519_public_key` and `x25519_shared`; `hkdf`, `hkdf_extract` and `hkdf_expand`.
+
+### Faster signatures
+
+- **RSA signatures take a fifth of the time on ARM processors** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes), [how](runtime/rsa/README.md)): 0.45 ms instead of 2.5 for a 2048-bit key on an Apple M1. Checking one takes 0.02 ms instead of 0.07, and is faster on Intel and AMD too. For JWT, DKIM, certificates and HTTPS servers with an RSA key. Each signature is still checked before it leaves.
+- **`crypto.rsa_public_key` refuses a key whose numbers don't belong together**, whichever of them was changed.
+
+### Running other programs
+
+- **`command` keeps at most 64 MB of what a program writes** ([docs](docs/stdlib.md#command-run-other-programs)), on its output and on its errors each: past that the program is stopped and the run fails. Until now a program that never stopped writing filled this one's memory. `.output_limit(bytes)` sets another limit.
+- **Long outputs are read faster**: the time grew with the square of the length. (`Running`'s two inner channels, `outs` and `errs`, changed their type.)
+
+### Fixed
+
+- **Programs that use a package with thousands of names are checked in moments again**: the time grew with the number of names a package offers with `export`, times the number of calls. A program with the `kubernetes` package's 337 types took 19 seconds or more to check.
+- **A name in an import's braces that nobody uses is said once**: a program with a generic function anywhere, its packages included, said it twice.
+- **The compiler crashed when a variable that holds a value or a failure got a new one**: `var out: Int! = 0`, then `out = half(4)`. Changing a part of one (`order.city = "Laval"` with an `Order!`) crashed too, and is now an error that says what to do.
+
 ### HTML and SQL that a program builds
 
 - **Functions that call themselves are followed** when BinX looks for a visitor's text in HTML, SQL or code: a menu inside a menu, or a tree of comments, becomes HTML without `@trusted`. What isn't escaped is still refused, also when it goes through several functions that call each other.

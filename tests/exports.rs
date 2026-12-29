@@ -953,6 +953,29 @@ fn a_variable_called_like_a_file() {
     }
 }
 
+/// A program with a generic function is read twice, and says it once.
+#[test]
+fn a_name_that_nobody_uses_is_said_once() {
+    let d = Dir::new(&[
+        (
+            "inner.bx",
+            "type A {\n  x: Int = 0\n}\n\ntype B {\n  x: Int = 0\n}\n",
+        ),
+        (
+            "door.bx",
+            "export inner.{A, B}\n\nfn same[T](x: T) -> T { x }\n",
+        ),
+        (
+            "main.bx",
+            "import door.{A, B}\n\nfn main() {\n  print(\"{B().x}\")\n}\n",
+        ),
+    ]);
+    let (ok, said) = d.check("main.bx");
+    let times = said.matches("`A` is imported but never used").count();
+    assert!(!ok && times == 1, "{said}");
+    assert!(!said.contains("`B`"), "{said}");
+}
+
 /// A mark from a package's door was used only as `#[Schema]`, and the
 /// import that brought it was called unused.
 #[test]

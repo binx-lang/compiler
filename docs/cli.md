@@ -249,7 +249,7 @@ It lists:
 
 - **every package**, including the ones packages use: its version, the git commit, the SHA-256 of its files (the same one [`binx.lock`](packages.md#binxlock) checks on every build), its license and where it comes from;
 - **BinX's standard library and runtime**, at the compiler's version;
-- **the C code of others that BinX can build in**, each with its version and license: Mbed TLS, Monocypher, mlkem-native, mldsa-native, the parts of fiat-crypto, secp256k1 and BoringSSL behind P-256 signatures, and SQLite. They're listed even when your program doesn't use them: only what it uses is built in.
+- **the C code of others that BinX can build in**, each with its version and license: Mbed TLS, Monocypher, mlkem-native, mldsa-native, the parts of fiat-crypto, secp256k1 and BoringSSL behind P-256 signatures, BoringSSL's encryption, s2n-bignum's X25519, and SQLite. They're listed even when your program doesn't use them: only what it uses is built in.
 
 It has no date and no random serial number, so the same project gives exactly the same file: an auditor can compare two of them, or keep one with each release. It reads only `binx.lock`, so it needs no network. A package's license comes from its binx.json's `"license"` (`"MIT"`), or else from its LICENSE file.
 

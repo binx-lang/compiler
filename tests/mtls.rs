@@ -209,8 +209,16 @@ fn main() {{
 "#
     );
     fs::write(d.join("server.bx"), server).unwrap();
-    let mut child = Command::new(binx())
-        .args(["run", "server.bx", dir.to_str().unwrap()])
+    // Built before the waiting starts: the first program with TLS on a machine compiles
+    // all of it, which can take longer than curl is tried.
+    let o = Command::new(binx())
+        .args(["build", "server.bx", "-o", "server"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let mut child = Command::new(d.join("server"))
+        .arg(dir.to_str().unwrap())
         .current_dir(&d)
         .spawn()
         .unwrap();

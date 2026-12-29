@@ -710,16 +710,22 @@ if not crypto.equal(signature, claimed) {
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
 | `crypto.aes256_gcm_seal(key, nonce, plain, aad) -> Bytes` | `plain` encrypted with AES-256-GCM, followed by its 16-byte tag. `key` is 32 bytes, `nonce` 12 (never reuse a nonce with the same key: make each with `crypto.random_bytes(12)`). `aad` is extra data that isn't encrypted but must match when opening (an id, a version; `"".to_bytes()` for none). Another key or nonce length panics. |
 | `crypto.aes256_gcm_open(key, nonce, sealed, aad) -> Bytes?` | The plain bytes back, or `none` when anything was changed: the data, the tag, the `aad`, the nonce, or the key. Never a panic for bad input from outside. |
+| `crypto.aes128_gcm_seal(key, nonce, plain, aad)`, `crypto.aes128_gcm_open(…)` | The same with a key of 16 bytes, for protocols that ask for AES-128-GCM. |
+| `crypto.chacha20_poly1305_seal(key, nonce, plain, aad)`, `crypto.chacha20_poly1305_open(…)` | The same with ChaCha20-Poly1305 (RFC 8439), HTTPS's other way to encrypt: a key of 32 bytes, a nonce of 12. |
+| `crypto.xchacha20_poly1305_seal(key, nonce, plain, aad)`, `crypto.xchacha20_poly1305_open(…)` | The same with a nonce of 24 bytes, so long that random ones never meet, however many messages a key seals. The easy choice when nobody else decides the format. |
+| `crypto.x25519_public_key(private_key) -> Bytes` | X25519 (RFC 7748): the 32-byte public key of a private one (`crypto.random_bytes(32)`). |
+| `crypto.x25519_shared(private_key, public_key) -> Bytes!` | The 32-byte secret shared with the owner of `public_key`, who gets the same from their private key and your public one. Make keys from it with `hkdf`. `Invalid` for a public key that isn't 32 bytes, or that gives the same secret to everyone. |
+| `crypto.hkdf(hash, secret, salt, info, len) -> Bytes` | HKDF (RFC 5869): `len` bytes of key from a secret that is already hard to guess; `info` says what the key is for, so that one secret gives several. For passwords use `argon2id`. `hkdf_extract(hash, secret, salt)` and `hkdf_expand(hash, key, info, len)` are its two halves. |
 | `crypto.md5(data) -> Bytes` | MD5: **broken**, only for old protocols and file formats that require it. |
 | `crypto.sha1(data) -> Bytes` | SHA-1 (20 bytes): **broken for signatures**, only for old protocols that require it (MySQL's `mysql_native_password`, WebSocket handshakes, Git object names). |
 | `crypto.rsa_encrypt(public_key, data) -> Bytes!` | `data` encrypted with an RSA public key in PEM (`BEGIN PUBLIC KEY` or `BEGIN RSA PUBLIC KEY`), OAEP padding with SHA-1 (OpenSSL's `RSA_PKCS1_OAEP_PADDING`, what MySQL expects). Different bytes each time. `Invalid` for a key that isn't an RSA public key, or data longer than the key's size in bytes minus 42 (214 for a 2048-bit key). |
-| `crypto.rsa_sign(private_key, data) -> Bytes!` | The RSA signature of `data`: RSASSA-PKCS1-v1_5 with SHA-256 (JWT's RS256, DKIM's `rsa-sha256`), with an unencrypted RSA private key in PEM (`BEGIN PRIVATE KEY` or `BEGIN RSA PRIVATE KEY`). The same key and data always give the same signature, byte for byte what OpenSSL gives. Invalid when the key isn't one. |
+| `crypto.rsa_sign(private_key, data) -> Bytes!` | The RSA signature of `data`: RSASSA-PKCS1-v1_5 with SHA-256 (JWT's RS256, DKIM's `rsa-sha256`), with an unencrypted RSA private key in PEM (`BEGIN PRIVATE KEY` or `BEGIN RSA PRIVATE KEY`). The same key and data always give the same signature, byte for byte what OpenSSL gives. Invalid when the key isn't one. On an Apple M1 a 2048-bit signature takes about 0.45 ms, the reading of the key included, and checking one 0.02 ms. |
 | `crypto.rsa_verify(public_key, data, signature) -> Bool` | Whether `signature` is `rsa_sign`'s signature of `data` by the key matching `public_key` (PEM). `false` for a wrong key, data or signature, or a key that isn't RSA. |
 | `crypto.rsa_sign_with(private_key, data, hash) -> Bytes!` | `rsa_sign` with the hash you choose: `crypto.Sha256`, `crypto.Sha384` or `crypto.Sha512` (JWT's RS384 and RS512). `Invalid` too when the key is too short for the hash. |
 | `crypto.rsa_verify_with(public_key, data, signature, hash) -> Bool` | `rsa_verify` for a signature made with that hash. |
 | `crypto.rsa_pss_sign(private_key, data, hash) -> Bytes!` | The RSA signature with the newer padding, RSASSA-PSS (JWT's PS256, PS384 and PS512, TLS 1.3). Its random salt is as long as the hash, so each call gives different bytes. |
 | `crypto.rsa_pss_verify(public_key, data, signature, hash) -> Bool` | Whether `signature` is one `rsa_pss_sign` could have made: a salt of another length is refused, as JWT asks. |
-| `crypto.rsa_public_key(private_key) -> Bytes!` | The public half of an RSA private key, as DER SubjectPublicKeyInfo: what a DKIM DNS record holds (`p=` in base64). |
+| `crypto.rsa_public_key(private_key) -> Bytes!` | The public half of an RSA private key, as DER SubjectPublicKeyInfo: what a DKIM DNS record holds (`p=` in base64). `Invalid` too when the key's numbers don't belong together, so it's a quick proof (0.04 ms) that a key from outside is sound. |
 | `crypto.rsa_public_pem(private_key) -> String!` | The same as PEM: what `rsa_verify`, `rsa_encrypt` and other programs read. |
 | `crypto.rsa_generate(bits) -> String` | A new RSA private key (PEM, PKCS#8, not encrypted) of 2048 to 8192 bits, a multiple of 8 (another size panics). It takes about 0.1 s for 2048 bits and 0.5 s for 4096: make a key once and store it. Where you can choose, a P-256 or Ed25519 key is as strong and much quicker. |
 | `crypto.hmac_sha1(key, msg) -> Bytes` | HMAC-SHA-1, 20 bytes: for protocols that ask for it, such as TOTP codes (RFC 6238, the six digits of authenticator apps) and older webhook signatures. SHA-1's weakness doesn't break HMAC, but use `hmac_sha256` for anything new. |
@@ -931,7 +937,28 @@ fn main() {
 }
 ```
 
-Nearly all of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers). BinX has a few parts of its own, for speed or for old data: signing and checking with P-256 (it follows BoringSSL's method, with arithmetic from fiat-crypto and secp256k1, and is compared with fiat-crypto's proven code in the tests), the inner steps of SHA-1, and of SHA-256 on Intel and AMD (the processors' own SHA instructions; SHA-256 on ARM uses them through mbedTLS), and checking old bcrypt password hashes. Programs that don't use cryptography don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
+A secret that two sides agree on over a line anyone can read, and a message sealed with it:
+
+```binx
+import crypto
+
+fn main() -> ! {
+  let nothing = "".to_bytes()
+  let mine = crypto.random_bytes(32)
+  let theirs = crypto.random_bytes(32)     // on the other computer: only its public key travels
+
+  let secret = crypto.x25519_shared(mine, crypto.x25519_public_key(theirs))
+  let key = crypto.hkdf(crypto.Sha256, secret, nothing, "chat".to_bytes(), 32)
+
+  let nonce = crypto.random_bytes(24)
+  let sealed = crypto.xchacha20_poly1305_seal(key, nonce, "see you at 6 on Saint-Denis".to_bytes(), nothing)
+  print(sealed.len())   // 43: the text's 27 and a tag of 16
+}
+```
+
+It doesn't say who is on the other side: sign the public keys for that (`crypto.ed25519_sign`), as HTTPS does.
+
+Nearly all of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers). AES-GCM and ChaCha20-Poly1305 use the processor's instructions through [BoringSSL](https://boringssl.googlesource.com/boringssl)'s assembler ([which, and how it is checked](https://github.com/binx-lang/compiler/blob/main/runtime/aead/README.md)), and X25519 is [s2n-bignum](https://github.com/awslabs/s2n-bignum)'s, whose arithmetic is proven correct by a computer. BinX has a few parts of its own, for speed or for old data: the numbers of RSA ([how, and how it is checked](https://github.com/binx-lang/compiler/blob/main/runtime/rsa/README.md)), signing and checking with P-256 (it follows BoringSSL's method, with arithmetic from fiat-crypto and secp256k1, and is compared with fiat-crypto's proven code in the tests), the inner steps of SHA-1, and of SHA-256 on Intel and AMD (the processors' own SHA instructions; SHA-256 on ARM uses them through mbedTLS), and checking old bcrypt password hashes. Programs that don't use cryptography don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
 
 ```binx
 import crypto
@@ -945,7 +972,7 @@ fn main() {
 }
 ```
 
-More is planned (BLAKE3, ChaCha20-Poly1305, X25519): see the [roadmap](roadmap.md).
+More is planned (BLAKE3): see the [roadmap](roadmap.md).
 
 ## `base64`
 
@@ -1519,6 +1546,7 @@ The program gets its three standard files and nothing else that's open here: no 
 | `.args(list)`, `.arg(a)` | Its arguments, added in order |
 | `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
 | `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
+| `.output_limit(bytes)` | The most it may write, on its output and on its errors each: 64 MB when this isn't called. A program that writes more is stopped and the run fails with `Failed`, so it can't fill this one's memory |
 | `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name) |
 | `.clean_env()` | Only the variables given with `env`, none of this program's own |
 | `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |

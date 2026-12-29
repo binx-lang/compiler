@@ -16,8 +16,11 @@ extern fn bx_crypto_sha256(data: Bytes) -> Bytes
 extern fn bx_crypto_md5(data: Bytes) -> Bytes
 extern fn bx_crypto_sha1(data: Bytes) -> Bytes
 extern fn bx_crypto_sha512(data: Bytes) -> Bytes
-extern fn bx_crypto_aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
-extern fn bx_crypto_aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+// `kind`: 0 is AES-GCM (the key's length says which), 1 ChaCha20-Poly1305, 2 XChaCha20-Poly1305.
+extern fn bx_crypto_aead_seal(kind: Int, key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
+extern fn bx_crypto_aead_open(kind: Int, key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+extern fn bx_crypto_x25519_public(key: Bytes) -> Bytes
+extern fn bx_crypto_x25519_shared(key: Bytes, other: Bytes) -> Bytes?
 extern fn bx_crypto_sha384(data: Bytes) -> Bytes
 extern fn bx_crypto_hash_new(bits: Int) -> Bytes
 extern fn bx_crypto_hash_add(bits: Int, state: Bytes, data: Bytes) -> Bytes?
@@ -154,21 +157,162 @@ fn hmac_sha512(key: Bytes, msg: Bytes) -> Bytes {
   none when anything doesn't match.
 */
 fn aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes {
-  check_aes("aes256_gcm_seal", key, nonce)
-  bx_crypto_aes256_gcm_seal(key, nonce, plain, aad)
+  check_aes("aes256_gcm_seal", 32, key, nonce)
+  bx_crypto_aead_seal(0, key, nonce, plain, aad)
 }
 
 fn aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
-  check_aes("aes256_gcm_open", key, nonce)
-  bx_crypto_aes256_gcm_open(key, nonce, sealed, aad)
+  check_aes("aes256_gcm_open", 32, key, nonce)
+  bx_crypto_aead_open(0, key, nonce, sealed, aad)
 }
 
-private fn check_aes(name: String, key: Bytes, nonce: Bytes) {
-  if key.len() != 32 {
-    panic("crypto.{name}: an AES-256 key is 32 bytes, got {key.len()}")
+// The same with a key of 16 bytes, for protocols that ask for AES-128-GCM.
+fn aes128_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes {
+  check_aes("aes128_gcm_seal", 16, key, nonce)
+  bx_crypto_aead_seal(0, key, nonce, plain, aad)
+}
+
+fn aes128_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
+  check_aes("aes128_gcm_open", 16, key, nonce)
+  bx_crypto_aead_open(0, key, nonce, sealed, aad)
+}
+
+private fn check_aes(name: String, size: Int, key: Bytes, nonce: Bytes) {
+  if key.len() != size {
+    panic("crypto.{name}: an AES-{size * 8} key is {size} bytes, got {key.len()}")
   }
   if nonce.len() != 12 {
     panic("crypto.{name}: a GCM nonce is 12 bytes, got {nonce.len()}")
+  }
+}
+
+/*
+  ChaCha20-Poly1305 (RFC 8439): the other way to seal that HTTPS uses, as safe
+  as AES-256-GCM, and faster on processors without AES instructions. The key is
+  32 bytes, the nonce 12 bytes, never twice with the same key.
+
+  XChaCha20-Poly1305 is the same with a nonce of 24 bytes: so long that random
+  ones never meet, however many messages a key seals. It's the easy choice when
+  nobody else decides the format.
+
+    let nonce = crypto.random_bytes(24)
+    let sealed = crypto.xchacha20_poly1305_seal(key, nonce, "card 4111".to_bytes(), "order-42".to_bytes())
+    let plain = crypto.xchacha20_poly1305_open(key, nonce, sealed, "order-42".to_bytes())  // none: changed
+*/
+fn chacha20_poly1305_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes {
+  check_chacha("chacha20_poly1305_seal", 12, key, nonce)
+  bx_crypto_aead_seal(1, key, nonce, plain, aad)
+}
+
+fn chacha20_poly1305_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
+  check_chacha("chacha20_poly1305_open", 12, key, nonce)
+  bx_crypto_aead_open(1, key, nonce, sealed, aad)
+}
+
+fn xchacha20_poly1305_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes {
+  check_chacha("xchacha20_poly1305_seal", 24, key, nonce)
+  bx_crypto_aead_seal(2, key, nonce, plain, aad)
+}
+
+fn xchacha20_poly1305_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
+  check_chacha("xchacha20_poly1305_open", 24, key, nonce)
+  bx_crypto_aead_open(2, key, nonce, sealed, aad)
+}
+
+private fn check_chacha(name: String, size: Int, key: Bytes, nonce: Bytes) {
+  if key.len() != 32 {
+    panic("crypto.{name}: the key is 32 bytes, got {key.len()}")
+  }
+  if nonce.len() != size {
+    panic("crypto.{name}: the nonce is {size} bytes, got {nonce.len()}")
+  }
+}
+
+/*
+  X25519 (RFC 7748): two sides agree on a secret over a line that anyone can
+  read. Each makes a private key and sends the public one; both then have the
+  same 32 bytes. Make keys from them with `hkdf`, never use them as they are:
+
+    let mine = crypto.random_bytes(32)
+    // send crypto.x25519_public_key(mine), receive theirs
+    let secret = crypto.x25519_shared(mine, theirs)
+    let key = crypto.hkdf(crypto.Sha256, secret, "".to_bytes(), "chat".to_bytes(), 32)
+
+  It doesn't say who is on the other side: sign the public keys for that
+  (`ed25519_sign`), as HTTPS and SSH do.
+*/
+
+// The public key of `private_key` (any 32 random bytes).
+fn x25519_public_key(private_key: Bytes) -> Bytes {
+  check_x25519("x25519_public_key", private_key)
+  bx_crypto_x25519_public(private_key)
+}
+
+// The secret shared with the owner of `public_key`. Fails with Invalid for a
+// public key that isn't 32 bytes, or one of the few that give zeros to all.
+fn x25519_shared(private_key: Bytes, public_key: Bytes) -> Bytes! {
+  check_x25519("x25519_shared", private_key)
+  if public_key.len() != 32 {
+    return Invalid("crypto.x25519_shared: a public key is 32 bytes, got {public_key.len()}")
+  }
+  match bx_crypto_x25519_shared(private_key, public_key) {
+    some(secret) -> secret
+    none -> Invalid("crypto.x25519_shared: this public key gives the same secret to everyone")
+  }
+}
+
+private fn check_x25519(name: String, key: Bytes) {
+  if key.len() != 32 {
+    panic("crypto.{name}: a private key is 32 bytes, got {key.len()}")
+  }
+}
+
+/*
+  HKDF (RFC 5869): keys made from a secret, such as the one two sides agreed on.
+  `info` says what each key is for, so that one secret gives several:
+
+    let sending = crypto.hkdf(crypto.Sha256, secret, salt, "sending".to_bytes(), 32)
+    let receiving = crypto.hkdf(crypto.Sha256, secret, salt, "receiving".to_bytes(), 32)
+
+  The secret has to be hard to guess already. For a password: `argon2id`.
+*/
+fn hkdf(hash: Hash, secret: Bytes, salt: Bytes, info: Bytes, len: Int) -> Bytes {
+  hkdf_expand(hash, hkdf_extract(hash, secret, salt), info, len)
+}
+
+// HKDF's first half: one key from the secret, as long as the hash.
+fn hkdf_extract(hash: Hash, secret: Bytes, salt: Bytes) -> Bytes {
+  hmac_of(hash, salt, secret)
+}
+
+// HKDF's second half: `len` bytes from the key of `hkdf_extract`, at most 255
+// times the hash's length.
+fn hkdf_expand(hash: Hash, key: Bytes, info: Bytes, len: Int) -> Bytes {
+  let most = 255 * bits_of(hash) / 8
+  if len < 0 or len > most {
+    panic("crypto.hkdf_expand: from 0 to {most} bytes, got {len}")
+  }
+  var out: List[Byte] = []
+  var block = "".to_bytes()
+  var n = 1
+  while out.len() < len {
+    var part: List[Byte] = []
+    part.append(block)
+    part.append(info)
+    part.push(n)
+    block = hmac_of(hash, key, part.to_bytes())
+    out.append(block)
+    n += 1
+  }
+  out.truncate(len)
+  out.to_bytes()
+}
+
+private fn hmac_of(hash: Hash, key: Bytes, msg: Bytes) -> Bytes {
+  match hash {
+    Sha256 -> hmac_sha256(key, msg)
+    Sha384 -> hmac_sha384(key, msg)
+    Sha512 -> hmac_sha512(key, msg)
   }
 }
 
@@ -579,18 +723,19 @@ fn rsa_pss_verify(public_key: String, data: Bytes, signature: Bytes, hash: Hash)
 }
 
 // The public half of an RSA private key (PEM), as DER SubjectPublicKeyInfo:
-// what a DKIM DNS record holds, in base64. Invalid when it isn't one.
+// what a DKIM DNS record holds, in base64. Invalid when it isn't one, or when its
+// numbers don't belong together: a quick proof that a key from outside is sound.
 fn rsa_public_key(private_key: String) -> Bytes! {
   match bx_crypto_rsa_public_key(private_key) {
     some(b) -> b
-    none -> Invalid("crypto.rsa_public_key: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one)")
+    none -> Invalid("crypto.rsa_public_key: not an RSA private key in PEM (an unencrypted PKCS#1 or PKCS#8 one), or its numbers don't belong together")
   }
 }
 
 // The same as PEM: what rsa_verify, rsa_encrypt and other programs read.
 fn rsa_public_pem(private_key: String) -> String! {
   let der = rsa_public_key(private_key) catch _ {
-    return Invalid("crypto.rsa_public_pem: not an RSA private key in PEM")
+    return Invalid("crypto.rsa_public_pem: not an RSA private key in PEM, or its numbers don't belong together")
   }
   pem("PUBLIC KEY", der)
 }

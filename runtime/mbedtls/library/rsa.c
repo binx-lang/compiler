@@ -1218,6 +1218,10 @@ int mbedtls_rsa_check_pub_priv(const mbedtls_rsa_context *pub,
     return 0;
 }
 
+/* BinX: ../../rsa, 0 when it is not for there */
+int bx_rsa_public(const mbedtls_rsa_context *rsa, const unsigned char *in, unsigned char *out);
+int bx_rsa_private(const mbedtls_rsa_context *rsa, const unsigned char *in, unsigned char *out);
+
 /*
  * Do an RSA public key operation
  */
@@ -1231,6 +1235,11 @@ int mbedtls_rsa_public(mbedtls_rsa_context *ctx,
 
     if (rsa_check_context(ctx, 0 /* public */, 0 /* no blinding */)) {
         return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+    }
+
+    /* BinX: the usual sizes (../../rsa) */
+    if (bx_rsa_public(ctx, input, output)) {
+        return 0;
     }
 
     mbedtls_mpi_init(&T);
@@ -1512,6 +1521,11 @@ int mbedtls_rsa_private(mbedtls_rsa_context *ctx,
     if (rsa_check_context(ctx, 1 /* private key checks */,
                           1 /* blinding on        */) != 0) {
         return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+    }
+
+    /* BinX: both primes at once, where the processor can (../../rsa) */
+    if (bx_rsa_private(ctx, input, output)) {
+        return 0;
     }
 
 #if defined(MBEDTLS_THREADING_C)

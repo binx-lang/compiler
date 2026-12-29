@@ -1,0 +1,80 @@
+// Reads aead_wycheproof.txt (as vectors.txt) and checks each line: tests/aead.rs.
+import crypto
+import fs
+
+fn hex(text: String) -> Bytes {
+  if text == "-" {
+    return "".to_bytes()
+  }
+  let raw = text.to_bytes()
+  var out: List[Byte] = []
+  var i = 0
+  while i < raw.len() {
+    out.push(value(raw.byte(i)) * 16 + value(raw.byte(i + 1)))
+    i += 2
+  }
+  out.to_bytes()
+}
+
+fn value(b: Int) -> Int {
+  b < 58 ? b - 48 : b - 87
+}
+
+fn seal(kind: String, key: Bytes, nonce: Bytes, plain: Bytes, extra: Bytes) -> Bytes {
+  match kind {
+    "chacha" -> crypto.chacha20_poly1305_seal(key, nonce, plain, extra)
+    "xchacha" -> crypto.xchacha20_poly1305_seal(key, nonce, plain, extra)
+    _ -> key.len() == 16 ? crypto.aes128_gcm_seal(key, nonce, plain, extra) : crypto.aes256_gcm_seal(key, nonce, plain, extra)
+  }
+}
+
+fn open(kind: String, key: Bytes, nonce: Bytes, sealed: Bytes, extra: Bytes) -> Bytes? {
+  match kind {
+    "chacha" -> crypto.chacha20_poly1305_open(key, nonce, sealed, extra)
+    "xchacha" -> crypto.xchacha20_poly1305_open(key, nonce, sealed, extra)
+    _ -> key.len() == 16 ? crypto.aes128_gcm_open(key, nonce, sealed, extra) : crypto.aes256_gcm_open(key, nonce, sealed, extra)
+  }
+}
+
+fn right(p: List[String]) -> Bool {
+  if p[0] == "hkdf" {
+    let hash = match p[1] {
+      "256" -> crypto.Sha256
+      "384" -> crypto.Sha384
+      _ -> crypto.Sha512
+    }
+    return crypto.hkdf(hash, hex(p[2]), hex(p[3]), hex(p[4]), p[5].to_int() ?? 0) == hex(p[6])
+  }
+  if p[0] == "x25519" {
+    let secret = crypto.x25519_shared(hex(p[2]), hex(p[3])) catch {
+      return p[1] == "no"
+    }
+    return p[1] == "yes" and secret == hex(p[4])
+  }
+  let key = hex(p[2])
+  let nonce = hex(p[3])
+  let extra = hex(p[4])
+  let plain = hex(p[5])
+  let sealed = hex(p[6])
+  match open(p[0], key, nonce, sealed, extra) {
+    some(b) -> p[1] == "yes" and b == plain and seal(p[0], key, nonce, plain, extra) == sealed
+    none -> p[1] == "no"
+  }
+}
+
+fn main() -> ! {
+  var good = 0
+  var bad = 0
+  for line in fs.read("vectors.txt").split("\n") {
+    if line == "" or line.starts_with("#") {
+      continue
+    }
+    if right(line.split(" ")) {
+      good += 1
+    } else {
+      bad += 1
+      print("wrong: {line}")
+    }
+  }
+  print("{good} right, {bad} wrong")
+}

@@ -69,6 +69,7 @@ const KNOWN: &[&str] = &[
     "jwks",
     "jwt",
     "kafka",
+    "kubernetes",
     "limit",
     "log",
     "lz4",
