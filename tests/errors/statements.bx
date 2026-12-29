@@ -429,3 +429,23 @@ fn show(path: String) {
 fn main() {
   show("/posts/{slug}")
 }
+
+// case: a part of `order` can't change while it may be a failure
+type Order {
+  city: String
+}
+
+fn find(id: Int) -> Order! {
+  Order("Montreal")
+}
+
+fn moved() -> Order! {
+  var order: Order! = Order("Quebec")
+  order = find(1)
+  order.city = "Laval"
+  order
+}
+
+fn main() -> ! {
+  print(moved()?.city)
+}

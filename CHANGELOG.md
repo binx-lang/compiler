@@ -12,6 +12,15 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 - **Fixed: a program that had every file number in use could end by itself**, with "cannot create epoll" or "cannot start a timer": when it was quicker than BinX's own start, and on Linux when it slept for the first time. BinX now makes what it needs before the program begins.
 
+### Running other programs
+
+- **`command` keeps at most 64 MB of what a program writes** ([docs](docs/stdlib.md#command-run-other-programs)), on its output and on its errors each: past that the program is stopped and the run fails. Until now a program that never stopped writing filled this one's memory. `.output_limit(bytes)` sets another limit.
+- **Long outputs are read faster**: the time grew with the square of the length.
+
+### Fixed
+
+- **The compiler crashed when a variable that holds a value or a failure got a new one**: `var out: Int! = 0`, then `out = half(4)`. Changing a part of one (`order.city = "Laval"` with an `Order!`) crashed too, and is now an error that says what to do.
+
 ### Safer packages
 
 - **The warning about names that look alike knows every BinX package** ([docs](docs/packages.md#names-that-look-alike)): 50 newer ones, `oauth`, `jwt` and `markdown` among them, weren't on its list, so `binx add github.com/acme/oauht` said nothing.

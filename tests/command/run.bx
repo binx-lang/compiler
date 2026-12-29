@@ -211,6 +211,34 @@ fn many() {
   print("200 at once, sum {sum}")
 }
 
+// ---------------------------------------------------------------- how much it may write
+
+fn size(r: command.Output!) -> String {
+  match r {
+    ok(out) -> "{out.stdout.len()} and {out.stderr.len()} bytes"
+    err(Failed) -> "stopped"
+    err(e) -> e.message
+  }
+}
+
+fn output_limits() -> ! {
+  // As many as allowed, and one more, on either output.
+  let writes = command.new("sh").output_limit(1_000)
+  print(size(writes.args(["-c", "head -c 1000 /dev/zero; head -c 1000 /dev/zero >&2"]).run()))
+  print(size(writes.args(["-c", "head -c 1001 /dev/zero"]).run()))
+  print(size(writes.args(["-c", "head -c 1001 /dev/zero >&2; sleep 30"]).run()))
+  print(shown(writes.args(["-c", "head -c 1001 /dev/zero"]).run()))
+
+  // One that never stops writing, within a time limit and without one.
+  let t = time.now_ms()
+  print(size(command.new("cat").arg("/dev/zero").output_limit(300_000).within(20_000).run()))
+  print(size(command.new("cat").arg("/dev/zero").run()))
+  print("both within 10 s: {time.now_ms() - t < 10_000}")
+
+  // 20 MB in many small pieces.
+  print(size(command.new("sh").args(["-c", "head -c 20000000 /dev/zero"]).run()))
+}
+
 fn main() -> ! {
   arguments()
   input_and_output()?
@@ -219,4 +247,5 @@ fn main() -> ! {
   cant_start()?
   while_it_runs()?
   many()
+  output_limits()?
 }

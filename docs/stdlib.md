@@ -1519,6 +1519,7 @@ The program gets its three standard files and nothing else that's open here: no 
 | `.args(list)`, `.arg(a)` | Its arguments, added in order |
 | `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
 | `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
+| `.output_limit(bytes)` | The most it may write, on its output and on its errors each: 64 MB when this isn't called. A program that writes more is stopped and the run fails with `Failed`, so it can't fill this one's memory |
 | `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name) |
 | `.clean_env()` | Only the variables given with `env`, none of this program's own |
 | `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |
