@@ -42,13 +42,17 @@ fn compare(name: &str, cc: &str, flags: &[&str], rounds: &str) {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
 
-    let mut library: Vec<String> = ["runtime/mbedtls/library", "runtime/aead/boringssl"]
-        .iter()
-        .flat_map(|folder| fs::read_dir(root.join(folder)).unwrap())
-        .map(|f| f.unwrap().path())
-        .filter(|f| f.extension().is_some_and(|e| e == "c" || e == "S"))
-        .map(|f| f.to_string_lossy().to_string())
-        .collect();
+    let mut library: Vec<String> = [
+        "runtime/mbedtls/library",
+        "runtime/aead/boringssl",
+        "runtime/x25519",
+    ]
+    .iter()
+    .flat_map(|folder| fs::read_dir(root.join(folder)).unwrap())
+    .map(|f| f.unwrap().path())
+    .filter(|f| f.extension().is_some_and(|e| e == "c" || e == "S"))
+    .map(|f| f.to_string_lossy().to_string())
+    .collect();
     let more = ["sha2/sha256_x86.c", "sha2/sha1.c", "tls_hybrid.c"]
         .into_iter()
         .chain(["p256/p256.c", "p256/ecdsa_any.c", "p256/p256_ecdsa.c"])

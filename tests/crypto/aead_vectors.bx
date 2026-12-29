@@ -45,6 +45,12 @@ fn right(p: List[String]) -> Bool {
     }
     return crypto.hkdf(hash, hex(p[2]), hex(p[3]), hex(p[4]), p[5].to_int() ?? 0) == hex(p[6])
   }
+  if p[0] == "x25519" {
+    let secret = crypto.x25519_shared(hex(p[2]), hex(p[3])) catch {
+      return p[1] == "no"
+    }
+    return p[1] == "yes" and secret == hex(p[4])
+  }
   let key = hex(p[2])
   let nonce = hex(p[3])
   let extra = hex(p[4])

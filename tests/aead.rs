@@ -1,5 +1,6 @@
-//! AES-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305 and HKDF: runtime/aead against Mbed TLS
-//! (tests/aead/compare.c, every way that the processor has), Google's attack vectors
+//! AES-GCM, ChaCha20-Poly1305, XChaCha20-Poly1305, HKDF and X25519: runtime/aead against
+//! Mbed TLS (tests/aead/compare.c) and runtime/x25519 against Monocypher
+//! (tests/x25519/compare.c), every way that the processor has; Google's attack vectors
 //! through `crypto`, and the mistakes that `crypto` names. AES-256's older tests are in
 //! tests/aes_gcm.rs.
 
@@ -67,18 +68,39 @@ fn sources(folder: &str, kind: &str) -> Vec<String> {
         .collect()
 }
 
-fn compare(name: &str, cc: &str, flags: &[&str]) {
-    let dir = temp(name);
+/// Mbed TLS and what it needs, as one object: compiled without the checks, which would
+/// take minutes.
+fn mbedtls(cc: &str, dir: &Path) -> String {
     let mut library = sources("runtime/mbedtls/library", "c");
-    library.extend(sources("runtime/rsa", "c"));
-    library.extend(sources("runtime/p256", "c"));
-    library.extend(sources("runtime/sha2", "c"));
+    for folder in [
+        "runtime/rsa",
+        "runtime/p256",
+        "runtime/sha2",
+        "runtime/x25519",
+    ] {
+        library.extend(sources(folder, "c"));
+    }
+    library.extend(sources("runtime/x25519", "S"));
     library.extend(["tls_hybrid.c", "mlkem/mlkem.c", "mlkem/mlkem_asm.S"].map(String::from));
     build(cc, &["-r"], &library, &dir.join("library.o"));
+    dir.join("library.o").to_string_lossy().to_string()
+}
 
-    let mut ours = sources("runtime/aead/boringssl", "S");
-    ours.extend(["aead/aead.c", "../tests/aead/compare.c"].map(String::from));
-    ours.push(dir.join("library.o").to_string_lossy().to_string());
+/// tests/aead/compare.c or tests/x25519/compare.c, with `flags` for it and for BinX's part.
+fn compare(what: &str, name: &str, cc: &str, flags: &[&str]) {
+    let dir = temp(&format!("{what}-{name}"));
+    let mut ours = vec![format!("../tests/{what}/compare.c")];
+    let args: &[&str] = if what == "aead" {
+        ours.push("aead/aead.c".to_string());
+        ours.extend(sources("runtime/aead/boringssl", "S"));
+        ours.push(mbedtls(cc, &dir));
+        &[]
+    } else {
+        ours.push("x25519/x25519.c".to_string());
+        ours.push("monocypher/monocypher.c".to_string());
+        ours.extend(sources("runtime/x25519", "S"));
+        &["2000"]
+    };
     build(cc, flags, &ours, &dir.join("compare"));
 
     let seed = std::time::SystemTime::now()
@@ -86,6 +108,7 @@ fn compare(name: &str, cc: &str, flags: &[&str]) {
         .unwrap()
         .as_nanos() as u64;
     let o = Command::new(dir.join("compare"))
+        .args(args)
         .arg(seed.to_string())
         .output()
         .unwrap();
@@ -93,7 +116,7 @@ fn compare(name: &str, cc: &str, flags: &[&str]) {
     // In the log, also when it passes: which ways were tried depends on the machine.
     let _ = writeln!(
         std::io::stderr(),
-        "aead, {name}: {}",
+        "{what}, {name}: {}",
         said.replace('\n', " ")
     );
     assert!(
@@ -105,7 +128,12 @@ fn compare(name: &str, cc: &str, flags: &[&str]) {
 
 #[test]
 fn the_same_as_mbedtls() {
-    compare("fast", "clang", &[]);
+    compare("aead", "fast", "clang", &[]);
+}
+
+#[test]
+fn x25519_is_the_same_as_monocypher() {
+    compare("x25519", "fast", "clang", &[]);
 }
 
 /// With the first compiler here that has the checks, as in tests/rsa_numbers.rs.
@@ -132,7 +160,9 @@ fn nothing_wrong_with_memory_or_arithmetic() {
         })
         .expect("a C compiler with its checks");
     let _ = fs::remove_dir_all(&dir);
-    compare("checked", cc, &[checks, "-fno-sanitize-recover=all"]);
+    for what in ["aead", "x25519"] {
+        compare(what, "checked", cc, &[checks, "-fno-sanitize-recover=all"]);
+    }
 }
 
 #[test]
@@ -140,7 +170,7 @@ fn no_warnings() {
     let o = Command::new("clang")
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime"))
         .args(["-O2", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"])
-        .args(["-I.", "-Imbedtls/include", "aead/aead.c"])
+        .args(["-I.", "-Imbedtls/include", "aead/aead.c", "x25519/x25519.c"])
         .output()
         .unwrap();
     assert!(o.status.success(), "{}", text(&o));
@@ -180,7 +210,7 @@ fn wycheproof_vectors() {
     )
     .unwrap();
     let out = run(&dir, include_str!("crypto/aead_vectors.bx"));
-    assert_eq!(out, "998 right, 0 wrong\n");
+    assert_eq!(out, "1516 right, 0 wrong\n");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -265,6 +295,10 @@ fn wrong_sizes_are_named() {
             "crypto.xchacha20_poly1305_open: the key is 32 bytes, got 31",
         ),
         (
+            "x25519_public_key(b(31))",
+            "crypto.x25519_public_key: a private key is 32 bytes, got 31",
+        ),
+        (
             "hkdf(crypto.Sha256, b(32), b(0), b(0), 8161)",
             "crypto.hkdf_expand: from 0 to 8160 bytes, got 8161",
         ),
@@ -281,5 +315,44 @@ fn wrong_sizes_are_named() {
         );
         assert!(out.contains(message), "{call}: {out}");
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Two sides agree, a wrong public key is a failure.
+#[test]
+fn two_sides_agree_on_a_secret() {
+    let dir = temp("agree");
+    let out = run(
+        &dir,
+        r#"import crypto
+
+fn shared(mine: Bytes, theirs: Bytes) -> String {
+  match crypto.x25519_shared(mine, theirs) {
+    ok(b) -> "{b.len()} bytes"
+    err(Invalid) -> "invalid"
+    err(e) -> e.message
+  }
+}
+
+fn main() -> ! {
+  let a = crypto.random_bytes(32)
+  let b = crypto.random_bytes(32)
+  let one = crypto.x25519_shared(a, crypto.x25519_public_key(b))
+  let two = crypto.x25519_shared(b, crypto.x25519_public_key(a))
+  print(one == two)
+  print(shared(a, crypto.x25519_public_key(b)))
+  print(shared(a, crypto.random_bytes(31)))
+  let zeros: List[Byte] = List.filled(32, 0)
+  let _ = crypto.x25519_shared(a, zeros.to_bytes()) catch e {
+    print(e.message)
+    a
+  }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "true\n32 bytes\ninvalid\ncrypto.x25519_shared: this public key gives the same secret to everyone\n"
+    );
     let _ = fs::remove_dir_all(&dir);
 }

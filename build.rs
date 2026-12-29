@@ -1,7 +1,7 @@
 // Lists the vendored mbedTLS and Monocypher files (runtime/mbedtls,
 // runtime/monocypher), P-256 (runtime/p256) and SHA-256 for Intel
 // (runtime/sha2), RSA (runtime/rsa), AES-GCM and ChaCha20-Poly1305
-// (runtime/aead), ML-KEM and ML-DSA (runtime/mlkem, runtime/mldsa) for the compiler to embed: main.rs includes the
+// (runtime/aead), X25519 (runtime/x25519), ML-KEM and ML-DSA (runtime/mlkem, runtime/mldsa) for the compiler to embed: main.rs includes the
 // generated list, and writes the files out to compile them the first time a
 // program uses TLS. SQLite (runtime/sqlite) is embedded by main.rs itself.
 
@@ -42,6 +42,7 @@ fn main() {
     walk(&root.join("p256"), &root, &mut files);
     walk(&root.join("rsa"), &root, &mut files);
     walk(&root.join("aead"), &root, &mut files);
+    walk(&root.join("x25519"), &root, &mut files);
     walk(&root.join("sha2"), &root, &mut files);
     walk(&root.join("mlkem"), &root, &mut files);
     walk(&root.join("mldsa"), &root, &mut files);

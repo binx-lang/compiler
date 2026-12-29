@@ -63,6 +63,7 @@
 #if defined(MBEDTLS_ECP_LIGHT)
 
 #include "mbedtls/ecp.h"
+#include "../../x25519/x25519.h" /* BinX */
 #include "mbedtls/threading.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/error.h"
@@ -2525,6 +2526,32 @@ cleanup:
  * Multiplication with Montgomery ladder in x/z coordinates,
  * for curves in Montgomery form
  */
+/* BinX: X25519 with s2n-bignum (../../x25519). `m` is a private key that was checked, so
+ * the bits which X25519 sets are set already. *done stays 0 when it isn't for there. */
+static int bx_mul_x25519(mbedtls_ecp_point *R, const mbedtls_mpi *m,
+                         const mbedtls_ecp_point *P, int *done)
+{
+    int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+    unsigned char key[32], point[32], out[32];
+
+    MBEDTLS_MPI_CHK(mbedtls_mpi_write_binary_le(m, key, 32));
+    MBEDTLS_MPI_CHK(mbedtls_mpi_write_binary_le(&P->X, point, 32));
+    if (mbedtls_mpi_cmp_int(&P->X, 9) == 0) {
+        bx_x25519_public(out, key);
+    } else if (!bx_x25519_shared(out, key, point)) {
+        goto cleanup;
+    }
+    MBEDTLS_MPI_CHK(mbedtls_mpi_read_binary_le(&R->X, out, 32));
+    MBEDTLS_MPI_CHK(mbedtls_mpi_lset(&R->Z, 1));
+    mbedtls_mpi_free(&R->Y);
+    *done = 1;
+
+cleanup:
+    mbedtls_platform_zeroize(key, sizeof(key));
+    mbedtls_platform_zeroize(out, sizeof(out));
+    return ret;
+}
+
 static int ecp_mul_mxz(mbedtls_ecp_group *grp, mbedtls_ecp_point *R,
                        const mbedtls_mpi *m, const mbedtls_ecp_point *P,
                        int (*f_rng)(void *, unsigned char *, size_t),
@@ -2542,6 +2569,15 @@ static int ecp_mul_mxz(mbedtls_ecp_group *grp, mbedtls_ecp_point *R,
 
     if (f_rng == NULL) {
         return MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
+    }
+
+    /* BinX: X25519 (../../x25519) */
+    if (grp->id == MBEDTLS_ECP_DP_CURVE25519 && mbedtls_mpi_cmp_int(&P->Z, 1) == 0) {
+        int done = 0;
+        MBEDTLS_MPI_CHK(bx_mul_x25519(R, m, P, &done));
+        if (done) {
+            goto cleanup;
+        }
     }
 
     /* Save PX and read from P before writing to R, in case P == R */

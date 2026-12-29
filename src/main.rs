@@ -3076,8 +3076,10 @@ fn compiled_alone(name: &str) -> bool {
         "mldsa/mldsa_asm.S",
     ];
     let part = name.starts_with("mlkem/") || name.starts_with("mldsa/");
-    // BoringSSL's assembler: the files for other systems come out empty.
-    let assembler = name.starts_with("aead/") && name.ends_with(".S");
+    // Assembler: the files for other systems come out empty. Those of
+    // x25519/s2n are included by x25519/*.S.
+    let own = name.starts_with("aead/") || name.starts_with("x25519/");
+    let assembler = own && !name.starts_with("x25519/s2n/") && name.ends_with(".S");
     whole.contains(&name) || assembler || (!part && name.ends_with(".c"))
 }
 

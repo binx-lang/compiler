@@ -1,7 +1,8 @@
 // The `crypto` and `base64` modules: hashing, HMAC, PBKDF2, signatures,
 // secure random bytes and base64, from mbedTLS (runtime/mbedtls) and, for
 // Ed25519, Monocypher (runtime/monocypher). The parts where speed counts have
-// folders of their own, each with a README: p256, rsa, sha2, aead. Linked, with mbedTLS, only into programs that call it.
+// folders of their own, each with a README: p256, rsa, sha2, aead,
+// x25519. Linked, with mbedTLS, only into programs that call it.
 
 #include "bx.h"
 
@@ -16,6 +17,7 @@
 #include "mbedtls/ecdsa.h"
 #include "mbedtls/ecp.h"
 #include "aead/aead.h"
+#include "x25519/x25519.h"
 #include "mbedtls/chachapoly.h"
 #include "mbedtls/constant_time.h"
 #include "mbedtls/gcm.h"
@@ -765,6 +767,21 @@ void *bx_crypto_aead_seal(int64_t kind, const BxStr *key, const BxStr *nonce, co
     unsigned char *out = (unsigned char *)s->data;
     aead(kind, 0, key, nonce, aad, (const unsigned char *)plain->data, (size_t)plain->len, out, out + plain->len);
     return s;
+}
+
+// X25519: both sides' keys are 32 bytes (the BinX side checks). NULL for a public key that
+// gives nothing but zeros.
+void *bx_crypto_x25519_public(const BxStr *key) {
+    BxStr *s = bx_str_alloc(32);
+    bx_x25519_public((uint8_t *)s->data, (const uint8_t *)key->data);
+    return s;
+}
+
+void *bx_crypto_x25519_shared(const BxStr *key, const BxStr *other) {
+    BxStr *s = bx_str_alloc(32);
+    if (bx_x25519_shared((uint8_t *)s->data, (const uint8_t *)key->data, (const uint8_t *)other->data)) return s;
+    bx_release(s);
+    return NULL;
 }
 
 void *bx_crypto_aead_open(int64_t kind, const BxStr *key, const BxStr *nonce, const BxStr *sealed, const BxStr *aad) {

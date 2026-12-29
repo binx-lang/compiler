@@ -639,6 +639,8 @@ fn the_same_as_proven_arithmetic_and_as_mbedtls() {
         .args(["tls_hybrid.c", "rsa/rsa_two.c", "rsa/rsa_public.c"])
         .args(["-Iaead/include", "-DBORINGSSL_PREFIX=bx", "aead/aead.c"])
         .args(assembler("runtime/aead/boringssl"))
+        .arg("x25519/x25519.c")
+        .args(assembler("runtime/x25519"))
         .args(["mlkem/mlkem.c", "mlkem/mlkem_asm.S"])
         .args(library)
         .arg("-o")

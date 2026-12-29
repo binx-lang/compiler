@@ -12,6 +12,12 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 - **Fixed: a program that had every file number in use could end by itself**, with "cannot create epoll" or "cannot start a timer": when it was quicker than BinX's own start, and on Linux when it slept for the first time. BinX now makes what it needs before the program begins.
 
+### Faster encryption
+
+- **HTTPS and `crypto.aes256_gcm_seal` encrypt up to 5 times faster** ([docs](docs/stdlib.md#encrypting), [how](runtime/aead/README.md)): AES-GCM and ChaCha20-Poly1305 use what the processor has, with BoringSSL's assembler. On an Apple M1, 64 KB sealed with AES-256-GCM goes from 1.1 GB a second to 5.7.
+- **HTTPS connections begin faster**: X25519, the key exchange, with [s2n-bignum](runtime/x25519/README.md), whose arithmetic is proven correct by a computer.
+- **New in `crypto`** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes)): `aes128_gcm_seal`, `chacha20_poly1305_seal` and `xchacha20_poly1305_seal`, each with its `_open`; `x25519_public_key` and `x25519_shared`; `hkdf`, `hkdf_extract` and `hkdf_expand`.
+
 ### Faster signatures
 
 - **RSA signatures take a fifth of the time on ARM processors** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes), [how](runtime/rsa/README.md)): 0.45 ms instead of 2.5 for a 2048-bit key on an Apple M1. Checking one takes 0.02 ms instead of 0.07, and is faster on Intel and AMD too. For JWT, DKIM, certificates and HTTPS servers with an RSA key. Each signature is still checked before it leaves.

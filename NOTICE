@@ -21,6 +21,12 @@ The BoringSSL Authors, both used under the Apache License, Version 2.0; and
 include the modular inversion of libsecp256k1, Copyright Pieter Wuille and
 Peter Dettman, used under the MIT licence (see the LICENSE files there).
 
+It includes assembler of BoringSSL (runtime/aead), Copyright The BoringSSL
+Authors and The OpenSSL Project Authors, used under the Apache License,
+Version 2.0 (see runtime/aead/LICENSE-boringssl), and of s2n-bignum
+(runtime/x25519), Copyright Amazon.com, Inc. or its affiliates, used under
+the Apache License, Version 2.0 (see runtime/x25519/LICENSE-s2n-bignum).
+
 It includes SQLite 3.55.0 (runtime/sqlite), whose authors have dedicated it
 to the public domain (see runtime/sqlite/README.md).
 

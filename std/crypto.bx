@@ -19,6 +19,8 @@ extern fn bx_crypto_sha512(data: Bytes) -> Bytes
 // `kind`: 0 is AES-GCM (the key's length says which), 1 ChaCha20-Poly1305, 2 XChaCha20-Poly1305.
 extern fn bx_crypto_aead_seal(kind: Int, key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
 extern fn bx_crypto_aead_open(kind: Int, key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+extern fn bx_crypto_x25519_public(key: Bytes) -> Bytes
+extern fn bx_crypto_x25519_shared(key: Bytes, other: Bytes) -> Bytes?
 extern fn bx_crypto_sha384(data: Bytes) -> Bytes
 extern fn bx_crypto_hash_new(bits: Int) -> Bytes
 extern fn bx_crypto_hash_add(bits: Int, state: Bytes, data: Bytes) -> Bytes?
@@ -223,6 +225,45 @@ private fn check_chacha(name: String, size: Int, key: Bytes, nonce: Bytes) {
   }
   if nonce.len() != size {
     panic("crypto.{name}: the nonce is {size} bytes, got {nonce.len()}")
+  }
+}
+
+/*
+  X25519 (RFC 7748): two sides agree on a secret over a line that anyone can
+  read. Each makes a private key and sends the public one; both then have the
+  same 32 bytes. Make keys from them with `hkdf`, never use them as they are:
+
+    let mine = crypto.random_bytes(32)
+    // send crypto.x25519_public_key(mine), receive theirs
+    let secret = crypto.x25519_shared(mine, theirs)
+    let key = crypto.hkdf(crypto.Sha256, secret, "".to_bytes(), "chat".to_bytes(), 32)
+
+  It doesn't say who is on the other side: sign the public keys for that
+  (`ed25519_sign`), as HTTPS and SSH do.
+*/
+
+// The public key of `private_key` (any 32 random bytes).
+fn x25519_public_key(private_key: Bytes) -> Bytes {
+  check_x25519("x25519_public_key", private_key)
+  bx_crypto_x25519_public(private_key)
+}
+
+// The secret shared with the owner of `public_key`. Fails with Invalid for a
+// public key that isn't 32 bytes, or one of the few that give zeros to all.
+fn x25519_shared(private_key: Bytes, public_key: Bytes) -> Bytes! {
+  check_x25519("x25519_shared", private_key)
+  if public_key.len() != 32 {
+    return Invalid("crypto.x25519_shared: a public key is 32 bytes, got {public_key.len()}")
+  }
+  match bx_crypto_x25519_shared(private_key, public_key) {
+    some(secret) -> secret
+    none -> Invalid("crypto.x25519_shared: this public key gives the same secret to everyone")
+  }
+}
+
+private fn check_x25519(name: String, key: Bytes) {
+  if key.len() != 32 {
+    panic("crypto.{name}: a private key is 32 bytes, got {key.len()}")
   }
 }
 
