@@ -571,6 +571,22 @@ fn a_file_with_its_folders_name() {
     assert_eq!(d.ok(&["run", "main.bx"]), "7\n");
     d.ok(&["check", "stores/stores.bx"]);
     d.ok(&["upgrade", "main.bx"]);
+    // From a neighbour, it's the file when that has the name, and else the folder:
+    // this said "`stores` is already imported as `stores_stores`".
+    d.write(
+        "stores/boat.bx",
+        "import stores.stores.{go}\nimport stores.{tide}\n\nfn both() -> Int {\n  go() + tide.high()\n}\n",
+    );
+    d.write(
+        "sail.bx",
+        "import stores.boat\n\nfn main() {\n  print(boat.both())\n}\n",
+    );
+    assert_eq!(d.ok(&["run", "sail.bx"]), "11\n");
+    d.write(
+        "stores/boat.bx",
+        "import stores.{go}\n\nfn both() -> Int {\n  go()\n}\n",
+    );
+    assert_eq!(d.ok(&["run", "sail.bx"]), "7\n");
     // With no such folder, it's the file, which can't bring its own names.
     d.write(
         "alone.bx",

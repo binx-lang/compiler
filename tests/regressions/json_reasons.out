@@ -14,7 +14,8 @@ caught: lines is required
 Laval
 generic: city must be text {"city":"must be text"}
 the JSON must be a whole number
-1 must be a whole number {"1":"must be a whole number"}
+item 1 must be a whole number {"1":"must be a whole number"}
+item 0.1 is required {"0.1":"required"}
 none
 Gatineau
 Laval

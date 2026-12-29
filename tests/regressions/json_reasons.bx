@@ -69,6 +69,12 @@ fn main() -> ! {
     ok(v) -> print("{v.len()}")
     err(e) -> print("{e.message} {json.encode(e.fields)}")
   }
+  // Not "0.1 is required", which reads as a number.
+  let grid: List[List[Float]]! = json.decode("[[1.0, null]]")
+  match grid {
+    ok(v) -> print("{v.len()}")
+    err(e) -> print("{e.message} {json.encode(e.fields)}")
+  }
   let o: Order? = json.decode('{"city": 1}')
   match o {
     some(v) -> print(v.city)
