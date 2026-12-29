@@ -1065,20 +1065,24 @@ int64_t bx_list_push(BxList *l, void *item, int64_t kind) {
 }
 
 // xs.append(b), of a List[Byte] (unique): the bytes at the end, in one copy.
-// Takes the caller's reference to `b`.
-void bx_list_append(BxList *l, BxStr *b) {
-    if (b->len) {
-        if (l->len == 0) l->h.desc = &LIST_DESCS[LIST_BYTES]; // as bx_list_push
-        int64_t need = l->len + b->len;
-        if (need > l->cap) {
-            int64_t cap = l->cap ? l->cap : 64;
-            while (cap < need) cap *= 2;
-            l->items = bx_realloc(l->items, (size_t)cap);
-            l->cap = cap;
-        }
-        memcpy((uint8_t *)l->items + l->len, b->data, (size_t)b->len);
-        l->len = need;
+// Only looks at `b`.
+void bx_list_append_from(BxList *l, const BxStr *b) {
+    if (b->len == 0) return;
+    if (l->len == 0) l->h.desc = &LIST_DESCS[LIST_BYTES]; // as bx_list_push
+    int64_t need = l->len + b->len;
+    if (need > l->cap) {
+        int64_t cap = l->cap ? l->cap : 64;
+        while (cap < need) cap *= 2;
+        l->items = bx_realloc(l->items, (size_t)cap);
+        l->cap = cap;
     }
+    memcpy((uint8_t *)l->items + l->len, b->data, (size_t)b->len);
+    l->len = need;
+}
+
+// The same. Takes the caller's reference to `b`.
+void bx_list_append(BxList *l, BxStr *b) {
+    bx_list_append_from(l, b);
     bx_release(b);
 }
 

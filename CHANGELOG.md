@@ -16,6 +16,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **A process waiting on a socket could be forgotten.** When several processes wait on one socket (receivers of one UDP port, or acceptors of one listener), one that was about to wait and saw something arrive could take another one's place off the list, and nobody woke that other one again, not even when the socket closed. Very rare in a normal program; the full tests under ThreadSanitizer found it.
 
+### Faster programs
+
+- **Functions that change a value cost less to call.** `out.add(n)` of a `var fn`, and `x = change(x)`, used to count the value up and down again around every call; now it moves into the call. Writing a document for MongoDB, which is mostly such calls, went from 1,325 to 692 nanoseconds on an Apple M1.
+- **`out.append(text.to_bytes())` copies the text from where it is**, without a step in between.
+
 ### Bytes
 
 - **Whole numbers into a `List[Byte]`, 2, 4 or 8 bytes at once** ([docs](docs/language.md#many-bytes-listbyte)): `out.push_int32_be(n)` at the end, `out.set_int32_be(at, n)` over what's there, in both byte orders. For file formats and messages to servers, which used to go in one byte at a time.

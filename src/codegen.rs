@@ -5110,6 +5110,17 @@ impl<'a> Gen<'a> {
             all.extend(args.iter().map(|a| &a.value));
             return self.call_fn(tool.sym, true, &all, &extra);
         }
+        if let ([LP::Bytes], Some(b)) = (
+            tool.params,
+            args.first().and_then(|a| self.looked_bytes(&a.value)),
+        ) {
+            // `out.append(text.to_bytes())`: they're copied from where they are.
+            self.list_to_change(recv);
+            // (x0 has the list.)
+            self.look_into_regs(&[recv, b], &[1]);
+            self.call("bx_list_append_from");
+            return;
+        }
         // The arguments first, then the list made unshared. An item goes
         // into the list; keys are only looked at.
         let mut keys = None;
@@ -5124,16 +5135,7 @@ impl<'a> Gen<'a> {
                 self.push_owned(o);
             }
         }
-        match &recv.kind {
-            ExprKind::Var(n) if self.unique.contains(&self.lookup(n)) => {
-                let slot = self.lookup(n);
-                self.load_slot(slot);
-            }
-            _ => {
-                let _ = self.place_addr(recv);
-                self.make_unique_at();
-            }
-        }
+        self.list_to_change(recv);
         if keys.is_some() {
             self.emit("ldr x1, [sp]");
         } else {
@@ -5148,6 +5150,38 @@ impl<'a> Gen<'a> {
         if let Some(o) = keys {
             self.drop_base(o);
         }
+    }
+
+    /// x0: the list that `recv` names, which nobody else has from here on.
+    fn list_to_change(&mut self, recv: &Expr) {
+        match &recv.kind {
+            ExprKind::Var(n) if self.unique.contains(&self.lookup(n)) => {
+                let slot = self.lookup(n);
+                self.load_slot(slot);
+            }
+            _ => {
+                let _ = self.place_addr(recv);
+                self.make_unique_at();
+            }
+        }
+    }
+
+    /// Bytes that can be read where they are: a variable, a field or a text
+    /// written in the program, or the text of one with `.to_bytes()` (the same bytes in the same place).
+    fn looked_bytes<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
+        let of = match &e.kind {
+            ExprKind::Method {
+                recv, name, args, ..
+            } if name == "to_bytes"
+                && args.is_empty()
+                && *self.ty(recv) == Type::Str
+                && !self.converted(e) =>
+            {
+                recv
+            }
+            _ => e,
+        };
+        (self.can_borrow(of) || self.constant(of)).then_some(of)
     }
 
     fn call_fn(&mut self, sym: &str, ext: bool, args: &[&Expr], extra: &[i64]) {
@@ -6624,7 +6658,9 @@ fn wanted_names(chk: &Checked, f: &Func) -> HashSet<String> {
 /// Is the variable `name` read somewhere in `e`?
 fn mentions(e: &Expr, name: &str) -> bool {
     let mut found = false;
-    each_inside(e, &mut |x| found |= matches!(&x.kind, ExprKind::Var(n) if n == name));
+    each_inside(e, &mut |x| {
+        found |= matches!(&x.kind, ExprKind::Var(n) if n == name)
+    });
     found
 }
 
