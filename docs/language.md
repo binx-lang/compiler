@@ -926,11 +926,13 @@ To indent a text with the code around it without those spaces being part of it, 
 | `s.find(t)` | `Int?`: byte position of the first match, or `none` | `"hello".find("l")` is 2 |
 | `s.find(t, from)` | The same, from byte `from` on (PHP's `strpos` with an offset). It stops the program if `from` is outside the string; its end is still inside | `"hello".find("l", 3)` is 3 |
 | `s.find_last(t)` | `Int?`: byte position of the last match (PHP's `strrpos`) | `"photo.old.jpg".find_last(".")` is 9 |
+| `s.find_any(words)`, `s.find_any(words, from)` | `Int?`: where the first of several words begins, in one look over the text | `"café, thé".find_any(["thé", "é"])` is 3 |
+| `s.find_any_ignoring_case(words)` | The same, also with a `from`, and `a` to `z` match `A` to `Z` | `"Un CAFÉ".find_any_ignoring_case(["caf"])` is 3 |
 | `s.slice(a, b)` | `String`: bytes `a` up to (not including) `b` | `"abc".slice(1, 3)` is `"bc"` |
 | `s.split(sep)` | `List[String]` | `"a,b,,c".split(",")` has 4 items |
 | `s.trim()` | `String` without surrounding whitespace | |
 | `s.trim_start()`, `s.trim_end()` | `String` without the whitespace before it, or after it (PHP's `ltrim`, `rtrim`) | |
-| `s.lower()` / `s.upper()` | `String` (ASCII letters) | |
+| `s.lower()` / `s.upper()` | `String` with `a` to `z` changed, and nothing else: right for codes, header names and keys. For people's words, `É` too, `text.upper(s)` of the [text](https://github.com/binx-packages/text) package | `"Québec".upper()` is `"QUéBEC"` |
 | `s.replace(a, b)` | `String` with every `a` replaced by `b` | |
 | `s.repeat(n)` | `String`: the text `n` times, empty for 0 or less | `"-".repeat(3)` is `"---"` |
 | `s.pad_left(n, fill)` / `s.pad_right(n, fill)` | `String` made `n` characters long with `fill`, put before or after; already that long, it stays as it is. Counts characters, not bytes, so `"Québec"` is 6 | `"7".pad_left(2, "0")` is `"07"` |
@@ -939,7 +941,9 @@ To indent a text with the code around it without those spaces being part of it, 
 
 `slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
 
-**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `find_last`, `contains`, `split` and `replace`, on a String and on Bytes, look at each byte a few times at most, whatever the text.
+**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `find_last`, `find_any`, `contains`, `split` and `replace`, on a String and on Bytes, look at each byte a few times at most, whatever the text.
+
+**Several words at once.** `find_any` compares 16 bytes at a time with all the words, so five of them take hardly longer than one: 10 MB in less than a millisecond. It's made for a handful. For dozens or thousands of words, and to know which one it was, there's the [search](https://github.com/binx-packages/search) package.
 
 **Every place it is**, one after the other:
 
@@ -1007,6 +1011,7 @@ print(raw.to_string() ?? "not text")                           // not text
 | `b.records(size)` | `List[Bytes]`: the whole records of `size` bytes, in order; a partial record at the end (`b.len() % size` bytes) is left out. Stops the program if `size` is under 1 | `raw.records(2)` is 2 records |
 | `b.find(x)`, `b.find(x, from)` | `Int?`: where the Bytes `x` first appear (from byte `from` on), or `none` | |
 | `b.find_last(x)` | `Int?`: where they appear last | |
+| `b.find_any(words)`, `b.find_any_ignoring_case(words)` | As on a String, also with a `from`; the words are a `List[String]` | |
 | `b.to_string()` | `String?`: the bytes as text, or `none` if they aren't valid UTF-8 | |
 | `b.to_string_lossy()` | `String`, always: what isn't valid UTF-8 becomes `�`, one for each broken letter, as in browsers. For showing and logging; what was lost can't be read back | `"Montr�al"` |
 | `b.hex()` | `String`: two hex digits per byte, for logs and debugging | `"4869"` |

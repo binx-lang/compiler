@@ -39,8 +39,30 @@ If you write PHP, you already know most of BinX. This page shows the PHP you'd w
 | `str_contains($s, "real")` | `s.contains("real")` |
 | `strpos($s, "real")`, `strpos($s, "real", 10)` | `s.find("real")`, `s.find("real", 10)`: an `Int?`, `none` where PHP gives `false` |
 | `strrpos($s, ".")` | `s.find_last(".")` |
+| `strpbrk($s, "<>&")` | `s.find_any(["<", ">", "&"])`: the place, not the rest of the text |
 | `str_replace("Mont", "Belle", $s)` | `s.replace("Mont", "Belle")` |
 | `(int) "42"` | `"42".to_int() ?? 0` (`to_int` gives `none` if it isn't a number) |
+
+### The `mb_` functions
+
+PHP has two families of functions for text: `strlen` counts bytes, `mb_strlen` characters, and the wrong one breaks an `é`. In BinX a `String` is always valid UTF-8, and nothing you do to it changes that: `slice` stops the program rather than cut a letter in half. There's nothing to switch on, no `mb_internal_encoding`.
+
+What goes by characters is in the [`text`](https://github.com/binx-packages/text) package, `binx add github.com/binx-packages/text`:
+
+| PHP | BinX |
+|---|---|
+| `mb_strlen($s)` | `text.code_point_count(s)`: 6 for `"Québec"`, where `s.len()` is 7 bytes. What people see as one letter, a flag for instance: `text.grapheme_count(s)` |
+| `mb_substr($s, 0, 3)` | `text.slice_code_points(s, 0, 3)` (from, and up to) |
+| `mb_strtoupper($s)`, `mb_strtolower($s)` | `text.upper(s)`, `text.lower(s)`. (`s.upper()` changes only `a` to `z`, as PHP's `strtoupper`) |
+| `mb_convert_case($s, MB_CASE_TITLE)` | `text.title(s)` |
+| `mb_str_split($s)` | `text.graphemes(s)` |
+| `mb_strpos`, `mb_strrpos` | `s.find(...)`, `s.find_last(...)`: always right, the place is in bytes |
+| `mb_stripos($s, "montreal")` | `text.contains_match(s, "montreal")` finds `MONTRÉAL`, whatever its accents and capitals |
+| `mb_str_pad($s, 8, ".", STR_PAD_LEFT)` | `s.pad_left(8, ".")` |
+| `mb_strwidth($s)`, `mb_strimwidth` | `text.display_width(s)`, `text.truncate_with(s, 9, "…")` |
+| `mb_check_encoding($s)`, `mb_scrub($s)` | For [Bytes](language.md#bytes) from outside: `data.to_string()` gives `none` when they aren't UTF-8, `data.to_string_lossy()` puts `�` |
+| `mb_convert_encoding($s, "UTF-8", "Windows-1252")` | `text.decode_windows1252(data)`, `text.encode_windows1252(s, 63)?`; also Latin-1 and UTF-16 |
+| `mb_ord("é")`, `mb_chr(233)` | `text.code_point_at("é", 0)`, `text.from_code_point(233)` |
 
 ## Arrays → lists
 

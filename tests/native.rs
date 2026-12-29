@@ -291,6 +291,10 @@ fn settings_are_names_only() {
             "{\"libraries\": [\"-fplugin=x\"]}",
             "a list of names in \"libraries\"",
         ),
+        (
+            "{\"frameworks\": [\"Core Services\"]}",
+            "a list of names in \"frameworks\"",
+        ),
         ("{\"parallel\": 1}", "\"parallel\" is true"),
         ("{\"packages\": \"maybe\"}", "\"packages\" is \"allowed\""),
         ("{\"flags\": []}", "doesn't know \"flags\""),
@@ -307,6 +311,46 @@ fn settings_are_names_only() {
     );
     let (code, text) = p.binx(&["check", "main.bx"], &[]);
     assert_eq!(code, Some(0), "{text}");
+}
+
+/// A Mac's own libraries (`"frameworks"`): linked there, and left out on
+/// Linux, so that one package can serve both.
+#[test]
+fn frameworks_of_a_mac() {
+    let p = Place::new("frameworks");
+    fs::remove_file(p.0.join("binx.json")).unwrap();
+    p.write(
+        "c/length.c",
+        r#"#include "binx.h"
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+
+int64_t letters(binx_text t) {
+    CFStringRef s = CFStringCreateWithBytes(NULL, (const UInt8 *)t.data, (CFIndex)t.len, kCFStringEncodingUTF8, false);
+    int64_t n = s ? CFStringGetLength(s) : -1;
+    if (s) CFRelease(s);
+    return n;
+}
+#else
+int64_t letters(binx_text t) {
+    int64_t n = 0;
+    for (size_t i = 0; i < t.len; i++) n += (t.data[i] & 0xC0) != 0x80;
+    return n;
+}
+#endif
+"#,
+    );
+    p.write(
+        "main.bx",
+        "extern fn letters(text: String) -> Int\n\nfn main() {\n  print(\"{letters(\"Montréal\")} letters\")\n}\n",
+    );
+    p.write(
+        "binx.json",
+        "{\"name\": \"own\", \"edition\": \"2027\", \"c\": {\"frameworks\": [\"CoreFoundation\"]}}",
+    );
+    let (code, text) = p.binx(&["run", "main.bx"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    has(&text, "8 letters\n");
 }
 
 /// Your own project can have C too: no permission needed, `c/` beside

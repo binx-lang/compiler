@@ -783,6 +783,21 @@ fn main() {
   }
 }
 
+// case: function `mb_strlen` is not defined
+fn main() {
+  print("{mb_strlen("Québec")}")
+}
+
+// case: function `mb_strtoupper` is not defined
+fn main() {
+  print(mb_strtoupper("Québec"))
+}
+
+// case: function `mb_ereg` is not defined
+fn main() {
+  print("{mb_ereg("Québec")}")
+}
+
 // case: function `var_dump` is not defined
 fn main() {
   var_dump(5)

@@ -1282,13 +1282,16 @@ void *bx_str_find(const BxStr *s, const BxStr *p) {
 }
 
 // The same from byte `from` on: a place after what was found before.
+static void begin_inside(const BxStr *s, int64_t from, const char *who) {
+    if (from >= 0 && from <= s->len) return;
+    char buf[128];
+    snprintf(buf, sizeof buf, "`%s` can't begin at byte %lld: there %s %lld byte%s", who, (long long)from,
+             s->len == 1 ? "is" : "are", (long long)s->len, s->len == 1 ? "" : "s");
+    bx_panic_msg(buf);
+}
+
 void *bx_str_find_from(const BxStr *s, const BxStr *p, int64_t from) {
-    if (from < 0 || from > s->len) {
-        char buf[128];
-        snprintf(buf, sizeof buf, "`find` can't begin at byte %lld: there %s %lld byte%s", (long long)from,
-                 s->len == 1 ? "is" : "are", (long long)s->len, s->len == 1 ? "" : "s");
-        bx_panic_msg(buf);
-    }
+    begin_inside(s, from, "find");
     int64_t i = str_index(s, p, from);
     return i < 0 ? NULL : bx_box(i);
 }
@@ -1297,6 +1300,28 @@ void *bx_str_find_from(const BxStr *s, const BxStr *p, int64_t from) {
 void *bx_str_find_last(const BxStr *s, const BxStr *p) {
     int64_t i = bx_find_last(s->data, s->len, p->data, p->len);
     return i < 0 ? NULL : bx_box(i);
+}
+
+// Of the first place where one of several words begins.
+static void *find_any(const BxStr *s, const BxList *words, int64_t from, int any_case) {
+    BxFindWord few[16], *w = words->len <= 16 ? few : malloc((size_t)words->len * sizeof *w);
+    if (!w) bx_panic_msg("out of memory");
+    BxStr **items = (BxStr **)words->items;
+    for (int64_t i = 0; i < words->len; i++) w[i] = (BxFindWord){(const uint8_t *)items[i]->data, items[i]->len};
+    int64_t at = bx_find_any(s->data, s->len, w, words->len, from, any_case);
+    if (w != few) free(w);
+    return at < 0 ? NULL : bx_box(at);
+}
+
+void *bx_str_find_any(const BxStr *s, const BxList *words) { return find_any(s, words, 0, 0); }
+void *bx_str_find_any_from(const BxStr *s, const BxList *words, int64_t from) {
+    begin_inside(s, from, "find_any");
+    return find_any(s, words, from, 0);
+}
+void *bx_str_find_any_ignoring_case(const BxStr *s, const BxList *words) { return find_any(s, words, 0, 1); }
+void *bx_str_find_any_ignoring_case_from(const BxStr *s, const BxList *words, int64_t from) {
+    begin_inside(s, from, "find_any_ignoring_case");
+    return find_any(s, words, from, 1);
 }
 
 // Bytes [start, end). Panics if out of range or if it would cut a UTF-8
@@ -1627,18 +1652,20 @@ int64_t bx_net_listen(const BxStr *address, int64_t port) {
 
 // The port a listener has: the one it asked for, or got when it asked for 0.
 int64_t bx_net_port(int64_t h) {
-    int64_t fd = bx_fd_of(h);
+    int64_t fd = bx_fd_hold(h);
     if (fd >= 0 && bx_simnet_is(fd)) return bx_simnet_port(fd);
     struct sockaddr_storage addr;
     socklen_t n = sizeof addr;
-    if (fd < 0 || getsockname((int)fd, (struct sockaddr *)&addr, &n) < 0) return 0;
+    int known = fd >= 0 && getsockname((int)fd, (struct sockaddr *)&addr, &n) == 0;
+    bx_fd_let();
+    if (!known) return 0;
     if (addr.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&addr)->sin_port);
     return ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
 }
 
 // The IP address at the other end of a connection, "" when it's gone.
 BxStr *bx_net_peer(int64_t h) {
-    int64_t fd = bx_fd_of(h);
+    int64_t fd = bx_fd_hold(h);
     char text[ADDRESS_TEXT] = "";
     if (fd >= 0 && bx_simnet_is(fd)) {
         // Node 0 is 10.0.0.1, and so on.
@@ -1649,7 +1676,9 @@ BxStr *bx_net_peer(int64_t h) {
     }
     struct sockaddr_storage a;
     socklen_t n = sizeof a;
-    if (fd < 0 || getpeername((int)fd, (struct sockaddr *)&a, &n) < 0) return bx_str_from("", 0);
+    int known = fd >= 0 && getpeername((int)fd, (struct sockaddr *)&a, &n) == 0;
+    bx_fd_let();
+    if (!known) return bx_str_from("", 0);
     if (a.ss_family == AF_INET) {
         inet_ntop(AF_INET, &((struct sockaddr_in *)&a)->sin_addr, text, sizeof text);
     } else if (a.ss_family == AF_INET6) {
@@ -1703,9 +1732,10 @@ char *bx_socket_buffer(void) { return read_buf; } // for udp.c
 // Sockets come in and go out as handles (sched.c, "handles"): a closed
 // one finds nothing, so reads and writes on it fail as on a closed socket.
 int64_t bx_net_accept(int64_t h) {
-    int64_t fd = bx_fd_of(h);
+    int64_t fd = bx_fd_hold(h);
     if (fd < 0) return -1;
     int64_t c = raw_accept(fd);
+    bx_fd_let();
     // Waiting, but closed meanwhile by another process: see bx_fd_kick.
     if (c == -2 && bx_fd_of(h) < 0) bx_fd_kick(fd);
     return c >= 0 ? bx_fd_opened(bx_fd_handle(c)) : c;
@@ -1717,9 +1747,7 @@ static void *read_nothing(int broken) {
     return NULL;
 }
 
-void *bx_net_read(int64_t h, int64_t max) {
-    int64_t fd = bx_fd_of(h);
-    if (fd < 0) return read_nothing(1);
+static void *read_held(int64_t fd, int64_t max) {
     if (max <= 0) max = 1;
     if (max > (int64_t)sizeof read_buf) max = sizeof read_buf;
     if (bx_simnet_is(fd)) {
@@ -1743,9 +1771,17 @@ void *bx_net_read(int64_t h, int64_t max) {
         if (n < 0 && !broken && !bx_fd_wait(fd, 0)) continue;
         break;
     }
-    // Waiting, but closed meanwhile by another process: see bx_fd_kick.
-    if (bx_io_waiting() && bx_fd_of(h) < 0) bx_fd_kick(fd);
     return read_nothing(broken);
+}
+
+void *bx_net_read(int64_t h, int64_t max) {
+    int64_t fd = bx_fd_hold(h);
+    if (fd < 0) return read_nothing(1);
+    void *got = read_held(fd, max);
+    bx_fd_let();
+    // Waiting, but closed meanwhile by another process: see bx_fd_kick.
+    if (!got && bx_io_waiting() && bx_fd_of(h) < 0) bx_fd_kick(fd);
+    return got;
 }
 
 // The same, for net's read_bytes and write_bytes: binary data (Bytes and
@@ -1756,9 +1792,7 @@ int64_t bx_net_write_bytes(int64_t fd, const BxStr *data, int64_t from) { return
 
 // Writes `data` from byte `from` on. Returns how far it got (the caller parks
 // and retries when bx_io_wait_needed()), or -1 if the connection is broken.
-int64_t bx_net_write(int64_t h, const BxStr *data, int64_t from) {
-    int64_t fd = bx_fd_of(h);
-    if (fd < 0) return -1;
+static int64_t write_held(int64_t fd, const BxStr *data, int64_t from) {
     if (bx_simnet_is(fd)) {
         if (from >= data->len) return data->len;
         int64_t n = bx_simnet_send(fd, data->data + from, data->len - from);
@@ -1783,6 +1817,14 @@ int64_t bx_net_write(int64_t h, const BxStr *data, int64_t from) {
     return done;
 }
 
+int64_t bx_net_write(int64_t h, const BxStr *data, int64_t from) {
+    int64_t fd = bx_fd_hold(h);
+    if (fd < 0) return -1;
+    int64_t done = write_held(fd, data, from);
+    bx_fd_let();
+    return done;
+}
+
 int bx_simnet_gone(int64_t fd);
 // Whether the other side of socket `fd` has gone: it closed the connection
 // (a read would find its end) or reset it. Looks without taking anything,
@@ -1803,7 +1845,11 @@ int64_t bx_net_peer_gone_fd(int64_t fd) {
 }
 
 int64_t bx_net_open(int64_t h) { return bx_fd_of(h) >= 0; }
-int64_t bx_net_gone(int64_t h) { return bx_net_peer_gone_fd(bx_fd_of(h)); }
+int64_t bx_net_gone(int64_t h) {
+    int64_t gone = bx_net_peer_gone_fd(bx_fd_hold(h));
+    bx_fd_let();
+    return gone;
+}
 
 void bx_net_close(int64_t fd);
 int bx_dns_lookup(const char *host, int port, struct sockaddr_storage *out, socklen_t *lens, int max,
@@ -2058,9 +2104,10 @@ static int64_t raw_connected(int64_t fd, const BxStr *host, int64_t port) {
 // 0 once the socket is connected, -2 when the caller must park and ask
 // again, -1 if connecting failed (the socket is then closed).
 int64_t bx_net_connected(int64_t h, const BxStr *host, int64_t port) {
-    int64_t fd = bx_fd_of(h);
+    int64_t fd = bx_fd_hold(h);
     if (fd < 0) return -1;
     int64_t r = raw_connected(fd, host, port);
+    bx_fd_let();
     if (r == -1) bx_net_close(h);
     return r;
 }
@@ -2070,6 +2117,7 @@ void bx_net_close(int64_t h) {
     int64_t fd = bx_fd_take(h);
     if (fd < 0) return;
     if (bx_simnet_is(fd)) return bx_simnet_close(fd);
+    bx_fd_unused(fd);
     free(pending_take(fd));
     bx_fd_forget(fd);
     close((int)fd);

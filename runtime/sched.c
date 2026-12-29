@@ -1320,6 +1320,43 @@ int64_t bx_fd_of(int64_t h) {
     return (atomic_load(&fd_gens[fd]) & 0x7fffffff) == g ? fd : -1;
 }
 
+/*
+  Between "is it open?" and the system call that uses it, another process may
+  close the socket, and the system may give its number to a new one: the call
+  would read what was meant for somebody else. So a worker first says which one
+  it's about to use, and then looks whether it's open. Who closes makes the
+  handle find nothing, and then waits until no worker uses the number: one of
+  the two always sees the other. These calls never wait for the network, so
+  that takes a moment.
+*/
+
+// The descriptor behind `h`, which stays this one until bx_fd_let; -1 when it's
+// closed. One at a time, and without switching to another process.
+int64_t bx_fd_hold(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    BxWorker *w = bx_tls_worker;
+    if (fd < 0 || fd >= SIM_FD_FIRST || !w) return fd;
+    atomic_store(&w->holds, fd + 1);
+    if (bx_fd_of(h) == fd) return fd;
+    bx_fd_let();
+    return -1;
+}
+
+void bx_fd_let(void) {
+    if (bx_tls_worker) atomic_store_explicit(&bx_tls_worker->holds, 0, memory_order_release);
+}
+
+// Whose handle finds nothing any more: comes back when no other worker uses it.
+void bx_fd_unused(int64_t fd) {
+    for (int i = 0; i < nworkers; i++) {
+        BxWorker *w = &workers[i];
+        for (int turns = 0; w != bx_tls_worker && atomic_load(&w->holds) == fd + 1; turns++) {
+            if (turns < 100) bx_cpu_relax();
+            else sched_yield();
+        }
+    }
+}
+
 // For closing: the descriptor behind `h`, and `h` no longer finds it; -1
 // if it was closed already. Of two closing at once, one gets it.
 int64_t bx_fd_take(int64_t h) {
@@ -1550,23 +1587,26 @@ int64_t bx_fd_stopped(int64_t fd) {
 */
 static const struct timespec NO_WAIT = {0, 0};
 static const struct timespec IDLE_WAIT = {0, 10000000}; // 10 ms: recheck for stealable work
-static _Atomic int still;
+static _Atomic int still; // 0: no. 1: yes. 2: for a while already
 static int monitor_q, monitor_wake;
 #define STILL_AFTER_MS 250 // the third look, usually
 // In step they would see each other awake, and take it for work.
-static const struct timespec STILL_WAIT = {2, 0};          // the poller's
-static const struct timespec STILL_NAP = {5, 300000000};   // the other workers'
-static const struct timespec STILL_LOOK = {7, 700000000};  // the monitor's
+// And once nothing happened for a whole look of the monitor, minutes long: a
+// program that waits all day then costs nothing that can be measured.
+static const struct timespec STILL_WAIT[] = {{2, 0}, {120, 0}};         // the poller's
+static const struct timespec STILL_NAP[] = {{5, 300000000}, {290, 0}};  // the other workers'
+static const struct timespec STILL_LOOK[] = {{7, 700000000}, {410, 0}}; // the monitor's
 
 static void stir(void) {
     if (__builtin_expect(atomic_load(&still), 0) && atomic_exchange(&still, 0)) q_wake(monitor_q, monitor_wake);
 }
 
-// Said to sleep already: may the nap be a long one?
-static int may_nap_long(void) {
-    if (!atomic_load(&still)) return 0;
+// Said to sleep already: for how long? `naps` for a program that stands still, or `usual`.
+static const struct timespec *nap_of(const struct timespec naps[2], const struct timespec *usual) {
+    int s = atomic_load(&still);
+    if (!s) return usual;
     atomic_thread_fence(memory_order_seq_cst);
-    return !any_queued();
+    return any_queued() ? usual : &naps[s - 1];
 }
 
 // Collects ready I/O and timer events from the shared kqueue and wakes
@@ -1577,7 +1617,7 @@ static int poll_io(BxWorker *w, const struct timespec *timeout) {
     if (!atomic_compare_exchange_strong(&poll_role, &expect, 1)) return -1;
     int blocking = timeout == NULL || timeout->tv_sec || timeout->tv_nsec;
     if (blocking) atomic_store(&w->sleeping, POLLING);
-    if (timeout == &IDLE_WAIT && may_nap_long()) timeout = &STILL_WAIT;
+    if (timeout == &IDLE_WAIT) timeout = nap_of(STILL_WAIT, timeout);
     QEvent evs[1024];
     int n = q_wait(gkq, evs, 1024, timeout);
     if (blocking) roused = atomic_exchange(&w->sleeping, AWAKE) == AWAKE;
@@ -1933,7 +1973,7 @@ static BxProc *look_for_work(BxWorker *w) {
             if (woke < 0) {
                 atomic_store(&w->sleeping, SLEEPING);
                 struct timespec nap = idle_nap();
-                if (!any_queued()) q_sleep(w->kq, may_nap_long() ? &STILL_NAP : &nap);
+                if (!any_queued()) q_sleep(w->kq, nap_of(STILL_NAP, &nap));
                 atomic_store(&w->sleeping, AWAKE);
                 woke = 0;
             }
@@ -5557,6 +5597,7 @@ static void close_what_it_used(BxProc *p) {
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
         if (!bx_fd_claim(fd, p->serial)) continue;
         bx_fd_retire(fd);
+        bx_fd_unused(fd);
         bx_fd_forget(fd);
         close((int)fd);
     }
@@ -5706,6 +5747,7 @@ static int soon_asleep(uint64_t *turns) {
 static void *monitor(void *arg) {
     (void)arg;
     uint64_t turns = 0;
+    int deep = 0; // nobody stirred for a whole look
     int64_t ran_at = steady_ns() / 1000000; // when something last ran
     uint64_t *seen = calloc((size_t)nworkers, sizeof(uint64_t));
     int64_t *queued = calloc((size_t)nworkers, sizeof(int64_t));
@@ -5739,10 +5781,11 @@ static void *monitor(void *arg) {
         int64_t now = steady_ns() / 1000000;
         if (sim_on || guard_fd >= 0 || !nothing_ran(&turns)) ran_at = now;
         if (now - ran_at >= STILL_AFTER_MS && all_asleep()) {
-            atomic_store(&still, 1);
-            if (all_asleep()) q_sleep(monitor_q, &STILL_LOOK);
+            atomic_store(&still, 1 + deep);
+            if (all_asleep()) q_sleep(monitor_q, &STILL_LOOK[deep]);
             else atomic_store(&still, 0);
-            if (atomic_load(&still)) continue; // nobody stirred
+            deep = atomic_load(&still) != 0;
+            if (deep) continue; // nobody stirred
             if (soon_asleep(&turns)) continue;
             ran_at = steady_ns() / 1000000;
             for (int i = 0; i < nworkers; i++) notify(&workers[i]);

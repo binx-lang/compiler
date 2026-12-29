@@ -32,6 +32,9 @@ void bx_fd_forget(int64_t fd);
 int64_t bx_fd_handle(int64_t fd);
 int64_t bx_fd_of(int64_t h);
 int64_t bx_fd_take(int64_t h);
+int64_t bx_fd_hold(int64_t h);
+void bx_fd_let(void);
+void bx_fd_unused(int64_t fd);
 
 // ---------------------------------------------------------------- strings
 
@@ -393,10 +396,13 @@ static int64_t input_of(int64_t id) {
 int64_t bx_cmd_write(int64_t id, const BxStr *data, int64_t off) {
     int64_t h = input_of(id);
     for (;;) {
-        int64_t fd = bx_fd_of(h);
+        if (off >= data->len) return bx_fd_of(h) < 0 ? -1 : off;
+        int64_t fd = bx_fd_hold(h);
         if (fd < 0) return -1;
-        if (off >= data->len) return off;
         ssize_t n = write((int)fd, data->data + off, (size_t)(data->len - off));
+        int why = errno;
+        bx_fd_let();
+        errno = why;
         if (n > 0) {
             off += n;
         } else if (n < 0 && errno == EAGAIN) {
@@ -411,6 +417,7 @@ int64_t bx_cmd_write(int64_t id, const BxStr *data, int64_t off) {
 void bx_cmd_close_input(int64_t id) {
     int64_t fd = bx_fd_take(input_of(id));
     if (fd < 0) return;
+    bx_fd_unused(fd);
     bx_fd_forget(fd);
     close((int)fd);
 }

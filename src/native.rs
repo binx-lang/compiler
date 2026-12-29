@@ -42,6 +42,8 @@ pub struct Settings {
     pub defines: Vec<String>,
     /// `"libraries": ["z"]`: libraries of the system it uses.
     pub libraries: Vec<String>,
+    /// `"frameworks": ["WebKit"]`: a Mac's own libraries. Nothing elsewhere.
+    pub frameworks: Vec<String>,
     /// `"parallel": true`: its functions may run on several cores at once.
     /// Otherwise one at a time: much C keeps things in shared variables.
     pub parallel: bool,
@@ -439,6 +441,7 @@ pub fn settings(v: &crate::jsonv::J, file: &Path) -> Result<Settings, String> {
         match (k.as_str(), v) {
             ("defines", v) => s.defines = names(k, v, "=.-")?,
             ("libraries", v) => s.libraries = names(k, v, ".-+")?,
+            ("frameworks", v) => s.frameworks = names(k, v, "")?,
             ("parallel", J::Bool(b)) => s.parallel = *b,
             ("parallel", _) => return Err(bad("\"parallel\" is true (its functions may run on several cores at once) or false")),
             ("packages", J::Str(w)) if ["allowed", "isolated", "forbidden"].contains(&w.as_str()) => {
@@ -446,7 +449,7 @@ pub fn settings(v: &crate::jsonv::J, file: &Path) -> Result<Settings, String> {
                 s.isolated = w == "isolated";
             }
             ("packages", _) => return Err(bad("\"packages\" is \"allowed\" (those \"permissions\" lists), \"isolated\" (in a program of its own) or \"forbidden\"")),
-            _ => return Err(bad(&format!("doesn't know \"{k}\" (it has \"defines\", \"libraries\", \"parallel\" and \"packages\")"))),
+            _ => return Err(bad(&format!("doesn't know \"{k}\" (it has \"defines\", \"libraries\", \"frameworks\", \"parallel\" and \"packages\")"))),
         }
     }
     Ok(s)

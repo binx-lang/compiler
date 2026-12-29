@@ -351,6 +351,30 @@ pub enum Callee {
     Changed,
 }
 
+/// What stands for one of PHP's `mb_` functions: a String is always UTF-8, and
+/// what goes by characters is in the `text` package.
+fn for_mb(name: &str) -> String {
+    let package = "from github.com/binx-packages/text";
+    match name {
+        "mb_strlen" => format!("`name.len()` counts bytes; for characters: `text.code_point_count(name)`, {package}"),
+        "mb_substr" => format!("`text.slice_code_points(name, 0, 3)`, {package}"),
+        "mb_strtoupper" => format!("`name.upper()` changes a to z; for every letter: `text.upper(name)`, {package}"),
+        "mb_strtolower" => format!("`name.lower()` changes A to Z; for every letter: `text.lower(name)`, {package}"),
+        "mb_str_split" => format!("`text.graphemes(name)`, {package}"),
+        "mb_strpos" => "`name.find(\"é\")`: a String is always UTF-8".into(),
+        "mb_strrpos" => "`name.find_last(\"é\")`: a String is always UTF-8".into(),
+        "mb_str_pad" => "`name.pad_left(8, \" \")` and `name.pad_right(8, \" \")` count characters".into(),
+        "mb_check_encoding" => "a String is always valid UTF-8; `bytes.to_string()` gives none when bytes aren't".into(),
+        _ => format!("a String is always UTF-8, and its own methods never cut a letter in half; what goes by characters is in the `text` package, {package}"),
+    }
+}
+
+/// The searches that take a second value, the byte to begin at: a method of its
+/// own in the tables (`$find_from`), and one in the editor.
+pub fn takes_from(method: &str) -> bool {
+    matches!(method, "find" | "find_any" | "find_any_ignoring_case")
+}
+
 /// Parameter/result types of built-in methods.
 #[derive(Clone, Copy)]
 pub enum BT {
@@ -644,7 +668,7 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
         params: &[BT::Str],
         ret: BT::OptInt,
     },
-    // `find` with a place to begin: see `with_from`.
+    // `find` with a place to begin: see `takes_from`.
     BuiltinMethod {
         name: "$find_from",
         sym: "bx_str_find_from",
@@ -655,6 +679,30 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
         name: "find_last",
         sym: "bx_str_find_last",
         params: &[BT::Str],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "find_any",
+        sym: "bx_str_find_any",
+        params: &[BT::ListStr],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "$find_any_from",
+        sym: "bx_str_find_any_from",
+        params: &[BT::ListStr, BT::Int],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "find_any_ignoring_case",
+        sym: "bx_str_find_any_ignoring_case",
+        params: &[BT::ListStr],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "$find_any_ignoring_case_from",
+        sym: "bx_str_find_any_ignoring_case_from",
+        params: &[BT::ListStr, BT::Int],
         ret: BT::OptInt,
     },
     BuiltinMethod {
@@ -799,7 +847,7 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
         params: &[BT::Bytes],
         ret: BT::OptInt,
     },
-    // `find` with a place to begin: see `with_from`.
+    // `find` with a place to begin: see `takes_from`.
     BuiltinMethod {
         name: "$find_from",
         sym: "bx_str_find_from",
@@ -810,6 +858,30 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
         name: "find_last",
         sym: "bx_str_find_last",
         params: &[BT::Bytes],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "find_any",
+        sym: "bx_str_find_any",
+        params: &[BT::ListStr],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "$find_any_from",
+        sym: "bx_str_find_any_from",
+        params: &[BT::ListStr, BT::Int],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "find_any_ignoring_case",
+        sym: "bx_str_find_any_ignoring_case",
+        params: &[BT::ListStr],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "$find_any_ignoring_case_from",
+        sym: "bx_str_find_any_ignoring_case_from",
+        params: &[BT::ListStr, BT::Int],
         ret: BT::OptInt,
     },
     BuiltinMethod {
@@ -7911,8 +7983,12 @@ impl Checker {
                         no_named(args)?;
                         let table = builtin_table(&rt);
                         // `text.find("é", 10)`: from there on.
-                        let from = name == "find" && args.len() == 2;
-                        let known = if from { "$find_from" } else { name.as_str() };
+                        let from = args.len() == 2 && takes_from(name);
+                        let known = if from {
+                            format!("${name}_from")
+                        } else {
+                            name.clone()
+                        };
                         let (idx, m) = table
                             .iter()
                             .enumerate()
@@ -8389,6 +8465,7 @@ impl Checker {
                 (true, "sprintf" | "format") => Some("put values straight into the text: `\"{name} is {age}\"`".into()),
                 (true, "implode" | "join") => Some("joining is a method of the list: `names.join(\", \")`".into()),
                 (true, "explode" | "split") => Some("splitting is a method of the text: `line.split(\",\")`".into()),
+                (true, _) if bare.starts_with("mb_") => Some(for_mb(bare)),
                 _ => None,
             };
             // `Point(0)`, where the file imports `shapes`, which has it.
@@ -10641,6 +10718,7 @@ fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
                 &["find_last"]
             }
         }
+        "indexOfAny" | "IndexAny" | "find_first_of" | "strpbrk" | "contains_any" => &["find_any"],
         "startsWith" | "startswith" | "StartsWith" | "str_starts_with" => &["starts_with"],
         "endsWith" | "endswith" | "EndsWith" | "str_ends_with" => &["ends_with"],
         "replaceAll" | "str_replace" | "Replace" => &["replace"],

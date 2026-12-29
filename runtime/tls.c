@@ -607,11 +607,7 @@ static int sim_send(Session *s, const unsigned char *buf, size_t len) {
     return n < 0 ? MBEDTLS_ERR_NET_SEND_FAILED : (int)n;
 }
 
-static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
-    Session *s = ctx;
-    // The socket closed through another copy of it: its number may be
-    // another socket's now.
-    if (bx_fd_of(s->sock) != s->fd) return MBEDTLS_ERR_NET_SEND_FAILED;
+static int send_held(Session *s, const unsigned char *buf, size_t len) {
     if (bx_simnet_is(s->fd)) return sim_send(s, buf, len);
     for (;;) {
         ssize_t n = send((int)s->fd, buf, len, 0);
@@ -625,9 +621,16 @@ static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
     }
 }
 
-static int recv_some(void *ctx, unsigned char *buf, size_t len) {
+// The socket may be closed through another copy of it, and its number be
+// another socket's by now: so it's held (bx_fd_hold).
+static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
     Session *s = ctx;
-    if (bx_fd_of(s->sock) != s->fd) return MBEDTLS_ERR_NET_RECV_FAILED;
+    int n = bx_fd_hold(s->sock) == s->fd ? send_held(s, buf, len) : MBEDTLS_ERR_NET_SEND_FAILED;
+    bx_fd_let();
+    return n;
+}
+
+static int recv_held(Session *s, unsigned char *buf, size_t len) {
     if (bx_simnet_is(s->fd)) {
         int64_t n = bx_simnet_recv(s->fd, (char *)buf, (int64_t)len);
         if (n >= 0) return (int)n;
@@ -648,7 +651,8 @@ static int recv_some(void *ctx, unsigned char *buf, size_t len) {
 
 static int bio_recv(void *ctx, unsigned char *buf, size_t len) {
     Session *s = ctx;
-    int n = recv_some(ctx, buf, len);
+    int n = bx_fd_hold(s->sock) == s->fd ? recv_held(s, buf, len) : MBEDTLS_ERR_NET_RECV_FAILED;
+    bx_fd_let();
     if (n > 0 && !s->client && !s->hello.done) bx_hello_take(&s->hello, buf, (size_t)n);
     return n;
 }
@@ -810,8 +814,7 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
 }
 
 // Reads without ever waiting, nor asking to be woken: for bx_tls_gone.
-static int bio_recv_now(void *ctx, unsigned char *buf, size_t len) {
-    Session *s = ctx;
+static int recv_now_held(Session *s, unsigned char *buf, size_t len) {
     if (bx_simnet_is(s->fd)) {
         if (!bx_simnet_ready(s->fd)) return MBEDTLS_ERR_SSL_WANT_READ;
         int64_t n = bx_simnet_recv(s->fd, (char *)buf, (int64_t)len);
@@ -821,6 +824,13 @@ static int bio_recv_now(void *ctx, unsigned char *buf, size_t len) {
     if (n >= 0) return (int)n; // 0: the other side closed
     return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ
                                                                       : MBEDTLS_ERR_NET_RECV_FAILED;
+}
+
+static int bio_recv_now(void *ctx, unsigned char *buf, size_t len) {
+    Session *s = ctx;
+    int n = bx_fd_hold(s->sock) == s->fd ? recv_now_held(s, buf, len) : MBEDTLS_ERR_NET_RECV_FAILED;
+    bx_fd_let();
+    return n;
 }
 
 static int bio_send_now(void *ctx, const unsigned char *buf, size_t len);
@@ -857,12 +867,18 @@ int64_t bx_tls_gone(int64_t h) {
 }
 
 // Sends without ever waiting: for the goodbye message.
-static int bio_send_now(void *ctx, const unsigned char *buf, size_t len) {
-    Session *s = ctx;
+static int send_now_held(Session *s, const unsigned char *buf, size_t len) {
     if (bx_simnet_is(s->fd)) return sim_send(s, buf, len);
     ssize_t n = send((int)s->fd, buf, len, 0);
     if (n >= 0) return (int)n;
     return errno == EAGAIN || errno == EINTR ? MBEDTLS_ERR_SSL_WANT_WRITE : MBEDTLS_ERR_NET_SEND_FAILED;
+}
+
+static int bio_send_now(void *ctx, const unsigned char *buf, size_t len) {
+    Session *s = ctx;
+    int n = bx_fd_hold(s->sock) == s->fd ? send_now_held(s, buf, len) : MBEDTLS_ERR_NET_SEND_FAILED;
+    bx_fd_let();
+    return n;
 }
 
 static int bio_recv_never(void *ctx, unsigned char *buf, size_t len) {

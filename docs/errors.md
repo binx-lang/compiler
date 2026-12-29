@@ -3823,7 +3823,7 @@ error: String has no method `shout`
   |
 2 |   print("abc".shout())
   |               ^^^^^
-  = help: String methods: len, starts_with, ends_with, contains, find, find_last, byte, slice, split, trim, trim_start, trim_end, lower, upper, replace, repeat, pad_left, pad_right, to_int, to_float, to_decimal, to_bytes
+  = help: String methods: len, starts_with, ends_with, contains, find, find_last, find_any, find_any_ignoring_case, byte, slice, split, trim, trim_start, trim_end, lower, upper, replace, repeat, pad_left, pad_right, to_int, to_float, to_decimal, to_bytes
 ```
 
 ### Int has no method `shout`
@@ -5022,7 +5022,7 @@ error: Bytes has no method `upper`
   |
 3 |   print(b.upper())
   |           ^^^^^
-  = help: Bytes methods: len, byte, slice, records, find, find_last, to_string, to_string_lossy, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
+  = help: Bytes methods: len, byte, slice, records, find, find_last, find_any, find_any_ignoring_case, to_string, to_string_lossy, to_list, hex, int16_be, int32_be, int64_be, uint16_be, uint32_be, int16_le, int32_le, int64_le, uint16_le, uint32_le
 ```
 
 ### the value of `s` must be String, but this is Bytes
@@ -5166,6 +5166,57 @@ error: function `range` is not defined
 2 |   for i in range(10) {
   |            ^^^^^
   = help: loop over numbers with `for i in 0..10 {`
+```
+
+### function `mb_strlen` is not defined
+
+```binx
+fn main() {
+  print("{mb_strlen("Québec")}")
+}
+```
+
+```text
+error: function `mb_strlen` is not defined
+ --> app.bx:2:11
+  |
+2 |   print("{mb_strlen("Québec")}")
+  |           ^^^^^^^^^
+  = help: `name.len()` counts bytes; for characters: `text.code_point_count(name)`, from github.com/binx-packages/text
+```
+
+### function `mb_strtoupper` is not defined
+
+```binx
+fn main() {
+  print(mb_strtoupper("Québec"))
+}
+```
+
+```text
+error: function `mb_strtoupper` is not defined
+ --> app.bx:2:9
+  |
+2 |   print(mb_strtoupper("Québec"))
+  |         ^^^^^^^^^^^^^
+  = help: `name.upper()` changes a to z; for every letter: `text.upper(name)`, from github.com/binx-packages/text
+```
+
+### function `mb_ereg` is not defined
+
+```binx
+fn main() {
+  print("{mb_ereg("Québec")}")
+}
+```
+
+```text
+error: function `mb_ereg` is not defined
+ --> app.bx:2:11
+  |
+2 |   print("{mb_ereg("Québec")}")
+  |           ^^^^^^^
+  = help: a String is always UTF-8, and its own methods never cut a letter in half; what goes by characters is in the `text` package, from github.com/binx-packages/text
 ```
 
 ### function `var_dump` is not defined
