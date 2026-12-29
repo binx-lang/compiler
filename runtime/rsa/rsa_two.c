@@ -20,7 +20,11 @@ int bx_rsa_private(const mbedtls_rsa_context *rsa, const unsigned char *in, unsi
 #define PAD 6           // zeros before and after, for the corners of a block of four rows
 #define MASK ((1u << B) - 1)
 #define ALONE static __attribute__((noinline))   // clang makes much slower code of these when it joins them
+#ifdef __clang__
 #define UNROLL _Pragma("clang loop unroll(full)")
+#else
+#define UNROLL _Pragma("GCC unroll 80")   // 15% faster
+#endif
 #define LIMB(x, j) ((x)->v[PAD + (j)])
 #define FOUR(name, a, i) const uint32x2_t name[4] = {vld1_u32(LIMB(a, i)), vld1_u32(LIMB(a, (i) + 1)), vld1_u32(LIMB(a, (i) + 2)), vld1_u32(LIMB(a, (i) + 3))}
 
