@@ -10,6 +10,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`conn.address()`** ([docs](docs/stdlib.md#net-tcp-and-udp)): the IP address at the other end of a `net` or `tls` connection.
 - **Fixed: `net.udp(0)` could be a port of another program** on a Mac: one that it had for IPv4 only. That program then got the messages. `net.udp(port)` with such a port now fails, as on Linux.
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
+- **Fixed: a program that had every file number in use could end by itself**, with "cannot create epoll" or "cannot start a timer": when it was quicker than BinX's own start, and on Linux when it slept for the first time. BinX now makes what it needs before the program begins.
 
 ### Faster builds
 

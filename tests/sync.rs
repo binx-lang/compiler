@@ -62,6 +62,116 @@ fn a_failed_sync_goes_on_failing() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// A computer that takes its time to go on after it starts a thread: the thread
+/// has done a lot by then.
+const SLOW: &str = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <unistd.h>
+
+#ifdef __APPLE__
+static int slow(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), void *x) {
+    int r = pthread_create(t, a, f, x);
+    usleep(50000);
+    return r;
+}
+__attribute__((used, section("__DATA,__interpose"))) static struct { void *new, *old; } both = {(void *)slow, (void *)pthread_create};
+#else
+int pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), void *x) {
+    int (*real)(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *) = dlsym(RTLD_NEXT, "pthread_create");
+    int r = real(t, a, f, x);
+    usleep(50000);
+    return r;
+}
+#endif
+"#;
+
+/// Everything in the program that needs time or another core, with no file number
+/// left. BinX makes what it needs for them before the program begins.
+const HOLDS: &str = r#"import fs
+import process
+import time
+
+fn high(done: Channel[String]) {
+  process.High.set_priority()
+  time.sleep(10)
+  done.send("urgent")
+}
+
+fn main() {
+  var all: List[fs.File] = []
+  while true {
+    let f = fs.open("/dev/null") catch _ {
+      break
+    }
+    all.push(f)
+  }
+  time.sleep(500)
+  let done: Channel[String] = channel()
+  spawn high(done)
+  print(done.receive() ?? "")
+  match done.receive_within(10) {
+    Message(m) -> print(m)
+    TimedOut -> print("timed out")
+    Closed -> print("closed")
+  }
+  print(all.len() > 10)
+}
+"#;
+
+/// The program could take the last file number before BinX had all of its own,
+/// and ended with "cannot create epoll", or with "cannot start a timer" when it
+/// slept.
+#[test]
+fn a_program_with_every_file_number_goes_on() {
+    let d = dir("holds");
+    std::fs::write(d.join("holds.bx"), HOLDS).unwrap();
+    let exe = d.join("program");
+    let file = d.join("holds.bx");
+    let mut args = vec!["build", file.to_str().unwrap(), "-o", exe.to_str().unwrap()];
+    // The system's C library, so that ours can come before it on Linux.
+    if cfg!(target_os = "linux") {
+        args.push("--system-libc");
+    }
+    let out = binx(&args);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    std::fs::write(d.join("slow.c"), SLOW).unwrap();
+    let slow = d.join("slow.so");
+    let out = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&slow)
+        .arg(d.join("slow.c"))
+        .args(["-ldl", "-lpthread"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let name = if cfg!(target_os = "macos") {
+        "DYLD_INSERT_LIBRARIES"
+    } else {
+        "LD_PRELOAD"
+    };
+    for with in ["", slow.to_str().unwrap()] {
+        // (A Mac's `sh` passes no such variable on: the program gets it here.)
+        let out = Command::new("sh")
+            .args([
+                "-c",
+                "ulimit -n 64; [ -z \"$1\" ] || export \"$2=$1\"; exec \"$0\"",
+            ])
+            .arg(&exe)
+            .args([with, name])
+            .output()
+            .unwrap();
+        assert_eq!(
+            text(&out.stdout),
+            "urgent\ntimed out\ntrue\n",
+            "{}",
+            text(&out.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn no_free_file_number() {
     let d = dir("full");
