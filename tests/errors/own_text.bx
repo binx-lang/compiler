@@ -140,3 +140,45 @@ fn main() -> ! {
   let db = sqlite.open(":memory:")
   print(db.query(String.from_bytes(sql) ?? "", []).len())
 }
+
+// case: this has text that the program didn't write, and `find` reads it as code
+// A function that calls itself, and one day gives the text as it came.
+import os
+
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn dots(n: Int, text: String) -> String {
+  n == 0 ? text : dots(n - 1, "{text}.")
+}
+
+fn main() {
+  find(dots(2, os.args().join(" ")))
+}
+
+// case: this has text that the program didn't write, and `find` reads it as code
+// Two that call each other: the text passes through both, and through a third.
+import os
+
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn odd(n: Int, a: String, b: String) -> String {
+  n == 0 ? "x" : even(n - 1, b, a)
+}
+
+fn even(n: Int, a: String, b: String) -> String {
+  n == 0 ? last(n, a, b) : odd(n - 1, b, a)
+}
+
+fn last(n: Int, a: String, b: String) -> String {
+  n > 5 ? odd(n, a, b) : b
+}
+
+fn main() {
+  find(odd(3, "mine", os.args().join(" ")))
+}

@@ -11502,6 +11502,72 @@ error: this has text that the program didn't write, and `Conn.query` reads it as
    = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
 ```
 
+### this has text that the program didn't write, and `find` reads it as code
+
+```binx
+// A function that calls itself, and one day gives the text as it came.
+import os
+
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn dots(n: Int, text: String) -> String {
+  n == 0 ? text : dots(n - 1, "{text}.")
+}
+
+fn main() {
+  find(dots(2, os.args().join(" ")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `find` reads it as code
+  --> app.bx:14:8
+   |
+14 |   find(dots(2, os.args().join(" ")))
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: give it apart from the code, as a value. If you know this text is safe (a file you wrote), a function marked `@trusted(code)` says so
+```
+
+### this has text that the program didn't write, and `find` reads it as code
+
+```binx
+// Two that call each other: the text passes through both, and through a third.
+import os
+
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn odd(n: Int, a: String, b: String) -> String {
+  n == 0 ? "x" : even(n - 1, b, a)
+}
+
+fn even(n: Int, a: String, b: String) -> String {
+  n == 0 ? last(n, a, b) : odd(n - 1, b, a)
+}
+
+fn last(n: Int, a: String, b: String) -> String {
+  n > 5 ? odd(n, a, b) : b
+}
+
+fn main() {
+  find(odd(3, "mine", os.args().join(" ")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `find` reads it as code
+  --> app.bx:22:8
+   |
+22 |   find(odd(3, "mine", os.args().join(" ")))
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: give it apart from the code, as a value. If you know this text is safe (a file you wrote), a function marked `@trusted(code)` says so
+```
+
 ## Code structure
 
 ### expected `)` to close the argument list, found `}`
