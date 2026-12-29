@@ -146,6 +146,7 @@ pub fn generate(
         frameless: false,
         no_frameless: false,
         giving: None,
+        emptied: None,
         bares: HashSet::new(),
         bare_answers: HashMap::new(),
         want_bare: false,
@@ -497,6 +498,9 @@ struct Gen<'a> {
     no_frameless: bool,
     /// `x = f(x, ...)`: the place and the argument to hand over (see `give`).
     giving: Option<(Expr, *const Expr)>,
+    /// The variable that the last call took the value of (see `call_moving`):
+    /// its place is empty.
+    emptied: Option<usize>,
     /// The functions that give a number or a Bool that may be missing (`Int?`,
     /// `Int!`): see `Way::Body` and `bared`.
     bares: HashSet<String>,
@@ -2371,6 +2375,7 @@ impl<'a> Gen<'a> {
             }
             epi.push_str("    ldr x0, [sp], #16\n");
         }
+        let letting_go = epi.len();
         if answers {
             let _ = match self.regs[0] {
                 Some(r) => writeln!(epi, "    mov x16, x{r}"),
@@ -2406,6 +2411,7 @@ impl<'a> Gen<'a> {
             }
         }
         epi.push_str("    ret\n");
+        let short = epi[letting_go..].to_string();
 
         // A jump that only leads to the return (a `return`, or the end of an
         // `if` branch in tail position) becomes a copy of the short exit code:
@@ -2435,9 +2441,20 @@ impl<'a> Gen<'a> {
             }
             body = with_exits;
         }
+        // The answer just left the only place there is: nothing to let go of.
+        let emptied = match refs[..] {
+            [k] => body.ends_with(&format!("    str xzr, [x29, #{}]\n", 16 + 8 * k)),
+            _ => false,
+        };
         out.push_str(&body);
-        let _ = writeln!(out, "{}:", self.ret_label);
-        out.push_str(&copy(self));
+        if emptied {
+            out.push_str(&short);
+        }
+        let ret = format!(" {}\n", self.ret_label);
+        if !emptied || out.contains(&ret) || self.slow_paths.iter().any(|p| p.contains(&ret)) {
+            let _ = writeln!(out, "{}:", self.ret_label);
+            out.push_str(&copy(self));
+        }
         if check {
             let _ = writeln!(out, "{more}:");
             let _ = writeln!(
@@ -2699,9 +2716,15 @@ impl<'a> Gen<'a> {
                 // Plain `x = value`: the slot releases the old value itself.
                 let root = self.lookup(as_place(target).unwrap().root);
                 self.giving = self.handed_over(target, value);
+                self.emptied = None;
                 self.expr(value, true);
                 self.giving = None;
-                self.store_slot_dead(root);
+                if self.emptied.take() == Some(root) {
+                    // Nothing is there to let go of.
+                    self.slot_op("str", "x0", root);
+                } else {
+                    self.store_slot_dead(root);
+                }
             }
             StmtKind::Assign { target, value }
                 if !self.counted(self.ty(target)) && self.simple(value).is_some() =>
@@ -5150,6 +5173,11 @@ impl<'a> Gen<'a> {
             self.call_looking(sym, args, looks, bare);
             return;
         }
+        if let (Some((target, _)), Some(i)) = (&giving, handed) {
+            if self.call_moving(sym, args, looks, bare, target, i) {
+                return;
+            }
+        }
         if !ext {
             self.args_to_regs(args);
             if let Some((target, arg)) = giving {
@@ -5261,6 +5289,59 @@ impl<'a> Gen<'a> {
         if let Some(flag) = flag {
             self.slot_op("ldr", "x1", flag);
         }
+    }
+
+    /// `x = f(x, ...)`, where `x` is a variable that no other argument reads:
+    /// its value moves into the call, last of all, and its place stays empty
+    /// until the answer is there. So nothing is counted up and down again.
+    /// The other arguments are only looked at where `f` allows it. False: it
+    /// can't be done this way, and nothing was written.
+    fn call_moving(
+        &mut self,
+        sym: &str,
+        args: &[&Expr],
+        looks: u32,
+        bare: bool,
+        target: &Expr,
+        moved: usize,
+    ) -> bool {
+        let ExprKind::Var(name) = &target.kind else {
+            return false;
+        };
+        let read_again = |(i, a): (usize, &&Expr)| i != moved && mentions(a, name);
+        if self.restless.contains(name) || args.iter().enumerate().any(read_again) {
+            return false;
+        }
+        let looked = |i: usize| looks >> i & 1 != 0;
+        let mut late = Vec::new();
+        for (i, a) in args.iter().enumerate() {
+            if looked(i) && (self.can_borrow(a) || self.constant(a)) {
+                late.push(i);
+            } else if looked(i) && self.val_ref(a) {
+                // A new value, to let go of after the call.
+                return false;
+            }
+        }
+
+        let slot = self.lookup(name);
+        let waiting: Vec<usize> = late.iter().copied().chain([moved]).collect();
+        self.args_to_regs_but(args, &waiting);
+        self.look_into_regs(args, &late);
+        self.slot_op("ldr", &format!("x{moved}"), slot);
+        self.slot_op("str", "xzr", slot);
+        let mut sym = if looks != 0 {
+            looking(sym)
+        } else {
+            sym.to_string()
+        };
+        if bare {
+            sym = bared(&sym);
+        }
+        self.emit(format!("bl {sym}"));
+        let site = self.call_site();
+        self.body.push_str(&site);
+        self.emptied = Some(slot);
+        true
     }
 
     /// Text and numbers written in the program: never freed, so never counted.
@@ -6538,6 +6619,13 @@ fn wanted_names(chk: &Checked, f: &Func) -> HashSet<String> {
         _ => {}
     });
     wanted
+}
+
+/// Is the variable `name` read somewhere in `e`?
+fn mentions(e: &Expr, name: &str) -> bool {
+    let mut found = false;
+    each_inside(e, &mut |x| found |= matches!(&x.kind, ExprKind::Var(n) if n == name));
+    found
 }
 
 /// Whether a parameter of this declared type is reference counted.
