@@ -14997,6 +14997,38 @@ error: `slug` is not declared
   = help: a route's path goes in single quotes, where `{slug}` stays as written: `'/posts/{slug}'`; in double quotes it's the value of a variable
 ```
 
+### a part of `order` can't change while it may be a failure
+
+```binx
+type Order {
+  city: String
+}
+
+fn find(id: Int) -> Order! {
+  Order("Montreal")
+}
+
+fn moved() -> Order! {
+  var order: Order! = Order("Quebec")
+  order = find(1)
+  order.city = "Laval"
+  order
+}
+
+fn main() -> ! {
+  print(moved()?.city)
+}
+```
+
+```text
+error: a part of `order` can't change while it may be a failure
+  --> app.bx:12:3
+   |
+12 |   order.city = "Laval"
+   |   ^^^^^^^^^^
+   = help: take the value out into a `var`, which passes a failure up, change that one, and put it back
+```
+
 ## tags
 
 ### a tag needs at least one name in parentheses

@@ -20,7 +20,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Running other programs
 
 - **`command` keeps at most 64 MB of what a program writes** ([docs](docs/stdlib.md#command-run-other-programs)), on its output and on its errors each: past that the program is stopped and the run fails. Until now a program that never stopped writing filled this one's memory. `.output_limit(bytes)` sets another limit.
-- **Long outputs are read faster**: the time grew with the square of the length.
+- **Long outputs are read faster**: the time grew with the square of the length. (`Running`'s two inner channels, `outs` and `errs`, changed their type.)
 
 ### Fixed
 
