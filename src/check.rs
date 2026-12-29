@@ -1035,6 +1035,12 @@ pub const FLOAT_METHODS: &[BuiltinMethod] = &[
         ret: BT::Float,
     },
     BuiltinMethod {
+        name: "multiply_add",
+        sym: "bx_float_multiply_add",
+        params: &[BT::Float, BT::Float],
+        ret: BT::Float,
+    },
+    BuiltinMethod {
         name: "to_int",
         sym: "bx_float_to_int",
         params: &[],

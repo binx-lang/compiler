@@ -2193,6 +2193,7 @@ fn float_op(chk: &Checked, e: &Expr) -> Option<(&'static str, bool)> {
         "trunc" => ("trunc", true),
         "min" => ("minnum", true),
         "max" => ("maxnum", true),
+        "multiply_add" => ("fma", true),
         _ => return None, // to_int (an optional: `to_int_of`), fixed (a String)
     })
 }
@@ -2866,6 +2867,127 @@ fn declared(head: &str) -> String {
     out + " nounwind\n"
 }
 
+/// The attributes of a function's version for processors with FMA: those of
+/// `#0` to `#3`, as `#10` to `#13`.
+const FUSED: &str = "attributes #10 = { nounwind \"frame-pointer\"=\"non-leaf\" #WITH }\n\
+     attributes #11 = { nounwind alwaysinline \"frame-pointer\"=\"non-leaf\" #WITH }\n\
+     attributes #12 = { nounwind noinline \"frame-pointer\"=\"non-leaf\" #WITH }\n\
+     attributes #13 = { nounwind cold noinline \"frame-pointer\"=\"non-leaf\" #WITH }\n";
+
+/// For Intel and AMD: a function with a `multiply_add` twice, and one with its
+/// name that chooses. Not every such processor has the instruction (FMA, since
+/// 2013), and without it each one is a call that takes a hundred times longer.
+///
+/// `@f.fused` may use it, and `@f.steps` calls C's `fma`: both round once, so
+/// they give the same. A function that gets one of these inlined is there twice
+/// too, for its loops.
+fn two_ways(funcs: &str) -> String {
+    struct F<'a> {
+        name: &'a str,
+        head: &'a str,
+        rest: &'a str,
+    }
+    let mut all: Vec<F> = Vec::new();
+    let mut before = "";
+    let mut left = funcs;
+    while let Some(at) = left.find("define ") {
+        if all.is_empty() {
+            before = &left[..at];
+        }
+        let text = &left[at..];
+        let end = text.find("\n}\n").map_or(text.len(), |i| i + 3);
+        let (head, rest) = text[..end].split_once('\n').unwrap_or((text, ""));
+        let name = head.split('@').nth(1).and_then(|n| n.split('(').next());
+        all.push(F {
+            name: name.unwrap_or_default(),
+            head,
+            rest,
+        });
+        left = &text[end..];
+    }
+    let mut twice: HashSet<&str> = all
+        .iter()
+        .filter(|f| f.rest.contains("@llvm.fma.f64("))
+        .map(|f| f.name)
+        .collect();
+    if twice.is_empty() {
+        return funcs.to_string();
+    }
+    let inlined: HashSet<&str> = all
+        .iter()
+        .filter(|f| f.head.ends_with(" #1 {"))
+        .map(|f| f.name)
+        .collect();
+    loop {
+        let more: Vec<&str> = all
+            .iter()
+            .filter(|f| !twice.contains(f.name))
+            .filter(|f| called(f.rest).any(|n| twice.contains(n) && inlined.contains(n)))
+            .map(|f| f.name)
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        twice.extend(more);
+    }
+
+    let mut out = String::from(before);
+    for f in &all {
+        if !twice.contains(f.name) {
+            let _ = write!(out, "{}\n{}\n", f.head, f.rest);
+            continue;
+        }
+        let (what, attrs) = f.head.rsplit_once(" #").expect("attributes");
+        let attrs = attrs.trim_end_matches(" {");
+        let plain = what.replacen("available_externally ", "", 1);
+        for (end, group) in [
+            (".fused", format!("1{attrs}")),
+            (".steps", attrs.to_string()),
+        ] {
+            let own = plain.replacen("define ", "define internal ", 1).replacen(
+                f.name,
+                &format!("{}{end}", f.name),
+                1,
+            );
+            let _ = writeln!(out, "{own} #{group} {{");
+            // Those it calls are chosen already.
+            let mut from = 0;
+            for name in called(f.rest) {
+                if !twice.contains(name) {
+                    continue;
+                }
+                let to = name.as_ptr() as usize - f.rest.as_ptr() as usize + name.len();
+                out.push_str(&f.rest[from..to]);
+                out.push_str(end);
+                from = to;
+            }
+            let _ = writeln!(out, "{}", &f.rest[from..]);
+        }
+        // `define double @f(double %p0, ptr noalias %p1)`: it passes them on.
+        let (ret, args) = plain
+            .trim_start_matches("define ")
+            .split_once(&format!(" @{}(", f.name))
+            .expect("a function");
+        let given = args.trim_end_matches(')');
+        let choose = |end: &str, t: &str| {
+            format!(
+                "  {t} = tail call {ret} @{}{end}({given})\n  ret {ret} {t}\n",
+                f.name
+            )
+        };
+        let _ = write!(
+            out,
+            "{what} #{} {{\nentry:\n  %has = load i8, ptr @bx_has_fma, !invariant.load !{{}}\n  \
+             %yes = icmp ne i8 %has, 0\n  br i1 %yes, label %fused, label %steps\nfused:\n{}steps:\n{}}}\n\n",
+            if attrs == "1" { "1" } else { "0" },
+            choose(".fused", "%a"),
+            choose(".steps", "%b"),
+        );
+    }
+    out.push_str(left);
+    out
+}
+
 /// A whole file of LLVM code around these functions.
 fn module(globals: &Globals, funcs: &str) -> String {
     let mut out = String::new();
@@ -2934,6 +3056,7 @@ fn module(globals: &Globals, funcs: &str) -> String {
          declare double @llvm.trunc.f64(double)\n\
          declare double @llvm.minnum.f64(double, double)\n\
          declare double @llvm.maxnum.f64(double, double)\n\
+         declare double @llvm.fma.f64(double, double, double)\n\
          declare double @sin(double) nounwind\n\
          declare double @cos(double) nounwind\n\
          declare double @tan(double) nounwind\n\
@@ -2947,7 +3070,12 @@ fn module(globals: &Globals, funcs: &str) -> String {
          declare double @log2(double) nounwind\n\
          declare double @pow(double, double) nounwind\n\n",
     );
-    out.push_str(funcs);
+    if crate::target::x86_64() {
+        out.push_str("@bx_has_fma = external global i8\n\n");
+        out.push_str(&two_ways(funcs));
+    } else {
+        out.push_str(funcs);
+    }
     // On ARM x27/x28 reserved (see the top of this file); frame records kept, so
     // a panic can walk back into the process's stack. TBAA: a list's
     // header (length, capacity, items pointer) never aliases its items, so
@@ -2959,6 +3087,7 @@ fn module(globals: &Globals, funcs: &str) -> String {
          attributes #2 = { nounwind noinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
          attributes #3 = { nounwind cold noinline \"frame-pointer\"=\"non-leaf\" #FEATURES }\n\
          attributes #4 = { nounwind memory(inaccessiblemem: readwrite) }\n\
+         #FUSED\
          !0 = !{!\"branch_weights\", i32 1, i32 1048576}\n\
          !1 = !{!\"binx\"}\n\
          !2 = !{!\"list header\", !1, i64 0}\n\
@@ -2983,6 +3112,14 @@ fn module(globals: &Globals, funcs: &str) -> String {
                     ""
                 } else {
                     "\"target-features\"=\"+reserve-x27,+reserve-x28\""
+                },
+            )
+            .replace(
+                "#FUSED",
+                &if crate::target::x86_64() {
+                    FUSED.replace("#WITH", "\"target-features\"=\"+avx,+avx2,+fma\"")
+                } else {
+                    String::new()
                 },
             ),
     );
@@ -5740,6 +5877,56 @@ mod tests {
 
     fn with(body: &str) -> String {
         format!("fn f(xs: List[Int]) -> Int {{\n{body}\n}}\n\nfn main() {{\n  print(f([1, 2, 3]))\n}}\n")
+    }
+
+    #[test]
+    fn a_function_with_a_multiply_add_is_there_twice() {
+        let funcs = "\
+define double @bxl_step(double %p0, ptr noalias %p1) #1 {
+entry:
+  %t0 = call double @llvm.fma.f64(double %p0, double 1.0, double 2.0)
+  ret double %t0
+}
+
+define available_externally double @bxl_far(double %p0) #1 {
+entry:
+  %t0 = call double @llvm.fma.f64(double %p0, double 1.0, double 2.0)
+  ret double %t0
+}
+
+define i64 @bxl_loop(i64 %p0) #0 {
+entry:
+  %t0 = call double @bxl_step(double 1.0, ptr null)
+  %t1 = call double @bxl_stepped(double 1.0)
+  ret i64 0
+}
+
+define double @bxl_stepped(double %p0) #2 {
+entry:
+  ret double %p0
+}
+
+declare i64 @bxl_other(i64)
+";
+        let out = super::two_ways(funcs);
+        let has = |line: &str| assert!(out.lines().any(|l| l == line), "{line}\n{out}");
+        has("define internal double @bxl_step.fused(double %p0, ptr noalias %p1) #11 {");
+        has("define internal double @bxl_step.steps(double %p0, ptr noalias %p1) #1 {");
+        has("define double @bxl_step(double %p0, ptr noalias %p1) #1 {");
+        has("  %a = tail call double @bxl_step.fused(double %p0, ptr noalias %p1)");
+        // Another piece has the function itself; what it calls is here.
+        has("define internal double @bxl_far.fused(double %p0) #11 {");
+        has("define available_externally double @bxl_far(double %p0) #1 {");
+        // One that gets it inlined is there twice too, and has chosen already.
+        has("define internal i64 @bxl_loop.fused(i64 %p0) #10 {");
+        has("  %t0 = call double @bxl_step.fused(double 1.0, ptr null)");
+        has("  %t0 = call double @bxl_step.steps(double 1.0, ptr null)");
+        has("  %t1 = call double @bxl_stepped(double 1.0)");
+        assert!(!out.contains("bxl_stepped.") && out.contains("declare i64 @bxl_other(i64)"));
+
+        // Without one, nothing changes.
+        let none = "define i64 @bxl_a() #0 {\nentry:\n  ret i64 0\n}\n\n";
+        assert_eq!(super::two_ways(none), none);
     }
 
     #[test]

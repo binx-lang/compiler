@@ -794,9 +794,27 @@ print("total: {total.fixed(2)}")        // total: 59.97
 | `x.abs()` | `Float` | |
 | `x.sqrt()` | `Float`; `NaN` for negative numbers | |
 | `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored | |
+| `x.multiply_add(y, z)` | `Float`: `x * y + z`, rounded once at the end instead of twice. See [below](#multiplying-and-adding-in-one-step) | `0.1.multiply_add(10, -1)` is `5.551115123125783e-17`: what 0.1 really is, times 10, less 1 |
 | `x.is_nan()` | `Bool` | |
 | `x.fixed(n)` | `String` with `n` decimals (0 to 30), rounded half to even | `0.125.fixed(2)` is `"0.12"` |
 | `s.to_float()` | `Float?` from a `String`: `"3.25"`, `"-1e3"`; `none` otherwise | `"  2.5 ".to_float() ?? 0.0` |
+
+### Multiplying and adding in one step
+
+`x.multiply_add(y, z)` is Rust's `mul_add`, Go's `math.FMA` and C's `fma`. It's for loops that add up many products: matrices, sound, pictures, physics.
+
+```
+let weights = [0.2, 0.3, 0.5]
+let grades = [82.0, 74.5, 91.0]
+var sum = 0.0
+for i in 0..weights.len() {
+  sum = weights[i].multiply_add(grades[i], sum)
+}
+```
+
+- **Quicker**: one instruction does both, up to twice as fast in a loop like the one of a matrix product.
+- **More exact**: nothing is lost between the two. So the last digit can differ from `x * y + z`, and BinX never puts one in the other's place by itself.
+- **The same on every computer**, also on Intel's and AMD's processors from before 2013, which don't have the instruction. There it takes many times longer than `x * y + z`; `math.has_multiply_add()` tells. (An Intel container on an Apple computer can look like such a processor.)
 
 Trigonometry, logarithms and powers are in the [`math`](stdlib.md#math) module.
 

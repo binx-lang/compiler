@@ -1,0 +1,79 @@
+// x * y + z rounded once: the same on every engine and every processor. In a
+// loop, in a small function put in a loop, alone, and with odd numbers.
+import time
+
+fn exact(x: Float, y: Float) -> Float {
+  // What x * y loses when it's rounded.
+  x.multiply_add(y, -(x * y))
+}
+
+fn dot(a: List[Float], b: List[Float]) -> Float {
+  var sum = 0.0
+  for i in 0..a.len() {
+    sum = a[i].multiply_add(b[i], sum)
+  }
+  sum
+}
+
+fn add_scaled(to: List[Float], a: List[Float], by: Float) -> List[Float] {
+  var out = to
+  for i in 0..a.len() {
+    out[i] = a[i].multiply_add(by, out[i])
+  }
+  out
+}
+
+@inline
+fn step(x: Float) -> Float {
+  x.multiply_add(0.999, 0.5)
+}
+
+fn many_steps(times: Int) -> Float {
+  var x = 1.0
+  for i in 0..times {
+    x = step(x)
+  }
+  x
+}
+
+@noinline
+fn polynomial(x: Float) -> Float {
+  2.0.multiply_add(x, 3).multiply_add(x, -1)
+}
+
+fn checked(a: List[Float], at: Int) -> Float {
+  a[at].multiply_add(2, 1)
+}
+
+fn main() {
+  print(exact(0.1, 10))
+  print(exact(1.1, 1.1))
+  print(0.1 * 10.0 - 1.0)
+  print(0.1.multiply_add(10, -1))
+
+  var a: List[Float] = []
+  var b: List[Float] = []
+  for i in 0..1003 {
+    a.push(1.0 / (i + 1).to_float())
+    b.push((i * i % 97).to_float() / 7)
+  }
+  print(dot(a, b))
+  b = add_scaled(b, a, 0.3)
+  print(b[0])
+  print(b[1002])
+  print(dot(b, b))
+  print(many_steps(10_000))
+  print(polynomial(1.7))
+  print(checked(a, 2))
+
+  let huge = 1e308
+  print(huge.multiply_add(10, -huge))
+  print(huge * 10 - huge)
+  print(huge.multiply_add(2, -huge))
+  print((0.0 / 0.0).multiply_add(1, 1))
+  print(0.0.multiply_add(1.0 / 0.0, 1))
+  print(5e-324.multiply_add(0.5, 0))
+  print((-0.0).multiply_add(1, 0))
+  let from_time = time.now_ns().to_float().multiply_add(0, 2)
+  print(from_time)
+}
