@@ -1082,6 +1082,76 @@ void bx_list_append(BxList *l, BxStr *b) {
     bx_release(b);
 }
 
+// ---------------------------------------------------------------- whole numbers as bytes
+
+// out.push_int32_le(n) and the others, of a List[Byte] (unique): a number as 2, 4 or 8
+// bytes. Signed or not: -1 and 4294967295 are the same four bytes, and what fits in
+// neither way stops the program.
+static __attribute__((noinline, cold)) void too_big(int64_t n, int width) {
+    char buf[100];
+    snprintf(buf, sizeof buf, "%lld doesn't fit in %d bytes", (long long)n, width);
+    bx_panic_msg(buf);
+}
+
+static __attribute__((noinline, cold)) void write_outside(int64_t at, int width, int64_t len) {
+    char buf[200];
+    if (len == 0) {
+        snprintf(buf, sizeof buf, "byte index out of bounds: writing %d bytes from index %lld, but the list is empty", width, (long long)at);
+    } else if (len == 1) {
+        snprintf(buf, sizeof buf, "byte index out of bounds: writing %d bytes from index %lld, but the list has 1 byte (index 0)", width,
+                 (long long)at);
+    } else {
+        snprintf(buf, sizeof buf, "byte index out of bounds: writing %d bytes from index %lld, but the list has %lld bytes (indexes 0 to %lld)",
+                 width, (long long)at, (long long)len, (long long)len - 1);
+    }
+    bx_panic_msg(buf);
+}
+
+static __attribute__((noinline)) void more_room(BxList *l) {
+    l->cap = l->cap ? l->cap * 2 : 64;
+    l->items = bx_realloc(l->items, (size_t)l->cap);
+}
+
+static inline __attribute__((always_inline)) void store_wide(uint8_t *to, int64_t n, int width, int big) {
+    if (width < 8 && __builtin_expect(n < -((int64_t)1 << (8 * width - 1)) || n >= (int64_t)1 << (8 * width), 0)) too_big(n, width);
+    if (width == 2) {
+        uint16_t v = big ? __builtin_bswap16((uint16_t)n) : (uint16_t)n;
+        memcpy(to, &v, 2);
+    } else if (width == 4) {
+        uint32_t v = big ? __builtin_bswap32((uint32_t)n) : (uint32_t)n;
+        memcpy(to, &v, 4);
+    } else {
+        uint64_t v = big ? __builtin_bswap64((uint64_t)n) : (uint64_t)n;
+        memcpy(to, &v, 8);
+    }
+}
+
+static inline __attribute__((always_inline)) void push_wide(BxList *l, int64_t n, int width, int big) {
+    if (l->len == 0) l->h.desc = &LIST_DESCS[LIST_BYTES]; // as bx_list_push
+    // (A room of 1 to 7 bytes doubles more than once.)
+    while (__builtin_expect(l->cap - l->len < width, 0)) more_room(l);
+    store_wide((uint8_t *)l->items + l->len, n, width, big);
+    l->len += width;
+}
+
+static inline __attribute__((always_inline)) void set_wide(BxList *l, int64_t at, int64_t n, int width, int big) {
+    if (__builtin_expect(at < 0 || at > l->len - width, 0)) write_outside(at, width, l->len);
+    store_wide((uint8_t *)l->items + at, n, width, big);
+}
+
+void bx_list_push_int16_be(BxList *l, int64_t n) { push_wide(l, n, 2, 1); }
+void bx_list_push_int16_le(BxList *l, int64_t n) { push_wide(l, n, 2, 0); }
+void bx_list_push_int32_be(BxList *l, int64_t n) { push_wide(l, n, 4, 1); }
+void bx_list_push_int32_le(BxList *l, int64_t n) { push_wide(l, n, 4, 0); }
+void bx_list_push_int64_be(BxList *l, int64_t n) { push_wide(l, n, 8, 1); }
+void bx_list_push_int64_le(BxList *l, int64_t n) { push_wide(l, n, 8, 0); }
+void bx_list_set_int16_be(BxList *l, int64_t at, int64_t n) { set_wide(l, at, n, 2, 1); }
+void bx_list_set_int16_le(BxList *l, int64_t at, int64_t n) { set_wide(l, at, n, 2, 0); }
+void bx_list_set_int32_be(BxList *l, int64_t at, int64_t n) { set_wide(l, at, n, 4, 1); }
+void bx_list_set_int32_le(BxList *l, int64_t at, int64_t n) { set_wide(l, at, n, 4, 0); }
+void bx_list_set_int64_be(BxList *l, int64_t at, int64_t n) { set_wide(l, at, n, 8, 1); }
+void bx_list_set_int64_le(BxList *l, int64_t at, int64_t n) { set_wide(l, at, n, 8, 0); }
+
 // xs.append(more) (xs unique): the items of another list of the same type at
 // the end. Takes the caller's reference to `more`; when nobody else has it,
 // its items move over instead of being counted one by one.

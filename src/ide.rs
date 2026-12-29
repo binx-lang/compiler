@@ -1380,7 +1380,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
                     .params
                     .iter()
                     .map(|p| match p {
-                        check::LP::Int => "Int",
+                        check::LP::Int | check::LP::Number => "Int",
                         check::LP::Item | check::LP::Keys => item.as_str(),
                         check::LP::Items if **x == Type::Byte => "Bytes or List[Byte]",
                         check::LP::Items => list.as_str(),

@@ -16,6 +16,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **A process waiting on a socket could be forgotten.** When several processes wait on one socket (receivers of one UDP port, or acceptors of one listener), one that was about to wait and saw something arrive could take another one's place off the list, and nobody woke that other one again, not even when the socket closed. Very rare in a normal program; the full tests under ThreadSanitizer found it.
 
+### Bytes
+
+- **Whole numbers into a `List[Byte]`, 2, 4 or 8 bytes at once** ([docs](docs/language.md#many-bytes-listbyte)): `out.push_int32_be(n)` at the end, `out.set_int32_be(at, n)` over what's there, in both byte orders. For file formats and messages to servers, which used to go in one byte at a time.
+
 ### The docs
 
 - **A shorter roadmap:** [what's being built, what's next and what comes later](docs/roadmap.md), one line each, apart from what's already here.

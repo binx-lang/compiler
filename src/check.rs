@@ -423,6 +423,8 @@ pub enum LP {
     Keys,
     /// Another list of the same type (`append`).
     Items,
+    /// A whole number to store as bytes.
+    Number,
     Bytes,
 }
 
@@ -605,10 +607,121 @@ pub const LIST_TOOLS: &[ListTool] = &[
         LX::Nothing,
         "let done = out.to_bytes()",
     ),
+    // A whole number as 2, 4 or 8 bytes: at the end, or over the bytes at a position.
+    list_tool(
+        ("push_int16_be", "_bx_list_push_int16_be"),
+        true,
+        &[LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.push_int16_be(300)",
+    ),
+    list_tool(
+        ("push_int16_le", "_bx_list_push_int16_le"),
+        true,
+        &[LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.push_int16_le(300)",
+    ),
+    list_tool(
+        ("push_int32_be", "_bx_list_push_int32_be"),
+        true,
+        &[LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.push_int32_be(300)",
+    ),
+    list_tool(
+        ("push_int32_le", "_bx_list_push_int32_le"),
+        true,
+        &[LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.push_int32_le(300)",
+    ),
+    list_tool(
+        ("push_int64_be", "_bx_list_push_int64_be"),
+        true,
+        &[LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.push_int64_be(300)",
+    ),
+    list_tool(
+        ("push_int64_le", "_bx_list_push_int64_le"),
+        true,
+        &[LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.push_int64_le(300)",
+    ),
+    list_tool(
+        ("set_int16_be", "_bx_list_set_int16_be"),
+        true,
+        &[LP::Int, LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.set_int16_be(0, out.len())",
+    ),
+    list_tool(
+        ("set_int16_le", "_bx_list_set_int16_le"),
+        true,
+        &[LP::Int, LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.set_int16_le(0, out.len())",
+    ),
+    list_tool(
+        ("set_int32_be", "_bx_list_set_int32_be"),
+        true,
+        &[LP::Int, LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.set_int32_be(0, out.len())",
+    ),
+    list_tool(
+        ("set_int32_le", "_bx_list_set_int32_le"),
+        true,
+        &[LP::Int, LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.set_int32_le(0, out.len())",
+    ),
+    list_tool(
+        ("set_int64_be", "_bx_list_set_int64_be"),
+        true,
+        &[LP::Int, LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.set_int64_be(0, out.len())",
+    ),
+    list_tool(
+        ("set_int64_le", "_bx_list_set_int64_le"),
+        true,
+        &[LP::Int, LP::Number],
+        LR::Unit,
+        LX::Nothing,
+        "out.set_int64_le(0, out.len())",
+    ),
 ];
 
 /// The tools that only a `List[Byte]` has.
-pub const BYTE_TOOLS: &[&str] = &["to_bytes"];
+pub const BYTE_TOOLS: &[&str] = &[
+    "to_bytes",
+    "push_int16_be",
+    "push_int16_le",
+    "push_int32_be",
+    "push_int32_le",
+    "push_int64_be",
+    "push_int64_le",
+    "set_int16_be",
+    "set_int16_le",
+    "set_int32_be",
+    "set_int32_le",
+    "set_int64_be",
+    "set_int64_le",
+];
 
 /// How values of `t` compare in runtime/list.c (its BY_...), if they have an
 /// order: numbers by size, text and Bytes byte by byte.
@@ -10089,6 +10202,7 @@ impl Checker {
         for (a, p) in args.iter().zip(tool.params) {
             match p {
                 LP::Int => self.coerce(&a.value, &Type::Int, "the position")?,
+                LP::Number => self.coerce(&a.value, &Type::Int, "the number")?,
                 // Looking for 300 among bytes finds nothing; it's no error.
                 LP::Item if !tool.edits => self.coerce(&a.value, &read_as(item), "the item")?,
                 LP::Item => self.coerce(&a.value, item, "the item")?,
