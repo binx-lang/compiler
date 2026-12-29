@@ -100,7 +100,11 @@ private fn listed(wrong: Map[String, String]) -> String {
       return "{out.join(", ")}, and {wrong.len() - 5} more"
     }
     let why = wrong[name] ?? ""
-    out.push(why == "required" ? "{name} is required" : "{name} {why}")
+    // In a list by itself the path is only numbers, and "0.1 is required" reads
+    // as if 0.1 were a value.
+    let first = name == "" ? 0 : name.byte(0)
+    let what = first >= 48 and first <= 57 ? "item {name}" : name
+    out.push(why == "required" ? "{what} is required" : "{what} {why}")
   }
   out.join(", ")
 }

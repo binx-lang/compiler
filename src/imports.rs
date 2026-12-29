@@ -191,6 +191,18 @@ pub fn find(
         if is_file(&file) {
             same_letters(import, &file)?;
             if !same_file(&file, own) {
+                // Beside fruit/fruit.bx, `import fruit.{apple}` means the
+                // folder when only that has an apple.
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                if !import.names.is_empty() && !import.names.iter().any(|(n, _)| has_name(&text, n))
+                {
+                    let folders = places.iter().map(|p| below(p).join(&import.module));
+                    let mut folders = folders.filter(|d| d.is_dir() && has_code(d));
+                    if let Some(each) = folders.find_map(|d| from_folder(import, &d, is_file).ok())
+                    {
+                        return Ok(each);
+                    }
+                }
                 return Ok(Found::File(file));
             }
             itself = Some(file);
@@ -425,6 +437,31 @@ fn declares(folder: &Path, module: &str, name: &str) -> bool {
     text.lines().any(|l| {
         let mut w = l.split(|c: char| !c.is_alphanumeric() && c != '_');
         matches!(w.next(), Some("type" | "enum")) && w.next() == Some(name)
+    })
+}
+
+/// Can a file with this text be asked for `name`? It declares or exports it.
+fn has_name(text: &str, name: &str) -> bool {
+    let word = |c: char| !c.is_alphanumeric() && c != '_';
+    let mut at = 0;
+    text.split_inclusive('\n').any(|l| {
+        let rest = &text[at..];
+        at += l.len();
+        if l.starts_with("export ") {
+            let end = if l.contains('{') {
+                rest.find('}')
+            } else {
+                None
+            };
+            return rest[..end.unwrap_or(l.len())]
+                .split(word)
+                .any(|w| w == name);
+        }
+        if l.starts_with(char::is_whitespace) || l.starts_with("//") {
+            return false;
+        }
+        let declares = |w: &&str| matches!(*w, "fn" | "type" | "enum" | "interface" | "let");
+        l.split(word).skip_while(|w| !declares(w)).nth(1) == Some(name)
     })
 }
 
@@ -938,6 +975,23 @@ fn ty(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_offers_what_it_declares_or_exports() {
+        let text = "import stores.tide.{high}\n\n\
+                    export parts.message.{\n  Message,\n  send,\n}\n\
+                    export parts.price\n\n\
+                    // fn gone() -> Int\n\
+                    let LIMIT = 3\n\n\
+                    private fn hidden() {\n  let inner = 2\n}\n\n\
+                    enum Kind {\n  Small\n}\n";
+        for name in ["Message", "send", "price", "LIMIT", "hidden", "Kind"] {
+            assert!(super::has_name(text, name), "{name}");
+        }
+        for name in ["high", "tide", "gone", "inner", "Small"] {
+            assert!(!super::has_name(text, name), "{name}");
+        }
+    }
 
     #[test]
     fn a_type_has_a_file_named_after_it() {
