@@ -17,6 +17,8 @@ It serves `crypto`, and TLS with an RSA certificate. On an Apple M1, one core, i
 | Check, 3072 bits | 28 | | | 104 |
 | Check, 4096 bits | 50 | | | 188 |
 
+On Linux on the same processor, with gcc, signing with 2048 bits takes about 490 µs; with clang, 420.
+
 ## The files
 
 - `rsa_two.c`: the helpers, the three sizes, and `bx_rsa_numbers`, which Mbed TLS asks first (see `../mbedtls/binx.patch`).

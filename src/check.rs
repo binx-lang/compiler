@@ -5659,7 +5659,22 @@ impl Checker {
                 // Assigning a new value to a variable doesn't use it (but
                 // `x += 1` reads it: the value `x + 1` counts).
                 let was_used = self.lookup_quiet(place.root).is_some_and(|l| l.used.get());
-                let mut tt = self.expr(target, true)?;
+                // The variable itself may hold a failure (`var out: Int! = 0`):
+                // it's written, not read, so nothing passes up here.
+                let passed = self.auto_try.len();
+                let mut tt = self.expr_result(target, true)?;
+                let held = place.steps.iter().any(|s| match s {
+                    Step::Field { base_id, .. } | Step::Index { base_id, .. } => {
+                        self.auto_try[passed..].contains(base_id)
+                    }
+                });
+                if held {
+                    return Err(Diag::new(
+                        format!("a part of `{}` can't change while it may be a failure", place.root),
+                        target.span,
+                    )
+                    .help("take the value out into a `var`, which passes a failure up, change that one, and put it back"));
+                }
                 if let Some(Step::Index { id, base_id, .. }) = place.steps.last() {
                     if let Type::Map(_, v) = &self.types[*base_id] {
                         // `m[k] = v` stores a value; reading `m[k]` gives an optional.

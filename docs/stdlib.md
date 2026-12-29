@@ -931,7 +931,7 @@ fn main() {
 }
 ```
 
-Nearly all of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers). BinX has a few parts of its own, for speed or for old data: signing and checking with P-256 (it follows BoringSSL's method, with arithmetic from fiat-crypto and secp256k1, and is compared with fiat-crypto's proven code in the tests), the inner steps of SHA-1, and of SHA-256 on Intel and AMD (the processors' own SHA instructions; SHA-256 on ARM uses them through mbedTLS), and checking old bcrypt password hashes. Programs that don't use cryptography don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
+Nearly all of it is [mbedTLS](https://www.trustedfirmware.org/projects/mbed-tls/), as for TLS, except Ed25519 and Argon2id, which are [Monocypher](https://monocypher.org) (small, audited, used by many embedded systems), and [ML-KEM and ML-DSA](#quantum-computers). BinX has a few parts of its own, for speed or for old data: the numbers of RSA ([how, and how it is checked](https://github.com/binx-lang/compiler/blob/main/runtime/rsa/README.md)), signing and checking with P-256 (it follows BoringSSL's method, with arithmetic from fiat-crypto and secp256k1, and is compared with fiat-crypto's proven code in the tests), the inner steps of SHA-1, and of SHA-256 on Intel and AMD (the processors' own SHA instructions; SHA-256 on ARM uses them through mbedTLS), and checking old bcrypt password hashes. Programs that don't use cryptography don't include it. Every function is checked against its published test vectors (`examples/crypto.bx`, NIST, RFC 2202, RFC 4231, RFC 8032, RFC 9106), Ed25519 and P-256 against OpenSSL both ways, and password hashes against PHP's both ways. Signing a message, and checking it elsewhere:
 
 ```binx
 import crypto
@@ -1519,6 +1519,7 @@ The program gets its three standard files and nothing else that's open here: no 
 | `.args(list)`, `.arg(a)` | Its arguments, added in order |
 | `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
 | `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
+| `.output_limit(bytes)` | The most it may write, on its output and on its errors each: 64 MB when this isn't called. A program that writes more is stopped and the run fails with `Failed`, so it can't fill this one's memory |
 | `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name) |
 | `.clean_env()` | Only the variables given with `env`, none of this program's own |
 | `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |

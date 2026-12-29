@@ -14,8 +14,17 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Faster signatures
 
-- **RSA signatures take a fifth of the time on ARM processors** ([docs](docs/stdlib.md#hashes-and-signatures-crypto), [how](runtime/rsa/README.md)): 0.45 ms instead of 2.5 for a 2048-bit key on an Apple M1. Checking one takes 0.02 ms instead of 0.07, and is faster on Intel and AMD too. For JWT, DKIM, certificates and HTTPS servers with an RSA key. Each signature is still checked before it leaves.
+- **RSA signatures take a fifth of the time on ARM processors** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes), [how](runtime/rsa/README.md)): 0.45 ms instead of 2.5 for a 2048-bit key on an Apple M1. Checking one takes 0.02 ms instead of 0.07, and is faster on Intel and AMD too. For JWT, DKIM, certificates and HTTPS servers with an RSA key. Each signature is still checked before it leaves.
 - **`crypto.rsa_public_key` refuses a key whose numbers don't belong together**, whichever of them was changed.
+
+### Running other programs
+
+- **`command` keeps at most 64 MB of what a program writes** ([docs](docs/stdlib.md#command-run-other-programs)), on its output and on its errors each: past that the program is stopped and the run fails. Until now a program that never stopped writing filled this one's memory. `.output_limit(bytes)` sets another limit.
+- **Long outputs are read faster**: the time grew with the square of the length.
+
+### Fixed
+
+- **The compiler crashed when a variable that holds a value or a failure got a new one**: `var out: Int! = 0`, then `out = half(4)`. Changing a part of one (`order.city = "Laval"` with an `Order!`) crashed too, and is now an error that says what to do.
 
 ### Safer packages
 

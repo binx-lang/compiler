@@ -39,6 +39,9 @@ extern fn bx_cmd_reason(err: Int) -> String
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
 
+// The most that is kept of what a program writes, unless `output_limit` says another.
+let OUTPUT_LIMIT = 67_108_864
+
 // ================================================================ the command
 
 type Command {
@@ -49,6 +52,7 @@ type Command {
   vars: List[String]
   inherit: Bool
   folder: String
+  most: Int = OUTPUT_LIMIT
 
   // More arguments, after those already given.
   fn args(self, more: List[String]) -> Command {
@@ -88,6 +92,18 @@ type Command {
     c
   }
 
+  // The most bytes it may write, on its output and on its errors each: 64 MB when this
+  // isn't called. A program that writes more is stopped, and the run fails with Failed,
+  // so it can't fill this one's memory. Panics below 1.
+  fn output_limit(self, bytes: Int) -> Command {
+    if bytes < 1 {
+      panic("command: output_limit needs at least 1 byte, not {bytes}")
+    }
+    var c = self
+    c.most = bytes
+    c
+  }
+
   // A variable in its environment, added to this program's own (or
   // replacing one of the same name).
   fn env(self, name: String, value: String) -> Command {
@@ -114,8 +130,9 @@ type Command {
     Runs it to the end, and gives what it wrote and how it ended. Any exit
     code is an Output (see `successful` and `check`); it fails only when the
     program can't start (NotFound, Forbidden, Unavailable, or Invalid for a
-    zero byte in an argument), or runs past its time limit (Unavailable, and
-    it is stopped).
+    zero byte in an argument), runs past its time limit (Unavailable, and it
+    is stopped), or writes more than its `output_limit` (Failed, and it is
+    stopped).
   */
   fn run(self) -> Output! {
     let r = self.start()?
@@ -140,10 +157,10 @@ type Command {
 
     // Both outputs are read at once, each by a process of its own: a
     // program that fills one while this waits on the other never blocks.
-    let outs: Channel[Bytes] = channel(1)
-    let errs: Channel[Bytes] = channel(1)
-    spawn collect(started[1], outs)
-    spawn collect(started[2], errs)
+    let outs: Channel[Bytes!] = channel(1)
+    let errs: Channel[Bytes!] = channel(1)
+    spawn collect(self.program, self.most, started[0], started[1], "output", outs)
+    spawn collect(self.program, self.most, started[0], started[2], "errors", errs)
 
     let r = Running(self.program, started[0], outs, errs, self.limit, time.now_ms(), self.stdin.len() > 0)
     if self.stdin.len() > 0 {
@@ -201,8 +218,8 @@ private fn start_failure(program: String, errno: Int) -> Running! {
 type Running {
   program: String
   cid: Int
-  outs: Channel[Bytes]
-  errs: Channel[Bytes]
+  outs: Channel[Bytes!]
+  errs: Channel[Bytes!]
   limit: Int
   started: Int
   // Its input was given with `input`: `feed` writes it, then closes it.
@@ -286,15 +303,30 @@ type Running {
   }
 
   // All one of its outputs, within the time left.
-  private fn take(self, from: Channel[Bytes]) -> Bytes! {
+  private fn take(self, from: Channel[Bytes!]) -> Bytes! {
     if self.limit <= 0 {
-      return from.receive() ?? "".to_bytes()
+      return match from.receive() {
+        some(got) -> self.kept(got)
+        none -> "".to_bytes()
+      }
     }
     let left = self.limit - (time.now_ms() - self.started)
     match from.receive_within(if left > 0 { left } else { 0 }) {
-      Message(b) -> b
+      Message(got) -> self.kept(got)
       Closed -> "".to_bytes()
       TimedOut -> Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
+    }
+  }
+
+  // One of its outputs, when it stayed within the limit. (Past it, it's already killed.)
+  private fn kept(self, got: Bytes!) -> Bytes! {
+    match got {
+      ok(b) -> b
+      err(e) -> {
+        self.stop()
+        bx_cmd_release(self.cid)
+        return e
+      }
     }
   }
 
@@ -327,13 +359,22 @@ private fn write_all(cid: Int, data: Bytes) -> Int {
   0
 }
 
-// Reads one of its outputs to the end, and sends all of it.
-fn collect(fd: Int, to: Channel[Bytes]) {
-  var all = "".to_bytes()
+// Reads one of its outputs to the end, and sends all of it. Past the limit it kills the
+// program, and sends that instead.
+fn collect(program: String, most: Int, cid: Int, fd: Int, name: String, to: Channel[Bytes!]) {
+  var all: List[Byte] = []
   var reading = true
   while reading {
     match bx_cmd_read(fd) {
-      some(chunk) -> all = all + chunk
+      some(chunk) -> if all.len() + chunk.len() > most {
+        bx_cmd_signal(cid, 9)
+        bx_cmd_close_output(fd)
+        let lost: Bytes! = Failed("command: {program} wrote more than {most} bytes ({name}), and was stopped: output_limit allows more", {"program": program, "limit": "{most}"})
+        to.send(lost)
+        return
+      } else {
+        all.append(chunk)
+      }
       none -> if bx_io_wait_needed() {
         bx_park()
       } else {
@@ -342,7 +383,7 @@ fn collect(fd: Int, to: Channel[Bytes]) {
     }
   }
   bx_cmd_close_output(fd)
-  to.send(all)
+  to.send(all.to_bytes())
 }
 
 // ================================================================ the output

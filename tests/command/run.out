@@ -45,3 +45,11 @@ after stop, running: false
 code -1, signal 15:  / 
 code 0, signal 0: first / 
 200 at once, sum 19900
+1000 and 1000 bytes
+stopped
+stopped
+failed (Failed): command: sh wrote more than 1000 bytes (output), and was stopped: output_limit allows more
+stopped
+stopped
+both within 10 s: true
+20000000 and 0 bytes
