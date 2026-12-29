@@ -1,6 +1,6 @@
 # Writing BinX with an AI assistant
 
-BinX is new, so AI assistants haven't learned it from the internet the way they know PHP or Python. Left alone, they guess: they write `&&`, `null` or `try`, call functions that don't exist, and print values BinX can't print. BinX gives them two things so they write it well:
+BinX is new, so AI assistants haven't learned it from the internet the way they know older languages. Left alone, they guess: they write `&&`, `null` or `try`, call functions that don't exist, and print values BinX can't print. BinX gives them two things so they write it well:
 
 - **Skills**: instructions the assistant reads before it writes BinX: how the language works, the rules newcomers get wrong, how to tune a program, and how PHP and Laravel code maps to BinX. Every example in them is run by BinX's tests, so they can't teach what the compiler refuses.
 - **An MCP server**: `binx mcp` lets the assistant check, run, format and test the code it writes, read the compiler's exact messages, and search these docs, instead of guessing.

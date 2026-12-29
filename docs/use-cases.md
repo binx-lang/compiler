@@ -1,18 +1,18 @@
 # What BinX is good for
 
-BinX combines three things that rarely come together: code as simple to read as PHP or Visual Basic, native speed close to C and Rust, and Erlang-style concurrency with millions of cheap, isolated processes. It's strongest where those three meet.
+BinX is a language that's a pleasure to write, with the power to run millions of processes in very little memory. Three things rarely come together: code that's simple to read, the speed of native programs, and millions of cheap, isolated processes. BinX is strongest where those three meet.
 
 ## Where it shines
 
 **Web services and APIs.** This is what BinX was built around. Each connection gets its own process, so handlers are written as plain top-to-bottom code with no `async`/`await` and no callbacks. A crash in one request stops only that request. JSON encoding and decoding are generated at compile time for your own types. Measured on an M1 Mac, a BinX JSON server answers about 150,000 requests per second in 2 to 7 MB of memory, faster than the same server in Rust, Go, Erlang and Elixir, and with 2,000 connections in about a fifth of Rust's memory.
 
-**Real-time and connection-heavy servers.** Chat, notifications, multiplayer game servers, live dashboards, over [WebSockets](stdlib.md#websocket-two-way-connections) or Server-Sent Events. Each user can have their own process holding their state, and a million idle connections fit in about 353 MB. Erlang made this model famous (WhatsApp, Discord); BinX offers it with native speed and a single small executable.
+**Real-time and connection-heavy servers.** Chat, notifications, multiplayer game servers, live dashboards, over [WebSockets](stdlib.md#websocket-two-way-connections) or Server-Sent Events. Each user can have their own process holding their state, and a million idle connections fit in about 353 MB. All of it in a single small executable.
 
 **Microservices, proxies and gateways.** A service is one self-contained executable of a few hundred kilobytes, using a few megabytes of RAM and starting instantly, with nothing to install next to it. That means small containers, cheap cloud bills, and many services per machine.
 
 **Background workers and job processing.** Queues, schedulers and pipelines where many tasks wait on the network at once: fetching, transforming and forwarding data. Channels connect the stages, and a failing job doesn't take the worker down.
 
-**Command-line tools.** Fast startup, one binary to copy, and no runtime to install. Good for internal tools that PHP or Python would make slow or awkward to distribute.
+**Command-line tools.** Fast startup, one binary to copy, and no runtime to install. Good for tools that have to be quick, and easy to hand to a colleague.
 
 **Number crunching with safety.** Loops over numbers and lists run at C speed with `--unchecked`, and most code stays within a few percent of Rust with every safety check on (matrix multiplication is the exception: [measured](cli.md#fine-tuning-what-other-languages-offer-and-binxs-equivalents)). Simulations, data processing, scoring and analytics fit well, especially inside a server, where time slicing keeps one heavy calculation from freezing everyone else.
 
@@ -27,7 +27,7 @@ Much of bioinformatics is a good match for BinX's design:
 - **DNA is integers.** A base (A, C, G, T) fits in 2 bits, and the core work (counting k-mers, hashing, building indexes, and aligning reads with dynamic programming such as Smith-Waterman) is integer arithmetic in tight loops over large arrays. That is exactly what BinX's LLVM-compiled compute functions run at C speed, with overflow and bounds checks on unless you turn them off.
 - **Lots of independent work.** A sequencing run produces millions of reads that can be processed separately. With processes, spreading them across every core is natural, and one malformed record crashes only its own process instead of a run that's been going for hours.
 - **Safety matters in science.** A silent overflow or out-of-bounds read in C code gives wrong results that look right. BinX stops with an error and the line number instead.
-- **Readable by scientists.** Researchers usually write Python and call fast libraries written in C, C++ or Rust by specialists. BinX aims to be simple enough to write the fast part yourself.
+- **Readable by scientists.** The fast part of a program usually belongs to specialists. BinX aims to be simple enough to write it yourself.
 
 **Working examples today**, all in `examples/science/` and on the website's [Science page](https://binx-lang.org/science), each checked by the test suite and runnable in the playground:
 
@@ -46,7 +46,7 @@ They generate their data so they run anywhere without downloads, but BinX reads 
 
 How fast: statistics over one million FASTQ reads (318 MB: GC content, mean quality and every 11-base k-mer) take about 1.01 s in a normal, checked BinX build. Measured in CPU cycles, that's 2% faster than Rust's noodles library, 7% faster than Rust's standard library and 2% above C, all in about the same 34 MB of memory, and BinX still checks overflow and bounds where they don't. With `--unchecked` BinX is 1% above C. See [bench/bio](../bench/bio/README.md).
 
-Still missing (on the roadmap): one-line parallel loops, vector (SIMD) instructions, and alignment and BAM/VCF formats in `bio`. The closest existing language for this niche is Julia ("as easy as Python, as fast as C"); BinX differs by having no garbage collector, smaller memory use, single-file executables and built-in crash isolation. What it can't match soon is the ecosystem: Python's Biopython and NumPy, Rust's rust-bio and noodles, and decades of established tools.
+Still missing (on the roadmap): one-line parallel loops, vector (SIMD) instructions, and alignment and BAM/VCF formats in `bio`. What BinX can't match soon is the ecosystem: Biopython, NumPy, rust-bio, noodles, and decades of established tools.
 
 ## A modern replacement for COBOL
 
@@ -64,10 +64,10 @@ As with DNA, the COBOL-specific parts belong in an importable package. Only `Dec
 - **Finance and trading:** low, predictable latency (no garbage-collector pauses), safety, and exact `Decimal` math.
 - **Ad tech and real-time bidding:** huge request rates with tight deadlines and small servers.
 - **Game servers:** one process per player or per match, with crash isolation.
-- **IoT gateways and telecom:** many slow connections, low memory, long uptime (Erlang was created for telephone switches). Linux on ARM is supported.
-- **Hardware and microcontrollers** (planned, roadmap items 27–31): BinX's design suits small devices better than most high-level languages: no garbage collector, so memory use is predictable; tiny processes, so each sensor or task can be its own isolated process; and hardware interrupts could arrive as ordinary messages. Direct memory access to hardware registers would be allowed only inside `unsafe` blocks, mostly in small driver packages that offer safe functions like `led.on()`, so application code stays safe.
+- **IoT gateways and telecom:** many slow connections, low memory, long uptime. Linux on ARM is supported.
+- **Hardware and microcontrollers** ([planned](roadmap.md#later)): BinX's design suits small devices better than most high-level languages: no garbage collector, so memory use is predictable; tiny processes, so each sensor or task can be its own isolated process; and hardware interrupts could arrive as ordinary messages. Direct memory access to hardware registers would be allowed only inside `unsafe` blocks, mostly in small driver packages that offer safe functions like `led.on()`, so application code stays safe.
 - **Log and event processing, search indexing:** fast text handling across all cores.
-- **Scientific computing, simulations and AI on the GPU** (planned, roadmap items 42 and 64): matrices with real 2-D indexing and Fortran-style built-in math, `parallel for` across all cores, and then the graphics card: the same `matrix` operations running there when one is present, and `gpu fn` for your own functions over millions of values. BinX's values are never shared, which is what both vectorizing compilers and GPUs need.
+- **Scientific computing, simulations and AI on the GPU** ([planned](roadmap.md#later)): matrices with real 2-D indexing and Fortran-style built-in math, `parallel for` across all cores, and then the graphics card: the same `matrix` operations running there when one is present, and `gpu fn` for your own functions over millions of values. BinX's values are never shared, which is what both vectorizing compilers and GPUs need.
 
 ## A good fit for a PHP team
 

@@ -1,6 +1,6 @@
 # Using C libraries
 
-Most of what has been written for computers in fifty years is in C: image formats, hardware, science, the database nobody made a package for. A BinX package can bring C code and offer it as ordinary BinX functions. Whoever uses the package never sees any C. It's what an extension is to PHP, only much smaller.
+Most of what has been written for computers in fifty years is in C: image formats, hardware, science, the database nobody made a package for. A BinX package can bring C code and offer it as ordinary BinX functions. Whoever uses the package never sees any C.
 
 If BinX can already do it, write it in BinX: [BinX's checks don't reach inside C](#what-c-can-do-to-a-program).
 

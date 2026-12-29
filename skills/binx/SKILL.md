@@ -1,11 +1,11 @@
 ---
 name: binx
-description: Write, fix, review and explain BinX code (.bx files), the compiled language with PHP-like syntax, Erlang-style processes and no null. Use whenever a task touches .bx files, binx.json, or the binx command (build, run, check, test, fmt), or when someone asks for a program "in BinX".
+description: Write, fix, review and explain BinX code (.bx files), the compiled language with curly braces, no semicolons, no null, and lightweight processes. Use whenever a task touches .bx files, binx.json, or the binx command (build, run, check, test, fmt), or when someone asks for a program "in BinX".
 ---
 
 # Writing BinX
 
-BinX compiles to a single native executable. It reads like PHP or Go, checks types before the program runs, has no null and no exceptions, and runs millions of lightweight processes that share nothing. The compiler's messages are precise and almost always say exactly what to write instead: **read them and follow them.**
+BinX compiles to a single native executable. It checks types before the program runs, has no null and no exceptions, and runs millions of lightweight processes that share nothing. The compiler's messages are precise and almost always say exactly what to write instead: **read them and follow them.**
 
 ## How to work
 
@@ -254,7 +254,7 @@ These are the mistakes code written from habit (PHP, JavaScript, Go, Rust, Pytho
 | `let j = i++` | `i++` only as a statement on its own line |
 | "gives String, and nothing uses it" | a call's answer was dropped: use it (`x = f(x)`, as values are copied), or `let _ = f()`; mark your own function `@ignorable` if its answer is a detail |
 | "text that the program didn't write" | SQL or HTML built from a visitor's text: give SQL values apart (`where city = ?` and `[city]`), escape for HTML (`http.escape(name)`); a parameter that is SQL is marked `@sql(name)` above its function; `@trusted` only for text you checked |
-| an unused variable or import | remove it (it's an error, as in Go), or name it `_x` / `let _ = f()` |
+| an unused variable or import | remove it (it's an error), or name it `_x` / `let _ = f()` |
 | `if count { ... }` (truthy) | `if count > 0 { ... }`: conditions must be `Bool` |
 | `print(list)`, `"{list}"` | `dump(list)` while you look for a mistake, or `{names.join(", ")}` for text (`==` does compare lists, Maps, types and enums) |
 | `x.first() == 1`, comparing a `T?` | `(x.first() ?? 0) == 1`, or a `match`: `==` needs a value on both sides |

@@ -35,7 +35,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
 | `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
 | `--with-top` | Lets [`binx top`](#binx-top) watch the program while it runs. Off by default for `binx build`, because keeping the list of live processes makes starting and ending one slightly slower (measured: 2.4% on the million-process benchmark). Also `"build": {"top": true}` in `binx.json`; `--no-top` turns it off again. `binx run` includes it unless you add `--no-top`. |
-| `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes, as with Rust's tokio. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
+| `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
 
 ### How long a build takes
 
@@ -102,7 +102,7 @@ Take `a * b` with the `rust` profile. Rust's `--release` sends the processor one
 
 What the profile can't copy is everything else that decides the speed:
 
-- **The optimizer.** BinX uses LLVM for number crunching, as Rust and C's clang do, but each language gives LLVM different information, so the same loop can still come out a little different.
+- **The optimizer.** BinX uses LLVM for number crunching, as other compilers do, but each language gives LLVM different information, so the same loop can still come out a little different.
 - **The libraries.** A program in Go spends part of its time in Go's garbage collector and libraries; a BinX program in BinX's. A profile doesn't change those.
 - **How the program is written.** Two programs doing the same job in two languages rarely do it the same way.
 
@@ -161,8 +161,8 @@ Every language that compiles to machine code lets you trade something for speed.
 | Inline / don't / rarely runs | `@inline`, `@noinline`, `@cold` | `inline`, `__attribute__((noinline, cold))` | `#[inline]`, `#[inline(never)]`, `#[cold]` | `inline fn`, `@branchHint(.cold)` | `//go:noinline` |
 | Read a fixed-width number from bytes | `b.int32_be(at)` | `memcpy` + `ntohl` | `i32::from_be_bytes` | `std.mem.readInt` | `binary.BigEndian.Uint32` |
 | Turn every check back on for an audit | `--strict` (and `binx test` compares automatically) | sanitizers | debug build | `Debug` | — |
-| Use this exact processor's newest instructions | planned ([roadmap](roadmap.md), item 32) | `-march=native` | `-C target-cpu=native` | `-mcpu=native` | `GOAMD64=v3` |
-| Optimize from a real run | planned (item 32) | PGO (`-fprofile-use`) | PGO | — | PGO (`default.pgo`) |
+| Use this exact processor's newest instructions | planned | `-march=native` | `-C target-cpu=native` | `-mcpu=native` | `GOAMD64=v3` |
+| Optimize from a real run | [planned](roadmap.md#later) | PGO (`-fprofile-use`) | PGO | — | PGO (`default.pgo`) |
 | Whole-program optimization | always: the whole program, packages included, is one unit | LTO | LTO | always | always |
 
 **When each pays off**, from what we measured:
@@ -214,7 +214,7 @@ Not with `binx run` or `binx test`, since the program can't run here, nor with `
 
 ## `binx audit`
 
-Checks the project's packages for known security problems, like `npm audit`, `cargo audit` and Go's `govulncheck`:
+Checks the project's packages for known security problems:
 
 ```sh
 binx audit
@@ -366,7 +366,7 @@ A program started by `binx run` can be watched with [`binx top`](#binx-top) (it 
 
 ## `binx run --watch`
 
-Rebuilds and restarts your program every time you save, like `npm run dev`, `cargo watch` or Go's `air`. Made for web servers and anything you're changing and trying again and again.
+Rebuilds and restarts your program every time you save. Made for web servers and anything you're changing and trying again and again.
 
 ```
 $ binx run --watch app.bx
@@ -430,7 +430,7 @@ A file without `fn main` is checked too: a module (a package's `money.bx`) is ch
 
 ### Unused code is an error
 
-As in Go, a program with an unused `import` or an unused variable doesn't compile (`build`, `run` and `check` all refuse it). Every unused declaration is listed, not just the first:
+A program with an unused `import` or an unused variable doesn't compile (`build`, `run` and `check` all refuse it). Every unused declaration is listed, not just the first:
 
 ```
 error: module `json` is imported but never used
@@ -451,7 +451,7 @@ error: `total` is declared but never used
 
 A variable counts as used when its value is read. Assigning to it (`total = 5`) doesn't count. Starting a name with `_` marks a value you ignore on purpose.
 
-Code that can never run is refused the same way, as in Java, Zig and Swift: lines after a `return`, `break`, `continue` or `panic`, or after an `if`/`else` or `match` that returns in every branch. Such code is usually a mistake, like a line meant to run before the `return`:
+Code that can never run is refused the same way: lines after a `return`, `break`, `continue` or `panic`, or after an `if`/`else` or `match` that returns in every branch. Such code is usually a mistake, like a line meant to run before the `return`:
 
 ```
 error: this code never runs
@@ -581,7 +581,7 @@ error: `where` is a reserved word in edition 2027
   |
 2 | fn where(text: String, word: String) -> Int {
   |    ^^^^^
-  = help: edition 2027 keeps `where` for a feature to come (conditions on shared behavior, as in Rust and Swift); rename it, for example to `where_` (`binx upgrade --fix` renames it everywhere)
+  = help: edition 2027 keeps `where` for a feature to come (conditions on shared behavior); rename it, for example to `where_` (`binx upgrade --fix` renames it everywhere)
 ...
 and 1 call to what's renamed (like `helper.where(...)` or `query.where(...)`), renamed with it
 
@@ -804,7 +804,7 @@ To watch a server in production, build it with `--with-top` and copy `binx` to t
 binx lsp
 ```
 
-The language server: what an editor talks to for BinX. It speaks the Language Server Protocol over stdin and stdout, so it works in VS Code (the [BinX extension](https://github.com/binx-lang/editors/tree/main/vscode)), Neovim, Helix, Zed, Sublime Text and JetBrains IDEs ([setup for each](https://github.com/binx-lang/editors#other-editors)). You don't run it yourself: the editor starts it.
+The language server: what an editor talks to for BinX. It speaks the Language Server Protocol over stdin and stdout, so it works in VS Code, Cursor, JetBrains IDEs, Sublime Text, Neovim and Helix ([setup for each](editors.md#setting-it-up)). You don't run it yourself: the editor starts it.
 
 What it gives the editor:
 

@@ -317,7 +317,7 @@ fn changes(files: &[PathBuf]) -> BTreeMap<PathBuf, FileChanges> {
                 .and_then(|m| by_module.get(m))
                 .is_some_and(|ws| ws.contains(word))
             {
-                if let Some((w, _, _)) = edition::reserved(word) {
+                if let Some((w, _)) = edition::reserved(word) {
                     edits.push((span, rename(w)));
                 }
             }

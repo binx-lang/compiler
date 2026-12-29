@@ -1,6 +1,6 @@
 # Calling other servers: the HTTP client
 
-`http.get(url)` and its siblings call APIs, webhooks and other services over HTTP and HTTPS. It reads like Laravel's HTTP client: you chain the settings you need, and the request is sent only when you name its verb (`get`, `post`, `put`, `patch`, `delete`, `head` or `send`).
+`http.get(url)` and its siblings call APIs, webhooks and other services over HTTP and HTTPS. You chain the settings you need, and the request is sent only when you name its verb (`get`, `post`, `put`, `patch`, `delete`, `head` or `send`).
 
 ```
 import http
@@ -31,7 +31,7 @@ let r = http.with_token(token)
   .get("https://api.example.com/orders")?
 ```
 
-Every setting and every verb exists both ways: `http.timeout(5_000)` starts a request, and `.timeout(5_000)` adds to one, exactly as `Http::timeout(5)` and `->timeout(5)` do in Laravel. To build a request in steps, start from an empty one:
+Every setting and every verb exists both ways: `http.timeout(5_000)` starts a request, and `.timeout(5_000)` adds to one. To build a request in steps, start from an empty one:
 
 ```
 var r = http.request()
@@ -284,20 +284,3 @@ http.fake_with(unreachable)
 What the function itself asks goes to real servers. For rules, counting, connections that drop halfway and recording real servers, there's the package [`httpmock`](https://github.com/binx-packages/httpmock).
 
 The real client is tested in the compiler's `tests/http_client.rs`: against BinX's own server, a hand-written server (chunks, kept connections, closed connections), HTTPS with a client certificate, a proxy, and the [simulated failing network](network-faults.md).
-
-## Laravel and the BinX client
-
-| Laravel | BinX |
-|---|---|
-| `Http::get($url)` | `http.get(url)?` |
-| `Http::withToken($t)->get($url)` | `http.with_token(t).get(url)?` |
-| `Http::post($url, [...])` | `http.post(url, value)?` |
-| `Http::asForm()->post($url, [...])` | `http.with_form({...}).send("POST", url)?` |
-| `Http::timeout(5)` | `.timeout(5_000)` (milliseconds) |
-| `Http::retry(3, 100)` | `.retry(3, 100)` |
-| `Http::withOptions(['cert' => ...])` | `.with_cert(cert, key)` |
-| `$response->json()` | `json.decode(r.body)` into a type |
-| `$response->throw()` | `r.or_fail()?` |
-| `Http::pool(fn ($pool) => [...])` | `http.pool([...])` |
-| `Http::fake([...])`, `Http::assertSent(...)` | `http.fake({...})`, `http.assert_sent(...)` |
-| `Http::fake(function ($request) { ... })` | `http.fake_with(fn(s) => ...)` |

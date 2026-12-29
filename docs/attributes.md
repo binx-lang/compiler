@@ -12,7 +12,6 @@ Every new setting or attribute follows this rule, so the sign alone tells you wh
 | What it changes | **how the function is built and checked** | **what BinX does with the value**: hide it from logs and dumps (`#[Tag]` changes nothing: it's for finding code) |
 | Changes what the program computes? | No (except `@unchecked`, which can turn a stop into a wrong number) | No |
 | Written like | `@inline`, `@unchecked(overflow)` | `#[Sensitive]` |
-| Like in other languages | Rust's `#[inline]`, Zig's `@setRuntimeSafety`, C's `__attribute__((cold))` | PHP's `#[SensitiveParameter]`, Java's annotations, C#'s attributes |
 
 ```
 @unchecked(overflow)
@@ -91,7 +90,7 @@ private fn mix(h: Int, b: Int) -> Int {
 | `@ignorable` | A call may leave the function's answer unused, without `let _ =` ([why that's an error](language.md#an-answer-nobody-uses)) | none |
 | `@endless` | The function's one `while true` is the work the program does until it's turned off. A [critical program](critical-mode.md#the-one-loop-that-never-ends-endless) allows it; elsewhere it changes nothing | none |
 | `@cold` | Says the function rarely runs (an error path), so the code around its calls is laid out for the usual case | none |
-| `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops. As in Rust's release builds and C | a wrong number instead of a stop |
+| `@unchecked(overflow)` | Integer `+ - *`, negation and `/` aren't checked: an overflow wraps around instead of stopping the program, and a shift count is taken modulo 64. Division by zero still stops | a wrong number instead of a stop |
 | `@unchecked(bounds)` | List indexes and byte positions aren't checked. As in C | a bad index reads or writes outside the list |
 | `@sql(name)`, `@html(name)`, `@code(name)` | The parameter `name` is SQL, HTML or other code: it takes only text the program wrote itself ([Text that is code](#text-that-is-code)) | none: it adds safety |
 | `@values(params, postgres)` | For a database driver: a call may leave out `params`, and the `{...}` in its SQL are the values ([Writing a driver](databases.md#writing-a-driver)) | none: it adds safety |
@@ -256,7 +255,7 @@ An attribute is a name between `#[` and `]` on its own line, above the type or f
 
 ### `#[Sensitive]`
 
-Marks a secret (a password, an API key, a card number), like PHP's `#[SensitiveParameter]`. It's written `[hidden]` everywhere BinX writes a value for you:
+Marks a secret (a password, an API key, a card number). It's written `[hidden]` everywhere BinX writes a value for you:
 
 ```binx
 import json
@@ -294,7 +293,7 @@ The full story: [Hiding secrets](language.md#hiding-secrets-sensitive).
 
 ## Marks of your own: `#[Mark]`
 
-A package can add attributes too: `#[Model]` for a framework's models, `#[BelongsTo]` for a field that points to another type. In BinX they're called marks. It's what PHP does with classes that have `#[Attribute]`, except that BinX reads them when it compiles, so they cost nothing when the program runs.
+A package can add attributes too: `#[Model]` for a framework's models, `#[BelongsTo]` for a field that points to another type. In BinX they're called marks. BinX reads them when it compiles, so they cost nothing when the program runs.
 
 **Whoever uses a mark** imports it and writes it above a type or a field:
 
@@ -391,7 +390,7 @@ In that loop:
 
 ### It's all done when the program compiles
 
-- **Each type gets a copy of the functions**, with the text of `Self.table` and the like already in it. There's nothing to look up when the program runs, unlike PHP's reflection.
+- **Each type gets a copy of the functions**, with the text of `Self.table` and the like already in it. There's nothing to look up when the program runs.
 - **An `if` on what's known keeps only the branch that applies.** `if Self.soft { ... }` or `if f.has(Label) { ... }` leaves the other one out, so it can use a column that only some types have.
 - **The copies are checked like code you wrote.** With a [`migrations/` folder](databases.md#sql-checked-when-it-compiles), their SQL is checked for each type, and a misspelled column is shown at your field:
 
@@ -404,7 +403,7 @@ error: the table `order_lines` has no column `itm`
   = help: did you mean `item`? (migrations/001.sql). `#[Model]` on `OrderLine` asks: select id, order_id, itm from order_lines where id = ?
 ```
 
-- **A package's code never runs while your program compiles.** A mark only adds functions, which you can read in the package. (In Rust, a macro is a program that runs during the build, and may do anything you can.)
+- **A package's code never runs while your program compiles.** A mark only adds functions, which you can read in the package.
 
 ### Rules for marks
 
@@ -502,8 +501,8 @@ The test passes only if it stops with a panic whose message contains that text; 
 
 ## Coming later
 
-Planned, on the [roadmap](roadmap.md):
+Planned:
 
-- **Attributes a package reads** (roadmap item 76): validation rules on fields (`#[Email]`, `#[Min(18)]`), routes on web handlers, column names for a database package, read when the program is compiled, so they cost nothing at run time. Until then, these names are errors.
+- **Attributes a package reads**: validation rules on fields (`#[Email]`, `#[Min(18)]`), routes on web handlers, column names for a database package, read when the program is compiled, so they cost nothing at run time. Until then, these names are errors.
 
 Nothing here will change the meaning of code that compiles today: new settings and attributes are new names, and an unknown name is already an error.

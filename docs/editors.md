@@ -16,11 +16,83 @@ BinX's editor support comes from the compiler itself: `binx lsp` is a language s
 
 ## Setting it up
 
-First install binx and check that `binx --version` works in a terminal.
+First install binx and check that `binx --version` works in a terminal. Then find your editor here:
 
-**VS Code**: install the BinX extension ([`editors/vscode`](https://github.com/binx-lang/editors/tree/main/vscode)). If `binx` isn't on your `PATH`, set **`binx.path`** in the settings to its full path. After updating binx, run **BinX: Restart the language server** from the command palette.
+| Editor | Colors | Errors, autocomplete, formatting |
+|---|---|---|
+| [VS Code, Cursor](#vs-code-and-cursor) | yes | yes |
+| [PhpStorm, IntelliJ IDEA and the other JetBrains IDEs](#phpstorm-intellij-idea-and-the-other-jetbrains-ides) | yes | yes |
+| [Sublime Text](#sublime-text) | yes | yes |
+| [Neovim](#neovim) | not yet | yes |
+| [Helix](#helix) | not yet | yes |
+| [Zed](#zed) | not yet | not yet |
 
-**Neovim** (0.11 or later):
+The files for VS Code, JetBrains and Sublime Text are in one repository. Get it once:
+
+```sh
+git clone https://github.com/binx-lang/editors
+```
+
+**If the errors never show**, your editor probably can't find `binx`: a program opened from the Dock doesn't always see what your terminal sees. Run `which binx` in a terminal, and use the full path it prints instead of `binx` in the steps below.
+
+### VS Code and Cursor
+
+The extension is built from the repository, which needs [Node.js](https://nodejs.org):
+
+```sh
+cd editors/vscode
+npm install
+npm run package
+code --install-extension binx.vsix
+```
+
+For Cursor, the last line is `cursor --install-extension binx.vsix`. Without those commands in your terminal, open the command palette, run **Extensions: Install from VSIX...** and choose `binx.vsix`.
+
+Open a `.bx` file, and it works. If `binx` isn't found, set **`binx.path`** in the settings to its full path. After updating binx, run **BinX: Restart the language server** from the command palette.
+
+### PhpStorm, IntelliJ IDEA and the other JetBrains IDEs
+
+Two parts, both in **Settings**.
+
+**The colors:**
+
+1. Open **Editor | TextMate Bundles**.
+2. Click **+** and choose the folder `editors/vscode`. JetBrains IDEs can read the colors of a VS Code extension, so there's nothing to build.
+
+**Errors, autocomplete and formatting:**
+
+1. In **Plugins**, install **LSP4IJ** (by Red Hat, free), and restart the IDE.
+2. Open **Languages & Frameworks | Language Servers (LSP4IJ)** and click **Import...**.
+3. Choose the folder `editors/jetbrains`. It fills in the name, the command (`binx lsp`) and the files it's for (`*.bx`). Confirm.
+4. Open a `.bx` file.
+
+### Sublime Text
+
+**The colors:**
+
+1. Choose **Preferences > Browse Packages...**. A folder opens.
+2. Copy `editors/sublime/binx.tmLanguage` into its `User` folder.
+
+**Errors, autocomplete and formatting:**
+
+1. Open the command palette, run **Package Control: Install Package** and choose **LSP**. (Without Package Control, run **Install Package Control** first.)
+2. In the command palette, run **Preferences: LSP Server Configurations**, and write this in the file on the right:
+
+```json
+{
+  "binx": {
+    "enabled": true,
+    "command": ["binx", "lsp"],
+    "selector": "source.binx"
+  }
+}
+```
+
+Open a `.bx` file. `binx` shows on the left of the status bar when it's running. The colors have to be there first: they are what tells Sublime Text that a file is BinX.
+
+### Neovim
+
+Version 0.11 or later. Put this in your `init.lua` (`~/.config/nvim/init.lua`):
 
 ```lua
 vim.filetype.add({ extension = { bx = "binx" } })
@@ -28,7 +100,11 @@ vim.lsp.config("binx", { cmd = { "binx", "lsp" }, filetypes = { "binx" }, root_m
 vim.lsp.enable("binx")
 ```
 
-**Helix** (`languages.toml`):
+`:checkhealth vim.lsp` says whether it's running.
+
+### Helix
+
+Put this in `~/.config/helix/languages.toml`:
 
 ```toml
 [language-server.binx]
@@ -43,7 +119,15 @@ comment-token = "//"
 language-servers = ["binx"]
 ```
 
-**Zed, Sublime Text (with the LSP package), JetBrains IDEs (with LSP4IJ)**: add a language server whose command is `binx lsp`, for `.bx` files.
+`hx --health binx` says whether it finds the server.
+
+### Zed
+
+Not yet. Zed takes a new language only through an extension made for Zed, and BinX doesn't have one yet.
+
+### Another editor
+
+If it speaks the Language Server Protocol, give it three things: the command `binx lsp`, which talks over standard input and output; the files `*.bx`; and `binx.json` as the file that marks a project's folder.
 
 **The playground** needs nothing: open it and type.
 

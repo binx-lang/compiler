@@ -94,7 +94,7 @@ fn upgrade_renames_reserved_words_in_a_project() {
         "error: `where` is a reserved word in edition 2027\n --> helper.bx:2:4",
         "--> main.bx:8:10",
         "--> main.bx:15:20",
-        "conditions on shared behavior, as in Rust and Swift",
+        "conditions on shared behavior",
         "and 1 call to what's renamed",
         "Run `binx upgrade --fix`",
     ] {
@@ -268,7 +268,7 @@ fn edition_2027_refuses_reserved_names() {
             "{cmd}: {e}"
         );
         assert!(
-            e.contains("waiting on several channels at once, as in Go"),
+            e.contains("(waiting on several channels at once)"),
             "{cmd}: {e}"
         );
     }

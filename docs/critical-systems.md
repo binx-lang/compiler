@@ -33,7 +33,7 @@ Reference counting with copy-on-write, and no value shared between processes: no
 
 ## Real-time
 
-BinX is a **soft real-time** system, like Erlang and Go: it keeps latency low and predictable under load, but it runs on Linux and macOS, whose schedulers decide when its threads run, so it can't promise a deadline in microseconds.
+BinX is a **soft real-time** system: it keeps latency low and predictable under load, but it runs on Linux and macOS, whose schedulers decide when its threads run, so it can't promise a deadline in microseconds.
 
 What it does guarantee:
 
@@ -46,7 +46,7 @@ What it does guarantee:
 
 **Calls into C code.** Files, DNS, TLS and other system calls run on the worker thread of the process that makes them. While one blocks, the other worker threads (one per CPU core by default) keep running every other process, and take over the waiting ones. Network sockets never block a thread: a process waiting on one is parked, and its thread runs others. With `BINX_WORKERS=1`, a blocking call does hold up everything, so keep several workers for a service.
 
-**For hard real-time** (brakes, pacemakers, flight control), use a real-time operating system and a language certified for it (Ada/SPARK, MISRA C). BinX on microcontrollers without an operating system is [on the roadmap](roadmap.md#hardware-and-iot), certification is not.
+**For hard real-time** (brakes, pacemakers, flight control), use a real-time operating system and a language certified for it (Ada/SPARK, MISRA C). BinX on microcontrollers without an operating system is [on the roadmap](roadmap.md#later), certification is not.
 
 ## The boundary with C code
 
@@ -56,7 +56,7 @@ BinX code can't corrupt memory: indexes, overflow, missing values and stack dept
 - **Without C of its own, a package can only do what the standard library offers**, through functions that check their arguments. That's what makes [package permissions](packages.md#permissions-what-a-package-can-reach) possible: there's no other way to reach the network or files. C code can go around them, so for a system that can't fail, forbid it, and keep the sandbox on.
 - **A crash in C says so.** If C code touches memory it doesn't own, the program stops with a message that BinX code can't cause it, and names the package and the function when it's a package's C, instead of a bare "segmentation fault". `binx test --sanitize address` finds the line.
 - **A sandbox the system enforces.** With `"sandbox"` in `binx.json`, the program asks Linux (Landlock and seccomp) or macOS to stop it, from its first line, from doing more than it declared: the network or not, which folders, never starting other programs. A bug in C code that's exploited (a crafted certificate, say) then can't read your SSH keys, write outside the program's folders or start a shell. `BINX_SANDBOX_CHECK=1 ./app` proves it holds. [The sandbox](sandbox.md)
-- **The limit:** processes isolate crashes in BinX code, not in C code. A memory error in C stops the whole program, as it would in Erlang or Go, because it may have damaged memory any process uses. For that case, run the service under a supervisor of the operating system (systemd, Kubernetes) that restarts it, as you would any service.
+- **The limit:** processes isolate crashes in BinX code, not in C code. A memory error in C stops the whole program, because it may have damaged memory any process uses. For that case, run the service under a supervisor of the operating system (systemd, Kubernetes) that restarts it, as you would any service.
 
 ## Failures you can see
 
@@ -122,7 +122,7 @@ http.serve(8080, observe.wrap(app))?  // a span and request metrics for every re
 The language gives the package two general pieces that any library can use:
 
 - **[`process.stats()`](concurrency.md#how-the-whole-program-is-doing)**: processes alive, started, crashed and stopped, processes waiting for a turn, memory. It reads counters the scheduler keeps anyway, so it costs nothing until it's called (measured: a million processes start and finish in the same time with and without them). Alert on crashes, or on work piling up, without an agent.
-- **[Process values](concurrency.md#values-that-follow-the-work)**: a few named strings a process carries, copied into every process it starts. A trace id, a request id or a tenant reaches all the work a request starts, with no parameter added to any function (Go needs a `context` argument everywhere for this).
+- **[Process values](concurrency.md#values-that-follow-the-work)**: a few named strings a process carries, copied into every process it starts. A trace id, a request id or a tenant reaches all the work a request starts, with no parameter added to any function.
 
 It covers what Go's and Rust's OpenTelemetry and Prometheus libraries do: all three OpenTelemetry signals (traces, metrics with cumulative or delta temporality, logs) over OTLP's protobuf, JSON and gRPC, gzipped, over TLS, with OpenTelemetry's environment variables, batching, retries and limits; Prometheus's counters, gauges, classic and native histograms, summaries and exemplars in its three formats, and the Pushgateway; spans for the [postgres](https://github.com/binx-packages/postgres) package's statements.
 
@@ -135,4 +135,4 @@ Being honest about the gaps is part of being trustworthy:
 - **A machine-checked proof** of the specification (as for CompCert or seL4). The [specification](spec.md) is written in precise prose and EBNF, and every example in it is tested, but nothing proves the compiler correct for every possible program.
 - **Simulating machines that aren't BinX.** [Nodes](network-faults.md#several-machines-in-one-test) simulate several BinX programs in one test, but a real database or broker in Docker stays real: its timing can't be replayed, and no faults are added to it. Test against a pretend server written in BinX (a node) for the replayable part.
 - **Certification** for safety standards (DO-178C, IEC 62304, ISO 26262).
-- **Hard real-time** guarantees, and microcontrollers without an operating system ([planned](roadmap.md#hardware-and-iot)).
+- **Hard real-time** guarantees, and microcontrollers without an operating system ([planned](roadmap.md#later)).
