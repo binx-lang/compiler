@@ -84,3 +84,50 @@ fn nested_short_loops_compile_in_moments() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A file that offers 3,000 names of another, as a package with a type for each kind of
+/// thing does: each message the compiler made, shown or not, was searched for every one of
+/// them, and a program that imported such a package took 19 seconds to check.
+#[test]
+fn thousands_of_exported_names_check_in_moments() {
+    const NAMES: usize = 3000;
+    let dir = std::env::temp_dir().join(format!("binx-compile-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut inner = String::from("fn apply[A](x: A, f: fn(A) -> A) -> A {\n  f(x)\n}\n");
+    let mut names = String::new();
+    let mut calls = String::new();
+    for i in 0..NAMES {
+        inner.push_str(&format!("\ntype T{i} {{\n  a: Int? = none\n}}\n"));
+        names.push_str(&format!("T{i}, "));
+        calls.push_str(&format!("  n += door.apply({i}, fn(x) => x + 1)\n"));
+    }
+    std::fs::write(dir.join("inner.bx"), inner).unwrap();
+    std::fs::write(
+        dir.join("door.bx"),
+        format!("export inner.{{{names}apply}}\n"),
+    )
+    .unwrap();
+    let main = |last: &str| {
+        let text =
+            format!("import door\n\nfn main() {{\n  var n = 0\n{calls}  print(n)\n{last}}}\n");
+        std::fs::write(dir.join("main.bx"), text).unwrap();
+        let start = Instant::now();
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["check", "main.bx"])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(1500), "took {took:?}");
+        String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned()
+    };
+    assert_eq!(main(""), "ok: main.bx\n");
+    // And a message still says the name that people write.
+    let said = main("  let t: Int = door.T7()\n  print(t)\n");
+    assert!(
+        said.contains("door.T7") && !said.contains("inner"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
