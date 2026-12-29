@@ -418,6 +418,10 @@ fn library_functions_in_the_docs_exist() {
     // The compiler makes these for the type they're given.
     library.get_mut("env").unwrap().insert("settings".into());
     library.get_mut("json").unwrap().insert("decode".into());
+    library
+        .get_mut("json")
+        .unwrap()
+        .insert("decode_strict".into());
 
     let mut texts = pages();
     for skill in ["binx", "binx-tuning", "binx-from-php"] {

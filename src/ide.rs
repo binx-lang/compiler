@@ -1035,6 +1035,19 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                     out.push(name_item(l, g));
                 }
             }
+            if real == "json" {
+                // Built into the compiler: the type they fill is where the
+                // value goes.
+                for name in ["decode", "decode_strict"] {
+                    out.push(Item {
+                        label: name.into(),
+                        kind: 3,
+                        detail: format!(
+                            "fn {name}(text: String) -> your type!, as in let c: Config = json.{name}(text)"
+                        ),
+                    });
+                }
+            }
             for t in types_written(l) {
                 if t.module == real && !t.private && !t.name.contains('$') {
                     out.push(type_item(l, t));
@@ -1439,7 +1452,13 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         method(out, "len", "len() -> Int".into());
     }
     for m in check::builtin_table(t) {
-        let ps: Vec<String> = m.params.iter().map(|p| type_name(c, &p.ty())).collect();
+        if m.name.starts_with('$') {
+            continue;
+        }
+        let mut ps: Vec<String> = m.params.iter().map(|p| type_name(c, &p.ty())).collect();
+        if m.name == "find" {
+            ps.push("from: Int = 0".into());
+        }
         method(
             out,
             m.name,

@@ -293,6 +293,36 @@ fn an_editor_session() {
         ),
     );
     assert!(c.contains("\"serve\"") && c.contains("\"json\""), "{c}");
+
+    // A String's own methods, with what `find` can take; never the inner names.
+    let text = typed.replace("ana.)", "ana.name.)");
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+            json(&text)
+        ),
+    );
+    lsp.diagnostics(&uri);
+    let c = lsp.request(
+        "textDocument/completion",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{li},"character":{}}}}}"#,
+            col + 5
+        ),
+    );
+    for f in ["find(String, from: Int = 0) -> Int?", "\"find_last\""] {
+        assert!(c.contains(f), "{f} in {c}");
+    }
+    assert!(!c.contains("$find_from"), "{c}");
+    lsp.notify(
+        "textDocument/didChange",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+            json(&typed)
+        ),
+    );
+    lsp.diagnostics(&uri);
     let c = lsp.request(
         "textDocument/completion",
         &format!(
@@ -1527,7 +1557,8 @@ const LOCALE: &str = r#"enum Locale {
 }
 "#;
 
-const USES_INFLECT: &str = r#"import http
+const USES_INFLECT: &str = r#"import json
+import http
 import inflect
 
 enum Status {
@@ -1554,7 +1585,7 @@ fn pick(state: Status, order: Order) -> Status {
   var o = order
   o.status = state
   let ages = {"Ana": 3}
-  let _ = ages
+  let _ = json.encode(ages)
   // here
   o.status
 }
@@ -1790,6 +1821,8 @@ fn after_a_dot_in_the_editor() {
         ("(find(1)).|", "total"),
         ("Order(1).|", "status"),
         ("\"a\".|", "trim"),
+        ("json.|", "decode"),
+        ("json.|", "decode_strict"),
         ("o.lines.last().|", ""),
     ] {
         let all = t.all(typed);

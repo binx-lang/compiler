@@ -154,6 +154,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("deflate.c", include_str!("../runtime/deflate.c")),
     ("dns.c", include_str!("../runtime/dns.c")),
     ("udp.c", include_str!("../runtime/udp.c")),
+    ("descriptor.c", include_str!("../runtime/descriptor.c")),
     ("signal.c", include_str!("../runtime/signal.c")),
     ("simnet.c", include_str!("../runtime/simnet.c")),
     ("sandbox.c", include_str!("../runtime/sandbox.c")),
@@ -2747,6 +2748,11 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
             "-DBX_RUNTIME_COVERAGE",
         ] {
             cflags.push(f.to_string());
+        }
+        // Its counters are written by every core: the race detector would
+        // report them, and not only what BinX itself does.
+        if c_sanitize().contains("thread") {
+            cflags.push("-fprofile-update=atomic".to_string());
         }
     }
     let cc_version = c_compiler_id();

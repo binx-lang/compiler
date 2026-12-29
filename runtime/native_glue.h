@@ -41,6 +41,7 @@ typedef struct BxCLib {
 } BxCLib;
 
 void bx_c_register(BxCLib *lib); // before main
+int bx_c_isolated(void); // whether some C runs in a program of its own
 int bx_c_ask(BxCLib *lib, int *fd, BxWire *w);
 void bx_c_crashed(BxWire *w, const char *who);
 void bx_c_helper_start(void);

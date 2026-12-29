@@ -374,6 +374,7 @@ typedef struct {
     const unsigned char *p, *end;
     int depth;
     BxDefaults defaults;
+    int strict; // a name the type doesn't have is a mistake
 } Rd;
 
 enum { MAX_DEPTH = 200 };
@@ -637,7 +638,7 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
                 if (kd[0] == 2) {
                     k = (int64_t)bx_str_from(key.p, key.len);
                 } else {
-                    Rd kr = {(const unsigned char *)key.p, (const unsigned char *)key.p + key.len, 0, {0, 0}};
+                    Rd kr = {(const unsigned char *)key.p, (const unsigned char *)key.p + key.len, 0, {0, 0}, 0};
                     if (!read_int(&kr, &k) || kr.p != kr.end) break; // "12" for an Int key
                 }
                 int64_t v;
@@ -789,7 +790,7 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
                     if (k->len - off - 2 == key.len && memcmp(k->data + off, key.p, (size_t)key.len) == 0) fi = i;
                 }
                 if (fi < 0) {
-                    if (!skip_value(r)) break;
+                    if (r->strict || !skip_value(r)) break;
                 } else {
                     const int64_t *fd = (const int64_t *)d[3 + 2 * fi];
                     int64_t v;
@@ -828,7 +829,7 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
 // Where `text` stops being JSON (or goes over 200 levels), -1 when it's fine.
 int64_t bx_json_broken_at(const BxStr *text) {
     const unsigned char *p = (const unsigned char *)text->data;
-    Rd r = {p, p + text->len, 0, {0, 0}};
+    Rd r = {p, p + text->len, 0, {0, 0}, 0};
     if (skip_value(&r)) {
         ws(&r);
         if (r.p == r.end) return -1;
@@ -836,10 +837,17 @@ int64_t bx_json_broken_at(const BxStr *text) {
     return r.p - p;
 }
 
+// Is that because it goes over 200 levels?
+int64_t bx_json_too_deep(const BxStr *text) {
+    const unsigned char *p = (const unsigned char *)text->data;
+    Rd r = {p, p + text->len, 0, {0, 0}, 0};
+    return !skip_value(&r) && r.depth > MAX_DEPTH;
+}
+
 // The text of a JSON string; "" when it isn't one.
 BxStr *bx_json_unquote(const BxStr *text) {
     const unsigned char *p = (const unsigned char *)text->data;
-    Rd r = {p, p + text->len, 0, {0, 0}};
+    Rd r = {p, p + text->len, 0, {0, 0}, 0};
     Buf b;
     buf_init(&b);
     int ok = read_str(&r, &b);
@@ -851,7 +859,7 @@ BxStr *bx_json_unquote(const BxStr *text) {
 // Whether a JSON string is a moment a `time.Time` can be read from.
 int64_t bx_json_is_time(const BxStr *text) {
     const unsigned char *p = (const unsigned char *)text->data;
-    Rd r = {p, p + text->len, 0, {0, 0}};
+    Rd r = {p, p + text->len, 0, {0, 0}, 0};
     Buf b;
     buf_init(&b);
     int64_t ns, off;
@@ -863,8 +871,9 @@ int64_t bx_json_is_time(const BxStr *text) {
 // json.decode: the value (owned), or NULL (none) if `text` isn't JSON of
 // shape `d`. For an Int/Bool result, the value comes boxed. `table` and
 // `values`: the fields' default values (BxDefaults).
-void *bx_json_decode(const BxStr *text, const int64_t *d, const int64_t *table, const int64_t *values) {
-    Rd r = {(const unsigned char *)text->data, (const unsigned char *)text->data + text->len, 0, {table, values}};
+static void *decode_all(const BxStr *text, const int64_t *d, BxDefaults defaults, int strict) {
+    const unsigned char *p = (const unsigned char *)text->data;
+    Rd r = {p, p + text->len, 0, defaults, strict};
     int64_t v;
     if (!decode(&r, d, &v)) return NULL;
     ws(&r);
@@ -873,4 +882,13 @@ void *bx_json_decode(const BxStr *text, const int64_t *d, const int64_t *table, 
         return NULL;
     }
     return d[0] <= 1 || d[0] == 8 ? bx_box(v) : (void *)v;
+}
+
+void *bx_json_decode(const BxStr *text, const int64_t *d, const int64_t *table, const int64_t *values) {
+    return decode_all(text, d, (BxDefaults){table, values}, 0);
+}
+
+// json.decode_strict: also NULL for a name the type doesn't have.
+void *bx_json_decode_strict(const BxStr *text, const int64_t *d, const int64_t *table, const int64_t *values) {
+    return decode_all(text, d, (BxDefaults){table, values}, 1);
 }

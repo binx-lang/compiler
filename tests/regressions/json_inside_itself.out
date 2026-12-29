@@ -1,0 +1,16 @@
+fine: 141
+answers.0.answers.1.text is required 1
+answers.0.text must be text, answers.0.best.stars must be a whole number, best must have fields of its own 3
+best.best.answers must be a list, best.best.text is required, stars must be a whole number 3
+0.text must be text, 1.answers.0.text is required 2
+inside.b.notes.0.folder.name must be text 1
+notes.0.folder.notes.0.title is required, notes.0.folder.inside.y.name is required 2
+exact has more digits than fit (38) 1
+exact has more digits than fit (38) 1
+about is too big, exact must be a number 2
+by_year.last must have a whole number for its name 1
+by_year.2026 must be a number 1
+fine: 48
+about must be a number 1
+the JSON is nested more than 200 levels deep 0
+the JSON is nested more than 200 levels deep 0

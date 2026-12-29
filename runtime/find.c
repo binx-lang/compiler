@@ -1,14 +1,15 @@
-// BinX runtime: where one text is in another (String and Bytes: find, contains,
+// BinX runtime: where one text is in another (String and Bytes: find, find_last, contains,
 // replace, split; the parts of a form in http.c).
 //
-// The usual texts take the quick way: 64 places at a time, by the first and the
-// last byte of the word. A text made on purpose can have false hopes
+// The usual texts take the quick way: 64 places at a time, by the two bytes of
+// the word that texts have least. A text made on purpose can have false hopes
 // everywhere ("aaaa...", looked through for "aaaa...ab"), and then every place
 // costs the length of the word: 1 MB took 2 seconds, on macOS also with
 // memmem. So the quick way counts what false hopes cost, and past a limit the
 // rest is searched the Two-Way way, which looks at each byte twice at most.
 
 #include "bx.h"
+#include <stdlib.h>
 #include <string.h>
 
 typedef uint8_t Bytes16 __attribute__((vector_size(16)));
@@ -104,6 +105,52 @@ static int64_t two_way(const uint8_t *s, int64_t n, const uint8_t *w, int64_t m)
 #define PATIENCE 4
 #define AT_FIRST 4096
 
+// How common each byte is, from 0 (hardly ever) to 255: counted in English and
+// French text, code, web pages and a compiled program. The byte that begins a
+// letter of several bytes (0xC3 of "é") counts as common: it says nothing more
+// than the one after it. Only the speed depends on this table.
+static const uint8_t COMMON[256] = {
+    237, 210, 192, 218, 131, 154, 140, 142, 193, 173, 246, 126, 98, 114, 104, 102,
+    60, 95, 90, 141, 188, 122, 113, 157, 97, 83, 109, 88, 58, 31, 20, 152,
+    255, 171, 227, 198, 73, 56, 170, 186, 232, 231, 203, 133, 230, 240, 233, 215,
+    201, 195, 177, 160, 161, 149, 159, 121, 134, 144, 225, 207, 191, 222, 206, 167,
+    212, 190, 183, 184, 130, 165, 128, 101, 135, 182, 80, 110, 162, 148, 169, 163,
+    143, 55, 200, 196, 208, 96, 84, 139, 99, 48, 43, 180, 91, 176, 181, 217,
+    238, 252, 228, 242, 243, 254, 234, 229, 244, 249, 151, 223, 245, 241, 250, 247,
+    239, 166, 248, 251, 253, 236, 220, 224, 219, 226, 172, 214, 213, 211, 30, 65,
+    209, 164, 168, 153, 57, 77, 71, 82, 132, 69, 54, 150, 107, 76, 39, 93,
+    49, 204, 47, 44, 189, 11, 86, 127, 5, 50, 92, 94, 38, 0, 35, 87,
+    106, 112, 45, 59, 46, 33, 10, 37, 118, 202, 205, 27, 29, 156, 24, 32,
+    174, 115, 129, 105, 178, 175, 53, 79, 179, 103, 158, 136, 116, 147, 187, 125,
+    138, 78, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+    255, 255, 255, 255, 255, 74, 108, 75, 155, 216, 85, 67, 81, 124, 68, 199,
+};
+
+// The two places in the word to look for: its rarest byte, and the rarest that
+// isn't the same one.
+static void rarest(const uint8_t *w, int64_t m, int64_t *one, int64_t *two) {
+    int64_t few = m < 256 ? m : 256, a = 0, b = -1;
+    int low = COMMON[w[0]], next = 256;
+    for (int64_t i = 1; i < few; i++) {
+        int c = COMMON[w[i]];
+        if (c >= next || w[i] == w[a]) continue;
+        if (c < low)
+            b = a, next = low, a = i, low = c;
+        else
+            b = i, next = c;
+    }
+    if (b < 0) {
+        // A long word can still have another one further on.
+        b = m - 1;
+        while (b > 1 && w[b] == w[a]) b--;
+        if (w[b] == w[a]) b = m - 1;
+    }
+    *one = a;
+    *two = b;
+}
+
 // Where the first `w` (m bytes) is in `s` (n bytes), or -1.
 int64_t bx_find(const char *text, int64_t n, const char *word, int64_t m) {
     const uint8_t *s = (const uint8_t *)text, *w = (const uint8_t *)word;
@@ -124,17 +171,14 @@ int64_t bx_find(const char *text, int64_t n, const char *word, int64_t m) {
         return -1;
     }
 
-    // Two bytes of the word that differ, when it has them: the first, and the
-    // last that isn't the same.
-    int64_t far = m - 1;
-    while (far > 1 && w[far] == w[0]) far--;
-    if (w[far] == w[0]) far = m - 1;
+    int64_t near, far;
+    rarest(w, m, &near, &far);
 
     const int64_t places = n - m + 1;
     int64_t at = 0, cost = 0;
-    const uint8_t *f = s + far;
-    const Bytes16 one = (Bytes16){0} + w[0], two = (Bytes16){0} + w[far];
-#define HOPES(i) ((Bytes16)(at16(s + (i)) == one) & (Bytes16)(at16(f + (i)) == two))
+    const uint8_t *e = s + near, *f = s + far;
+    const Bytes16 one = (Bytes16){0} + w[near], two = (Bytes16){0} + w[far];
+#define HOPES(i) ((Bytes16)(at16(e + (i)) == one) & (Bytes16)(at16(f + (i)) == two))
     while (at + 16 <= places) {
         if (at + 64 <= places) {
             Bytes16 a = HOPES(at), b = HOPES(at + 16), c = HOPES(at + 32), d = HOPES(at + 48);
@@ -165,6 +209,52 @@ int64_t bx_find(const char *text, int64_t n, const char *word, int64_t m) {
         at += 16;
     }
     for (; at < places; at++)
-        if (s[at] == w[0] && f[at] == w[far] && memcmp(s + at, w, (size_t)m) == 0) return at;
+        if (e[at] == w[near] && f[at] == w[far] && memcmp(s + at, w, (size_t)m) == 0) return at;
+    return -1;
+}
+
+// ---------------------------------------------------------------- the last one
+
+// Text and word turned around: the last one is the first.
+static int64_t turned(const uint8_t *s, int64_t n, const uint8_t *w, int64_t m) {
+    uint8_t *b = malloc((size_t)(n + m));
+    if (!b) bx_panic_msg("out of memory");
+    for (int64_t i = 0; i < n; i++) b[i] = s[n - 1 - i];
+    for (int64_t i = 0; i < m; i++) b[n + i] = w[m - 1 - i];
+    int64_t at = two_way(b, n, b + n, m);
+    free(b);
+    return at < 0 ? -1 : n - at - m;
+}
+
+// Where the last `w` is, or -1: the quick way from the end.
+int64_t bx_find_last(const char *text, int64_t n, const char *word, int64_t m) {
+    const uint8_t *s = (const uint8_t *)text, *w = (const uint8_t *)word;
+    if (m == 0) return n;
+    if (n < m) return -1;
+    int64_t near, far;
+    rarest(w, m, &near, &far);
+
+    // `at`: the places below it are still to be looked at.
+    int64_t at = n - m + 1, cost = 0;
+    const int64_t places = at;
+    const uint8_t *e = s + near, *f = s + far;
+    const Bytes16 one = (Bytes16){0} + w[near], two = (Bytes16){0} + w[far];
+    while (at > 0) {
+        if (at >= 64 && !any(HOPES(at - 16) | HOPES(at - 32) | HOPES(at - 48) | HOPES(at - 64))) {
+            at -= 64;
+            continue;
+        }
+        if (at >= 16 && !any(HOPES(at - 16))) {
+            at -= 16;
+            continue;
+        }
+        for (int64_t stop = at >= 16 ? at - 16 : 0; at > stop;) {
+            at--;
+            if (e[at] != w[near] || f[at] != w[far]) continue;
+            if (memcmp(s + at, w, (size_t)m) == 0) return at;
+            cost += m;
+            if (cost > AT_FIRST + PATIENCE * (places - at)) return turned(s, at + m - 1, w, m);
+        }
+    }
     return -1;
 }

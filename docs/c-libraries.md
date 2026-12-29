@@ -167,6 +167,36 @@ int64_t adler(binx_bytes data) {
 
 `adler.of("Montreal".to_bytes())` is `242615107`, computed by zlib.
 
+## Waiting for something that C has
+
+Some C code hands out a *file descriptor*: a number for something that will have news later, like the changes in a folder (`inotify`), a serial port, or the connection of a database's library. Don't wait in C, and don't ask again and again. `os.descriptor(fd)` lets a process sleep until the system says that there is something, and thousands of other processes go on meanwhile:
+
+```
+import os
+
+extern fn port_open(path: String) -> Int
+extern fn port_read() -> String
+
+fn listen(path: String) -> ! {
+  let port = os.descriptor(port_open(path))?
+  while port.readable() {
+    print(port_read())
+  }
+}
+```
+
+| | |
+|---|---|
+| `readable()`, `writable()` | Waits until a read, or a write, in C has no need to wait. Also true when the other side has closed: the read says so |
+| `readable_within(ms)`, `writable_within(ms)` | The same, at most so long: `false` when the time is up |
+| `close()` | Ends the waiting, that of other processes too: they get `false`. The descriptor itself stays open, C closes it |
+| `is_open()` | Whether `close()` wasn't called yet |
+
+- The C opens it with `O_NONBLOCK`, so that a read that finds nothing says so instead of waiting.
+- C doesn't have to read all there is: what is left makes the next `readable()` true at once.
+- The wait ends by itself when the process that called `os.descriptor` crashes or is stopped.
+- It's `Invalid` when the number isn't open, and for [isolated](#in-a-program-of-its-own-isolated) C: its numbers belong to another program.
+
 ## What C can do to a program
 
 BinX code can't corrupt memory. C can, and nothing written in C is held by BinX's rules. So:

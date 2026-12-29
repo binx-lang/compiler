@@ -924,6 +924,8 @@ To indent a text with the code around it without those spaces being part of it, 
 | `s.ends_with(t)` | `Bool` | |
 | `s.contains(t)` | `Bool` | |
 | `s.find(t)` | `Int?`: byte position of the first match, or `none` | `"hello".find("l")` is 2 |
+| `s.find(t, from)` | The same, from byte `from` on (PHP's `strpos` with an offset). It stops the program if `from` is outside the string; its end is still inside | `"hello".find("l", 3)` is 3 |
+| `s.find_last(t)` | `Int?`: byte position of the last match (PHP's `strrpos`) | `"photo.old.jpg".find_last(".")` is 9 |
 | `s.slice(a, b)` | `String`: bytes `a` up to (not including) `b` | `"abc".slice(1, 3)` is `"bc"` |
 | `s.split(sep)` | `List[String]` | `"a,b,,c".split(",")` has 4 items |
 | `s.trim()` | `String` without surrounding whitespace | |
@@ -937,7 +939,17 @@ To indent a text with the code around it without those spaces being part of it, 
 
 `slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
 
-**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `contains`, `split` and `replace`, and Bytes' `find`, look at each byte a few times at most, whatever the text.
+**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `find_last`, `contains`, `split` and `replace`, on a String and on Bytes, look at each byte a few times at most, whatever the text.
+
+**Every place it is**, one after the other:
+
+```
+var at = text.find("Laval") ?? -1
+while at >= 0 {
+  print(at)
+  at = text.find("Laval", at + 5) ?? -1
+}
+```
 
 **Making a string from bytes.** `String.from_bytes(list)` turns a `List[Int]` of bytes into a `String?`. The result is `none` if an item isn't from 0 to 255, or if the bytes aren't valid UTF-8 text (a cut-off `é`, say): every `String` is valid text. With `s.byte(i)`, it's how text is transformed byte by byte:
 
@@ -993,7 +1005,8 @@ print(raw.to_string() ?? "not text")                           // not text
 | `b.uint16_be(at)`, `b.uint32_be(at)`, `b.uint16_le(at)`, `b.uint32_le(at)` | The same, unsigned (never negative) | `raw.uint16_be(0)` is 50148 |
 | `b.slice(a, b)` | `Bytes` from `a` up to (not including) `b`; any position, no character to cut | `raw.slice(2, 4)` |
 | `b.records(size)` | `List[Bytes]`: the whole records of `size` bytes, in order; a partial record at the end (`b.len() % size` bytes) is left out. Stops the program if `size` is under 1 | `raw.records(2)` is 2 records |
-| `b.find(x)` | `Int?`: where the Bytes `x` first appear, or `none` | |
+| `b.find(x)`, `b.find(x, from)` | `Int?`: where the Bytes `x` first appear (from byte `from` on), or `none` | |
+| `b.find_last(x)` | `Int?`: where they appear last | |
 | `b.to_string()` | `String?`: the bytes as text, or `none` if they aren't valid UTF-8 | |
 | `b.to_string_lossy()` | `String`, always: what isn't valid UTF-8 becomes `�`, one for each broken letter, as in browsers. For showing and logging; what was lost can't be read back | `"Montr�al"` |
 | `b.hex()` | `String`: two hex digits per byte, for logs and debugging | `"4869"` |

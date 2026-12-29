@@ -57,6 +57,14 @@ fn plain(text: Bytes, word: Bytes, from: Int) -> Int {
   -1
 }
 
+// Is `at` the last place? The word is there, and nowhere after it.
+fn is_last(text: Bytes, word: Bytes, at: Int) -> Bool {
+  if word.len() == 0 {
+    return at == text.len()
+  }
+  plain(text, word, at + 1) < 0 and (at < 0 or text.slice(at, at + word.len()) == word)
+}
+
 fn main() {
   var d = Dice(88172645463325252)
   var found = 0
@@ -102,6 +110,18 @@ fn main() {
     }
     if want >= 0 {
       found += 1
+    }
+
+    // From the end, and from any place on.
+    let last = t.find_last(w) ?? -1
+    if not is_last(t, w, last) or (s.find_last(p) ?? -1) != last {
+      wrong += 1
+    }
+    d.roll()
+    let begin = d.below(size + 1)
+    let next = plain(t, w, begin)
+    if (t.find(w, begin) ?? -1) != next or (s.find(p, begin) ?? -1) != next {
+      wrong += 1
     }
 
     // Every place it is, one after the other.
@@ -150,6 +170,7 @@ fn main() {
         found += 1
       }
       found += (text.find(word) ?? 0) + text.split(word).len() - 1
+      found += (text.find(word, 7) ?? 0) + (text.find_last(word) ?? 0)
       found += text.replace(word, "").len() - text.len()
     }
   }
@@ -161,4 +182,54 @@ fn main() {
 #[test]
 fn no_text_makes_it_slow() {
     assert_eq!(run("hostile", HOSTILE, "1"), "0 quick\n");
+}
+
+/// `find` from a place on, and `find_last`: at the ends, with an empty word, and
+/// in the three engines. A place outside the text is a mistake, and said.
+const PLACES: &str = r#"
+fn main() {
+  let text = "Laval, Montréal, Laval"
+  print("{text.find("Laval") ?? -1} {text.find("Laval", 1) ?? -1} {text.find("Laval", 19) ?? -1}")
+  print("{text.find_last("Laval") ?? -1} {text.find_last("é") ?? -1} {text.find_last("Gatineau") ?? -1}")
+  print("{text.find("", 3) ?? -1} {text.find("", 23) ?? -1} {text.find_last("") ?? -1} {"".find_last("") ?? -1}")
+  let b = text.to_bytes()
+  print("{b.find("Laval".to_bytes(), 18) ?? -1} {b.find_last(", ".to_bytes()) ?? -1} {b.find_last(b) ?? -1}")
+
+  // Each one, as PHP's strpos with an offset.
+  var at = text.find("al") ?? -1
+  var places = ""
+  while at >= 0 {
+    places = "{places}{at} "
+    at = text.find("al", at + 2) ?? -1
+  }
+  print(places)
+  print(text.find("a", 24) ?? -1)
+}
+"#;
+
+#[test]
+fn from_a_place_on_and_from_the_end() {
+    let dir = std::env::temp_dir().join(format!("binx-find-places-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("places.bx"), PLACES).unwrap();
+    for (how, llvm) in [("run", "1"), ("run", "0"), ("interp", "1")] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args([how, "places.bx"])
+            .current_dir(&dir)
+            .env("NO_COLOR", "1")
+            .env("BINX_LLVM", llvm)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "0 18 -1\n18 12 -1\n3 23 23 0\n18 16 0\n3 14 21 \n",
+            "{how} {llvm}"
+        );
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert!(
+            said.contains("`find` can't begin at byte 24: there are 23 bytes"),
+            "{how} {llvm}: {said}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -281,7 +281,7 @@ enum Op {
     JsonEnc(Rc<Type>, bool),
     /// The type to read, and which fields (type, position) the values
     /// pushed after the text are the defaults of.
-    JsonDec(Rc<(Type, Vec<(usize, usize)>)>),
+    JsonDec(Rc<(Type, Vec<(usize, usize)>, bool)>),
 }
 
 enum Native {
@@ -1107,7 +1107,8 @@ impl<'a> Comp<'a> {
                             panic!("interp: json.decode type")
                         };
                         let places = defaults.iter().map(|d| (d.sid, d.field)).collect();
-                        self.emit(Op::JsonDec(Rc::new((*inner, places))));
+                        let strict = crate::check::is_strict(e);
+                        self.emit(Op::JsonDec(Rc::new((*inner, places, strict))));
                     }
                     c => panic!("interp: unexpected callee {c:?} for a method"),
                 }
@@ -3040,7 +3041,7 @@ impl Vm {
                     .push(V::Str(s.into()));
             }
             Op::JsonDec(what) => {
-                let (t, places) = &*what;
+                let (t, places, strict) = &*what;
                 let values = st.split_off(st.len() - places.len());
                 let defaults: Defaults = places.iter().copied().zip(values).collect();
                 let V::Str(s) = st.pop().unwrap() else {
@@ -3050,6 +3051,7 @@ impl Vm {
                     b: s.as_bytes(),
                     i: 0,
                     depth: 0,
+                    strict: *strict,
                 };
                 let v = match json_decode(&mut r, t, &self.p.structs, &defaults) {
                     Some(v) => {
@@ -3467,10 +3469,9 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
         "starts_with" => V::Bool(s.as_bytes().starts_with(st(0).as_bytes())),
         "ends_with" => V::Bool(s.as_bytes().ends_with(st(0).as_bytes())),
         "contains" => V::Bool(s.contains(&*st(0))),
-        "find" => match s.find(&*st(0)) {
-            Some(i) => V::Int(i as i64),
-            None => V::None,
-        },
+        "find" => place(s.as_bytes(), st(0).as_bytes(), 0)?,
+        "$find_from" => place(s.as_bytes(), st(0).as_bytes(), int(1))?,
+        "find_last" => last_place(s.as_bytes(), st(0).as_bytes()),
         "byte" => {
             let i = int(0);
             let b = s.as_bytes();
@@ -3740,6 +3741,33 @@ fn dump_bytes(b: &[u8], out: &mut String) {
     out.push('>');
 }
 
+/// Where `word` is first, from `from` on.
+fn place(text: &[u8], word: &[u8], from: i64) -> Result<V, String> {
+    if from < 0 || from as usize > text.len() {
+        return Err(format!(
+            "`find` can't begin at byte {from}: there {} {} byte{}",
+            if text.len() == 1 { "is" } else { "are" },
+            text.len(),
+            if text.len() == 1 { "" } else { "s" }
+        ));
+    }
+    if word.is_empty() {
+        return Ok(V::Int(from));
+    }
+    let from = from as usize;
+    let at = text[from..].windows(word.len()).position(|w| w == word);
+    Ok(at.map_or(V::None, |i| V::Int((from + i) as i64)))
+}
+
+/// Where `word` is last.
+fn last_place(text: &[u8], word: &[u8]) -> V {
+    if word.is_empty() {
+        return V::Int(text.len() as i64);
+    }
+    let at = text.windows(word.len()).rposition(|w| w == word);
+    at.map_or(V::None, |i| V::Int(i as i64))
+}
+
 /// The methods of `Bytes`: `BYTES_METHODS`.
 /// `int32_be` and the others: (width in bytes, big-endian, signed).
 pub fn fixed_read(name: &str) -> Option<(usize, bool, bool)> {
@@ -3829,12 +3857,15 @@ fn bytes_method(name: &str, b: &[u8], a: &[V]) -> Result<V, String> {
         }
         "find" => {
             let V::Bytes(n) = &a[0] else { unreachable!() };
-            let at = if n.is_empty() {
-                Some(0)
-            } else {
-                b.windows(n.len()).position(|w| w == &n[..])
-            };
-            at.map_or(V::None, |i| V::Int(i as i64))
+            place(b, n, 0)?
+        }
+        "$find_from" => {
+            let V::Bytes(n) = &a[0] else { unreachable!() };
+            place(b, n, int(1))?
+        }
+        "find_last" => {
+            let V::Bytes(n) = &a[0] else { unreachable!() };
+            last_place(b, n)
         }
         "to_string" => match std::str::from_utf8(b) {
             Ok(t) => V::Str(t.into()),
@@ -4067,6 +4098,8 @@ struct Rd<'a> {
     b: &'a [u8],
     i: usize,
     depth: u32,
+    /// A name the type doesn't have is a mistake.
+    strict: bool,
 }
 
 impl Rd<'_> {
@@ -4528,7 +4561,12 @@ fn time_parse(s: &str) -> Option<(i64, i64)> {
 
 /// Where `b` stops being JSON (or goes over 200 levels), -1 when it's fine.
 pub fn json_broken_at(b: &[u8]) -> i64 {
-    let mut r = Rd { b, i: 0, depth: 0 };
+    let mut r = Rd {
+        b,
+        i: 0,
+        depth: 0,
+        strict: false,
+    };
     if r.skip() {
         r.ws();
         if r.i == b.len() {
@@ -4538,15 +4576,36 @@ pub fn json_broken_at(b: &[u8]) -> i64 {
     r.i as i64
 }
 
+/// Is that because it goes over 200 levels?
+pub fn json_too_deep(b: &[u8]) -> bool {
+    let mut r = Rd {
+        b,
+        i: 0,
+        depth: 0,
+        strict: false,
+    };
+    !r.skip() && r.depth > 200
+}
+
 /// The text of a JSON string; "" when it isn't one.
 pub fn json_unquote(b: &[u8]) -> String {
-    let mut r = Rd { b, i: 0, depth: 0 };
+    let mut r = Rd {
+        b,
+        i: 0,
+        depth: 0,
+        strict: false,
+    };
     r.string().unwrap_or_default()
 }
 
 /// Whether a JSON string is a moment a `time.Time` can be read from.
 pub fn json_is_time(b: &[u8]) -> bool {
-    let mut r = Rd { b, i: 0, depth: 0 };
+    let mut r = Rd {
+        b,
+        i: 0,
+        depth: 0,
+        strict: false,
+    };
     r.string().is_some_and(|s| time_parse(&s).is_some())
 }
 
@@ -4651,6 +4710,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> 
                             b: key.as_bytes(),
                             i: 0,
                             depth: 0,
+                            strict: false,
                         };
                         let n = kr.int()?;
                         if kr.i != key.len() {
@@ -4702,7 +4762,7 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> 
                             vals[fi] = Some(json_decode(r, &fields[fi].1, structs, defaults)?)
                         }
                         None => {
-                            if !r.skip() {
+                            if r.strict || !r.skip() {
                                 return None;
                             }
                         }

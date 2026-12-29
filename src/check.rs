@@ -644,6 +644,19 @@ pub const STR_METHODS: &[BuiltinMethod] = &[
         params: &[BT::Str],
         ret: BT::OptInt,
     },
+    // `find` with a place to begin: see `with_from`.
+    BuiltinMethod {
+        name: "$find_from",
+        sym: "bx_str_find_from",
+        params: &[BT::Str, BT::Int],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "find_last",
+        sym: "bx_str_find_last",
+        params: &[BT::Str],
+        ret: BT::OptInt,
+    },
     BuiltinMethod {
         name: "byte",
         sym: "bx_str_byte",
@@ -783,6 +796,19 @@ pub const BYTES_METHODS: &[BuiltinMethod] = &[
     BuiltinMethod {
         name: "find",
         sym: "bx_str_find",
+        params: &[BT::Bytes],
+        ret: BT::OptInt,
+    },
+    // `find` with a place to begin: see `with_from`.
+    BuiltinMethod {
+        name: "$find_from",
+        sym: "bx_str_find_from",
+        params: &[BT::Bytes, BT::Int],
+        ret: BT::OptInt,
+    },
+    BuiltinMethod {
+        name: "find_last",
+        sym: "bx_str_find_last",
         params: &[BT::Bytes],
         ret: BT::OptInt,
     },
@@ -2249,6 +2275,13 @@ pub struct Filled {
     pub shape: String,
     /// From the address's query string, not the body.
     pub query: bool,
+    /// `json.decode_strict`: a name the type doesn't have is a mistake.
+    pub strict: bool,
+}
+
+/// Is `e` the call `json.decode_strict(text)`? (It's `json.decode` or that.)
+pub fn is_strict(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Method { name, .. } if name == "decode_strict")
 }
 
 /// The calls whose answer is what `e` gives: itself, under a `?` or a
@@ -6064,7 +6097,8 @@ impl Checker {
         }
     }
 
-    /// The arguments of `json.decode(...)`, if `e` is that call.
+    /// The arguments of `json.decode(...)` or `json.decode_strict(...)`, if
+    /// `e` is that call.
     fn json_decode_call<'e>(&self, e: &'e Expr) -> Option<&'e [Arg]> {
         let ExprKind::Method {
             recv, name, args, ..
@@ -6076,7 +6110,7 @@ impl Checker {
             return None;
         };
         // `$json`: written by closures::lower, in any file.
-        (name == "decode"
+        (matches!(name.as_str(), "decode" | "decode_strict")
             && (m == "$json"
                 || self.lookup(m).is_none() && self.import_target(m).as_deref() == Some("json")))
         .then_some(args.as_slice())
@@ -6095,8 +6129,13 @@ impl Checker {
     /// Whether `inner` can be read from the JSON text in `args`.
     fn reads_json(&mut self, e: &Expr, args: &[Arg], inner: &Type) -> R<()> {
         if args.len() != 1 || args[0].name.is_some() {
+            let name = if is_strict(e) {
+                "decode_strict"
+            } else {
+                "decode"
+            };
             return Err(Diag::new(
-                "`json.decode` takes one argument: the JSON text",
+                format!("`json.{name}` takes one argument: the JSON text"),
                 e.span,
             ).help("the type to read comes from where the value goes: `let user: User? = json.decode(text)`"));
         }
@@ -6149,6 +6188,7 @@ impl Checker {
             shape: self.shape(&inner, &mut Vec::new()),
             ty: inner.clone(),
             query: false,
+            strict: is_strict(e),
         };
         self.filled.insert(e.id, filled);
         Ok(self.result_type(inner))
@@ -6187,6 +6227,7 @@ impl Checker {
                 shape: self.shape(&ty, &mut Vec::new()),
                 ty: ty.clone(),
                 query: name != "validated",
+                strict: false,
             },
         );
         Ok(self.result_type(ty))
@@ -6195,8 +6236,10 @@ impl Checker {
     /// The type `t` in the short form that `Filler` (std/http.bx) reads:
     /// `{!city s~page i!tags [s!note ?s}`. One letter per kind; a field has
     /// `~` before its name when it has a default value, `!` when not. An enum
-    /// is `e32["a","b","must be one of a, b"]` (enums.rs).
-    /// `inside`: the types around it; one of them again is `x`.
+    /// is `e32["a","b","must be one of a, b"]` (enums.rs). `m` is a Map with
+    /// texts for its keys, `n` one with numbers.
+    /// `inside`: the types around it, the outermost first; the second of them
+    /// again is `r1.`.
     fn shape(&self, t: &Type, inside: &mut Vec<usize>) -> String {
         match t {
             Type::Str => "s".into(),
@@ -6205,11 +6248,17 @@ impl Checker {
             Type::Decimal => "d".into(),
             Type::Bool => "b".into(),
             Type::List(x) => format!("[{}", self.shape(x, inside)),
-            Type::Map(_, v) => format!("m{}", self.shape(v, inside)),
+            Type::Map(k, v) => {
+                let kind = if **k == Type::Int { 'n' } else { 'm' };
+                format!("{kind}{}", self.shape(v, inside))
+            }
             Type::Opt(x) => format!("?{}", self.shape(x, inside)),
             Type::Enum(eid) => crate::enums::shape(&self.enums[*eid].texts),
             Type::Struct(sid) if is_time_struct(&self.structs[*sid].name) => "t".into(),
-            Type::Struct(sid) if inside.contains(sid) => "x".into(),
+            Type::Struct(sid) if inside.contains(sid) => {
+                let at = inside.iter().position(|s| s == sid).unwrap_or(0);
+                format!("r{at}.")
+            }
             Type::Struct(sid) => {
                 inside.push(*sid);
                 let ty = &self.structs[*sid];
@@ -7861,10 +7910,13 @@ impl Checker {
                     {
                         no_named(args)?;
                         let table = builtin_table(&rt);
+                        // `text.find("é", 10)`: from there on.
+                        let from = name == "find" && args.len() == 2;
+                        let known = if from { "$find_from" } else { name.as_str() };
                         let (idx, m) = table
                             .iter()
                             .enumerate()
-                            .find(|(_, m)| m.name == name)
+                            .find(|(_, m)| m.name == known)
                             .unwrap();
                         if args.len() != m.params.len() {
                             return Err(Diag::new(
@@ -7964,6 +8016,7 @@ impl Checker {
                                     STR_METHODS
                                         .iter()
                                         .map(|m| m.name)
+                                        .filter(|n| !n.starts_with('$'))
                                         .collect::<Vec<_>>()
                                         .join(", ")
                                 ),
@@ -10581,6 +10634,13 @@ fn method_alias(t: &Type, name: &str) -> Option<&'static str> {
         "substr" | "substring" | "Substring" => &["slice"],
         "includes" | "Contains" | "str_contains" => &["contains"],
         "indexOf" | "index" | "strpos" | "IndexOf" => &["find"],
+        "lastIndexOf" | "rindex" | "strrpos" | "LastIndex" | "rfind" | "find_from" => {
+            if name == "find_from" {
+                &["find"]
+            } else {
+                &["find_last"]
+            }
+        }
         "startsWith" | "startswith" | "StartsWith" | "str_starts_with" => &["starts_with"],
         "endsWith" | "endswith" | "EndsWith" | "str_ends_with" => &["ends_with"],
         "replaceAll" | "str_replace" | "Replace" => &["replace"],

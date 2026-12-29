@@ -6,6 +6,9 @@
 // the signal's number into a pipe per listener; a BinX process waits on
 // that pipe like on a socket, so a signal arrives as an ordinary message.
 //
+// When everybody who listened has been stopped, a signal ends the program
+// again, as if nobody had asked.
+//
 // A second SIGTERM or SIGINT always stops the program at once, so a
 // shutdown that hangs never traps anyone.
 
@@ -18,6 +21,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 int64_t bx_fd_wait(int64_t fd, int64_t dir);
@@ -34,13 +38,36 @@ static int sig_bit(int signo) {
     return signo == SIGHUP ? SIG_HUP : signo == SIGINT ? SIG_INT : signo == SIGTERM ? SIG_TERM : 0;
 }
 
-// Filled before the handler can see them (count is published last).
-static int listener_fd[MAX_LISTENERS];
-static int listener_mask[MAX_LISTENERS];
-static _Atomic int listeners;
-static _Atomic int stops; // SIGINT/SIGTERM received so far
+// One place for each listener: what it wants, the pipe's end to write to, and
+// the handle of the end it reads. The process that asked owns that one, so it
+// closes when the process is stopped or crashes: then the place is free again.
+typedef struct {
+    _Atomic int mask; // 0: nobody's yet
+    _Atomic int fd;
+    _Atomic int64_t reader;
+} Listener;
+
+static Listener listener[MAX_LISTENERS];
+static _Atomic int listeners; // places used so far; the handler looks at these
+static _Atomic int stops;     // SIGINT/SIGTERM received so far
 static pthread_mutex_t sig_lock = PTHREAD_MUTEX_INITIALIZER;
 static int installed; // signals with our handler (bits)
+
+// One byte for a listener: 0 when it has just closed. (Its SIGPIPE is blocked
+// while the handler runs. macOS sends that to the whole program, so there the
+// pipe itself doesn't give it.)
+static int tell(int fd, int signo) {
+    unsigned char c = (unsigned char)signo;
+    if (write(fd, &c, 1) >= 0 || errno != EPIPE) return 1;
+#ifdef __linux__
+    sigset_t pipe_only;
+    struct timespec now = {0, 0};
+    sigemptyset(&pipe_only);
+    sigaddset(&pipe_only, SIGPIPE);
+    sigtimedwait(&pipe_only, NULL, &now);
+#endif
+    return 0;
+}
 
 static void on_signal(int signo) {
     int saved = errno;
@@ -53,13 +80,17 @@ static void on_signal(int signo) {
         bx_cov_flush();
         _exit(128 + signo);
     }
-    unsigned char c = (unsigned char)signo;
-    int n = atomic_load(&listeners);
+    int n = atomic_load(&listeners), heard = 0;
     for (int i = 0; i < n; i++)
-        if (listener_mask[i] & bit) {
-            ssize_t w = write(listener_fd[i], &c, 1);
-            (void)w;
-        }
+        if ((atomic_load(&listener[i].mask) & bit) && bx_fd_of(atomic_load(&listener[i].reader)) >= 0)
+            heard |= tell(atomic_load(&listener[i].fd), signo);
+    if (!heard) {
+        // Everybody who listened has ended: what it does to any program.
+        bx_io_restore();
+        bx_cov_flush();
+        signal(signo, SIG_DFL);
+        raise(signo);
+    }
     errno = saved;
 }
 
@@ -72,17 +103,38 @@ int64_t bx_os_sig_listen(int64_t mask) {
         fcntl(p[i], F_SETFL, fcntl(p[i], F_GETFL) | O_NONBLOCK);
         fcntl(p[i], F_SETFD, FD_CLOEXEC);
     }
+#ifdef F_SETNOSIGPIPE
+    fcntl(p[1], F_SETNOSIGPIPE, 1);
+#endif
     pthread_mutex_lock(&sig_lock);
-    int n = atomic_load(&listeners);
-    if (n == MAX_LISTENERS) {
+    int n = atomic_load(&listeners), at = 0;
+    while (at < n && bx_fd_of(atomic_load(&listener[at].reader)) >= 0) at++;
+    if (at == MAX_LISTENERS) {
         pthread_mutex_unlock(&sig_lock);
         close(p[0]);
         close(p[1]);
         return -1;
     }
-    listener_fd[n] = p[1];
-    listener_mask[n] = (int)mask;
-    atomic_store(&listeners, n + 1);
+    bx_fd_register(p[0]);
+    bx_fd_quiet(p[0]); // waiting for a signal isn't waiting on the network
+    int64_t h = bx_fd_handle(p[0]);
+    Listener *l = &listener[at];
+    if (at < n) {
+        // The same number for the new pipe: a handler that runs right now may
+        // have read it already.
+        atomic_store(&l->mask, 0);
+        dup2(p[1], atomic_load(&l->fd));
+        fcntl(atomic_load(&l->fd), F_SETFD, FD_CLOEXEC);
+#ifdef F_SETNOSIGPIPE
+        fcntl(atomic_load(&l->fd), F_SETNOSIGPIPE, 1);
+#endif
+        close(p[1]);
+    } else {
+        atomic_store(&l->fd, p[1]);
+    }
+    atomic_store(&l->reader, h);
+    atomic_store(&l->mask, (int)mask);
+    if (at == n) atomic_store(&listeners, n + 1);
     static const int SIGS[3] = {SIGHUP, SIGINT, SIGTERM};
     for (int i = 0; i < 3; i++) {
         int bit = sig_bit(SIGS[i]);
@@ -92,21 +144,21 @@ int64_t bx_os_sig_listen(int64_t mask) {
             sa.sa_handler = on_signal;
             sa.sa_flags = SA_RESTART | SA_ONSTACK; // see bx_alt_stack
             sigemptyset(&sa.sa_mask);
+            sigaddset(&sa.sa_mask, SIGPIPE); // see tell
             sigaction(SIGS[i], &sa, NULL);
             installed |= bit;
         }
     }
     pthread_mutex_unlock(&sig_lock);
-    bx_fd_register(p[0]);
-    bx_fd_quiet(p[0]); // waiting for a signal isn't waiting on the network
-    return bx_fd_handle(p[0]);
+    return h;
 }
 
 // The next signal's number from a listener's pipe; -1 when the caller must
-// park and retry (bx_io_wait_needed() says so).
+// park and retry (bx_io_wait_needed() says so); 0 when it's closed, since the
+// process that asked for it was stopped: no signal will come.
 int64_t bx_os_sig_next(int64_t h) {
     int64_t fd = bx_fd_of(h);
-    if (fd < 0) return 0; // closed: no signal will come
+    if (fd < 0) return 0;
     for (;;) {
         unsigned char c;
         ssize_t n = read((int)fd, &c, 1);

@@ -8,7 +8,7 @@ after: the text isn't valid JSON: line 1, column 32 {}
 empty: the text isn't valid JSON: line 1, column 1 {}
 too big: lines.0.boxes is too big {"lines.0.boxes":"is too big"}
 too small: lines.0.boxes is too small {"lines.0.boxes":"is too small"}
-deep: the text isn't valid JSON: line 1, column 201 {}
+deep: the JSON is nested more than 200 levels deep {}
 by hand: lines is required {"lines":"required"}
 caught: lines is required
 Laval

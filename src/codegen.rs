@@ -1891,6 +1891,12 @@ impl<'a> Gen<'a> {
         let mut code = String::new();
         if looks != 0 {
             code += &self.entrance(f, looks, Way::PassOn);
+            // `c.count(words)` that changes `c`: `c` is handed over, and the
+            // answer still comes in two registers.
+            let answers = f.method.as_ref().is_some_and(|m| m.answers);
+            if answers && self.bares.contains(&sym) {
+                code += &self.entrance(f, looks, Way::PassOnBare);
+            }
         }
         if self.bares.contains(&sym) {
             code += &self.entrance(f, looks, Way::Boxed);
@@ -2039,7 +2045,7 @@ impl<'a> Gen<'a> {
     }
 
     /// One of the entrances of `f`, whose caller keeps the arguments in
-    /// `looks` (except for `Way::PassOn`).
+    /// `looks` (except for those that pass on).
     ///
     /// One that turns out to call nothing, and to hold nothing it has to let
     /// go of, is written a second time without a frame: no look at the
@@ -2118,7 +2124,7 @@ impl<'a> Gen<'a> {
 
         let owned = |(i, p): (usize, &Param)| match way {
             Way::Boxed => false, // passed on as they came
-            _ => param_is_ref(&p.ty) && (looks >> i & 1 != 0) == (way == Way::PassOn),
+            _ => param_is_ref(&p.ty) && (looks >> i & 1 != 0) == way.passes_on(),
         };
         let param_types: Vec<bool> = f.params.iter().enumerate().map(owned).collect();
         for (i, p) in f.params.iter().enumerate() {
@@ -2148,6 +2154,8 @@ impl<'a> Gen<'a> {
         self.bare_ends.clear();
         if bare && way == Way::Body {
             bare_ends(self.chk, &f.body, &mut self.bare_ends);
+        }
+        if bare && matches!(way, Way::Body | Way::PassOnBare) {
             self.bare_flag = Some(self.new_slot(false));
         }
         let among = |sym: &str| match looks {
@@ -2160,12 +2168,15 @@ impl<'a> Gen<'a> {
                 self.slot_op("ldr", &format!("x{i}"), slot);
             }
             let to = match way {
-                Way::Boxed => bared(&among(&sym)),
+                Way::Boxed | Way::PassOnBare => bared(&among(&sym)),
                 _ => looking(&sym),
             };
             self.emit(format!("bl {to}"));
             let site = self.call_site();
             self.body.push_str(&site);
+            if let (Way::PassOnBare, Some(flag)) = (way, self.bare_flag) {
+                self.slot_op("str", "x1", flag);
+            }
             if way == Way::Boxed {
                 let missing = self.label("miss");
                 self.emit(format!("cbz x1, {missing}"));
@@ -2260,10 +2271,11 @@ impl<'a> Gen<'a> {
             }
             t
         };
-        let look = looks != 0 && way != Way::PassOn;
-        let bare = bare && way == Way::Body;
+        let look = looks != 0 && !way.passes_on();
+        let bare = bare && matches!(way, Way::Body | Way::PassOnBare);
         let sym = match way {
             Way::PassOn => sym,
+            Way::PassOnBare => bared(&sym),
             _ if bare => bared(&among(&sym)),
             _ => among(&sym),
         };
@@ -4140,7 +4152,11 @@ impl<'a> Gen<'a> {
                     self.emit(format!("ldr x0, [sp, #{}]", 16 * given.len()));
                     self.load_addr("x1", &desc);
                     self.defaults_args(&defaults, "x2", "x3");
-                    self.call("bx_json_decode");
+                    self.call(if crate::check::is_strict(e) {
+                        "bx_json_decode_strict"
+                    } else {
+                        "bx_json_decode"
+                    });
                     for o in given.into_iter().rev() {
                         self.drop_base(o);
                     }
@@ -6404,8 +6420,16 @@ enum Way {
     Body,
     /// Owns every argument, and keeps those that the code only looks at.
     PassOn,
+    /// The same, for the answer in two registers.
+    PassOnBare,
     /// Puts the answer of `sym$bare` in a box.
     Boxed,
+}
+
+impl Way {
+    fn passes_on(self) -> bool {
+        matches!(self, Way::PassOn | Way::PassOnBare)
+    }
 }
 
 /// The entrance of `sym` that answers in two registers.

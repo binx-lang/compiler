@@ -37,6 +37,8 @@ If you write PHP, you already know most of BinX. This page shows the PHP you'd w
 | `trim($s)` | `s.trim()` |
 | `explode(",", $s)` | `s.split(",")` |
 | `str_contains($s, "real")` | `s.contains("real")` |
+| `strpos($s, "real")`, `strpos($s, "real", 10)` | `s.find("real")`, `s.find("real", 10)`: an `Int?`, `none` where PHP gives `false` |
+| `strrpos($s, ".")` | `s.find_last(".")` |
 | `str_replace("Mont", "Belle", $s)` | `s.replace("Mont", "Belle")` |
 | `(int) "42"` | `"42".to_int() ?? 0` (`to_int` gives `none` if it isn't a number) |
 
@@ -293,7 +295,7 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `use App\Services\Billing as B;` | `import billing as b`, then `b.charge(...)` |
 | `use function App\Helpers\money_format;` | `import helpers.{money_format}`, then `money_format(...)` |
 | `json_encode($user)` | `json.encode(user)` (after `import json`) |
-| `json_decode($text)` | `let a: Address = json.decode(text)`: an error names the wrong fields if the text doesn't match the type (`Address?` gives `none` instead) |
+| `json_decode($text)` | `let a: Address = json.decode(text)`: an error names the wrong fields if the text doesn't match the type (`Address?` gives `none` instead). `json.decode_strict` also refuses names the type doesn't have |
 | `composer require vendor/package` | `binx add github.com/vendor/package`, which also asks before a package may use the network, files... (see [packages](packages.md#permissions-what-a-package-can-reach)) |
 | `composer outdated` / `composer why vendor/package` / `composer show --tree` | `binx outdated` / `binx why package` / `binx deps` |
 | `composer audit` | `binx audit` (see [`binx audit`](cli.md#binx-audit)) |

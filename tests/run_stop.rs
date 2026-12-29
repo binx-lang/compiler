@@ -169,3 +169,130 @@ fn a_killed_binx_leaves_nothing_running() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Builds `code` and starts it by `sh -c "<before> exec ./main"`, then waits
+/// until it has written the file `ready`.
+fn started(name: &str, code: &str, before: &str) -> (std::path::PathBuf, std::process::Child) {
+    let dir = std::env::temp_dir().join(format!("binx-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("main.bx"), code).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "main.bx", "-o", "main"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let program = Command::new("sh")
+        .args(["-c", &format!("{before} exec ./main")])
+        .current_dir(&dir)
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while !dir.join("ready").exists() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the program never got ready"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (dir, program)
+}
+
+/// The process that listened for signals was stopped: the first TERM ends the
+/// program, as if nobody had ever listened. It was taken and forgotten.
+#[test]
+fn a_term_that_nobody_hears_ends_the_program() {
+    use std::os::unix::process::ExitStatusExt;
+    let (dir, mut program) = started(
+        "nobody-hears",
+        r#"import fs
+import os
+import process
+import time
+
+fn listen(ready: Channel[Bool]) {
+  let stop = os.signals()
+  ready.send(true)
+  let _ = stop.receive()
+}
+
+fn main() -> ! {
+  let ready: Channel[Bool] = channel()
+  let p = spawn listen(ready)
+  let _ = ready.receive()
+  p.stop()
+  let _ = p.wait()
+  time.sleep(100)
+  fs.write("ready", "")?
+  time.sleep(20_000)
+}
+"#,
+        "",
+    );
+    Command::new("kill")
+        .args(["-TERM", &program.id().to_string()])
+        .status()
+        .unwrap();
+    let start = Instant::now();
+    let status = program.wait().unwrap();
+    assert_eq!(status.signal(), Some(15), "{status:?}");
+    assert!(start.elapsed() < Duration::from_secs(10));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A server without room for one more connection (too many open files) waits a
+/// little for some to close. It asked again and again, with a core of its own.
+/// (On Linux: macOS drops the connections that it has no room for.)
+#[test]
+fn a_server_without_room_does_not_keep_a_core_busy() {
+    let (dir, mut program) = started(
+        "no-room",
+        r#"import fs
+import http
+import net
+import os
+import time
+
+fn main() -> ! {
+  let web = net.listen(0) ?? panic("no port")
+  // The clients are here too: they come first, and take all that the program
+  // may open. Then a little is free again, for the server and two of them.
+  var clients: List[net.Conn] = []
+  while clients.len() < 200 {
+    match net.connect("127.0.0.1", web.port) {
+      ok(c) -> clients.push(c)
+      err(_) -> break
+    }
+  }
+  for i in 0..4 {
+    clients[i].close()
+  }
+  spawn http.serve_on(web, 0, fn(_r) => http.text("hello"), http.Graceful(1), http.start_plain)
+  time.sleep(200)
+  let before = os.usage()
+  time.sleep(1000)
+  let after = os.usage()
+  let ms = (after.cpu_user_ns + after.cpu_system_ns - before.cpu_user_ns - before.cpu_system_ns) / 1_000_000
+  for c in clients {
+    c.close()
+  }
+  time.sleep(300)
+  let page = http.get("http://127.0.0.1:{web.port}/")?.body
+  fs.write("ready", "{clients.len() < 200} {ms} {page}")?
+}
+"#,
+        "ulimit -n 64;",
+    );
+    assert!(program.wait().unwrap().success());
+    let said = fs::read_to_string(dir.join("ready")).unwrap();
+    let parts: Vec<&str> = said.split(' ').collect();
+    assert_eq!((parts[0], parts[2]), ("true", "hello"), "{said}");
+    let ms: u32 = parts[1].parse().unwrap();
+    assert!(ms < 300, "{ms} ms of work in a second of waiting");
+    let _ = fs::remove_dir_all(&dir);
+}

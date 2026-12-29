@@ -1,0 +1,67 @@
+// native
+/*
+  A process that runs a web server, or listens for signals, can be stopped: the program,
+  its other servers and whoever has the channel go on. Its signals were read as a signal
+  number 0 that never ended: an immediate server took it for the end of the program, a
+  graceful one stopped every server, and a channel got it over and over, until the memory
+  was full.
+*/
+
+import http
+import net
+import os
+import process
+import time
+
+fn page(port: Int) -> String {
+  // A connection of its own: one that is open already outlives its server.
+  match http.request().with_headers({"Connection": "close"}).get("http://127.0.0.1:{port}/") {
+    ok(r) -> r.body
+    err(_) -> "no answer"
+  }
+}
+
+fn main() {
+  let kept = net.listen(0) ?? panic("no port")
+  spawn http.serve_on(kept, 0, fn(_r) => http.text("the other one"), http.Graceful(1), http.start_plain)
+
+  // More times than a program may listen for signals at once (32).
+  for i in 0..40 {
+    let how = i % 2 == 0 ? http.Immediate : http.Graceful(1)
+    let web = net.listen(0) ?? panic("no port")
+    let p = spawn http.serve_on(web, 0, fn(_r) => http.text("hello"), how, http.start_plain)
+    if page(web.port) != "hello" {
+      print("server {i} doesn't answer")
+    }
+    p.stop()
+    let _ = p.wait()
+    web.close_listener()
+  }
+  time.sleep(100)
+  print(page(kept.port))
+
+  // Somebody else has the channel: it ends.
+  let give: Channel[Channel[String]] = channel()
+  let asking = spawn listen(give)
+  let stop = give.receive() ?? panic("nothing")
+  asking.stop()
+  match stop.receive() {
+    some(s) -> print("a signal that nobody sent: {s}")
+    none -> print("closed")
+  }
+
+  // A listener closed under its server: that one ends too, and doesn't keep a core busy.
+  let web = net.listen(0) ?? panic("no port")
+  let p = spawn http.serve_on(web, 0, fn(_r) => http.text("hello"), http.Graceful(1), http.start_plain)
+  print(page(web.port))
+  web.close_listener()
+  match p.wait_within(3000) {
+    some(_) -> print("ended")
+    none -> print("still running")
+  }
+}
+
+fn listen(give: Channel[Channel[String]]) {
+  give.send(os.signals())
+  time.sleep(60_000)
+}
