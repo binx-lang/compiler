@@ -2569,7 +2569,7 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     need += YIELD_ROOM;
     size_t used = (size_t)(p->stack_hi - sp);
     size_t size = (size_t)(p->stack_hi - p->stack_lo) * 2;
-    while (size < used + (size_t)need + RED_ZONE + 256) size *= 2;
+    while (size < used + (size_t)need + RED_ZONE) size *= 2;
     if (size > MAX_STACK) bx_panic_msg("stack overflow (is there a function that calls itself forever?)");
     char *lo = bx_alloc(size);
     char *hi = lo + size;
