@@ -4602,6 +4602,8 @@ impl<'a> Gen<'a> {
                 | Callee::ChanNamed(_)
                 | Callee::ListFilled
                 | Callee::ListSortWith
+                | Callee::ListMap
+                | Callee::ListFilter
                 | Callee::StrFromBytes
                 | Callee::BytesFromList
                 | Callee::MakeError { .. }

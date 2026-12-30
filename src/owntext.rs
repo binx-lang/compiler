@@ -232,6 +232,8 @@ struct Body<'a, 'b> {
     changed: bool,
     /// Inside a closure `return` is the closure's.
     closures: usize,
+    /// Where the texts that the closure being read returns early are from.
+    early: From,
     /// Looking for mistakes, now that the variables are known.
     look: bool,
     /// The text's pieces that were from somewhere, to point at the one.
@@ -262,6 +264,7 @@ impl<'a, 'b> Body<'a, 'b> {
             given: 0,
             changed: false,
             closures: 0,
+            early: 0,
             look: false,
             pieces: HashSet::new(),
             wrong: None,
@@ -354,6 +357,8 @@ impl<'a, 'b> Body<'a, 'b> {
                 let from = self.expr(v);
                 if self.closures == 0 {
                     self.given |= from;
+                } else {
+                    self.early |= from;
                 }
             }
             StmtKind::Break | StmtKind::Continue | StmtKind::Return(None) => {}
@@ -472,14 +477,7 @@ impl<'a, 'b> Body<'a, 'b> {
             ExprKind::Call { args, .. } => self.call(e, None, args),
             ExprKind::Method { recv, args, .. } => self.call(e, Some(recv), args),
             ExprKind::Closure { params, body, .. } => {
-                let outside = self.scope.len();
-                for p in params {
-                    self.declare(&p.name, p.span, OUTSIDE);
-                }
-                self.closures += 1;
-                self.block(body);
-                self.scope.truncate(outside);
-                self.closures -= 1;
+                self.closure(params, body, OUTSIDE);
                 OUTSIDE
             }
             ExprKind::Spawn(x) | ExprKind::AsFunc(x, _) => {
@@ -497,6 +495,22 @@ impl<'a, 'b> Body<'a, 'b> {
         }
     }
 
+    /// A closure's body, whose parameters have text from `from`: where the
+    /// text of its last line, and of each `return`, is from.
+    fn closure(&mut self, params: &[ClosureParam], body: &Block, from: From) -> From {
+        let outside = self.scope.len();
+        for p in params {
+            self.declare(&p.name, p.span, from);
+        }
+        self.closures += 1;
+        let around = std::mem::take(&mut self.early);
+        let made = self.block(body) | self.early;
+        self.early = around;
+        self.scope.truncate(outside);
+        self.closures -= 1;
+        made
+    }
+
     fn call(&mut self, e: &Expr, recv: Option<&Expr>, args: &[Arg]) -> From {
         let callee = self.own.checked.callees[e.id].clone();
         // (`http.html(x)`: the receiver is a module's name, not a value.)
@@ -505,6 +519,18 @@ impl<'a, 'b> Body<'a, 'b> {
             (Some(Callee::Ctor(_)), _) => None,
             (_, Some(r)) => Some((r, self.expr(r))),
         };
+        // `cols.filter(...)` has the list's own texts, and `cols.map(...)` what
+        // its function makes of them.
+        if let (Some(which @ (Callee::ListMap | Callee::ListFilter)), Some((_, from))) =
+            (&callee, on)
+        {
+            let made = match &args[0].value.kind {
+                ExprKind::Closure { params, body, .. } => self.closure(params, body, from),
+                _ => self.expr(&args[0].value),
+            };
+            let keeps = matches!(which, Callee::ListFilter);
+            return if keeps { from } else { made };
+        }
         let froms: Vec<From> = args.iter().map(|a| self.expr(&a.value)).collect();
         let mut all = froms.iter().fold(on.map_or(0, |(_, f)| f), |a, f| a | f);
         // Text made of numbers: `Bytes.from_list(codes)`, `out.push(b.byte(i))`.

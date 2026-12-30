@@ -2,6 +2,8 @@
 //!
 //!   xs.sort_by(key)       the runtime sorts, by a list of keys made here
 //!   xs.sort_with(before)  a merge sort that calls `before`
+//!   xs.map(change), xs.filter(keep)
+//!                         a loop that calls the function for each item
 //!   xs.contains(v), xs.find(v), a == b
 //!                         for types, enums, lists and Maps: compared field
 //!                         by field, item by item
@@ -39,8 +41,13 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
         next_id: *next_id,
     };
     let mut changed = false;
-    // What the functions given to `sort_with` do.
-    let uses = |c: &Option<Callee>| matches!(c, Some(Callee::ListSortWith));
+    // What the functions given to `sort_with`, `map` and `filter` do.
+    let uses = |c: &Option<Callee>| {
+        matches!(
+            c,
+            Some(Callee::ListSortWith | Callee::ListMap | Callee::ListFilter)
+        )
+    };
     let bodies: Bodies = if chk.callees.iter().any(uses) {
         let of = |f: &Func| {
             let what = (f.module.clone(), f.params.clone(), f.body.clone());
@@ -72,7 +79,7 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
             }
         });
         each_expr_in_mut(&mut f.body, &mut |e| {
-            changed |= made.rewrite(e);
+            changed |= made.rewrite(e, &bodies);
         });
     }
     *next_id = made.next_id;
@@ -89,7 +96,7 @@ struct Made<'a> {
 }
 
 impl Made<'_> {
-    fn rewrite(&mut self, e: &mut Expr) -> bool {
+    fn rewrite(&mut self, e: &mut Expr, bodies: &Bodies) -> bool {
         let span = e.span;
         if let Some(t) = self.chk.deep_eqs.get(&e.id) {
             let ExprKind::Binary(op, l, r) = std::mem::replace(&mut e.kind, ExprKind::None) else {
@@ -112,6 +119,29 @@ impl Made<'_> {
                 ExprKind::Unary(UnOp::Not, Box::new(call))
             } else {
                 call.kind
+            };
+            e.id = self.id();
+            return true;
+        }
+        if let Some(Some(which @ (Callee::ListMap | Callee::ListFilter))) =
+            self.chk.callees.get(e.id)
+        {
+            let keeps = matches!(which, Callee::ListFilter);
+            let ExprKind::Method { recv, args, .. } = &mut e.kind else {
+                return false;
+            };
+            let types = [
+                self.chk.types[recv.id].clone(),
+                self.chk.types[args[0].value.id].clone(),
+                self.chk.types[e.id].clone(),
+            ];
+            let (xs, f) = ((**recv).clone(), args.remove(0).value);
+            e.kind = match self.each_inside(keeps, &types, &xs, &f, bodies, span) {
+                Some(call) => call.kind,
+                None => {
+                    let name = self.each(keeps, types, span);
+                    self.call(name, vec![xs, f], span).kind
+                }
             };
             e.id = self.id();
             return true;
@@ -187,7 +217,7 @@ impl Made<'_> {
 
     /// The name of the function that does `what` for `types`, and whether
     /// it's new (its code must be added).
-    fn name(&mut self, what: &'static str, types: &[Type]) -> (String, bool) {
+    fn name(&mut self, what: &str, types: &[Type]) -> (String, bool) {
         let n = self.names.len();
         let key = (what.to_string(), types.to_vec());
         if let Some(known) = self.names.get(&key) {
@@ -330,6 +360,146 @@ impl Made<'_> {
         name
     }
 
+    // ------------------------------------------------------ map and filter
+
+    /// `xs.map(call)` or `xs.filter(call)`: the list, the function and what
+    /// comes back, which is a result when the function can fail. Then its
+    /// first failure leaves the loop, and comes out.
+    fn each(&mut self, keeps: bool, types: [Type; 3], span: Span) -> String {
+        let what = if keeps { "filter" } else { "map" };
+        let (name, new) = self.name(what, &types);
+        if new {
+            // Of a `List[Int]!`, the list. (With a `?`: those that need none
+            // in your code got it before this.)
+            let (list, call) = match &types[2] {
+                Type::Enum(eid) => (self.chk.result_inner[eid].clone(), "call(x)?"),
+                list => (list.clone(), "call(x)"),
+            };
+            let one = if keeps {
+                "if it { out.push(x) }"
+            } else {
+                "out.push(it)"
+            };
+            let body =
+                format!("var out: TY3 = []\nfor x in xs {{\nlet it = {call}\n{one}\n}}\nout");
+            let [xs, function, gives] = types;
+            let types = [xs, function, gives, list];
+            self.add(&name, "xs: TY0, call: TY1", "TY2", &body, &types, span);
+        }
+        name
+    }
+
+    /// The same, with the function's code in the loop, so that it costs what
+    /// the loop written by hand does. For a function of one expression that
+    /// can't fail, which is nearly all of them.
+    fn each_inside(
+        &mut self,
+        keeps: bool,
+        types: &[Type; 3],
+        xs: &Expr,
+        f: &Expr,
+        bodies: &Bodies,
+        span: Span,
+    ) -> Option<Expr> {
+        let (body, copies) = body_of(f, bodies);
+        let (function, (module, params, body)) = body?;
+        let (reads, rest) = after_copies(body, copies.is_some());
+        let [Stmt {
+            kind: StmtKind::Expr(value) | StmtKind::Return(Some(value)),
+            ..
+        }] = rest
+        else {
+            return None;
+        };
+        let Type::Func(_, gives) = &types[1] else {
+            return None;
+        };
+        if matches!(&**gives, Type::Enum(eid) if self.chk.result_inner.contains_key(eid))
+            || leaves(value)
+        {
+            return None;
+        }
+        // (Named before its code is made: a function that maps itself over a
+        // list calls what is being made here.)
+        let what = format!("{} {function}", if keeps { "filter" } else { "map" });
+        let (name, new) = self.name(&what, types);
+        if new {
+            let code = self.inside(value, bodies);
+            self.add_each(keeps, &name, types, gives, code, params, reads, span);
+            let made = self.funcs.last_mut().expect("just added");
+            // It lives in the function's module, whose names it uses.
+            made.module = module.clone();
+            made.params.extend(copies.and(params.get(1)).cloned());
+        }
+        let name = if module.is_empty() {
+            name
+        } else {
+            format!("{module}.{name}")
+        };
+        let mut args = vec![xs.clone()];
+        args.extend(copies.cloned());
+        Some(self.call(name, args, span))
+    }
+
+    /// A copy of `value`, with the list tools in it translated.
+    fn inside(&mut self, value: &Expr, bodies: &Bodies) -> Expr {
+        let span = value.span;
+        let mut block = vec![Stmt {
+            kind: StmtKind::Expr(value.clone()),
+            span,
+        }];
+        each_expr_in_mut(&mut block, &mut |e| {
+            self.rewrite(e, bodies);
+        });
+        match block.pop().map(|s| s.kind) {
+            Some(StmtKind::Expr(e)) => e,
+            _ => unreachable!("put there above"),
+        }
+    }
+
+    /// The function `name`: a loop with `value` in it, worked out from the
+    /// item that the function given calls `params[0]`.
+    #[allow(clippy::too_many_arguments)]
+    fn add_each(
+        &mut self,
+        keeps: bool,
+        name: &str,
+        types: &[Type; 3],
+        gives: &Type,
+        value: Expr,
+        params: &[Param],
+        reads: &[Stmt],
+        span: Span,
+    ) {
+        let one = if keeps {
+            format!("if it {{ {OUT}.push({ITEM}0) }}")
+        } else {
+            format!("{OUT}.push(it)")
+        };
+        let code = format!(
+            "var {OUT}: TY1 = []\nfor {ITEM}0 in {XS} {{\nlet it: TY2 = {KEY}0\n{one}\n}}\n{OUT}"
+        );
+        let used = [types[0].clone(), types[2].clone(), gives.clone()];
+        self.add(name, &format!("{XS}: TY0"), "TY1", &code, &used, span);
+        let made = self.funcs.last_mut().expect("just added");
+        made.body.splice(0..0, reads.iter().cloned());
+        let item = &params[0].name;
+        each_block_mut(&mut made.body, true, &mut |b| {
+            for s in b.iter_mut() {
+                if let StmtKind::For { var, .. } = &mut s.kind {
+                    if var.starts_with(ITEM) {
+                        *var = item.clone();
+                    }
+                }
+            }
+        });
+        each_expr_in_mut(&mut made.body, &mut |e| match &mut e.kind {
+            ExprKind::Var(n) if n.starts_with(KEY) => *e = value.clone(),
+            ExprKind::Var(n) if n.starts_with(ITEM) => *n = item.clone(),
+            _ => {}
+        });
+    }
+
     // ------------------------------------------------------------ sorting
 
     /// The keys of a list, for `sort_by`: `key` is called once per item.
@@ -359,28 +529,9 @@ impl Made<'_> {
             self.chk.types[xs.id].clone(),
             self.chk.types[before.id].clone(),
         ];
-        // A closure that copied something: the struct with the copies.
-        let (named, copies) = match &before.kind {
-            ExprKind::Var(n) => (Some(n), None),
-            ExprKind::AsFunc(made, _) => match &made.kind {
-                ExprKind::Call { name, .. } => {
-                    (name.strip_suffix("$env").map(|_| name), Some(made))
-                }
-                _ => (None, None),
-            },
-            _ => (None, None),
-        };
-        let body = named
-            .map(|n| n.strip_suffix("$env").unwrap_or(n))
-            .and_then(|n| bodies.get(n));
-        if let Some((module, params, body)) = body {
-            // Its first lines read the copies back.
-            let n = if copies.is_some() {
-                body.iter().take_while(|s| reads_copy(s)).count()
-            } else {
-                0
-            };
-            let (reads, rest) = body.split_at(n);
+        let (body, copies) = body_of(&before, bodies);
+        if let Some((_, (module, params, body))) = body {
+            let (reads, rest) = after_copies(body, copies.is_some());
             let names: Vec<String> = params.iter().take(2).map(|p| p.name.clone()).collect();
             if let Some(keys) = order_keys(self.chk, &names, rest) {
                 let env = copies.and(params.get(2)).cloned();
@@ -392,7 +543,7 @@ impl Made<'_> {
                     name = format!("{module}.{name}");
                 }
                 let mut args = vec![xs];
-                args.extend(copies.map(|c| (**c).clone()));
+                args.extend(copies.cloned());
                 return self.call(name, args, span);
             }
         }
@@ -646,7 +797,8 @@ const KEY: &str = "hidden_key";
 const KEYS: &str = "hidden_all";
 
 /// Each function's module, parameters and body, by name.
-type Bodies = HashMap<String, (String, Vec<Param>, Block)>;
+type Bodies = HashMap<String, Body>;
+type Body = (String, Vec<Param>, Block);
 
 /// What a list is sorted by, worked out from one item.
 struct Key {
@@ -658,6 +810,51 @@ struct Key {
     down: bool,
     /// A Bool: false before true.
     flag: bool,
+}
+
+/// What the function value `f` does, when it's a function of the program or
+/// a closure, and for one that copied something, the struct with the copies.
+fn body_of<'b, 'f>(
+    f: &'f Expr,
+    bodies: &'b Bodies,
+) -> (Option<(&'f str, &'b Body)>, Option<&'f Expr>) {
+    let (named, copies) = match &f.kind {
+        ExprKind::Var(n) => (Some(n), None),
+        ExprKind::AsFunc(made, _) => match &made.kind {
+            ExprKind::Call { name, .. } => (name.strip_suffix("$env").map(|_| name), Some(&**made)),
+            _ => (None, None),
+        },
+        _ => (None, None),
+    };
+    let named = named.map(|n| n.strip_suffix("$env").unwrap_or(n));
+    (named.and_then(|n| Some((n, bodies.get(n)?))), copies)
+}
+
+/// The first lines of a closure's body, which read its copies back, and the
+/// rest.
+fn after_copies(body: &[Stmt], copied: bool) -> (&[Stmt], &[Stmt]) {
+    let n = if copied {
+        body.iter().take_while(|s| reads_copy(s)).count()
+    } else {
+        0
+    };
+    body.split_at(n)
+}
+
+/// Is there a `return` in `e`, or a `?` that leaves its function?
+fn leaves(e: &Expr) -> bool {
+    let mut found = false;
+    let mut block = vec![Stmt {
+        kind: StmtKind::Expr(e.clone()),
+        span: e.span,
+    }];
+    each_block_mut(&mut block, true, &mut |b| {
+        found |= b.iter().any(|s| matches!(s.kind, StmtKind::Return(_)));
+    });
+    each_expr_in_mut(&mut block, &mut |e| {
+        found |= matches!(e.kind, ExprKind::Try(_));
+    });
+    found
 }
 
 /// `let rate = $env.rate`, written by closures.rs.

@@ -329,6 +329,10 @@ pub enum Callee {
     /// `xs.sort_with(before)`: sorted by a function written in BinX
     /// (`lists::lower`).
     ListSortWith,
+    /// `xs.map(change)`: the results of a function (lists.rs).
+    ListMap,
+    /// `xs.filter(keep)`: the items for which a function says true.
+    ListFilter,
     /// `error(message)` or a failure kind like `NotFound(message)`: the
     /// `err` case of a result, holding an `Error`. `kind` is the struct of
     /// the `Failure` case; `fields` says a second argument gives the
@@ -8054,6 +8058,10 @@ impl Checker {
                         self.edited_list(recv, name)?;
                         self.list_order(e, name, &item, args)?
                     }
+                    ("map" | "filter", Type::List(item)) => {
+                        let item = (**item).clone();
+                        self.list_each(e, name, &item, args)?
+                    }
                     (_, Type::List(item))
                         if LIST_TOOLS.iter().any(|t| t.name == name)
                             && (**item == Type::Byte || !BYTE_TOOLS.contains(&name.as_str())) =>
@@ -8251,7 +8259,7 @@ impl Checker {
                                         .filter(|n| !n.starts_with('$'))
                                         .filter(|n| **item == Type::Byte || !BYTE_TOOLS.contains(n))
                                         .collect();
-                                    format!("List methods: len, push, {}, sort_by, sort_with, and join (for a List of String)", tools.join(", "))
+                                    format!("List methods: len, push, {}, sort_by, sort_with, map, filter, and join (for a List of String)", tools.join(", "))
                                 }
                                 Type::Map(..) => {
                                     "Map methods: len, has, remove, keys, values".to_string()
@@ -9722,7 +9730,7 @@ impl Checker {
         let own = is_builtin_method(t, name)
             || match t {
                 Type::List(_) => {
-                    matches!(name, "sort_by" | "sort_with")
+                    matches!(name, "sort_by" | "sort_with" | "map" | "filter")
                         || LIST_TOOLS.iter().any(|tool| tool.name == name)
                 }
                 Type::Chan(_) => matches!(
@@ -10283,6 +10291,80 @@ impl Checker {
             Callee::ListSortWith
         });
         Ok(Type::Unit)
+    }
+
+    /// `xs.map(change)`, a list of what `change` gives for each item, and
+    /// `xs.filter(keep)`, the items for which `keep` says true. When the
+    /// function can fail, so can the call: the first failure comes out.
+    fn list_each(&mut self, e: &Expr, name: &str, item: &Type, args: &[Arg]) -> R<Type> {
+        no_named(args)?;
+        let keeps = name == "filter";
+        let given = &read_as(item);
+        let what = self.tn(given);
+        let help = if keeps {
+            format!("give a function that says which items stay: `xs.filter(fn(x) => ...)`, where `x` is of type {what} and the answer is a Bool")
+        } else {
+            format!("give a function from an item to what takes its place: `xs.map(fn(x) => ...)`, where `x` is of type {what}")
+        };
+        if args.len() != 1 {
+            return Err(Diag::new(format!("`{name}` takes 1 function"), e.span).help(help));
+        }
+        let f = &args[0].value;
+        if let ExprKind::Closure { params, body, .. } = &f.kind {
+            if params.len() != 1 {
+                return Err(Diag::new(
+                    format!(
+                        "`{name}` gives its function 1 item at a time, but this one takes {}",
+                        params.len()
+                    ),
+                    f.span,
+                )
+                .help(help));
+            }
+            // `fn(x) => open(x)`: the answer may be a `Bool!`, as `open`'s.
+            let one = matches!(&body[..], [s] if matches!(s.kind, StmtKind::Expr(_)));
+            if keeps && !one {
+                let want = Type::Func(vec![given.clone()], Box::new(Type::Bool));
+                self.closure_want = Some(want);
+            } else {
+                self.closure_takes = Some(vec![given.clone()]);
+            }
+        }
+        let t = self.expr(f, true)?;
+        let gives = match &t {
+            Type::Func(ps, r) if ps[..] == [given.clone()] => Some((**r).clone()),
+            _ => None,
+        };
+        // What it gives when all goes well, and whether it can fail.
+        let (value, fails) = match &gives {
+            Some(r) => match self.result_of(r) {
+                Some(ok) => (Some(ok.clone()), true),
+                None => (Some(r.clone()), false),
+            },
+            None => (None, false),
+        };
+        let nothing = matches!(value, Some(Type::Unit | Type::Never));
+        let value = value.filter(|v| !nothing && (!keeps || *v == Type::Bool));
+        let Some(value) = value.filter(|v| !contains_never(v)) else {
+            let said = if nothing && !keeps {
+                "`map` makes a list of what its function gives, and this one gives nothing".into()
+            } else {
+                format!("`{name}` can't use this: it is {}", self.tn(&t))
+            };
+            let help = if nothing && !keeps {
+                "to do something with each item, write the loop: `for x in xs { ... }`".into()
+            } else {
+                help
+            };
+            return Err(Diag::new(said, f.span).help(help));
+        };
+        self.callees[e.id] = Some(if keeps {
+            Callee::ListFilter
+        } else {
+            Callee::ListMap
+        });
+        let list = Type::List(Box::new(if keeps { item.clone() } else { value }));
+        Ok(if fails { self.result_type(list) } else { list })
     }
 
     /// `List.filled(count, value)`: `count` copies of `value`, made in one
