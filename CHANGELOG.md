@@ -46,6 +46,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Repaired
 
+- **A program could keep one core busy for ever after a process that listened for signals was stopped.** The process that reads the signals for it (`os.signals()`, and a web server that closes gracefully) looked up its pipe once. If the pipe closed at the very moment it was about to wait, it tried again without end, and the channel never closed. Rare: it showed up once, on a very busy computer.
 - **Too many connections at once no longer end a server that uses `net` or `tls` by itself** ([docs](docs/stdlib.md#net-tcp-and-udp)). `listener.accept()` also gave `none` when the program had no room for one more connection, so a loop that stops at `none` stopped for good, for everybody. Now it waits until somebody leaves, and `none` only means that the listener is closed. `http.serve` was already right.
 - **A process waiting on a socket could be forgotten.** When several processes wait on one socket (receivers of one UDP port, or acceptors of one listener), one that was about to wait and saw something arrive could take another one's place off the list, and nobody woke that other one again, not even when the socket closed. Very rare in a normal program; the full tests under ThreadSanitizer found it.
 
