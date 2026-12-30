@@ -60,7 +60,7 @@ pub struct Project {
     /// `"build": {"profile": "rust"}`: the checks to turn off in your code,
     /// as another language does (see `PROFILES`).
     pub profile: Option<&'static str>,
-    /// `"build": {"top": true}`: programs `binx top` can connect to.
+    /// `"build": {"top": false}`: programs `binx top` can't look into.
     pub top: Option<bool>,
     /// `"permissions": {"postgres": ["network"]}`: what each package may
     /// use (src/permissions.rs). One it doesn't list may use nothing; None

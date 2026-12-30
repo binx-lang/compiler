@@ -34,7 +34,6 @@
 #include <unistd.h>
 
 extern const char bx_opt_sandbox[];
-extern const int64_t bx_opt_top;
 
 const char *bx_temp_start(void); // temp.c
 
@@ -609,12 +608,8 @@ void bx_sandbox_apply(void) {
         if (slash) *slash = 0;
         add_path(slash ? dir : ".", 1);
     }
-    // binx top's socket, when the program has one (runtime/sched.c).
-    if (bx_opt_top) {
-        char dir[64];
-        snprintf(dir, sizeof dir, "/tmp/binx-%u", (unsigned)getuid());
-        add_path(dir, 1); // to remove its socket at the end
-    }
+    // (Not binx top's folder, where its socket is, open by now: the sockets of
+    // the user's other programs are there too.)
     // A .env file where it runs: env.get reads it (std/env.bx).
     if (access(".env", F_OK) == 0) add_path(".env", 0);
     if (!getcwd(started_in, sizeof started_in)) started_in[0] = 0;

@@ -1,7 +1,7 @@
 //! `binx top`: the processes of a running BinX program, refreshed every
 //! second, like `htop` for one program.
 //!
-//! A program built with `binx build --with-top` (or started by `binx run`)
+//! A program that has run for a moment (0.15 s; one in a sandbox at once)
 //! listens on a socket in /tmp/binx-<user id>/, named after its pid, that
 //! only its user can open (runtime/sched.c, "binx top"). Each connection
 //! gets one snapshot as text: a few `key<TAB>value` lines, then one line per
@@ -86,13 +86,38 @@ fn parse(text: &str) -> Option<Snapshot> {
     ended.then_some(s)
 }
 
+/// The most that is read of what a program says about itself: some ten
+/// million processes.
+const MOST: u64 = 1 << 30;
+
 fn fetch(pid: i32) -> Option<Snapshot> {
-    let mut c = UnixStream::connect(dir().join(format!("{pid}.sock"))).ok()?;
+    let c = UnixStream::connect(dir().join(format!("{pid}.sock"))).ok()?;
     c.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    let _ = c.flush();
-    let mut text = String::new();
-    c.read_to_string(&mut text).ok()?;
-    parse(&text)
+    let mut text = Vec::new();
+    c.take(MOST).read_to_end(&mut text).ok()?;
+    parse(&harmless(&text))
+}
+
+/// What a program says goes to a terminal: only text, no commands for it
+/// (colors, the window's title, moving the cursor). The program could be one
+/// that somebody broke into.
+fn harmless(text: &[u8]) -> String {
+    let odd = |c: char| c.is_control() && c != '\n' && c != '\t';
+    String::from_utf8_lossy(text).replace(odd, "?")
+}
+
+/// `fetch`, for a program that may have started just now.
+fn fetch_patiently(pid: i32) -> Option<Snapshot> {
+    for _ in 0..10 {
+        if let Some(s) = fetch(pid) {
+            return Some(s);
+        }
+        if !alive(pid) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
 }
 
 fn alive(pid: i32) -> bool {
@@ -271,7 +296,7 @@ fn fail(msg: &str) -> ! {
     std::process::exit(1)
 }
 
-const NONE: &str = "no BinX program can be watched right now: start one with `binx run app.bx`, or build it with `binx build --with-top app.bx` (or \"build\": {\"top\": true} in binx.json)";
+const NONE: &str = "no BinX program can be watched right now: start one with `binx run app.bx` or build it with `binx build app.bx` (without `--no-top`, or \"build\": {\"top\": false} in binx.json)";
 
 pub fn top_cmd(args: &[String]) {
     let mut once = false;
@@ -294,8 +319,8 @@ pub fn top_cmd(args: &[String]) {
             if !alive(p) {
                 fail(&format!("there is no program with pid {p}"));
             }
-            if fetch(p).is_none() {
-                fail(&format!("pid {p} can't be watched: it isn't a BinX program built with `--with-top` (or started by `binx run`), or it belongs to another user"));
+            if fetch_patiently(p).is_none() {
+                fail(&format!("pid {p} can't be watched: it isn't a BinX program, it was built without `binx top` (`--no-top`, \"top\": false in binx.json, or a critical program), or it belongs to another user"));
             }
             p
         }
@@ -353,6 +378,21 @@ pub fn top_cmd(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_can_t_send_commands_to_the_terminal() {
+        let evil = b"binx-top 1\nprogram\t\x1b]0;title\x07shop\x1b[2J\nproc\t1\tsleeping\t256\tmain\t\xffname\r\x9b\nend\n";
+        let s = parse(&harmless(evil)).unwrap();
+        assert_eq!(s.program, "?]0;title?shop?[2J");
+        assert_eq!(s.procs[0].name, "\u{fffd}name?\u{fffd}");
+        let shown = render(&s, None);
+        assert!(
+            !shown.chars().any(|c| c.is_control() && c != '\n'),
+            "{shown:?}"
+        );
+        // The same, written as a character: 0x9b is a command by itself.
+        assert_eq!(harmless("\u{9b}2J".as_bytes()), "?2J");
+    }
 
     #[test]
     fn parses_and_renders() {

@@ -51,7 +51,6 @@ static long capped(long n, long a, long b, long c, long d) {
 #define TEXT2(x) #x
 #define TEXT(x) TEXT2(x)
 const char bx_opt_sandbox[] = "net " TEXT(NET) "\nmiss refuse\nr readable\nw writable\n";
-const int64_t bx_opt_top = 0;
 _Noreturn void bx_fatal(const char *m) {
     fprintf(stderr, "fatal: %s\n", m);
     exit(101);

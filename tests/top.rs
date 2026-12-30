@@ -1,5 +1,5 @@
-//! `binx top`: a program built with `--with-top` (or binx.json's
-//! `"build": {"top": true}`, or started by `binx run`) answers on a socket in
+//! `binx top`: a program (unless it's built with `--no-top`, or binx.json's
+//! `"build": {"top": false}`) answers on a socket in
 //! /tmp/binx-<user id>/ with its processes; a plain `binx build` has none.
 
 use std::fs;
@@ -169,10 +169,10 @@ fn with_top_shows_the_processes() {
 }
 
 #[test]
-fn a_plain_build_has_no_socket() {
+fn without_it_there_is_no_socket() {
     let d = dir("plain");
     fs::write(d.join("app.bx"), PROGRAM).unwrap();
-    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    let o = binx(&d, &["build", "--no-top", "app.bx", "-o", "app"]);
     assert!(o.status.success(), "{}", text(&o));
     // Sockets of programs killed long ago go first: this one may get the
     // process number of one of them.
@@ -214,43 +214,133 @@ fn a_program_that_ends_removes_its_socket() {
 }
 
 #[test]
-fn binx_json_turns_it_on() {
+fn every_build_has_it_and_binx_json_turns_it_off() {
     let d = dir("json");
     fs::write(d.join("app.bx"), PROGRAM).unwrap();
-    fs::write(
-        d.join("binx.json"),
-        r#"{"name": "app", "version": "0.1.0", "build": {"top": true}}"#,
-    )
-    .unwrap();
-    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert!(
-        text(&o).contains("`binx top` can connect to it"),
-        "{}",
-        text(&o)
-    );
-    let p = start(&d.join("app"));
-    assert!(snapshot(&d, p.0.id()).contains("7 processes"));
-    drop(p);
-    // `--no-top` wins over binx.json.
-    let o = binx(&d, &["build", "--no-top", "app.bx", "-o", "app2"]);
-    assert!(o.status.success(), "{}", text(&o));
-    let p = start(&d.join("app2"));
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!socket(p.0.id()).exists());
-    drop(p);
-    fs::write(
-        d.join("binx.json"),
-        r#"{"name": "app", "version": "0.1.0", "build": {"top": "yes"}}"#,
-    )
-    .unwrap();
-    let o = binx(&d, &["build", "app.bx", "-o", "app3"]);
+    let json = |top: &str| {
+        let build = format!(r#"{{"name": "app", "version": "0.1.0"{top}}}"#);
+        fs::write(d.join("binx.json"), build).unwrap();
+    };
+    let watched = |args: &[&str], out: &str| {
+        let o = binx(&d, &[&["build", "app.bx", "-o", out], args].concat());
+        assert!(o.status.success(), "{}", text(&o));
+        let p = start(&d.join(out));
+        // Well after the moment it opens at.
+        std::thread::sleep(Duration::from_millis(600));
+        let there = socket(p.0.id()).exists();
+        assert!(!there || snapshot(&d, p.0.id()).contains("7 processes"));
+        (there, text(&o))
+    };
+    json("");
+    assert!(watched(&[], "app").0);
+    assert!(!watched(&["--no-top"], "app1").0);
+    json(r#", "build": {"top": false}"#);
+    let (there, said) = watched(&[], "app2");
+    assert!(!there);
+    assert!(said.contains("`binx top` can't look into it"), "{said}");
+    // The command's word wins.
+    assert!(watched(&["--with-top"], "app3").0);
+    json(r#", "build": {"top": "yes"}"#);
+    let o = binx(&d, &["build", "app.bx", "-o", "app4"]);
     assert!(!o.status.success());
     assert!(
         text(&o).contains("\"top\" is true or false"),
         "{}",
         text(&o)
     );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_critical_program_has_only_what_it_was_asked_for() {
+    let d = dir("critical");
+    fs::write(
+        d.join("app.bx"),
+        "import time\n\nfn main() {\n  print(\"started\")\n  time.sleep(20_000)\n}\n",
+    )
+    .unwrap();
+    fs::write(d.join("binx.json"), r#"{"name": "pump", "edition": "2027", "critical": true, "processes": {"memory": {"each": "16 MB", "together": "64 MB"}}, "sandbox": true}"#).unwrap();
+    let args = ["build", "app.bx", "-o", "app", "--with-top"];
+    for there in [false, true] {
+        let o = binx(&d, &args[..if there { 5 } else { 4 }]);
+        assert!(o.status.success(), "{}", text(&o));
+        let p = start(&d.join("app"));
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(socket(p.0.id()).exists(), there);
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Most tools end within milliseconds: they don't open anything.
+#[test]
+fn a_program_opens_its_socket_only_after_a_moment() {
+    let d = dir("moment");
+    fs::write(d.join("app.bx"), "import fs\nimport os\n\nfn main() {\n  let folder = (os.args().last() ?? \"\")\n  print(fs.exists(\"{folder}/{os.pid()}.sock\"))\n}\n").unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let folder = socket(0).parent().unwrap().to_path_buf();
+    // (A computer that stands still for so long right then: not every time.)
+    let early = (0..5).any(|_| {
+        let o = Command::new(d.join("app")).arg(&folder).output().unwrap();
+        text(&o).trim() == "false"
+    });
+    assert!(early);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The sockets of all the user's programs are in one folder: one that somebody
+/// broke into can't take the others' away. (It used to be allowed to write
+/// there, to remove its own at the end.)
+#[test]
+fn a_sandboxed_program_can_t_touch_the_sockets() {
+    let d = dir("boxed");
+    fs::write(
+        d.join("app.bx"),
+        r#"import fs
+import os
+import time
+
+fn main() {
+  let folder = os.args().last() ?? ""
+  var broken = 2
+  fs.remove("{folder}/{os.pid()}.sock") catch _ { broken -= 1 }
+  fs.write("{folder}/another", "x") catch _ { broken -= 1 }
+  print(broken > 0 ? "broken" : "safe")
+  time.sleep(60_000)
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("binx.json"),
+        r#"{"name": "app", "version": "0.1.0", "sandbox": {"write": ["data"]}}"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // One that was left behind, by a program that can't exist.
+    let left = socket(2_147_483_646);
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    fs::write(&left, "").unwrap();
+    let mut c = Command::new(d.join("app"))
+        .arg(left.parent().unwrap())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = c.stdout.take().unwrap();
+    let mut said = [0u8; 5];
+    use std::io::Read;
+    out.read_exact(&mut said).unwrap();
+    let p = Running(c);
+    assert_eq!(&said, b"safe\n");
+    assert!(!left.exists(), "it wasn't swept");
+    assert!(socket(p.0.id()).exists());
+    assert!(snapshot(&d, p.0.id()).contains("1 process: 1 sleeping"));
+    let pid = p.0.id();
+    drop(p);
+    let _ = binx(&d, &["top", "--once"]);
+    assert!(!socket(pid).exists());
     let _ = fs::remove_dir_all(&d);
 }
 

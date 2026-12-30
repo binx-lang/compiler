@@ -34,7 +34,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--sanitize <list>` | Builds the C runtime so that it's checked while it runs, for testing: `address` (memory errors), `owner` (a value touched by the wrong process), `thread` (data races) and `undefined` (undefined behavior), as `--sanitize address,undefined`. Works with `run`, `test` and `build`, for this computer only (not with `--target`). `address` and `thread` can't be combined. See [Sanitizers](testing.md#sanitizers-checking-the-c-runtime). |
 | `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
 | `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
-| `--with-top` | Lets [`binx top`](#binx-top) watch the program while it runs. Off by default for `binx build`, because keeping the list of live processes makes starting and ending one slightly slower (measured: 2.4% on the million-process benchmark). Also `"build": {"top": true}` in `binx.json`; `--no-top` turns it off again. `binx run` includes it unless you add `--no-top`. |
+| `--no-top` | Leaves out what lets [`binx top`](#binx-top) look into the program while it runs (also `"build": {"top": false}` in `binx.json`). Every other build has it: it costs nothing while nobody looks. `--with-top` puts it in a [critical program](critical-mode.md), which doesn't have it by itself |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
 
 ### How long a build takes
@@ -362,7 +362,7 @@ Flags must come **before** the file name here, because everything after the file
 
 **Stopping.** The program stops with `binx run`. A TERM sent to `binx run` (by `kill`, `docker stop`, systemd or a CI time limit) goes on to the program, so a server finishes the requests it's handling, as it would on its own ([graceful shutdown](stdlib.md#stopping-graceful-shutdown)); binx then ends with the program's exit code. Ctrl-C, Ctrl-\\ and a closed terminal reach the program directly, and binx waits for it. A program ended by a signal gives 128 plus the signal's number, as a shell reports it (143 for TERM). The program also gets TERM if `binx run` itself is killed outright (`kill -9`): at once on Linux, within a second on macOS.
 
-A program started by `binx run` can be watched with [`binx top`](#binx-top) (it costs nothing that matters while developing); add `--no-top` to leave that out.
+A program started by `binx run` can be watched with [`binx top`](#binx-top); add `--no-top` to leave that out.
 
 ## `binx run --watch`
 
@@ -782,21 +782,26 @@ mailer                                  14      1000  0
 
 ### Which programs can be watched
 
-| Started with | `binx top` can watch it |
-|---|---|
-| `binx run app.bx` | yes (add `--no-top` to leave it out) |
-| `binx build --with-top app.bx`, or `"build": {"top": true}` in `binx.json` | yes |
-| `binx build app.bx` | no: nothing is added to the program |
+Every program that `binx run` or `binx build` makes: when something is slow at night, it's too late to build it again. It starts to listen after 0.15 seconds, so a short tool ends without ever opening anything.
 
-To watch a server in production, build it with `--with-top` and copy `binx` to the server too (it's one file). `binx top` runs as the same user as the program.
+| To leave it out | |
+|---|---|
+| One build | `binx build --no-top app.bx`, or `binx run --no-top app.bx` |
+| Every build of a project | `"build": {"top": false}` in `binx.json` |
+| [Critical programs](critical-mode.md) | It's left out by itself. `--with-top`, or `"top": true`, puts it in |
+
+To look into a server in production, copy `binx` there too (it's one file), and run `binx top` as the user that runs the program.
 
 ### What it costs, and how it's kept safe
 
-- **Measured**: a million processes take the same time and memory with it as without (344 and 346 ms, 354 MB both, the middle of 14 runs taking turns). The program keeps no list for it: the processes' records lie together in memory, and `binx top` looks through them when you ask. Starting takes 0.15 ms longer, for the socket and its thread.
+- **Measured**: a million processes take the same time and memory with it as without (344 and 346 ms, 354 MB both, the middle of 14 runs taking turns). The program keeps no list for it: the processes' records lie together in memory, and `binx top` looks through them when you ask. A program takes as long to start as without it.
 - **While nobody watches**: a thread sleeping in `accept()` and one socket file: no CPU.
 - **While `binx top` watches**: once a second the program writes a snapshot, on a thread of its own. The processes go on meanwhile: one that ends or starts during the snapshot may be missing in it.
 - **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot: nothing can be sent to the program through it.
-- **A viewer that disconnects** early can never stop the program, and a program that's killed leaves its socket file behind, which the next `binx top` removes.
+- **What it tells**: states, numbers and names of functions, processes and channels. Never the data the program works with.
+- **In a [sandbox](sandbox.md)**, the program opens its socket before the sandbox starts, and can't touch that folder afterwards: one that somebody broke into can't take the place of another program there.
+- **`binx top` doesn't trust the program either**: it shows what the program says as plain text, so nothing in a name can command your terminal.
+- **A viewer that disconnects** early can never stop the program. A program that's killed leaves its socket file behind: the next `binx top` removes it, or the next program that opens one.
 
 ## `binx lsp`
 

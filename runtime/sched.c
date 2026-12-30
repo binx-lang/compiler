@@ -44,6 +44,7 @@
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
+#include <dirent.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <fcntl.h>
@@ -169,6 +170,7 @@ static uint64_t ticks_of_us(uint64_t us) {
 static int sim_on;
 
 extern const int64_t bx_opt_top;
+extern const char bx_opt_sandbox[];
 
 // What only seeded runs need to know about a process. It sits right behind
 // the record, and only in seeded runs (new_proc): the others don't pay for it.
@@ -6210,6 +6212,12 @@ static int soon_asleep(uint64_t *turns) {
     return 0;
 }
 
+// binx top's door (see top_listen): opened after TOP_AFTER_MS, by the monitor.
+enum { TOP_AFTER_MS = 150 };
+static int64_t top_at; // when, or 0: it's open, or there is none
+static void top_listen(int boxed);
+static void top_start(void);
+
 static void *monitor(void *arg) {
     (void)arg;
     uint64_t turns = 0;
@@ -6246,6 +6254,11 @@ static void *monitor(void *arg) {
         // (By the clock: on a slow computer a nap of 100 ms can take 200.)
         int64_t now = steady_ns() / 1000000;
         if (sim_on || guard_fd >= 0 || !nothing_ran(&turns)) ran_at = now;
+        if (top_at && now >= top_at) {
+            top_at = 0;
+            top_listen(0);
+            top_start();
+        }
         if (now - ran_at >= STILL_AFTER_MS && all_asleep()) {
             atomic_store(&still, 1 + deep);
             if (all_asleep()) q_sleep(monitor_q, &STILL_LOOK[deep]);
@@ -6475,13 +6488,27 @@ static void *top_loop(void *arg) {
 
 static int top_socket = -1;
 
-// Opens binx top's socket. Before the sandbox starts: from then on the
-// program can't make sockets that reach other programs.
-static void top_listen(const char *argv0) {
-    if (!bx_opt_top) return;
-    clock_gettime(CLOCK_MONOTONIC, &top_started_at);
-    const char *base = strrchr(argv0, '/');
-    snprintf(top_program, sizeof top_program, "%s", base ? base + 1 : argv0);
+// The sockets that programs left behind when they were killed, or that a
+// sandbox didn't let them remove. A few at a time: this isn't what the program
+// was started for.
+static void top_sweep(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    int left = 64;
+    for (struct dirent *e; left > 0 && (e = readdir(d)); left--) {
+        char *end;
+        long pid = strtol(e->d_name, &end, 10);
+        if (pid <= 0 || pid > INT32_MAX || strcmp(end, ".sock") != 0) continue;
+        if (kill((pid_t)pid, 0) != 0 && errno == ESRCH) unlinkat(dirfd(d), e->d_name, 0);
+    }
+    closedir(d);
+}
+
+// Opens binx top's socket. A sandbox allows no sockets that reach other
+// programs, so it's done before that starts (`boxed`); in other programs the
+// monitor does it, once they've lived for a moment: most tools have ended by
+// then, and never pay for it.
+static void top_listen(int boxed) {
     char dir[64];
     snprintf(dir, sizeof dir, "/tmp/binx-%u", (unsigned)getuid());
     if (mkdir(dir, 0700) != 0 && errno != EEXIST) return;
@@ -6489,6 +6516,7 @@ static void top_listen(const char *argv0) {
     // and the program runs without binx top rather than expose its socket.
     struct stat st;
     if (lstat(dir, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) return;
+    top_sweep(dir);
     struct sockaddr_un a;
     memset(&a, 0, sizeof a);
     a.sun_family = AF_UNIX;
@@ -6509,8 +6537,11 @@ static void top_listen(const char *argv0) {
         close(s);
         return;
     }
-    snprintf(top_path, sizeof top_path, "%s", a.sun_path);
-    atexit(top_cleanup);
+    // (In a sandbox it can't be removed at the end: see top_sweep.)
+    if (!boxed) {
+        snprintf(top_path, sizeof top_path, "%s", a.sun_path);
+        atexit(top_cleanup);
+    }
     top_socket = s;
 }
 
@@ -6839,7 +6870,13 @@ int main(int argc, char **argv) {
     bx_c_helper_start(); // isolated C (native.c): before threads and the sandbox
     guard_init();
     bx_simnet_init(sim_on);
-    top_listen(argc > 0 ? argv[0] : "");
+    if (bx_opt_top) {
+        clock_gettime(CLOCK_MONOTONIC, &top_started_at);
+        const char *name = argc > 0 ? argv[0] : "", *base = strrchr(name, '/');
+        snprintf(top_program, sizeof top_program, "%s", base ? base + 1 : name);
+        if (bx_opt_sandbox[0]) top_listen(1);
+        else top_at = steady_ns() / 1000000 + TOP_AFTER_MS;
+    }
     // binx.json's "sandbox", before any other thread starts, so the
     // system's rules cover them all (runtime/sandbox.c).
     bx_traps_init();

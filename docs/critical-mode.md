@@ -101,6 +101,7 @@ And `binx.json` must have:
 
 - **Two memory limits**, for each process and for all of them together: `"processes": {"memory": {"each": "16 MB", "together": "64 MB"}}`. In a critical program they hold for `main` too. A process over its limit is stopped, and [a supervisor](concurrency.md) can start it again.
 - **A [sandbox](sandbox.md)**: `"sandbox": true` allows nothing outside the program; add what it uses, like `{"network": true}`.
+- **[`binx top`](cli.md#binx-top) is left out**, unless you ask for it with `"build": {"top": true}`: a program that can't fail holds only what it needs.
 
 There are no exceptions to write down, on purpose: a critical program that was built follows every rule.
 
