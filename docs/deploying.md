@@ -136,6 +136,10 @@ The file lost its "executable" permission on the way (some upload tools and zip 
 
 macOS blocks programs downloaded through a browser that aren't signed by a registered Apple developer ("cannot be opened", "developer cannot be verified", or "Apple could not verify", depending on the version). Copying with `scp` or `rsync` doesn't trigger it; downloading through a browser does. **Fix:** `xattr -d com.apple.quarantine ./app`, or build it on that Mac.
 
+## Room for more connections
+
+The system gives a program a number of open files, often 1,024, and each connection takes one. For a busy server, raise it: `LimitNOFILE=65536` under `[Service]` for systemd, `--ulimit nofile=65536:65536` for `docker run`. [More connections than the system allows](server-limits.md#more-connections-than-the-system-allows) says how BinX uses them.
+
 ## In a container
 
 The default build needs nothing, so the smallest possible image works:

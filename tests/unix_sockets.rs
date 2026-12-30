@@ -122,10 +122,14 @@ fn echo(server: net.Listener) {{
   while true {{
     match server.accept() {{
       some(c) -> {{
-        print("a user: {{(c.user() ?? -1) >= 0}}, an address: [{{c.address()}}]")
         while true {{
           match c.read() {{
-            some(t) -> c.write(t.upper())
+            // Only who says something: the second `listen_unix` below comes
+            // by to see whether somebody is here, and leaves.
+            some(t) -> {{
+              print("a user: {{(c.user() ?? -1) >= 0}}, an address: [{{c.address()}}]")
+              c.write(t.upper())
+            }}
             none -> break
           }}
         }}

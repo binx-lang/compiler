@@ -48,11 +48,82 @@ extern fn bx_udp_peer_port(peer: Bytes) -> Int
 extern fn bx_udp_room(fd: Int, bytes: Int) -> Int
 extern fn bx_udp_broadcast(fd: Int) -> Bool
 extern fn bx_os_take_error() -> String
+extern fn bx_door_new(most: Int, each: Int, patience: Int, own_too: Bool) -> Int
+extern fn bx_door_full(door: Int) -> Bool
+extern fn bx_door_in(door: Int, fd: Int) -> Bool
+extern fn bx_door_shut(door: Int)
+extern fn bx_door_look(door: Int, gone: Bool) -> Int
+extern fn bx_proc_self() -> Process
+extern fn bx_proc_ended(p: Process) -> Bool
+extern fn bx_http_enforce()
+extern fn bx_net_open(h: Int) -> Bool
+extern fn bx_net_patience(fd: Int, ms: Int) -> Bool
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
 extern fn bx_io_limit(ms: Int)
 extern fn bx_io_timed_out() -> Bool
 extern fn bx_io_unlimit()
+
+/*
+  What a server puts up with from strangers (`net.serve`, `tls.serve`, and
+  the listeners' `serve`). A computer can only keep so many connections open.
+  Without limits, one stranger could take every place, say nothing, and keep
+  everybody else out: no password or secret is needed for that. Each number
+  can be changed, and 0 is no limit:
+
+    net.serve_with(9000, answer, net.Limits(silence: 300, per_visitor: 20))
+*/
+type Limits {
+  // The seconds a client may keep the server waiting: for what it sends, and
+  // for taking what the server sends. Then the connection is over. The time
+  // your own code takes doesn't count.
+  silence: Int = 60
+  // Connections at once. When all places are taken, new clients wait until
+  // somebody leaves. Never more than three quarters of the files that the
+  // system lets the program have open, so that it can still open its own.
+  connections: Int = 10_000
+  // Connections at once from one address. More are closed at once. (An IPv6
+  // customer has a whole network of addresses: it counts as one.)
+  per_visitor: Int = 100
+  // Whether `per_visitor` counts addresses of private networks too
+  // (127.0.0.1, 10.0.0.0/8...). Not by itself: a proxy or load balancer in
+  // front of the server has one, and brings everybody's connections.
+  private_addresses: Bool = false
+}
+
+// Invalid for a limit below 0: a mistake may not become "no limit".
+private fn checked(l: Limits) -> ! {
+  let all = {"silence": l.silence, "connections": l.connections, "per_visitor": l.per_visitor}
+  for name in all.keys() {
+    let n = all[name] ?? 0
+    if n < 0 {
+      return Invalid("the limit {name} is {n}: give a number above 0, or 0 for no limit", {name: "{n}"})
+    }
+  }
+}
+
+// Ends what has been silent for too long, for as long as somebody is inside.
+private fn watch(door: Int, server: Process) {
+  while true {
+    let ms = bx_door_look(door, bx_proc_ended(server))
+    if ms == 0 {
+      return
+    }
+    pause(ms)
+    bx_http_enforce()
+  }
+}
+
+private fn pause(ms: Int) {
+  bx_time_sleep_register(ms)
+  bx_park()
+  bx_time_sleep_done()
+}
+
+private fn attend(conn: Conn, answer: fn(Conn)) {
+  answer(conn)
+  conn.close()
+}
 
 // A socket waiting for connections.
 type Listener {
@@ -73,14 +144,39 @@ type Listener {
         return none
       }
       if fd == -3 {
-        bx_time_sleep_register(10)
-        bx_park()
-        bx_time_sleep_done()
+        pause(10)
         continue
       }
       bx_park()
     }
     none
+  }
+
+  /*
+    Takes every client that comes, until the listener is closed. `answer`
+    runs in a process of its own for each one, and the connection closes when
+    it ends. `limits` says how much one client, and all of them, may take:
+    `net.Limits()` is a good start. Invalid when one is below 0.
+  */
+  fn serve(self, answer: fn(Conn), limits: Limits) -> ! {
+    checked(limits)
+    let door = bx_door_new(limits.connections, limits.per_visitor, limits.silence * 1000, limits.private_addresses)
+    spawn watch(door, bx_proc_self())
+    while true {
+      // Every place is taken: who comes now waits outside.
+      while bx_door_full(door) and bx_net_open(self.fd) {
+        pause(10)
+      }
+      match self.accept() {
+        some(conn) -> if bx_door_in(door, conn.fd) {
+          spawn attend(conn, answer)
+        } else {
+          conn.close()
+        }
+        none -> break
+      }
+    }
+    bx_door_shut(door)
   }
 
   fn close_listener(self) {
@@ -238,6 +334,15 @@ type Conn {
     bx_net_keep(self.fd)
   }
 
+  // How many seconds this client may be silent from now on, in place of
+  // `Limits.silence`; 0 for ever. For one that has shown who it is, in a chat
+  // for example. Only for the connections of a `serve`: false for any other,
+  // and for a number below 0, which changes nothing.
+  @ignorable
+  fn allow_silence(self, seconds: Int) -> Bool {
+    seconds >= 0 and bx_net_patience(self.fd, seconds * 1000)
+  }
+
   // The IP address at the other end, "" when the connection is gone, and
   // on a Unix socket.
   fn address(self) -> String {
@@ -290,6 +395,36 @@ fn listen_on(address: String, port: Int) -> Listener! {
     return listener(fd, port)
   }
   not_listening(fd, address, port)
+}
+
+/*
+  A server on `port`, on all addresses, for as long as the program runs:
+
+    fn echo(conn: net.Conn) {
+      while true {
+        match conn.read() {
+          some(data) -> conn.write(data)
+          none -> return
+        }
+      }
+    }
+
+    net.serve(9000, echo)
+
+  `echo` runs in a process of its own for each client, and the connection
+  closes when it ends. It has the limits of `net.Limits()`, so no stranger can
+  take all the places: `serve_with` changes them. Fails as `listen_at` does
+  when it can't have the port. To serve on one address, on a Unix socket, or
+  only for a while, use a listener's `serve`.
+*/
+fn serve(port: Int, answer: fn(Conn)) -> ! {
+  serve_with(port, answer, Limits())
+}
+
+// `serve`, with limits of your own.
+fn serve_with(port: Int, answer: fn(Conn), limits: Limits) -> ! {
+  checked(limits)
+  listen_at(port)?.serve(answer, limits)
 }
 
 // Why a port of this computer couldn't be had, for listen_on and udp_on.

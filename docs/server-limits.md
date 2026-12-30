@@ -1,0 +1,155 @@
+# Keeping a server open for everybody
+
+A server in BinX has limits from the first line you write: how long a client may be silent, how many can be connected at once, and how many places one visitor may take. This page says why they're there, what each one does, and how to raise it.
+
+- [Why there are limits](#why-there-are-limits)
+- [A server of your own](#a-server-of-your-own)
+- [The limits, and how to change them](#the-limits-and-how-to-change-them)
+- [A client that may be quiet](#a-client-that-may-be-quiet)
+- [Web servers](#web-servers)
+- [Behind a proxy](#behind-a-proxy)
+- [More connections than the system allows](#more-connections-than-the-system-allows)
+- [What limits can't do](#what-limits-cant-do)
+
+## Why there are limits
+
+A connection costs its visitor almost nothing, and it takes a place in your server. The operating system gives each program a number of places: often 1,024 on Linux, and 256 on a Mac.
+
+Think of a café with 20 tables. Somebody sends 20 friends who sit down, order nothing and never leave. Nobody broke in, nobody stole anything, and the café is closed for everybody else.
+
+The same works on a server without limits. One person with one laptop opens a thousand connections and says nothing. No password is needed, and nothing looks broken: the program is running, and nobody can reach it. It also happens without bad intentions, when a phone loses its signal in the middle of a conversation and never says goodbye.
+
+So the limits are on by themselves. You don't have to know about this attack to be protected from it.
+
+## A server of your own
+
+`net.serve` takes a port and a function, which runs once for each client, in a process of its own:
+
+```
+import net
+
+fn echo(conn: net.Conn) {
+  while true {
+    match conn.read() {
+      some(data) -> {
+        conn.write(data)
+      }
+      none -> return
+    }
+  }
+}
+
+fn main() -> ! {
+  net.serve(9000, echo)
+}
+```
+
+`read` gives `none` when the client leaves, and also when it was silent for a minute. The connection closes when `echo` ends, also when it crashes.
+
+Encrypted, it's `tls.serve(9443, "cert.pem", "key.pem", echo)`, where `echo` takes a `tls.Conn`. The limits count from the first moment there too: a client that never begins the handshake is let go like any other.
+
+## The limits, and how to change them
+
+Give `serve_with` a `net.Limits`, and write only what should be different:
+
+```
+import net
+
+fn answer(conn: net.Conn) {
+  conn.write("Bonjour!\n")
+}
+
+fn main() -> ! {
+  net.serve_with(9000, answer, net.Limits(silence: 300, per_visitor: 20))
+}
+```
+
+| Setting | By itself | What it limits | Raise it when |
+|---|---|---|---|
+| `silence` | 60 | Seconds that a client may keep the server waiting, for what it sends or for taking what it's sent | Clients have good reasons to be quiet: a chat, a game, a sensor that reports every 10 minutes |
+| `connections` | 10,000 | Connections at once. The next client waits until somebody leaves | You expect more people at the same time, and [the system allows it](#more-connections-than-the-system-allows) |
+| `per_visitor` | 100 | Connections at once from one address. One more is closed at once | Many people share one address: an office, a school, a mobile network, [a proxy](#behind-a-proxy) |
+| `private_addresses` | `false` | Whether `per_visitor` counts private addresses too (`127.0.0.1`, `10.x`, `192.168.x`...) | The visitors are in your own network, with no proxy between |
+
+- **0 is no limit**: `net.Limits(silence: 0)` lets a client be silent for ever. Then somebody can hold a place for ever too, so do it only where you know who connects.
+- **A number below 0 is refused** with an `Invalid` failure: a mistake in a calculation never becomes "no limit".
+- **Only the client's silence counts.** The time your function works, sleeps or asks a database isn't silence. A big answer that a slow client keeps taking isn't either: each part that moves starts the time again.
+- **An IPv6 customer counts as one visitor**, by the first half of the address (its `/64` network): one customer usually has all of the other half.
+- **A listener has `serve` too**, for one address only, a Unix socket, or clients with certificates: `net.listen_on("127.0.0.1", 9000)?.serve(answer, net.Limits())`. It goes on until the listener closes.
+
+With `accept()`, in a loop of your own, nothing of this is there: you decide everything, and you look after it.
+
+## A client that may be quiet
+
+Give everybody a short time to say who they are, and more to those who did:
+
+```
+import net
+
+fn chat(conn: net.Conn) {
+  let name = conn.read() ?? ""
+  if name != "Ana" {
+    return
+  }
+  conn.allow_silence(3600)          // an hour, for this one only
+
+  while true {
+    match conn.read() {
+      some(line) -> {
+        conn.write("{name}: {line}")
+      }
+      none -> return
+    }
+  }
+}
+
+fn main() -> ! {
+  net.serve_with(9000, chat, net.Limits(silence: 10))
+}
+```
+
+`allow_silence(0)` is for ever. A wait with a time of its own, like `conn.read_within(300_000)`, may also be longer than `silence`.
+
+## Web servers
+
+`http.serve` has the same protection, with [limits of its own](stdlib.md#limits) for each part of a request. `http.set_limits`, before `serve`, changes them:
+
+```
+import http
+
+fn main() -> ! {
+  http.set_limits(http.Limits(head: 10, connections: 20_000, per_visitor: 200))
+  http.serve(8080, fn(_) => http.text("Bonjour!"))
+}
+```
+
+`connections` is as many as the system allows by itself, and `per_visitor` a quarter of those: a web server often stands behind a service that brings many visitors from few addresses. WebSockets and streamed answers take a place for as long as they're open.
+
+To limit how many *requests* somebody may send, use the package [`throttle`](https://github.com/binx-packages/throttle): it answers a `429` that says when to come back.
+
+## Behind a proxy
+
+Behind nginx, a load balancer or Docker's own network, every connection comes from the proxy's address. That address is nearly always a private one, and those aren't counted by themselves, so nothing has to be changed.
+
+A service on the internet in front of your server, such as Cloudflare, connects from public addresses of its own, and each brings many visitors. Then `per_visitor` counts the service, not your visitors: raise it, or make it 0, and let your firewall accept only that service's addresses.
+
+`silence` and `connections` work the same with or without a proxy.
+
+## More connections than the system allows
+
+The system counts connections as open files, and BinX never uses more than three quarters of what it allows: the rest stays free for your files, your database and the servers you call. So with 1,024 there's room for 768 clients, whatever `connections` says. To have more, tell the system:
+
+| Where the server runs | What to write |
+|---|---|
+| A terminal | `ulimit -n 65536`, and then start the program there |
+| systemd | `LimitNOFILE=65536`, under `[Service]` |
+| Docker | `docker run --ulimit nofile=65536:65536 ...` |
+| Docker Compose | `ulimits:` with `nofile: 65536`, under the service |
+
+Then raise `connections` too, if you want more than 10,000 in `net` or `tls`. A client that waits costs little: in BinX, a process of its own for each one takes a few hundred bytes to begin with, and the system keeps some kilobytes for each connection.
+
+## What limits can't do
+
+- **Thousands of computers at once.** When an attack comes from many addresses, each one stays below `per_visitor`, and together they fill the server. It goes on running, and answers again when they leave, but meanwhile it's full. That is stopped before it reaches your program: by the firewall, or by a service such as Cloudflare.
+- **A client that sends one letter every 50 seconds** isn't silent. If a conversation must be over by some time, measure it yourself: note `time.now_ms()` at the start, and give each `conn.read_within(ms)` only what's left.
+- **Somebody who is let in and asks for hard work.** Limit what one request may cost: the size of what you accept, how many results you look for, how often one person may ask.

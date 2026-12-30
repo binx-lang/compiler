@@ -611,9 +611,13 @@ static int send_held(Session *s, const unsigned char *buf, size_t len) {
     if (bx_simnet_is(s->fd)) return sim_send(s, buf, len);
     for (;;) {
         ssize_t n = send((int)s->fd, buf, len, 0);
-        if (n >= 0) return (int)n;
+        if (n >= 0) {
+            bx_fd_moved(s->fd);
+            return (int)n;
+        }
         if (errno == EINTR) continue;
         if (errno == EAGAIN) {
+            if (bx_fd_given_up(s->fd)) return MBEDTLS_ERR_NET_SEND_FAILED;
             if (!bx_fd_wait(s->fd, 1)) continue;
             return MBEDTLS_ERR_SSL_WANT_WRITE;
         }
@@ -639,6 +643,7 @@ static int recv_held(Session *s, unsigned char *buf, size_t len) {
     for (;;) {
         if (bx_fd_late(s->fd)) return 0; // http.serve's time limits
         ssize_t n = recv((int)s->fd, buf, len, 0);
+        if (n > 0) bx_fd_moved(s->fd);
         if (n >= 0) return (int)n; // 0: the other side closed
         if (errno == EINTR) continue;
         if (errno == EAGAIN) {
@@ -1042,6 +1047,8 @@ static int64_t session_socket(int64_t sess) {
 
 // The address at the other end, "" once it's gone.
 BxStr *bx_net_peer(int64_t h);
+int64_t bx_net_patience(int64_t h, int64_t ms); // sched.c
+int64_t bx_ssl_patience(int64_t sess, int64_t ms) { return bx_net_patience(session_socket(sess), ms); }
 BxStr *bx_ssl_peer_address(int64_t sess) { return bx_net_peer(session_socket(sess)); }
 
 static void cleanup_on(void) {

@@ -58,6 +58,12 @@ extern fn bx_http_draining() -> Bool
 extern fn bx_http_drain(listener: Int)
 extern fn bx_http_set_limit(which: Int, ms: Int)
 extern fn bx_http_watch() -> Int
+extern fn bx_http_set_door(most: Int, each: Int, own_too: Bool)
+extern fn bx_http_door() -> Int
+extern fn bx_door_full(door: Int) -> Bool
+extern fn bx_door_in(door: Int, fd: Int) -> Bool
+extern fn bx_door_shut(door: Int)
+extern fn bx_net_open(h: Int) -> Bool
 extern fn bx_http_limit(which: Int) -> Int
 extern fn bx_http_wait(sock: Int, until: Int)
 extern fn bx_http_waited(sock: Int) -> Bool
@@ -99,7 +105,8 @@ enum Shutdown {
   The waits are nginx's. Without them, a few clients that never finish their
   requests, or never read their answers, could hold a server's connections
   and its memory. They say nothing about how long a handler, or an answer
-  it streams, may take.
+  it streams, may take. The places (`connections`, `per_visitor`) keep one
+  stranger from taking them all. docs/server-limits.md says how to raise each.
 */
 type Limits {
   // From the connection, or a request's first byte, to the end of its head.
@@ -120,11 +127,25 @@ type Limits {
   // The most fields and files read from one form. A form with more is refused
   // by `validated`, and the rest of it isn't seen by `form` and `file`.
   max_fields: Int = 1000
+  // Connections at once, WebSockets included. When all places are taken, new
+  // clients wait until somebody leaves. 0: as many as three quarters of the
+  // files that the system lets the program have open, which is also the most.
+  connections: Int = 0
+  // Connections at once from one address: more are closed at once. none: a
+  // quarter of the places. 0: any number. (An IPv6 customer has a whole
+  // network of addresses: it counts as one.)
+  per_visitor: Int? = none
+  // Whether `per_visitor` counts addresses of private networks too
+  // (127.0.0.1, 10.0.0.0/8...). Not by itself: a proxy or load balancer in
+  // front of the server has one, and brings everybody's connections.
+  private_addresses: Bool = false
 }
 
 // Other limits for this program's servers. Call it before `serve`:
 //
 //   http.set_limits(http.Limits(head: 10, idle: 120))
+//
+// A number below 0 changes nothing: a mistake never takes a limit away.
 fn set_limits(l: Limits) {
   bx_http_set_limit(HEAD, l.head * 1000)
   bx_http_set_limit(BODY, l.body * 1000)
@@ -133,6 +154,7 @@ fn set_limits(l: Limits) {
   bx_http_set_limit(CLOSING, l.closing * 1000)
   let _ = bx_http_most(0, l.max_body)
   let _ = bx_http_most(1, l.max_fields)
+  bx_http_set_door(l.connections, l.per_visitor ?? -1, l.private_addresses)
 }
 
 // The limits' numbers in the runtime (sched.c, http_limits).
@@ -2033,13 +2055,23 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   // Kept for as long as the program runs, so that no connection needs a
   // copy of what it holds (its routes, its settings).
   let kept = bx_http_keep(handler)
+  let door = bx_http_door()
   while true {
+    // Every place is taken: who comes now waits outside.
+    while bx_door_full(door) and bx_net_open(server.fd) {
+      time.sleep(10)
+    }
     match server.accept() {
-      some(conn) -> start(conn, config, kept)
+      some(conn) -> if bx_door_in(door, conn.fd) {
+        start(conn, config, kept)
+      } else {
+        conn.close()
+      }
       // The listener is closed, or the program was asked to stop.
       none -> break
     }
   }
+  bx_door_shut(door)
   server.close_listener()
   let seconds = match shutdown {
     Graceful(s) -> s
