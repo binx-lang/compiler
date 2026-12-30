@@ -553,6 +553,39 @@ fn parent(until: Int) {
   }
 }
 
+// A named channel, full and empty in turns, with somebody waiting in it.
+fn taker(until: Int) {
+  let mail: Channel[Int] = channel_named("mail")
+  while time.now_ms() < until {
+    let _ = mail.receive_within(5)
+  }
+}
+
+fn giver(until: Int) {
+  let mail: Channel[Int] = channel_named("mail")
+  while time.now_ms() < until {
+    for i in 0..50 {
+      mail.send(i)
+    }
+    time.sleep(1)
+  }
+}
+
+// Has a name for a moment, and ends with it.
+fn passer(done: Channel[Int]) {
+  time.sleep(1)
+  done.send(1)
+}
+
+fn names(until: Int, n: Int) {
+  let done: Channel[Int] = channel()
+  while time.now_ms() < until {
+    let p = spawn passer(done)
+    let _ = process.register(p, "passer {n}")
+    let _ = done.receive()
+  }
+}
+
 // Always takes memory that nobody had before: some megabytes a second.
 fn grower(until: Int) {
   var kept: List[String] = []
@@ -573,6 +606,9 @@ fn main() {
     let m = spawn mover(until)
     let _ = process.register(m, "mover {i}")
     spawn parent(until)
+    spawn taker(until)
+    spawn giver(until)
+    spawn names(until, i)
   }
   let lost: Channel[Int] = channel(1)
   for i in 0..5 {

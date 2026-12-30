@@ -5619,7 +5619,7 @@ static void proc_ended(BxProc *p) {
     BxChan *c = proc_done(p);
     if (!c) return;
     bx_lock(&stop_lock);
-    c->proc = NULL;
+    SET(c->proc, NULL); // binx top looks at it
     bx_unlock(&stop_lock);
     bx_chan_close(c);
     // Read under the lock (see bx_proc_register): it was closed just above,
@@ -5923,7 +5923,7 @@ void *bx_proc_self(void) {
     if (!p->crefs->done) {
         BxChan *c = bx_chan_new(); // its one reference: let go in proc_ended
         bx_lock(&stop_lock);
-        c->proc = p;
+        SET(c->proc, p);
         p->crefs->done = c;
         bx_unlock(&stop_lock);
     }
@@ -6656,7 +6656,11 @@ static void top_names(TopBuf *b, TopLook *l) {
             if (e->type != -1) {
                 top_printf(b, "chan\t");
                 top_field(b, e->name, e->len);
-                top_printf(b, "\t%lld\t%lld\t%lld\n", (long long)c->len, (long long)c->max, (long long)c->nwait);
+                // Nobody takes names_lock while holding a channel's lock.
+                bx_lock(&c->lock);
+                long long len = c->len, max = c->max, waiting = c->nwait;
+                bx_unlock(&c->lock);
+                top_printf(b, "\t%lld\t%lld\t%lld\n", len, max, waiting);
                 continue;
             }
             if (l->nnamed == cap) {
@@ -6668,7 +6672,7 @@ static void top_names(TopBuf *b, TopLook *l) {
             char *name = malloc(e->len + 1);
             if (!name) break;
             memcpy(name, e->name, e->len);
-            l->named[l->nnamed++] = (TopName){c->proc, name, e->len};
+            l->named[l->nnamed++] = (TopName){PEEK(c->proc), name, e->len};
         }
     bx_unlock(&names_lock);
 }
