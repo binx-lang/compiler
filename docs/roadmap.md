@@ -7,14 +7,12 @@ What's being built, what comes next, and what comes later. Finished work moves t
 What the days go to, right now.
 
 - **The first release** (Tools): BinX 0.1.0 comes out in January 2027. From then on, code that compiles [keeps compiling](stability.md).
-- **docker** (Packages): start, stop and watch containers.
 
 ## Next
 
 Decided, and roughly in this order within each subject.
 
 - **HTTP/2** (Web): many requests share one connection, in the web server and in the client. Your code stays the same. Today it works in the `grpc` package.
-- **HTTP/3** (Web): faster on phones and bad networks, on a `quic` package. The messages it travels on ([UDP](stdlib.md)) are here already.
 - **Native apps** (Packages): windows, buttons, forms and drawing, with the system's own controls. macOS and Linux first.
 - **More databases** (Packages): SQL Server and Cassandra.
 - **More services** (Packages): Azure, Vault and LDAP.
@@ -69,9 +67,9 @@ The short version. Every link has the whole story.
 
 - **The language:** optionals instead of `null`, failures you can't forget, enums, generics, interfaces, closures and exact decimals. [The guide](language.md)
 - **Millions of processes:** small, isolated, with channels, supervisors that restart what crashes, and clusters of machines. [Concurrency](concurrency.md)
-- **The web:** a server with typed routes, HTTPS, WebSockets, uploads and downloads, and a client with retries and time limits. [Web requests](web.md)
+- **The web:** a server with typed routes, HTTPS, [HTTP/3](web.md#http3), WebSockets, uploads and downloads, and a client with retries and time limits. [Web requests](web.md)
 - **Databases:** SQLite built in; PostgreSQL, MySQL, MongoDB and Redis as packages; SQL checked against your migrations while compiling. [Databases](databases.md)
-- **Packages:** more than 90 official ones, from queues and logins to SSH, Kafka, matrices and image files. [Packages](packages.md)
+- **Packages:** more than 90 official ones, from queues and logins to SSH, Docker, Kafka, matrices and image files. [Packages](packages.md)
 - **Tools:** tests with coverage, a formatter, a profiler, a language server, and skills that teach AI assistants to write BinX. [The `binx` command](cli.md)
 - **Safety:** encryption and signatures built in, programs that can only reach what you allow, permissions for packages, and a strict mode for critical systems. [Security](security-guide.md)
 - **Science and business:** DNA reads, matrices, and mainframe files from COBOL. [What BinX is good for](use-cases.md)

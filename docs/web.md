@@ -322,6 +322,30 @@ fn test_a_visitor_adds_an_order() {
 
 People who call your API need to know its addresses, what each one takes, and what it gives back. The package [`openapi`](https://github.com/binx-packages/openapi) writes that from your routes and types, in the OpenAPI format that other tools read (Swagger), and shows it as a page. It can also check each request against it before your function runs.
 
+## HTTP/3
+
+HTTP/3 is the newest way for a browser to talk to a server. It helps most where the network is bad: on a phone, on a train, far away. A lost packet holds up only the request it belongs to, and a phone that goes from Wi-Fi to mobile data keeps its connection.
+
+The package [`quic`](https://github.com/binx-packages/quic) adds it to the server you already have, with the same routes:
+
+```
+import http
+import quic
+
+fn main() -> ! {
+  let app = http.routes().get('/menu', menu)
+
+  // HTTPS and HTTP/3, on the same port.
+  quic.serve(443, "cert.pem", "key.pem", app.answer)
+}
+```
+
+- **Browsers find it by themselves.** Their first visit goes over HTTPS, and the answer says that HTTP/3 is here too. A browser that can't use it stays with HTTPS, so nobody is left out.
+- **Open the port for UDP too.** HTTP/3 travels over [UDP](stdlib.md#messages-without-a-connection-udp), and many firewalls let only TCP through. If port 443 is closed for UDP, everything works, but over HTTPS.
+- **Behind a proxy you may not need it.** Browsers talk to the proxy (nginx, Cloudflare), so that's the one that has to speak HTTP/3.
+- **WebSockets stay on HTTPS.** A route that opens one answers 501 over HTTP/3, and browsers use HTTPS for it.
+- **It has limits for strangers from the start,** as the web server does: connections for each visitor, sizes, and how long somebody may be slow. [Its README](https://github.com/binx-packages/quic#limits) has each one and how to change it.
+
 ## Your own methods on a request
 
 [`extend`](language.md#adding-methods-to-other-types-extend) adds methods to types that aren't yours. In a file `web.bx`:
