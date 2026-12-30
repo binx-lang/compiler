@@ -34,6 +34,7 @@
 #if defined(__APPLE__)
 #include <sys/event.h>
 #else
+#include <link.h> // dl_iterate_phdr
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/timerfd.h>
@@ -6470,12 +6471,34 @@ static void top_listen(const char *argv0) {
     top_socket = s;
 }
 
+#ifdef __linux__
+static int tls_part(struct dl_phdr_info *info, size_t size, void *sum) {
+    (void)size;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_TLS)
+            *(size_t *)sum += info->dlpi_phdr[i].p_memsz + info->dlpi_phdr[i].p_align;
+    return 0;
+}
+#endif
+
+// A thread's stack, with `size` for the thread itself. Linux takes the
+// thread-local variables of the whole program out of it, those of a package's
+// C too, and refuses to start a thread they don't fit in: they come on top.
+static void stack_size(pthread_attr_t *attr, size_t size) {
+#ifdef __linux__
+    size_t locals = 0;
+    dl_iterate_phdr(tls_part, &locals);
+    size += (locals + 65535) & ~(size_t)65535;
+#endif
+    pthread_attr_setstacksize(attr, size);
+}
+
 static void top_start(void) {
     if (top_socket < 0) return;
     int s = top_socket;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 256 << 10);
+    stack_size(&attr, 256 << 10);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t t;
     sigset_t all, old;
@@ -6693,7 +6716,7 @@ static void lookout_start(void) {
     atomic_store_explicit(&has_lookout, 1, memory_order_release);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 1 << 20); // as the monitor's
+    stack_size(&attr, 1 << 20); // as the monitor's
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     sigset_t all, old;
     sigfillset(&all);
@@ -6820,14 +6843,11 @@ int main(int argc, char **argv) {
 
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 8 << 20); // C code (and deep frees) run here
+    stack_size(&attr, 8 << 20); // C code (and deep frees) run here
     for (int i = 1; i < nworkers; i++) start_thread(&attr, worker_loop, &workers[i]);
     pthread_attr_t small;
     pthread_attr_init(&small);
-    // Room for the runtime's thread-local buffers too: Linux takes them from
-    // the thread's stack, and refuses one they don't fit in (command.c's is
-    // 64 KB). Only the pages used cost memory.
-    pthread_attr_setstacksize(&small, 1 << 20);
+    stack_size(&small, 1 << 20); // only the pages used cost memory
     start_thread(&small, monitor, NULL);
     worker_loop(&workers[0]);
     return 0;
