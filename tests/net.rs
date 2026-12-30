@@ -5,8 +5,9 @@ mod ports;
 use ports::free_ports;
 
 use std::fs;
-use std::net::TcpListener;
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const PROGRAM: &str = r#"import net
@@ -536,4 +537,102 @@ fn main() {
         String::from_utf8_lossy(&out.stderr)
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A server that takes connections by itself, and ends at the first `none`.
+const DOOR: &str = r#"import net
+
+fn answer(c: net.Conn, server: net.Listener) {
+  match c.read() {
+    some(word) -> {
+      if word == "stop" {
+        server.close_listener()
+      }
+      c.write("heard {word}")
+    }
+    none -> {}
+  }
+  c.close()
+}
+
+fn main() {
+  let server = net.listen_on("127.0.0.1", 0) catch _ { panic("no port") }
+  print(server.port)
+  while true {
+    match server.accept() {
+      some(c) -> spawn answer(c, server)
+      none -> break
+    }
+  }
+  print("closed")
+}
+"#;
+
+/// The program with room for 64 open files, its folder, and its port.
+fn small_door(name: &str) -> (Child, BufReader<ChildStdout>, u16) {
+    let dir = std::env::temp_dir().join(format!("binx-net-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("door.bx"), DOOR).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .current_dir(&dir)
+        .args(["build", "door.bx", "-o", "door"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut p = Command::new("sh")
+        .args(["-c", "ulimit -n 64; exec \"$0\""])
+        .arg(dir.join("door"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = BufReader::new(p.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+    (p, out, line.trim().parse().unwrap())
+}
+
+fn say(mut c: TcpStream, word: &str) -> String {
+    c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    c.write_all(word.as_bytes()).unwrap();
+    let mut all = String::new();
+    c.read_to_string(&mut all).unwrap();
+    all
+}
+
+/// Somebody opens more connections than the server has room for. It isn't
+/// over: when they leave, it answers the next one.
+#[test]
+fn too_many_connections_dont_end_a_server() {
+    let (mut p, mut out, port) = small_door("too_many");
+    let to = ("127.0.0.1", port);
+    let held: Vec<_> = (0..90).map(|_| TcpStream::connect(to).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(p.try_wait().unwrap().is_none(), "the server is over");
+    drop(held);
+    assert_eq!(say(TcpStream::connect(to).unwrap(), "hello"), "heard hello");
+    assert_eq!(say(TcpStream::connect(to).unwrap(), "stop"), "heard stop");
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "closed\n");
+    assert!(p.wait().unwrap().success());
+}
+
+/// And one that is full still hears that it's closed.
+#[test]
+fn a_full_server_can_be_closed() {
+    let (mut p, mut out, port) = small_door("full_closed");
+    let to = ("127.0.0.1", port);
+    let mut held: Vec<_> = (0..90).map(|_| TcpStream::connect(to).unwrap()).collect();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(say(held.remove(0), "stop"), "heard stop");
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "closed\n");
+    assert!(p.wait().unwrap().success());
 }
