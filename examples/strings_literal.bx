@@ -1,10 +1,11 @@
 // Two kinds of strings: "..." interpolates {expressions}; '...' is taken
-// literally, as in PHP (only \' and \\ are escapes).
+// literally, as in PHP (only \' and \\ are escapes). The name of a variable
+// in '...' is an error, since its value would be missing: "\{name}" keeps it.
 
 fn main() {
   let name = "Ana"
   print("Hello, {name}!")
-  print('Hello, {name}!')
+  print("Hello, \{name}!")
   print('{"name": "Ana", "tags": ["a", "b"]}')
   print('it\'s a back\\slash, and \n stays as typed')
 }
