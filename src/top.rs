@@ -74,6 +74,18 @@ struct Crash {
     place: String,
 }
 
+/// The places of one server, or what a web server holds in memory for its
+/// visitors: `what` is web, net, uploads or answers.
+#[derive(Default)]
+struct Places {
+    what: String,
+    port: i64,
+    now: i64,
+    most: i64,
+    highest: i64,
+    refused: i64,
+}
+
 #[derive(Default)]
 struct Snapshot {
     program: String,
@@ -93,6 +105,7 @@ struct Snapshot {
     funcs: Vec<Func>,
     past: Vec<Past>,
     crashes: Vec<Crash>,
+    places: Vec<Places>,
 }
 
 const VERSION: &str = "binx-top 2";
@@ -154,6 +167,14 @@ fn parse(text: &str) -> Option<Snapshot> {
                 times: num(2),
                 what: word(3),
                 place: word(4),
+            }),
+            "door" => s.places.push(Places {
+                what: word(1),
+                port: num(2),
+                now: num(3),
+                most: num(4),
+                highest: num(5),
+                refused: num(6),
             }),
             "end" => ended = true,
             _ => {}
@@ -325,6 +346,49 @@ struct Room {
     crashes: usize,
 }
 
+/// One line of the places: it says so when there's little room left.
+fn places(p: &Places) -> String {
+    let servers = p.what == "web" || p.what == "net";
+    let what = match p.what.as_str() {
+        "uploads" => "uploads in memory".to_string(),
+        "answers" => "answers on their way".to_string(),
+        kind => {
+            let kind = if kind == "web" {
+                "web server"
+            } else {
+                "server"
+            };
+            match p.port {
+                0 => kind.to_string(),
+                port => format!("{kind}, port {port}"),
+            }
+        }
+    };
+    let number = |n: i64| if servers { thousands(n) } else { size(n) };
+    let mut out = format!(
+        "{what:<24}  {:>10}  {:>10}",
+        number(p.now),
+        if p.most > 0 {
+            number(p.most)
+        } else {
+            "any".to_string()
+        }
+    );
+    if servers {
+        out += &format!(
+            "  {:>10}  {:>11}",
+            thousands(p.highest),
+            thousands(p.refused)
+        );
+    }
+    if p.most > 0 && p.now >= p.most {
+        out += "  FULL";
+    } else if p.most > 0 && p.now as i128 * 5 >= p.most as i128 * 4 {
+        out += "  NEARLY FULL";
+    }
+    out + "\n"
+}
+
 /// Everything above the list of processes.
 fn summary(s: &Snapshot, room: &Room) -> String {
     let mut out = format!(
@@ -414,6 +478,16 @@ fn summary(s: &Snapshot, room: &Room) -> String {
                 "   ... and {} more (`--once` shows them)\n",
                 s.crashes.len() - room.crashes
             );
+        }
+    }
+
+    if !s.places.is_empty() {
+        out += &format!(
+            "\n{:<24}  {:>10}  {:>10}  {:>10}  {:>11}\n",
+            "PLACES", "IN USE", "MOST", "HIGHEST", "TURNED AWAY"
+        );
+        for p in &s.places {
+            out += &places(p);
         }
     }
 
@@ -530,6 +604,17 @@ fn json(s: &Snapshot) -> String {
             f.mem
         )
     });
+    let places = s.places.iter().map(|p| {
+        format!(
+            "{{\"what\": {}, \"port\": {}, \"now\": {}, \"most\": {}, \"highest\": {}, \"refused\": {}}}",
+            json_str(&p.what),
+            p.port,
+            p.now,
+            p.most,
+            p.highest,
+            p.refused
+        )
+    });
     let chans = s.chans.iter().map(|c| {
         format!(
             "{{\"name\": {}, \"waiting\": {}, \"limit\": {}, \"receivers\": {}}}",
@@ -552,7 +637,7 @@ fn json(s: &Snapshot) -> String {
         )
     });
     format!(
-        "{{\n  \"program\": {},\n  \"pid\": {},\n  \"uptime_ms\": {},\n  \"threads\": {},\n  \"memory\": {},\n  \"held\": {},\n  \"processes\": {},\n  \"started\": {},\n  \"crashed\": {},\n  \"stopped\": {},\n  \"states\": {{{}}},\n  \"past\": {},\n  \"crashes\": {},\n  \"functions\": {},\n  \"channels\": {},\n  \"biggest\": {}\n}}\n",
+        "{{\n  \"program\": {},\n  \"pid\": {},\n  \"uptime_ms\": {},\n  \"threads\": {},\n  \"memory\": {},\n  \"held\": {},\n  \"processes\": {},\n  \"started\": {},\n  \"crashed\": {},\n  \"stopped\": {},\n  \"states\": {{{}}},\n  \"past\": {},\n  \"crashes\": {},\n  \"functions\": {},\n  \"places\": {},\n  \"channels\": {},\n  \"biggest\": {}\n}}\n",
         json_str(&s.program),
         s.pid,
         s.uptime_ms,
@@ -567,6 +652,7 @@ fn json(s: &Snapshot) -> String {
         list(past.collect()),
         list(crashes.collect()),
         list(funcs.collect()),
+        list(places.collect()),
         list(chans.collect()),
         list(procs.collect())
     )
@@ -695,7 +781,7 @@ mod tests {
         assert_eq!(harmless("\u{9b}2J".as_bytes()), "?2J");
     }
 
-    const SHOP: &str = "binx-top 2\nprogram\tshop\npid\t42\nuptime_ms\t2400000\nworkers\t8\nrss\t6442450944\ncounts\t1234567\t3\t0\t12\nchan\tmailer\t2\t0\t1\nproc\t1\tsleeping\t2304\tmain\t\nproc\t3\treceiving\t1048576\tlistener\tears\nall\t41203\t5368709120\nstate\treceiving\t41202\nstate\tsleeping\t1\nfn\tlistener\t41202\t5368706816\nfn\tmain\t1\t2304\npast\t1800000\t209715200\t104857600\t900\t1200000\t1\t0\npast\t1740000\t209715200\t104857600\t900\t1200000\t1\t0\nfnpast\tlistener\t899\t104855296\ncrash\t90000\t1\tdivision by zero\tshop.bx:9\ncrash\t500\t2\tlist index out of bounds\tcart.bx:41\nend\n";
+    const SHOP: &str = "binx-top 2\nprogram\tshop\npid\t42\nuptime_ms\t2400000\nworkers\t8\nrss\t6442450944\ncounts\t1234567\t3\t0\t12\nchan\tmailer\t2\t0\t1\nproc\t1\tsleeping\t2304\tmain\t\nproc\t3\treceiving\t1048576\tlistener\tears\nall\t41203\t5368709120\nstate\treceiving\t41202\nstate\tsleeping\t1\nfn\tlistener\t41202\t5368706816\nfn\tmain\t1\t2304\npast\t1800000\t209715200\t104857600\t900\t1200000\t1\t0\npast\t1740000\t209715200\t104857600\t900\t1200000\t1\t0\nfnpast\tlistener\t899\t104855296\ndoor\tweb\t8080\t312\t10000\t450\t0\ndoor\tnet\t5300\t82\t100\t100\t7\ndoor\tnet\t0\t10\t10\t10\t0\ndoor\tuploads\t0\t1048576\t4294967296\t0\t0\ndoor\tanswers\t0\t0\t0\t0\t0\ncrash\t90000\t1\tdivision by zero\tshop.bx:9\ncrash\t500\t2\tlist index out of bounds\tcart.bx:41\nend\n";
 
     #[test]
     fn parses_and_renders() {
@@ -720,6 +806,17 @@ mod tests {
         assert!(cart.unwrap() < shop.unwrap(), "{r}");
         assert!(r.contains("just now") && r.contains("1m 30s ago"), "{r}");
         assert!(r.contains("mailer"), "{r}");
+
+        // Who's nearly full says so.
+        for line in [
+            "web server, port 8080            312      10,000         450            0",
+            "server, port 5300                 82         100         100            7  NEARLY FULL",
+            "server                            10          10          10            0  FULL",
+            "uploads in memory             1.0 MB     4.00 GB",
+            "answers on their way             0 B         any",
+        ] {
+            assert!(r.lines().any(|l| l == line), "{line}\n---\n{r}");
+        }
 
         // The most memory first, and how many aren't there.
         let t = table(&s, Some(50));
@@ -768,6 +865,7 @@ mod tests {
             "\"before\": null}",
             "{\"name\": \"mailer\", \"waiting\": 2, \"limit\": 0, \"receivers\": 1}",
             "\"name\": \"ears\"}",
+            "{\"what\": \"net\", \"port\": 5300, \"now\": 82, \"most\": 100, \"highest\": 100, \"refused\": 7}",
         ] {
             assert!(j.contains(part), "{part}\n---\n{j}");
         }

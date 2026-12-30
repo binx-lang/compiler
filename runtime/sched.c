@@ -2837,7 +2837,7 @@ static void cref_free(BxProc *p) {
     free(c->v);
     if (c->dead) dead_leave(c->dead);
     free(c);
-    p->crefs = NULL;
+    SET(p->crefs, NULL);
 }
 
 void *bx_err_get(BxProc *p) { return p->crefs ? p->crefs->err : NULL; }
@@ -3170,7 +3170,7 @@ static int dead_free(BxDead *d, int64_t n) {
     bx_turn_move(-freed); // not the doing of whoever's turn this is
     bx_lock(&d->lock);
     dead_put(d, now.list);
-    d->freed += freed;
+    SET(d->freed, d->freed + freed);
     BxMemGroup *g = d->group;
     if (g) {
         atomic_fetch_sub_explicit(&g->total, freed, memory_order_relaxed);
@@ -3230,7 +3230,7 @@ static void dead_count(BxProc *p) {
     if (!d) return;
     bx_lock(&d->lock);
     int64_t freed = d->freed;
-    d->freed = 0;
+    SET(d->freed, 0);
     bx_unlock(&d->lock);
     SET(p->mem, p->mem - freed);
 }
@@ -6630,6 +6630,13 @@ static void top_tell_crashes(TopBuf *b, int64_t now) {
     }
 }
 
+void bx_doors_tell(void (*tell)(void *with, const char *what, const int64_t n[5]), void *with); // doors.c
+
+static void top_door(void *b, const char *what, const int64_t n[5]) {
+    top_printf(b, "door\t%s\t%lld\t%lld\t%lld\t%lld\t%lld\n", what, (long long)n[0], (long long)n[1], (long long)n[2],
+               (long long)n[3], (long long)n[4]);
+}
+
 // Names stay put while names_lock is held: the named channels, with what waits
 // in them, and a copy of the processes' names, so that nobody waits for the
 // lock while a million processes are looked at.
@@ -6683,6 +6690,7 @@ static void top_snapshot(TopBuf *b, TopLook *l, int all) {
         top_field(b, name, strlen(name));
         top_printf(b, "\t%lld\t%lld\n", (long long)l->fns[i].n, (long long)l->fns[i].mem);
     }
+    bx_doors_tell(top_door, b);
     top_tell_past(b, now);
     top_tell_crashes(b, now);
     top_printf(b, "end\n");

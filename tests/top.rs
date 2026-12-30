@@ -612,6 +612,96 @@ fn shows_crashes_and_the_biggest_functions() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The places of each server: how many are inside, the most that may be, the
+/// most that ever were, and how many were turned away.
+#[test]
+fn shows_the_places_of_servers() {
+    let d = dir("places");
+    fs::write(
+        d.join("app.bx"),
+        r#"import http
+import net
+import os
+
+fn hello(_req: http.Request) -> http.Response {
+  http.text("hello")
+}
+
+fn echo(c: net.Conn) {
+  while true {
+    match c.read() {
+      some(_) -> {}
+      none -> return
+    }
+  }
+}
+
+fn web(port: Int) {
+  http.serve(port, hello) catch e { print(e.message) }
+}
+
+fn main() -> ! {
+  http.set_limits(http.Limits(connections: 4, per_visitor: 4, private_addresses: true))
+  spawn web(os.args()[0].to_int() ?? 0)
+  let doors = net.listen(os.args()[1].to_int() ?? 0) ?? panic("no port")
+  print("started")
+  doors.serve(echo, net.Limits(connections: 100, per_visitor: 2, private_addresses: true))
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let free = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let (web, other) = (free(), free());
+    let run = Running(
+        Command::new(d.join("app"))
+            .args([web.to_string(), other.to_string()])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = run.0.id();
+    let connect = |port: u16| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(c) => return c,
+                Err(e) => assert!(Instant::now() < deadline, "{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Every place of the web server; and three of one visitor at the other,
+    // which lets each in twice.
+    let inside: Vec<_> = (0..4).map(|_| connect(web)).collect();
+    let visitor: Vec<_> = (0..3).map(|_| connect(other)).collect();
+    let wait_for = |line: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let t = snapshot(&d, pid);
+            if has_line(&t, line) {
+                return t;
+            }
+            assert!(Instant::now() < deadline, "{line}:\n{t}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait_for(&format!("web server, port {web} 4 4 4 0 FULL"));
+    let t = wait_for(&format!("server, port {other} 2 100 2 1"));
+    assert!(t.contains("uploads in memory"), "{t}");
+
+    // They leave: the places are free, and the highest stays.
+    drop(inside);
+    drop(visitor);
+    wait_for(&format!("web server, port {web} 0 4 4 0"));
+    wait_for(&format!("server, port {other} 0 100 2 1"));
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// A look every minute: what grew since the first one.
 #[test]
 fn remembers_the_last_minutes() {

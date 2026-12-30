@@ -777,6 +777,11 @@ CRASHED                               TIMES  LAST            WHERE
 list index out of bounds                 37  12s ago         cart.bx:41
 division by zero                          1  2h 1m ago       tax.bx:9
 
+PLACES                        IN USE        MOST     HIGHEST  TURNED AWAY
+web server, port 8080         41,190      49,152      41,190            0  NEARLY FULL
+uploads in memory             1.2 MB     4.00 GB
+answers on their way         84.0 KB     4.00 GB
+
 STARTED IN                           PROCESSES      MEMORY        CHANGE
 visitor                                 41,190     4.99 GB      +4.90 GB
 cache                                        1     12.1 MB          same
@@ -797,6 +802,7 @@ Read it from the top. **What changed** in the last half hour says whether this i
 - **Memory**: what the processes hold, as [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) count it, and the program's own total as the operating system sees it.
 - **Last 30 minutes**: the program takes a look at itself every minute and keeps the last 30. This part appears once there's a minute to compare with.
 - **Crashed**: processes that stopped on a panic, on a failure nothing handled, or over their memory limit. The same one on the same line counts up. The last 16 different ones are kept.
+- **Places**: the connections inside each server (`http.serve`, `net.serve`, `tls.serve`), the most it lets in, the most there ever were, and how many it turned away because one visitor had enough. For web servers also what the bodies of requests take in memory, and the answers that visitors haven't taken yet. `NEARLY FULL` is from 80%, and at `FULL` whoever comes next waits outside. [Limits of servers](server-limits.md) says how to change them.
 - **Started in**: the processes together, by the function they started in, the most memory first.
 - **Named channels** (`channel_named`): how many messages wait in each. A number that keeps growing means nothing is keeping up with it.
 - **The processes**: the biggest first. **ID** is a number of its own for each (`main` is 1). It's never given to another one while the program runs. Later processes mostly have higher numbers, but each core hands out its own. **NAME** is the one it [registered](concurrency.md) with `process.register`, if any.
