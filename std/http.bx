@@ -65,6 +65,9 @@ extern fn bx_door_in(door: Int, fd: Int) -> Bool
 extern fn bx_door_shut(door: Int)
 extern fn bx_net_open(h: Int) -> Bool
 extern fn bx_http_limit(which: Int) -> Int
+extern fn bx_http_set_slowest(bytes: Int)
+extern fn bx_http_least(which: Int) -> Int
+extern fn bx_http_has(sock: Int) -> Int
 extern fn bx_http_wait(sock: Int, until: Int)
 extern fn bx_http_waited(sock: Int) -> Bool
 extern fn bx_http_closing(sock: Int) -> Int
@@ -118,6 +121,11 @@ type Limits {
   // For the client to take the next part of its answer: a big one may take
   // as long as it needs, as long as it moves.
   send: Int = 60
+  // The fewest bytes a second that a client may send of a body, or take of an
+  // answer, while the server waits for it. With 500, each 60 seconds of
+  // waiting must bring 30 KB, or the rest. Without this, one that sends a
+  // byte now and then would keep its place for as long as it likes.
+  slowest: Int = 500
   // After refusing a request (400, 408, 413, 431): how long to go on
   // listening, so a client that is still sending can read why.
   closing: Int = 2
@@ -133,7 +141,8 @@ type Limits {
   connections: Int = 0
   // Connections at once from one address: more are closed at once. none: a
   // quarter of the places. 0: any number. (An IPv6 customer has a whole
-  // network of addresses: it counts as one.)
+  // network of addresses: it counts as one. Some have thousands of those
+  // networks: together they have four times the places, half of all at most.)
   per_visitor: Int? = none
   // Whether `per_visitor` counts addresses of private networks too
   // (127.0.0.1, 10.0.0.0/8...). Not by itself: a proxy or load balancer in
@@ -152,6 +161,7 @@ fn set_limits(l: Limits) {
   bx_http_set_limit(IDLE, l.idle * 1000)
   bx_http_set_limit(SEND, l.send * 1000)
   bx_http_set_limit(CLOSING, l.closing * 1000)
+  bx_http_set_slowest(l.slowest)
   let _ = bx_http_most(0, l.max_body)
   let _ = bx_http_most(1, l.max_fields)
   bx_http_set_door(l.connections, l.per_visitor ?? -1, l.private_addresses)
@@ -1897,13 +1907,22 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
     return TooBig
   }
   var buf = start
+  var until = bx_http_limit(BODY)
+  var came = 0
   while buf.len() < head_end + length {
-    bx_http_wait(sock, bx_http_limit(BODY))
+    bx_http_wait(sock, until)
     let more = read(conn)
     let late = bx_http_waited(sock)
     match more {
       none -> return if late { Late } else { Cut }
-      some(chunk) -> buf = buf + chunk
+      some(chunk) -> {
+        buf = buf + chunk
+        came += chunk.len()
+      }
+    }
+    if came >= bx_http_least(BODY) {
+      until = bx_http_limit(BODY)
+      came = 0
     }
   }
   Whole(bx_http_bytes(buf, head_end, head_end + length), bx_http_bytes(buf, head_end + length, buf.len()))
@@ -1917,6 +1936,8 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
   var buf = start
   var at = 0
   var body = ""
+  var until = bx_http_limit(BODY)
+  var came = 0
   while true {
     let line = bx_http_chunk(buf, at)
     if line == -2 {
@@ -1959,12 +1980,19 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
       buf = bx_http_bytes(buf, at, buf.len())
       at = 0
     }
-    bx_http_wait(sock, bx_http_limit(BODY))
+    bx_http_wait(sock, until)
     let more = read(conn)
     let late = bx_http_waited(sock)
     match more {
       none -> return if late { Late } else { Cut }
-      some(chunk) -> buf = buf + chunk
+      some(chunk) -> {
+        buf = buf + chunk
+        came += chunk.len()
+      }
+    }
+    if came >= bx_http_least(BODY) {
+      until = bx_http_limit(BODY)
+      came = 0
     }
   }
 }
@@ -2101,30 +2129,58 @@ private fn tls_read(session: Int) -> String? {
   tls.Conn(session, 0).read()
 }
 
+// An answer that has to wait: by when its client must have taken its part
+// (Limits.slowest), and how much the client had when that time began.
+private type Taking {
+  sock: Int
+  until: Int = 0
+  had: Int = 0
+
+  /*
+    Waits until there's room for more of the answer. false when the client took
+    nothing, or too little, for as long as Limits.send allows: an answer nobody
+    reads would otherwise stay in memory for ever, with its connection. This
+    costs nothing until an answer has to wait.
+  */
+  var fn wait(self) -> Bool {
+    if self.until == 0 {
+      self.begin()
+    }
+    bx_http_wait(self.sock, self.until)
+    bx_park()
+    if not bx_http_waited(self.sock) {
+      return true
+    }
+
+    // The time is up. The system may still have room for nothing while the
+    // client takes its part, so what counts is how much the client has.
+    let part = bx_http_has(self.sock) - self.had
+    self.begin()
+    part > 0 and part >= bx_http_least(SEND)
+  }
+
+  private var fn begin(self) {
+    self.until = bx_http_limit(SEND)
+    self.had = self.until > 0 ? bx_http_has(self.sock) : 0
+  }
+}
+
 private fn tls_write(session: Int, data: String) -> Bool {
   var done = 0
+  var client = Taking(bx_ws_socket(session))
   while done < data.len() {
     done = bx_ssl_write(session, data, done)
     if done < 0 {
       return false
     }
-    if bx_io_wait_needed() and not taken(bx_ws_socket(session)) {
-      return false
+    if bx_io_wait_needed() {
+      let room = client.wait()
+      if not room {
+        return false
+      }
     }
   }
   true
-}
-
-/*
-  Waits until the client on `sock` takes more of its answer: false when it
-  took nothing for as long as Limits.send allows. An answer nobody reads
-  would otherwise stay in memory for ever, with its connection. The limit
-  costs nothing until an answer has to wait.
-*/
-private fn taken(sock: Int) -> Bool {
-  bx_http_wait(sock, bx_http_limit(SEND))
-  bx_park()
-  not bx_http_waited(sock)
 }
 
 private fn tls_close(session: Int) {
@@ -2141,13 +2197,17 @@ private fn plain_read(fd: Int) -> String? {
 
 private fn plain_write(fd: Int, data: String) -> Bool {
   var done = 0
+  var client = Taking(fd)
   while done < data.len() {
     done = bx_net_write(fd, data, done)
     if done < 0 {
       return false
     }
-    if bx_io_wait_needed() and not taken(fd) {
-      return false
+    if bx_io_wait_needed() {
+      let room = client.wait()
+      if not room {
+        return false
+      }
     }
   }
   true

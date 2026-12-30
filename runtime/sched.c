@@ -46,6 +46,7 @@
 #include <signal.h>
 #include <stdarg.h>
 #include <fcntl.h>
+#include <sys/ioctl.h> // TIOCOUTQ
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -917,6 +918,15 @@ typedef struct {
     _Atomic int64_t patience;
     void *visitor;
     void *_Atomic door;
+    // Moving a little now and then isn't enough there. The fewest bytes a
+    // second that the client may take while something waits to be sent, by
+    // when it must have taken its part, and how much it had when that began...
+    int64_t slowest;
+    _Atomic int64_t take_by, taken;
+    // ...out of everything that the system was given to send...
+    _Atomic int64_t given;
+    // ...and by when the whole TLS handshake must be over. 0: not counting.
+    _Atomic int64_t greet_by;
 } FdSlot;
 #define LATE_NOW ((int64_t)-1)
 #define LATE ((int64_t)-2)
@@ -1155,6 +1165,23 @@ static _Atomic int64_t http_tick;
 #define RELAXED(x) atomic_load_explicit(&(x), memory_order_relaxed)
 int64_t bx_time_now_ms(void);
 
+// The fewest bytes a second a client of http.serve may send of a body, or take
+// of an answer, while the server waits for it.
+static _Atomic int64_t http_slowest = 500;
+
+// `each` bytes a second for `ms` milliseconds.
+static int64_t at_least(int64_t each, int64_t ms) {
+    int64_t n;
+    return __builtin_mul_overflow(each, ms, &n) ? INT64_MAX : n / 1000;
+}
+
+void bx_http_set_slowest(int64_t each) {
+    if (each >= 0) atomic_store(&http_slowest, each);
+}
+
+// How much must move within one limit of this kind, for the time to start again.
+int64_t bx_http_least(int64_t which) { return at_least(RELAXED(http_slowest), RELAXED(http_limits[which])); }
+
 // 0 is no limit. One below 0 is a mistake, and a mistake never takes a limit away.
 void bx_http_set_limit(int64_t which, int64_t ms) {
     if (ms >= 0) atomic_store(&http_limits[which], ms);
@@ -1236,9 +1263,10 @@ int bx_fd_late(int64_t fd) { return fd >= 0 && fd < nfds && RELAXED(fds[fd].unti
 
 // The connections of net.serve and tls.serve (doors.c) have the same limit on
 // every wait, without a call around each: bx_fd_wait sets it.
-int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience) {
+int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience, int64_t slowest) {
     if (fd < 0 || fd >= nfds) return 0;
     fds[fd].visitor = visitor;
+    fds[fd].slowest = slowest;
     atomic_store(&fds[fd].patience, patience);
     atomic_store(&fds[fd].door, door);
     return 1;
@@ -1263,13 +1291,99 @@ static void limit_put(FdSlot *s, int64_t until, int only_later) {
 
 static int64_t io_limit_left(BxProc *p);
 
+// How much of what was given to `fd` its client doesn't have yet.
+static int64_t unsent(int64_t fd) {
+    if (bx_simnet_is(fd)) return 0;
+    int left = 0;
+#ifdef __linux__
+    if (ioctl((int)fd, TIOCOUTQ, &left)) return 0;
+#else
+    socklen_t size = sizeof left;
+    if (getsockopt((int)fd, SOL_SOCKET, SO_NWRITE, &left, &size)) return 0;
+#endif
+    return left;
+}
+
+// How many bytes the client has. What the system took from us says little: it
+// keeps megabytes, and Linux speaks of room again only after a third of them
+// left, which takes an honest client on a slow line minutes.
+static int64_t client_has(int64_t fd) { return RELAXED(fds[fd].given) - unsent(fd); }
+
+// The same for http.serve.
+int64_t bx_http_has(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    return fd >= 0 && fd < nfds ? client_has(fd) : 0;
+}
+
 // The process `p` is about to wait on `s`. A time limit of its own
 // (read_within) that ends later counts instead.
-static void patience_begin(FdSlot *s, BxProc *p) {
+static void patience_begin(FdSlot *s, BxProc *p, int64_t dir) {
     int64_t now = bx_time_now_ms(), ms = RELAXED(s->patience), own = io_limit_left(p);
     if (own > ms) ms = own;
     int others = atomic_load(&s->waiter[0]) || atomic_load(&s->waiter[1]);
-    limit_put(s, ms > INT64_MAX - now ? INT64_MAX : now + ms, others);
+    int64_t until = ms > INT64_MAX - now ? INT64_MAX : now + ms;
+    limit_put(s, until, others);
+    // Waiting to send: a stretch of time begins, and at its end the client
+    // must have taken its part (goes_on).
+    if (dir == 1 && !RELAXED(s->take_by)) {
+        atomic_store(&s->taken, client_has(s - fds));
+        atomic_store(&s->take_by, until);
+    }
+}
+
+// The system took `n` bytes for the client...
+void bx_fd_took(int64_t fd, int64_t n) {
+    if (fd >= 0 && fd < nfds) atomic_fetch_add_explicit(&fds[fd].given, n, memory_order_relaxed);
+}
+
+// ...and all there was: the next thing to send has a time of its own.
+void bx_fd_took_all(int64_t fd) {
+    if (fd >= 0 && fd < nfds && RELAXED(fds[fd].take_by)) atomic_store(&fds[fd].take_by, 0);
+}
+
+// Before a wait on a server's TLS connection: the whole handshake has the time
+// of one silence, counted from its first wait. `over`: it's done.
+void bx_fd_greets(int64_t fd, int over) {
+    if (fd < 0 || fd >= nfds || !RELAXED(fds[fd].patience)) return;
+    FdSlot *s = &fds[fd];
+    if (over) {
+        if (RELAXED(s->greet_by)) atomic_store(&s->greet_by, 0);
+    } else if (!RELAXED(s->greet_by)) {
+        int64_t now = bx_time_now_ms(), ms = RELAXED(s->patience);
+        atomic_store(&s->greet_by, ms > INT64_MAX - now ? INT64_MAX : now + ms);
+    }
+}
+
+// Is the time of a whole handshake over, or that of a stretch of sending?
+static int greeted_late(FdSlot *s, int64_t now) {
+    int64_t greet = RELAXED(s->greet_by);
+    return greet && greet <= now;
+}
+static int take_over(FdSlot *s, int64_t now) {
+    int64_t take = RELAXED(s->take_by);
+    return take && take <= now && atomic_load(&s->waiter[1]);
+}
+
+// The time of a net.serve connection is up: gives until when it goes on, or 0.
+// Its client must have taken `slowest` bytes for each second, or all there
+// was. A byte now and then would hold the place, and the answer in memory, for
+// ever. The caller has it marked LATE_NOW.
+static int64_t goes_on(FdSlot *s, int64_t now) {
+    int64_t ms = RELAXED(s->patience), take = RELAXED(s->take_by);
+    if (!ms || greeted_late(s, now)) return 0;
+    if (take > now) return take; // a stretch with a longer time of its own
+    int64_t left = unsent(s - fds), has = RELAXED(s->given) - left;
+    if (take) {
+        int64_t part = has - RELAXED(s->taken);
+        if (part <= 0 || (left && part < at_least(s->slowest, ms))) return 0;
+    } else if (!left) {
+        return 0; // silence
+    }
+    // Without `take` nobody waits to send, but the last answer is still on its way.
+    int64_t until = ms > INT64_MAX - now ? INT64_MAX : now + ms;
+    atomic_store(&s->taken, has);
+    atomic_store(&s->take_by, left ? until : 0);
+    return until;
 }
 
 // Something came or went: whoever waits on the other direction has all the
@@ -1292,11 +1406,13 @@ void bx_http_enforce(void) {
     atomic_store(&http_clock, now);
     for (int64_t fd = 0; fd <= hi; fd++) {
         int64_t v = RELAXED(fds[fd].until);
-        if (v != LATE && (v <= 0 || v > now)) continue;
+        if (v != LATE && (v <= 0 || v > now) && !(v >= 0 && (greeted_late(&fds[fd], now) || take_over(&fds[fd], now)))) continue;
         // Nobody waits for the other side: the server itself takes this long.
         if (RELAXED(fds[fd].patience) && !atomic_load(&fds[fd].waiter[0]) && !atomic_load(&fds[fd].waiter[1])) continue;
         if (!atomic_compare_exchange_strong(&fds[fd].until, &v, LATE_NOW)) continue;
-        atomic_store(&fds[fd].until, LATE);
+        int64_t longer = v == LATE ? 0 : goes_on(&fds[fd], now);
+        atomic_store(&fds[fd].until, longer ? longer : LATE);
+        if (longer) continue;
         socket_ready(fd, 0);
         socket_ready(fd, 1);
     }
@@ -1314,7 +1430,9 @@ void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
     if (atomic_load_explicit(&bx_ws_any, memory_order_relaxed)) bx_ws_forget(fd);
     atomic_store(&fds[fd].patience, 0);
-    limit_end(&fds[fd]);
+    limit_end(&fds[fd]); // first: goes_on may be setting the others
+    atomic_store(&fds[fd].take_by, 0);
+    atomic_store(&fds[fd].greet_by, 0);
     void *door = atomic_exchange(&fds[fd].door, NULL);
     if (door) bx_door_left(door, fds[fd].visitor);
 #ifdef __linux__
@@ -1521,7 +1639,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     FdSlot *s = &fds[fd];
     BxProc *p = bx_current();
     int bit = 1 << dir;
-    if (__builtin_expect(RELAXED(s->patience) != 0, 0)) patience_begin(s, p); // before anybody can see it waiting
+    if (__builtin_expect(RELAXED(s->patience) != 0, 0)) patience_begin(s, p, dir); // before anybody can see it waiting
     if (__builtin_expect(p->prio == PRIO_HIGH, 0) && lookout_on() && !watch_in(uq, s, fd, bit << URGENT_BITS)) return 0;
     if (!watch_in(gkq, s, fd, bit)) return 0;
     add_io(1);

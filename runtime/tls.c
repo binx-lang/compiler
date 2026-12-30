@@ -613,11 +613,13 @@ static int send_held(Session *s, const unsigned char *buf, size_t len) {
         ssize_t n = send((int)s->fd, buf, len, 0);
         if (n >= 0) {
             bx_fd_moved(s->fd);
+            bx_fd_took(s->fd, n);
             return (int)n;
         }
         if (errno == EINTR) continue;
         if (errno == EAGAIN) {
             if (bx_fd_given_up(s->fd)) return MBEDTLS_ERR_NET_SEND_FAILED;
+            if (!s->client) bx_fd_greets(s->fd, mbedtls_ssl_is_handshake_over(&s->ssl));
             if (!bx_fd_wait(s->fd, 1)) continue;
             return MBEDTLS_ERR_SSL_WANT_WRITE;
         }
@@ -647,6 +649,7 @@ static int recv_held(Session *s, unsigned char *buf, size_t len) {
         if (n >= 0) return (int)n; // 0: the other side closed
         if (errno == EINTR) continue;
         if (errno == EAGAIN) {
+            if (!s->client) bx_fd_greets(s->fd, mbedtls_ssl_is_handshake_over(&s->ssl));
             if (!bx_fd_wait(s->fd, 0)) continue;
             return MBEDTLS_ERR_SSL_WANT_READ;
         }
@@ -814,6 +817,7 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
         if (n != MBEDTLS_ERR_SSL_WANT_READ && n != MBEDTLS_ERR_SSL_WANT_WRITE) done = -1;
         break;
     }
+    if (done == data->len) bx_fd_took_all(s->fd);
     session_done(s);
     return done;
 }

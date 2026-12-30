@@ -26,7 +26,7 @@ fn follow(s: http.Stream) {
 }
 
 fn serve() {
-  http.set_limits(http.Limits(head: 1, body: 2, idle: 1))
+  http.set_limits(http.Limits(head: 1, body: 3, idle: 1))
   http.serve(PORT, route) catch e {
     print(e.message)
   }

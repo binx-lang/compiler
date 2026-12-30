@@ -19,7 +19,7 @@
 int64_t bx_fd_hold(int64_t h);
 void bx_fd_let(void);
 int bx_simnet_is(int64_t fd);
-int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience); // sched.c
+int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience, int64_t slowest); // sched.c
 void bx_door_left(void *door, void *visitor);
 int bx_sim_on(void);
 uint64_t bx_hash_key(int refs, int64_t key); // map.c: with a seed of this run, that nobody outside can know
@@ -28,6 +28,7 @@ uint64_t bx_hash_key(int refs, int64_t key); // map.c: with a seed of this run, 
 typedef struct Visitor {
     uint64_t who[2];
     int64_t inside;
+    struct Visitor *network; // the bigger network it's a part of, counted too
     struct Visitor *next;
 } Visitor;
 
@@ -37,6 +38,8 @@ typedef struct Door {
     int64_t refs;
     int64_t inside;
     int64_t most, each, patience; // 0: any number, or for ever
+    int64_t network;              // as `each`, for a whole IPv6 site (/48)
+    int64_t slowest;              // bytes a second
     int own_too;                  // count addresses of private networks too
     int shut;
     Visitor **by_who;
@@ -55,7 +58,7 @@ static int64_t places(void) {
 // `most`, `each` and `patience` (in milliseconds): 0 is no limit, but there are
 // never more connections than places. `each` -1: a quarter of the places.
 // `patience` -1: nobody looks at the time here (http.serve has its own limits).
-int64_t bx_door_new(int64_t most, int64_t each, int64_t patience, int64_t own_too) {
+int64_t bx_door_new(int64_t most, int64_t each, int64_t patience, int64_t own_too, int64_t slowest) {
     Door *d = calloc(1, sizeof *d);
     if (!d || !(d->by_who = calloc(64, sizeof *d->by_who))) bx_fatal("out of memory");
     pthread_mutex_init(&d->lock, NULL);
@@ -64,6 +67,12 @@ int64_t bx_door_new(int64_t most, int64_t each, int64_t patience, int64_t own_to
     d->most = places();
     if (most > 0 && most < d->most) d->most = most;
     d->each = each >= 0 ? each : d->most < 4 ? 1 : d->most / 4;
+    // A provider gives some customers 256 or 65,536 of the networks that count
+    // as one visitor: together, those have four visitors' places, and never
+    // more than half of all.
+    d->network = d->each > d->most / 8 ? d->most / 2 : d->each * 4;
+    if (d->network < d->each) d->network = d->each;
+    d->slowest = slowest < 0 ? 0 : slowest;
     d->patience = patience < 0 ? 0 : patience;
     d->own_too = own_too != 0;
     return (int64_t)(uintptr_t)d;
@@ -79,7 +88,7 @@ void bx_http_set_door(int64_t most, int64_t each, int64_t own_too) {
 }
 
 int64_t bx_http_door(void) {
-    return bx_door_new(atomic_load(&web_most), atomic_load(&web_each), -1, atomic_load(&web_own));
+    return bx_door_new(atomic_load(&web_most), atomic_load(&web_each), -1, atomic_load(&web_own), 0);
 }
 
 static void let_go(Door *d) { // with the lock, which it gives back
@@ -134,6 +143,8 @@ static Visitor **place_of(Door *d, const uint64_t who[2]) {
     return v;
 }
 
+#define SITE 5 // in who[1], where an address has 4 or 6
+
 static void more_buckets(Door *d) {
     size_t was = d->buckets;
     Visitor **old = d->by_who, **all = calloc(was * 4, sizeof *all);
@@ -151,6 +162,36 @@ static void more_buckets(Door *d) {
     free(old);
 }
 
+static Visitor *new_visitor(Door *d, const uint64_t who[2]) {
+    Visitor *v = calloc(1, sizeof *v);
+    if (!v) bx_fatal("out of memory");
+    memcpy(v->who, who, sizeof v->who);
+    *place_of(d, who) = v;
+    if (++d->visitors > d->buckets * 2) more_buckets(d);
+    return v;
+}
+
+// One more connection of `who`: NULL when it, or the network it's in, has as many
+// inside as it may.
+static Visitor *one_more(Door *d, const uint64_t who[2]) {
+    Visitor *v = *place_of(d, who), *net = NULL;
+    if (v && v->inside >= d->each) return NULL;
+    if (who[1] == 6) { // the first 6 bytes of its 8
+        uint64_t site[2] = {who[0], SITE};
+        memset((char *)&site[0] + 6, 0, 2);
+        net = *place_of(d, site);
+        if (net && net->inside >= d->network) return NULL;
+        if (!net) net = new_visitor(d, site);
+        net->inside++;
+    }
+    if (!v) {
+        v = new_visitor(d, who);
+        v->network = net;
+    }
+    v->inside++;
+    return v;
+}
+
 // Lets the connection `h` in: 0 when its visitor has as many inside as it may.
 int64_t bx_door_in(int64_t door, int64_t h) {
     Door *d = (Door *)(uintptr_t)door;
@@ -163,28 +204,15 @@ int64_t bx_door_in(int64_t door, int64_t h) {
     int counted = d->each > 0 && who_is(fd, d->own_too, who);
     Visitor *v = NULL;
     pthread_mutex_lock(&d->lock);
-    if (counted) {
-        Visitor **at = place_of(d, who);
-        v = *at;
-        if (v && v->inside >= d->each) {
-            pthread_mutex_unlock(&d->lock);
-            bx_fd_let();
-            return 0;
-        }
-        if (!v) {
-            v = calloc(1, sizeof *v);
-            if (!v) bx_fatal("out of memory");
-            v->who[0] = who[0];
-            v->who[1] = who[1];
-            *at = v;
-            if (++d->visitors > d->buckets * 2) more_buckets(d);
-        }
-        v->inside++;
+    if (counted && !(v = one_more(d, who))) {
+        pthread_mutex_unlock(&d->lock);
+        bx_fd_let();
+        return 0;
     }
     d->inside++;
     d->refs++;
     pthread_mutex_unlock(&d->lock);
-    if (!bx_fd_inside(fd, d, v, d->patience)) bx_door_left(d, v); // no slot for so high a number
+    if (!bx_fd_inside(fd, d, v, d->patience, d->slowest)) bx_door_left(d, v); // no slot for so high a number
     bx_fd_let();
     return 1;
 }
@@ -195,11 +223,14 @@ void bx_door_left(void *door, void *visitor) {
     Visitor *v = visitor;
     pthread_mutex_lock(&d->lock);
     d->inside--;
-    if (v && --v->inside == 0) {
-        Visitor **at = place_of(d, v->who);
-        *at = v->next;
-        d->visitors--;
-        free(v);
+    while (v) {
+        Visitor *net = v->network;
+        if (--v->inside == 0) {
+            *place_of(d, v->who) = v->next;
+            d->visitors--;
+            free(v);
+        }
+        v = net;
     }
     let_go(d);
 }
