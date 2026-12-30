@@ -60,7 +60,9 @@ type Listener {
   // The port it listens on; when 0 was asked for, the free one it got.
   port: Int
 
-  // Waits for the next client. none if accepting failed.
+  // Waits for the next client. none once the listener is closed, and only
+  // then: with no room for one more (too many open files), it waits until
+  // somebody leaves.
   fn accept(self) -> Conn? {
     while true {
       let fd = bx_net_accept(self.fd)
@@ -69,6 +71,12 @@ type Listener {
       }
       if fd == -1 {
         return none
+      }
+      if fd == -3 {
+        bx_time_sleep_register(10)
+        bx_park()
+        bx_time_sleep_done()
+        continue
       }
       bx_park()
     }

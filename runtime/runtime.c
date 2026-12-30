@@ -1764,7 +1764,12 @@ BxStr *bx_net_peer(int64_t h) {
     return bx_str_from(text, (int64_t)strlen(text));
 }
 
-// A connected socket, -1 on error, or -2 if the caller must park and retry.
+// A connected socket; -1 when nobody can come in any more, because the
+// listener is closed; -2 if the caller must park and retry; -3 to try again
+// in a moment. Whatever isn't the listener's end passes: no file numbers or
+// memory left, or (on Linux) a network's failure on the connection that was
+// about to come out. A server that took that for the end would be ended for
+// everybody by a stranger who opens many connections.
 int64_t bx_fd_stopped(int64_t fd);
 
 static int64_t raw_accept(int64_t fd) {
@@ -1794,7 +1799,7 @@ static int64_t raw_accept(int64_t fd) {
             if (!bx_fd_wait(fd, 0)) continue;
             return -2;
         }
-        return -1;
+        return errno == EBADF || errno == EINVAL || errno == ENOTSOCK ? -1 : -3;
     }
 }
 

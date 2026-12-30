@@ -65,7 +65,6 @@ extern fn bx_http_closing(sock: Int) -> Int
 extern fn bx_http_enforce()
 extern fn bx_http_log_err(line: String)
 extern fn bx_net_gone(h: Int) -> Bool
-extern fn bx_net_open(h: Int) -> Bool
 extern fn bx_net_close(h: Int)
 extern fn bx_os_sig_listen(mask: Int) -> Int
 extern fn bx_os_sig_next(h: Int) -> Int
@@ -2037,14 +2036,8 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   while true {
     match server.accept() {
       some(conn) -> start(conn, config, kept)
-      none -> {
-        if bx_http_draining() or not bx_net_open(server.fd) {
-          break
-        }
-        // No room for one more connection (too many open files): some may
-        // close in a moment.
-        time.sleep(10)
-      }
+      // The listener is closed, or the program was asked to stop.
+      none -> break
     }
   }
   server.close_listener()

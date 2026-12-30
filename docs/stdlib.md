@@ -625,7 +625,7 @@ fn main() {
 | `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins). A client offering only others is refused; one offering none gets in. |
 | `c.key_exchange() -> String` | How the connection's keys were agreed on: `"X25519MLKEM768"` (which [holds against quantum computers](#quantum-computers) too), `"X25519"`, `"P-256"` or `"P-384"`. `""` before the handshake: on a server, ask after the first read or write. |
 | `c.alpn() -> String` | The protocol ALPN agreed on (`"h2"`, `"http/1.1"`...), or `""` if none was (the other side doesn't do ALPN). |
-| `listener.accept() -> tls.Conn?` | The next client. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
+| `listener.accept() -> tls.Conn?` | The next client; `none` once the listener is closed, and only then. Its handshake happens on the first read or write, in the process that handles it, so a slow client never holds up `accept`. |
 | `tls.upgrade(tcp, host) -> tls.Conn!`, `tls.upgrade_with(tcp, host, ca_file)` | TLS on a connection opened with `net.connect`, for protocols that start in plain text and then switch (PostgreSQL, SMTP's STARTTLS). On an error, `tcp` is closed. |
 | `conn.read() -> String?`, `conn.write(data) -> Bool`, `conn.close()` | As in [`net`](#net-tcp-and-udp), encrypted. `close` tells the other side, as TLS asks. Closing twice, or using a closed connection, is harmless: reads give `none`, writes `false`. |
 | `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time. The connection stays open. |
@@ -1239,7 +1239,7 @@ fn main() {
       while true {
         match server.accept() {
           some(conn) -> spawn handle(conn)
-          none -> continue
+          none -> return
         }
       }
     }
@@ -1256,7 +1256,7 @@ fn main() {
 | `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `net.connect_public(host, port, ms: Int) -> net.Conn!` | `connect_within` for an address that came from a stranger: `Forbidden` when it leads to this computer, a private network or a cloud's own services (`169.254.169.254`), whatever its name says. The addresses that are checked are the ones it connects to. For HTTP: [`public_only`](http-client.md#an-address-from-a-stranger). |
 | `net.is_public(address) -> Bool` | Whether an IP address is one of the internet: `false` for `10.0.0.5`, `127.0.0.1`, `fc00::1`, reserved ones, and text that isn't an IP address. The package [ip](https://github.com/binx-packages/ip) says more about an address. |
-| `listener.accept() -> net.Conn?` | Waits for the next client |
+| `listener.accept() -> net.Conn?` | Waits for the next client. `none` once the listener is closed, and only then: a program with no room for one more connection (too many open files) waits until somebody leaves, so a stranger who opens many can't end your server |
 | `conn.read() -> String?` | Up to 64 KB of what the client sent. `none` once the client closed the connection, or on error. |
 | `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time (the connection stays open; read again, or close it). |
 | `conn.write(data) -> Bool` | Sends all of `data`. `false` if the connection is broken. |

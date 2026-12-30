@@ -65,12 +65,19 @@ type Listener {
 
   // Waits for the next client. The handshake happens on the first read or
   // write, in the process that handles the connection, so a slow client
-  // never holds up `accept`. none if accepting failed.
+  // never holds up `accept`. none once the listener is closed.
   fn accept(self) -> Conn? {
-    match self.tcp.accept() {
-      some(c) -> wrap(c, self.config)
-      none -> none
+    while true {
+      match self.tcp.accept() {
+        some(c) -> match wrap(c, self.config) {
+          some(secure) -> return secure
+          // This one is lost (no memory for it): the next may not be.
+          none -> continue
+        }
+        none -> return none
+      }
     }
+    none
   }
 
   // Stops listening, and frees the certificate and key.
