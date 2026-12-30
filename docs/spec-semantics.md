@@ -684,8 +684,8 @@ fn main() {
   population["Montreal"] = 1800000
   let removed = population.remove("Laval")
   population["Laval"] = 440000
-  for city in population.keys() {
-    print(city, " ", population[city] ?? 0)
+  for city, people in population {
+    print(city, " ", people)
   }
   print(removed, " ", population["Toronto"] ?? -1)
 }

@@ -783,8 +783,8 @@ print(population.len())                   // 3
 print(population["Montreal"] ?? 0)        // 1762949
 print(population["Toronto"] ?? 0)         // 0: reading gives an optional
 population.remove("Laval")                // true if it was there
-for city in population.keys() {
-  print("{city}: {population[city] ?? 0}")
+for city, people in population {          // each key with its value
+  print("{city}: {people}")
 }
 ```
 
@@ -1474,7 +1474,7 @@ while i < 10 {
 
 for x in [1, 2, 3] { ... }     // each item of a list
 for i, x in ["a", "b"] { ... } // each item with its number: 0 and "a", 1 and "b"
-for city, people in population { ... }   // a Map: each key with its value
+for city, people in ({"Laval": 438_366}) { ... }   // a Map: each key with its value
 for i in 0..10 { ... }         // 0, 1, ..., 9: the end is excluded
 for msg in ch { ... }          // each message until the channel is closed and empty
 ```
