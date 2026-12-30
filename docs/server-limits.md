@@ -142,6 +142,16 @@ fn main() -> ! {
 }
 ```
 
+**A WebSocket's message counts as an upload until it's whole.** A stranger could begin one of a megabyte on each connection, never end it, and hold that memory for nothing. So as soon as more than 16 KB of a message have come, it takes its room in `kept`, and has to go on like a request's body: at least `slowest` bytes for each second, looked at every `body` seconds (500 and 60 by themselves). What happens to one that can't go on:
+
+| Why | Close code |
+|---|---|
+| It came too slowly | `1008` |
+| There was no room, or it had to give its room to somebody else | `1013`, "try again later" |
+| It was larger than `max_message` | `1009` |
+
+Your function gets an `Invalid` failure with that code in `e.fields["code"]`. A connection that says nothing has no such limit: it holds nothing, and [pings](stdlib.md#websocket-settings) find out whether it's still there. If your clients send many large messages, raise `kept`; if they're on very slow lines, lower `slowest`.
+
 **Answers have one of their own.** A big answer stays in memory until its client has taken it, and a stranger can ask for many and read none. All answers of more than 16 KB may take `unread` bytes together, a quarter of the memory by itself, and one visitor a quarter of that (always one answer, however big). Whoever finds no room gets a `503` too, never half an answer. It's a limit apart from the uploads', so that one can't use up the other's room.
 
 Three things don't count, because they take no memory for each client: small answers, answers that you [stream](stdlib.md#streamed-answers-and-server-sent-events), and a page that your program keeps anyway, such as one that it made once at the start and gives to everybody. For large files, streaming is the better way:

@@ -341,6 +341,14 @@ BxStr *bx_ws_take(int64_t id) {
     return s ? s : bx_str_from("", 0);
 }
 
+// How many bytes have come of a message that isn't whole yet.
+int64_t bx_ws_held(int64_t id) {
+    Ws *w = get(id);
+    int64_t n = w ? (int64_t)(w->mlen + w->len - w->at) : 0;
+    if (w) put(w);
+    return n;
+}
+
 int64_t bx_ws_code(int64_t id) {
     Ws *w = get(id);
     if (!w) return 1006;

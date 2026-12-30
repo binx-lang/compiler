@@ -42,17 +42,31 @@ extern fn bx_ws_feed(id: Int, data: Bytes)
 extern fn bx_ws_next(id: Int) -> Int
 extern fn bx_ws_take(id: Int) -> Bytes
 extern fn bx_ws_code(id: Int) -> Int
+extern fn bx_ws_held(id: Int) -> Int
 extern fn bx_ws_mark(id: Int, which: Int, on: Int) -> Int
 extern fn bx_ws_is_open(id: Int) -> Bool
 extern fn bx_ws_frame(op: Int, data: Bytes, server: Bool, zips: Bool) -> Bytes
 extern fn bx_ws_closing(code: Int, why: String) -> Bytes
 extern fn bx_http_raw(data: Bytes) -> String
 extern fn bx_http_log_err(line: String)
+extern fn bx_http_limit(which: Int) -> Int
+extern fn bx_http_least(which: Int) -> Int
+extern fn bx_http_hold(sock: Int, which: Int, bytes: Int, whole: Int) -> Bool
+extern fn bx_http_gives(sock: Int) -> Bool
+extern fn bx_http_drop(sock: Int, which: Int, parts: Int)
+extern fn bx_http_wait(sock: Int, until: Int)
+extern fn bx_http_waited(sock: Int) -> Bool
 
 // The marks of bx_ws_mark.
 let WRITING = 0
 let READING = 1
 let SAID_CLOSE = 2
+
+// http's numbers for a request's body: its time limit, and the room it takes.
+let BODY = 1
+let REQUESTS = 0
+// Up to here, a message that isn't whole yet is too small to count.
+let BIG = 16_384
 
 // How a message travels: its opcode.
 let TEXT = 1
@@ -118,8 +132,17 @@ type Socket {
   fn receive(self) -> Message?! {
     let id = self.up.sock
     var asked = false
+    // Of a big message that isn't whole yet: how much of it counts as kept,
+    // how much had come when its present stretch of time began, and when
+    // that ends.
+    var counted = 0
+    var had = 0
+    var until = 0
     while true {
       let kind = bx_ws_next(id)
+      if counted > 0 and (kind == TEXT or kind == BINARY) {
+        bx_http_drop(id, REQUESTS, 1)
+      }
       if kind == TEXT {
         return Text(bx_http_raw(bx_ws_take(id)))
       }
@@ -153,11 +176,31 @@ type Socket {
         return Invalid(broken(-kind, self.settings.max_message), {"code": "{-kind}"})
       }
 
-      // Nothing whole has arrived yet.
+      // Nothing whole has arrived yet. A stranger may begin a big message and
+      // never end it: so it takes its room among the uploads, and has to go on
+      // as fast as they do (http.Limits: kept, body, slowest).
+      let held = if self.server { bx_ws_held(id) } else { 0 }
+      let big = held > BIG
+      if big {
+        if held > counted {
+          if not bx_http_hold(id, REQUESTS, 2 * (held - counted), 2 * held) {
+            return self.no_more(1013)
+          }
+          counted = held
+        }
+        if until == 0 or held - had >= bx_http_least(BODY) {
+          until = bx_http_limit(BODY)
+          had = held
+        }
+        bx_http_wait(id, until)
+      }
       let ms = if self.settings.ping_every > 0 { self.settings.ping_every } else { 86_400_000 }
       let _ = bx_ws_mark(id, READING, 1)
       let got = self.up.read(ms) catch _e {
         let _ = bx_ws_mark(id, READING, 0)
+        if big and bx_http_waited(id) {
+          return self.no_more(if bx_http_gives(id) { 1013 } else { 1008 })
+        }
         if self.settings.ping_every <= 0 {
           continue
         }
@@ -172,6 +215,9 @@ type Socket {
         continue
       }
       let _ = bx_ws_mark(id, READING, 0)
+      if big and bx_http_waited(id) {
+        return self.no_more(if bx_http_gives(id) { 1013 } else { 1008 })
+      }
       match got {
         some(data) -> {
           asked = false
@@ -187,6 +233,13 @@ type Socket {
         }
       }
     }
+  }
+
+  // Ends a connection whose message can't go on.
+  private fn no_more(self, code: Int) -> Message?! {
+    self.say_close(code, "")
+    self.up.close()
+    Invalid(broken(code, self.settings.max_message), {"code": "{code}"})
   }
 
   // `receive`, for text: the next text message. A binary one ends the
@@ -372,7 +425,9 @@ fn send_to_all(sockets: List[Socket], text: String) -> List[Socket] {
 private fn broken(code: Int, max: Int) -> String {
   match code {
     1007 -> "a text message wasn't valid UTF-8, or a packed one was damaged"
+    1008 -> "a message came too slowly (http.Limits: body and slowest)"
     1009 -> "a message was larger than {max} bytes (max_message)"
+    1013 -> "there was no room for a big message (http.Limits: kept)"
     _ -> "the other side doesn't follow the WebSocket protocol"
   }
 }
