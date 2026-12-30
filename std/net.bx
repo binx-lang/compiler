@@ -48,7 +48,7 @@ extern fn bx_udp_peer_port(peer: Bytes) -> Int
 extern fn bx_udp_room(fd: Int, bytes: Int) -> Int
 extern fn bx_udp_broadcast(fd: Int) -> Bool
 extern fn bx_os_take_error() -> String
-extern fn bx_door_new(most: Int, each: Int, patience: Int, own_too: Bool) -> Int
+extern fn bx_door_new(most: Int, each: Int, patience: Int, own_too: Bool, slowest: Int) -> Int
 extern fn bx_door_full(door: Int) -> Bool
 extern fn bx_door_in(door: Int, fd: Int) -> Bool
 extern fn bx_door_shut(door: Int)
@@ -76,14 +76,19 @@ extern fn bx_io_unlimit()
 type Limits {
   // The seconds a client may keep the server waiting: for what it sends, and
   // for taking what the server sends. Then the connection is over. The time
-  // your own code takes doesn't count.
+  // your own code takes doesn't count. A TLS handshake has this time in all.
   silence: Int = 60
+  // The fewest bytes a second that a client may take, while what it's sent
+  // waits for it. Without this, one that takes a byte now and then would keep
+  // its place, and its answer in memory, for as long as it likes.
+  slowest: Int = 500
   // Connections at once. When all places are taken, new clients wait until
   // somebody leaves. Never more than three quarters of the files that the
   // system lets the program have open, so that it can still open its own.
   connections: Int = 10_000
   // Connections at once from one address. More are closed at once. (An IPv6
-  // customer has a whole network of addresses: it counts as one.)
+  // customer has a whole network of addresses: it counts as one. Some have
+  // thousands of those networks: together they have four times the places.)
   per_visitor: Int = 100
   // Whether `per_visitor` counts addresses of private networks too
   // (127.0.0.1, 10.0.0.0/8...). Not by itself: a proxy or load balancer in
@@ -93,7 +98,7 @@ type Limits {
 
 // Invalid for a limit below 0: a mistake may not become "no limit".
 private fn checked(l: Limits) -> ! {
-  let all = {"silence": l.silence, "connections": l.connections, "per_visitor": l.per_visitor}
+  let all = {"silence": l.silence, "slowest": l.slowest, "connections": l.connections, "per_visitor": l.per_visitor}
   for name in all.keys() {
     let n = all[name] ?? 0
     if n < 0 {
@@ -159,7 +164,7 @@ type Listener {
   */
   fn serve(self, answer: fn(Conn), limits: Limits) -> ! {
     checked(limits)
-    let door = bx_door_new(limits.connections, limits.per_visitor, limits.silence * 1000, limits.private_addresses)
+    let door = bx_door_new(limits.connections, limits.per_visitor, limits.silence * 1000, limits.private_addresses, limits.slowest)
     spawn watch(door, bx_proc_self())
     while true {
       // Every place is taken: who comes now waits outside.

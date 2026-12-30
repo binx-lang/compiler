@@ -285,6 +285,7 @@ type http.Limits
   http.Limits.body: Int = 60
   http.Limits.idle: Int = 75
   http.Limits.send: Int = 60
+  http.Limits.slowest: Int = 500
   http.Limits.closing: Int = 2
   http.Limits.max_body: Int = 16_777_216
   http.Limits.max_fields: Int = 1000
@@ -682,6 +683,7 @@ fn math.random() -> Float
 fn math.random_int(lo: Int, hi: Int) -> Int
 type net.Limits
   net.Limits.silence: Int = 60
+  net.Limits.slowest: Int = 500
   net.Limits.connections: Int = 10_000
   net.Limits.per_visitor: Int = 100
   net.Limits.private_addresses: Bool = false

@@ -455,9 +455,10 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | Setting | Default | What it limits |
 |---|---|---|
 | `head` | 60 | Seconds from the connection, or a request's first byte, to the end of its headers |
-| `body` | 60 | Seconds between two parts of a request's body |
+| `body` | 60 | Seconds without enough of a request's body (see `slowest`); then a `408` |
 | `idle` | 75 | Seconds between an answer and the client's next request |
-| `send` | 60 | Seconds for the client to take the next part of its answer; then the connection closes, and a stream's `write` gives `false` |
+| `send` | 60 | Seconds in which the client doesn't take enough of its answer (see `slowest`); then the connection closes, and a stream's `write` gives `false` |
+| `slowest` | 500 | Bytes a second that a client must send of a body, or take of an answer, while the server waits for it: with 500, each 60 seconds bring 30 KB, or the rest. 0 is any speed |
 | `closing` | 2 | Seconds to go on listening after refusing a request, so the client can read why |
 | `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory |
 | `max_fields` | 1,000 | Fields and files read from one form |
@@ -1249,7 +1250,7 @@ fn main() -> ! {
 }
 ```
 
-`handle` runs in a process of its own for each client, and the connection closes when it ends. The server has limits by itself, so that no stranger can take every place and keep the others out: a client is let go after a minute of silence, there are at most 10,000 connections at once, and 100 from one address. [Keeping a server open for everybody](server-limits.md) says why, and how to raise each one.
+`handle` runs in a process of its own for each client, and the connection closes when it ends. The server has limits by itself, so that no stranger can take every place and keep the others out: a client is let go after a minute of silence, or when it takes less than 500 bytes a second of what it's sent, there are at most 10,000 connections at once, and 100 from one address. [Keeping a server open for everybody](server-limits.md) says why, and how to raise each one.
 
 | Function | Meaning |
 |---|---|

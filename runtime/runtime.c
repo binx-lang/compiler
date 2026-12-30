@@ -1894,8 +1894,10 @@ static int64_t write_held(int64_t fd, const BxStr *data, int64_t from) {
             return -1;
         }
         bx_fd_moved(fd);
+        bx_fd_took(fd, n);
         done += n;
     }
+    bx_fd_took_all(fd);
     return done;
 }
 

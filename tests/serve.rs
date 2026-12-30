@@ -47,6 +47,13 @@ fn answer(conn: net.Conn, server: net.Listener) {
       print("sent {sent}")
       return
     }
+    // The system takes most of it at once, and the client needs seconds for it.
+    "page" -> {
+      let sent = conn.write("x".repeat(2_000_000))
+      print("sent {sent}")
+      print(conn.read() ?? "gone")
+      return
+    }
     _ -> {}
   }
   conn.write("bye {word}")
@@ -96,6 +103,7 @@ fn main() -> ! {
   match args[0] {
     "silence" -> on(net.Limits(silence: 1))
     "usual" -> on(net.Limits())
+    "speed" -> on(net.Limits(slowest: args[1].to_int() ?? 0, silence: args[2].to_int() ?? 0))
     "visitor" -> on(net.Limits(per_visitor: 3, private_addresses: true))
     "full" -> on(net.Limits(connections: 2))
     "mistake" -> on(net.Limits(connections: -1)) catch Invalid(e) {
@@ -148,6 +156,13 @@ fn main() -> ! {
       http.set_limits(http.Limits(per_visitor: 3, private_addresses: true))
       print(args[1])
       http.serve(args[1].to_int() ?? 0, fn(_) => http.text("ok"))
+    }
+    "web_speed" -> {
+      let seconds = args[3].to_int() ?? 0
+      http.set_limits(http.Limits(head: 9, body: seconds, send: seconds, slowest: args[2].to_int() ?? 0))
+      http.set_limits(http.Limits(head: -1, body: -1, send: -1, slowest: -1)) // a mistake, as below
+      print(args[1])
+      http.serve(args[1].to_int() ?? 0, fn(req) => http.text(req.path == "/big" ? "x".repeat(30_000_000) : req.body))
     }
     "web_full" -> {
       http.set_limits(http.Limits(connections: 2, idle: 1))
@@ -565,4 +580,241 @@ fn a_web_server_has_places_too() {
     let began = Instant::now();
     assert!(ask(&mut s.client()).starts_with("HTTP/1.1 200"));
     between(began, 500, 8000);
+}
+
+/// Like a client on a slow line: its system confirms what came little by little. With a
+/// large buffer, a program that reads slowly confirms a megabyte at a time.
+fn small_steps(c: &TcpStream, bytes: i32) {
+    extern "C" {
+        fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, size: u32) -> i32;
+    }
+    let (level, name) = if cfg!(target_os = "macos") {
+        (0xffff, 0x1002)
+    } else {
+        (1, 8)
+    };
+    let fd = std::os::fd::AsRawFd::as_raw_fd(c);
+    assert_eq!(unsafe { setsockopt(fd, level, name, &bytes, 4) }, 0); // SO_RCVBUF
+}
+
+/// Reads an answer of 30 MB, at most 300 KB a second for the first nine seconds: did
+/// the server end it before its end? Linux tells a server that there's room again only
+/// after about a megabyte left, which is longer here than the 3 seconds of its client's
+/// limit. A machine that is busy with other tests may pause a client for a second.
+fn cut_while_taking(c: &mut TcpStream) -> bool {
+    small_steps(c, 65_536);
+    let began = Instant::now();
+    let (mut got, mut part) = (0, vec![0; 30_000]);
+    while let Ok(n @ 1..) = c.read(&mut part) {
+        got += n;
+        if began.elapsed() < Duration::from_secs(9) {
+            std::thread::sleep(Duration::from_millis(100));
+        } else if part.len() == 30_000 {
+            part = vec![0; 1_000_000]; // the rest, fast
+            small_steps(c, 1_000_000);
+        }
+    }
+    got < 30_000_000
+}
+
+/// A client that always takes a little isn't silent, and could hold its place and
+/// its answer for hours: it must take `slowest` bytes a second.
+#[test]
+fn a_client_that_takes_too_little_is_let_go() {
+    for (slowest, seconds, sent) in [
+        ("50000000", "1", "sent false"),
+        ("10000", "3", ""),
+        ("0", "3", ""),
+    ] {
+        let mut s = Server::start(&["speed", slowest, seconds]);
+        let mut c = s.client();
+        c.write_all(b"big").unwrap();
+        assert_eq!(s.line(), "heard big");
+        let began = Instant::now();
+        if sent.is_empty() {
+            assert!(
+                !cut_while_taking(&mut c),
+                "it was fast enough for {slowest}"
+            );
+            continue;
+        }
+        let cut = std::thread::spawn(move || cut_while_taking(&mut c));
+        assert_eq!(s.line(), sent);
+        between(began, 900, 8000);
+        assert!(cut.join().unwrap()); // once it has read what was on its way
+    }
+}
+
+/// Whoever is still taking the last answer isn't silent, though the server has given it
+/// all to the system and waits for the next question.
+#[test]
+fn a_client_that_still_takes_its_answer_is_not_silent() {
+    let mut s = Server::start(&["speed", "10000", "3"]);
+    let mut c = s.client();
+    small_steps(&c, 65_536);
+    c.write_all(b"page").unwrap();
+    assert_eq!(s.line(), "heard page");
+    let (began, mut asked, mut got, mut part) = (Instant::now(), false, 0, vec![0; 30_000]);
+    while got < 2_000_000 {
+        let n = c.read(&mut part).unwrap();
+        assert!(n > 0, "cut after {got} bytes");
+        got += n;
+        std::thread::sleep(Duration::from_millis(100));
+        if !asked && began.elapsed() > Duration::from_secs(5) {
+            c.write_all(b"more").unwrap();
+            asked = true;
+        }
+    }
+    assert_eq!(s.line(), "sent true");
+    assert_eq!(s.line(), "more");
+}
+
+/// The same for the answers of a web server, and for the bodies it's sent.
+#[test]
+fn a_web_client_has_a_least_speed() {
+    let get = "GET /big HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n";
+    let sized = "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 20\r\n\r\n";
+    let chunked =
+        "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n14\r\n";
+    // Twenty letters, five a second: longer than the 3 seconds of an honest client.
+    let drip = |c: &mut TcpStream, head: &str, end: &str| {
+        c.write_all(head.as_bytes()).unwrap();
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(200));
+            if c.write_all(b"a").is_err() {
+                break; // the server has gone
+            }
+        }
+        let _ = c.write_all(end.as_bytes());
+        let mut said = [0; 12];
+        let _ = c.read_exact(&mut said);
+        String::from_utf8_lossy(&said).into_owned()
+    };
+    for (slowest, seconds, answer) in [
+        ("50000000", "1", "HTTP/1.1 408"),
+        ("1", "3", "HTTP/1.1 200"),
+        ("0", "3", "HTTP/1.1 200"),
+    ] {
+        let port = free_port().to_string();
+        let s = Server::start(&["web_speed", &port, slowest, seconds]);
+        std::thread::scope(|t| {
+            t.spawn(|| assert_eq!(drip(&mut s.client(), sized, ""), answer));
+            t.spawn(|| assert_eq!(drip(&mut s.client(), chunked, "\r\n0\r\n\r\n"), answer));
+            t.spawn(|| {
+                let mut c = s.client();
+                c.write_all(get.as_bytes()).unwrap();
+                assert_eq!(cut_while_taking(&mut c), slowest == "50000000");
+            });
+        });
+    }
+}
+
+/// A handshake has the time of one silence in all: a letter now and then doesn't
+/// give it more.
+#[test]
+fn a_handshake_that_drips_is_let_go() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls");
+    let s = Server::start(&["tls", dir]);
+    let mut c = s.client();
+    let began = Instant::now();
+    // The beginning of a hello of 512 bytes, which never comes whole.
+    let hello = [&[22, 3, 1, 2, 0, 1, 0, 1, 252, 3, 3][..], &[7; 60]].concat();
+    for b in hello {
+        if c.write_all(&[b]).is_err() || began.elapsed() > Duration::from_secs(8) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        c.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        match c.read(&mut [0; 100]) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
+            Err(_) => {}
+        }
+    }
+    between(began, 900, 6000);
+}
+
+/// Some IPv6 customers have 65,536 of the networks that count as one visitor: all
+/// of them together have the places of four. (The addresses are made up here, as
+/// a test can't come from so many.)
+#[test]
+fn a_big_ipv6_network_has_four_visitors_places() {
+    let c = r#"
+#include "doors.c"
+#include <stdio.h>
+static unsigned char peer[16];
+int peer_of(int fd, struct sockaddr *a, socklen_t *n) {
+    (void)fd;
+    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)a;
+    memset(v6, 0, sizeof *v6);
+    v6->sin6_family = AF_INET6;
+    memcpy(&v6->sin6_addr, peer, 16);
+    *n = sizeof *v6;
+    return 0;
+}
+int64_t bx_fd_hold(int64_t h) { return h; }
+void bx_fd_let(void) {}
+int bx_simnet_is(int64_t fd) { (void)fd; return 0; }
+int bx_sim_on(void) { return 0; }
+uint64_t bx_hash_key(int refs, int64_t key) { (void)refs; return (uint64_t)key * 0x9e3779b97f4a7c15u >> 40; }
+_Noreturn void bx_fatal(const char *why) { puts(why); exit(1); }
+static void *seen[100000];
+int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience, int64_t slowest) {
+    (void)door; (void)patience; (void)slowest;
+    seen[fd] = visitor;
+    return 1;
+}
+// `n` connections from each of `nets` networks of one site: how many come in.
+static int come(Door *d, int site, int nets, int n) {
+    static const unsigned char base[4] = {0x20, 0x01, 0x0d, 0xb8};
+    int in = 0;
+    for (int i = 0; i < nets; i++)
+        for (int k = 0; k < n; k++) {
+            memcpy(peer, base, 4);
+            peer[4] = (unsigned char)(site >> 8), peer[5] = (unsigned char)site;
+            peer[6] = (unsigned char)(i >> 8), peer[7] = (unsigned char)i, peer[15] = (unsigned char)k;
+            static int fd;
+            if (bx_door_in((int64_t)(uintptr_t)d, ++fd)) in++;
+        }
+    return in;
+}
+int main(void) {
+    Door *d = (Door *)(uintptr_t)bx_door_new(200, 10, 1000, 0, 500);
+    printf("one network %d\n", come(d, 1, 1, 30));
+    printf("the whole site %d\n", come(d, 1, 500, 1));
+    printf("another site %d\n", come(d, 2, 1, 30));
+    for (int i = 1; i <= 530 + 30; i++)
+        if (seen[i]) bx_door_left(d, seen[i]);
+    printf("left: %lld inside, %zu visitors\n", (long long)d->inside, d->visitors);
+    printf("again %d\n", come(d, 1, 500, 1));
+    d = (Door *)(uintptr_t)bx_door_new(200, -1, 1000, 0, 500);
+    printf("a quarter each %d\n", come(d, 3, 500, 1));
+    d = (Door *)(uintptr_t)bx_door_new(200, 150, 1000, 0, 500);
+    printf("many each %d\n", come(d, 4, 500, 1));
+}
+"#;
+    let dir = program();
+    fs::write(dir.join("doors_test.c"), c).unwrap();
+    let out = Command::new("cc")
+        .current_dir(dir)
+        .args([
+            "-Dgetpeername=peer_of",
+            "-o",
+            "doors_test",
+            "doors_test.c",
+            "-pthread",
+            "-I",
+        ])
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/runtime"))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    let out = Command::new(dir.join("doors_test")).output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        said,
+        "one network 10\nthe whole site 30\nanother site 10\nleft: 0 inside, 0 visitors\nagain 40\n\
+         a quarter each 100\nmany each 150\n"
+    );
 }

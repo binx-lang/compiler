@@ -344,6 +344,9 @@ int64_t bx_fd_before_read(int64_t fd);
 int bx_fd_late(int64_t fd);
 int bx_fd_given_up(int64_t fd);
 void bx_fd_moved(int64_t fd);
+void bx_fd_took(int64_t fd, int64_t n);
+void bx_fd_took_all(int64_t fd);
+void bx_fd_greets(int64_t fd, int over);
 // The environment (fs.c): held while reading or changing it, since setting a
 // variable moves or overwrites what getenv and environ point to.
 extern bx_lock_t bx_env_lock;
