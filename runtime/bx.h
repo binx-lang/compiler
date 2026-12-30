@@ -420,6 +420,10 @@ typedef struct BxProc {
     // Unique for the program's life. What a process owns (a socket, a file)
     // records this, never the process's address: a finished process's memory
     // is reused for a new one, which must not inherit what the old one used.
+    //
+    // Its lowest BX_SERIAL_BITS bits count (at a million new processes a second,
+    // 25 days until a number comes again, and by then nothing refers to the
+    // old one). Above them is the function it started in, for binx top.
     uint64_t serial;
     uint32_t swait_no; // its place among a channel's waiting senders: the lowest goes first
     // Whose it is, if it starts in the standard library (acts.c).
@@ -433,6 +437,8 @@ typedef struct BxProc {
 // memory in steps of 16 or 32 bytes: 136 bytes took 160. What only binx top
 // or seeded runs need goes in BxProcMore (sched.c).
 _Static_assert(sizeof(BxProc) <= 96, "a process's record grew: does it belong in BxProcMore?");
+enum { BX_SERIAL_BITS = 41 };
+#define BX_SERIAL_COUNT (((uint64_t)1 << BX_SERIAL_BITS) - 1)
 void *bx_alloc_proc(void); // a record, freed with bx_free
 void bx_each_proc(void (*f)(BxProc *p, void *with), void *with);
 int bx_is_small(const void *p); // memory that is never given back to the system

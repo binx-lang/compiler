@@ -46,8 +46,8 @@ static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_RE
 
 #define SMALL_MAX 1024
 #define STEPS_MAX 256 // up to here, a class every 16 bytes
-#define PROCS (STEPS_MAX / 16 + 8) // the class of processes' records: see bx_each_proc
-#define NCLASS (PROCS + 1)
+#define PROC_CLASS (STEPS_MAX / 16 + 8) // the class of processes' records: see bx_each_proc
+#define NCLASS (PROC_CLASS + 1)
 #define SPAN_SHIFT 16
 #define SPAN ((size_t)1 << SPAN_SHIFT)
 #define ARENA_SIZE ((size_t)64 << 30) // address space only: pages are used as touched
@@ -355,14 +355,14 @@ void *bx_alloc(size_t size) {
 // process by looking through those: starting one costs nothing more, and no
 // list has to be kept. A record without a `serial` is free (stack_free).
 
-static __attribute__((noinline)) void *proc_refill(void) { return refill(PROCS, PROC_SIZE); }
+static __attribute__((noinline)) void *proc_refill(void) { return refill(PROC_CLASS, PROC_SIZE); }
 
 void *bx_alloc_proc(void) {
     SmallCache *k = arena_lo ? cache_get() : NULL;
     void *p;
-    if (__builtin_expect(k && (p = k->free[PROCS]) != NULL, 1)) {
-        k->free[PROCS] = *(void **)p;
-        k->nfree[PROCS]--;
+    if (__builtin_expect(k && (p = k->free[PROC_CLASS]) != NULL, 1)) {
+        k->free[PROC_CLASS] = *(void **)p;
+        k->nfree[PROC_CLASS]--;
         k->bytes += PROC_SIZE;
     } else {
         p = proc_refill();
@@ -380,16 +380,15 @@ void bx_each_proc(void (*f)(BxProc *p, void *with), void *with) {
     size_t used = atomic_load(&arena_used);
     if (used > ARENA_SIZE) used = ARENA_SIZE;
     for (size_t off = 0; off < used; off += SPAN) {
-        if (span_class[off >> SPAN_SHIFT] != PROCS + 1) continue;
+        if (span_class[off >> SPAN_SHIFT] != PROC_CLASS + 1) continue;
         BxProc *p = (BxProc *)(arena_lo + off);
         for (size_t i = 0; i < SPAN / PROC_SIZE; i++)
             if (__atomic_load_n(&p[i].serial, __ATOMIC_ACQUIRE)) f(&p[i], with);
     }
 }
 
-int bx_is_small(const void *p) { return (const char *)p >= arena_lo && (const char *)p < arena_hi; }
-
 static inline int is_small(const void *p) { return (const char *)p >= arena_lo && (const char *)p < arena_hi; }
+int bx_is_small(const void *p) { return is_small(p); }
 
 void bx_free(void *p) {
 #ifdef BX_OWNER
@@ -510,7 +509,7 @@ static _Noreturn void own_stop(const char *what) {
 uint32_t bx_own_enter(uint64_t serial) {
     pthread_once(&own_once, own_init);
     if (!own_me) own_me = atomic_fetch_add(&own_threads, 1) + 1;
-    uint32_t before = own_now, who = (uint32_t)(serial % (PROCS - 1)) + 1, none = 0;
+    uint32_t before = own_now, who = (uint32_t)((serial & BX_SERIAL_COUNT) % (PROCS - 1)) + 1, none = 0;
     if (who == before) return before;
     if (!atomic_compare_exchange_strong(&own_hands[who], &none, own_me)) {
         char m[160];

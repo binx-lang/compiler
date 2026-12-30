@@ -145,6 +145,7 @@ pub fn generate(
         small: small_functions(prog, chk),
         opened: 0,
         looks: HashMap::new(),
+        started: HashSet::new(),
         frameless: false,
         no_frameless: false,
         giving: None,
@@ -184,7 +185,9 @@ pub fn generate(
         big_types: chk.structs.iter().any(|s| 16 + 8 * s.fields.len() > 4095),
     };
 
-    g.looks = g.lookers(prog);
+    let (started, called) = started_and_called(chk, prog);
+    g.started = started;
+    g.looks = g.lookers(prog, &called);
     g.bares = prog
         .funcs
         .iter()
@@ -505,6 +508,8 @@ struct Gen<'a> {
     /// Functions that only look at some of their arguments (bit i: argument
     /// i), by symbol: see `lookers`.
     looks: HashMap<String, u32>,
+    /// Functions that are started as processes, by symbol.
+    started: HashSet<String>,
     /// The function being generated calls nothing and needs no frame: its
     /// values live in registers a call could overwrite (see `entrance`).
     frameless: bool,
@@ -1910,7 +1915,9 @@ impl<'a> Gen<'a> {
         let sym = symbol(&f.module, &f.name, false);
         let looks = self.looks_at(&sym);
         let mut code = String::new();
-        if looks != 0 {
+        if looks != 0 && self.is_whole_twice(f, &sym) {
+            code += &self.entrance(f, 0, Way::Body);
+        } else if looks != 0 {
             code += &self.entrance(f, looks, Way::PassOn);
             // `c.count(words)` that changes `c`: `c` is handed over, and the
             // answer still comes in two registers.
@@ -1923,6 +1930,17 @@ impl<'a> Gen<'a> {
             code += &self.entrance(f, looks, Way::Boxed);
         }
         code + &self.entrance(f, looks, Way::Body)
+    }
+
+    /// A function that is called, and also started as a process: its ordinary
+    /// entrance is the whole function once more. Passing on would take a second
+    /// frame, and a small process would need 1 KB instead of 256 bytes.
+    fn is_whole_twice(&self, f: &Func, sym: &str) -> bool {
+        self.started.contains(sym)
+            && !self.bares.contains(sym)
+            && self.cov.is_none() // (numbers each line as it's written: once)
+            && !f.method.as_ref().is_some_and(|m| m.answers)
+            && crate::interfaces::arms(f).is_none()
     }
 
     /// The type of the value, for a function in `bares`, and the `ok` case
@@ -5794,7 +5812,10 @@ impl<'a> Gen<'a> {
     /// Which arguments each function only looks at (bit i: argument i): those
     /// it never changes, gives back as they are, or sends away. (What it
     /// keeps a copy of, it counts itself.)
-    fn lookers(&self, prog: &Program) -> HashMap<String, u32> {
+    ///
+    /// A function that's only started as a process, and never called, owns
+    /// them all: nobody else could keep them for it.
+    fn lookers(&self, prog: &Program, called: &HashSet<String>) -> HashMap<String, u32> {
         let mut all: HashMap<String, u32> = HashMap::new();
         for f in prog.funcs.iter().filter(|f| !f.is_extern) {
             let wanted = wanted_names(self.chk, f);
@@ -5804,7 +5825,11 @@ impl<'a> Gen<'a> {
                     looks |= 1 << i;
                 }
             }
-            all.insert(symbol(&f.module, &f.name, false), looks);
+            let sym = symbol(&f.module, &f.name, false);
+            if self.started.contains(&sym) && !called.contains(&sym) {
+                looks = 0;
+            }
+            all.insert(sym, looks);
         }
         // An interface's function jumps to the types' own: they all have to
         // agree on whose the arguments are.
@@ -6698,6 +6723,48 @@ fn bare_ends(chk: &Checked, b: &Block, out: &mut HashSet<usize>) {
     }
     last(chk, b, out);
     returns(chk, b, out);
+}
+
+/// The functions that are started as processes (`spawn f()`), and those that
+/// are called.
+fn started_and_called(chk: &Checked, prog: &Program) -> (HashSet<String>, HashSet<String>) {
+    type Found = std::cell::RefCell<(HashSet<String>, HashSet<String>)>;
+
+    fn statements(chk: &Checked, b: &Block, found: &Found) {
+        let mut spawned = HashSet::new();
+        spawns(b, &mut spawned);
+        for_each_expr(b, &mut |e| expr(chk, e, spawned.contains(&e.id), found));
+    }
+
+    fn spawns(b: &Block, out: &mut HashSet<usize>) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Spawn(e) => {
+                    out.insert(e.id);
+                }
+                StmtKind::While { body, .. } | StmtKind::For { body, .. } => spawns(body, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn expr(chk: &Checked, e: &Expr, starts: bool, found: &Found) {
+        if let Some(Callee::Func { sym, .. }) = &chk.callees[e.id] {
+            let mut found = found.borrow_mut();
+            let set = if starts { &mut found.0 } else { &mut found.1 };
+            set.insert(sym.clone());
+        }
+        let spawn = matches!(e.kind, ExprKind::Spawn(_));
+        each_child(e, &mut |x| expr(chk, x, spawn, found), &mut |b| {
+            statements(chk, b, found)
+        });
+    }
+
+    let found = Found::default();
+    for f in prog.funcs.iter().filter(|f| !f.is_extern) {
+        statements(chk, &f.body, &found);
+    }
+    found.into_inner()
 }
 
 /// The entrance of the function `sym` that only looks at arguments.

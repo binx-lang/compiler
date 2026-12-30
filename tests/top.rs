@@ -371,3 +371,38 @@ fn lists_watches_and_cuts() {
     drop(crowd);
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A process that waits for a message takes 256 bytes. When functions got a
+/// second entrance, one that was started with a channel ran two functions
+/// deep: it took 1 KB, and a million of them 1.1 GB instead of 370 MB.
+/// Nothing noticed.
+#[test]
+fn a_small_process_stays_small() {
+    let d = dir("small");
+    fs::write(
+        d.join("app.bx"),
+        "import time\n\nfn waiter(go: Channel[Int], done: Channel[Int], i: Int) {\n  let _ = go.receive()\n  done.send(i)\n}\n\n// Also called, not only started.\nfn both(go: Channel[Int], name: String) -> Int {\n  let _ = go.receive()\n  name.len()\n}\n\nfn main() {\n  let go: Channel[Int] = channel()\n  let done: Channel[Int] = channel()\n  for i in 0..100 {\n    spawn waiter(go, done, i)\n    spawn both(go, \"Montreal\")\n  }\n  time.sleep(300)\n  print(\"ready\")\n  time.sleep(20_000)\n  print(both(go, \"Laval\"))\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "--with-top", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = start(&d.join("app"));
+    let pid = run.0.id().to_string();
+    snapshot(&d, run.0.id()); // waits until it answers
+    let shot = text(&binx(&d, &["top", "--once", "--all", &pid]));
+    for name in ["waiter", "both"] {
+        let of: Vec<i64> = shot
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>())
+            .filter(|f| f.len() >= 5 && f[4] == name)
+            .map(|f| {
+                let n: f64 = f[2].parse().unwrap();
+                (n * if f[3] == "B" { 1.0 } else { 1024.0 }) as i64
+            })
+            .collect();
+        assert_eq!(of.len(), 100, "{name}:\n{shot}");
+        let most = of.iter().max().unwrap();
+        assert!(*most <= 256, "a process of `{name}` takes {most} bytes");
+    }
+    let _ = fs::remove_dir_all(&d);
+}

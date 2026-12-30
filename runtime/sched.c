@@ -2583,13 +2583,9 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
         f = saved;
     }
     bx_asan_unpoison(p->stack_lo, (size_t)(p->stack_hi - p->stack_lo));
-    // A big stack may go back to the system: not while binx top reads it.
-    int big = !bx_is_small(p->stack_lo);
-    if (big) bx_lock(&w->top_lock);
     bx_free(p->stack_lo);
     p->stack_lo = lo;
     p->stack_hi = hi;
-    if (big) bx_unlock(&w->top_lock);
     __atomic_store_n(&w->limit, stopping || sim_on ? (int64_t)-1 : (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
     return delta;
 }
@@ -3578,21 +3574,15 @@ static void crash_signals(void) {
     sigaction(SIGBUS, &sa, NULL);
 }
 
-// The last thing before the record itself is freed: binx top doesn't see the
-// process any more, and isn't reading its stack.
 static void stack_free(BxProc *p) {
     bx_asan_unpoison(p->stack_lo, (size_t)(p->stack_hi - p->stack_lo));
-    if (__builtin_expect(bx_is_small(p->stack_lo), 1)) {
-        SET(p->serial, 0);
-        bx_free(p->stack_lo);
-        return;
-    }
-    BxWorker *w = bx_tls_worker;
-    bx_lock(&w->top_lock);
-    SET(p->serial, 0);
     if (bx_opt_like_c) munmap(p->stack_lo - GUARD, GUARD + FIXED_STACK);
     else bx_free(p->stack_lo);
-    bx_unlock(&w->top_lock);
+}
+
+static void proc_free(BxProc *p) {
+    SET(p->serial, 0); // binx top doesn't see it any more
+    bx_free(p);
 }
 
 // Process serials: each thread takes them 1024 at a time, so spawning
@@ -3605,7 +3595,24 @@ static uint64_t new_serial(void) {
         serial_next = atomic_fetch_add_explicit(&serial_block, 1024, memory_order_relaxed);
         serial_end = serial_next + 1024;
     }
-    return serial_next++;
+    uint64_t n = serial_next++ & BX_SERIAL_COUNT;
+    return n ? n : new_serial();
+}
+
+// The function a process starts in, for the bits above its number: how far its
+// code is from the first BinX function's, in steps of 4 bytes, plus one. 0 for
+// one that's more than 16 MB away.
+#define FN_BITS (63 - BX_SERIAL_BITS) // the highest bit is OWNER_UNUSED
+static uintptr_t code_start;
+
+static uint64_t fn_to_bits(void *fn) {
+    uint64_t far = ((uintptr_t)fn - code_start) >> 2;
+    return far + 1 < (uint64_t)1 << FN_BITS ? (far + 1) << BX_SERIAL_BITS : 0;
+}
+
+static uintptr_t fn_of_bits(uint64_t serial) {
+    uint64_t far = serial >> BX_SERIAL_BITS;
+    return far ? code_start + ((far - 1) << 2) : 0;
 }
 
 static BxProc *main_proc; // for binx top: `is_main` shares a byte with what its worker writes
@@ -3623,7 +3630,7 @@ static BxProc *new_proc(void *fn) {
     p->stack_hi = fn; // until it starts: see proc_start
     if (sim_on) more(p)->fn = fn;
     atomic_store(&p->state, ST_RUNNING);
-    __atomic_store_n(&p->serial, new_serial(), __ATOMIC_RELEASE); // from here on binx top sees it
+    __atomic_store_n(&p->serial, new_serial() | fn_to_bits(fn), __ATOMIC_RELEASE); // from here on binx top sees it
     return p;
 }
 
@@ -3936,7 +3943,7 @@ static void *worker_loop(void *arg) {
             bx_own_leave(0);
             w->ending = 0;
             stack_free(p);
-            bx_free(p);
+            proc_free(p);
             add_active(-1);
             break;
         }
@@ -3971,7 +3978,7 @@ static void *worker_loop(void *arg) {
             bx_own_leave(0);
             w->ending = 0;
             stack_free(p);
-            bx_free(p);
+            proc_free(p);
             add_active(-1);
             break;
         }
@@ -6322,7 +6329,7 @@ static void top_field(TopBuf *b, const char *s, size_t n) {
     }
 }
 
-static const FrameInfo *frame_info(uintptr_t pc);
+static const FrameInfo *frame_find(uintptr_t pc);
 static char top_program[256];
 static struct timespec top_started_at;
 
@@ -6349,29 +6356,6 @@ typedef struct {
     size_t nnamed;
 } TopWalk;
 
-// The function a process started in: until it runs, instead of its stack;
-// then in the last word of the stack (bx_proc_entry).
-static const char *top_function(BxProc *p) {
-    if (p == main_proc) return "main";
-    if (sim_on) {
-        const FrameInfo *f = frame_info((uintptr_t)more(p)->fn + 1);
-        return f ? f->name : "?";
-    }
-    char *lo = PEEK(p->stack_lo), *hi = PEEK(p->stack_hi);
-    uintptr_t fn = (uintptr_t)hi;
-    if (lo && bx_is_small(hi - 8)) {
-        fn = PEEK(*(uintptr_t *)(hi - 8));
-    } else if (lo) {
-        // A big one may go back to the system any moment: not while we have
-        // the lock of whoever could do it.
-        for (int i = 0; i < nworkers; i++) bx_lock(&workers[i].top_lock);
-        fn = PEEK(p->serial) && PEEK(p->stack_lo) ? PEEK(*(uintptr_t *)(PEEK(p->stack_hi) - 8)) : 0;
-        for (int i = 0; i < nworkers; i++) bx_unlock(&workers[i].top_lock);
-    }
-    const FrameInfo *f = frame_info(fn + 1);
-    return f ? f->name : "?";
-}
-
 // One line for a process. It goes on running meanwhile, or ends: then it's
 // left out.
 static void top_proc(BxProc *p, void *with) {
@@ -6388,9 +6372,10 @@ static void top_proc(BxProc *p, void *with) {
         else state = "waiting";
     }
     int64_t mem = PEEK(p->mem) - dead_freed(p);
-    const char *fname = top_function(p);
+    const FrameInfo *f = frame_find(fn_of_bits(serial) + 1);
+    const char *fname = p == main_proc ? "main" : f ? f->name : "?";
     if (!serial || __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE) != serial) return;
-    top_printf(t->b, "proc\t%lld\t%s\t%lld\t", (long long)serial, state, (long long)mem);
+    top_printf(t->b, "proc\t%lld\t%s\t%lld\t", (long long)(serial & BX_SERIAL_COUNT), state, (long long)mem);
     top_field(t->b, fname, strlen(fname));
     top_put(t->b, "\t", 1);
     for (size_t j = 0; j < t->nnamed; j++)
@@ -6452,6 +6437,7 @@ static void top_cleanup(void) {
 
 static void *top_loop(void *arg) {
     int s = (int)(intptr_t)arg;
+    if (!frames_sorted) bx_frames_check();
     for (;;) {
 #ifdef __linux__
         int c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
@@ -6879,6 +6865,7 @@ int main(int argc, char **argv) {
     // every file number there is.
     monitor_q = first_queue(&monitor_wake);
 
+    code_start = bx_frame_count ? bx_frame_table[0].start : 0;
     BxProc *m = new_proc((void *)bx_main);
     m->is_main = 1;
     main_proc = m;

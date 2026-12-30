@@ -108,8 +108,7 @@ _bx_proc_entry:
     ldp x2, x3, [x19, #16]
     ldp x4, x5, [x19, #32]
     ldp x6, x7, [x19, #48]
-    add sp, sp, #48         // the argument slots are free again, but the last two:
-    str x20, [sp, #8]       // the function, for binx top (top_function)
+    add sp, sp, #64         // the argument slots are free again
     blr x20
     // A failure it returned, that nothing handled, crashes the process
     // (bx_proc_returned, on the worker's C stack; x29 is 0 again here).
