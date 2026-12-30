@@ -2154,6 +2154,19 @@ let open = keep(flights, fn(f) => f.seats_left > 0)     // f is a Flight
 let cheap: fn(Flight) -> Bool = fn(f) => f.price < 500
 ```
 
+A closure that grows from one line to several only loses its `=>`: `fn(f) => f.price < 500` becomes `fn(f) {`, the lines, and `}`. The types can still be left out, `return` works, and the last line is the answer:
+
+```binx
+let cheap: fn(Flight) -> Bool = fn(f) {
+  if f.seats_left == 0 {
+    return false
+  }
+  f.price < 500
+}
+```
+
+(After `=>`, a `{` begins a Map: `fn(f) => {"price": f.price}`.)
+
 Anywhere else, write the parameter types (`fn(x: Int) => ...`); BinX says so if one is missing. The result type is worked out from the body; write it (`-> Int`) when the body uses `return`.
 
 **A closure copies the variables it uses** when it's created, the way passing them to a function would:

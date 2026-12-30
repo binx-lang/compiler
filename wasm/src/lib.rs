@@ -87,6 +87,8 @@ mod enums;
 mod defaults;
 #[path = "../../src/stdlib.rs"]
 mod stdlib;
+#[path = "../../src/official.rs"]
+mod official;
 #[path = "../../src/tags.rs"]
 mod tags;
 

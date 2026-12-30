@@ -314,3 +314,39 @@ let slug = "hello"
 fn main() -> ! {
   http.routes().get("/posts/{slug}", show).serve(8080)
 }
+
+// case: `http.Response` has no field `json`
+import http
+
+type Order {
+  id: Int
+}
+
+fn main() -> ! {
+  let answer = http.get("https://example.com/orders/1")
+  let order: Order = answer.json[Order]()
+  print(order.id)
+}
+
+// case: http.Response has no method `header`
+import http
+
+fn main() -> ! {
+  let answer = http.get("https://example.com/orders/1").header("Accept", "text/csv")
+  print(answer.body)
+}
+
+// case: http.Routes has no method `use`
+import http
+
+fn main() -> ! {
+  http.routes().get("/", fn(_req: http.Request) => http.text("Salut")).use(fn(req: http.Request) => req).serve(8080)
+}
+
+// case: `with_header` is a method of `Request`, not a function
+import http
+
+fn main() -> ! {
+  let answer = http.with_header("Accept", "text/csv").get("https://example.com")
+  print(answer.body)
+}

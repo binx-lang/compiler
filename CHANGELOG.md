@@ -4,6 +4,11 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Easier to get right
+
+- **Errors that know what you meant** ([docs](docs/ai-assistants.md)): code written from memory, by a person or an AI assistant, often uses names of other libraries. The compiler now answers with BinX's own: for `answer.json()`, `http.get(url).header(...)`, `routes.use(...)`, several lines after `=>`, a package that isn't imported or added yet, and a function that another package of the file has.
+- **Every official package has a page for AI assistants**: [llms-packages.txt](https://binx-lang.vercel.app/llms-packages.txt) lists them with their functions, made from the packages themselves.
+
 ### Programs on the same computer
 
 - **Unix sockets** ([docs](docs/stdlib.md#unix-sockets-programs-of-one-computer)): connections through a file instead of a port, for programs of one computer. `net.listen_unix("/run/shop.sock", net.OnlyMe)` says who may connect, and `net.connect_unix(path, ms)` connects. The file goes when the listener closes, and one that was left behind is taken over.

@@ -2029,6 +2029,27 @@ pub fn did_you_mean<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -
         .map(|(_, c)| c)
 }
 
+/// Is `close` a type, and not what the function `name` was meant to be?
+fn mistaken_for_a_type(name: &str, close: &str) -> bool {
+    name.starts_with(char::is_lowercase)
+        && close.starts_with(char::is_uppercase)
+        && !name.eq_ignore_ascii_case(close)
+}
+
+/// Help for what other languages' web libraries have on an answer or on
+/// routes, by a name that BinX doesn't use.
+fn web_help(on: &str, name: &str) -> Option<&'static str> {
+    Some(match (on, name) {
+        ("http.Response", "json" | "decode" | "into") => "read its body into a type of yours: `let order: Order = json.decode(answer.body)` (with `import json`)",
+        ("http.Response", "text" | "content" | "data") => "the text that came back is its `body`",
+        ("http.Response", "status_code" | "statusCode") => "the number is its `code`",
+        ("http.Response", "header" | "get_header") => "a header that came back is `answer.header_of(\"etag\")`; one to send goes before the request: `http.with_headers({\"Accept\": \"text/csv\"}).get(url)`",
+        ("http.Response", "with_headers" | "headers" | "query" | "timeout" | "bearer" | "retry" | "send") => "this is already the answer: settings go before the request, like `http.with_headers({\"Accept\": \"text/csv\"}).get(url)`",
+        ("http.Routes", "use" | "middleware" | "wrap" | "layer") => "`.around(f)` runs your function around every route, and `.before(check)` runs one before them, which can refuse",
+        _ => return None,
+    })
+}
+
 /// Levenshtein distance, ignoring case (`Total` and `total` are 0 apart),
 /// with two letters swapped (`nmae`) as one mistake.
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -3640,8 +3661,18 @@ impl Checker {
         let constant = |n: &str| n.len() > 1 && !n.contains(char::is_lowercase);
         let fits = |n: &&str| !types || n.starts_with(char::is_uppercase) && !constant(n);
         let names: Vec<&str> = names.iter().map(String::as_str).filter(fits).collect();
-        if let Some(close) = did_you_mean(name, names.iter().copied()) {
+        let close = did_you_mean(name, names.iter().copied());
+        if let Some(close) = close.filter(|c| !mistaken_for_a_type(name, c)) {
             return format!("did you mean `{written}.{close}`?");
+        }
+        // `throttle.per_minute`, which another package of this file has.
+        let others = self.imports.get(&self.module).into_iter().flatten();
+        let there = others.filter(|m| !m.contains(generics::UNSHOWN)).find(|m| {
+            let its = self.import_target(m).and_then(|m| self.offers.get(&m));
+            its.is_some_and(|names| names.iter().any(|n| n == name))
+        });
+        if let Some(m) = there {
+            return format!("`{m}` has it: `{m}.{name}`");
         }
         let kind = if types { "types" } else { "names" };
         match names.len() {
@@ -7072,7 +7103,13 @@ impl Checker {
                     let help = match (cases.next(), close) {
                         (Some(case), _) => format!("write `{case}`"),
                         (None, Some(close)) => format!("did you mean `{close}`?"),
-                        (None, None) => format!("declare it before using it: `let {name} = ...`"),
+                        (None, None) => {
+                            let own = format!("declare it before using it: `let {name} = ...`");
+                            match crate::official::how_to_get(name) {
+                                Some(get) => format!("{own}; or, if you mean the official package, `import {name}` at the top of the file ({get} brings it)"),
+                                None => own,
+                            }
+                        }
                     };
                     return Err(Diag::new(format!("`{name}` is not declared"), e.span).help(help));
                 }
@@ -8295,7 +8332,10 @@ impl Checker {
                                 Some(m) => {
                                     format!("did you mean `{m}`? It's written `.{m}(...)` in BinX")
                                 }
-                                None => help,
+                                None => match web_help(&self.tn(&rt), name) {
+                                    Some(web) => web.into(),
+                                    None => help,
+                                },
                             };
                             if let Some(d) = self.perhaps_failed(&rt, recv) {
                                 return Err(d);
@@ -8386,7 +8426,10 @@ impl Checker {
                                     format!("`{}` has no field `{name}`", self.structs[*sid].name),
                                     *name_span,
                                 )
-                                .help(self.open_fields(*sid)));
+                                .help(match web_help(&self.structs[*sid].name, name) {
+                                    Some(web) => web.into(),
+                                    None => self.open_fields(*sid),
+                                }));
                             }
                         }
                     }
@@ -8516,11 +8559,13 @@ impl Checker {
             let (module, bare) = key.rsplit_once('.').unwrap_or(("", key));
             // `total(order)` where `total` is a method: called on its value.
             let suffix = format!("${bare}");
-            let owner = self.sigs.iter().find_map(|(k, s)| {
+            // (The first by name: the same message each time.)
+            let owners = self.sigs.iter().filter_map(|(k, s)| {
                 let m = s.method.as_ref()?;
                 (s.module == module && k.ends_with(&suffix) && !m.private)
                     .then(|| (m.owner.clone(), m.on_type))
             });
+            let owner = owners.min();
             if let Some((owner, true)) = &owner {
                 return Err(Diag::new(
                     format!("`{bare}` is a function of the type `{owner}`"),
@@ -8531,12 +8576,17 @@ impl Checker {
             if let Some((owner, _)) = owner {
                 // `time.unix(5)`: the module may have a function for it.
                 let ends = format!("_{bare}");
-                let meant = self
-                    .sigs
-                    .keys()
-                    .filter_map(|k| k.strip_prefix(&format!("{module}.")))
-                    .filter(|n| n.ends_with(&ends) && !n.contains(['.', '$']))
-                    .min();
+                // Or one that is nearly it: `http.with_header`, `with_headers`.
+                let has = format!("{module}.");
+                let own = self.sigs.iter().filter(|(_, s)| !s.private && !s.ext);
+                let own = own.filter_map(|(k, _)| k.strip_prefix(&has));
+                let own: Vec<&str> = own.filter(|n| !n.contains(['.', '$'])).collect();
+                let more = format!("{bare}s");
+                let meant = own
+                    .iter()
+                    .copied()
+                    .filter(|n| n.ends_with(&ends) || **n == *more);
+                let meant = meant.min();
                 if let Some(meant) = meant.filter(|_| !args.is_empty()) {
                     return Err(Diag::new(
                         format!("`{bare}` is a method of `{owner}`, not a function"),
@@ -8611,7 +8661,10 @@ impl Checker {
                     || (self.struct_ids.contains_key(&key) || self.case_ids.contains_key(&key))
                         && !self.private_types.contains_key(&key)
             });
-            let help = match (other_language, did_you_mean(bare, names.into_iter())) {
+            // (`cache.memory()` isn't the type `cache.Memo`.)
+            let close = did_you_mean(bare, names.into_iter());
+            let close = close.filter(|c| !mistaken_for_a_type(bare, c));
+            let help = match (other_language, close) {
                 (Some(h), _) => h,
                 _ if there.is_some() => {
                     let m = there.map_or("", |m| m);

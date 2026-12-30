@@ -295,6 +295,35 @@ fn messages_use_the_exported_name() {
     assert!(!ok && said.contains("`letter` has no `Hidden`"), "{said}");
 }
 
+/// A guessed name: the file that has it, or the functions, never a type
+/// that only looks like it.
+#[test]
+fn a_guessed_function_gets_a_useful_answer() {
+    let d = Dir::new(&[
+        ("app/pace.bx", "fn per_minute(n: Int) -> Int {\n  n\n}\n"),
+        (
+            "app/store.bx",
+            "type Memo {\n  n: Int\n}\n\nfn new(n: Int) -> Memo {\n  Memo(n)\n}\n",
+        ),
+    ]);
+    let main = |call: &str| {
+        format!("import pace\nimport store\n\nfn main() {{\n  print(pace.per_minute(store.new(1).n))\n  {call}\n}}\n")
+    };
+    for (call, answer) in [
+        (
+            "print(store.per_minute(5))",
+            "`pace` has it: `pace.per_minute`",
+        ),
+        ("print(store.memory().n)", "`store` offers new, Memo"),
+        ("print(store.memo(1).n)", "did you mean `Memo`?"),
+        ("print(store.neww(1).n)", "did you mean `new`?"),
+    ] {
+        d.write("app/main.bx", &main(call));
+        let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
+        assert!(!ok && said.contains(answer), "{call}: {said}");
+    }
+}
+
 const X: &str = "\nfn x() -> Int {\n  1\n}\n";
 
 /// A project with two inner files, and `door.bx`, which offers them.

@@ -906,6 +906,15 @@ impl Parser {
         self.peek_at(k)
     }
 
+    /// At a `{`: is it a Map, `{}` or `{key: ...}` with a simple key?
+    fn map_ahead(&self) -> bool {
+        let mut k = 1;
+        while self.peek_at(k) == &Tok::Newline {
+            k += 1;
+        }
+        self.peek_at(k) == &Tok::RBrace || self.peek_at(k + 1) == &Tok::Colon
+    }
+
     /// An expression where a `{` opens a block: a condition, a `for` range
     /// or list, a `match` value.
     fn cond_expr(&mut self) -> R<Expr> {
@@ -3148,7 +3157,14 @@ impl Parser {
             if self.at(&Tok::Newline) {
                 self.skip_newlines();
             }
-            let e = self.inside(Self::expr)?;
+            // `=> { let x = ... }`: braces after `=>` would be a Map.
+            let block = self.at(&Tok::LBrace).then(|| self.span());
+            let block = block.filter(|_| !self.map_ahead());
+            let e = self.inside(Self::expr).map_err(|d| match block {
+                Some(at) => Diag::new("after `=>` comes one value, not a block of lines", at)
+                    .help("for several lines, take the `=>` away and keep the rest: `fn(x) { ... }`. The last line is the answer, as in any function"),
+                None => d,
+            })?;
             if matches!(
                 self.peek(),
                 Tok::Assign | Tok::PlusAssign | Tok::MinusAssign

@@ -104,3 +104,21 @@ fn main() {
   let rules = [fn(n: Int) => n + 1]
   rules[0](5)
 }
+
+// case: after `=>` comes one value, not a block of lines
+fn twice(work: fn(Int) -> Int) -> Int {
+  work(work(5))
+}
+
+fn main() {
+  print(twice(fn(x: Int) => {
+    let more = x + 1
+    more * 2
+  }))
+}
+
+// case: after `=>` comes one value, not a block of lines
+fn main() {
+  let greet = fn(name: String) => { print(name) }
+  greet("Laval")
+}

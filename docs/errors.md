@@ -257,6 +257,48 @@ error: `rules[0](5)` gives Int, and nothing uses it
   = help: keep it (`let answer = rules[0](5)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = rules[0](5)`
 ```
 
+### after `=>` comes one value, not a block of lines
+
+```binx
+fn twice(work: fn(Int) -> Int) -> Int {
+  work(work(5))
+}
+
+fn main() {
+  print(twice(fn(x: Int) => {
+    let more = x + 1
+    more * 2
+  }))
+}
+```
+
+```text
+error: after `=>` comes one value, not a block of lines
+ --> app.bx:6:29
+  |
+6 |   print(twice(fn(x: Int) => {
+  |                             ^
+  = help: for several lines, take the `=>` away and keep the rest: `fn(x) { ... }`. The last line is the answer, as in any function
+```
+
+### after `=>` comes one value, not a block of lines
+
+```binx
+fn main() {
+  let greet = fn(name: String) => { print(name) }
+  greet("Laval")
+}
+```
+
+```text
+error: after `=>` comes one value, not a block of lines
+ --> app.bx:2:35
+  |
+2 |   let greet = fn(name: String) => { print(name) }
+  |                                   ^
+  = help: for several lines, take the `=>` away and keep the rest: `fn(x) { ... }`. The last line is the answer, as in any function
+```
+
 ## Databases
 
 ### this gives a list of rows, and User is wanted here
@@ -7157,6 +7199,42 @@ error: `time` has no `Durration`
 1 | import time.{Durration}
   |              ^^^^^^^^^
   = help: did you mean `Duration`?
+```
+
+### `limit` is not declared
+
+```binx
+fn main() {
+  print(limit.per_minute(5))
+}
+```
+
+```text
+error: `limit` is not declared
+ --> app.bx:2:9
+  |
+2 |   print(limit.per_minute(5))
+  |         ^^^^^
+  = help: declare it before using it: `let limit = ...`; or, if you mean the official package, `import limit` at the top of the file (`binx add github.com/binx-packages/limit` brings it)
+```
+
+### module `limit` not found
+
+```binx
+import limit
+
+fn main() {
+  print(limit.per_minute(5))
+}
+```
+
+```text
+error: module `limit` not found
+ --> app.bx:1:8
+  |
+1 | import limit
+  |        ^^^^^
+  = help: it's an official package: `binx add github.com/binx-packages/limit` in this folder brings it (or create `limit.bx` next to this file, for one of your own)
 ```
 
 ## interfaces
@@ -16105,4 +16183,88 @@ error: this path has no `{slug}` left for `req.param("slug")`
 10 |   http.routes().get("/posts/{slug}", show).serve(8080)
    |                              ^^^^
    = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```
+
+### `http.Response` has no field `json`
+
+```binx
+import http
+
+type Order {
+  id: Int
+}
+
+fn main() -> ! {
+  let answer = http.get("https://example.com/orders/1")
+  let order: Order = answer.json[Order]()
+  print(order.id)
+}
+```
+
+```text
+error: `http.Response` has no field `json`
+ --> app.bx:9:29
+  |
+9 |   let order: Order = answer.json[Order]()
+  |                             ^^^^
+  = help: read its body into a type of yours: `let order: Order = json.decode(answer.body)` (with `import json`)
+```
+
+### http.Response has no method `header`
+
+```binx
+import http
+
+fn main() -> ! {
+  let answer = http.get("https://example.com/orders/1").header("Accept", "text/csv")
+  print(answer.body)
+}
+```
+
+```text
+error: http.Response has no method `header`
+ --> app.bx:4:57
+  |
+4 |   let answer = http.get("https://example.com/orders/1").header("Accept", "text/csv")
+  |                                                         ^^^^^^
+  = help: a header that came back is `answer.header_of("etag")`; one to send goes before the request: `http.with_headers({"Accept": "text/csv"}).get(url)`
+```
+
+### http.Routes has no method `use`
+
+```binx
+import http
+
+fn main() -> ! {
+  http.routes().get("/", fn(_req: http.Request) => http.text("Salut")).use(fn(req: http.Request) => req).serve(8080)
+}
+```
+
+```text
+error: http.Routes has no method `use`
+ --> app.bx:4:72
+  |
+4 |   http.routes().get("/", fn(_req: http.Request) => http.text("Salut")).use(fn(req: http.Request) => req).serve(8080)
+  |                                                                        ^^^
+  = help: `.around(f)` runs your function around every route, and `.before(check)` runs one before them, which can refuse
+```
+
+### `with_header` is a method of `Request`, not a function
+
+```binx
+import http
+
+fn main() -> ! {
+  let answer = http.with_header("Accept", "text/csv").get("https://example.com")
+  print(answer.body)
+}
+```
+
+```text
+error: `with_header` is a method of `Request`, not a function
+ --> app.bx:4:21
+  |
+4 |   let answer = http.with_header("Accept", "text/csv").get("https://example.com")
+  |                     ^^^^^^^^^^^
+  = help: did you mean `http.with_headers(...)`?
 ```

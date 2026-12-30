@@ -51,6 +51,7 @@ mod memory;
 mod moves;
 mod native;
 mod new;
+mod official;
 mod outline;
 mod owntext;
 mod parser;
@@ -1806,6 +1807,11 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                                     d.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
                                 )
                             };
+                            if let (Some(get), None) = (official::how_to_get(&imp), &ctx) {
+                                return Err(LoadError::Diag(sm, diag::Diag::new(format!("module `{imp}` not found"), span).help(format!(
+                                    "it's an official package: {get} in this folder brings it (or create `{imp}.bx` next to this file, for one of your own)"
+                                ))));
+                            }
                             return Err(LoadError::Diag(sm, diag::Diag::new(format!("module `{imp}` not found"), span).help(format!(
                                     "standard modules: {}{pkgs}; or create `{imp}.bx` next to this file{}",
                                     STD.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "),

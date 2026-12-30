@@ -1,0 +1,10 @@
+// After `=>`, braces are a Map, on one line or several: only a block of
+// lines there is refused (tests/errors/closures.bx).
+fn main() {
+  let one = fn(k: Int) => {"a": k, "b": 2}
+  let nothing_yet: fn(Int) -> Map[String, Int] = fn(_k: Int) => {}
+  let nested = fn(k: Int) => {
+    "deep": {"x": k}
+  }
+  print("{one(5)["a"] ?? 0} {nothing_yet(5).len()} {nested(1).len()}")
+}
