@@ -1,0 +1,185 @@
+// Small corners of several modules, each reached on purpose.
+
+import fs
+import http
+import net
+import sqlite
+import time
+import tls
+
+// ================================================================ http: types from forms
+
+type Line {
+  sku: String
+  count: Int = 1
+}
+
+type Basket {
+  city: String
+  prices: Map[String, Decimal]
+  lines: List[Line] = []
+  extra: Map[String, Int] = {}
+  gift: Line?
+}
+
+private fn basket(fields: String) -> Basket! {
+  http.incoming("POST", "/").with_body(fields, "application/x-www-form-urlencoded").validated()
+}
+
+private fn wrong(fields: String) -> String {
+  let _ = basket(fields) catch e { return e.fields.keys().join(" ") + ": " + e.fields.values().join(", ") }
+  "nothing"
+}
+
+fn test_maps_and_types_in_a_form() -> ! {
+  let b = basket("city=Laval&prices[latte]=5.25&prices[tea]=4&lines[0][sku]=a&lines[1][sku]=b&lines[1][count]=2&extra[x]=3")
+  assert_eq(b.prices["latte"] ?? 0.00, 5.25)
+  assert_eq(b.prices.len(), 2)
+  assert_eq(b.lines, [Line("a", 1), Line("b", 2)])
+  assert_eq(b.extra["x"], 3)
+  assert_eq(b.gift, none)
+}
+
+fn test_what_a_field_must_be() {
+  // One value where there should be several, or fields.
+  assert(wrong("city=Laval&prices=5&lines=x").contains("must"), wrong("city=Laval&prices=5&lines=x"))
+  assert(wrong("city=Laval&lines=x").contains("must have fields of its own"), wrong("city=Laval&lines=x"))
+  assert_eq(wrong("city=Laval&prices[a]=1&gift=x"), "gift.sku: required")
+}
+
+fn test_very_few_fields_allowed() -> ! {
+  http.set_limits(http.Limits(max_fields: 3))
+  let b = basket("city=Laval&prices[a]=1&prices[b]=2")
+  assert_eq(b.prices.len(), 2)
+  match basket("city=Laval&prices[a]=1&prices[b]=2&extra[x]=3") {
+    ok(_) -> panic("taken")
+    err(e) -> assert_eq(e.message, "a form can have at most 3 fields")
+  }
+}
+
+// ================================================================ http: over the network
+
+private fn stream(req: http.Request) -> http.Response {
+  if req.path == "/stream" {
+    return http.stream("text/plain", fn(s: http.Stream) { s.write("x") })
+  }
+  http.text("ok")
+}
+
+private fn head(c: net.Conn) -> String {
+  var got = ""
+  while not got.contains("\r\n\r\n") {
+    got += c.read_within(5_000) ?? return_none()
+  }
+  got
+}
+
+private fn return_none() -> String {
+  panic("the connection closed")
+}
+
+fn test_only_the_head_of_a_stream() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  spawn http.serve_on(l, 0, stream, http.Immediate, http.start_plain)
+  let c = net.connect("127.0.0.1", l.port)
+  c.write("HEAD /stream HTTP/1.1\r\nHost: x\r\n\r\n")
+  assert(head(c).starts_with("HTTP/1.1 200"))
+  c.write("HEAD /stream HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  assert(head(c).starts_with("HTTP/1.1 200"))
+  assert_eq(c.read_within(5_000), none)
+}
+
+// Answers once and keeps the connection, then hangs up on the next request.
+private fn once(l: net.Listener) {
+  while true {
+    let c = l.accept() ?? panic("closed")
+    let _ = c.read()
+    c.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    let _ = c.read()
+    c.close()
+  }
+}
+
+fn test_a_kept_connection_that_closes_under_a_request() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  spawn once(l)
+  let at = "http://127.0.0.1:{l.port}/"
+  for m in ["HEAD", "DELETE", "OPTIONS", "TRACE", "PUT", "GET"] {
+    assert_eq(http.get(at).code, 200)
+    assert_eq("{m} {http.request().send(m, at).code}", "{m} 200")
+    // The second one left its own connection behind: this uses it up.
+    let _ = http.request().send("GET", at)
+  }
+}
+
+fn test_a_redirect_to_nowhere() -> ! {
+  http.fake({"example.com/": http.Response(302, "text/plain", "moved", [], http.NotStreamed)})
+  assert_eq(http.get("http://example.com/").code, 302)
+  assert_eq(http.get("http://example.com/").body, "moved")
+}
+
+// ================================================================ net and tls
+
+fn test_a_port_for_administrators() {
+  match net.listen_on("127.0.0.1", 1) {
+    ok(l) -> l.close_listener()
+    err(Forbidden) -> {}
+    err(e) -> panic(e.message)
+  }
+}
+
+private fn told(got: tls.Listener!) -> String {
+  let l = got catch e { return e.message }
+  l.close_listener()
+  "ok"
+}
+
+fn test_protocols_with_very_long_names() {
+  var long: List[String] = []
+  for i in 0..8 {
+    long.push("{i}".repeat(250))
+  }
+  let key = "../tls/server.key"
+  let cert = "../tls/server.pem"
+  assert(told(tls.listen_alpn(0, cert, key, long)).contains("bytes in all"), told(tls.listen_alpn(0, cert, key, long)))
+  assert(told(tls.listen_using(0, cert, key, "", long)).contains("bytes in all"))
+  match tls.connect_alpn("localhost", 1, long, "") {
+    ok(_) -> panic("connected")
+    err(e) -> assert(e.message.contains("bytes in all"), e.message)
+  }
+  match tls.connect_using("localhost", 1, tls.Client("", "", "", long), 1_000) {
+    ok(_) -> panic("connected")
+    err(e) -> assert(e.message.contains("bytes in all"), e.message)
+  }
+  match tls.connect_using("localhost", 1, tls.Client("../tls/none.pem", "", "", []), 1_000) {
+    ok(_) -> panic("connected")
+    err(_) -> {}
+  }
+}
+
+// ================================================================ files, time, sqlite
+
+fn test_a_copy_that_breaks_off() -> ! {
+  let dir = fs.temp_dir()
+  fs.write("{dir}/a", "Laval")
+  match fs.copy("{dir}/a", "/dev/full") {
+    ok -> {}
+    err(_) -> {}
+  }
+}
+
+fn test_an_hour_that_ends_a_layout() -> ! {
+  assert_eq(time.parse_format("14:30 ", "HH:mm Z").format("HH:mm"), "14:30")
+}
+
+type Numbers {
+  a: Int?
+  b: Float?
+}
+
+fn test_numbers_that_may_be_missing() -> ! {
+  let db = sqlite.open(":memory:")
+  let n: Numbers = db.one("select 5 as a, 2.5 as b")
+  assert_eq(n.a, 5)
+  assert_eq(n.b, 2.5)
+}
