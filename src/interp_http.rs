@@ -231,7 +231,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
             }
             V::List(shared(out))
         }
-        "bx_http_response" => {
+        "bx_http_response" | "bx_http_response_head" => {
             let body = bytes(&args[3]);
             let keep = matches!(args[5], V::Bool(true));
             let mut s = format!(
@@ -247,7 +247,9 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 s.extend_from_slice(b"Connection: close\r\n");
             }
             s.extend_from_slice(b"\r\n");
-            s.extend_from_slice(body);
+            if name == "bx_http_response" {
+                s.extend_from_slice(body);
+            }
             string(&s)
         }
         // No slow clients where there's no network.

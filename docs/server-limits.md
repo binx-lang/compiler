@@ -129,7 +129,7 @@ fn main() -> ! {
 
 **Uploads have a limit together, too.** The body of a request is kept in memory until your function has answered. One may have 16 MB (`max_body`), and all of them together `kept` bytes: a quarter of the memory of the machine, or of the container. Without that, thirty connections with half an upload each would take half a gigabyte, and a few hundred the whole machine. One visitor gets a quarter of `kept`, and always room for one body, so nobody can use it up alone. Private addresses count like in `per_visitor`: only when `private_addresses` is on.
 
-Whoever finds no room gets a `503` with `Retry-After: 1`, and can send it again. Bytes count when they arrive, not when they're announced. Raise it for a server that takes many large uploads and does little else:
+Whoever finds no room gets a `503` with a `Retry-After` of 1 to 5 seconds, and can send it again. Bytes count when they arrive, not when they're announced, and twice until the body is put together, because that takes twice the memory for a moment. Raise it for a server that takes many large uploads and does little else:
 
 ```
 import http
@@ -140,6 +140,22 @@ fn main() -> ! {
   http.serve(8080, fn(req) => http.text("{req.body.len()} bytes"))
 }
 ```
+
+**Answers have one of their own.** A big answer stays in memory until its client has taken it, and a stranger can ask for many and read none. All answers of more than 16 KB may take `unread` bytes together, a quarter of the memory by itself, and one visitor a quarter of that (always one answer, however big). Whoever finds no room gets a `503` too, never half an answer. It's a limit apart from the uploads', so that one can't use up the other's room.
+
+Three things don't count, because they take no memory for each client: small answers, answers that you [stream](stdlib.md#streamed-answers-and-server-sent-events), and a page that your program keeps anyway, such as one that it made once at the start and gives to everybody. For large files, streaming is the better way:
+
+```
+import http
+
+fn main() -> ! {
+  // Reports of 50 MB, made in memory: up to 8 GB of them at once.
+  http.set_limits(http.Limits(unread: 8_000_000_000))
+  http.serve(8080, fn(_) => http.text("a long report"))
+}
+```
+
+**While there's no room, slow clients give way.** For a minute after somebody was refused, a client must be 64 times as fast as `slowest` asks: 32 KB a second instead of 500 bytes. Otherwise a few clients that send or read very slowly could keep all the room for hours. The program also writes one line a minute to its error output, with the setting's name: that's the reason for the `503`s.
 
 To limit how many *requests* somebody may send, use the package [`throttle`](https://github.com/binx-packages/throttle): it answers a `429` that says when to come back.
 

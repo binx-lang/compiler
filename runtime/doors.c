@@ -1,7 +1,7 @@
 // The doors of servers: how many connections are inside one at once, how many
 // of them come from the same visitor, and how long one may say nothing
 // (net.Limits, http.Limits). And how much memory the bodies of their requests
-// take, all together.
+// take, and the answers they haven't taken yet, all together.
 //
 // Without this, one stranger with one computer can take every place a server
 // has, say nothing, and keep everybody else out. A connection counts from the
@@ -35,7 +35,7 @@ uint64_t bx_hash_key(int refs, int64_t key); // map.c: with a seed of this run, 
 typedef struct Visitor {
     uint64_t who[2];
     int64_t inside;
-    int64_t kept; // bytes of request bodies in memory
+    int64_t kept[2]; // bytes in memory: bodies of requests, and answers
     struct Visitor *network; // the bigger network it's a part of, counted too
     struct Visitor *next;
 } Visitor;
@@ -99,7 +99,7 @@ int64_t bx_http_door(void) {
     return bx_door_new(atomic_load(&web_most), atomic_load(&web_each), -1, atomic_load(&web_own), 0);
 }
 
-// ---- request bodies in memory
+// ---- requests and answers in memory
 
 // How much memory this machine has, or the container that the program is in.
 // In a sandbox the file can't be read any more, so it's asked before (sandbox.c).
@@ -127,21 +127,46 @@ int64_t bx_machine_memory(void) {
     return n;
 }
 
-// http.Limits.kept: -1 is a quarter of the memory, 0 any number.
-static _Atomic int64_t kept_most = -1, kept_now;
+// What a web server holds in memory for strangers, each kind with a limit of its
+// own, so that one can't use up the other's room: 0 the bodies of requests
+// (http.Limits.kept), 1 answers that their clients haven't taken yet (unread).
+// -1 is a quarter of the memory, 0 any number.
+static _Atomic int64_t kept_most[2] = {-1, -1}, kept_now[2];
+static _Atomic int64_t kept_full[2]; // when somebody last found no room
+static _Atomic int64_t kept_said[2]; // and when that was last written down
 
-void bx_http_set_kept(int64_t bytes) { atomic_store(&kept_most, bytes < 0 ? -1 : bytes); }
+void bx_http_set_kept(int64_t which, int64_t bytes) { atomic_store(&kept_most[which], bytes < 0 ? -1 : bytes); }
 
-// `n` more bytes of a body, from a visitor who's inside: 0 when there's no room
-// for them. They count when they're here, not when they're announced: else
+// Whether somebody found no room in the last minute. Then who is slow must be
+// faster (bx_http_least), and gives the room back sooner.
+int bx_door_tight(int64_t which) {
+    int64_t at = atomic_load_explicit(&kept_full[which], memory_order_relaxed);
+    return at && bx_time_now_ms() - at < 60000;
+}
+
+// There's no room for anybody: said at most once a minute, for whoever runs
+// the server and wonders about the 503s.
+static void no_room(int64_t which, int64_t most) {
+    int64_t now = bx_time_now_ms(), said = atomic_load(&kept_said[which]);
+    atomic_store(&kept_full[which], now);
+    if (said && now - said < 60000) return;
+    if (!atomic_compare_exchange_strong(&kept_said[which], &said, now)) return;
+    fprintf(stderr, "http: no room for more %s: they may take %lld bytes together (http.Limits.%s), and some clients get a 503\n",
+            which ? "answers" : "uploads", (long long)most, which ? "unread" : "kept");
+}
+
+// `n` more bytes for a visitor who's inside: 0 when there's no room for them.
+// Those of a body count when they're here, not when they're announced: else
 // somebody could take all the room by announcing. One visitor gets a quarter of
-// it, a whole IPv6 site half, and both at least one body of the largest size.
-int bx_door_keep(void *visitor, void *door, int64_t n) {
-    int64_t one = bx_http_most(0, 0), most = atomic_load(&kept_most);
+// it, a whole IPv6 site half, and both at least one body of the largest size
+// (twice, as it's counted while it comes in), or one answer of any size.
+int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n) {
+    int64_t one = which ? n : 2 * bx_http_most(0, 0), most = atomic_load(&kept_most[which]);
     if (most == 0) return 1;
     if (most < 0) most = bx_machine_memory() / 4 > one ? bx_machine_memory() / 4 : one;
-    if (atomic_fetch_add(&kept_now, n) + n > most) {
-        atomic_fetch_sub(&kept_now, n);
+    if (atomic_fetch_add(&kept_now[which], n) + n > most) {
+        atomic_fetch_sub(&kept_now[which], n);
+        no_room(which, most);
         return 0;
     }
     if (!visitor) return 1;
@@ -149,25 +174,24 @@ int bx_door_keep(void *visitor, void *door, int64_t n) {
     Visitor *v = visitor, *net = v->network;
     int64_t each = most / 4 > one ? most / 4 : one, site = most / 2 > one ? most / 2 : one;
     pthread_mutex_lock(&d->lock);
-    int ok = v->kept + n <= each && (!net || net->kept + n <= site);
+    int ok = v->kept[which] + n <= each && (!net || net->kept[which] + n <= site);
     if (ok) {
-        v->kept += n;
-        if (net) net->kept += n;
+        v->kept[which] += n;
+        if (net) net->kept[which] += n;
     }
     pthread_mutex_unlock(&d->lock);
-    if (!ok) atomic_fetch_sub(&kept_now, n);
+    if (!ok) atomic_fetch_sub(&kept_now[which], n);
     return ok;
 }
 
-// They aren't needed any more.
-void bx_door_drop(void *visitor, void *door, int64_t n) {
+void bx_door_drop(void *visitor, void *door, int64_t which, int64_t n) {
     if (visitor) {
         Door *d = door;
         pthread_mutex_lock(&d->lock);
-        for (Visitor *v = visitor; v; v = v->network) v->kept -= n;
+        for (Visitor *v = visitor; v; v = v->network) v->kept[which] -= n;
         pthread_mutex_unlock(&d->lock);
     }
-    atomic_fetch_sub(&kept_now, n);
+    atomic_fetch_sub(&kept_now[which], n);
 }
 
 static void let_go(Door *d) { // with the lock, which it gives back
