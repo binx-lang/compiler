@@ -1,0 +1,244 @@
+// The parts of `http` that need another side which does what no good program
+// would: both sides are here, written byte by byte.
+
+import env
+import http
+import net
+import time
+
+// ================================================================ a server under bad requests
+
+private fn hello(req: http.Request) -> http.Response {
+  http.text("{req.path} {req.body.len()}")
+}
+
+private fn serve() -> Int {
+  let l = net.listen(0) ?? panic("no port")
+  spawn http.serve_on(l, 0, hello, http.Immediate, http.start_plain)
+  l.port
+}
+
+// All that comes back for these bytes, until the server closes.
+private fn answers(port: Int, sent: List[String]) -> String! {
+  let c = net.connect("127.0.0.1", port)
+  for s in sent {
+    c.write(s)
+    time.sleep(10)
+  }
+  var all = ""
+  while true {
+    match c.read_within(3_000) {
+      some(more) -> all += more
+      none -> break
+    }
+  }
+  c.close()
+  all
+}
+
+private fn codes(answer: String) -> String {
+  var out: List[String] = []
+  for part in answer.split("HTTP/1.1 ") {
+    if part != "" {
+      out.push(part.slice(0, 3))
+    }
+  }
+  out.join(" ")
+}
+
+let GOOD = "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
+
+fn test_bad_requests_get_their_answer_after_the_good_ones() -> ! {
+  let port = serve()
+  let chunked = "POST /b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+  let cases = [
+    [GOOD + "nonsense\r\n\r\n", "200 400"],
+    [GOOD + "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: x\r\n\r\n", "200 400"],
+    [chunked + "zz\r\n", "400"],
+    [chunked + "3\r\nabcX\r\n0\r\n\r\n", "400"],
+    [chunked + "3\r\nabc\r\n0\r\n\r\n" + "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", "200 200"],
+    ["GET / HTTP/1.1\r\nX: " + "a".repeat(70_000), "431"],
+    [chunked + "0\r\nX: " + "a".repeat(70_000), "400"]
+  ]
+  for i in 0..cases.len() {
+    assert_eq("{i}: {codes(answers(port, [cases[i][0]]))}", "{i}: {cases[i][1]}")
+  }
+}
+
+// The good answer goes out before the rest of the next body is waited for.
+fn test_an_answer_doesnt_wait_for_the_next_body() -> ! {
+  let port = serve()
+  let last = "POST /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 6\r\n\r\nabc"
+  let got = answers(port, [GOOD + last, "def"])
+  assert_eq(codes(got), "200 200")
+  assert(got.contains("/a 0") and got.contains("/b 6"), got)
+}
+
+private fn go_away(port: Int, text: String) -> ! {
+  let c = net.connect("127.0.0.1", port)
+  c.write(text)
+  c.close()
+}
+
+fn test_who_leaves_in_the_middle_costs_nothing() -> ! {
+  let port = serve()
+  let many = GOOD.repeat(400)
+  for text in [many, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\nabc", "GET / HTT", many + "nonsense\r\n\r\n", GOOD + "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n"] {
+    for _ in 0..10 {
+      go_away(port, text)
+    }
+  }
+  assert_eq(http.get("http://127.0.0.1:{port}/x").body, "/x 0")
+}
+
+// It was refused, and goes on sending for ever: that ends too.
+private fn flood(c: net.Conn, done: Channel[Bool]) {
+  let more = "x".repeat(60_000)
+  while c.write(more) {}
+  done.send(true)
+}
+
+fn test_who_is_refused_and_goes_on() -> ! {
+  let port = serve()
+  let done: Channel[Bool] = channel()
+  let c = net.connect("127.0.0.1", port)
+  c.write("nonsense\r\n\r\n")
+  spawn flood(c, done)
+  match done.receive_within(8_000) {
+    Message(_) -> {}
+    _ -> panic("still sending")
+  }
+}
+
+// ================================================================ a client with a bad server
+
+// Answers each connection with the next text, and closes.
+private fn answering(l: net.Listener, texts: List[String], heard: Channel[String]) {
+  for t in texts {
+    let c = l.accept() ?? panic("closed")
+    var got = ""
+    while not got.contains("\r\n\r\n") {
+      match c.read() {
+        some(more) -> got += more
+        none -> break
+      }
+    }
+    heard.send(got)
+    c.write(t)
+    c.close()
+  }
+}
+
+private fn bad_server(texts: List[String], heard: Channel[String]) -> Int {
+  let l = net.listen(0) ?? panic("no port")
+  spawn answering(l, texts, heard)
+  l.port
+}
+
+private fn why(got: http.Response!) -> String {
+  match got {
+    ok(r) -> "{r.code} {r.body}"
+    err(e) -> e.message
+  }
+}
+
+fn test_answers_that_arent() -> ! {
+  let heard: Channel[String] = channel(20)
+  let cases = [
+    ["HTTP/1.1\r\n\r\n", "the server's answer isn't HTTP"],
+    ["HTTP/1.1 200 OK\r\nX: ", "the server closed the connection in the middle of its answer"],
+    ["HTTP/1.1 200 OK\r\nX: " + "a".repeat(70_000), "the answer's head is larger than 64 KB"],
+    ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{"9".repeat(16)}\r\n", ""],
+    ["HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", "200 ok"]
+  ]
+  for c in cases {
+    let port = bad_server([c[0]], heard)
+    let said = why(http.request().retry(0, 0).get("http://127.0.0.1:{port}/"))
+    if c[1] != "" {
+      assert_eq(said, c[1])
+    } else {
+      assert(not said.starts_with("200"), said)
+    }
+  }
+}
+
+fn test_an_address_with_an_odd_port() {
+  for u in ["http://localhost:x/", "http://localhost:0/", "http://[::1]:99999/"] {
+    match http.parse_url(u) {
+      ok(_) -> panic(u)
+      err(e) -> assert(e.message.contains("isn't a number from 1 to 65535"), e.message)
+    }
+  }
+}
+
+fn test_every_way_may_be_repeated_but_post() -> ! {
+  let heard: Channel[String] = channel(20)
+  for m in ["HEAD", "DELETE", "OPTIONS", "TRACE", "PUT"] {
+    let port = bad_server(["", "HTTP/1.1 204 No Content\r\n\r\n"], heard)
+    let got = http.request().retry(1, 1).send(m, "http://127.0.0.1:{port}/")
+    assert_eq("{m} {got.code}", "{m} 204")
+  }
+}
+
+fn test_a_type_given_with_the_headers_wins() -> ! {
+  http.fake_with(fn(s) => http.text(s.headers["content-type"] ?? s.headers["Content-Type"] ?? "none"))
+  let q = http.request().with_body("a", "text/plain").with_headers({"content-type": "text/csv"})
+  assert_eq(q.send("POST", "http://example.com/").body, "text/csv")
+}
+
+// ================================================================ another protocol, and proxies
+
+fn test_a_server_that_doesnt_answer_an_upgrade() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  match http.request().timeout(80).upgrade("http://127.0.0.1:{l.port}/", "echo") {
+    ok(_) -> panic("it answered")
+    err(e) -> assert(e.message.contains("didn't answer in time"), e.message)
+  }
+  l.close_listener()
+}
+
+private fn through(proxy: String, url: String) -> String {
+  env.set("HTTP_PROXY", proxy) catch _ {}
+  env.set("HTTPS_PROXY", proxy) catch _ {}
+  why(http.request().timeout(300).get(url))
+}
+
+fn test_proxies_that_dont_help() -> ! {
+  let heard: Channel[String] = channel(20)
+  let l = net.listen(0) ?? panic("no port")
+  let silent = l.port
+  let none_there = net.listen(0) ?? panic("no port")
+  none_there.close_listener()
+
+  assert(through("http://a:b", "http://shop.example/").contains("the proxy setting isn't a URL"), "a:b")
+  assert(through("127.0.0.1:{none_there.port}", "http://shop.example/").contains("can't connect to the proxy"), "nobody")
+  assert(through("127.0.0.1:{silent}", "https://shop.example/").contains("didn't answer"), "silent")
+  let refusing = bad_server(["HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"], heard)
+  assert(through("127.0.0.1:{refusing}", "https://shop.example/").contains("refused the tunnel: HTTP 403"), "403")
+  let lying = bad_server(["HTTP/1.1 200 OK\r\n\r\nnot TLS at all"], heard)
+  let said = through("127.0.0.1:{lying}", "https://shop.example/")
+  assert(said.contains("can't connect to shop.example:443 through the proxy"), said)
+
+  match http.request().public_only().get("http://shop.example/") {
+    ok(_) -> panic("asked")
+    err(e) -> assert(e.message.contains("public_only can't check shop.example behind the proxy"), e.message)
+  }
+}
+
+// Plain HTTP goes to the proxy with the whole address, IPv6 in its brackets.
+fn test_what_a_proxy_is_asked() -> ! {
+  let heard: Channel[String] = channel(20)
+  let fine = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+  for pair in [["http://shop.example/a?b=1", "GET http://shop.example/a?b=1 HTTP/1.1"], ["http://shop.example:81/a", "GET http://shop.example:81/a HTTP/1.1"], ["http://[2001:db8::7]:81/a", "GET http://[2001:db8::7]:81/a HTTP/1.1"]] {
+    let port = bad_server([fine], heard)
+    assert_eq(through("127.0.0.1:{port}", pair[0]), "200 ok")
+    let asked = heard.receive() ?? ""
+    assert_eq(asked.slice(0, asked.find("\r\n") ?? 0), pair[1])
+  }
+  let port = bad_server(["HTTP/1.1 403 No\r\nContent-Length: 0\r\n\r\n"], heard)
+  let _ = through("127.0.0.1:{port}", "https://[2001:db8::7]/a")
+  let asked = heard.receive() ?? ""
+  assert_eq(asked.slice(0, asked.find("\r\n") ?? 0), "CONNECT [2001:db8::7]:443 HTTP/1.1")
+  env.set("NO_PROXY", "a.example, *")
+  assert(not through("http://a:b", "http://127.0.0.1:1/").contains("proxy"), "NO_PROXY=*")
+}

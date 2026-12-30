@@ -1082,7 +1082,6 @@ private fn past_type(shape: Bytes, from: Int) -> Int {
       }
     }
   }
-  at
 }
 
 // Where the list of an enum's type starts, the type being at `from`.
@@ -1968,7 +1967,6 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
       some(chunk) -> buf = buf + chunk
     }
   }
-  Cut
 }
 
 // ---------------------------------------------------------------- server
@@ -2955,7 +2953,6 @@ type Pending {
       tries += 1
       time.sleep(self.retry_ms)
     }
-    error("unreachable")
   }
 
   // A request to make later, in `pool`.
@@ -2993,7 +2990,6 @@ type Pending {
       at = next
       hops += 1
     }
-    error("unreachable")
   }
 
   // One request and its answer, on a kept connection or a new one.
@@ -3140,7 +3136,8 @@ type Pending {
       return Link(tcp, none, key + "|proxy", 0)
     }
     // HTTPS: a tunnel through the proxy, then TLS with the server itself.
-    let hello = "CONNECT {u.host}:{u.port} HTTP/1.1\r\nHost: {u.host}:{u.port}\r\n\r\n"
+    let server = "{written_host(u.host)}:{u.port}"
+    let hello = "CONNECT {server} HTTP/1.1\r\nHost: {server}\r\n\r\n"
     if not tcp.write(hello) {
       tcp.close()
       return Unavailable("the proxy {via.host}:{via.port} closed the connection")
@@ -3684,8 +3681,14 @@ type Url {
     }
     let default = if self.https { 443 } else { 80 }
     let port = if self.port == default { "" } else { ":{self.port}" }
-    "http://{self.host}{port}{self.target}"
+    "http://{written_host(self.host)}{port}{self.target}"
   }
+}
+
+// The host as an address has it: an IPv6 one in brackets, or its last part
+// would be taken for the port.
+private fn written_host(host: String) -> String {
+  host.contains(":") ? "[{host}]" : host
 }
 
 fn parse_url(url: String) -> Url! {
@@ -4016,7 +4019,6 @@ type Link {
         }
       }
     }
-    error("unreachable")
   }
 
   // The next bytes, none when the server closed; a failure past `deadline`.
@@ -4111,7 +4113,6 @@ type Link {
       }
       at += 2
     }
-    error("unreachable")
   }
 }
 
@@ -4194,7 +4195,6 @@ private fn take_idle(key: String) -> Link? {
       none -> return none
     }
   }
-  none
 }
 
 enum Tried {
@@ -4205,7 +4205,7 @@ enum Tried {
 
 private fn request_bytes(method: String, u: Url, headers: Map[String, String], body: Bytes, via_proxy: Bool, body_type: String, unpack: Bool) -> Bytes {
   let default = if u.https { 443 } else { 80 }
-  let host = if u.host.contains(":") { "[{u.host}]" } else { u.host }
+  let host = written_host(u.host)
   let port = if u.port == default { "" } else { ":{u.port}" }
   var head = "{method} {u.target_for(via_proxy)} HTTP/1.1\r\nHost: {host}{port}\r\n"
   var has_agent = false

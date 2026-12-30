@@ -261,6 +261,8 @@ For the compiler:
 | `BINX_RELEASES_URL=url` | Where `self-update` looks for releases (a company mirror) |
 | `BINX_IR_FILE=path` | For compiler work: link this LLVM file instead of the generated one |
 | `BINX_RUNTIME_COVERAGE=1` | For compiler work (`ci/coverage.sh`): build programs with a runtime that counts which of its C lines run, to measure the runtime's test coverage. Needs clang (macOS) |
+| `BINX_STD_COVERAGE=folder` | For compiler work (`ci/std-coverage.sh`): programs count which lines of the standard library they run, in files of that folder |
+| `BINX_STD_COVERAGE_ALL=1` | For the same work: a program may import modules that it doesn't use, so one that imports them all can say which lines there are |
 | `BINX_RUNTIME_PROFILE=path` | With `BINX_RUNTIME_COVERAGE`: where those programs write the counters (clang's `%m`, `%p` patterns work) |
 | `ZONEINFO=path` | Where editors (`binx lsp`) find the time zone names they complete and check, as programs do |
 | `SSH_CONNECTION`, `SSH_TTY`, `DISPLAY`, `WAYLAND_DISPLAY` | Read by `binx report` to tell whether a browser can open here: over SSH, or on Linux with no screen, it prints the issue's link instead ([`binx report`](cli.md#binx-report)) |

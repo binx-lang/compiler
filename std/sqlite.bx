@@ -869,7 +869,6 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], limit: Int, timeou
     }
     blocks.push(block_of(data))
   }
-  panic("unreachable")
 }
 
 // A statement prepared once, to run many times with different values.
@@ -1301,19 +1300,12 @@ private fn failure(h: Int, rc: Int, timeout: Int) -> ! {
       }
       Conflict(text, fields)
     }
-    // Locked by another connection: a later try may do.
-    5 -> Unavailable(text, fields)
-    6 -> Unavailable(text, fields)
+    // Locked by another connection, or the disk is full: a later try may do.
+    5, 6, 13 -> Unavailable(text, fields)
     14 -> NotFound(text, fields)
-    8 -> Forbidden(text, fields)
-    3 -> Forbidden(text, fields)
-    23 -> Forbidden(text, fields)
-    13 -> Unavailable(text, fields)
+    3, 8, 23 -> Forbidden(text, fields)
     21 -> Unavailable("sqlite: the connection or statement is closed [21]", fields)
-    1 -> Invalid(text, fields)
-    20 -> Invalid(text, fields)
-    18 -> Invalid(text, fields)
-    25 -> Invalid(text, fields)
+    1, 18, 20, 25 -> Invalid(text, fields)
     _ -> Failed(text, fields)
   }
 }

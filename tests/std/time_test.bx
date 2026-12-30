@@ -1,0 +1,100 @@
+// The parts of `time` that tests/time (compared with Go) doesn't reach.
+
+import time
+
+private fn day(text: String) -> time.Time {
+  time.parse(text) catch e { panic(e.message) }
+}
+
+fn test_a_fixed_offset_has_no_name() {
+  let t = day("2026-03-05T10:00:00Z")
+  assert_eq(t.with_offset(-18_000).zone_name(), "-05:00")
+  assert_eq(t.with_offset(-18_000).zone_abbr(), "-05:00")
+  assert_eq(t.with_offset(20_700).zone_name(), "+05:45")
+  assert_eq(t.with_offset(-12_345).zone_name(), "-03:25:45")
+  assert_eq(t.with_offset(0).zone_name(), "UTC")
+  assert_eq(t.with_offset(0).zone_abbr(), "UTC")
+  assert_eq(t.with_offset(-18_000).is_dst(), false)
+}
+
+fn test_neighbours() {
+  let t = day("2026-02-28T10:30:00Z")
+  assert_eq(t.next_day().format("YYYY-MM-DD HH:mm"), "2026-03-01 10:30")
+  assert_eq(t.previous_day().format("YYYY-MM-DD"), "2026-02-27")
+  assert_eq(t.next_week().format("YYYY-MM-DD"), "2026-03-07")
+  assert_eq(t.previous_week().format("YYYY-MM-DD"), "2026-02-21")
+  assert_eq(t.month_name(), "February")
+}
+
+fn test_the_same_month_and_year() {
+  let t = day("2026-02-28T10:30:00Z")
+  assert(t.is_same_month(day("2026-02-01T00:00:00Z")))
+  assert(not t.is_same_month(day("2026-03-01T00:00:00Z")))
+  assert(not t.is_same_month(day("2025-02-28T00:00:00Z")))
+  assert(t.is_same_year(day("2026-12-31T23:59:59Z")))
+  assert(not t.is_same_year(day("2027-01-01T00:00:00Z")))
+}
+
+fn test_rounding_down_to_nothing_changes_nothing() {
+  let t = day("2026-02-28T10:30:45Z")
+  assert(t.truncate(time.seconds(0)) == t)
+  assert(t.truncate(time.seconds(-5)) == t)
+}
+
+fn test_durations() {
+  assert_eq(time.hours(49).in_days(), 2)
+  assert_eq(time.minutes(2).in_seconds(), 120)
+  assert_eq(time.seconds(20).times(3).in_seconds(), 60)
+  assert_eq(time.microseconds(1_500).in_seconds(), 0)
+  assert_eq(time.microseconds(2_000_000).in_seconds(), 2)
+  let ahead = time.now().add(time.hours(2)).until()
+  assert(ahead.in_seconds() > 7_190 and ahead.in_seconds() <= 7_200, "{ahead.in_seconds()}")
+}
+
+fn test_a_zone_knows_its_own_now() -> ! {
+  let utc = time.utc_zone()
+  let now = utc.now_in()
+  assert_eq(now.zone_name(), "UTC")
+  assert_eq(utc.today_in().format("HH:mm:ss"), "00:00:00")
+  assert_eq(now.is_dst(), false)
+  assert_eq(now.zone_abbr(), "UTC")
+}
+
+fn test_reading_with_a_layout() -> ! {
+  let shape = "YYYY-MM-DD HH:mm:ss.SSS"
+  assert_eq(time.parse_format("2026-03-05 14:30:09.250", shape).format(shape), "2026-03-05 14:30:09.250")
+  let micro = "HH:mm:ss.SSSSSS"
+  assert_eq(time.parse_format("14:30:09.000250", micro).format(micro), "14:30:09.000250")
+  let nano = "HH:mm:ss.SSSSSSSSS"
+  assert_eq(time.parse_format("14:30:09.000000250", nano).format(nano), "14:30:09.000000250")
+  assert_eq(time.parse_format("12:05 am", "h:mm a").format("HH:mm"), "00:05")
+  assert_eq(time.parse_format("12:05 PM", "h:mm A").format("HH:mm"), "12:05")
+  assert_eq(time.parse_format("5/3/26", "D/M/YY").format("YYYY-MM-DD"), "2026-03-05")
+  assert_eq(time.parse_format("Thursday 5 March 2026", "dddd D MMMM YYYY").format("YYYY-MM-DD"), "2026-03-05")
+  // [words] stand for themselves, also when the layout forgets to close them.
+  assert_eq(time.parse_format("le 5", "[le ]D").format("D"), "5")
+  assert_eq(time.parse_format("5 mars", "D[ mars").format("D"), "5")
+}
+
+fn test_what_a_layout_refuses() {
+  let wrong = [
+    ["la 5", "[le ]D"], ["12:05 xm", "h:mm a"], ["5 Brumaire", "D MMMM"], ["x", "D"], ["5", "DD"],
+    ["2026-13", "YYYY-MM"], ["2026-02-30", "YYYY-MM-DD"], ["24:00", "HH:mm"], ["10:60", "HH:mm"],
+    ["5 more", "D"], ["2026/03", "YYYY-MM"]
+  ]
+  for w in wrong {
+    match time.parse_format(w[0], w[1]) {
+      err(Invalid) -> {}
+      ok(t) -> panic("{w[0]} was read as {t.iso()}")
+      err(e) -> panic(e.message)
+    }
+  }
+}
+
+fn test_weekdays_have_numbers() {
+  let days = [time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday, time.Saturday, time.Sunday]
+  for i in 0..7 {
+    assert_eq(days[i].number(), i + 1)
+    assert_eq(day("2026-03-02T00:00:00Z").add_days(i).weekday(), i + 1)
+  }
+}

@@ -13,3 +13,4 @@ Made for BinX's TLS tests only. **They protect nothing**: the private keys here 
 | `client-ca.pem` | "BinX Test Client CA", for mutual TLS: signed `client.pem` only (its private key was deleted too) |
 | `client.pem`, `client.key` | A client certificate for mTLS (`montreal-payments`), signed by `client-ca.pem` |
 | `stranger-client.pem` | A client certificate (key: `client.key`) signed by another, deleted, authority: a server trusting `client-ca.pem` refuses it |
+| `forever.pem` | For `localhost`, signed by itself, valid until the end of 9999, which is how a certificate says that it never ends (key: `server.key`) |

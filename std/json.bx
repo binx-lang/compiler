@@ -187,7 +187,6 @@ private fn past_type(shape: Bytes, from: Int) -> Int {
       }
     }
   }
-  at
 }
 
 // Where the list of an enum's type starts, the type being at `from`.

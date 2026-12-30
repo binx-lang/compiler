@@ -233,7 +233,6 @@ type Descriptor {
       }
       bx_park()
     }
-    false
   }
 
   private fn wait_within(self, writing: Bool, ms: Int) -> Bool {
@@ -249,6 +248,5 @@ type Descriptor {
         return false
       }
     }
-    false
   }
 }

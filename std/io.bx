@@ -63,7 +63,6 @@ fn read_line() -> String?! {
     }
     wait()
   }
-  none
 }
 
 // Shows `question` and gives the line that is typed, without the spaces
@@ -134,7 +133,6 @@ fn read_bytes(max: Int) -> Bytes?! {
     }
     wait()
   }
-  none
 }
 
 // The end of the input, or why it couldn't be read.
@@ -201,7 +199,6 @@ private fn next_key() -> String?! {
     }
     wait()
   }
-  none
 }
 
 // From here on each key comes at once and isn't shown. The terminal is put

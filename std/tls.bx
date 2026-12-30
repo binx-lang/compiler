@@ -78,7 +78,6 @@ type Listener {
         none -> return none
       }
     }
-    none
   }
 
   /*
@@ -125,7 +124,17 @@ type Certificate {
   serial: String
   fingerprint: String
   valid_from: time.Time
+  // A certificate that never ends says the year 9999 (RFC 5280): here that's
+  // the last moment a Time can hold, in 2262.
   valid_until: time.Time
+}
+
+// A certificate's date. One outside the times BinX can hold is the nearest
+// moment that it can.
+private fn date_of(text: String) -> time.Time {
+  time.parse(text) catch _e {
+    time.from_unix(text < "1970" ? -9_223_372_036 : 9_223_372_036)
+  }
 }
 
 // One encrypted connection.
@@ -151,13 +160,7 @@ type Conn {
     if c.len() == 0 {
       return none
     }
-    let from = time.parse(c[4]) catch _e {
-      time.from_unix(0)
-    }
-    let until = time.parse(c[5]) catch _e {
-      time.from_unix(0)
-    }
-    Certificate(c[0], c[1], c[2], c[3], from, until)
+    Certificate(c[0], c[1], c[2], c[3], date_of(c[4]), date_of(c[5]))
   }
 
   // How many seconds this client may be silent from now on, in place of
@@ -224,7 +227,6 @@ type Conn {
       }
       bx_park()
     }
-    none
   }
 
   // As `read`, but waits at most `ms` milliseconds for data: none if nothing
@@ -242,7 +244,6 @@ type Conn {
         return none
       }
     }
-    none
   }
 
   // Sends all of `data`, encrypted. false if the connection is broken.
@@ -270,7 +271,6 @@ type Conn {
       }
       bx_park()
     }
-    none
   }
 
   // As `read_bytes`, but waits at most `ms` milliseconds: none when the other
@@ -290,7 +290,6 @@ type Conn {
         return Unavailable("nothing arrived within {ms} ms")
       }
     }
-    none
   }
 
   // `write` for binary protocols: sends all of `data`, encrypted.
@@ -630,7 +629,6 @@ private fn handshake_until(tcp: net.Conn, host: String, config: Int, deadline: I
       return Unavailable("the TLS handshake with {host} took too long")
     }
   }
-  error("unreachable")
 }
 
 // The handshake failed with `r`. Unavailable when the other side went away in
@@ -702,5 +700,4 @@ fn handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn! {
     }
     bx_park()
   }
-  error("unreachable")
 }

@@ -5,6 +5,8 @@
   ci/coverage-check.py --update macos.lcov [linux.lcov ...]  raise the floor
   ci/coverage-check.py --runtime runtime-macos.lcov ...      the C runtime,
                                                   against ci/coverage-floor-runtime
+  ci/coverage-check.py --std std.lcov ...         the standard library
+                    (ci/std-coverage.sh), against ci/coverage-floor-std
 
 A block whose first line has a `// can't happen: <reason>` comment (a
 safety net for a case the code proves impossible) isn't counted, up to the
@@ -21,6 +23,7 @@ import sys
 
 FLOOR = os.path.join(os.path.dirname(__file__), "coverage-floor")
 RUNTIME_FLOOR = os.path.join(os.path.dirname(__file__), "coverage-floor-runtime")
+STD_FLOOR = os.path.join(os.path.dirname(__file__), "coverage-floor-std")
 
 
 def name(f):
@@ -85,8 +88,8 @@ def read(paths):
 def main():
     args = sys.argv[1:]
     update = "--update" in args
-    floor_file = RUNTIME_FLOOR if "--runtime" in args else FLOOR
-    paths = [a for a in args if a not in ("--update", "--runtime")]
+    floor_file = RUNTIME_FLOOR if "--runtime" in args else STD_FLOOR if "--std" in args else FLOOR
+    paths = [a for a in args if a not in ("--update", "--runtime", "--std")]
     if not paths:
         sys.exit(__doc__)
     lines = read(paths)

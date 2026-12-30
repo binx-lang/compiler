@@ -1,0 +1,143 @@
+// The parts of `websocket` that its other tests don't reach: another side,
+// written byte by byte, that does what no good program would.
+
+import http
+import net
+import time
+import websocket
+
+fn serve(options: websocket.Options, run: fn(websocket.Socket) -> !) -> Int! {
+  let l = net.listen(0) ?? panic("no port")
+  let route = fn(req: http.Request) -> http.Response => websocket.accept_with(req, options, run)
+  spawn http.serve_on(l, 0, route, http.Immediate, http.start_plain)
+  l.port
+}
+
+// A connection that has shaken hands, and is bytes from there on.
+private fn raw(port: Int) -> net.Conn! {
+  let c = net.connect("127.0.0.1", port)
+  let head = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+  c.write(head + "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AQIDBAUGBwgJCgsMDQ4PEA==\r\n\r\n")
+  var got = ""
+  while not got.contains("\r\n\r\n") {
+    got += c.read_within(5_000) ?? panic("no answer: {got}")
+  }
+  assert(got.starts_with("HTTP/1.1 101"), got)
+  c
+}
+
+// A short frame, "masked" with zeros.
+private fn frame(kind: Int, text: String) -> Bytes {
+  var out: List[Byte] = [128 + kind, 128 + text.len(), 0, 0, 0, 0]
+  out.append(text.to_bytes())
+  out.to_bytes()
+}
+
+private fn told(from: Channel[String]) -> String {
+  match from.receive_within(5_000) {
+    Message(s) -> s
+    _ -> "nothing"
+  }
+}
+
+fn test_text_only() -> ! {
+  let heard: Channel[String] = channel(4)
+  let port = serve(websocket.Options(write_within: 200), fn(ws: websocket.Socket) -> ! {
+    match ws.receive_text() {
+      ok(_) -> heard.send("taken")
+      err(e) -> heard.send(e.message)
+    }
+  })
+  let c = raw(port)
+  c.write_bytes(frame(2, "Laval"))
+  assert_eq(told(heard), "a binary message came, where only text is taken")
+  c.close()
+}
+
+// Who closes takes what was still on its way, up to the other goodbye.
+fn test_a_goodbye_behind_other_messages() -> ! {
+  let heard: Channel[String] = channel(4)
+  let go: Channel[Bool] = channel(1)
+  let port = serve(websocket.Options(write_within: 2_000), fn(ws: websocket.Socket) -> ! {
+    let from = time.now_ms()
+    go.receive()
+    ws.close()
+    heard.send(time.now_ms() - from < 1_500 ? "closed soon" : "closed late")
+  })
+  let c = raw(port)
+  c.write_bytes(frame(1, "one") + frame(9, "ping") + frame(1, "two") + frame(8, ""))
+  go.send(true)
+  assert_eq(told(heard), "closed soon")
+  c.close()
+}
+
+fn test_a_side_that_only_hangs_up() -> ! {
+  let heard: Channel[String] = channel(4)
+  let port = serve(websocket.Options(write_within: 3_000), fn(ws: websocket.Socket) -> ! {
+    ws.close()
+    heard.send("closed")
+  })
+  let c = raw(port)
+  c.close()
+  assert_eq(told(heard), "closed")
+}
+
+private fn chatter(c: net.Conn) {
+  let many = frame(1, "never a goodbye")
+  while c.write_bytes(many) {}
+}
+
+// It says things without end, and never goodbye: the time counts, not the silence.
+fn test_a_side_that_never_stops_talking() -> ! {
+  let heard: Channel[String] = channel(4)
+  let port = serve(websocket.Options(write_within: 100), fn(ws: websocket.Socket) -> ! {
+    ws.close()
+    heard.send("closed")
+  })
+  spawn chatter(raw(port))
+  assert_eq(told(heard), "closed")
+}
+
+// It asks for an answer and is gone before one can be sent.
+fn test_questions_from_who_left() -> ! {
+  let heard: Channel[String] = channel(200)
+  let port = serve(websocket.Options(), fn(ws: websocket.Socket) -> ! {
+    time.sleep(20)
+    match ws.receive() {
+      ok(_) -> heard.send("over")
+      err(_) -> heard.send("over")
+    }
+  })
+  for _ in 0..20 {
+    let c = raw(port)
+    c.write_bytes(frame(9, "there?") + frame(9, "still?") + frame(8, ""))
+    c.close()
+    assert_eq(told(heard), "over")
+  }
+}
+
+private fn say(ws: websocket.Socket, text: String, heard: Channel[String]) {
+  match ws.send(text) {
+    ok(sent) -> heard.send(sent ? "sent" : "closed")
+    err(e) -> heard.send(e.message)
+  }
+}
+
+// It never reads: the ones who write to it aren't held for ever, nor the room.
+fn test_a_side_that_never_reads() -> ! {
+  let heard: Channel[String] = channel(8)
+  let big = "Laval ".repeat(4_000_000)
+  let port = serve(websocket.Options(write_within: 150), fn(ws: websocket.Socket) -> ! {
+    spawn say(ws, big, heard)
+    time.sleep(20)
+    let open = websocket.send_to_all([ws], "short")
+    heard.send("{open.len()} open")
+    heard.send(ws.send("late") == true ? "sent" : "closed")
+    time.sleep(300)
+  })
+  let c = raw(port)
+  var all = [told(heard), told(heard), told(heard)]
+  all.sort()
+  assert_eq(all, ["0 open", "closed", "the message wasn't taken within 150 ms"])
+  c.close()
+}
