@@ -678,11 +678,10 @@ fn binx_top_looks_without_a_race() {
             "{}\n{e}",
             out(&o)
         );
-        // Linux's thread sanitizer refuses BinX's own memory area, and so the
-        // processes aren't listed there: the names, the channels and the sums are.
-        assert!(listed || cfg!(target_os = "linux"), "no process was listed");
+        // Without BinX's own memory area, no process would be listed or looked at.
+        assert!(listed, "--sanitize {name}: no process was listed");
         assert!(
-            looks > 40 && (stacks > 5 || !listed),
+            looks > 40 && stacks > 5,
             "--sanitize {name}: {looks} looks, {stacks} stacks"
         );
         let _ = fs::remove_dir_all(&d);

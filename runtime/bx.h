@@ -58,6 +58,16 @@ void bx_cov_file(void); // names this process's own file: at the start, and afte
 #define bx_asan_unpoison(p, n) ((void)(p), (void)(n))
 #endif
 
+// `--sanitize thread`: ThreadSanitizer wants what two threads touch on purpose
+// to be marked on both sides.
+#if defined(__SANITIZE_THREAD__)
+#define BX_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define BX_TSAN 1
+#endif
+#endif
+
 // The program ends on a panic (status 101). With AddressSanitizer, what
 // was live is never freed then, which isn't a leak: the leak check (run
 // when the program exits) is only for programs that end normally, so a
