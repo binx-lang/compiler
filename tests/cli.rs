@@ -115,6 +115,33 @@ fn a_mistake_leaves_no_temporary_folder() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Linux takes the thread-local variables of a package's C from the stack of
+/// each thread. With 1 MB of them, no program started any more: "binx: cannot
+/// start a thread: Invalid argument".
+#[test]
+fn c_code_may_keep_large_buffers_for_each_thread() {
+    let d = temp("locals");
+    fs::create_dir_all(d.join("c")).unwrap();
+    fs::write(
+        d.join("c/room.c"),
+        "#include \"binx.h\"\n\nint64_t room_use(int64_t n) {\n    static __thread volatile unsigned char room[12 << 20];\n    room[n] = 1;\n    room[sizeof room - 1] = 2;\n    return room[n] + room[sizeof room - 1];\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("app.bx"),
+        "extern fn room_use(n: Int) -> Int\n\nfn use_it(n: Int, done: Channel[Int]) {\n  done.send(room_use(n))\n}\n\nfn main() {\n  let done: Channel[Int] = channel()\n  for n in 0..100 {\n    spawn use_it(n, done)\n  }\n\n  var sum = 0\n  for _ in 0..100 {\n    sum += done.receive() ?? 0\n  }\n  print(sum)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "--with-top", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", err(&o));
+    for _ in 0..5 {
+        let run = Command::new(d.join("app")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&run.stderr), "");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "300\n");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn build_writes_a_program_and_its_assembly() {
     let d = temp("build");

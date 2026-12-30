@@ -21,6 +21,7 @@ const APART: &[(&str, &str, &str)] = &[
         "a method shown without its type",
     ),
     ("attributes.md", "import postgres", "uses a package"),
+    ("web.md", "import quic", "uses a package"),
     ("language.md", "// error:", "shows an error"),
     ("language.md", "queue.job(", "uses a package"),
     ("language.md", "payments.charge(", "uses a package"),
