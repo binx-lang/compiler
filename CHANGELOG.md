@@ -10,6 +10,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`'Hello {name}'` with a variable `name` is an error** ([docs](docs/language.md#strings)): single quotes keep the braces, so people would have read `{name}`. The error says how to put the value in, or how to keep the braces. Paths of routes, `'/orders/{id}'`, are written as before. JSON in double quotes now gets an answer that helps too.
 - **Every official package has a page for AI assistants**: [llms-packages.txt](https://binx-lang.vercel.app/llms-packages.txt) lists them with their functions, made from the packages themselves.
 
+### Lists made from lists
+
+- **`xs.map(change)` and `xs.filter(keep)`** ([docs](docs/language.md#the-list-tools)): `orders.filter(fn(o) => o.paid).map(fn(o) => o.city)`. When the function can fail, the first failure stops it and passes up. They cost what the loop written by hand does.
+
 ### Programs on the same computer
 
 - **Unix sockets** ([docs](docs/stdlib.md#unix-sockets-programs-of-one-computer)): connections through a file instead of a port, for programs of one computer. `net.listen_unix("/run/shop.sock", net.OnlyMe)` says who may connect, and `net.connect_unix(path, ms)` connects. The file goes when the listener closes, and one that was left behind is taken over.

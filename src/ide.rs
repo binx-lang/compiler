@@ -1408,6 +1408,16 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
                 "sort_with",
                 format!("sort_with(before: fn({item}, {item}) -> Bool)"),
             );
+            method(
+                out,
+                "map",
+                format!("map(change: fn({item}) -> T) -> List[T]"),
+            );
+            method(
+                out,
+                "filter",
+                format!("filter(keep: fn({item}) -> Bool) -> {list}"),
+            );
         }
         Type::Map(k, v) => {
             method(out, "len", "len() -> Int".into());

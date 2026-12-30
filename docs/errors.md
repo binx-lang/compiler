@@ -3899,7 +3899,7 @@ error: List[Int] has no method `shout`
   |
 2 |   print([1].shout())
   |             ^^^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, map, filter, and join (for a List of String)
 ```
 
 ### Map[String, Int] has no method `shout`
@@ -5350,7 +5350,7 @@ error: List[String] has no method `array_merge`
   |
 3 |   cities.array_merge(["Laval"])
   |          ^^^^^^^^^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, map, filter, and join (for a List of String)
 ```
 
 ### String has no method `toUpperCase`
@@ -9123,22 +9123,155 @@ error: `xs.contains(2)` gives Bool, and nothing uses it
   = help: keep it (`let answer = xs.contains(2)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = xs.contains(2)`
 ```
 
-### List[Int] has no method `map`
+### List[Int] has no method `reduce`
 
 ```binx
 fn main() {
   let xs = [2, 1]
-  print(xs.map(1))
+  print(xs.reduce(1))
 }
 ```
 
 ```text
-error: List[Int] has no method `map`
+error: List[Int] has no method `reduce`
  --> app.bx:3:12
   |
-3 |   print(xs.map(1))
-  |            ^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
+3 |   print(xs.reduce(1))
+  |            ^^^^^^
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, map, filter, and join (for a List of String)
+```
+
+### `map` takes 1 function
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.map().len())
+}
+```
+
+```text
+error: `map` takes 1 function
+ --> app.bx:3:9
+  |
+3 |   print(xs.map().len())
+  |         ^^^^^^^^
+  = help: give a function from an item to what takes its place: `xs.map(fn(x) => ...)`, where `x` is of type Int
+```
+
+### `map` can't use this: it is Int
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(1).len())
+}
+```
+
+```text
+error: `map` can't use this: it is Int
+ --> app.bx:3:16
+  |
+3 |   print(xs.map(1).len())
+  |                ^
+  = help: give a function from an item to what takes its place: `xs.map(fn(x) => ...)`, where `x` is of type Int
+```
+
+### `filter` can't use this: it is fn(Int) -> Int
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.filter(fn(n) => n + 1).len())
+}
+```
+
+```text
+error: `filter` can't use this: it is fn(Int) -> Int
+ --> app.bx:3:19
+  |
+3 |   print(xs.filter(fn(n) => n + 1).len())
+  |                   ^^^^^^^^^^^^^^
+  = help: give a function that says which items stay: `xs.filter(fn(x) => ...)`, where `x` is of type Int and the answer is a Bool
+```
+
+### `map` gives its function 1 item at a time, but this one takes 2
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(fn(sum, n) => sum + n).len())
+}
+```
+
+```text
+error: `map` gives its function 1 item at a time, but this one takes 2
+ --> app.bx:3:16
+  |
+3 |   print(xs.map(fn(sum, n) => sum + n).len())
+  |                ^^^^^^^^^^^^^^^^^^^^^
+  = help: give a function from an item to what takes its place: `xs.map(fn(x) => ...)`, where `x` is of type Int
+```
+
+### `map` makes a list of what its function gives, and this one gives nothing
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  let _ = xs.map(fn(n) => print(n))
+}
+```
+
+```text
+error: `map` makes a list of what its function gives, and this one gives nothing
+ --> app.bx:3:18
+  |
+3 |   let _ = xs.map(fn(n) => print(n))
+  |                  ^^^^^^^^^^^^^^^^^
+  = help: to do something with each item, write the loop: `for x in xs { ... }`
+```
+
+### `xs.map(...)` gives List[Int], and nothing uses it
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  xs.map(fn(n) => n + 1)
+}
+```
+
+```text
+error: `xs.map(...)` gives List[Int], and nothing uses it
+ --> app.bx:3:3
+  |
+3 |   xs.map(fn(n) => n + 1)
+  |   ^^^^^^^^^^^^^^^^^^^^^^
+  = help: keep it (`let answer = xs.map(...)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = xs.map(...)`
+```
+
+### this value might be a failure (List[Int]!)
+
+```binx
+fn load(id: Int) -> Int! {
+  if id == 0 {
+    return NotFound("nothing")
+  }
+  id
+}
+
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(load).len())
+}
+```
+
+```text
+error: this value might be a failure (List[Int]!)
+  --> app.bx:10:9
+   |
+10 |   print(xs.map(load).len())
+   |         ^^^^^^^^^^^^
+   = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
 ```
 
 ### 300 doesn't fit in a byte
@@ -11725,6 +11858,79 @@ error: this has text that the program didn't write, and `find` reads it as code
 22 |   find(odd(3, "mine", os.args().join(" ")))
    |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: give it apart from the code, as a value. If you know this text is safe (a file you wrote), a function marked `@trusted(code)` says so
+```
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let asked = [env.get("CITY") ?? "Laval"]
+  let kept = asked.filter(fn(c) => c != "")
+  print(db.query("select " + kept.join(", ") + " from orders", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+ --> app.bx:8:30
+  |
+8 |   print(db.query("select " + kept.join(", ") + " from orders", []).len())
+  |                              ^^^^^^^^^^^^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let asked = [env.get("CITY") ?? "Laval"]
+  let quoted = asked.map(fn(c) => "'" + c + "'")
+  print(db.query("select " + quoted.join(", ") + " from orders", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+ --> app.bx:8:30
+  |
+8 |   print(db.query("select " + quoted.join(", ") + " from orders", []).len())
+  |                              ^^^^^^^^^^^^^^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let columns = ["id", "city"].map(fn(c) -> String {
+    if c == "city" {
+      return env.get("COLUMN") ?? c
+    }
+    c
+  })
+  print(db.query("select " + columns.join(", ") + " from orders", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+  --> app.bx:12:30
+   |
+12 |   print(db.query("select " + columns.join(", ") + " from orders", []).len())
+   |                              ^^^^^^^^^^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
 ```
 
 ## Code structure

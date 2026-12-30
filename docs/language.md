@@ -606,6 +606,8 @@ Everything a List can do, besides `len`, `push` and `join`:
 | `xs.contains(v)` | Is `v` in the list? |
 | `xs.find(v)` | Where `v` is first (`Int?`): `none` if it isn't there |
 | `xs.first()`, `xs.last()` | The first or the last item (`T?`): `none` if the list is empty |
+| `xs.map(change)` | A new list with what `change` gives for each item |
+| `xs.filter(keep)` | A new list with the items for which `keep` says `true` |
 | `xs.slice(a, b)` | A new list with the items from `a` up to, but not including, `b` |
 | `xs.sort()` | Sorts numbers and text, smallest first |
 | `xs.sort_by(key)` | Sorts anything by a number or a text that `key` gives for each item |
@@ -639,6 +641,37 @@ fn main() {
 ```
 
 A position that isn't in the list stops the program for `slice`, `insert` and `remove_at`, as `xs[i]` does.
+
+**A list made from another.** `map` gives each item's replacement, `filter` keeps some of them, and one can follow the other:
+
+```binx
+type Order {
+  city: String
+  cents: Int
+}
+
+fn main() {
+  let orders = [Order("Montréal", 525), Order("Laval", 1_250), Order("Montréal", 890)]
+
+  let cities = orders.map(fn(o) => o.city)
+  print(cities.join(", "))                  // Montréal, Laval, Montréal
+
+  let large = orders.filter(fn(o) => o.cents > 800)
+  print(large.len())                        // 2
+
+  let lines = orders
+    .filter(fn(o) => o.city == "Montréal")
+    .map(fn(o) => "{o.cents / 100} $")
+  print(lines.join(", "))                   // 5 $, 8 $
+}
+```
+
+- The list itself stays as it is, so it can be in a `let`.
+- A function of your own goes by its name: `orders.map(receipt)`.
+- Over several lines: `orders.map(fn(o) {`, the lines, and `})`. With a `return` in it, `map` needs to know what it gives: `fn(o) -> String {`.
+- **When the function can fail, so can the call.** `let orders = ids.map(load)`, where `load` gives an `Order!`, stops at the first failure and passes it up, as any call does; `ids.map(load) catch e { ... }` handles it. To go on without the ones that fail, write the loop.
+- They cost what the loop written by hand does: the function's code goes into the loop. A long chain makes a list at every step, so for millions of items one loop that does it all uses less memory.
+- To add up, to look for one item or to do something with each, a `for` loop is the way: it says what happens, and can stop early.
 
 **Sorting your own types.** Say what to sort by, or which of two goes first:
 

@@ -124,10 +124,59 @@ fn main() {
   xs.contains(2)
 }
 
-// case: List[Int] has no method `map`
+// case: List[Int] has no method `reduce`
 fn main() {
   let xs = [2, 1]
-  print(xs.map(1))
+  print(xs.reduce(1))
+}
+
+// case: `map` takes 1 function
+fn main() {
+  let xs = [2, 1]
+  print(xs.map().len())
+}
+
+// case: `map` can't use this: it is Int
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(1).len())
+}
+
+// case: `filter` can't use this: it is fn(Int) -> Int
+fn main() {
+  let xs = [2, 1]
+  print(xs.filter(fn(n) => n + 1).len())
+}
+
+// case: `map` gives its function 1 item at a time, but this one takes 2
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(fn(sum, n) => sum + n).len())
+}
+
+// case: `map` makes a list of what its function gives, and this one gives nothing
+fn main() {
+  let xs = [2, 1]
+  let _ = xs.map(fn(n) => print(n))
+}
+
+// case: `xs.map(...)` gives List[Int], and nothing uses it
+fn main() {
+  let xs = [2, 1]
+  xs.map(fn(n) => n + 1)
+}
+
+// case: this value might be a failure
+fn load(id: Int) -> Int! {
+  if id == 0 {
+    return NotFound("nothing")
+  }
+  id
+}
+
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(load).len())
 }
 
 // case: 300 doesn't fit in a byte
