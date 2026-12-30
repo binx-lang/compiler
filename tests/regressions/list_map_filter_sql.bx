@@ -1,0 +1,21 @@
+// native
+// The program's own texts stay its own through `filter` and `map`, so they
+// can be a part of SQL. (A visitor's don't: tests/errors/own_text.bx.)
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let names = ["id", "city", "internal"]
+  let shown = names.filter(fn(n) => n != "internal")
+  let typed = names.map(fn(n) => n + " text")
+  let marks = shown.map(fn(n) -> String {
+    if n == "id" {
+      return "?"
+    }
+    "upper(?)"
+  })
+  db.exec("create table shops (" + typed.join(", ") + ")", [])
+  db.exec("insert into shops (" + shown.join(", ") + ") values (" + marks.join(", ") + ")", ["1", "Laval"])
+  let rows = db.query("select " + shown.join(", ") + " from shops", [])
+  print("{rows.len()} {rows[0].string("city") ?? "?"}")
+}

@@ -215,6 +215,11 @@ fn main() {
   print("public/*.{jpg,png}")
 }
 
+// case: expected `}` after the value, found `:`
+fn main() {
+  print("{"city": "Laval"}")
+}
+
 // case: a Map here needs parentheses
 fn main() {
   for k in {"a": 1}.keys() {

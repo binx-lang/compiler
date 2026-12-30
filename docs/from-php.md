@@ -378,7 +378,7 @@ fn main() -> ! {
 | `in_array("Laval", $cities)` | `cities.contains("Laval")` |
 | `array_slice($xs, 0, 3)`, `array_pop($xs)` | `xs.slice(0, 3)`, `xs.pop()` |
 | `array_search`, `array_merge`, `array_reverse` | `xs.find(x)` (an `Int?`), `xs.append(more)`, `xs.reverse()`; the last two change `xs`, a `var` |
-| `array_map`, `array_filter`, `$c->map(...)` | A `for` loop that pushes to a new list: lists have no `map` or `filter` yet |
+| `array_map`, `array_filter`, `$c->map(...)->filter(...)` | `orders.map(fn(o) => o.city)`, `orders.filter(fn(o) => o.cents > 800)`, one after the other too |
 | `foreach ($xs as $i => $x)` | `for i in 0..xs.len() { let x = xs[i] ... }` |
 | `foreach ($ages as $name => $age)` | `for name in ages.keys() { let age = ages[name] ?? 0 ... }` |
 | `str_repeat("-", 20)`, `str_pad($n, 6, "0", STR_PAD_LEFT)` | `"-".repeat(20)`, `n.pad_left(6, "0")` |

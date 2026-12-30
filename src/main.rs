@@ -51,6 +51,7 @@ mod memory;
 mod moves;
 mod native;
 mod new;
+mod official;
 mod outline;
 mod owntext;
 mod parser;
@@ -60,6 +61,7 @@ mod pkg;
 mod profile;
 mod protoc;
 mod query;
+mod quotes;
 mod reach;
 mod records;
 mod regprio;
@@ -1807,6 +1809,11 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                                     d.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
                                 )
                             };
+                            if let (Some(get), None) = (official::how_to_get(&imp), &ctx) {
+                                return Err(LoadError::Diag(sm, diag::Diag::new(format!("module `{imp}` not found"), span).help(format!(
+                                    "it's an official package: {get} in this folder brings it (or create `{imp}.bx` next to this file, for one of your own)"
+                                ))));
+                            }
                             return Err(LoadError::Diag(sm, diag::Diag::new(format!("module `{imp}` not found"), span).help(format!(
                                     "standard modules: {}{pkgs}; or create `{imp}.bx` next to this file{}",
                                     STD.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "),
@@ -1885,6 +1892,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         return Err(LoadError::Diag(sm, d));
     }
     if let Err(d) = routes::check(&prog, &checked) {
+        return Err(LoadError::Diag(sm, d));
+    }
+    if let Err(d) = quotes::check(&prog, &checked, &sm) {
         return Err(LoadError::Diag(sm, d));
     }
     let failure_report = failures::analyze(&prog, &checked, &sm);

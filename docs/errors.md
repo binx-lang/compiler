@@ -257,6 +257,48 @@ error: `rules[0](5)` gives Int, and nothing uses it
   = help: keep it (`let answer = rules[0](5)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = rules[0](5)`
 ```
 
+### after `=>` comes one value, not a block of lines
+
+```binx
+fn twice(work: fn(Int) -> Int) -> Int {
+  work(work(5))
+}
+
+fn main() {
+  print(twice(fn(x: Int) => {
+    let more = x + 1
+    more * 2
+  }))
+}
+```
+
+```text
+error: after `=>` comes one value, not a block of lines
+ --> app.bx:6:29
+  |
+6 |   print(twice(fn(x: Int) => {
+  |                             ^
+  = help: for several lines, take the `=>` away and keep the rest: `fn(x) { ... }`. The last line is the answer, as in any function
+```
+
+### after `=>` comes one value, not a block of lines
+
+```binx
+fn main() {
+  let greet = fn(name: String) => { print(name) }
+  greet("Laval")
+}
+```
+
+```text
+error: after `=>` comes one value, not a block of lines
+ --> app.bx:2:35
+  |
+2 |   let greet = fn(name: String) => { print(name) }
+  |                                   ^
+  = help: for several lines, take the `=>` away and keep the rest: `fn(x) { ... }`. The last line is the answer, as in any function
+```
+
 ## Databases
 
 ### this gives a list of rows, and User is wanted here
@@ -1200,13 +1242,13 @@ error: `select` is a reserved word in edition 2027
   |
 2 |   let select = 1
   |       ^^^^^^
-  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
+  = help: `select` waits for the first of several channels: `select { job = jobs.receive() -> ... }`; as a name, call it for example `select_` (`binx upgrade --fix` renames it everywhere)
 error: `select` is a reserved word in edition 2027
  --> app.bx:3:9
   |
 3 |   print(select)
   |         ^^^^^^
-  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
+  = help: `select` waits for the first of several channels: `select { job = jobs.receive() -> ... }`; as a name, call it for example `select_` (`binx upgrade --fix` renames it everywhere)
 
 2 names use a word reserved in edition 2027: `binx upgrade --fix` renames them
 ```
@@ -3857,7 +3899,7 @@ error: List[Int] has no method `shout`
   |
 2 |   print([1].shout())
   |             ^^^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, map, filter, and join (for a List of String)
 ```
 
 ### Map[String, Int] has no method `shout`
@@ -5308,7 +5350,7 @@ error: List[String] has no method `array_merge`
   |
 3 |   cities.array_merge(["Laval"])
   |          ^^^^^^^^^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, map, filter, and join (for a List of String)
 ```
 
 ### String has no method `toUpperCase`
@@ -6060,6 +6102,87 @@ error: unknown type `process.Process`
 3 | fn wait(p: process.Process) {
   |            ^^^^^^^^^^^^^^^
   = help: it's written without the module: `Process`
+```
+
+### in single quotes, `{name}` isn't the value of `name`
+
+```binx
+fn main() {
+  let name = "Ana"
+  print("start {name}")
+  print('Hello {name}')
+}
+```
+
+```text
+error: in single quotes, `{name}` isn't the value of `name`
+ --> app.bx:4:9
+  |
+4 |   print('Hello {name}')
+  |         ^^^^^^^^^^^^^^
+  = help: write the text in double quotes to put the value in it; to keep `{name}` as it is, write it in double quotes as `\{name}`
+```
+
+### in single quotes, `{name}` isn't the value of `name`
+
+```binx
+fn main() {
+  let name = "Ana"
+  print('Hello {name}, you never used that name')
+}
+```
+
+```text
+error: in single quotes, `{name}` isn't the value of `name`
+ --> app.bx:3:9
+  |
+3 |   print('Hello {name}, you never used that name')
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: write the text in double quotes to put the value in it; to keep `{name}` as it is, write it in double quotes as `\{name}`
+```
+
+### in single quotes, `{order}` isn't the value of `order`
+
+```binx
+type Order {
+  city: String
+}
+
+fn label(order: Order) -> String {
+  'To: {order.city}'
+}
+
+fn main() {
+  print(label(Order("Laval")))
+}
+```
+
+```text
+error: in single quotes, `{order}` isn't the value of `order`
+ --> app.bx:6:3
+  |
+6 |   'To: {order.city}'
+  |   ^^^^^^^^^^^^^^^^^^
+  = help: write the text in double quotes to put the value in it; to keep `{order}` as it is, write it in double quotes as `\{order}`
+```
+
+### in single quotes, `{item}` isn't the value of `item`
+
+```binx
+fn main() {
+  let items = ["latte"]
+  let lines = fn(item: String) => '- {item}'
+  print(lines(items[0]))
+}
+```
+
+```text
+error: in single quotes, `{item}` isn't the value of `item`
+ --> app.bx:3:35
+  |
+3 |   let lines = fn(item: String) => '- {item}'
+  |                                   ^^^^^^^^^^
+  = help: write the text in double quotes to put the value in it; to keep `{item}` as it is, write it in double quotes as `\{item}`
 ```
 
 ## files
@@ -7157,6 +7280,42 @@ error: `time` has no `Durration`
 1 | import time.{Durration}
   |              ^^^^^^^^^
   = help: did you mean `Duration`?
+```
+
+### `limit` is not declared
+
+```binx
+fn main() {
+  print(limit.per_minute(5))
+}
+```
+
+```text
+error: `limit` is not declared
+ --> app.bx:2:9
+  |
+2 |   print(limit.per_minute(5))
+  |         ^^^^^
+  = help: declare it before using it: `let limit = ...`; or, if you mean the official package, `import limit` at the top of the file (`binx add github.com/binx-packages/limit` brings it)
+```
+
+### module `limit` not found
+
+```binx
+import limit
+
+fn main() {
+  print(limit.per_minute(5))
+}
+```
+
+```text
+error: module `limit` not found
+ --> app.bx:1:8
+  |
+1 | import limit
+  |        ^^^^^
+  = help: it's an official package: `binx add github.com/binx-packages/limit` in this folder brings it (or create `limit.bx` next to this file, for one of your own)
 ```
 
 ## interfaces
@@ -8964,22 +9123,155 @@ error: `xs.contains(2)` gives Bool, and nothing uses it
   = help: keep it (`let answer = xs.contains(2)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = xs.contains(2)`
 ```
 
-### List[Int] has no method `map`
+### List[Int] has no method `reduce`
 
 ```binx
 fn main() {
   let xs = [2, 1]
-  print(xs.map(1))
+  print(xs.reduce(1))
 }
 ```
 
 ```text
-error: List[Int] has no method `map`
+error: List[Int] has no method `reduce`
  --> app.bx:3:12
   |
-3 |   print(xs.map(1))
-  |            ^^^
-  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, and join (for a List of String)
+3 |   print(xs.reduce(1))
+  |            ^^^^^^
+  = help: List methods: len, push, contains, find, first, last, slice, sort, reverse, pop, insert, remove_at, truncate, append, sort_by, sort_with, map, filter, and join (for a List of String)
+```
+
+### `map` takes 1 function
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.map().len())
+}
+```
+
+```text
+error: `map` takes 1 function
+ --> app.bx:3:9
+  |
+3 |   print(xs.map().len())
+  |         ^^^^^^^^
+  = help: give a function from an item to what takes its place: `xs.map(fn(x) => ...)`, where `x` is of type Int
+```
+
+### `map` can't use this: it is Int
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(1).len())
+}
+```
+
+```text
+error: `map` can't use this: it is Int
+ --> app.bx:3:16
+  |
+3 |   print(xs.map(1).len())
+  |                ^
+  = help: give a function from an item to what takes its place: `xs.map(fn(x) => ...)`, where `x` is of type Int
+```
+
+### `filter` can't use this: it is fn(Int) -> Int
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.filter(fn(n) => n + 1).len())
+}
+```
+
+```text
+error: `filter` can't use this: it is fn(Int) -> Int
+ --> app.bx:3:19
+  |
+3 |   print(xs.filter(fn(n) => n + 1).len())
+  |                   ^^^^^^^^^^^^^^
+  = help: give a function that says which items stay: `xs.filter(fn(x) => ...)`, where `x` is of type Int and the answer is a Bool
+```
+
+### `map` gives its function 1 item at a time, but this one takes 2
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(fn(sum, n) => sum + n).len())
+}
+```
+
+```text
+error: `map` gives its function 1 item at a time, but this one takes 2
+ --> app.bx:3:16
+  |
+3 |   print(xs.map(fn(sum, n) => sum + n).len())
+  |                ^^^^^^^^^^^^^^^^^^^^^
+  = help: give a function from an item to what takes its place: `xs.map(fn(x) => ...)`, where `x` is of type Int
+```
+
+### `map` makes a list of what its function gives, and this one gives nothing
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  let _ = xs.map(fn(n) => print(n))
+}
+```
+
+```text
+error: `map` makes a list of what its function gives, and this one gives nothing
+ --> app.bx:3:18
+  |
+3 |   let _ = xs.map(fn(n) => print(n))
+  |                  ^^^^^^^^^^^^^^^^^
+  = help: to do something with each item, write the loop: `for x in xs { ... }`
+```
+
+### `xs.map(...)` gives List[Int], and nothing uses it
+
+```binx
+fn main() {
+  let xs = [2, 1]
+  xs.map(fn(n) => n + 1)
+}
+```
+
+```text
+error: `xs.map(...)` gives List[Int], and nothing uses it
+ --> app.bx:3:3
+  |
+3 |   xs.map(fn(n) => n + 1)
+  |   ^^^^^^^^^^^^^^^^^^^^^^
+  = help: keep it (`let answer = xs.map(...)`) or use it (`print(...)`, `return ...`); to ignore it on purpose, write `let _ = xs.map(...)`
+```
+
+### this value might be a failure (List[Int]!)
+
+```binx
+fn load(id: Int) -> Int! {
+  if id == 0 {
+    return NotFound("nothing")
+  }
+  id
+}
+
+fn main() {
+  let xs = [2, 1]
+  print(xs.map(load).len())
+}
+```
+
+```text
+error: this value might be a failure (List[Int]!)
+  --> app.bx:10:9
+   |
+10 |   print(xs.map(load).len())
+   |         ^^^^^^^^^^^^
+   = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
 ```
 
 ### 300 doesn't fit in a byte
@@ -11568,6 +11860,79 @@ error: this has text that the program didn't write, and `find` reads it as code
    = help: give it apart from the code, as a value. If you know this text is safe (a file you wrote), a function marked `@trusted(code)` says so
 ```
 
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let asked = [env.get("CITY") ?? "Laval"]
+  let kept = asked.filter(fn(c) => c != "")
+  print(db.query("select " + kept.join(", ") + " from orders", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+ --> app.bx:8:30
+  |
+8 |   print(db.query("select " + kept.join(", ") + " from orders", []).len())
+  |                              ^^^^^^^^^^^^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let asked = [env.get("CITY") ?? "Laval"]
+  let quoted = asked.map(fn(c) => "'" + c + "'")
+  print(db.query("select " + quoted.join(", ") + " from orders", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+ --> app.bx:8:30
+  |
+8 |   print(db.query("select " + quoted.join(", ") + " from orders", []).len())
+  |                              ^^^^^^^^^^^^^^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let columns = ["id", "city"].map(fn(c) -> String {
+    if c == "city" {
+      return env.get("COLUMN") ?? c
+    }
+    c
+  })
+  print(db.query("select " + columns.join(", ") + " from orders", []).len())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+  --> app.bx:12:30
+   |
+12 |   print(db.query("select " + columns.join(", ") + " from orders", []).len())
+   |                              ^^^^^^^^^^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
 ## Code structure
 
 ### expected `)` to close the argument list, found `}`
@@ -12287,6 +12652,23 @@ error: expected `}` after the value, found `,`
 2 |   print("public/*.{jpg,png}")
   |                       ^
   = help: for text that has `{...}` itself, like a pattern, use single quotes: '*.{jpg,png}'; to put a value in the text, only one goes in each `{...}`, like "{a + b}"
+```
+
+### expected `}` after the value, found `:`
+
+```binx
+fn main() {
+  print("{"city": "Laval"}")
+}
+```
+
+```text
+error: expected `}` after the value, found `:`
+ --> app.bx:2:17
+  |
+2 |   print("{"city": "Laval"}")
+  |                 ^
+  = help: JSON goes in single quotes, where `{` and `"` stay as written: '{"a": 1}'; to put values of the program in it, use `json.encode(value)`, which writes them safely
 ```
 
 ### a Map here needs parentheses
@@ -15095,6 +15477,188 @@ error: a part of `order` can't change while it may be a failure
    = help: take the value out into a `var`, which passes a failure up, change that one, and put it back
 ```
 
+### a line of `select` receives from a channel
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c -> print(x)
+  }
+}
+```
+
+```text
+error: a line of `select` receives from a channel
+ --> app.bx:4:9
+  |
+4 |     x = c -> print(x)
+  |         ^
+  = help: each line waits for a message, `job = jobs.receive() -> work(job)`, or, once, for the time: `after 5_000 -> ...` (milliseconds)
+```
+
+### in a `select`, the time limit is a line of its own
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c.receive_within(50) -> print("{x.value() ?? 0}")
+  }
+}
+```
+
+```text
+error: in a `select`, the time limit is a line of its own
+ --> app.bx:4:9
+  |
+4 |     x = c.receive_within(50) -> print("{x.value() ?? 0}")
+  |         ^^^^^^^^^^^^^^^^^^^^
+  = help: write `jobs.receive()` here, and `after 5_000 -> ...` as the last line: it counts for all the channels
+```
+
+### a line of `select` has no `let`
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    let x = c.receive() -> print("{x ?? 0}")
+  }
+}
+```
+
+```text
+error: a line of `select` has no `let`
+ --> app.bx:4:5
+  |
+4 |     let x = c.receive() -> print("{x ?? 0}")
+  |     ^^^
+  = help: write only the name: `job = jobs.receive() -> work(job)`
+```
+
+### `select` needs at least one channel
+
+```binx
+fn main() {
+  select {
+    after 50 -> print("late")
+  }
+}
+```
+
+```text
+error: `select` needs at least one channel
+ --> app.bx:2:3
+  |
+2 |   select {
+  |   ^^^^^^
+  = help: add a line for each channel, like `job = jobs.receive() -> work(job)`; to wait only for the time, use `time.sleep(ms)`
+```
+
+### this `select` has two time limits
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")
+    after 50 -> print("late")
+    after 80 -> print("later")
+  }
+}
+```
+
+```text
+error: this `select` has two time limits
+ --> app.bx:6:5
+  |
+6 |     after 80 -> print("later")
+  |     ^^^^^
+  = help: keep the shorter one: the other never comes
+```
+
+### `select` waits for channels, but this is List[Int]
+
+```binx
+fn main() {
+  let xs = [1, 2]
+  select {
+    xs.receive() -> print("heard")
+  }
+}
+```
+
+```text
+error: `select` waits for channels, but this is List[Int]
+ --> app.bx:3:3
+  |
+3 |   select {
+  |   ^^^^^^
+  = help: let a process send what comes from elsewhere to a channel: `spawn read(conn, lines)`, and here `lines.receive()`
+```
+
+### the time limit of a `select` must be Int, but this is String
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")
+    after "5 seconds" -> print("late")
+  }
+}
+```
+
+```text
+error: the time limit of a `select` must be Int, but this is String
+ --> app.bx:5:11
+  |
+5 |     after "5 seconds" -> print("late")
+  |           ^^^^^^^^^^^
+  = help: it's a number of milliseconds: `after 5_000 -> ...` is 5 seconds
+```
+
+### `x` is declared but never used
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c.receive() -> print("heard")
+  }
+}
+```
+
+```text
+error: `x` is declared but never used
+ --> app.bx:4:5
+  |
+4 |     x = c.receive() -> print("heard")
+  |     ^
+  = help: remove it, or name it `_x` to keep it on purpose (`binx check --fix` can do this)
+
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### this `{` is never closed
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")
+```
+
+```text
+error: this `{` is never closed
+ --> app.bx:3:10
+  |
+3 |   select {
+  |          ^
+  = help: add a `}` to close this `select`; if it looks closed, a `{` inside it is the one missing its `}`
+```
+
 ## tags
 
 ### a tag needs at least one name in parentheses
@@ -16105,4 +16669,88 @@ error: this path has no `{slug}` left for `req.param("slug")`
 10 |   http.routes().get("/posts/{slug}", show).serve(8080)
    |                              ^^^^
    = help: in double quotes, `{slug}` is the value of the variable `slug`: write the path in single quotes, or `\{slug}` to keep this one as written
+```
+
+### `http.Response` has no field `json`
+
+```binx
+import http
+
+type Order {
+  id: Int
+}
+
+fn main() -> ! {
+  let answer = http.get("https://example.com/orders/1")
+  let order: Order = answer.json[Order]()
+  print(order.id)
+}
+```
+
+```text
+error: `http.Response` has no field `json`
+ --> app.bx:9:29
+  |
+9 |   let order: Order = answer.json[Order]()
+  |                             ^^^^
+  = help: read its body into a type of yours: `let order: Order = json.decode(answer.body)` (with `import json`)
+```
+
+### http.Response has no method `header`
+
+```binx
+import http
+
+fn main() -> ! {
+  let answer = http.get("https://example.com/orders/1").header("Accept", "text/csv")
+  print(answer.body)
+}
+```
+
+```text
+error: http.Response has no method `header`
+ --> app.bx:4:57
+  |
+4 |   let answer = http.get("https://example.com/orders/1").header("Accept", "text/csv")
+  |                                                         ^^^^^^
+  = help: a header that came back is `answer.header_of("etag")`; one to send goes before the request: `http.with_headers({"Accept": "text/csv"}).get(url)`
+```
+
+### http.Routes has no method `use`
+
+```binx
+import http
+
+fn main() -> ! {
+  http.routes().get("/", fn(_req: http.Request) => http.text("Salut")).use(fn(req: http.Request) => req).serve(8080)
+}
+```
+
+```text
+error: http.Routes has no method `use`
+ --> app.bx:4:72
+  |
+4 |   http.routes().get("/", fn(_req: http.Request) => http.text("Salut")).use(fn(req: http.Request) => req).serve(8080)
+  |                                                                        ^^^
+  = help: `.around(f)` runs your function around every route, and `.before(check)` runs one before them, which can refuse
+```
+
+### `with_header` is a method of `Request`, not a function
+
+```binx
+import http
+
+fn main() -> ! {
+  let answer = http.with_header("Accept", "text/csv").get("https://example.com")
+  print(answer.body)
+}
+```
+
+```text
+error: `with_header` is a method of `Request`, not a function
+ --> app.bx:4:21
+  |
+4 |   let answer = http.with_header("Accept", "text/csv").get("https://example.com")
+  |                     ^^^^^^^^^^^
+  = help: did you mean `http.with_headers(...)`?
 ```

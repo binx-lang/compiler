@@ -2109,6 +2109,7 @@ typedef struct BxCRefs {
     // the deadline heap, or -1.
     _Atomic int t_armed;
     int t_active;
+    int selecting; // it's among the waiters of a `select`'s channels (bx_select)
     int64_t t_index, t_at;
     // A socket wait with a time limit: its descriptor and direction (the
     // timer takes the process out of its slot, so only one side wakes it),
@@ -4851,7 +4852,7 @@ static void message_ready(BxChan *c) {
         BxProc *w = c->waiters[c->whead];
         c->whead = (c->whead + 1) % c->wcap;
         c->nwait--;
-        w->in_rwait = 0;
+        SET(w->in_rwait, 0); // one in a `select` is in several channels' lists
         // Woken before unlocking: a waiter that process.stop woke early must
         // take this lock before it can end, so it's never gone by now.
         // One whose time ran out is already awake: wake the next one.
@@ -4961,6 +4962,38 @@ static __attribute__((noinline)) void unwait_if_stopping(BxChan *c) {
     c->nwait = k;
 }
 
+// With c locked: room for one more waiter.
+static __attribute__((noinline)) void more_waiters(BxChan *c) {
+    int64_t ncap = c->wcap ? c->wcap * 2 : 4;
+    BxProc **nw = malloc(sizeof(BxProc *) * (size_t)ncap);
+    if (!nw) bx_fatal("out of memory");
+    for (int64_t i = 0; i < c->nwait; i++) nw[i] = c->waiters[(c->whead + i) % c->wcap];
+    free(c->waiters);
+    c->waiters = nw;
+    c->wcap = ncap;
+    c->whead = 0;
+}
+
+// With c locked and a message in it: takes it, and unlocks c.
+static inline __attribute__((always_inline)) int64_t take_message(BxChan *c, int64_t box) {
+    int64_t value = c->buf[c->head];
+    int64_t links = 0;
+    if (c->item_refs) {
+        bx_turn_move(-(c->sizes[c->head] >> 1)); // now the receiver's
+        links = c->sizes[c->head] & 1;
+    }
+    c->head = (c->head + 1) % c->cap;
+    __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
+    if (__builtin_expect(c->nswait > 0, 0)) room_made(c);
+    bx_unlock(&c->lock);
+    if (links) each_link((void *)value, LINK_OUTSIDE, NULL, NULL);
+    if (box) {
+        if (box & 1) value = (int64_t)bx_box(value);
+        else conns_given((void *)value, bx_current()->serial, 0);
+    }
+    return value;
+}
+
 // Takes the next message. `box`: 1, wrap an Int/Bool value as an optional; 2,
 // the message may hold a connection (conns_given).
 BxRecv bx_chan_recv(BxChan *c, int64_t box) {
@@ -4987,21 +5020,7 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
             bx_unlock(&c->lock);
             stop_now();
         }
-        r.value = c->buf[c->head];
-        int64_t links = 0;
-        if (c->item_refs) {
-            bx_turn_move(-(c->sizes[c->head] >> 1)); // now the receiver's
-            links = c->sizes[c->head] & 1;
-        }
-        c->head = (c->head + 1) % c->cap;
-        __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
-        if (__builtin_expect(c->nswait > 0, 0)) room_made(c);
-        bx_unlock(&c->lock);
-        if (links) each_link((void *)r.value, LINK_OUTSIDE, NULL, NULL);
-        if (box) {
-            if (box & 1) r.value = (int64_t)bx_box(r.value);
-            else conns_given((void *)r.value, bx_current()->serial, 0);
-        }
+        r.value = take_message(c, box);
         return r;
     }
     if (c->closed) {
@@ -5009,16 +5028,7 @@ BxRecv bx_chan_recv(BxChan *c, int64_t box) {
         r.status = 2;
         return r;
     }
-    if (c->nwait == c->wcap) {
-        int64_t ncap = c->wcap ? c->wcap * 2 : 4;
-        BxProc **nw = malloc(sizeof(BxProc *) * (size_t)ncap);
-        if (!nw) bx_fatal("out of memory");
-        for (int64_t i = 0; i < c->nwait; i++) nw[i] = c->waiters[(c->whead + i) % c->wcap];
-        free(c->waiters);
-        c->waiters = nw;
-        c->wcap = ncap;
-        c->whead = 0;
-    }
+    if (c->nwait == c->wcap) more_waiters(c);
     BxProc *cur = bx_current();
     if (stop_asked(cur)) {
         bx_unlock(&c->lock);
@@ -5092,6 +5102,164 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
     }
     deadline_set(cur, cr->t_at, -1, 0);
     return r;
+}
+
+// ---------------------------------------------------------------- select
+//
+// `select { job = jobs.receive() -> ...  stop.receive() -> ... }` waits for the
+// first of several channels, and takes that one's message.
+//
+// While it waits, the process is among the waiters of all of them. The first
+// one that has something wakes it, and a second one may do so too, before it
+// left: that wake-up is then for nothing, and the message would lie there with
+// others still waiting for it. So, whenever it runs again, it first leaves every
+// channel. Where it's no longer in the list, that channel had chosen it: if it
+// takes no message there, the next one waiting gets the wake-up (message_ready).
+//
+// The channels are on the process's stack, two words each, the last one first
+// (as bx_spawn's arguments): a channel's address, plus 1 or 2 for how its
+// message is handed over (`box` of bx_chan_recv). At most 64 (the parser's
+// limit): `chosen` has a bit for each.
+
+static inline BxChan *select_chan(const int64_t *of, int64_t n, int64_t i) {
+    return (BxChan *)(of[(n - 1 - i) * 2] & ~(int64_t)3);
+}
+
+// Out of the waiters of the first `in` channels: those that had chosen it.
+static uint64_t select_leave(BxProc *cur, const int64_t *of, int64_t n, int64_t in) {
+    uint64_t chosen = 0;
+    for (int64_t i = 0; i < in; i++) {
+        BxChan *c = select_chan(of, n, i);
+        int64_t k = 0;
+        chan_lock(c);
+        for (int64_t j = 0; j < c->nwait; j++) {
+            BxProc *w = c->waiters[(c->whead + j) % c->wcap];
+            if (w != cur) c->waiters[(c->whead + k++) % c->wcap] = w;
+        }
+        if (k == c->nwait) chosen |= 1ull << i;
+        c->nwait = k;
+        bx_unlock(&c->lock);
+    }
+    // Nobody can wake it any more. A second wake-up that came meanwhile would
+    // end its next wait at once. (process.stop's too, but that is seen by its
+    // flag, which was there before.)
+    SET(cur->chan_wait, 0);
+    uint8_t twice = ST_NOTIFIED;
+    atomic_compare_exchange_strong(&cur->state, &twice, ST_RUNNING);
+    return chosen;
+}
+
+// The channels that chose it wake another one, if there's a message.
+static __attribute__((noinline)) void select_pass_on(const int64_t *of, int64_t n, uint64_t chosen) {
+    for (int64_t i = 0; i < n; i++) {
+        if (!(chosen >> i & 1)) continue;
+        BxChan *c = select_chan(of, n, i);
+        chan_lock(c);
+        if (c->len > 0) message_ready(c);
+        bx_unlock(&c->lock);
+    }
+}
+
+// Whether one of the first `upto` channels has something by now.
+static inline int select_upper(const int64_t *of, int64_t n, int64_t upto) {
+    for (int64_t i = 0; i < upto; i++) {
+        BxChan *c = select_chan(of, n, i);
+        if (__atomic_load_n(&c->len, __ATOMIC_RELAXED) > 0 || atomic_load_explicit(&c->closed, memory_order_acquire)) return 1;
+    }
+    return 0;
+}
+
+// The first of the `n` channels that has a message or is closed: `status` is
+// its number + 2, `value` the message (0: closed and empty). Status 1: it must
+// park, and call again. When `ms` have passed (-1: no limit), n + 2.
+BxRecv bx_select(const int64_t *of, int64_t n, int64_t ms) {
+    sim_maybe_yield();
+    BxProc *cur = bx_current();
+    BxCRefs *cr = cur->crefs;
+    uint64_t chosen = 0;
+    int late = 0;
+    if (cr && cr->selecting) { // back from parking
+        cr->selecting = 0;
+        if (cr->t_active) deadline_end(cur);
+        chosen = select_leave(cur, of, n, n);
+    }
+    for (;;) {
+        if (__builtin_expect(stop_asked(cur), 0)) {
+            if (chosen) select_pass_on(of, n, chosen);
+            cr->t_active = 0;
+            stop_now();
+        }
+        for (int64_t i = 0; i < n; i++) {
+            BxChan *c = select_chan(of, n, i);
+            // Nothing in it: no lock. (Whoever sends later finds this process
+            // among the waiters, or it finds the message there, below.)
+            int closed = atomic_load_explicit(&c->closed, memory_order_acquire);
+            if (!closed && __atomic_load_n(&c->len, __ATOMIC_RELAXED) == 0) continue;
+            BxRecv r = {i + 2, 0};
+            int64_t box = 0;
+            chan_lock(c);
+            // An upper line that got something meanwhile goes first: whoever
+            // sent there and then here must not see this one win. (What it did
+            // before is visible now, by this lock.)
+            if (i > 0 && (c->len > 0 || c->closed) && select_upper(of, n, i)) {
+                bx_unlock(&c->lock);
+                i = -1;
+                continue;
+            }
+            if (c->len > 0) {
+                box = of[(n - 1 - i) * 2] & 3;
+                r.value = take_message(c, 0);
+            } else {
+                closed = c->closed;
+                bx_unlock(&c->lock);
+                if (!closed) continue; // another one was quicker
+            }
+            // Before the box: making one can end the process, at its memory limit.
+            if (__builtin_expect(chosen != 0, 0)) select_pass_on(of, n, chosen);
+            if (box & 1) r.value = (int64_t)bx_box(r.value);
+            else if (box) conns_given((void *)r.value, cur->serial, 0);
+            if (cr) cr->t_active = 0;
+            return r;
+        }
+        if (chosen) select_pass_on(of, n, chosen);
+        chosen = 0;
+        if (!cr) cr = crefs_of(cur);
+        // The clock is read only if it has to wait, as for a receiver.
+        if (ms >= 0 && !cr->t_active) {
+            cr->t_active = 1;
+            cr->t_at = ms_from_now(ms);
+        }
+        if (late) {
+            cr->t_active = 0;
+            return (BxRecv){n + 2, 0};
+        }
+        if (cr->t_active && wait_now() >= cr->t_at) {
+            // Once more, now that the time is up: a message that was there
+            // in time is taken.
+            late = 1;
+            continue;
+        }
+        int64_t in = 0;
+        while (in < n) {
+            BxChan *c = select_chan(of, n, in);
+            chan_lock(c);
+            if (c->len > 0 || c->closed) break; // it came just now
+            if (c->nwait == c->wcap) more_waiters(c);
+            c->waiters[(c->whead + c->nwait) % c->wcap] = cur;
+            c->nwait++;
+            bx_unlock(&c->lock);
+            in++;
+        }
+        if (in < n) {
+            bx_unlock(&select_chan(of, n, in)->lock);
+            chosen = select_leave(cur, of, n, in);
+            continue;
+        }
+        __atomic_store_n(&cur->chan_wait, 1, __ATOMIC_SEQ_CST);
+        cr->selecting = 1;
+        if (cr->t_active) deadline_set(cur, cr->t_at, -1, 0);
+        return (BxRecv){1, 0};
+    }
 }
 
 // ch.send_within(v, ms): as bx_chan_send, but 3 if the channel stayed full
@@ -5206,7 +5374,7 @@ void bx_chan_close(BxChan *c) {
     WakeBatch batch = {0};
     for (int64_t i = 0; i < n; i++) {
         BxProc *w = ws[(h + i) % cap];
-        w->in_rwait = 0;
+        SET(w->in_rwait, 0);
         if (claim_wake(w)) wake_later(&batch, w);
     }
     wake_rest(&batch);

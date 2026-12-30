@@ -1,0 +1,30 @@
+// Texts in single quotes that keep their braces, with a variable of that name around.
+import http
+
+fn show(req: http.Request) -> http.Response {
+  http.text(req.param("id").text() ?? "none")
+}
+
+fn main() {
+  let id = "7"
+  let name = "Ana"
+  let city = "Laval"
+
+  // Paths.
+  let app = http.routes().get('/orders/{id}', show)
+  print(app.answer(http.incoming("GET", "/orders/{id}")).body)
+  let path = '/users/{id}/{name}'
+  print(path)
+
+  // What other languages use, JSON, and patterns.
+  print('{{name}} ${name} #{name}')
+  print('{"city": "Montreal"} {city: 1} *.{jpg,png}')
+
+  // Looked for, or filled in.
+  let address = "https://\{city}.example"
+  print(address.replace('{city}', city.lower()), address.contains('{city}'))
+  print('Hello {name}'.replace('{name}', name))
+
+  // Kept on purpose.
+  print("\{name} is {name}, \{city} is {city}")
+}

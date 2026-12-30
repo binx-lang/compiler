@@ -1015,6 +1015,8 @@ fn main() {
         "\"sort()\"",
         "sort_by(key: fn(Int) -> key)",
         "sort_with(before: fn(Int, Int) -> Bool)",
+        "map(change: fn(Int) -> T) -> List[T]",
+        "filter(keep: fn(Int) -> Bool) -> List[Int]",
     ] {
         assert!(c.contains(want), "{want} in {c}");
     }

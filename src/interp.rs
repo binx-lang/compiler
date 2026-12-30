@@ -271,6 +271,10 @@ enum Op {
     SendWithin,
     /// `ch.receive_within(ms)`: the channel and the limit are on the stack.
     RecvWithin,
+    /// `select`: so many channels on the stack, and a time limit after them or
+    /// not. Then what was received.
+    Select(u8, bool),
+    SelectGot,
     /// `.value()` on what it answered: the message, or none.
     ReceivedValue,
     Close,
@@ -1071,6 +1075,17 @@ impl<'a> Comp<'a> {
                         self.expr(&args[0].value);
                         self.emit(Op::RecvWithin);
                     }
+                    Callee::Select(limited) => {
+                        self.expr(recv);
+                        for a in args {
+                            self.expr(&a.value);
+                        }
+                        let count = 1 + args.len() - usize::from(limited);
+                        self.emit(Op::Select(count as u8, limited));
+                    }
+                    Callee::SelectGot => {
+                        self.emit(Op::SelectGot);
+                    }
                     Callee::ReceivedValue => {
                         self.expr(recv);
                         self.emit(Op::ReceivedValue);
@@ -1427,6 +1442,9 @@ struct Proc {
     done: Option<usize>,
     /// The deadline of the `receive_within` it's in.
     deadline: Option<i64>,
+    /// The channels its `select` waits for, and what the chosen one had.
+    select: Vec<usize>,
+    got: V,
     /// Its place among the senders waiting for room in a channel, from when
     /// it began to wait until it has sent.
     send_place: Option<u64>,
@@ -1571,6 +1589,8 @@ impl Vm {
             main: true,
             done: None,
             deadline: None,
+            select: Vec::new(),
+            got: V::None,
             send_place: None,
             prio: 0,
             locals: Vec::new(),
@@ -1648,7 +1668,20 @@ impl Vm {
         for w in all {
             if self.procs[w].is_some() {
                 self.ready.push_back(w);
+                self.leave_select(w);
             }
+        }
+    }
+
+    /// Woken by one channel of its `select` (or by the time): out of the others'
+    /// waiters, so that it's woken once.
+    fn leave_select(&mut self, pid: usize) {
+        let Some(p) = &self.procs[pid] else { return };
+        for &c in &p.select {
+            self.chans[c].waiters.retain(|&w| w != pid);
+        }
+        if !p.select.is_empty() {
+            self.timers.retain(|t| t.1 != pid);
         }
     }
 
@@ -1691,10 +1724,14 @@ impl Vm {
         self.ready.retain(|&r| r != pid);
         // It may have been woken for a message, or for room to send one,
         // and not have run yet: that's for the next in line.
-        for ch in &mut self.chans {
-            if !ch.q.is_empty() {
-                self.ready.extend(ch.waiters.pop_front());
+        for c in 0..self.chans.len() {
+            if !self.chans[c].q.is_empty() {
+                if let Some(w) = self.chans[c].waiters.pop_front() {
+                    self.ready.push_back(w);
+                    self.leave_select(w);
+                }
             }
+            let ch = &mut self.chans[c];
             if ch.q.len() < ch.max {
                 Self::room(ch, &mut self.ready);
             }
@@ -1727,6 +1764,8 @@ impl Vm {
             main: false,
             done,
             deadline: None,
+            select: Vec::new(),
+            got: V::None,
             send_place: None,
             prio: 0,
             locals,
@@ -2155,7 +2194,9 @@ impl Vm {
                     if let Some(k) = ch.waiters.iter().position(|&w| w == pid) {
                         ch.waiters.remove(k);
                         self.ready.push_back(pid);
+                        self.leave_select(pid);
                     }
+                    let ch = &mut self.chans[c];
                     // send_within: the same, among those waiting for room.
                     if let Some(k) = ch.senders.iter().position(|&(_, w)| w == pid) {
                         ch.senders.remove(k);
@@ -2938,9 +2979,10 @@ impl Vm {
                     st.push(V::Unit);
                 }
                 ch.q.push_back(v);
-                while let Some(w) = ch.waiters.pop_front() {
+                while let Some(w) = self.chans[c].waiters.pop_front() {
                     if self.procs[w].is_some() {
                         self.ready.push_back(w);
+                        self.leave_select(w);
                         break;
                     }
                 }
@@ -3010,6 +3052,71 @@ impl Vm {
                     }
                 }
             }
+            Op::Select(count, limited) => {
+                let first = st.len() - count as usize - usize::from(limited);
+                let chans: Vec<usize> = (st[first..].iter())
+                    .filter_map(|v| match v {
+                        V::Chan(c) => Some(*c),
+                        _ => None,
+                    })
+                    .collect();
+                let at = match (limited, st.last()) {
+                    (true, Some(V::Int(ms))) => {
+                        let now = (self.now)();
+                        let at = p.deadline.get_or_insert(now.saturating_add((*ms).max(0)));
+                        Some((*at, now >= *at))
+                    }
+                    _ => None,
+                };
+                let mut chosen = None;
+                for (i, &c) in chans.iter().enumerate() {
+                    let ch = &mut self.chans[c];
+                    if let Some(v) = ch.q.pop_front() {
+                        Self::room(ch, &mut self.ready);
+                        chosen = Some((i, v));
+                    } else if ch.closed {
+                        chosen = Some((i, V::None));
+                    }
+                    if chosen.is_some() {
+                        break;
+                    }
+                }
+                if chosen.is_none() && at.is_some_and(|(_, late)| late) {
+                    chosen = Some((chans.len(), V::None));
+                }
+                for &c in &chans {
+                    self.chans[c].waiters.retain(|&w| w != pid);
+                }
+                self.timers.retain(|t| t.1 != pid);
+                let Some((i, v)) = chosen else {
+                    // Wait, then run this instruction again.
+                    for &c in &chans {
+                        self.chans[c].waiters.push_back(pid);
+                    }
+                    if let Some((at, _)) = at {
+                        self.timers.push((at, pid, chans[0]));
+                    }
+                    p.select = chans;
+                    p.frames.last_mut().unwrap().pc = pc;
+                    return Ok(Stop::Park);
+                };
+                p.got = v;
+                p.deadline = None;
+                p.select.clear();
+                st.truncate(first);
+                st.push(V::Int(i as i64));
+                // It may have been woken for a message of another channel:
+                // that's for the next in line there.
+                for c in chans {
+                    if !self.chans[c].q.is_empty() {
+                        if let Some(w) = self.chans[c].waiters.pop_front() {
+                            self.ready.push_back(w);
+                            self.leave_select(w);
+                        }
+                    }
+                }
+            }
+            Op::SelectGot => st.push(std::mem::replace(&mut p.got, V::None)),
             Op::Close => {
                 let V::Chan(c) = st.pop().unwrap() else {
                     unreachable!()

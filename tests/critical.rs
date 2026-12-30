@@ -286,6 +286,16 @@ fn queues_and_waits() {
         "this waits for as long as it takes",
         "read_within(5_000)",
     );
+    let selects = |after: &str| {
+        format!("fn main() {{\n  let c: Channel[Int] = channel(2)\n  c.send(1)\n  select {{\n    n = c.receive() -> print(\"{{n ?? 0}}\")\n{after}  }}\n}}\n")
+    };
+    p.one(
+        &selects(""),
+        4,
+        "this waits for a message for as long as it takes",
+        "after 100 -> ...",
+    );
+    p.fine(&selects("    after 50 -> print(\"late\")\n"));
     p.fine("fn main() {\n  let c: Channel[Int] = channel(2)\n  c.send(1)\n  match c.receive_within(50) {\n    Message(n) -> print(\"{n}\")\n    TimedOut -> print(\"late\")\n    Closed -> print(\"closed\")\n  }\n}\n");
 }
 

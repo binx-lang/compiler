@@ -163,6 +163,23 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 {
                     continue;
                 }
+                // `select {`: waiting for the first of several channels.
+                let opens = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::LBrace));
+                let condition = matches!(
+                    kind(i, 1),
+                    Some(
+                        Tok::If
+                            | Tok::While
+                            | Tok::Match
+                            | Tok::In
+                            | Tok::Fn
+                            | Tok::Type
+                            | Tok::Enum
+                    )
+                );
+                if word == "select" && opens && !condition {
+                    continue;
+                }
                 let ctx = stack.last().map_or(Ctx::Other, |(holds, _)| *holds);
                 let next_colon = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::Colon));
                 // A field's name: declared in a type, or given when creating
@@ -193,6 +210,7 @@ pub fn help(word: &str, to: &str) -> String {
         );
     }
     let instead = match word {
+        "select" => Some("`select` waits for the first of several channels: `select { job = jobs.receive() -> ... }`"),
         "trait" => Some("`trait` is `interface` in BinX: `interface Priced { fn price(self) -> Int }`"),
         "impl" => Some("a BinX type says what it implements itself, `type Order implements Priced { ... }`, or `extend shop.Order implements Priced { ... }` for one of another file"),
         _ => None,

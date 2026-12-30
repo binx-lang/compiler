@@ -101,7 +101,7 @@ Mostly it has, in pieces, and BinX is grateful for them: cheap, isolated process
 
 From the first release (0.1.0, planned for January 2027), no: a new BinX version never breaks code that compiled before ([what exactly is promised](stability.md)). Some day a change will need to break something (a new keyword, say): it goes into a new [edition](language.md#editions), and your project stays on its edition until you choose to move. Then `binx upgrade` lists what changes and why, and `binx upgrade --fix` makes the changes for you, showing them first. Packages keep their own edition, so you never wait for a library to catch up. This is how BinX stays open to new ideas without becoming a trap.
 
-That's also why edition 2027 already reserves words like `select`, `defer` and `trait`: features BinX may add later can use them without breaking anyone.
+That's also why edition 2027 already reserves words like `defer`, `yield` and `where`: features BinX may add later can use them without breaking anyone.
 
 ### What is BinX good for?
 

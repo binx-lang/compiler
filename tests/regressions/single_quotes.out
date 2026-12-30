@@ -1,0 +1,7 @@
+7
+/users/{id}/{name}
+{{name}} ${name} #{name}
+{"city": "Montreal"} {city: 1} *.{jpg,png}
+https://laval.exampletrue
+Hello Ana
+{name} is Ana, {city} is Laval

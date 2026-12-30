@@ -182,3 +182,40 @@ fn last(n: Int, a: String, b: String) -> String {
 fn main() {
   find(odd(3, "mine", os.args().join(" ")))
 }
+
+// case: this has text that the program didn't write, and `Conn.query` reads it as SQL
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let asked = [env.get("CITY") ?? "Laval"]
+  let kept = asked.filter(fn(c) => c != "")
+  print(db.query("select " + kept.join(", ") + " from orders", []).len())
+}
+
+// case: this has text that the program didn't write, and `Conn.query` reads it as SQL
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let asked = [env.get("CITY") ?? "Laval"]
+  let quoted = asked.map(fn(c) => "'" + c + "'")
+  print(db.query("select " + quoted.join(", ") + " from orders", []).len())
+}
+
+// case: this has text that the program didn't write, and `Conn.query` reads it as SQL
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let columns = ["id", "city"].map(fn(c) -> String {
+    if c == "city" {
+      return env.get("COLUMN") ?? c
+    }
+    c
+  })
+  print(db.query("select " + columns.join(", ") + " from orders", []).len())
+}
