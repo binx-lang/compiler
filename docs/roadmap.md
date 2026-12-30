@@ -72,7 +72,7 @@ The short version. Every link has the whole story.
 - **The language:** optionals instead of `null`, failures you can't forget, enums, generics, interfaces, closures and exact decimals. [The guide](language.md)
 - **Millions of processes:** small, isolated, with channels, supervisors that restart what crashes, and clusters of machines. [Concurrency](concurrency.md)
 - **The web:** a server with typed routes, HTTPS, WebSockets, uploads and downloads, and a client with retries and time limits. [Web requests](web.md)
-- **Databases:** SQLite built in; PostgreSQL, MySQL and Redis as packages; SQL checked against your migrations while compiling. [Databases](databases.md)
+- **Databases:** SQLite built in; PostgreSQL, MySQL, MongoDB and Redis as packages; SQL checked against your migrations while compiling. [Databases](databases.md)
 - **Packages:** more than 90 official ones, from queues and logins to Kafka, matrices and image files. [Packages](packages.md)
 - **Tools:** tests with coverage, a formatter, a profiler, a language server, and skills that teach AI assistants to write BinX. [The `binx` command](cli.md)
 - **Safety:** encryption and signatures built in, programs that can only reach what you allow, permissions for packages, and a strict mode for critical systems. [Security](security-guide.md)
