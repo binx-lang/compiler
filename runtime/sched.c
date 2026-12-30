@@ -4253,10 +4253,12 @@ typedef struct {
     BxProc **swait;
     int64_t shead, nswait, swcap;
     void *reason; // a Process handle: why its process crashed (a BxStr), or NULL
-    // A Process handle also keeps how to start its process again
-    // (process.restart): the function, and its own copy of the arguments.
+    // A Process handle also keeps how to start its process again, in programs
+    // that call process.restart: the function, and its own copy of the
+    // arguments (rsize bytes, which count for no process: the last one to let
+    // go of the handle is often not the one that made it).
     void *rfn;
-    int64_t rn, rmask, rret;
+    int64_t rn, rmask, rret, rsize;
     int64_t rargs[8];
     BxProc *proc;  // the process, until it ends (under stop_lock)
     int stopped;   // it ended because it was stopped: 1 process.stop, 2 a memory limit
@@ -4567,7 +4569,8 @@ static int64_t loop_search(Loop *l, Pile *out) {
             __atomic_store_n(&at->len, 0, __ATOMIC_RELAXED);
             for (int64_t k = 0; k < at->rn; k++)
                 if (at->rmask >> k & 1) pile_add(out, (void *)at->rargs[k]);
-            at->rn = 0;
+            bx_turn_move(-at->rsize);
+            at->rn = at->rsize = 0;
         }
         at->seen = 0;
         if (i < locked) bx_unlock(&at->lock);
@@ -4702,6 +4705,7 @@ void bx_chan_free(void *o, int depth, BxDying *later) {
     free(c->sizes);
     free(c->waiters);
     if (c->reason) bx_release(c->reason);
+    bx_turn_move(-c->rsize);
     for (int64_t i = 0; i < c->rn; i++)
         if (c->rmask >> i & 1) bx_release_in((void *)c->rargs[i], depth, later);
     free(c);
@@ -5564,11 +5568,14 @@ void bx_chan_close(BxChan *c) {
 }
 
 // A new Process handle: one reference for the handle, one for the process.
-// It keeps its own copy of the arguments (laid out as for bx_spawn).
+// It keeps its own copy of the arguments (laid out as for bx_spawn), if
+// anything in the program can start a process again.
 static void *proc_handle_new(BxProc *p, void *fn, int64_t n, int64_t refmask, int64_t *stack, int64_t ret_ref) {
     BxChan *c = bx_chan_new();
     atomic_store(&c->refs, 2);
     c->proc = p; // not started yet: nothing else can see it
+    if (!bx_opt_restarts) return c;
+    int64_t before = bx_turn_used();
     c->rfn = fn;
     c->rn = n;
     c->rmask = refmask;
@@ -5581,6 +5588,8 @@ static void *proc_handle_new(BxProc *p, void *fn, int64_t n, int64_t refmask, in
         // Its process may send this handle to a channel it was given.
         if (links) c->loops = 1;
     }
+    c->rsize = bx_turn_used() - before;
+    bx_turn_move(c->rsize);
     return c;
 }
 

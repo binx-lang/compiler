@@ -281,6 +281,7 @@ int bx_map_drop(void *m, int depth, BxDying *later);
 void bx_free_some(BxDying *d);
 int bx_free_later(BxHdr *list);
 extern const int64_t bx_opt_free_at_once;
+extern const int64_t bx_opt_restarts; // the program can call process.restart
 struct BxLater;
 void *bx_map_copy(const void *m);
 void *bx_map_copy_deep(const void *m, int depth, struct BxLater *later);

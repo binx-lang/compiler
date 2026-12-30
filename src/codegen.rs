@@ -344,6 +344,13 @@ pub fn generate(
         data,
         ".globl _bx_opt_free_at_once\n_bx_opt_free_at_once:\n    .quad {free_at_once}"
     );
+    // Can a process be started again? If not, nobody keeps its arguments.
+    let restarts = prog.funcs.iter().any(|f| f.name == "bx_proc_restart");
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_restarts\n_bx_opt_restarts:\n    .quad {}",
+        restarts as u8
+    );
     // `"critical": true`: both memory limits hold for `main` too.
     let _ = writeln!(
         data,
