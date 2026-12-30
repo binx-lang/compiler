@@ -553,6 +553,20 @@ fn parent(until: Int) {
   }
 }
 
+// Always takes memory that nobody had before: some megabytes a second.
+fn grower(until: Int) {
+  var kept: List[String] = []
+  while time.now_ms() < until {
+    for i in 0..1_000 {
+      kept.push("order {i} of Montreal")
+    }
+    time.sleep(10)
+  }
+  if kept.len() == 0 {
+    print("nothing kept")
+  }
+}
+
 fn main() {
   let until = time.now_ms() + 4_000
   for i in 0..4 {
@@ -564,6 +578,7 @@ fn main() {
   for i in 0..5 {
     spawn child(97 * i, [], lost)
   }
+  spawn grower(until)
   time.sleep(4_500)
   print("done")
 }
