@@ -927,6 +927,8 @@ typedef struct {
     _Atomic int64_t given;
     // ...and by when the whole TLS handshake must be over. 0: not counting.
     _Atomic int64_t greet_by;
+    // Bytes that http.serve has in memory for it: a request's body, an answer.
+    _Atomic int64_t kept[2];
 } FdSlot;
 #define LATE_NOW ((int64_t)-1)
 #define LATE ((int64_t)-2)
@@ -1180,7 +1182,15 @@ void bx_http_set_slowest(int64_t each) {
 }
 
 // How much must move within one limit of this kind, for the time to start again.
-int64_t bx_http_least(int64_t which) { return at_least(RELAXED(http_slowest), RELAXED(http_limits[which])); }
+// While there's no room left for uploads, or for answers, it's 64 times as much
+// (32 KB a second): who keeps the others out by being slow gives way first.
+int bx_door_tight(int64_t which); // doors.c
+int64_t bx_http_least(int64_t which) {
+    int64_t each = RELAXED(http_slowest);
+    int tight = which == 1 ? bx_door_tight(0) : which == 4 && bx_door_tight(1); // std/http.bx: BODY, SEND
+    if (tight) each = each > INT64_MAX / 64 ? INT64_MAX : each * 64;
+    return at_least(each, RELAXED(http_limits[which]));
+}
 
 // 0 is no limit. One below 0 is a mistake, and a mistake never takes a limit away.
 void bx_http_set_limit(int64_t which, int64_t ms) {
@@ -1424,7 +1434,38 @@ void bx_http_enforce(void) {
 // and nothing later by mistake.
 extern _Atomic int bx_ws_any; // websocket.c
 void bx_door_left(void *door, void *visitor); // doors.c
+int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n);
+void bx_door_drop(void *visitor, void *door, int64_t which, int64_t n);
 void bx_ws_forget(int64_t fd);
+
+// `n` more bytes of a request's body came in on socket `h` (`which` 0), or an
+// answer of `n` bytes waits for it (1). false when there's no room for them
+// (http.Limits.kept and unread, doors.c).
+int64_t bx_http_hold(int64_t h, int64_t which, int64_t n) {
+    int64_t fd = bx_fd_of(h);
+    void *door = fd >= 0 && fd < nfds ? atomic_load(&fds[fd].door) : NULL;
+    if (!door) return 1; // a seeded test: its network has no strangers
+    if (!bx_door_keep(fds[fd].visitor, door, which, n)) return 0;
+    atomic_fetch_add(&fds[fd].kept[which], n);
+    return 1;
+}
+
+// The same for the body of an answer. One that the program keeps anyway, such
+// as a page in a constant that every client gets, takes no memory of its own.
+int64_t bx_http_hold_answer(int64_t h, const BxStr *body) { return body->h.rc == -1 || bx_http_hold(h, 1, body->len); }
+
+static void drop_kept(FdSlot *s, int which, int64_t n) {
+    atomic_fetch_sub(&s->kept[which], n);
+    bx_door_drop(s->visitor, atomic_load(&s->door), which, n);
+}
+
+// That request, or that answer, is over: its share of `parts` goes (1: all).
+void bx_http_drop(int64_t h, int64_t which, int64_t parts) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0 || fd >= nfds) return;
+    int64_t n = atomic_load(&fds[fd].kept[which]) / parts;
+    if (n) drop_kept(&fds[fd], (int)which, n);
+}
 
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
@@ -1433,6 +1474,10 @@ void bx_fd_forget(int64_t fd) {
     limit_end(&fds[fd]); // first: goes_on may be setting the others
     atomic_store(&fds[fd].take_by, 0);
     atomic_store(&fds[fd].greet_by, 0);
+    for (int k = 0; k < 2; k++) {
+        int64_t n = atomic_load(&fds[fd].kept[k]);
+        if (n) drop_kept(&fds[fd], k, n);
+    }
     void *door = atomic_exchange(&fds[fd].door, NULL);
     if (door) bx_door_left(door, fds[fd].visitor);
 #ifdef __linux__

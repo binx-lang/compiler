@@ -52,6 +52,7 @@ extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
 extern fn bx_http_chunk(data: String, at: Int) -> Int
 extern fn bx_http_url_allowed(https: Bool, host: String, port: Int, target: String) -> Bool
 extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
+extern fn bx_http_response_head(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
 extern fn bx_http_busy(delta: Int)
 extern fn bx_http_busy_count() -> Int
 extern fn bx_http_draining() -> Bool
@@ -68,6 +69,10 @@ extern fn bx_http_limit(which: Int) -> Int
 extern fn bx_http_set_slowest(bytes: Int)
 extern fn bx_http_least(which: Int) -> Int
 extern fn bx_http_has(sock: Int) -> Int
+extern fn bx_http_set_kept(which: Int, bytes: Int)
+extern fn bx_http_hold(sock: Int, which: Int, bytes: Int) -> Bool
+extern fn bx_http_hold_answer(sock: Int, body: String) -> Bool
+extern fn bx_http_drop(sock: Int, which: Int, parts: Int)
 extern fn bx_http_wait(sock: Int, until: Int)
 extern fn bx_http_waited(sock: Int) -> Bool
 extern fn bx_http_closing(sock: Int) -> Int
@@ -130,8 +135,17 @@ type Limits {
   // listening, so a client that is still sending can read why.
   closing: Int = 2
   // The most a request's body may hold, in bytes (16 MB): more is refused
-  // with a 413. It's kept in memory, so think of how many can come at once.
+  // with a 413. It's kept in memory.
   max_body: Int = 16_777_216
+  // The most that the bodies of all requests may take together, in bytes:
+  // without room for one, its client gets a 503 and may try again. One visitor
+  // gets a quarter of it, so nobody can fill it alone. none: a quarter of the
+  // machine's memory, or the container's. 0: any number.
+  kept: Int? = none
+  // The same for answers that their clients haven't taken yet: a big one stays
+  // in memory until then. Without room for one, its client gets a 503 instead.
+  // What an answer streams doesn't count: it isn't kept.
+  unread: Int? = none
   // The most fields and files read from one form. A form with more is refused
   // by `validated`, and the rest of it isn't seen by `form` and `file`.
   max_fields: Int = 1000
@@ -164,6 +178,8 @@ fn set_limits(l: Limits) {
   bx_http_set_slowest(l.slowest)
   let _ = bx_http_most(0, l.max_body)
   let _ = bx_http_most(1, l.max_fields)
+  bx_http_set_kept(REQUESTS, l.kept ?? -1)
+  bx_http_set_kept(ANSWERS, l.unread ?? -1)
   bx_http_set_door(l.connections, l.per_visitor ?? -1, l.private_addresses)
 }
 
@@ -173,6 +189,14 @@ let BODY = 1
 let IDLE = 2
 let CLOSING = 3
 let SEND = 4
+
+// What the server holds in memory for its clients, counted apart (doors.c).
+let REQUESTS = 0
+let ANSWERS = 1
+
+// An answer whose body has more bytes than this counts while it's sent, and is
+// sent from where it is. A smaller one is copied behind its head: one packet.
+let BIG = 16_384
 
 type Header {
   name: String
@@ -486,21 +510,13 @@ type Response {
   }
 
   fn encode_response(self, keep_alive: Bool) -> String {
-    var extra = ""
-    for h in self.headers {
-      extra = extra + "{one_line(h.name)}: {one_line(h.value)}\r\n"
-    }
-    bx_http_response(self.code, reason(self.code), one_line(self.content_type), self.body, extra, keep_alive)
+    bx_http_response(self.code, reason(self.code), one_line(self.content_type), self.body, own_headers(self), keep_alive)
   }
 
   // The answer to a request made with `method`: HEAD gets the head only,
   // with the length the body would have.
   fn encode_for(self, method: String, keep_alive: Bool) -> String {
-    let whole = self.encode_response(keep_alive)
-    if method != "HEAD" {
-      return whole
-    }
-    whole.slice(0, whole.len() - self.body.len())
+    method == "HEAD" ? encode_head(self, keep_alive) : self.encode_response(keep_alive)
   }
 
   // 200 to 299.
@@ -730,6 +746,27 @@ fn answer(result: Response!) -> Response {
     ok(res) -> res
     err(e) -> failure(e)
   }
+}
+
+// The headers that a program gave its answer, a line each.
+private fn own_headers(res: Response) -> String {
+  var lines = ""
+  for h in res.headers {
+    lines = lines + "{one_line(h.name)}: {one_line(h.value)}\r\n"
+  }
+  lines
+}
+
+// An answer without its body, whose length it says.
+private fn encode_head(res: Response, keep_alive: Bool) -> String {
+  bx_http_response_head(res.code, reason(res.code), one_line(res.content_type), res.body, own_headers(res), keep_alive)
+}
+
+// For a client that finds no room (Limits.kept, Limits.unread). Not all of them
+// come back in the same second.
+private fn no_room() -> Response {
+  let seconds = 1 + crypto.random_bytes(1).byte(0) % 5
+  text(reason(503)).status(503).with_header("Retry-After", "{seconds}")
 }
 
 private fn error_response(code: Int) -> String {
@@ -1885,6 +1922,8 @@ enum Body {
   Late
   Malformed
   TooBig
+  // The server has too many bodies in memory already (Limits.kept).
+  NoRoom
 }
 
 private fn nothing_more(_conn: Int) -> String? {
@@ -1916,6 +1955,10 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
     match more {
       none -> return if late { Late } else { Cut }
       some(chunk) -> {
+        // Twice: putting the body together takes that much for a moment.
+        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len()) {
+          return NoRoom
+        }
         buf = buf + chunk
         came += chunk.len()
       }
@@ -1986,6 +2029,10 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
     match more {
       none -> return if late { Late } else { Cut }
       some(chunk) -> {
+        // Twice: putting the body together takes that much for a moment.
+        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len()) {
+          return NoRoom
+        }
         buf = buf + chunk
         came += chunk.len()
       }
@@ -2295,7 +2342,13 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
   // rather than from the last answer.
   var until = bx_http_limit(HEAD)
   var begun = true
+  // A body was waited for, and counts as kept.
+  var holds = false
   while true {
+    if holds {
+      holds = false
+      bx_http_drop(sock, REQUESTS, 1)
+    }
     let head_end = bx_http_head_end(buf)
     if head_end < 0 {
       // Need more of the request head.
@@ -2378,10 +2431,13 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
               break
             }
           }
+          holds = true
           match read_body(buf, head_end, meta, conn, sock, read) {
             Whole(b, rest) -> {
               body = b
               buf = rest
+              // It's put together: the other half of its room is free.
+              bx_http_drop(sock, REQUESTS, 2)
             }
             Cut -> break
             Late -> {
@@ -2396,6 +2452,12 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
             }
             TooBig -> {
               let _ = write(conn, out + error_response(413))
+              refused = true
+              break
+            }
+            NoRoom -> {
+              bx_http_drop(sock, REQUESTS, 1)
+              let _ = write(conn, out + no_room().encode_response(false))
               refused = true
               break
             }
@@ -2446,6 +2508,26 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
           }
           NotStreamed -> {}
         }
+        // A big one: it counts until the client has it, and goes out from
+        // where it is, after its head.
+        if res.body.len() > BIG and req.method != "HEAD" {
+          if not bx_http_hold_answer(sock, res.body) {
+            out = out + no_room().encode_response(keep_alive)
+            if not write(conn, out) or not keep_alive {
+              break
+            }
+            out = ""
+            continue
+          }
+          let sent = write(conn, out + encode_head(res, keep_alive)) and write(conn, res.body)
+          bx_http_drop(sock, ANSWERS, 1)
+          if not sent or not keep_alive {
+            break
+          }
+          out = ""
+          continue
+        }
+
         out = out + res.encode_for(req.method, keep_alive)
         if not keep_alive {
           let _ = write(conn, out)

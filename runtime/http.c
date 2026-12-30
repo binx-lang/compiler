@@ -315,14 +315,14 @@ void *bx_http_header_pairs(const BxStr *head) {
 // ever written out, never read as text). Shared, not copied.
 BxStr *bx_http_raw(const BxStr *data) { return bx_retain((void *)data); }
 
-// The whole response in one allocation.
-BxStr *bx_http_response(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
-                        const BxStr *extra, int64_t keep_alive) {
+// The whole response in one allocation, or (`with_body` 0) only its head.
+static BxStr *response(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
+                       const BxStr *extra, int64_t keep_alive, int with_body) {
     char codes[24], lens[24];
     int cn = bx_fmt_int(codes, code), ln = bx_fmt_int(lens, body->len);
     static const char close_hdr[] = "Connection: close\r\n";
     int64_t closen = keep_alive ? 0 : (int64_t)sizeof close_hdr - 1;
-    int64_t total = 9 + cn + 1 + reason->len + 16 + ctype->len + 18 + ln + 2 + extra->len + closen + 2 + body->len;
+    int64_t total = 9 + cn + 1 + reason->len + 16 + ctype->len + 18 + ln + 2 + extra->len + closen + 2 + (with_body ? body->len : 0);
     BxStr *s = bx_str_alloc(total);
     char *o = s->data;
 #define PUT(p, n)                                                                                 \
@@ -342,9 +342,21 @@ BxStr *bx_http_response(int64_t code, const BxStr *reason, const BxStr *ctype, c
     PUT(extra->data, extra->len);
     PUT(close_hdr, closen);
     PUT("\r\n", 2);
-    PUT(body->data, body->len);
+    if (with_body) PUT(body->data, body->len);
 #undef PUT
     return s;
+}
+
+BxStr *bx_http_response(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
+                        const BxStr *extra, int64_t keep_alive) {
+    return response(code, reason, ctype, body, extra, keep_alive, 1);
+}
+
+// The head alone, that says how long `body` is: for HEAD, and for a big body,
+// which is sent from where it is instead of being copied behind its head.
+BxStr *bx_http_response_head(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
+                             const BxStr *extra, int64_t keep_alive) {
+    return response(code, reason, ctype, body, extra, keep_alive, 0);
 }
 
 // Where `what` begins in `data`, from `from` on; -1 when it isn't there.

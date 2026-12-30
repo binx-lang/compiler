@@ -582,6 +582,7 @@ void bx_sandbox_apply(void) {
         return;
     }
     on = 1;
+    bx_machine_memory(); // while its files can still be read
     while (*s) {
         const char *e = strchr(s, '\n');
         size_t n = e ? (size_t)(e - s) : strlen(s);

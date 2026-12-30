@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -164,6 +165,27 @@ fn main() -> ! {
       print(args[1])
       http.serve(args[1].to_int() ?? 0, fn(req) => http.text(req.path == "/big" ? "x".repeat(30_000_000) : req.body))
     }
+    "web_kept" -> {
+      http.set_limits(http.Limits(max_body: 2_000_000, kept: args[2].to_int() ?? 0, private_addresses: args[3] == "each"))
+      print(args[1])
+      http.serve(args[1].to_int() ?? 0, fn(req) => http.text("got {req.body.len()}"))
+    }
+    "web_unread" -> {
+      http.set_limits(http.Limits(unread: args[2].to_int() ?? 0, private_addresses: args[3] == "each"))
+      print(args[1])
+      let page = "p".repeat(12_000_000)
+      let app = fn(req: http.Request) -> http.Response => match req.path {
+        "/big" -> http.text("x".repeat(12_000_000))
+        "/page" -> http.text(page)
+        _ -> http.text("small")
+      }
+      http.serve(args[1].to_int() ?? 0, app)
+    }
+    "web_tight" -> {
+      http.set_limits(http.Limits(max_body: 2_000_000, kept: 4_000_000, body: 2))
+      print(args[1])
+      http.serve(args[1].to_int() ?? 0, fn(req) => http.text("got {req.body.len()}"))
+    }
     "web_full" -> {
       http.set_limits(http.Limits(connections: 2, idle: 1))
       // Mistakes, which take no limit away.
@@ -199,14 +221,18 @@ struct Server {
     child: Child,
     out: BufReader<ChildStdout>,
     port: u16,
+    errors: PathBuf,
 }
 
 impl Server {
     fn start(args: &[&str]) -> Server {
+        static STARTED: AtomicUsize = AtomicUsize::new(0);
+        let n = STARTED.fetch_add(1, Ordering::Relaxed);
+        let errors = program().join(format!("errors{n}.txt"));
         let mut child = Command::new(program().join("server"))
             .args(args)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(fs::File::create(&errors).unwrap())
             .spawn()
             .unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
@@ -214,9 +240,15 @@ impl Server {
             child,
             out,
             port: 0,
+            errors,
         };
         s.port = s.line().parse().unwrap();
         s
+    }
+
+    /// Its error output so far.
+    fn said(&self) -> String {
+        fs::read_to_string(&self.errors).unwrap()
     }
 
     fn line(&mut self) -> String {
@@ -466,7 +498,12 @@ fn some_files_stay_free() {
     let mut line = String::new();
     out.read_line(&mut line).unwrap();
     let port = line.trim().parse().unwrap();
-    let mut s = Server { child, out, port };
+    let mut s = Server {
+        child,
+        out,
+        port,
+        errors: PathBuf::new(),
+    };
     let mut held: Vec<_> = (0..60).map(|_| s.client()).collect();
     assert!(waits(&held[47]));
     for c in held.iter_mut() {
@@ -709,6 +746,148 @@ fn a_web_client_has_a_least_speed() {
     }
 }
 
+/// Each body has a most, and all of them together too: else some connections with half
+/// an upload each fill the server's memory.
+#[test]
+fn uploads_together_have_a_limit() {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n";
+    let sized = format!("{head}Content-Length: 1600000\r\n\r\n");
+    let chunked = format!("{head}Transfer-Encoding: chunked\r\n\r\n186a00\r\n");
+    let most = vec![b'a'; 1_500_000];
+    let end = vec![b'a'; 100_000];
+    // Sends most of an upload, and waits until the server has it.
+    let begin = |s: &Server, head: &str| {
+        let mut c = s.client();
+        c.write_all(head.as_bytes()).unwrap();
+        let _ = c.write_all(&most); // refused, it may be cut
+        std::thread::sleep(Duration::from_millis(300));
+        c
+    };
+    let refused = |mut c: TcpStream| {
+        let said = rest(&mut c);
+        assert!(said.starts_with("HTTP/1.1 503"), "{said}");
+        let wait = said.split("Retry-After: ").nth(1).unwrap().as_bytes()[0];
+        assert!((b'1'..=b'5').contains(&wait), "{said}");
+    };
+    // They count twice until they're put together. For everybody together, and for one visitor, who gets a quarter (or one body).
+    for (kept, whose) in [("7000000", "all"), ("14000000", "each")] {
+        let port = free_port().to_string();
+        let s = Server::start(&["web_kept", &port, kept, whose]);
+        let mut held = vec![begin(&s, &sized)];
+        if whose == "all" {
+            held.push(begin(&s, &chunked));
+        }
+        refused(begin(&s, &sized));
+        refused(begin(&s, &chunked));
+
+        // One that ends gives its room back, and so does one that is cut.
+        let mut first = held.remove(0);
+        first.write_all(&end).unwrap();
+        assert!(rest(&mut first).ends_with("got 1600000"));
+        drop(begin(&s, &sized));
+        std::thread::sleep(Duration::from_millis(300));
+        let mut again = begin(&s, &chunked);
+        again.write_all(&end).unwrap();
+        again.write_all(b"\r\n0\r\n\r\n").unwrap();
+        assert!(rest(&mut again).ends_with("got 1600000"));
+    }
+
+    // 0 is any number.
+    let port = free_port().to_string();
+    let s = Server::start(&["web_kept", &port, "0", "each"]);
+    let held: Vec<_> = (0..5).map(|_| begin(&s, &sized)).collect();
+    for mut c in held {
+        c.write_all(&end).unwrap();
+        assert!(rest(&mut c).ends_with("got 1600000"));
+    }
+}
+
+/// Answers that nobody reads stay in memory: all of them together have a limit, and
+/// so do one visitor's. Who finds no room gets a 503, not half an answer.
+#[test]
+fn unread_answers_together_have_a_limit() {
+    // Asks for `path`, reads only the first line, and leaves the rest.
+    let ask = |s: &Server, path: &str| {
+        let mut c = s.client();
+        small_steps(&c, 4096);
+        write!(c, "GET {path} HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+        let mut line = [0; 12];
+        c.read_exact(&mut line).unwrap();
+        (c, String::from_utf8(line.to_vec()).unwrap())
+    };
+    for (unread, whose) in [("20000000", "all"), ("80000000", "each")] {
+        let port = free_port().to_string();
+        let s = Server::start(&["web_unread", &port, unread, whose]);
+        let (first, said) = ask(&s, "/big");
+        assert_eq!(said, "HTTP/1.1 200");
+        let (mut second, said) = ask(&s, "/big");
+        assert_eq!(said, "HTTP/1.1 503", "{whose}");
+
+        // That connection goes on, and so does everything that takes no memory: a
+        // small answer, a head, and a page that the program keeps anyway.
+        write!(second, "GET /small HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+        write!(
+            second,
+            "HEAD /big HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let said = rest(&mut second);
+        assert!(said.contains("\r\n\r\nsmall"), "{said}");
+        assert!(said.contains("Content-Length: 12000000\r\n"), "{said}");
+        let pages: Vec<_> = (0..5).map(|_| ask(&s, "/page")).collect();
+        assert!(pages.iter().all(|(_, said)| said == "HTTP/1.1 200"));
+
+        // Who leaves gives the room back.
+        drop(first);
+        std::thread::sleep(Duration::from_millis(300));
+        let (mut again, said) = ask(&s, "/big");
+        assert_eq!(said, "HTTP/1.1 200", "{whose}");
+        small_steps(&again, 1_000_000);
+        let mut all = vec![0; 12_000_000];
+        again.read_exact(&mut all).unwrap();
+        assert!(all.ends_with(b"xxxx"));
+    }
+}
+
+/// While there's no room for uploads, one that only drips gives its room back: at 500
+/// bytes a second, one of 16 MB could keep it for hours.
+#[test]
+fn a_slow_upload_gives_way_when_there_is_no_room() {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1900000\r\n\r\n";
+    let port = free_port().to_string();
+    let s = Server::start(&["web_tight", &port]);
+    let mut slow = s.client();
+    slow.write_all(head.as_bytes()).unwrap();
+    slow.write_all(&vec![b'a'; 1_500_000]).unwrap();
+    // 4 KB a second is enough, for longer than two of its limits.
+    let drip = |slow: &mut TcpStream, times: usize| {
+        (0..times).all(|_| {
+            std::thread::sleep(Duration::from_millis(250));
+            slow.write_all(&[b'a'; 1000]).is_ok() && waits_now(slow)
+        })
+    };
+    assert!(drip(&mut slow, 20), "let go while there was room");
+
+    // Somebody finds no room: now 4 KB a second is too little.
+    let mut other = s.client();
+    other.write_all(head.as_bytes()).unwrap();
+    let _ = other.write_all(&vec![b'a'; 1_500_000]);
+    assert!(rest(&mut other).starts_with("HTTP/1.1 503"));
+    let began = Instant::now();
+    assert!(!drip(&mut slow, 40), "it still keeps its room");
+    between(began, 0, 8_000);
+    assert!(s.said().contains("no room for more uploads"));
+}
+
+/// Is it open, with nothing to read this moment?
+fn waits_now(c: &TcpStream) -> bool {
+    c.set_nonblocking(true).unwrap();
+    let nothing =
+        matches!((&*c).peek(&mut [0]), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+    c.set_nonblocking(false).unwrap();
+    nothing
+}
+
 /// A handshake has the time of one silence in all: a letter now and then doesn't
 /// give it more.
 #[test]
@@ -756,6 +935,8 @@ int64_t bx_fd_hold(int64_t h) { return h; }
 void bx_fd_let(void) {}
 int bx_simnet_is(int64_t fd) { (void)fd; return 0; }
 int bx_sim_on(void) { return 0; }
+int64_t bx_time_now_ms(void) { return 1; }
+int64_t bx_http_most(int64_t what, int64_t set) { (void)what; return set; }
 uint64_t bx_hash_key(int refs, int64_t key) { (void)refs; return (uint64_t)key * 0x9e3779b97f4a7c15u >> 40; }
 _Noreturn void bx_fatal(const char *why) { puts(why); exit(1); }
 static void *seen[100000];
