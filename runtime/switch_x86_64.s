@@ -117,7 +117,8 @@ bx_proc_entry:
     mov [r15 + 312], rax
     mov rax, [rbx + 56]
     mov [r15 + 320], rax
-    add rsp, 64             # the argument slots are free again
+    add rsp, 48             # the argument slots are free again, but the last two:
+    mov [rsp + 8], r12      # the function, for binx top (top_function)
     call r12
     # A failure it returned, that nothing handled, crashes the process
     # (bx_proc_returned, on the worker's C stack, with no frame chain).

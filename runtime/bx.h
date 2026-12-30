@@ -433,6 +433,9 @@ typedef struct BxProc {
 // memory in steps of 16 or 32 bytes: 136 bytes took 160. What only binx top
 // or seeded runs need goes in BxProcMore (sched.c).
 _Static_assert(sizeof(BxProc) <= 96, "a process's record grew: does it belong in BxProcMore?");
+void *bx_alloc_proc(void); // a record, freed with bx_free
+void bx_each_proc(void (*f)(BxProc *p, void *with), void *with);
+int bx_is_small(const void *p); // memory that is never given back to the system
 
 // What a program does outside itself (acts.c), in the order of KINDS in
 // src/behaviour.rs.
