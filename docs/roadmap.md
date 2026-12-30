@@ -7,7 +7,6 @@ What's being built, what comes next, and what comes later. Finished work moves t
 What the days go to, right now.
 
 - **The first release** (Tools): BinX 0.1.0 comes out in January 2027. From then on, code that compiles [keeps compiling](stability.md).
-- **mongodb** (Packages): the MongoDB database, with documents that fill your own types.
 - **ssh** (Packages): run commands and copy files on another machine.
 
 ## Next
