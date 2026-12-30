@@ -5673,6 +5673,23 @@ impl Checker {
         self.declare_as(name, span, ty, mutable, false)
     }
 
+    /// `for i, x in e`: what may stand after `in`, of type `t`.
+    fn goes_in_pairs(&mut self, e: &Expr, t: &Type) -> Result<(), Diag> {
+        match t {
+            Type::List(_) | Type::Map(..) if contains_never(t) => {
+                Err(Diag::new("nothing says what this holds, and it's empty", e.span)
+                    .help("give it a name and a type first: `let list: List[Int] = []`"))
+            }
+            Type::List(_) | Type::Map(..) => Ok(()),
+            Type::Chan(_) => Err(Diag::new("a loop over a channel has one name", e.span)
+                .help("messages have no number: `for x in channel`, and count them in a `var`")),
+            other => Err(self.perhaps_failed(other, e).unwrap_or_else(|| {
+                Diag::new(format!("cannot loop over {} with two names", self.tn(other)), e.span)
+                    .help("`for i, x in list` gives each item with its number, `for key, value in map` each key with its value")
+            })),
+        }
+    }
+
     /// `warn`: warn if it is never used (`let` / `var`; names starting
     /// with `_` are exempt).
     fn declare_as(&mut self, name: &str, span: Span, ty: Type, mutable: bool, warn: bool) -> R<()> {
@@ -5714,6 +5731,24 @@ impl Checker {
                         // once the changed value is back in its place.
                         self.allow_result = name.starts_with(ANSWER);
                         let mut vt = self.expr(value, true)?;
+                        if name.starts_with(PAIRS) {
+                            self.goes_in_pairs(value, &vt)?;
+                        }
+                        // A Map's value, in a loop over its keys: it's there.
+                        if let (ExprKind::Index { base, .. }, Type::Opt(v)) = (&value.kind, &vt) {
+                            if is_pairs(base) && matches!(self.types[base.id], Type::Map(..)) {
+                                vt = (**v).clone();
+                            }
+                        }
+                        // The loop itself reads its number to find the item:
+                        // that isn't the program using it.
+                        if let ExprKind::Index { base, index } = &value.kind {
+                            if let (true, ExprKind::Var(i)) = (is_pairs(base), &index.kind) {
+                                if let Some(l) = self.lookup_quiet(i) {
+                                    l.used.set(false);
+                                }
+                            }
+                        }
                         // `let why = Unavailable("...")`: an `Error`.
                         if self.made_kept(value) {
                             vt = self.types[value.id].clone();
@@ -5881,13 +5916,22 @@ impl Checker {
                     ForIter::Range(a, b) => {
                         self.coerce(a, &Type::Int, "the start of a range")?;
                         self.coerce(b, &Type::Int, "the end of a range")?;
-                        Type::Int
+                        // `for key, value in map`, until lists.rs writes it.
+                        match &b.kind {
+                            ExprKind::Method { recv, .. } if is_pairs(recv) => {
+                                match &self.types[recv.id] {
+                                    Type::Map(k, _) => (**k).clone(),
+                                    _ => Type::Int,
+                                }
+                            }
+                            _ => Type::Int,
+                        }
                     }
                     ForIter::List(e) => match self.expr(e, true)? {
                         Type::List(t) | Type::Chan(t) => read_as(&t),
                         Type::Map(..) => {
                             return Err(Diag::new("cannot loop over a Map directly", e.span)
-                                .help("loop over its keys or values: `for key in m.keys()`, `for value in m.values()`"))
+                                .help("name both the key and the value: `for key, value in m`; or loop over one of them: `for key in m.keys()`, `for value in m.values()`"))
                         }
                         other => {
                             if let Some(d) = self.perhaps_failed(&other, e) {
@@ -5899,7 +5943,12 @@ impl Checker {
                     },
                 };
                 self.scopes.push(HashMap::new());
-                self.declare(var, *var_span, item, false)?;
+                // Of two names, one that nobody uses has no reason to be there.
+                let paired = matches!(iter, ForIter::Range(_, Expr { kind: ExprKind::Method { recv, .. }, .. }) if is_pairs(recv));
+                self.declare_as(var, *var_span, item, false, paired)?;
+                if let Some(l) = self.scopes.last_mut().unwrap().get_mut(var) {
+                    l.stmt = Some((*var_span, false));
+                }
                 self.loops += 1;
                 self.block(body, false)?;
                 self.loops -= 1;

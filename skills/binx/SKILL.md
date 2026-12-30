@@ -204,7 +204,7 @@ fn main() {
     err(e) -> print("error: {e.message}")                   // error: bad id
   }
 
-  // Loops: ranges leave out the end; for over lists and map keys; while; break and continue.
+  // Loops: ranges leave out the end; for over lists and Maps; while; break and continue.
   var evens: List[Int] = []
   for i in 0..10 {
     if i % 2 == 1 {
@@ -217,10 +217,13 @@ fn main() {
   }
   let names = ["latte", "croissant"]
   let prices: Map[String, Int] = {"latte": 525, "croissant": 725}
-  for k in prices.keys() {
-    if has(names, k) and not (k == "") {
-      print("{k}: {prices[k] ?? 0}")
+  for item, cents in prices {                               // a Map: each key with its value
+    if has(names, item) and not (item == "") {
+      print("{item}: {cents}")
     }
+  }
+  for i, name in names {                                    // a list: each item with its number
+    print("{i} {name}")
   }
   var n = 3
   while n > 0 {

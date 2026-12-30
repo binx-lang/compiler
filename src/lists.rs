@@ -4,6 +4,7 @@
 //!   xs.sort_with(before)  a merge sort that calls `before`
 //!   xs.map(change), xs.filter(keep)
 //!                         a loop that calls the function for each item
+//!   for key, value in m   a loop over the keys and the values
 //!   xs.contains(v), xs.find(v), a == b
 //!                         for types, enums, lists and Maps: compared field
 //!                         by field, item by item
@@ -78,6 +79,7 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
                 changed = true;
             }
         });
+        each_block_mut(&mut f.body, true, &mut |b| changed |= made.pairs(b));
         each_expr_in_mut(&mut f.body, &mut |e| {
             changed |= made.rewrite(e, &bodies);
         });
@@ -85,6 +87,18 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
     *next_id = made.next_id;
     prog.funcs.append(&mut made.funcs);
     changed
+}
+
+/// `let name = value`.
+fn hidden(name: String, span: Span, value: Expr) -> Stmt {
+    let kind = StmtKind::Let {
+        name,
+        name_span: span,
+        mutable: false,
+        ty: None,
+        value,
+    };
+    Stmt { kind, span }
 }
 
 struct Made<'a> {
@@ -96,6 +110,88 @@ struct Made<'a> {
 }
 
 impl Made<'_> {
+    /// `for key, value in m`, as the parser left it: a loop by number over
+    /// the list of its keys and the list of its values.
+    fn pairs(&mut self, b: &mut Block) -> bool {
+        let mut changed = false;
+        let mut at = 0;
+        while at + 1 < b.len() {
+            at += 1;
+            let StmtKind::Let { name, value, .. } = &b[at - 1].kind else {
+                continue;
+            };
+            let is_map = matches!(self.chk.types.get(value.id), Some(Type::Map(..)));
+            if !name.starts_with(PAIRS) || !is_map {
+                continue;
+            }
+            let (pairs, span) = (name.clone(), value.span);
+            let (keys, values) = (format!("{pairs}k"), format!("{pairs}v"));
+            let read = |me: &mut Self, list: &str| {
+                let base = Box::new(me.expr(ExprKind::Var(list.into()), span));
+                let index = Box::new(me.expr(ExprKind::Var(format!("{pairs}n")), span));
+                me.expr(ExprKind::Index { base, index }, span)
+            };
+            let all = |me: &mut Self, list: &str, of: &str| {
+                let recv = me.expr(ExprKind::Var(pairs.clone()), span);
+                let value = me.method(recv, of, span);
+                hidden(list.into(), span, value)
+            };
+            let (key, value) = (read(self, &keys), read(self, &values));
+            let list = self.expr(ExprKind::Var(keys.clone()), span);
+            let len = self.method(list, "len", span);
+            let StmtKind::For {
+                var,
+                var_span,
+                iter: ForIter::Range(_, end),
+                body,
+            } = &mut b[at].kind
+            else {
+                unreachable!("the parser puts the loop right after its list")
+            };
+            // `for key, _ in m` has no `let` for the value.
+            let mut uses_value = false;
+            if let Some(Stmt {
+                kind: StmtKind::Let { value: v, .. },
+                ..
+            }) = body.first_mut()
+            {
+                if matches!(&v.kind, ExprKind::Index { base, .. } if matches!(&base.kind, ExprKind::Var(n) if *n == pairs))
+                {
+                    *v = value;
+                    uses_value = true;
+                }
+            }
+            let key_name = std::mem::replace(var, format!("{pairs}n"));
+            body.insert(0, hidden(key_name, *var_span, key));
+            *end = len;
+            let mut lists = vec![all(self, &keys, "keys")];
+            if uses_value {
+                lists.push(all(self, &values, "values"));
+            }
+            b.splice(at..at, lists);
+            changed = true;
+        }
+        changed
+    }
+
+    fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
+        Expr {
+            id: self.id(),
+            kind,
+            span,
+        }
+    }
+
+    fn method(&mut self, recv: Expr, name: &str, span: Span) -> Expr {
+        let kind = ExprKind::Method {
+            recv: Box::new(recv),
+            name: name.into(),
+            name_span: span,
+            args: Vec::new(),
+        };
+        self.expr(kind, span)
+    }
+
     fn rewrite(&mut self, e: &mut Expr, bodies: &Bodies) -> bool {
         let span = e.span;
         if let Some(t) = self.chk.deep_eqs.get(&e.id) {

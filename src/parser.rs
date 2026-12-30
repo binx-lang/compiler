@@ -251,7 +251,7 @@ impl Parser {
                     "a name and its type are written with `:` between them, like `age: Int`"
                 }
                 Tok::Arrow => "a `match` arm is written `pattern -> what to do`",
-                Tok::In => "a loop is written `for item in list {` or `for i in 0..10 {`",
+                Tok::In => "a loop is written `for item in list {`, `for i, item in list {` or `for i in 0..10 {`",
                 _ => "this line has a symbol missing or one too many here",
             };
             Err(Diag::new(
@@ -2275,6 +2275,91 @@ impl Parser {
         self.deeper(Self::stmt_inside)
     }
 
+    /// `for i, x in xs { ... }`, from after the comma: each item with its
+    /// number. It becomes a loop by number over a list that's looked at once:
+    ///
+    /// ```text
+    /// let _$pairs7 = xs
+    /// for i in 0.._$pairs7.len() {
+    ///   let x = _$pairs7[i]
+    ///   ...
+    /// }
+    /// ```
+    ///
+    /// so the engines see nothing new. `for key, value in map` begins the same
+    /// way, and lists.rs writes it as two lists once the types are known.
+    fn numbered(&mut self, first: String, first_span: Span, start: Span) -> R<Stmt> {
+        let (second, second_span) = self.ident("for the item, after its number")?;
+        if self.at(&Tok::Comma) {
+            return Err(Diag::new("a loop has one or two names", self.span())
+                .help("`for x in list`, `for i, x in list` or `for key, value in map`"));
+        }
+        if first == second && first != "_" {
+            return Err(Diag::new(
+                format!("both names of this loop are `{first}`"),
+                second_span,
+            )
+            .help("give the number and the item a name each: `for i, x in list`"));
+        }
+        self.expect(Tok::In, "after the loop variables")?;
+        let over = self.cond_expr()?;
+        if self.at(&Tok::DotDot) {
+            return Err(
+                Diag::new("a loop over a range has one name", second_span).help(format!(
+                    "a range's items are the numbers themselves: `for {first} in 0..10 {{`"
+                )),
+            );
+        }
+        let span = over.span;
+        let pairs = format!("{PAIRS}{}", self.next_id);
+        // `for _, x in xs`: the number still needs a name in here.
+        let first = match first.as_str() {
+            "_" => format!("_$at{}", self.next_id),
+            _ => first,
+        };
+        self.hoisted.push(Stmt {
+            kind: StmtKind::Let {
+                name: pairs.clone(),
+                name_span: span,
+                mutable: false,
+                ty: None,
+                value: over,
+            },
+            span,
+        });
+        let recv = Box::new(self.node(ExprKind::Var(pairs.clone()), span));
+        let len = ExprKind::Method {
+            recv,
+            name: "len".into(),
+            name_span: span,
+            args: Vec::new(),
+        };
+        let iter = ForIter::Range(self.node(ExprKind::Int(0), span), self.node(len, span));
+        let mut body = self.braced_block("`for`")?;
+        if second != "_" {
+            let base = Box::new(self.node(ExprKind::Var(pairs), span));
+            let index = Box::new(self.node(ExprKind::Var(first.clone()), first_span));
+            let value = self.node(ExprKind::Index { base, index }, second_span);
+            let kind = StmtKind::Let {
+                name: second,
+                name_span: second_span,
+                mutable: false,
+                ty: None,
+                value,
+            };
+            let span = second_span;
+            body.insert(0, Stmt { kind, span });
+        }
+        let kind = StmtKind::For {
+            var: first,
+            var_span: first_span,
+            iter,
+            body,
+        };
+        let span = start.to(self.prev_span());
+        Ok(Stmt { kind, span })
+    }
+
     fn stmt_inside(&mut self) -> R<Stmt> {
         let start = self.span();
         let kind = match self.peek().clone() {
@@ -2310,6 +2395,9 @@ impl Parser {
             Tok::For => {
                 self.advance();
                 let (var, var_span) = self.ident("for the loop variable")?;
+                if self.eat(&Tok::Comma) {
+                    return self.numbered(var, var_span, start);
+                }
                 self.expect(Tok::In, "after the loop variable")?;
                 let first = self.cond_expr()?;
                 let iter = if self.eat(&Tok::DotDot) {

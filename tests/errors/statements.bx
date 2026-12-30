@@ -521,3 +521,72 @@ fn main() {
   let c: Channel[Int] = channel(1)
   select {
     c.receive() -> print("heard")
+
+// case: a loop over a range has one name
+fn main() {
+  for i, n in 0..3 {
+    print("{i} {n}")
+  }
+}
+
+// case: a loop over a channel has one name
+fn main() {
+  let c: Channel[Int] = channel(1)
+  for i, n in c {
+    print("{i} {n}")
+  }
+}
+
+// case: a loop has one or two names
+fn main() {
+  for a, b, c in ["x"] {
+    print("{a}{b}{c}")
+  }
+}
+
+// case: both names of this loop are `x`
+fn main() {
+  for x, x in ["a"] {
+    print(x)
+  }
+}
+
+// case: cannot loop over String with two names
+fn main() {
+  for i, letter in "abc" {
+    print("{i} {letter}")
+  }
+}
+
+// case: nothing says what this holds, and it's empty
+fn main() {
+  for i, x in [] {
+    print("{i} {x}")
+  }
+}
+
+// case: `i` is declared but never used
+fn main() {
+  for i, city in ["Laval"] {
+    print(city)
+  }
+}
+
+// case: expected `in` after the loop variables, found `cities`
+fn main() {
+  let cities = ["Laval"]
+  for i, city cities {
+    print("{i} {city}")
+  }
+}
+
+// case: this value might be a failure (List[Int]!)
+fn load() -> List[Int]! {
+  [1]
+}
+
+fn main() {
+  for i, x in load() {
+    print("{i} {x}")
+  }
+}

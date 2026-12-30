@@ -1,0 +1,131 @@
+// `for i, x in xs`: each item with its number. `for key, value in m`: each key
+// with its value. The list or Map is looked at once, before the loop.
+
+type Line {
+  item: String
+  cents: Int
+}
+
+fn cities() -> List[String] {
+  print("asked once")
+  ["Montreal", "Laval", "Longueuil"]
+}
+
+fn load(ok: Bool) -> List[Int]! {
+  if not ok {
+    return NotFound("no list")
+  }
+  [5, 6]
+}
+
+fn sum_of(ok: Bool) -> Int! {
+  var sum = 0
+  for i, n in load(ok) {
+    sum += i * 10 + n
+  }
+  sum
+}
+
+fn first_big(lines: List[Line]) -> Int? {
+  for i, line in lines {
+    if line.cents > 600 {
+      return i
+    }
+  }
+  none
+}
+
+fn widest[T](rows: List[List[T]]) -> Int {
+  var best = 0
+  for i, row in rows {
+    if row.len() > rows[best].len() {
+      best = i
+    }
+  }
+  best
+}
+
+fn main() {
+  for i, city in cities() {
+    print("{i} {city}")
+  }
+
+  // continue and break
+  for i, n in [10, 20, 30, 40] {
+    if i == 1 {
+      continue
+    }
+    if n == 40 {
+      break
+    }
+    print("{i}: {n}")
+  }
+
+  // One inside the other, and only one of the names
+  for y, row in [[1, 2], [3]] {
+    for x, _ in row {
+      print("at {x},{y}")
+    }
+    for _, n in row {
+      print("n {n}")
+    }
+  }
+
+  // The list as it was when the loop began
+  var xs = [1, 2, 3]
+  for i, x in xs {
+    xs[i] = x * 2
+    xs.push(x)
+  }
+  print(xs.len(), " ", xs[2])
+
+  // Maps, in their order
+  var prices: Map[String, Int] = {"latte": 525, "croissant": 725}
+  for item, cents in prices {
+    print("{item} {cents}")
+    prices[item] = 0
+    prices["new {item}"] = cents
+  }
+  print(prices.len())
+  for item, _ in prices {
+    print(item)
+  }
+  for id, tags in ({7: ["a", "b"], 9: []}) {
+    print("{id} has {tags.len()}")
+  }
+
+  // Nothing in it
+  let empty: List[Int] = []
+  for i, x in empty {
+    print("never {i} {x}")
+  }
+  let nothing: Map[String, Int] = {}
+  for k, v in nothing {
+    print("never {k} {v}")
+  }
+
+  // Text, bytes, types, failures, a closure and a match's arm
+  for i, b in "hé".to_bytes().to_list() {
+    print("byte {i} {b}")
+  }
+  print(first_big([Line("latte", 525), Line("croissant", 725)]) ?? 99)
+  print(sum_of(true) catch _ { 0 })
+  print(sum_of(false) catch e { print(e.message)
+    0})
+  print(widest([["a"], ["b", "c"], []]))
+  let shown = ["x", "y"].map(fn(w) {
+    var out = ""
+    for i, k in [1, 2] {
+      out = "{out}{w}{i}{k} "
+    }
+    for k, v in ({"z": w}) {
+      out = "{out}{k}{v}"
+    }
+    out
+  })
+  print(shown.join("|"))
+  match shown.len() {
+    2 -> for i, s in shown { print("{i} {s.len()}") }
+    _ -> for k, v in prices { print("{k} {v}") }
+  }
+}

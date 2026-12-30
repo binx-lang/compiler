@@ -524,6 +524,15 @@ pub struct Expr {
     pub span: Span,
 }
 
+/// `for i, x in xs`: the hidden name of `xs`, looked at once, before the loop
+/// (`Parser::numbered`). No program can write such a name.
+pub const PAIRS: &str = "_$pairs";
+
+/// Is this the hidden list or Map of a loop with two names?
+pub fn is_pairs(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Var(n) if n.starts_with(PAIRS))
+}
+
 /// How the failure is called inside several `catch` in a row (`catch_each`
 /// in the parser). No program can write such a name.
 pub const CAUGHT: &str = "_$caught";

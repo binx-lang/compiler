@@ -43,7 +43,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing, 
 | `enum` | Declares a type whose value is one of several cases, each with its own fields: `enum Shape { ... }`. |
 | `if` / `else` | Conditionals: `if x > 3 { ... } else if ... { ... } else { ... }`. `if` is also an expression. |
 | `while` | Repeats while a condition is `true`. |
-| `for` / `in` | Loops over a list, a range (`0..10`) or a channel. |
+| `for` / `in` | Loops over a list, a Map, a range (`0..10`) or a channel. |
 | `break` / `continue` | Leave the loop, or go to its next turn. |
 | `return` | Leaves a function early, with a value if the function has one. |
 | `match` | Picks a branch by value. Every case must be handled. |
@@ -794,7 +794,7 @@ for city in population.keys() {
 - **Maps are values**, like lists: `var b = a` copies (cheaply, sharing memory until one side changes).
 - **Nested Maps:** `m["a"]["b"] = 1` isn't allowed, because `m["a"]` might be missing. Take the inner Map out, change it and put it back: `var inner = m["a"] ?? {}`, `inner["b"] = 1`, `m["a"] = inner`.
 - **A Map right after `if`, `while`, `for` or `match`** needs parentheses, because a `{` there starts the block: `for k in ({"a": 1}).keys() {`.
-- **A `for` loop** goes over `m.keys()` or `m.values()`, not the Map itself.
+- **A `for` loop** takes each key with its value: `for city, people in population { ... }`. For one of them, loop over `m.keys()` or `m.values()`.
 - **Security:** keys are hashed with a random seed chosen when the program starts, so input from a client (JSON keys, form fields) can't be chosen to make lookups slow.
 
 | Method | Result |
@@ -1473,11 +1473,34 @@ while i < 10 {
 }
 
 for x in [1, 2, 3] { ... }     // each item of a list
+for i, x in ["a", "b"] { ... } // each item with its number: 0 and "a", 1 and "b"
+for city, people in population { ... }   // a Map: each key with its value
 for i in 0..10 { ... }         // 0, 1, ..., 9: the end is excluded
 for msg in ch { ... }          // each message until the channel is closed and empty
 ```
 
 `break` leaves the innermost loop, and `continue` goes to its next turn. A condition must be a `Bool`: there's no "truthy" `0` or `""`.
+
+**A loop with two names** saves counting by hand, and the mistakes that come with it:
+
+```binx
+fn main() {
+  let stops = ["Berri-UQAM", "Champ-de-Mars", "Square-Victoria"]
+  for i, stop in stops {
+    print("{i + 1}. {stop}")              // 1. Berri-UQAM, 2. Champ-de-Mars, ...
+  }
+
+  let population = {"Montreal": 1_762_949, "Laval": 438_366}
+  for city, people in population {
+    print("{city}: {people}")
+  }
+}
+```
+
+- Numbers begin at 0, as `stops[0]` does.
+- A name that you don't need is `_`: `for _, people in population`. A name that nobody reads is an error, as for a variable.
+- **The loop goes over the list or Map as it was when it began.** Inside it you may change the variable: `stops.push("Peel")` adds a stop, and this loop doesn't visit it. To change every item in its place, a loop over the numbers is quicker with large lists, because nothing is kept aside: `for i in 0..prices.len() { prices[i] = prices[i] * 2 }`.
+- A range and a channel have one name.
 
 **A `while true` loop without a `break` never finishes**: only `return` (or a panic) leaves it. So a function can end with one, with nothing after it, and a line after it is reported as code that never runs:
 
