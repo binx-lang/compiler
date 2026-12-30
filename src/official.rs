@@ -73,6 +73,7 @@ pub const KNOWN: &[&str] = &[
     "queue-rabbitmq",
     "queue-redis",
     "queue-sqs",
+    "quic",
     "rabbitmq",
     "redis",
     "regex",
