@@ -199,6 +199,18 @@ fn listen(path: String) -> ! {
 - The wait ends by itself when the process that called `os.descriptor` crashes or is stopped.
 - It's `Invalid` when the number isn't open, and for [isolated](#in-a-program-of-its-own-isolated) C: its numbers belong to another program.
 
+## Memory that C keeps for each thread
+
+Any thread of the program may run your function, and several at the same time. A buffer that's `static` would be shared by all of them, so C code often gives each thread its own. For a large one, keep only a pointer and ask for the memory at the first use:
+
+```c
+static __thread uint8_t *room;
+
+if (room == NULL) room = malloc(500000);
+```
+
+The array itself (`static __thread uint8_t room[500000]`) works too, but on Linux every thread pays for it when it starts, also those that never call your function.
+
 ## What C can do to a program
 
 BinX code can't corrupt memory. C can, and nothing written in C is held by BinX's rules. So:
