@@ -381,7 +381,7 @@ fn a_small_process_stays_small() {
     let d = dir("small");
     fs::write(
         d.join("app.bx"),
-        "import time\n\nfn waiter(go: Channel[Int], done: Channel[Int], i: Int) {\n  let _ = go.receive()\n  done.send(i)\n}\n\n// Also called, not only started.\nfn both(go: Channel[Int], name: String) -> Int {\n  let _ = go.receive()\n  name.len()\n}\n\nfn main() {\n  let go: Channel[Int] = channel()\n  let done: Channel[Int] = channel()\n  for i in 0..100 {\n    spawn waiter(go, done, i)\n    spawn both(go, \"Montreal\")\n  }\n  time.sleep(300)\n  print(\"ready\")\n  time.sleep(20_000)\n  print(both(go, \"Laval\"))\n}\n",
+        "import time\n\nfn waiter(go: Channel[Int], done: Channel[Int], i: Int) {\n  let _ = go.receive()\n  done.send(i)\n}\n\n// Also called, not only started.\nfn both(go: Channel[Int], name: String) -> Int {\n  let _ = go.receive()\n  name.len()\n}\n\n// The answer in two registers is a second entrance too.\nfn number(go: Channel[Int], name: String) -> Bool? {\n  let _ = go.receive()\n  name == \"a\"\n}\n\nfn main() {\n  let go: Channel[Int] = channel()\n  let done: Channel[Int] = channel()\n  for i in 0..100 {\n    spawn waiter(go, done, i)\n    spawn both(go, \"Montreal\")\n    spawn number(go, \"Montreal\")\n  }\n  time.sleep(300)\n  print(\"ready\")\n  time.sleep(20_000)\n  print(both(go, \"Laval\"))\n}\n",
     )
     .unwrap();
     let o = binx(&d, &["build", "--with-top", "app.bx", "-o", "app"]);
@@ -390,7 +390,7 @@ fn a_small_process_stays_small() {
     let pid = run.0.id().to_string();
     snapshot(&d, run.0.id()); // waits until it answers
     let shot = text(&binx(&d, &["top", "--once", "--all", &pid]));
-    for name in ["waiter", "both"] {
+    for name in ["waiter", "both", "number"] {
         let of: Vec<i64> = shot
             .lines()
             .map(|l| l.split_whitespace().collect::<Vec<_>>())

@@ -774,7 +774,7 @@ NAMED CHANNEL             WAITING MESSAGES     LIMIT  RECEIVERS WAITING
 mailer                                  14      1000  0
 ```
 
-- **ID**: a number for each process, in the order they started (`main` is 1).
+- **ID**: a number of its own for each process (`main` is 1). It's never given to another one while the program runs. Later processes mostly have higher numbers, but each core hands out its own.
 - **STATE**: `running` (on a thread right now), `ready` (waiting for a free thread), `receiving` (waiting for a message), `sleeping` (in `time.sleep`), `network` (waiting for a socket), `waiting` (anything else, such as `p.wait()` or room in a full channel).
 - **MEMORY**: what the process holds, as [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) count it. The line at the top adds the program's own total as the operating system sees it.
 - **FUNCTION** and **NAME**: the function it started in, and the name it [registered](concurrency.md) with `process.register`, if any.
@@ -792,9 +792,9 @@ To watch a server in production, build it with `--with-top` and copy `binx` to t
 
 ### What it costs, and how it's kept safe
 
-- **Measured**: the million-process benchmark takes 2.4% longer (0.977 s against 0.954 s, average of 10 runs) and 2 MB more; that's why `binx build` leaves it out unless asked. A web server's speed doesn't change.
+- **Measured**: a million processes take the same time and memory with it as without (344 and 346 ms, 354 MB both, the middle of 14 runs taking turns). The program keeps no list for it: the processes' records lie together in memory, and `binx top` looks through them when you ask. Starting takes 0.15 ms longer, for the socket and its thread.
 - **While nobody watches**: a thread sleeping in `accept()` and one socket file: no CPU.
-- **While `binx top` watches**: once a second the program writes a snapshot. With thousands of processes that takes well under a millisecond; with a million, about half a second, during which new processes wait to be listed.
+- **While `binx top` watches**: once a second the program writes a snapshot, on a thread of its own. The processes go on meanwhile: one that ends or starts during the snapshot may be missing in it.
 - **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot: nothing can be sent to the program through it.
 - **A viewer that disconnects** early can never stop the program, and a program that's killed leaves its socket file behind, which the next `binx top` removes.
 

@@ -196,6 +196,8 @@ pub fn generate(
         .filter(|f| !crate::consts::is_hidden(&f.name))
         .map(|f| symbol(&f.module, &f.name, false))
         .filter(|sym| !g.compute.contains(sym))
+        // (Only started as a process: nobody is there for a second entrance.)
+        .filter(|sym| !g.started.contains(sym) || called.contains(sym))
         .collect();
 
     let mut text = String::new();
@@ -1914,10 +1916,20 @@ impl<'a> Gen<'a> {
     fn func(&mut self, f: &Func) -> String {
         let sym = symbol(&f.module, &f.name, false);
         let looks = self.looks_at(&sym);
+        let bare = self.bares.contains(&sym);
         let mut code = String::new();
-        if looks != 0 && self.is_whole_twice(f, &sym) {
+        if (looks != 0 || bare) && self.is_whole_twice(f, &sym) {
+            // As if it had no other entrance: when it calls itself, it's this one.
+            self.looks.remove(&sym);
+            self.bares.remove(&sym);
             code += &self.entrance(f, 0, Way::Body);
-        } else if looks != 0 {
+            self.looks.insert(sym.clone(), looks);
+            if bare {
+                self.bares.insert(sym);
+            }
+            return code + &self.entrance(f, looks, Way::Body);
+        }
+        if looks != 0 {
             code += &self.entrance(f, looks, Way::PassOn);
             // `c.count(words)` that changes `c`: `c` is handed over, and the
             // answer still comes in two registers.
@@ -1937,7 +1949,6 @@ impl<'a> Gen<'a> {
     /// frame, and a small process would need 1 KB instead of 256 bytes.
     fn is_whole_twice(&self, f: &Func, sym: &str) -> bool {
         self.started.contains(sym)
-            && !self.bares.contains(sym)
             && self.cov.is_none() // (numbers each line as it's written: once)
             && !f.method.as_ref().is_some_and(|m| m.answers)
             && crate::interfaces::arms(f).is_none()

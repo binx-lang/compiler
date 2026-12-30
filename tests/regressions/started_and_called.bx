@@ -1,0 +1,137 @@
+// Functions that are started as processes, and also called: with texts and
+// lists they only look at, answers that are a number or a failure, methods,
+// functions that call themselves, and an interface's.
+import process
+
+interface Counts {
+  fn count(self, words: List[String]) -> Int!
+}
+
+type Letters implements Counts {
+  name: String
+
+  fn count(self, words: List[String]) -> Int! {
+    var n = 0
+    for w in words {
+      n += w.len()
+    }
+    if n == 0 {
+      return error("{self.name}: nothing to count")
+    }
+    n
+  }
+}
+
+type Words implements Counts {
+  name: String
+
+  fn count(self, words: List[String]) -> Int! {
+    words.len()
+  }
+}
+
+fn total(words: List[String], out: Channel[Int]) -> Int {
+  var n = 0
+  for w in words {
+    n += w.len()
+  }
+  out.send(n)
+  n
+}
+
+// Calls itself, with an answer that can fail.
+fn deep(name: String, n: Int, out: Channel[Int]) -> Int! {
+  if n < 0 {
+    return Invalid("{name} is below 0")
+  }
+  if n == 0 {
+    out.send(name.len())
+    return 0
+  }
+  1 + deep(name, n - 1, out)
+}
+
+fn first_long(words: List[String], out: Channel[Int]) -> Int? {
+  for i, w in words {
+    if w.len() > 5 {
+      out.send(i)
+      return i
+    }
+  }
+  out.send(-1)
+  none
+}
+
+fn is_long(word: String, out: Channel[Int]) -> Bool! {
+  if word == "" {
+    out.send(0)
+    return Invalid("an empty word")
+  }
+  out.send(word.len())
+  word.len() > 5
+}
+
+// Only started, never called.
+fn only_started(words: List[String], out: Channel[Int]) -> Int! {
+  let each = fn(w: String) => w.len() + words.len()
+  var n = 0
+  for w in words {
+    n += each(w)
+  }
+  out.send(n)
+  n
+}
+
+fn report(c: Counts, words: List[String], out: Channel[Int]) {
+  out.send(c.count(words) catch _ { -7 })
+}
+
+fn main() -> ! {
+  let out: Channel[Int] = channel()
+  let words = ["Laval", "Montreal", "Quebec {1 + 1}"]
+  var sum = 0
+
+  for i in 0..50 {
+    spawn total(words, out)
+    spawn deep("Gaspé {i}", i, out)
+    spawn first_long(words, out)
+    spawn is_long("Sherbrooke {i}", out)
+    spawn only_started(words, out)
+    spawn report(Letters("letters {i}"), words, out)
+    spawn report(Words("words"), words, out)
+  }
+  for _ in 0..350 {
+    sum += out.receive() ?? 0
+  }
+  print("started: {sum}")
+
+  print(total(words, out))
+  print(deep("Gaspé", 40, out))
+  print(deep("Gaspé", -1, out) catch e {
+    print(e.message)
+    -1
+  })
+  print(first_long(words, out) ?? -1)
+  print(first_long(["a"], out) ?? -1)
+  print(is_long("Sherbrooke", out))
+  print(is_long("", out) catch _ { false })
+  print(Letters("letters").count(words))
+  print(Letters("letters").count([]) catch e {
+    print(e.message)
+    0
+  })
+  sum = 0
+  for _ in 0..6 {
+    sum += out.receive() ?? 0
+  }
+  print("called: {sum}")
+
+  // One that fails says so, also when it was started.
+  let p = spawn deep("a", -5, out)
+  match process.wait(p) {
+    Crashed(why) -> print("crashed: {why}")
+    Finished -> print("finished")
+    Stopped(_) -> print("stopped")
+  }
+  print(words.join(", "))
+}
