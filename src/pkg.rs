@@ -3116,7 +3116,9 @@ fn host_entry(text: &str) -> Result<Host, String> {
     // (`unix:443` is a computer called unix.)
     if let Some(path) = text.strip_prefix("unix:").filter(|p| p.contains('/')) {
         if !path.starts_with('/') || path.ends_with('/') || path.contains("..") {
-            return Err("a Unix socket is written with its whole path, like unix:/run/shop.sock".into());
+            return Err(
+                "a Unix socket is written with its whole path, like unix:/run/shop.sock".into(),
+            );
         }
         return Ok(Host {
             written: text.to_string(),
