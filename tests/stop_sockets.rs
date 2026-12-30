@@ -30,3 +30,69 @@ fn on_real_sockets() {
 fn on_the_simulated_network() {
     passes(&["--seeds", "200", "stops_test.bx"], None);
 }
+
+/// Who asked for signals is stopped at the very moment their reader is about to
+/// wait. The reader looked up its pipe once, so with the pipe closed it tried
+/// again for ever: a core kept busy, and a channel that never ended. The runtime
+/// is built with that moment stretched: without the repair, the first round hangs.
+#[test]
+#[cfg(unix)]
+fn a_signal_reader_sees_that_its_pipe_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = std::env::temp_dir().join(format!("binx-signal-reader-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    let real = std::env::var("CC").ok().filter(|c| !c.trim().is_empty());
+    let real = real.unwrap_or_else(|| "cc".to_string());
+    let cc = d.join("cc");
+    std::fs::write(
+        &cc,
+        format!("#!/bin/sh\nexec {real} -DBX_STRETCH_WAITS \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        d.join("main.bx"),
+        r#"import os
+import process
+import time
+
+fn listen(give: Channel[Channel[String]]) {
+  give.send(os.signals())
+  time.sleep(60_000)
+}
+
+fn main() {
+  let give: Channel[Channel[String]] = channel()
+  for round in 0..40 {
+    let asking = spawn listen(give)
+    let signals = give.receive() ?? panic("nothing")
+    time.sleep(round % 4)
+    asking.stop()
+    match signals.receive_within(5_000) {
+      Closed -> {}
+      Message(s) -> print("round {round}: a signal that nobody sent: {s}")
+      TimedOut -> {
+        print("round {round}: the reader never ended")
+        return
+      }
+    }
+  }
+  print("every reader ended")
+}
+"#,
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "main.bx"])
+        .current_dir(&d)
+        .env("CC", &cc)
+        .env("BINX_HOME", d.join("home"))
+        .env("BINX_WORKERS", "4")
+        .output()
+        .unwrap();
+    let said =
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert_eq!(said, "every reader ended\n");
+    let _ = std::fs::remove_dir_all(&d);
+}

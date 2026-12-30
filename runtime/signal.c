@@ -28,6 +28,17 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir);
 int64_t bx_fd_register(int64_t fd);
 void bx_fd_quiet(int64_t fd);
 void bx_fd_stop(int64_t fd);
+void bx_fd_kick(int64_t fd);
+int64_t bx_fd_hold(int64_t h);
+void bx_fd_let(void);
+
+// tests/stop_sockets.rs builds the runtime with this, to make a moment that is
+// almost never hit last long enough to be hit. Nothing in a real build.
+#ifdef BX_STRETCH_WAITS
+static void stretch(void) { usleep(3000); }
+#else
+#define stretch() ((void)0)
+#endif
 
 enum { MAX_LISTENERS = 32 };
 
@@ -156,15 +167,24 @@ int64_t bx_os_sig_listen(int64_t mask) {
 // The next signal's number from a listener's pipe; -1 when the caller must
 // park and retry (bx_io_wait_needed() says so); 0 when it's closed, since the
 // process that asked for it was stopped: no signal will come.
+//
+// Who asked can be stopped at any moment, and their pipe closed: so every turn
+// looks again which descriptor it is, and holds it while it reads. (Looked at
+// once, a pipe closed after that gave an error each time: a core kept busy for
+// ever, or somebody else's byte, once the number was used again.)
 int64_t bx_os_sig_next(int64_t h) {
-    int64_t fd = bx_fd_of(h);
-    if (fd < 0) return 0;
     for (;;) {
+        int64_t fd = bx_fd_hold(h);
+        if (fd < 0) return 0;
         unsigned char c;
         ssize_t n = read((int)fd, &c, 1);
+        int failed = n < 0 ? errno : 0;
+        bx_fd_let();
         if (n == 1) return c;
-        if (n < 0 && errno == EINTR) continue;
+        if (failed == EINTR) continue;
+        stretch();
         if (!bx_fd_wait(fd, 0)) continue;
+        if (bx_fd_of(h) != fd) bx_fd_kick(fd); // closed meanwhile
         return -1;
     }
 }
