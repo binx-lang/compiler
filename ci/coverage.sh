@@ -58,7 +58,9 @@ if [ "$runtime" = yes ]; then
     case $(basename "$o") in switch*) continue ;; esac
     if [ -z "$first" ]; then first=$o; else rtobjects="$rtobjects -object=$o"; fi
   done
-  xcrun llvm-profdata merge -sparse "$dir"/rtprof/*.profraw -o "$dir/runtime.profdata"
+  # A program that a test stops while it writes its counters leaves half a
+  # file: that one is left out (with a warning), the others still count.
+  xcrun llvm-profdata merge -sparse -failure-mode=all "$dir"/rtprof/*.profraw -o "$dir/runtime.profdata"
   rtout=$(dirname "$out")/runtime-$(basename "$out")
   # shellcheck disable=SC2086
   xcrun llvm-cov export "$first" $rtobjects -instr-profile="$dir/runtime.profdata" -format=lcov > "$rtout"
