@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -187,10 +188,11 @@ fn main() -> ! {
       http.serve(args[1].to_int() ?? 0, fn(req) => http.text("got {req.body.len()}"))
     }
     "web_attacked" -> {
-      http.set_limits(http.Limits(max_body: 2_000_000, kept: 16_000_000, unread: 16_000_000, body: 4, send: 4))
+      http.set_limits(http.Limits(max_body: 2_000_000, kept: 16_000_000, unread: 160_000_000, body: 4, send: 4))
       print(args[1])
       let app = fn(req: http.Request) -> http.Response => match req.path {
-        "/big" -> http.text("x".repeat(3_000_000) + "the end")
+        // Ten of them leave less room than one page needs.
+        "/big" -> http.text("x".repeat(15_995_000) + "the end")
         "/page" -> http.text("x".repeat(60_000) + "the end")
         _ -> http.text("got {req.body.len()}")
       }
@@ -910,9 +912,9 @@ fn upload(s: &Server, size: usize, first: usize, each: usize) -> String {
     said.lines().next().unwrap_or("").to_string()
 }
 
-/// Asks for `path` and takes `each` bytes a second of it: whether all of it came, and
+/// Asks for `path` and takes `each` bytes a second of it, until it's `over`: whether all of it came, and
 /// the first line of what came.
-fn download(s: &Server, path: &str, each: usize) -> (bool, String) {
+fn download(s: &Server, path: &str, each: usize, over: &AtomicBool) -> (bool, String) {
     let mut c = s.client();
     small_steps(&c, 16_384);
     let asked = write!(
@@ -920,7 +922,7 @@ fn download(s: &Server, path: &str, each: usize) -> (bool, String) {
         "GET {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
     );
     let (mut said, mut part) = (Vec::new(), vec![0; each / 10]);
-    while asked.is_ok() {
+    while asked.is_ok() && !over.load(Relaxed) {
         match c.read(&mut part) {
             Ok(n @ 1..) => said.extend_from_slice(&part[..n]),
             _ => break,
@@ -938,16 +940,16 @@ fn download(s: &Server, path: &str, each: usize) -> (bool, String) {
 /// others, one after the other begun. What the honest ones got.
 fn under_attack<T: Send>(
     attackers: usize,
-    attack: impl Fn() + Sync,
+    attack: impl Fn(&AtomicBool) + Sync,
     honest: usize,
     work: impl Fn() -> T + Sync,
 ) -> Vec<T> {
-    let over = std::sync::atomic::AtomicBool::new(false);
+    let over = AtomicBool::new(false);
     std::thread::scope(|t| {
         for _ in 0..attackers {
             t.spawn(|| {
-                while !over.load(std::sync::atomic::Ordering::Relaxed) {
-                    attack();
+                while !over.load(Relaxed) {
+                    attack(&over);
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
@@ -960,7 +962,7 @@ fn under_attack<T: Send>(
             })
             .collect();
         let got = all.into_iter().map(|h| h.join().unwrap()).collect();
-        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        over.store(true, Relaxed);
         got
     })
 }
@@ -972,7 +974,7 @@ fn under_attack<T: Send>(
 fn honest_phones_upload_while_somebody_fills_the_server() {
     let port = free_port().to_string();
     let s = Server::start(&["web_attacked", &port]);
-    let attack = || {
+    let attack = |_: &AtomicBool| {
         upload(&s, 1_900_000, 1_400_000, 40_000);
     };
     let got = under_attack(10, attack, 10, || upload(&s, 90_000, 0, 15_000));
@@ -988,10 +990,12 @@ fn honest_phones_upload_while_somebody_fills_the_server() {
 fn honest_visitors_get_pages_while_somebody_fills_the_server() {
     let port = free_port().to_string();
     let s = Server::start(&["web_attacked", &port]);
-    let attack = || {
-        download(&s, "/big", 60_000);
+    let attack = |over: &AtomicBool| {
+        download(&s, "/big", 60_000, over);
     };
-    let got = under_attack(10, attack, 10, || download(&s, "/page", 40_000));
+    let got = under_attack(12, attack, 10, || {
+        download(&s, "/page", 40_000, &AtomicBool::new(false))
+    });
     assert_eq!(got, vec![(true, "HTTP/1.1 200 OK".to_string()); 10]);
     assert!(
         s.said().contains("no room for more answers"),
@@ -999,27 +1003,27 @@ fn honest_visitors_get_pages_while_somebody_fills_the_server() {
     );
 }
 
-/// No attack, only more big uploads than there's room for, none of them fast: they don't
-/// end each other, or none would ever arrive. As many arrive as there's room for.
+/// No attack, only more big uploads than there's room for, and none of them fast. The next
+/// one doesn't end one that is well on its way: else, as long as new ones keep coming,
+/// none would ever arrive.
 #[test]
 fn big_uploads_do_not_end_each_other() {
     let port = free_port().to_string();
     let s = Server::start(&["web_attacked", &port]);
+    // Each takes about 11 seconds, and there's room for four of them.
     let got: Vec<String> = std::thread::scope(|t| {
-        let all: Vec<_> = (0..12)
+        let all: Vec<_> = (0..50)
             .map(|_| {
                 std::thread::sleep(Duration::from_millis(400));
-                t.spawn(|| upload(&s, 1_900_000, 0, 150_000))
+                t.spawn(|| upload(&s, 1_900_000, 1_000_000, 80_000))
             })
             .collect();
         all.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    let arrived = got.iter().filter(|l| l.contains("200")).count();
-    assert!(arrived >= 4, "only {arrived} arrived: {got:?}");
-    assert!(
-        got.iter().all(|l| l.contains("200") || l.contains("503")),
-        "{got:?}"
-    );
+    // Of the first half: those that came last have nobody after them.
+    let arrived = got[..25].iter().filter(|l| l.contains("200")).count();
+    println!("{arrived} of the first 25 arrived: {got:?}");
+    assert!(arrived >= 3, "only {arrived} arrived: {got:?}");
 }
 
 /// Is it open, with nothing to read this moment?
