@@ -911,6 +911,12 @@ typedef struct {
     // (http_clock), 0 without one, LATE_NOW while it's being enforced,
     // LATE once it was.
     _Atomic int64_t until;
+    // How many milliseconds a wait for the other side may take, on a
+    // connection of net.serve; 0 for ever. And the server it's inside, with
+    // its visitor there (doors.c).
+    _Atomic int64_t patience;
+    void *visitor;
+    void *_Atomic door;
 } FdSlot;
 #define LATE_NOW ((int64_t)-1)
 #define LATE ((int64_t)-2)
@@ -1149,7 +1155,10 @@ static _Atomic int64_t http_tick;
 #define RELAXED(x) atomic_load_explicit(&(x), memory_order_relaxed)
 int64_t bx_time_now_ms(void);
 
-void bx_http_set_limit(int64_t which, int64_t ms) { atomic_store(&http_limits[which], ms > 0 ? ms : 0); }
+// 0 is no limit. One below 0 is a mistake, and a mistake never takes a limit away.
+void bx_http_set_limit(int64_t which, int64_t ms) {
+    if (ms >= 0) atomic_store(&http_limits[which], ms);
+}
 
 // The most a request may hold: 0, bytes in its body; 1, fields in its form.
 // `set` above 0 changes it.
@@ -1225,6 +1234,55 @@ int64_t bx_http_closing(int64_t h) {
 // Is the time up for reading `fd`? Then a read gives the end of the stream.
 int bx_fd_late(int64_t fd) { return fd >= 0 && fd < nfds && RELAXED(fds[fd].until) == LATE; }
 
+// The connections of net.serve and tls.serve (doors.c) have the same limit on
+// every wait, without a call around each: bx_fd_wait sets it.
+int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience) {
+    if (fd < 0 || fd >= nfds) return 0;
+    fds[fd].visitor = visitor;
+    atomic_store(&fds[fd].patience, patience);
+    atomic_store(&fds[fd].door, door);
+    return 1;
+}
+
+// How long this connection may be silent from now on. false when it's not one
+// of a server's: nobody would look at its time.
+int64_t bx_net_patience(int64_t h, int64_t ms) {
+    int64_t fd = bx_fd_hold(h);
+    int ok = fd >= 0 && fd < nfds && atomic_load(&fds[fd].door);
+    if (ok) atomic_store(&fds[fd].patience, ms);
+    bx_fd_let();
+    return ok;
+}
+
+// A new limit: never over one that's being enforced, or was.
+static void limit_put(FdSlot *s, int64_t until, int only_later) {
+    int64_t v = atomic_load(&s->until);
+    while (v >= 0 && !(only_later && (v == 0 || v >= until)))
+        if (atomic_compare_exchange_weak(&s->until, &v, until)) return;
+}
+
+static int64_t io_limit_left(BxProc *p);
+
+// The process `p` is about to wait on `s`. A time limit of its own
+// (read_within) that ends later counts instead.
+static void patience_begin(FdSlot *s, BxProc *p) {
+    int64_t now = bx_time_now_ms(), ms = RELAXED(s->patience), own = io_limit_left(p);
+    if (own > ms) ms = own;
+    int others = atomic_load(&s->waiter[0]) || atomic_load(&s->waiter[1]);
+    limit_put(s, ms > INT64_MAX - now ? INT64_MAX : now + ms, others);
+}
+
+// Something came or went: whoever waits on the other direction has all the
+// time again. A long answer that is being taken isn't silence.
+void bx_fd_moved(int64_t fd) {
+    if (fd < 0 || fd >= nfds || !RELAXED(fds[fd].patience)) return;
+    limit_put(&fds[fd], bx_time_now_ms() + RELAXED(fds[fd].patience), 1);
+}
+
+// Is there no use in waiting to write to `fd`? Its time was up. (http.serve
+// looks after its own answers: `taken` in std/http.bx.)
+int bx_fd_given_up(int64_t fd) { return bx_fd_late(fd) && RELAXED(fds[fd].patience); }
+
 // Marks the sockets whose time is up, and wakes who waits on them: again at each
 // look, in case one was just about to wait. While one is LATE_NOW its owner
 // can't go on to close it, so the number can't be another connection's by then.
@@ -1235,6 +1293,8 @@ void bx_http_enforce(void) {
     for (int64_t fd = 0; fd <= hi; fd++) {
         int64_t v = RELAXED(fds[fd].until);
         if (v != LATE && (v <= 0 || v > now)) continue;
+        // Nobody waits for the other side: the server itself takes this long.
+        if (RELAXED(fds[fd].patience) && !atomic_load(&fds[fd].waiter[0]) && !atomic_load(&fds[fd].waiter[1])) continue;
         if (!atomic_compare_exchange_strong(&fds[fd].until, &v, LATE_NOW)) continue;
         atomic_store(&fds[fd].until, LATE);
         socket_ready(fd, 0);
@@ -1247,12 +1307,16 @@ void bx_http_enforce(void) {
 // process waiting in accept() on a listener another closed gets none),
 // and nothing later by mistake.
 extern _Atomic int bx_ws_any; // websocket.c
+void bx_door_left(void *door, void *visitor); // doors.c
 void bx_ws_forget(int64_t fd);
 
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
     if (atomic_load_explicit(&bx_ws_any, memory_order_relaxed)) bx_ws_forget(fd);
+    atomic_store(&fds[fd].patience, 0);
     limit_end(&fds[fd]);
+    void *door = atomic_exchange(&fds[fd].door, NULL);
+    if (door) bx_door_left(door, fds[fd].visitor);
 #ifdef __linux__
     if (PEEK(fds[fd].borrowed)) {
         epoll_ctl(gkq, EPOLL_CTL_DEL, (int)fd, NULL);
@@ -1457,6 +1521,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     FdSlot *s = &fds[fd];
     BxProc *p = bx_current();
     int bit = 1 << dir;
+    if (__builtin_expect(RELAXED(s->patience) != 0, 0)) patience_begin(s, p); // before anybody can see it waiting
     if (__builtin_expect(p->prio == PRIO_HIGH, 0) && lookout_on() && !watch_in(uq, s, fd, bit << URGENT_BITS)) return 0;
     if (!watch_in(gkq, s, fd, bit)) return 0;
     add_io(1);
@@ -5097,6 +5162,11 @@ void bx_io_limit(int64_t ms) {
 // From bx_fd_wait, about to park on a socket: arm the limit, if any.
 static void io_limit_arm(BxProc *p, int64_t fd, int64_t dir) {
     if (p->crefs->t_active == 2) deadline_set(p, p->crefs->t_at, fd, dir);
+}
+
+// How many milliseconds are left of the limit; 0 without one.
+static int64_t io_limit_left(BxProc *p) {
+    return p->crefs && p->crefs->t_active == 2 ? (p->crefs->t_at - wait_now()) / 1000000 + 1 : 0;
 }
 
 // After parking in a limited operation: 1 if its time ran out (the

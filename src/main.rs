@@ -162,6 +162,7 @@ const RUNTIME: &[(&str, &str)] = &[
     ("sandbox.c", include_str!("../runtime/sandbox.c")),
     ("hosts.c", include_str!("../runtime/hosts.c")),
     ("traps.c", include_str!("../runtime/traps.c")),
+    ("doors.c", include_str!("../runtime/doors.c")),
     ("acts.c", include_str!("../runtime/acts.c")),
     ("temp.c", include_str!("../runtime/temp.c")),
     ("websocket.c", include_str!("../runtime/websocket.c")),

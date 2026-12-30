@@ -265,6 +265,8 @@ HTTPS uses [`tls`](#tls-encrypted-connections), so it has the same guarantees. P
 
 Each connection runs in its own lightweight process, so a slow client never holds up the others. Connections are kept alive between requests (HTTP/1.1 keep-alive), and pipelined requests are answered in order.
 
+**One visitor can't take every place.** One address gets at most a quarter of the connections that the server has room for, and when it's full, new clients wait until somebody leaves: see [Keeping a server open for everybody](server-limits.md).
+
 **Slow clients** can't hold a server's connections for ever. A request's head must arrive within 60 seconds, its body may not stop arriving for 60 seconds (either is answered `408 Request Timeout`), and a connection with no new request closes after 75 seconds: nginx's limits. A client that stops reading its answer is let go after 60 seconds too, or that answer would stay in memory for ever; one that reads slowly has all the time it needs. `http.set_limits`, called before `serve`, picks others, in seconds; 0 is no limit:
 
 ```
@@ -459,6 +461,11 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | `closing` | 2 | Seconds to go on listening after refusing a request, so the client can read why |
 | `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory |
 | `max_fields` | 1,000 | Fields and files read from one form |
+| `connections` | 0 | Connections at once, WebSockets included; the next client waits. 0 is as many as the system allows, with a quarter of its open files kept free |
+| `per_visitor` | `none` | Connections at once from one address; more are closed at once. `none` is a quarter of all the places, 0 any number |
+| `private_addresses` | `false` | Whether `per_visitor` counts private addresses too. A proxy in front has one, and brings everybody's connections |
+
+[Keeping a server open for everybody](server-limits.md) says why they're there and how to raise them, also the system's own. A number below 0 changes nothing: a mistake never takes a limit away.
 
 ### Testing a handler without a network
 
@@ -620,6 +627,10 @@ fn main() {
 | `tls.connect(host, port) -> tls.Conn!` | Connects and checks the server's certificate against the certificate authorities this computer trusts. |
 | `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
 | `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. |
+| `tls.serve(port, cert, key, answer: fn(tls.Conn)) -> !` | A TLS server for as long as the program runs: `answer` runs for each client, in a process of its own. With the limits of `net.Limits()`, which count from before the handshake: see [Keeping a server open for everybody](server-limits.md). |
+| `tls.serve_with(port, cert, key, answer, limits: net.Limits) -> !` | `serve` with limits of your own. |
+| `listener.serve(answer, limits: net.Limits) -> !` | The same on a listener you opened, with ALPN or certificates of clients. It goes on until the listener closes. |
+| `conn.allow_silence(seconds: Int) -> Bool` | Inside a `serve`: how long this client may be silent from now on, as in [`net`](#net-tcp-and-udp). |
 | `tls.listen(port, cert, key) -> tls.Listener!` | A TLS server: the certificate (PEM, with its chain) and its private key. |
 | `tls.listen_on(address, port, cert, key) -> tls.Listener!` | `listen`, on one of this computer's addresses only, like [`net.listen_on`](#net-tcp-and-udp). |
 | `tls.listen_alpn(port, cert, key, protocols) -> tls.Listener!` | `listen` that agrees on one of `protocols` with clients offering ALPN: the first in this list that the client offers too (the server's order wins). A client offering only others is refused; one offering none gets in. |
@@ -1229,26 +1240,21 @@ fn handle(conn: net.Conn) {
     some(data) -> conn.write("you said: {data}")
     none -> print("client left")
   }
-  conn.close()
 }
 
-fn main() {
-  match net.listen(9000) {
-    none -> print("port 9000 is not available")
-    some(server) -> {
-      while true {
-        match server.accept() {
-          some(conn) -> spawn handle(conn)
-          none -> return
-        }
-      }
-    }
-  }
+fn main() -> ! {
+  net.serve(9000, handle)
 }
 ```
 
+`handle` runs in a process of its own for each client, and the connection closes when it ends. The server has limits by itself, so that no stranger can take every place and keep the others out: a client is let go after a minute of silence, there are at most 10,000 connections at once, and 100 from one address. [Keeping a server open for everybody](server-limits.md) says why, and how to raise each one.
+
 | Function | Meaning |
 |---|---|
+| `net.serve(port, answer: fn(net.Conn)) -> !` | A server on every address of this computer, for as long as the program runs: `answer` runs for each client. With the limits of `net.Limits()`. Fails as `listen_at` does. |
+| `net.serve_with(port, answer, limits: net.Limits) -> !` | `serve` with [limits of your own](server-limits.md#the-limits-and-how-to-change-them): `net.Limits(silence: 300, connections: 50_000, per_visitor: 20)`. Each number has its default, and 0 is no limit. |
+| `listener.serve(answer, limits) -> !` | The same on a listener you opened: one address, a Unix socket, a free port. It goes on until the listener closes. |
+| `conn.allow_silence(seconds: Int) -> Bool` | Inside a `serve`: how long this client may be silent from now on, 0 for ever. For one that has shown who it is. `false` for a connection that isn't inside one, and for a number below 0, which changes nothing. |
 | `net.listen(port) -> net.Listener?` | Listens on `port`, all interfaces. `none` if the port is taken or not allowed. Port 0 takes any free one, and the listener's `port` says which: handy in tests. |
 | `net.listen_at(port) -> net.Listener!` | `listen`, saying why when it can't: `Unavailable` when another program uses the port, `Forbidden` when this one may not, `Invalid` when it isn't a port. |
 | `net.listen_on(address, port) -> net.Listener!` | `listen_at`, on one of this computer's addresses only: `"127.0.0.1"`, `"::1"` or `"localhost"` is for programs on this computer, `""` is every address. `Invalid` when it isn't an IP address, `Unavailable` when it isn't this computer's. |
@@ -1256,7 +1262,7 @@ fn main() {
 | `net.connect_within(host, port, ms: Int) -> net.Conn!` | As `connect`, but gives up after `ms` milliseconds with an `Unavailable` failure: a server that never answers would otherwise keep the process waiting for minutes, as the operating system decides. Looking up the name isn't limited (it waits on the thread, as in `connect`). |
 | `net.connect_public(host, port, ms: Int) -> net.Conn!` | `connect_within` for an address that came from a stranger: `Forbidden` when it leads to this computer, a private network or a cloud's own services (`169.254.169.254`), whatever its name says. The addresses that are checked are the ones it connects to. For HTTP: [`public_only`](http-client.md#an-address-from-a-stranger). |
 | `net.is_public(address) -> Bool` | Whether an IP address is one of the internet: `false` for `10.0.0.5`, `127.0.0.1`, `fc00::1`, reserved ones, and text that isn't an IP address. The package [ip](https://github.com/binx-packages/ip) says more about an address. |
-| `listener.accept() -> net.Conn?` | Waits for the next client. `none` once the listener is closed, and only then: a program with no room for one more connection (too many open files) waits until somebody leaves, so a stranger who opens many can't end your server |
+| `listener.accept() -> net.Conn?` | Waits for the next client. `none` once the listener is closed, and only then: a program with no room for one more connection (too many open files) waits until somebody leaves, so a stranger who opens many can't end your server. A loop of your own around it has none of the limits of `serve`: give each wait a time with `read_within`. |
 | `conn.read() -> String?` | Up to 64 KB of what the client sent. `none` once the client closed the connection, or on error. |
 | `conn.read_within(ms: Int) -> String?` | As `read`, but waits at most `ms` milliseconds: `none` if nothing arrived in time (the connection stays open; read again, or close it). |
 | `conn.write(data) -> Bool` | Sends all of `data`. `false` if the connection is broken. |

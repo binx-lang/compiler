@@ -163,6 +163,11 @@ pub const DOCS: &[(&str, &str, &str)] = &[
         "Making a program safe, step by step: sandbox, servers it may call, secrets, traps, recorded behaviour",
         include_str!("../docs/security-guide.md"),
     ),
+    (
+        "server-limits",
+        "Servers that strangers can't fill: net.serve, tls.serve, net.Limits, http.Limits, why there are limits and how to raise them",
+        include_str!("../docs/server-limits.md"),
+    ),
 ];
 
 /// Longest tool output sent back, so a program printing in a loop can't

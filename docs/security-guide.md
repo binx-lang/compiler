@@ -418,6 +418,7 @@ It takes the same way as a [trap](#8-set-traps): the standard error output, and 
 - [ ] `binx audit` runs in CI.
 - [ ] Visitors reach it over HTTPS ([`http.serve_tls`](stdlib.md#tls-encrypted-connections), or a proxy in front).
 - [ ] Behind a proxy on the same computer, it listens on `127.0.0.1` only ([`http.serve_at`](stdlib.md#http-an-http11-server)), or on a Unix socket (`http.serve_unix`), so nobody goes around the proxy.
+- [ ] A server with a protocol of its own uses `net.serve` or `tls.serve`, which have [limits for strangers](server-limits.md), and not a loop around `accept()`.
 - [ ] It isn't built with `--unchecked`.
 
 ## What BinX can't do for you
@@ -428,7 +429,7 @@ No language makes a program impossible to hack, and one that says so shouldn't b
 - **It limits bad packages; it doesn't recognize them.** A package you allow to use files and the network can misuse the files and servers you gave it.
 - **The sandbox and strict network mode are for the whole program.** They don't tell one package from another; [permissions](packages.md#they-hold-while-the-program-runs-too) and [the behaviour list](#9-hold-it-to-what-it-does) do.
 - **Strict network mode is checked by BinX's library.** C code that was taken over could go around it. The sandbox stops it from reaching files and programs, but for the network, it's all or nothing: add a firewall too.
-- **It doesn't stop floods.** Put a proxy or a service made for it in front of a public site.
+- **It doesn't stop floods.** [Its limits](server-limits.md) stop one visitor from taking every place, and not thousands of computers together. Put a proxy or a service made for that in front of a public site.
 - **It can't protect a stolen password** or a laptop left open.
 
 ## Found a hole?
