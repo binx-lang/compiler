@@ -3439,6 +3439,32 @@ fn list_edit(name: &str, l: &mut Vec<V>, mut a: Vec<V>) -> Result<V, String> {
             _ => unreachable!("checked: a list or Bytes"),
         },
         "pop" => return Ok(l.pop().unwrap_or(V::None)),
+        _ if name.starts_with("push_int") || name.starts_with("set_int") => {
+            let Some(V::Int(number)) = a.pop() else {
+                unreachable!("checked: a number")
+            };
+            let (what, kind) = name.split_once('_').expect("push_ or set_");
+            let (width, big, _) = fixed_read(kind).expect("a width");
+            let bits = 8 * width as u32;
+            if what == "set" && (n < 0 || n > l.len() as i64 - width as i64) {
+                return Err(write_message(n, width, l.len()));
+            }
+            // Signed or not: what fits in that many bytes.
+            if width < 8 && !(-(1i64 << (bits - 1))..1i64 << bits).contains(&number) {
+                return Err(format!("{number} doesn't fit in {width} bytes"));
+            }
+            let mut bytes: Vec<V> = (0..width)
+                .map(|i| V::Int(number >> (8 * i) & 255))
+                .collect();
+            if big {
+                bytes.reverse();
+            }
+            if what == "push" {
+                l.extend(bytes);
+            } else {
+                l.splice(n as usize..n as usize + width, bytes);
+            }
+        }
         "insert" => {
             if n < 0 || n > l.len() as i64 {
                 return Err("no such position to insert at".into());
@@ -3826,6 +3852,16 @@ pub fn fixed_read(name: &str) -> Option<(usize, bool, bool)> {
         _ => return None,
     };
     Some((width, big, signed))
+}
+
+/// The same for writing them over the bytes of a list.
+fn write_message(at: i64, width: usize, len: usize) -> String {
+    let have = match len {
+        0 => "the list is empty".to_string(),
+        1 => "the list has 1 byte (index 0)".to_string(),
+        n => format!("the list has {n} bytes (indexes 0 to {})", n - 1),
+    };
+    format!("byte index out of bounds: writing {width} bytes from index {at}, but {have}")
 }
 
 /// Reading `width` bytes from `at` when they aren't all inside: the same

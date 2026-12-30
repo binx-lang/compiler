@@ -12,12 +12,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mbedtls/aes.h"
 #include "mbedtls/asn1write.h"
 #include "mbedtls/base64.h"
 #include "mbedtls/ecdsa.h"
 #include "mbedtls/ecp.h"
 #include "aead/aead.h"
 #include "x25519/x25519.h"
+#include "mbedtls/chacha20.h"
 #include "mbedtls/chachapoly.h"
 #include "mbedtls/constant_time.h"
 #include "mbedtls/gcm.h"
@@ -26,6 +28,7 @@
 #include "mbedtls/md5.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/pkcs5.h"
+#include "mbedtls/poly1305.h"
 #include "mbedtls/rsa.h"
 #include "mbedtls/sha1.h"
 #include "mbedtls/sha256.h"
@@ -766,6 +769,47 @@ void *bx_crypto_aead_seal(int64_t kind, const BxStr *key, const BxStr *nonce, co
     BxStr *s = bx_str_alloc(plain->len + 16);
     unsigned char *out = (unsigned char *)s->data;
     aead(kind, 0, key, nonce, aad, (const unsigned char *)plain->data, (size_t)plain->len, out, out + plain->len);
+    return s;
+}
+
+/*
+ * The parts that sealing is made of, for protocols that put them together in
+ * their own way (SSH, QUIC). The BinX side checks every length first.
+ */
+void *bx_crypto_aes_ctr(const BxStr *key, const BxStr *counter, const BxStr *data) {
+    BxStr *s = bx_str_alloc(data->len);
+    unsigned char at[16], left[16];
+    size_t used = 0;
+    memcpy(at, counter->data, 16);
+
+    mbedtls_aes_context c;
+    mbedtls_aes_init(&c);
+    int r = mbedtls_aes_setkey_enc(&c, (const unsigned char *)key->data, (unsigned)key->len * 8);
+    if (r == 0) {
+        r = mbedtls_aes_crypt_ctr(&c, (size_t)data->len, &used, at, left, (const unsigned char *)data->data,
+                                  (unsigned char *)s->data);
+    }
+    mbedtls_aes_free(&c);
+    mbedtls_platform_zeroize(left, sizeof left);
+    if (r != 0) bx_fatal("crypto: AES failed");
+    return s;
+}
+
+void *bx_crypto_chacha20(const BxStr *key, const BxStr *nonce, int64_t counter, const BxStr *data) {
+    BxStr *s = bx_str_alloc(data->len);
+    if (mbedtls_chacha20_crypt((const unsigned char *)key->data, (const unsigned char *)nonce->data, (uint32_t)counter,
+                               (size_t)data->len, (const unsigned char *)data->data, (unsigned char *)s->data) != 0) {
+        bx_fatal("crypto: ChaCha20 failed");
+    }
+    return s;
+}
+
+void *bx_crypto_poly1305(const BxStr *key, const BxStr *data) {
+    BxStr *s = bx_str_alloc(16);
+    if (mbedtls_poly1305_mac((const unsigned char *)key->data, (const unsigned char *)data->data, (size_t)data->len,
+                             (unsigned char *)s->data) != 0) {
+        bx_fatal("crypto: Poly1305 failed");
+    }
     return s;
 }
 

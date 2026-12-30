@@ -1,0 +1,175 @@
+// `x = f(x, ...)`, which every call of a `var fn` is too, moves the value into
+// the call: these are the cases where something else still needs it.
+
+type Out {
+  items: List[Int] = []
+  name: String = ""
+
+  var fn add(self, n: Int) {
+    self.items.push(n)
+  }
+
+  var fn both(self, a: Int, b: Int) {
+    self.add(a)
+    self.add(b)
+  }
+
+  var fn call(self, name: String, more: List[Int]) {
+    self.name = name
+    for n in more {
+      self.add(n)
+    }
+  }
+
+  // An answer besides the change.
+  var fn take(self) -> Int! {
+    self.items.pop() ?? return_nothing()?
+  }
+
+  var fn risky(self, n: Int) -> ! {
+    self.add(n)
+    if n > 2 {
+      return Failed("{n} is too much")
+    }
+    self.add(-n)
+  }
+
+  fn show(self) -> String {
+    var parts: List[String] = []
+    for n in self.items {
+      parts.push("{n}")
+    }
+    "{self.name}[{parts.join(" ")}]"
+  }
+}
+
+type Holder {
+  out: Out = Out()
+  title: String = "held"
+
+  var fn fill(self) {
+    self.out.call(self.title, self.out.items)
+    self.out.both(7, 8)
+  }
+}
+
+fn return_nothing() -> Int! {
+  return NotFound("nothing left")
+}
+
+fn longer(o: Out, by: Int) -> Out {
+  var mine = o
+  mine.add(by)
+  mine
+}
+
+fn joined(a: Out, b: Out) -> Out {
+  var mine = a
+  for n in b.items {
+    mine.add(n)
+  }
+  mine
+}
+
+fn count(o: Out) -> Int {
+  o.items.len()
+}
+
+fn text_after(s: String, more: String) -> String {
+  s + more
+}
+
+fn many(n: Int) -> Out {
+  var o = Out()
+  for i in 0..n {
+    o = longer(o, i)
+    if i == 1 {
+      continue
+    }
+    o.both(i, count(o))
+  }
+  o
+}
+
+fn stops(o: Out) -> Out! {
+  var mine = o
+  mine.risky(1)
+  mine.risky(5)
+  mine
+}
+
+fn main() {
+  // A copy from before keeps what it had.
+  var x = Out(name: "x")
+  x.add(1)
+  let before = x
+  x = longer(x, 2)
+  x.add(3)
+  print(before.show(), " ", x.show())
+
+  // The variable in another argument too, and inside one.
+  x = joined(x, x)
+  print(x.show())
+  x = longer(x, count(x))
+  x = longer(x, x.items.len())
+  x.add(x.items[0] + count(x))
+  print(x.show())
+  x.call(x.name + "!", x.items.slice(0, 2))
+  print(x.show())
+  x.call(before.name, before.items)
+  print(x.show(), " ", before.show())
+
+  // A function value has its own copy.
+  let look = fn() => x.show()
+  x.add(100)
+  print(look() == x.show(), " ", x.items.len())
+
+  // In a field, and in a list.
+  var h = Holder()
+  h.out.add(4)
+  let kept = h
+  h.fill()
+  print(h.out.show(), " ", kept.out.show())
+  var all = [Out(name: "a"), Out(name: "b")]
+  let first = all[0]
+  all[0] = longer(all[0], 9)
+  all[1] = joined(all[1], all[0])
+  print(all[0].show(), all[1].show(), first.show())
+
+  // Answers and failures: the change stays.
+  var y = Out(name: "y")
+  y.both(10, 20)
+  let one = y.take() catch _ { -1 }
+  print(one, " ", y.show())
+  let two = y.take() catch _ { -1 }
+  let three = y.take() catch _ { -1 }
+  print(two, " ", three, " ", y.show())
+  y.risky(2) catch e { print(e.message) }
+  y.risky(3) catch e { print(e.message) }
+  print(y.show())
+  let given = stops(y) catch e {
+    print(e.message)
+    y
+  }
+  print(given.show())
+
+  print(many(4).show())
+  var s = "a"
+  let t = s
+  for i in 0..3 {
+    s = text_after(s, "{i}")
+    s = text_after(s, s)
+  }
+  print(s, " ", t)
+
+  // Bytes and texts that are copied into a list where they are.
+  var b: List[Byte] = []
+  b.append("Montr\u{e9}al".to_bytes())
+  b.append(s.slice(0, 2).to_bytes())
+  b.append(x.name.to_bytes())
+  b.append("".to_bytes())
+  let raw = b.to_bytes()
+  b.append(raw)
+  b.append(b.to_bytes())
+  print(b.len(), " ", b.to_bytes().to_string() ?? "?")
+}

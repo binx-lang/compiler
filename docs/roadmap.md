@@ -7,8 +7,8 @@ What's being built, what comes next, and what comes later. Finished work moves t
 What the days go to, right now.
 
 - **The first release** (Tools): BinX 0.1.0 comes out in January 2027. From then on, code that compiles [keeps compiling](stability.md).
-- **kubernetes** (Packages): programs that start, watch and repair what runs in a Kubernetes cluster.
 - **mongodb** (Packages): the MongoDB database, with documents that fill your own types.
+- **ssh** (Packages): run commands and copy files on another machine.
 
 ## Next
 
@@ -18,7 +18,6 @@ Decided, and roughly in this order within each subject.
 - **HTTP/3** (Web): faster on phones and bad networks, on a `quic` package. The messages it travels on ([UDP](stdlib.md)) are here already.
 - **Unix sockets** (Web): talk to programs on the same machine, such as Docker.
 - **Native apps** (Packages): windows, buttons, forms and drawing, with the system's own controls. macOS and Linux first.
-- **ssh** (Packages): run commands and copy files on another machine.
 - **More databases** (Packages): SQL Server and Cassandra.
 - **More services** (Packages): Docker, Azure, Vault and LDAP.
 - **pdf** (Packages): make invoices, tickets and reports.

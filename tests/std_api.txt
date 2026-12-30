@@ -75,6 +75,9 @@ fn crypto.chacha20_poly1305_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: By
 fn crypto.chacha20_poly1305_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
 fn crypto.xchacha20_poly1305_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes
 fn crypto.xchacha20_poly1305_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes?
+fn crypto.aes_ctr(key: Bytes, counter: Bytes, data: Bytes) -> Bytes
+fn crypto.chacha20(key: Bytes, nonce: Bytes, counter: Int, data: Bytes) -> Bytes
+fn crypto.poly1305(key: Bytes, data: Bytes) -> Bytes
 fn crypto.x25519_public_key(private_key: Bytes) -> Bytes
 fn crypto.x25519_shared(private_key: Bytes, public_key: Bytes) -> Bytes!
 fn crypto.hkdf(hash: Hash, secret: Bytes, salt: Bytes, info: Bytes, len: Int) -> Bytes

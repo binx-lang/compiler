@@ -12,6 +12,19 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Fixed: a socket closed at the very moment another process was about to read from it.** The system could give its number to a new socket in between, and the reader took a message that was meant for that one. It needed a coincidence of nanoseconds; now whoever closes waits until nobody uses the number. The same for writing, accepting, TLS and the input of a command.
 - **Fixed: a program that had every file number in use could end by itself**, with "cannot create epoll" or "cannot start a timer": when it was quicker than BinX's own start, and on Linux when it slept for the first time. BinX now makes what it needs before the program begins.
 
+### Repaired
+
+- **A process waiting on a socket could be forgotten.** When several processes wait on one socket (receivers of one UDP port, or acceptors of one listener), one that was about to wait and saw something arrive could take another one's place off the list, and nobody woke that other one again, not even when the socket closed. Very rare in a normal program; the full tests under ThreadSanitizer found it.
+
+### Faster programs
+
+- **Functions that change a value cost less to call.** `out.add(n)` of a `var fn`, and `x = change(x)`, used to count the value up and down again around every call; now it moves into the call. Writing a document for MongoDB, which is mostly such calls, went from 1,325 to 692 nanoseconds on an Apple M1.
+- **`out.append(text.to_bytes())` copies the text from where it is**, without a step in between.
+
+### Bytes
+
+- **Whole numbers into a `List[Byte]`, 2, 4 or 8 bytes at once** ([docs](docs/language.md#many-bytes-listbyte)): `out.push_int32_be(n)` at the end, `out.set_int32_be(at, n)` over what's there, in both byte orders. For file formats and messages to servers, which used to go in one byte at a time.
+
 ### The docs
 
 - **A shorter roadmap:** [what's being built, what's next and what comes later](docs/roadmap.md), one line each, apart from what's already here.
@@ -23,6 +36,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **HTTPS and `crypto.aes256_gcm_seal` encrypt up to 5 times faster** ([docs](docs/stdlib.md#encrypting), [how](runtime/aead/README.md)): AES-GCM and ChaCha20-Poly1305 use what the processor has, with BoringSSL's assembler. On an Apple M1, 64 KB sealed with AES-256-GCM goes from 1.1 GB a second to 5.7.
 - **HTTPS connections begin faster**: X25519, the key exchange, with [s2n-bignum](runtime/x25519/README.md), whose arithmetic is proven correct by a computer.
+- **The parts of a seal, for protocols with a way of their own** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes)): `crypto.aes_ctr`, `crypto.chacha20` and `crypto.poly1305`, which SSH and HTTP/3 are built on.
 - **New in `crypto`** ([docs](docs/stdlib.md#crypto-hashing-macs-and-secure-random-bytes)): `aes128_gcm_seal`, `chacha20_poly1305_seal` and `xchacha20_poly1305_seal`, each with its `_open`; `x25519_public_key` and `x25519_shared`; `hkdf`, `hkdf_extract` and `hkdf_expand`.
 
 ### Faster signatures

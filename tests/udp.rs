@@ -809,3 +809,96 @@ fn a_closed_socket_gets_nothing_of_the_next_one() {
         "0 messages of another socket\n"
     );
 }
+
+/// Eight processes receive from one socket. One that was about to wait, and saw
+/// a message come in, takes itself back; it used to take back whoever stood in
+/// its place by then, and that one was never woken again. The runtime is built
+/// with that moment stretched, or it would take thousands of rounds to hit:
+/// so, without the repair, one of the first forty lost somebody.
+#[test]
+#[cfg(unix)]
+fn a_receiver_never_takes_another_ones_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new("place");
+    let cc = d.0.join("cc");
+    let real = std::env::var("CC").ok().filter(|c| !c.trim().is_empty());
+    let real = real.unwrap_or_else(|| "cc".to_string());
+    fs::write(
+        &cc,
+        format!("#!/bin/sh\nexec {real} -DBX_STRETCH_WAITS \"$@\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        d.0.join("place.bx"),
+        r#"import net
+import time
+
+fn receiver(s: net.Udp, done: Channel[Bool]) {
+  while true {
+    match s.receive() {
+      some(_p) -> {}
+      none -> {
+        done.send(true)
+        return
+      }
+    }
+  }
+}
+
+fn sender(port: Int) {
+  let c = net.udp_connect("127.0.0.1", port) catch _e {
+    return
+  }
+  for _ in 0..20 {
+    c.send("Laval".to_bytes()) catch _e {}
+    c.send("Laval".to_bytes()) catch _e {}
+    time.sleep(1)
+  }
+  c.close()
+}
+
+fn heard_by() -> Int! {
+  let s = net.udp_on("127.0.0.1", 0)?
+  let done: Channel[Bool] = channel(8)
+  for _ in 0..8 {
+    spawn receiver(s, done)
+  }
+  for _ in 0..4 {
+    spawn sender(s.port)
+  }
+  time.sleep(30)
+  s.close()
+  for heard in 0..8 {
+    match done.receive_within(5_000) {
+      Message(_v) -> {}
+      TimedOut, Closed -> return heard
+    }
+  }
+  8
+}
+
+fn main() -> ! {
+  for i in 0..150 {
+    let heard = heard_by()?
+    if heard != 8 {
+      print("round {i}: {heard} of 8 heard that the socket closed")
+      return
+    }
+  }
+  print("everybody heard it")
+}
+"#,
+    )
+    .unwrap();
+    let home = d.0.join("home");
+    let o = binx(
+        &d.0,
+        &["run", "place.bx"],
+        &[
+            ("CC", cc.to_str().unwrap()),
+            ("BINX_HOME", home.to_str().unwrap()),
+        ],
+    );
+    assert!(text(&o).ends_with("everybody heard it\n"), "{}", text(&o));
+}

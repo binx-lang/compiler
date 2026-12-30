@@ -38,6 +38,8 @@ fn main() -> ! {
 | PostgreSQL | `binx add github.com/binx-packages/postgres` ([its page](https://github.com/binx-packages/postgres)) |
 | MySQL, MariaDB | `binx add github.com/binx-packages/mysql` ([its page](https://github.com/binx-packages/mysql)) |
 
+MongoDB keeps documents instead of tables, so it has functions in place of SQL: `binx add github.com/binx-packages/mongodb` ([its page](https://github.com/binx-packages/mongodb)).
+
 
 ## Rows that fill a type
 

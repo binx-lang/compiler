@@ -702,9 +702,29 @@ fn main() {
 
 - **What you read is an `Int`**, 0 to 255: `row[0] + row[1]` is 295. There's no `Byte` outside a list.
 - **What you store must fit in a byte.** `row[0] = 300` doesn't compile, and a number only known while the program runs stops it: `300 doesn't fit in a byte (0 to 255)`. To keep the lowest 8 bits of any number, write `n & 255`, which needs no check.
-- It has every [list tool](#the-list-tools), and three more: `xs.append(...)` takes `Bytes` as well as a list, `xs.to_bytes()` gives `Bytes`, to write to a file or send, and `b.to_list()` makes a `List[Byte]` from `Bytes`.
+- It has every [list tool](#the-list-tools), and more: `xs.append(...)` takes `Bytes` as well as a list, `xs.to_bytes()` gives `Bytes`, to write to a file or send, and `b.to_list()` makes a `List[Byte]` from `Bytes`.
+- **Whole numbers go in as 2, 4 or 8 bytes at once**, for a file format or a message to a server: `xs.push_int16_be(n)`, `push_int32_be`, `push_int64_be` at the end, most significant byte first, and `push_int16_le`, `push_int32_le`, `push_int64_le` the other way around. `xs.set_int32_be(at, n)`, and the same six names with `set`, write over the bytes from position `at`. `Bytes` read them back with [`int32_be(at)`](#bytes) and the others. A number may be signed or not, so -1 and 4294967295 give the same four bytes; one that fits in neither way stops the program: `5000000000 doesn't fit in 4 bytes`.
 - Literals and `List.filled` make one where a `List[Byte]` is expected; without that, `[1, 2]` is a `List[Int]`.
 - JSON has no bytes: `base64.encode(xs.to_bytes())` makes text of them.
+
+A message that begins with its own length, which is only known at the end:
+
+```binx
+fn message(kind: Int, text: String) -> Bytes {
+  var out: List[Byte] = []
+  out.push_int32_be(0)                         // room for the length
+  out.push_int16_be(kind)
+  out.append(text.to_bytes())
+  out.set_int32_be(0, out.len())
+  out.to_bytes()
+}
+
+fn main() {
+  let m = message(300, "Bonjour")
+  print(m.hex())                               // 0000000d012c426f6e6a6f7572
+  print(m.int32_be(0), " ", m.uint16_be(4))    // 13 300
+}
+```
 
 **How fast?** On an Apple M1, building 48 million bytes with `push` takes 19 ms, and 20 for Rust's `Vec<u8>`; the same bytes in a `List[Int]` take 8 times the memory.
 
