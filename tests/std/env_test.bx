@@ -1,0 +1,59 @@
+// The parts of `env` that its other tests don't reach.
+
+import env
+import fs
+
+type Settings {
+  rate: Float
+  price: Decimal
+  open: Bool
+  note: String = ""
+  closed: Bool = true
+}
+
+private fn give(rate: String, price: String, open: String) -> ! {
+  env.set("RATE", rate)
+  env.set("PRICE", price)
+  env.set("OPEN", open)
+}
+
+fn test_every_kind_of_setting() -> ! {
+  give("0.25", "19.90", "yes")
+  env.set("NOTE", "a\u{1}b\u{1f}c\t\"d\"")
+  env.set("CLOSED", "Off")
+  let s = env.settings(Settings)
+  assert_eq(s.rate, 0.25)
+  assert_eq("{s.price}", "19.90")
+  assert_eq(s.open, true)
+  assert_eq(s.closed, false)
+  assert_eq(s.note, "a\u{1}b\u{1f}c\t\"d\"")
+}
+
+fn test_what_a_setting_must_be() -> ! {
+  give("fast", "cheap", "maybe")
+  match env.settings(Settings) {
+    ok(_) -> panic("taken")
+    err(e) -> {
+      for word in ["must be a number", "must be a decimal number, like 19.90", "must be true or false"] {
+        assert(e.message.contains(word), "{word}: {e.message}")
+      }
+    }
+  }
+}
+
+fn test_a_name_that_no_variable_can_have() -> ! {
+  match env.set("A=B", "1") {
+    ok -> panic("taken")
+    err(_) -> {}
+  }
+  match env.set("", "1") {
+    ok -> panic("taken")
+    err(_) -> {}
+  }
+  let file = "{fs.temp_dir()}/zero.env"
+  fs.write(file, "GOOD=1\nBA\u{0}D=1\n")
+  match env.load_file(file) {
+    ok -> panic("taken")
+    err(e) -> assert(e.message.contains("line 2"), e.message)
+  }
+}

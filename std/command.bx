@@ -356,7 +356,6 @@ private fn write_all(cid: Int, data: Bytes) -> Int {
       return if off >= 0 { 1 } else if off == -1 { -1 } else { 0 }
     }
   }
-  0
 }
 
 // Reads one of its outputs to the end, and sends all of it. Past the limit it kills the

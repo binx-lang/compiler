@@ -1,0 +1,191 @@
+// The parts of `http` that its other tests don't reach, without a network.
+
+import fs
+import http
+import process
+
+// ================================================================ what was sent
+
+private fn form(fields: String) -> http.Request {
+  http.incoming("POST", "/").with_body(fields, "application/x-www-form-urlencoded")
+}
+
+private fn sent_with_files(body: String) -> http.Request {
+  http.incoming("POST", "/").with_body(body, "multipart/form-data; x; boundary=cut")
+}
+
+private fn a_file(name: String, data: String) -> String {
+  "--cut\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"a.bin\"\r\n\r\n{data}\r\n"
+}
+
+private fn a_field(name: String, value: String) -> String {
+  "--cut\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+}
+
+fn test_the_names_that_were_sent() {
+  assert_eq(http.incoming("GET", "/?page=2&city=Laval&page=3").query_names(), ["page", "city"])
+  assert_eq(form("city=Laval&open=1").form_names(), ["city", "open"])
+  assert_eq(sent_with_files(a_field("city", "Laval") + a_file("photo", "x") + "--cut--").form_names(), ["city"])
+  assert_eq(http.incoming("POST", "/").with_body("city=Laval", "text/plain").form_names(), [])
+  assert_eq(http.incoming("POST", "/").with_body("city=Laval", "text/plain").form("city").text(), none)
+}
+
+type Place {
+  city: String
+  people: Int
+}
+
+fn test_a_type_from_a_form_with_files() -> ! {
+  let sent = a_field("city", "Laval") + a_field("people", "438366") + "--cut--"
+  let p: Place = sent_with_files(sent).validated()
+  assert_eq(p.city, "Laval")
+  assert_eq(p.people, 438366)
+}
+
+fn test_forms_cut_short_give_what_is_whole() {
+  assert_eq(sent_with_files("nothing here").form_names(), [])
+  assert_eq(sent_with_files(a_field("a", "1") + "--cut").form_names(), ["a"])
+  assert_eq(sent_with_files(a_field("a", "1") + "--cut\r\nContent-Disposition: form-data").form_names(), ["a"])
+  assert_eq(sent_with_files(a_field("a", "1") + "--cut\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\nno end").form_names(), ["a"])
+  let no_boundary = http.incoming("POST", "/").with_body(a_field("a", "1"), "multipart/form-data")
+  assert_eq(no_boundary.form_names(), [])
+  // A name with a quote in it, and a setting without a value.
+  let odd = "--cut\r\nContent-Disposition: form-data; alone; name=\"a\\\"b\"\r\n\r\n1\r\n--cut--"
+  assert_eq(sent_with_files(odd).form_names(), ["a\"b"])
+}
+
+fn test_what_a_file_really_is() -> ! {
+  let kinds = [
+    ["GIF89a..", "gif"], ["RIFF1234WEBP", "webp"], ["1234ftypavif", "avif"], ["1234ftypisom", "mp4"],
+    ["%PDF-1.7", "pdf"], ["PK\u{3}\u{4}....", "zip"], ["ID3....", "mp3"], ["Laval", ""], ["", ""], ["PK", ""]
+  ]
+  for k in kinds {
+    let up = sent_with_files(a_file("f", k[0]) + "--cut--").file("f") ?? panic("no file")
+    assert_eq("{k[0]}: {up.extension()}", "{k[0]}: {k[1]}")
+  }
+  // These begin with bytes that no text has.
+  let raw = [[255, 216, 255, 0], [137, 80, 78, 71, 13, 10, 26, 10], [31, 139, 8]]
+  let names = ["jpg", "png", "gz"]
+  for i in 0..raw.len() {
+    let up = http.Upload("f", "a", "", Bytes.from_list(raw[i]) ?? "".to_bytes())
+    assert_eq(up.extension(), names[i])
+  }
+}
+
+fn test_keeping_a_file() -> ! {
+  let up = sent_with_files(a_file("f", "%PDF-1.7 Laval") + "--cut--").file("f") ?? panic("no file")
+  assert_eq(up.size(), 14)
+  let dir = fs.temp_dir()
+  up.save("{dir}/mine.pdf")
+  assert_eq(fs.read("{dir}/mine.pdf"), "%PDF-1.7 Laval")
+  let name = up.store("{dir}/new/folder")
+  assert_eq(name.len(), 44)
+  assert(name.ends_with(".pdf"), name)
+  assert_eq(fs.read("{dir}/new/folder/{name}"), "%PDF-1.7 Laval")
+  let plain = http.Upload("f", "a", "", "Laval".to_bytes()).store(dir)
+  assert_eq(plain.len(), 40)
+}
+
+fn test_an_address_whose_host_makes_no_sense() {
+  let u = http.incoming("GET", "/a?b=1").with_header("Host", "x y").url()
+  assert_eq(u.host, "")
+  assert_eq(u.port, 80)
+  assert_eq(u.path, "/a")
+  match http.incoming("GET", "/").tls() {
+    some(_) -> panic("encrypted")
+    none -> {}
+  }
+}
+
+// ================================================================ answers
+
+fn test_a_bad_answer_as_a_failure() {
+  let codes = [400, 401, 403, 404, 409, 422, 500, 418]
+  let kinds = ["Invalid", "Unauthorized", "Forbidden", "NotFound", "Conflict", "Invalid", "Unavailable", "other"]
+  for i in 0..codes.len() {
+    let kind = match http.text("no").status(codes[i]).or_fail() {
+      ok(_) -> "ok"
+      err(Invalid) -> "Invalid"
+      err(Unauthorized) -> "Unauthorized"
+      err(Forbidden) -> "Forbidden"
+      err(NotFound) -> "NotFound"
+      err(Conflict) -> "Conflict"
+      err(Unavailable) -> "Unavailable"
+      err(_) -> "other"
+    }
+    assert_eq("{codes[i]} {kind}", "{codes[i]} {kinds[i]}")
+  }
+}
+
+fn test_cookies_with_every_setting() {
+  let c = http.Cookie(name: "a", value: "1", domain: "example.com;x", same_site: http.Strict)
+  assert_eq(c.encode_cookie(), "a=1; Path=/; Domain=example.com%3Bx; Secure; HttpOnly; SameSite=Strict")
+}
+
+// ================================================================ routes
+
+private fn fine(_req: http.Request) -> http.Response! {
+  http.text("fine")
+}
+
+private fn no(_req: http.Request) -> http.Response! {
+  Conflict("already there")
+}
+
+fn test_the_other_methods() {
+  let app = http.routes().put('/a', fine).patch('/a', fine).post('/a', no)
+  assert_eq(app.answer(http.incoming("PUT", "/a")).code, 200)
+  assert_eq(app.answer(http.incoming("PATCH", "/a")).code, 200)
+  assert_eq(app.answer(http.incoming("POST", "/a")).code, 409)
+  assert_eq(app.answer(http.incoming("GET", "/b")).code, 404)
+  assert_eq(http.routes().answer(http.incoming("GET", "/")).code, 404)
+}
+
+private fn stamped(req: http.Request, next: fn(http.Request) -> http.Response!) -> http.Response! {
+  let r = next(req)
+  r.with_header("X-Stamp", "yes")
+}
+
+fn test_a_group_in_a_group_keeps_its_steps() {
+  let inner = http.routes().get('/', fine).around(stamped)
+  let app = http.routes().group("/admin", http.routes().group("/orders", inner))
+  let r = app.answer(http.incoming("GET", "/admin/orders"))
+  assert_eq(r.code, 200)
+  assert_eq(r.header_of("X-Stamp"), "yes")
+}
+
+// ================================================================ pretending to be a server
+
+fn test_patterns() {
+  assert(http.matches("a*b*c", "a-1-b-2-c"))
+  assert(http.matches("a*b*c", "abc"))
+  assert(not http.matches("a*b*c", "a-1-c"))
+  assert(not http.matches("a*b*c", "a-b-"))
+  assert(not http.matches("x*", "a"))
+  assert(http.matches("a", "a"))
+}
+
+fn test_an_address_without_its_beginning() -> ! {
+  http.fake({"example.com/*": http.text("hello")})
+  assert_eq(http.get("http://example.com/a").body, "hello")
+  match http.get("http://other.example/") {
+    ok(_) -> panic("answered")
+    err(e) -> assert_eq(e.message, "http.fake has no response for GET http://other.example/")
+  }
+}
+
+fn test_a_trace_goes_along_with_its_state() -> ! {
+  http.fake_with(fn(s) => http.text((s.headers["tracestate"] ?? "none") + " " + (s.headers["baggage"] ?? "none")))
+  process.put("trace.id", "0af7651916cd43dd8448eb211c80319c")
+  process.put("trace.state", "a=1")
+  process.put("trace.baggage", "city=Laval")
+  assert_eq(http.get("http://example.com/").body, "a=1 city=Laval")
+}
+
+fn test_the_older_name_of_encode() {
+  assert_eq(http.url_encode("a b"), "a%20b")
+}
+
+fn test_an_address_from_another_address() {
+  assert_eq(http.resolve("https://a.example/x/y", "//b.example/z"), "https://b.example/z")
+}

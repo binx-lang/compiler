@@ -1,8 +1,8 @@
 # Every push and pull request runs BinX's whole test suite on both systems
 # it supports, measuring which lines of the compiler and of its C runtime
 # the tests run. A pull request can be merged only when both pass and
-# coverage hasn't dropped below ci/coverage-floor and
-# ci/coverage-floor-runtime (see CONTRIBUTING.md).
+# coverage hasn't dropped below ci/coverage-floor,
+# ci/coverage-floor-runtime and ci/coverage-floor-std (see CONTRIBUTING.md).
 name: tests
 
 on:
@@ -75,6 +75,19 @@ jobs:
         with:
           name: coverage-linux-x86
           path: target/coverage/linux-x86.lcov
+
+  # The lines of the standard library (std/*.bx) that the tests run.
+  std:
+    name: Standard library's coverage
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y clang
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: ulimit -n "$(ulimit -Hn)" && ci/std-coverage.sh target/std-coverage/linux.lcov
+      - run: ci/coverage-check.py --std target/std-coverage/linux.lcov
 
   # The website's playground runs the compiler as WebAssembly, built from
   # the same source files: it must build, run a program and complete code.

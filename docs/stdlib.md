@@ -669,7 +669,7 @@ fn main() {
 | `tls.upgrade_using(tcp, host, settings, deadline) -> tls.Conn!` | `upgrade` with settings; `deadline` is a `time.now_ms()` moment. |
 | `tls.listen_clients(port, cert, key, client_ca) -> tls.Listener!` | A server that **requires** each client's certificate, signed by an authority in `client_ca`. A client without one, or with one from another authority, is refused during the handshake. |
 | `tls.listen_using(port, cert, key, client_ca, protocols) -> tls.Listener!` | Every server option at once: client certificates required (as `listen_clients`) unless `client_ca` is `""`, and ALPN (as `listen_alpn`) unless `protocols` is `[]`. gRPC with mTLS needs both: `tls.listen_using(443, cert, key, "certs/clients-ca.pem", ["h2"])`. |
-| `c.peer_certificate() -> tls.Certificate?` | The other side's certificate in full: `subject`, `issuer`, `serial`, `fingerprint` (its SHA-256), `valid_from` and `valid_until`. `none` when it showed none. |
+| `c.peer_certificate() -> tls.Certificate?` | The other side's certificate in full: `subject`, `issuer`, `serial`, `fingerprint` (its SHA-256), `valid_from` and `valid_until` (a certificate that never ends says the year 9999: here that is the last moment a `time.Time` holds, in 2262). `none` when it showed none. |
 | `c.version()`, `c.cipher()` | `"TLS 1.3"` or `"TLS 1.2"`, and how it's encrypted. `""` before the handshake. |
 | `c.server_name() -> String` | On a server: the name of the site the client asked for (SNI). |
 | `c.fingerprint() -> String` | On a server: the client's [JA4 fingerprint](web.md#who-is-asking), which tells which program it is. |

@@ -94,11 +94,13 @@ pub fn generate(
     acts: &str,
     owners: &HashMap<String, i64>,
     coverage: Option<&mut Vec<usize>>,
+    std_coverage: bool,
 ) -> String {
     let want_cov = coverage.is_some();
     let mut g = Gen {
         cov: want_cov.then(Vec::new),
         cov_here: false,
+        cov_std: std_coverage,
         chk,
         no_preempt,
         owner_checks,
@@ -378,11 +380,16 @@ pub fn generate(
     // `binx test --coverage`: one byte per counted statement, written out by
     // the runtime at exit (runtime/runtime.c, bx_cov_init).
     let cov = g.cov.take().unwrap_or_default();
+    // The standard library's lines are counted in a file that every run of
+    // the program shares: whole pages, which the file takes the place of.
+    let (align, room, into) = match std_coverage {
+        true => (14, cov.len().max(1).next_multiple_of(1 << 14), COV_INTO),
+        false => (3, cov.len().max(1), ""),
+    };
     let _ = writeln!(
         data,
-        ".p2align 3\n.globl _bx_cov_len\n_bx_cov_len:\n    .quad {}\n.section __DATA,__data\n.globl _bx_cov\n_bx_cov:\n    .space {}",
+        ".globl _bx_cov_into\n_bx_cov_into:\n    .asciz \"{into}\"\n.p2align 3\n.globl _bx_cov_len\n_bx_cov_len:\n    .quad {}\n.section __DATA,__data\n.p2align {align}\n.globl _bx_cov\n_bx_cov:\n    .space {room}",
         cov.len(),
-        cov.len().max(1)
     );
     if let Some(out) = coverage {
         *out = cov;
@@ -396,6 +403,10 @@ pub fn generate(
     }
     text + "\n" + &data
 }
+
+/// Where the path of that file goes: its name comes from the lines that are
+/// counted, known when the code is written (`std_coverage` in main.rs).
+pub const COV_INTO: &str = "bx-cov-into";
 
 /// From how many numbers, and texts, a `match` finds its arm (`find_arm`)
 /// instead of asking each in turn: measured where both take as long.
@@ -428,6 +439,8 @@ struct Gen<'a> {
     /// The function being generated is your code (not the standard library),
     /// so its statements are counted.
     cov_here: bool,
+    /// It's the standard library whose statements are counted.
+    cov_std: bool,
     chk: &'a Checked,
     sm: &'a SourceMap,
     strings: Vec<String>,
@@ -2100,7 +2113,7 @@ impl<'a> Gen<'a> {
         // off, in this function only.
         self.checks = std || !(self.unchecked || f.unchecked("overflow"));
         self.bounds = std || !(self.unchecked || f.unchecked("bounds"));
-        self.cov_here = self.cov.is_some() && !self.std_modules.iter().any(|m| *m == f.module);
+        self.cov_here = self.cov.is_some() && std == self.cov_std;
         self.body.clear();
         self.scopes = vec![HashMap::new()];
         self.slots.clear();

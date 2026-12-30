@@ -187,7 +187,6 @@ type Socket {
         }
       }
     }
-    none
   }
 
   // `receive`, for text: the next text message. A binary one ends the

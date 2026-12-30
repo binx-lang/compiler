@@ -1,0 +1,56 @@
+// The parts of `url` that the web tests don't reach.
+
+import http
+import url
+
+fn test_every_kind_of_value() {
+  let req = http.incoming("GET", "/?price=19.90&share=%200.25%20&page=x&tag=a&tag=b&empty=")
+  assert_eq("{req.query("price").decimal() ?? 0.00}", "19.90")
+  assert_eq(req.query("share").float() ?? 0.0, 0.25)
+  assert_eq(req.query("page").float(), none)
+  assert_eq(req.query("page").decimal(), none)
+  assert_eq(req.query("tag").list(), ["a", "b"])
+  assert_eq(req.query("empty").sent(), true)
+  assert_eq(req.query("nothing").sent(), false)
+  assert_eq(req.query("nothing").list(), [])
+}
+
+fn test_yes_and_no() {
+  let yes = http.incoming("GET", "/?a=1&b=true&c=ON&d=yes")
+  for name in ["a", "b", "c", "d"] {
+    assert_eq(yes.query(name).bool(), true)
+  }
+  let no = http.incoming("GET", "/?a=0&b=False&c=off&d=no")
+  for name in ["a", "b", "c", "d"] {
+    assert_eq(no.query(name).bool(), false)
+  }
+  assert_eq(http.incoming("GET", "/?a=maybe").query("a").bool(), none)
+}
+
+fn test_a_list_of_what_is_sent_once() {
+  let req = http.incoming("GET", "/").with_header("Cookie", "theme=dark")
+  assert_eq(req.cookie("theme").list(), ["dark"])
+  assert_eq(req.cookie("other").list(), [])
+}
+
+fn test_pairs() {
+  let pairs = url.pairs_in("page=2&city=Trois-Rivi%C3%A8res&x")
+  assert_eq(pairs, [url.Pair("page", "2"), url.Pair("city", "Trois-Rivières"), url.Pair("x", "")])
+  assert_eq(url.pairs_in(""), [])
+}
+
+fn test_each_kind_of_address_has_its_port() -> ! {
+  for pair in [["https", "443"], ["http", "80"], ["wss", "443"], ["ws", "80"], ["ftp", "21"], ["redis", "0"]] {
+    let u = url.parse("{pair[0]}://example.com/a")
+    assert_eq("{pair[0]} {u.port}", "{pair[0]} {pair[1]}")
+  }
+}
+
+fn test_a_host_with_odd_characters_is_refused() {
+  for host in ["ex ample.com", "a<b", "a\\b.com", "a%41.com"] {
+    match url.parse("http://{host}/") {
+      err(Invalid) -> {}
+      _ -> panic("{host} was taken")
+    }
+  }
+}

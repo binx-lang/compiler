@@ -1,0 +1,184 @@
+// The parts of `sqlite` that its other tests don't reach.
+
+import fs
+import process
+import sqlite
+import time
+
+private fn why(got: Int!) -> String {
+  match got {
+    ok(_) -> "ok"
+    err(NotFound) -> "NotFound"
+    err(Invalid) -> "Invalid"
+    err(Conflict) -> "Conflict"
+    err(Forbidden) -> "Forbidden"
+    err(Unavailable) -> "Unavailable"
+    err(e) -> e.message
+  }
+}
+
+type Reading {
+  a: Int
+  b: Float
+  c: Decimal
+  d: String
+}
+
+// SQLite keeps whatever was stored: a column can hold another kind than its type says.
+fn test_numbers_kept_as_something_else() -> ! {
+  let db = sqlite.open(":memory:")
+  let whole: Reading = db.one("select 3.0 as a, 7 as b, 5 as c, 2.5 as d")
+  assert_eq(whole, Reading(3, 7.0, 5.00, "2.5"))
+  let texts: Reading = db.one("select ' 3 ' as a, '7.5' as b, 5.25 as c, 9 as d")
+  assert_eq(texts, Reading(3, 7.5, 5.25, "9"))
+}
+
+type Whole {
+  a: Int
+}
+
+type Moment {
+  at: time.Time
+}
+
+private fn whole(db: sqlite.Conn, kind: String) -> String {
+  let got: Whole! = match kind {
+    "real" -> db.one("select 3.5 as a")
+    "bytes" -> db.one("select x'ff00' as a")
+    "text" -> db.one("select 'Laval' as a")
+    _ -> db.one("select null as a")
+  }
+  match got {
+    ok(_) -> "ok"
+    err(e) -> e.message
+  }
+}
+
+fn test_what_cant_be_read_is_named_not_shown() -> ! {
+  let db = sqlite.open(":memory:")
+  assert_eq(whole(db, "real"), "sqlite: column \"a\" holds a number that can't be read as an Int, for Whole.a")
+  assert_eq(whole(db, "bytes"), "sqlite: column \"a\" holds bytes that can't be read as an Int, for Whole.a")
+  assert_eq(whole(db, "text"), "sqlite: column \"a\" holds text that can't be read as an Int, for Whole.a")
+  assert(whole(db, "null").contains("is empty (NULL)"), whole(db, "null"))
+  let at: Moment! = db.one("select 2.5 as at")
+  match at {
+    ok(_) -> panic("read")
+    err(e) -> assert(e.message.contains("holds a number that can't be read as"), e.message)
+  }
+}
+
+fn test_every_kind_of_refusal() -> ! {
+  let db = sqlite.open("{fs.temp_dir()}/kinds.db")
+  db.run("create table t (id integer primary key, name text not null unique)")
+  assert_eq(why(db.exec("insert into t (id, name) values ('Laval', 'a')")), "Invalid")
+  assert_eq(why(db.exec("select zeroblob(2000000000)")), "Invalid")
+  db.exec("pragma max_page_count = 3")
+  assert_eq(why(db.exec("insert into t (name) values (hex(randomblob(20000)))")), "Unavailable")
+}
+
+fn test_settings_in_the_address() -> ! {
+  let dir = fs.temp_dir()
+  let db = sqlite.open("{dir}/a.db?foreign_keys=true&statement_cache=0")
+  assert_eq(why(db.exec("select 1")), "ok")
+  for wrong in ["statement_cache=-1", "statement_cache=10001", "statement_cache=x", "foreign_keys=1", "mode=x"] {
+    match sqlite.open("{dir}/a.db?{wrong}") {
+      ok(_) -> panic("{wrong} was taken")
+      err(Invalid) -> {}
+      err(e) -> panic(e.message)
+    }
+  }
+}
+
+fn test_the_pieces_that_a_package_builds_on() -> ! {
+  let db = sqlite.open(":memory:")
+  let ran = db.execute("select ? as a", [sqlite.Integer(5)])
+  assert_eq(ran.rows.len(), 1)
+  assert_eq(db.one_block("select ? as a", ["Laval"]).len(), 1)
+  let st = db.prepare("select ? as a")
+  assert_eq(st.blocks(["Laval"]).len(), 1)
+  assert_eq(st.blocks_with([sqlite.Real(2.5)]).len(), 1)
+}
+
+// ================================================================ the pool
+
+fn test_a_copy_that_fails_gives_its_connection_back() -> ! {
+  let dir = fs.temp_dir()
+  let db = sqlite.pool("{dir}/a.db", 1)
+  db.exec("create table t (id integer)")
+  match db.backup_to("{dir}/nowhere/b.db") {
+    ok -> panic("copied")
+    err(_) -> {}
+  }
+  assert_eq(why(db.exec("insert into t values (1)")), "ok")
+  db.close()
+}
+
+private fn hold(db: sqlite.Conn, holds: Channel[Bool], leave: Channel[Bool]) -> ! {
+  db.transaction(fn(t: sqlite.Conn) -> ! {
+    t.exec("insert into t values (1)")
+    holds.send(true)
+    leave.receive()
+  })
+}
+
+private fn ask(db: sqlite.Conn, answers: Channel[String]) {
+  answers.send(why(db.exec("insert into t values (2)")))
+}
+
+fn test_closing_while_somebody_waits_and_somebody_works() -> ! {
+  let db = sqlite.pool("{fs.temp_dir()}/a.db", 1)
+  db.exec("create table t (id integer)")
+  let holds: Channel[Bool] = channel()
+  let leave: Channel[Bool] = channel()
+  let answers: Channel[String] = channel()
+  spawn hold(db, holds, leave)
+  holds.receive()
+  spawn ask(db, answers)
+  // One that was waiting and is stopped: nobody serves it any more.
+  let gone = spawn ask(db, answers)
+  time.sleep(30)
+  process.stop(gone)
+  time.sleep(10)
+  db.close()
+  assert_eq(answers.receive(), "Unavailable")
+  leave.send(true)
+  time.sleep(30)
+  assert_eq(why(db.exec("select 1")), "Unavailable")
+}
+
+fn test_who_waited_and_was_stopped_is_skipped() -> ! {
+  let db = sqlite.pool("{fs.temp_dir()}/a.db", 1)
+  db.exec("create table t (id integer)")
+  let holds: Channel[Bool] = channel()
+  let leave: Channel[Bool] = channel()
+  let answers: Channel[String] = channel()
+  spawn hold(db, holds, leave)
+  holds.receive()
+  let gone = spawn ask(db, answers)
+  time.sleep(30)
+  process.stop(gone)
+  time.sleep(10)
+  spawn ask(db, answers)
+  time.sleep(10)
+  leave.send(true)
+  assert_eq(answers.receive(), "ok")
+  db.close()
+}
+
+fn test_a_second_connection_that_cant_open() -> ! {
+  let dir = fs.temp_dir()
+  fs.make_dir("{dir}/in")
+  let db = sqlite.pool("{dir}/in/a.db?journal_mode=delete", 2)
+  db.exec("create table t (id integer)")
+  let holds: Channel[Bool] = channel()
+  let leave: Channel[Bool] = channel()
+  let answers: Channel[String] = channel()
+  spawn hold(db, holds, leave)
+  holds.receive()
+  // The first connection has its file open; a new one finds no file to open.
+  fs.rename("{dir}/in", "{dir}/moved")
+  spawn ask(db, answers)
+  assert_eq(answers.receive(), "NotFound")
+  leave.send(true)
+  db.close()
+}

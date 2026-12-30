@@ -1,0 +1,124 @@
+// The parts of `tls` that its other tests don't reach.
+
+import fs
+import net
+import process
+import time
+import tls
+
+let CERT = "../tls/server.pem"
+let KEY = "../tls/server.key"
+let CA = "../tls/ca.pem"
+
+private fn why(got: tls.Conn!) -> String {
+  match got {
+    ok(c) -> {
+      c.close()
+      "ok"
+    }
+    err(e) -> e.message
+  }
+}
+
+private fn not_heard(got: tls.Listener!) -> String {
+  match got {
+    ok(l) -> {
+      l.close_listener()
+      "ok"
+    }
+    err(e) -> e.message
+  }
+}
+
+private fn answer(l: tls.Listener) {
+  while true {
+    match l.accept() {
+      some(c) -> {
+        let _ = c.read()
+        c.write("hello")
+        c.close()
+      }
+      none -> return
+    }
+  }
+}
+
+// ================================================================ certificates
+
+// "Never ends" is written as the year 9999, which no Time can hold.
+fn test_a_certificate_that_never_ends() -> ! {
+  let l = tls.listen(0, "../tls/forever.pem", KEY)
+  spawn answer(l)
+  let c = tls.connect_with("localhost", l.tcp.port, "../tls/forever.pem")
+  let shown = c.peer_certificate() ?? panic("it showed none")
+  assert_eq(shown.valid_from.format("YYYY-MM-DD"), "2020-01-01")
+  assert_eq(shown.valid_until.format("YYYY-MM-DD"), "2262-04-11")
+  assert(shown.valid_until.is_future())
+  c.close()
+  l.close_listener()
+}
+
+fn test_nobody_showed_one() -> ! {
+  let tcp = net.listen(0) ?? panic("no port")
+  let l = tls.listen(0, CERT, KEY)
+  let other = net.connect("127.0.0.1", tcp.port)
+  let c = tls.wrap(other, l.config) ?? panic("refused")
+  match c.peer_certificate() {
+    some(_) -> panic("there's one")
+    none -> {}
+  }
+  c.close()
+  l.close_listener()
+  tcp.close_listener()
+}
+
+// ================================================================ settings that can't be
+
+private fn many() -> List[String] {
+  ["a", "b", "c", "d", "e", "f", "g", "h", "i"]
+}
+
+fn test_files_and_protocols_that_cant_be() -> ! {
+  let none_here = "{fs.temp_dir()}/none.pem"
+  assert(not_heard(tls.listen_clients(0, CERT, KEY, none_here)) != "ok")
+  assert(not_heard(tls.listen_using(0, CERT, KEY, none_here, [])) != "ok")
+  let most = "between 1 and 8 ALPN protocols"
+  for said in [
+    not_heard(tls.listen_alpn(0, CERT, KEY, many())), not_heard(tls.listen_using(0, CERT, KEY, "", many())),
+    why(tls.connect_alpn("localhost", 1, many(), CA)), why(tls.connect_using("localhost", 1, tls.Client(CA, "", "", many()), 1_000))
+  ] {
+    assert(said.contains(most), said)
+  }
+}
+
+fn test_a_connection_that_is_closed_already() -> ! {
+  let tcp = net.listen(0) ?? panic("no port")
+  let gone = fn() -> net.Conn! {
+    let c = net.connect("127.0.0.1", tcp.port)
+    c.close()
+    c
+  }
+  let until = time.now_ms() + 1_000
+  assert_eq(why(tls.upgrade_with(gone(), "localhost", CA)), "the connection is closed")
+  assert_eq(why(tls.upgrade_using(gone(), "localhost", tls.Client(CA, "", "", []), until)), "the connection is closed")
+  assert(why(tls.upgrade_using(gone(), "localhost", tls.Client("{fs.temp_dir()}/none.pem", "", "", []), until)) != "ok")
+  let l = tls.listen(0, CERT, KEY)
+  match tls.wrap(gone(), l.config) {
+    some(_) -> panic("it works")
+    none -> {}
+  }
+  l.close_listener()
+  tcp.close_listener()
+}
+
+// Its settings are gone: whoever comes is sent away, until it's closed.
+fn test_a_listener_without_its_settings() -> ! {
+  let l = tls.listen(0, CERT, KEY)
+  l.free_config()
+  let p = spawn answer(l)
+  let c = net.connect("127.0.0.1", l.tcp.port)
+  assert_eq(c.read_within(5_000), none)
+  c.close()
+  l.close_listener()
+  assert_eq(process.wait(p), process.Finished)
+}

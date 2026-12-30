@@ -1,0 +1,67 @@
+// The parts of `net` that its other tests don't reach: the waits in the
+// middle of a write or a read, and a port that isn't for everybody.
+
+import net
+import time
+
+private fn slowly(c: net.Conn, done: Channel[Int]) {
+  var all = 0
+  time.sleep(50)
+  while true {
+    match c.read_bytes_up_to(1_000_000) {
+      some(b) -> all += b.len()
+      none -> break
+    }
+  }
+  done.send(all)
+}
+
+fn test_more_than_the_other_side_takes_at_once() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  let c = net.connect("127.0.0.1", l.port)
+  let other = l.accept() ?? panic("nobody")
+  let done: Channel[Int] = channel()
+  spawn slowly(other, done)
+  assert(c.write("Laval ".repeat(3_000_000)))
+  c.close()
+  assert_eq(done.receive(), 18_000_000)
+  l.close_listener()
+}
+
+private fn later(c: net.Conn) {
+  time.sleep(30)
+  c.write("Laval")
+}
+
+fn test_waiting_for_a_few_bytes() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  let c = net.connect("127.0.0.1", l.port)
+  let other = l.accept() ?? panic("nobody")
+  spawn later(c)
+  let first = other.read_bytes_up_to(2) ?? panic("closed")
+  assert_eq(first.to_string(), "La")
+  l.close_listener()
+}
+
+private fn many(s: net.Udp, to: net.Peer, done: Channel[Bool]) {
+  let data = "x".repeat(9_000).to_bytes()
+  for _ in 0..3_000 {
+    s.send(to, data) catch _ {}
+  }
+  done.send(true)
+}
+
+// Several write at once, until the system's room for the port is full.
+fn test_datagrams_faster_than_they_leave() -> ! {
+  let from = net.udp(0)
+  let to = net.udp(0)
+  let done: Channel[Bool] = channel()
+  for _ in 0..4 {
+    spawn many(from, net.peer("127.0.0.1", to.port), done)
+  }
+  for _ in 0..4 {
+    done.receive()
+  }
+  from.close()
+  to.close()
+}

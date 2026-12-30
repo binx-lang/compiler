@@ -149,7 +149,6 @@ type Listener {
       }
       bx_park()
     }
-    none
   }
 
   /*
@@ -198,7 +197,6 @@ type Conn {
       }
       bx_park()
     }
-    none
   }
 
   // As `read`, but waits at most `ms` milliseconds for data: none if nothing
@@ -216,7 +214,6 @@ type Conn {
         return none
       }
     }
-    none
   }
 
   // Sends all of `data`. false if the connection is broken.
@@ -244,7 +241,6 @@ type Conn {
       }
       bx_park()
     }
-    none
   }
 
   // `read_bytes`, but never more than `max` bytes: for a server that
@@ -262,7 +258,6 @@ type Conn {
       }
       bx_park()
     }
-    none
   }
 
   // As `read_bytes`, but waits at most `ms` milliseconds: none when the other
@@ -282,7 +277,6 @@ type Conn {
         return Unavailable("nothing arrived within {ms} ms")
       }
     }
-    none
   }
 
   // `write` for binary protocols: sends all of `data`.
@@ -473,7 +467,6 @@ fn connect(host: String, port: Int) -> Conn! {
     }
     bx_park()
   }
-  error("unreachable")
 }
 
 // As `connect`, but gives up after `ms` milliseconds, failing with
@@ -525,7 +518,6 @@ private fn connected_within(fd: Int, host: String, port: Int, ms: Int) -> Conn! 
       return Unavailable("no connection to {host}:{port} within {ms} ms")
     }
   }
-  error("unreachable")
 }
 
 // ================================================================ Unix sockets
@@ -589,7 +581,6 @@ fn connect_unix(path: String, ms: Int) -> Conn! {
     bx_park()
     bx_time_sleep_done()
   }
-  error("unreachable")
 }
 
 private fn unix_failure(code: Int, what: String, path: String) -> Error {
@@ -668,7 +659,6 @@ type Udp {
       }
       bx_park()
     }
-    none
   }
 
   // `receive`, waiting at most `ms` milliseconds: Unavailable when nothing
@@ -686,7 +676,6 @@ type Udp {
         return Unavailable("no message came in {ms} ms")
       }
     }
-    none
   }
 
   // Sends one message. That it worked says it left, not that it arrived.
@@ -751,7 +740,6 @@ type UdpConn {
       }
       bx_park()
     }
-    error("unreachable")
   }
 
   // `receive`, waiting at most `ms` milliseconds: Unavailable when nothing
@@ -769,7 +757,6 @@ type UdpConn {
         return Unavailable("no answer came in {ms} ms")
       }
     }
-    error("unreachable")
   }
 
   // The server's IP address.

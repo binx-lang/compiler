@@ -18,6 +18,7 @@ Thank you for helping. The rules are short, and they're the same ones PHP, Rust 
    ci/coverage.sh                                  # writes target/coverage/<os>.lcov and runtime-<os>.lcov
    ci/coverage-check.py target/coverage/darwin.lcov
    ci/coverage-check.py --runtime target/coverage/runtime-darwin.lcov
+   ci/std-coverage.sh && ci/coverage-check.py --std target/std-coverage/darwin.lcov   # the standard library
    ci/coverage-check.py --update target/coverage/darwin.lcov   # after adding tests: raise the floor
    ```
 

@@ -1131,7 +1131,9 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         }
     }
     enforce_rules(&l);
-    if !l.unused.is_empty() {
+    // (The program that imports every module, to say which lines there are.)
+    let everything = env::var_os("BINX_STD_COVERAGE_ALL").is_some() && std_coverage().is_some();
+    if !l.unused.is_empty() && !everything {
         report_unused(&l, path);
     }
     if opts.release && !l.checked.debug_calls.is_empty() {
@@ -1164,7 +1166,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     } = l;
     // Coverage counts every statement of your code, called or not, and a
     // constant as run when something asks for it.
-    if !opts.coverage {
+    let std_cov = if opts.coverage { None } else { std_coverage() };
+    if !opts.coverage && !everything {
         consts::inline(&mut prog, &checked);
         known::cases(&mut prog, &checked);
         reachable_only(&mut prog, &checked);
@@ -1175,7 +1178,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     // Coverage counts statements in BinX's own back end, so it takes them all.
     let use_llvm = env::var("BINX_LLVM").map_or(true, |v| v != "0")
         && ir_compiler().is_some()
-        && !opts.coverage;
+        && !opts.coverage
+        && std_cov.is_none();
     // Constant tables are data in LLVM's code (tables.rs).
     let tables = if use_llvm {
         tables::name(&prog, &checked)
@@ -1240,9 +1244,14 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
             opts.testing,
         ),
         &owners,
-        opts.coverage.then_some(&mut cov),
+        (opts.coverage || std_cov.is_some()).then_some(&mut cov),
+        std_cov.is_some(),
     );
-    let cov_lines = cov.iter().map(|&p| sm.file_line(p)).collect();
+    let cov_lines: Vec<_> = cov.iter().map(|&p| sm.file_line(p)).collect();
+    let asm = match std_cov {
+        Some(dir) => asm.replace(codegen::COV_INTO, &std_counters(&dir, &cov_lines)),
+        None => asm,
+    };
     let ir = if compute.is_empty() && outlined.funcs.is_empty() {
         Vec::new()
     } else {
@@ -2667,6 +2676,34 @@ fn compiler_id(mut compiler: Command) -> Vec<u8> {
 /// runtime that counts which of its lines run.
 fn runtime_coverage() -> bool {
     std::env::var("BINX_RUNTIME_COVERAGE").is_ok_and(|v| v == "1")
+}
+
+/// BINX_STD_COVERAGE=folder (ci/std-coverage.sh): every program counts which
+/// lines of the standard library it runs, in files of that folder.
+fn std_coverage() -> Option<PathBuf> {
+    env::var_os("BINX_STD_COVERAGE")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The file with the counters of these lines, and beside it `.map`, which says
+/// what each one is. Programs with the same lines share it.
+fn std_counters(dir: &Path, lines: &[(String, usize)]) -> String {
+    let map: String = lines.iter().map(|(f, l)| format!("{f}:{l}\n")).collect();
+    let mut h = sha256::Sha256::new();
+    h.update(map.as_bytes());
+    let id = &h.hex()[..16];
+    let name = dir.join(id);
+    let at = name.with_extension("map");
+    if !at.exists() {
+        // Several compilers may be at it: whole, or not there.
+        let part = name.with_extension(format!("{}.part", std::process::id()));
+        fs::create_dir_all(dir)
+            .and_then(|_| fs::write(&part, &map))
+            .and_then(|_| fs::rename(&part, &at))
+            .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", at.display())));
+    }
+    name.with_extension("hits").display().to_string()
 }
 
 /// `--sanitize address,undefined`: the sanitizers the runtime is built and

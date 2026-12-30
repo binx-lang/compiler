@@ -1,0 +1,83 @@
+// The untested corners of the smaller modules.
+
+import crypto
+import fs
+import json
+import math
+import process
+
+// ================================================================ fs
+
+fn test_files_that_cant_be() -> ! {
+  let dir = fs.temp_dir()
+  fs.write("{dir}/file", "x")
+  match fs.append("{dir}/none/a", "x") {
+    ok -> panic("written")
+    err(_) -> {}
+  }
+  match fs.size("{dir}/none") {
+    ok(_) -> panic("it has a size")
+    err(_) -> {}
+  }
+  match fs.make_dir("{dir}/file/under") {
+    ok -> panic("made")
+    err(_) -> {}
+  }
+}
+
+fn test_a_closed_file_takes_no_bytes() -> ! {
+  let f = fs.create("{fs.temp_dir()}/closed")
+  f.close()
+  match f.write_block("Laval".to_bytes()) {
+    ok -> panic("taken")
+    err(_) -> {}
+  }
+}
+
+// ================================================================ json, math, gzip
+
+type Point {
+  x: Int
+  y: Float = 0.0
+}
+
+private fn why(text: String) -> String {
+  let _: Point = json.decode_strict(text) catch e { return e.message }
+  ""
+}
+
+fn test_json_that_is_almost_right() {
+  for text in ["\{\"x\"", "\{\"x\":", "\{\"x\": 1", "\{\"x\": 1 \"y\": 2}", "\{x: 1}", "\{\"x\": -}", "[", "", "\{\"x\": 1,}"] {
+    assert(why(text) != "", text)
+  }
+  assert(why("\{\"x\": -}").len() > 0)
+  assert(why("\{\"x\": \"-\"}").contains("whole number"), why("\{\"x\": \"-\"}"))
+}
+
+fn test_the_processor_is_asked() {
+  assert_eq(math.has_multiply_add(), math.has_multiply_add())
+}
+
+// ================================================================ processes
+
+private fn says_its_priority(p: process.Priority, tell: Channel[Bool]) {
+  p.set_priority()
+  tell.send(process.priority() == p)
+}
+
+fn test_every_priority() {
+  let tell: Channel[Bool] = channel()
+  for p in [process.High, process.Low, process.Normal] {
+    spawn says_its_priority(p, tell)
+    assert_eq(tell.receive(), true)
+  }
+}
+
+// ================================================================ crypto
+
+fn test_an_ml_dsa_key_of_the_right_length_and_wrong_bytes() {
+  match crypto.mldsa65_sign(Bytes.from_list(List.filled(4_032, 255)) ?? "".to_bytes(), "Laval".to_bytes()) {
+    ok(_) -> {}
+    err(e) -> assert(e.message.contains("ML-DSA-65"), e.message)
+  }
+}

@@ -1,0 +1,153 @@
+// Time zone files made by hand: what a damaged one does, and every kind of
+// rule for the years to come (POSIX TZ, as RFC 8536 has at the end of a file).
+
+import env
+import fs
+import time
+
+private fn int32(n: Int) -> List[Int] {
+  [n >> 24 & 255, n >> 16 & 255, n >> 8 & 255, n & 255]
+}
+
+private fn header(version: Int, types: Int, chars: Int, changes: Int) -> List[Int] {
+  var h = [84, 90, 105, 102, version]
+  h.append(List.filled(15, 0))
+  for n in [0, 0, 0, changes, types, chars] {
+    h.append(int32(n))
+  }
+  h
+}
+
+// A file with one kind of time, "LMT" at UTC, and `rule` for all the years.
+private fn file_with(rule: String) -> List[Int] {
+  var f = header(50, 0, 0, 0)
+  f.append(header(50, 1, 4, 0))
+  f.append([0, 0, 0, 0, 0, 0])
+  f.append([76, 77, 84, 0])
+  f.push(10)
+  for b in rule.to_bytes().to_list() {
+    f.push(b)
+  }
+  f.push(10)
+  f
+}
+
+private fn keep(name: String, file: List[Int]) -> ! {
+  let dir = fs.temp_dir()
+  env.set("ZONEINFO", dir)
+  let out = fs.create("{dir}/{name}")
+  out.write_block(Bytes.from_list(file) ?? "".to_bytes())
+  out.close()
+}
+
+private fn zone_of(rule: String) -> time.Zone! {
+  keep("Test", file_with(rule))
+  time.zone("Test")
+}
+
+private fn at(z: time.Zone, day: String) -> String! {
+  let t = time.parse("{day}T12:00:00Z").in_zone(z)
+  "{t.format("HH:mm")} {t.zone_abbr()} {t.is_dst()}"
+}
+
+fn test_a_rule_by_week_and_day() -> ! {
+  let z = zone_of("EST5EDT,M3.2.0,M11.1.0")
+  assert_eq(at(z, "2030-01-15"), "07:00 EST false")
+  assert_eq(at(z, "2030-07-15"), "08:00 EDT true")
+}
+
+fn test_no_dates_are_the_american_ones() -> ! {
+  let z = zone_of("EST5EDT")
+  assert_eq(at(z, "2030-03-09"), "07:00 EST false")
+  assert_eq(at(z, "2030-03-11"), "08:00 EDT true")
+  assert_eq(at(z, "2030-11-04"), "07:00 EST false")
+}
+
+fn test_no_summer_time() -> ! {
+  let z = zone_of("<-03>3")
+  assert_eq(at(z, "2030-07-15"), "09:00 -03 false")
+}
+
+fn test_an_offset_with_minutes_and_seconds() -> ! {
+  assert_eq(at(zone_of("ABC-1:30:30"), "2030-07-15"), "13:30 ABC false")
+  assert_eq(at(zone_of("ABC+1:30"), "2030-07-15"), "10:30 ABC false")
+}
+
+// J60 is March 1 every year; 59 is March 1 only when February has 28 days.
+fn test_rules_by_the_day_of_the_year() -> ! {
+  let without = zone_of("AAA0BBB,J60/0,J300/0")
+  assert_eq(at(without, "2027-02-28"), "12:00 AAA false")
+  assert_eq(at(without, "2027-03-01"), "13:00 BBB true")
+  assert_eq(at(without, "2028-02-29"), "12:00 AAA false")
+  assert_eq(at(without, "2028-03-01"), "13:00 BBB true")
+  assert_eq(at(without, "2028-01-31"), "12:00 AAA false")
+  let from_zero = zone_of("AAA0BBB-2,59/0,300/0")
+  assert_eq(at(from_zero, "2027-02-28"), "12:00 AAA false")
+  assert_eq(at(from_zero, "2027-03-01"), "14:00 BBB true")
+  assert_eq(at(from_zero, "2028-02-29"), "14:00 BBB true")
+}
+
+// A rule that says nothing sure is left out: the last kind of time goes on.
+fn test_broken_rules_are_not_used() -> ! {
+  for rule in [
+    "", "AB", "AB5", "ABC", "<-03", "ABCx", "ABC5D", "ABC5DEF+", "ABC5DEF4x", "ABC5DEF,M3.2.0",
+    "ABC5DEF,M3.2.0,M11.1", "ABC5DEF,M13.2.0,M11.1.0", "ABC5DEF,M3.6.0,M11.1.0",
+    "ABC5DEF,J0,J300", "ABC5DEF,J366,J300", "ABC5DEF,366,300", "ABC5DEF,x,300",
+    "ABC5DEF,M3.2.0/x,M11.1.0"
+  ] {
+    let seen = at(zone_of(rule), "2030-07-15")
+    assert_eq("{rule}: {seen}", "{rule}: 12:00 LMT false")
+  }
+}
+
+fn test_damaged_files() -> ! {
+  let whole = file_with("EST5EDT")
+  var cut: List[List[Int]] = [[], [1, 2, 3], List.filled(100, 7)]
+  for n in [43, 44, 60, 88, 90, 95] {
+    cut.push(whole.slice(0, n))
+  }
+  // Version 1 has only years to 2037: too old.
+  var old = whole
+  old[4] = 0
+  cut.push(old)
+  // No kind of time, and more changes than the file has.
+  for place in [44 + 36, 44 + 32] {
+    for n in [0, 1_000_000, 0 - 5] {
+      var odd = whole
+      let four = int32(n)
+      for i in 0..4 {
+        odd[place + i] = four[i]
+      }
+      cut.push(odd)
+    }
+  }
+  var refused = 0
+  // A count below 0 in the old part, and a name that begins after the names.
+  var below = whole
+  below[32] = 255
+  cut.push(below)
+  var outside = whole
+  outside[44 + 44 + 5] = 4
+  cut.push(outside)
+  for file in cut {
+    keep("Broken", file)
+    match time.zone("Broken") {
+      ok(_) -> {}
+      err(Invalid) -> refused += 1
+      err(e) -> panic(e.message)
+    }
+  }
+  // Only the one with 0 changes, as `whole` has, is fine.
+  assert_eq(refused, cut.len() - 1)
+}
+
+fn test_a_folder_or_a_part_of_a_name_isnt_a_zone() -> ! {
+  keep("Test", file_with("EST5"))
+  fs.make_dir("{env.get("ZONEINFO") ?? ""}/Here")
+  for name in ["Here", "Test/More", "Nowhere", "Here/Nothing"] {
+    match time.zone(name) {
+      err(NotFound) -> {}
+      _ -> panic(name)
+    }
+  }
+}

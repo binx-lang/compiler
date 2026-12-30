@@ -46,6 +46,9 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Repaired
 
+- **A certificate that never ends looked as if it had ended in 1970** ([docs](docs/stdlib.md#tls-encrypted-connections)). Such a one says the year 9999, which a `time.Time` can't hold: `peer_certificate().valid_until` is now the last moment it can, in 2262.
+- **An IPv6 address asked for through a proxy lost its brackets**, so the proxy took its last part for the port.
+- **A time zone file with a broken rule for summer time was used with wrong dates**, and one with impossible counts could be read. The first now keeps the zone's last known offset, and the second is refused.
 - **A program could keep one core busy for ever after a process that listened for signals was stopped.** The process that reads the signals for it (`os.signals()`, and a web server that closes gracefully) looked up its pipe once. If the pipe closed at the very moment it was about to wait, it tried again without end, and the channel never closed. Rare: it showed up once, on a very busy computer.
 - **Too many connections at once no longer end a server that uses `net` or `tls` by itself** ([docs](docs/stdlib.md#net-tcp-and-udp)). `listener.accept()` also gave `none` when the program had no room for one more connection, so a loop that stops at `none` stopped for good, for everybody. Now it waits until somebody leaves, and `none` only means that the listener is closed. `http.serve` was already right.
 - **A process waiting on a socket could be forgotten.** When several processes wait on one socket (receivers of one UDP port, or acceptors of one listener), one that was about to wait and saw something arrive could take another one's place off the list, and nobody woke that other one again, not even when the socket closed. Very rare in a normal program; the full tests under ThreadSanitizer found it.

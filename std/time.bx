@@ -308,11 +308,6 @@ type Time {
     bx_time_format(layout, self.ns, self.offset, abbr)
   }
 
-  private fn hour12(self) -> Int {
-    let h = self.hour() % 12
-    if h == 0 { 12 } else { h }
-  }
-
   // Today where `t` is seen from: in Montreal's zone, today in Montreal.
   fn is_today(self) -> Bool {
     self.is_same_day(now())
@@ -1260,7 +1255,7 @@ private fn read_tzif(name: String, b: Bytes) -> Zone? {
   let time1 = b.int32_be(32)
   let type1 = b.int32_be(36)
   let char1 = b.int32_be(40)
-  if b.byte(4) == 0 {
+  if b.byte(4) == 0 or min_of([isut1, isstd1, leap1, time1, type1, char1]) < 0 {
     return none
   }
   p = 44 + time1 * 5 + type1 * 6 + char1 + leap1 * 8 + isstd1 + isut1
@@ -1275,7 +1270,7 @@ private fn read_tzif(name: String, b: Bytes) -> Zone? {
   let nchar = b.int32_be(p + 40)
   p = p + 44
   let size = ntime * 9 + ntype * 6 + nchar + leap * 12 + isstd + isut
-  if ntype < 1 or p + size > b.len() {
+  if ntype < 1 or min_of([isut, isstd, leap, ntime, nchar]) < 0 or p + size > b.len() {
     return none
   }
   var changes: List[Int] = []
@@ -1297,6 +1292,9 @@ private fn read_tzif(name: String, b: Bytes) -> Zone? {
     offsets.push(b.int32_be(tp + k * 6))
     dst.push(b.byte(tp + k * 6 + 4) != 0)
     let at = b.byte(tp + k * 6 + 5)
+    if at >= nchar {
+      return none
+    }
     var e = cp + at
     while e < cp + nchar and b.byte(e) != 0 {
       e = e + 1
@@ -1314,6 +1312,17 @@ private fn read_tzif(name: String, b: Bytes) -> Zone? {
     rule = parse_rule(b.slice(fp + 1, e).to_string() ?? "")
   }
   Zone(name, changes, kind_of, offsets, dst, abbrs, rule)
+}
+
+// A count below 0 is damage: no file has that.
+private fn min_of(counts: List[Int]) -> Int {
+  var least = counts[0]
+  for n in counts {
+    if n < least {
+      least = n
+    }
+  }
+  least
 }
 
 // Reads a POSIX TZ rule: "EST5EDT,M3.2.0,M11.1.0", "<-03>3", "CET-1CEST,M3.5.0,M10.5.0/3".
@@ -1365,10 +1374,13 @@ private fn parse_rule(s: String) -> Rule? {
   if parts.len() != 2 {
     return none
   }
-  let start = parse_rule_day(parts[0]) ?? day0
-  let end = parse_rule_day(parts[1]) ?? day0
-  if start.kind < 0 or end.kind < 0 {
-    return none
+  let start = match parse_rule_day(parts[0]) {
+    some(d) -> d
+    none -> return none
+  }
+  let end = match parse_rule_day(parts[1]) {
+    some(d) -> d
+    none -> return none
   }
   Rule(std_abbr, std_offset, dst_abbr, dst_offset, true, start, end)
 }
@@ -1563,17 +1575,6 @@ private fn offset_text(seconds: Int, colon: Bool) -> String {
   let sep = if colon { ":" } else { "" }
   let secs = if a % 60 == 0 { "" } else { sep + pad(a % 60, 2) }
   "{sign}{pad(a / 3600, 2)}{sep}{pad(a / 60 % 60, 2)}{secs}"
-}
-
-// Nanoseconds as a fraction without trailing zeros: 250000000 -> "25".
-private fn fraction_text(ns: Int) -> String {
-  var f = ns
-  var width = 9
-  while f % 10 == 0 {
-    f = f / 10
-    width = width - 1
-  }
-  pad(f, width)
 }
 
 // How many times the byte at `i` repeats from there. Letters with accents
@@ -1839,15 +1840,6 @@ private fn mismatch(text: String, layout: String) -> Time! {
   return Invalid("\"{text}\" doesn't match the layout \"{layout}\"")
 }
 
-// The number made of `len` digits of `s` from `at`; none if any isn't a digit.
-private fn digits(s: String, at: Int, len: Int) -> Int? {
-  let n = number_at(s, at, len)
-  if n < 0 {
-    return none
-  }
-  n
-}
-
 // The number made of `len` digits of `s` from `at`; -1 if any isn't a digit.
 private fn number_at(s: String, at: Int, len: Int) -> Int {
   if at + len > s.len() {
@@ -1898,11 +1890,6 @@ private fn days_from_civil(year: Int, month: Int, day: Int) -> Int {
   let doy = (153 * mp + 2) / 5 + day - 1
   let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
   era * 146097 + doe - 719468
-}
-
-// The date of a day number: [year, month, day].
-private fn civil(days: Int) -> List[Int] {
-  [year_of_days(days), month_of_days(days), day_of_days(days)]
 }
 
 // The date of a day number, as one number: 20261225. (A Time is always

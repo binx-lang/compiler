@@ -2722,7 +2722,21 @@ static void cov_dump(void) {
     fclose(f);
 }
 
+/* BINX_STD_COVERAGE (ci/std-coverage.sh): the counters are the pages of a file
+   that every run of the program shares, so they're there however it ends.
+   "" in any other program. */
+extern const char bx_cov_into[];
+
+static void cov_share(void) {
+    size_t size = ((size_t)bx_cov_len + 16383) & ~(size_t)16383;
+    int fd = open(bx_cov_into, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    if (ftruncate(fd, (off_t)size) == 0) mmap(bx_cov, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
+    close(fd);
+}
+
 void bx_cov_init(void) {
+    if (*bx_cov_into && bx_cov_len > 0) cov_share();
     cov_path = getenv("BINX_COVERAGE");
     if (cov_path && *cov_path && bx_cov_len > 0) atexit(cov_dump);
 }
