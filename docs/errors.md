@@ -1242,13 +1242,13 @@ error: `select` is a reserved word in edition 2027
   |
 2 |   let select = 1
   |       ^^^^^^
-  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
+  = help: `select` waits for the first of several channels: `select { job = jobs.receive() -> ... }`; as a name, call it for example `select_` (`binx upgrade --fix` renames it everywhere)
 error: `select` is a reserved word in edition 2027
  --> app.bx:3:9
   |
 3 |   print(select)
   |         ^^^^^^
-  = help: edition 2027 keeps `select` for a feature to come (waiting on several channels at once); rename it, for example to `select_` (`binx upgrade --fix` renames it everywhere)
+  = help: `select` waits for the first of several channels: `select { job = jobs.receive() -> ... }`; as a name, call it for example `select_` (`binx upgrade --fix` renames it everywhere)
 
 2 names use a word reserved in edition 2027: `binx upgrade --fix` renames them
 ```
@@ -15475,6 +15475,188 @@ error: a part of `order` can't change while it may be a failure
 12 |   order.city = "Laval"
    |   ^^^^^^^^^^
    = help: take the value out into a `var`, which passes a failure up, change that one, and put it back
+```
+
+### a line of `select` receives from a channel
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c -> print(x)
+  }
+}
+```
+
+```text
+error: a line of `select` receives from a channel
+ --> app.bx:4:9
+  |
+4 |     x = c -> print(x)
+  |         ^
+  = help: each line waits for a message, `job = jobs.receive() -> work(job)`, or, once, for the time: `after 5_000 -> ...` (milliseconds)
+```
+
+### in a `select`, the time limit is a line of its own
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c.receive_within(50) -> print("{x.value() ?? 0}")
+  }
+}
+```
+
+```text
+error: in a `select`, the time limit is a line of its own
+ --> app.bx:4:9
+  |
+4 |     x = c.receive_within(50) -> print("{x.value() ?? 0}")
+  |         ^^^^^^^^^^^^^^^^^^^^
+  = help: write `jobs.receive()` here, and `after 5_000 -> ...` as the last line: it counts for all the channels
+```
+
+### a line of `select` has no `let`
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    let x = c.receive() -> print("{x ?? 0}")
+  }
+}
+```
+
+```text
+error: a line of `select` has no `let`
+ --> app.bx:4:5
+  |
+4 |     let x = c.receive() -> print("{x ?? 0}")
+  |     ^^^
+  = help: write only the name: `job = jobs.receive() -> work(job)`
+```
+
+### `select` needs at least one channel
+
+```binx
+fn main() {
+  select {
+    after 50 -> print("late")
+  }
+}
+```
+
+```text
+error: `select` needs at least one channel
+ --> app.bx:2:3
+  |
+2 |   select {
+  |   ^^^^^^
+  = help: add a line for each channel, like `job = jobs.receive() -> work(job)`; to wait only for the time, use `time.sleep(ms)`
+```
+
+### this `select` has two time limits
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")
+    after 50 -> print("late")
+    after 80 -> print("later")
+  }
+}
+```
+
+```text
+error: this `select` has two time limits
+ --> app.bx:6:5
+  |
+6 |     after 80 -> print("later")
+  |     ^^^^^
+  = help: keep the shorter one: the other never comes
+```
+
+### `select` waits for channels, but this is List[Int]
+
+```binx
+fn main() {
+  let xs = [1, 2]
+  select {
+    xs.receive() -> print("heard")
+  }
+}
+```
+
+```text
+error: `select` waits for channels, but this is List[Int]
+ --> app.bx:3:3
+  |
+3 |   select {
+  |   ^^^^^^
+  = help: let a process send what comes from elsewhere to a channel: `spawn read(conn, lines)`, and here `lines.receive()`
+```
+
+### the time limit of a `select` must be Int, but this is String
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")
+    after "5 seconds" -> print("late")
+  }
+}
+```
+
+```text
+error: the time limit of a `select` must be Int, but this is String
+ --> app.bx:5:11
+  |
+5 |     after "5 seconds" -> print("late")
+  |           ^^^^^^^^^^^
+  = help: it's a number of milliseconds: `after 5_000 -> ...` is 5 seconds
+```
+
+### `x` is declared but never used
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c.receive() -> print("heard")
+  }
+}
+```
+
+```text
+error: `x` is declared but never used
+ --> app.bx:4:5
+  |
+4 |     x = c.receive() -> print("heard")
+  |     ^
+  = help: remove it, or name it `_x` to keep it on purpose (`binx check --fix` can do this)
+
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### this `{` is never closed
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")
+```
+
+```text
+error: this `{` is never closed
+ --> app.bx:3:10
+  |
+3 |   select {
+  |          ^
+  = help: add a `}` to close this `select`; if it looks closed, a `{` inside it is the one missing its `}`
 ```
 
 ## tags

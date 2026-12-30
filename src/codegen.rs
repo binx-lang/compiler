@@ -170,6 +170,7 @@ pub fn generate(
         json_descs: HashMap::new(),
         case_objs: std::collections::BTreeSet::new(),
         case_texts: false,
+        selected: HashMap::new(),
         dump_descs: HashMap::new(),
         json_data: String::new(),
         fn_objs: Vec::new(),
@@ -584,6 +585,9 @@ struct Gen<'a> {
     case_objs: std::collections::BTreeSet<usize>,
     /// Does the code read their texts?
     case_texts: bool,
+    /// Where the message of a `select` is, by the hidden name of each of its
+    /// channels.
+    selected: HashMap<String, usize>,
     /// `dd`/`dump` shape descriptors, one per type (see `dump_desc`).
     dump_descs: HashMap<Type, String>,
     json_data: String,
@@ -4550,6 +4554,63 @@ impl<'a> Gen<'a> {
                     self.drop_base(owned);
                 }
                 Callee::ChanRecvWithin => self.recv_within(recv, &args[0].value, Some(self.ty(e))),
+                Callee::Select(limited) => {
+                    let (others, ms) = args.split_at(args.len() - usize::from(limited));
+                    let limit = self.new_slot(false);
+                    match ms.first() {
+                        // A limit below 0 is none left, not no limit.
+                        Some(ms) => {
+                            self.expr(&ms.value, true);
+                            self.emit("cmp x0, #0");
+                            self.emit("csel x0, x0, xzr, gt");
+                        }
+                        None => self.emit("mov x0, #-1"),
+                    }
+                    self.store_slot(limit);
+                    // The message, until `SelectGot`, the first thing each line does.
+                    let got = self.new_slot(false);
+                    let channels = std::iter::once(&**recv).chain(others.iter().map(|a| &a.value));
+                    let mut count = 0;
+                    for c in channels {
+                        let (ExprKind::Var(name), Type::Chan(item)) = (&c.kind, self.ty(c)) else {
+                            unreachable!("the parser's own variables")
+                        };
+                        self.selected.insert(name.clone(), got);
+                        let how = self.recv_how(item, needs_box(item));
+                        let owned = self.base(c);
+                        if how > 0 {
+                            self.emit(format!("add x0, x0, #{how}"));
+                        }
+                        debug_assert!(!owned);
+                        self.push();
+                        count += 1;
+                    }
+                    let top = self.label("select");
+                    let done = self.label("got");
+                    self.place(&top);
+                    self.load_slot(limit);
+                    self.emit("mov x2, x0");
+                    self.emit(format!("mov x1, #{count}"));
+                    self.emit("mov x0, sp");
+                    self.call("bx_select");
+                    self.emit("cmp x0, #1");
+                    self.emit(format!("b.ne {done}"));
+                    self.emit("bl _bx_park");
+                    self.emit(format!("b {top}"));
+                    self.place(&done);
+                    self.sp_add(16 * count);
+                    self.emit("sub x9, x0, #2");
+                    self.emit("mov x0, x1");
+                    self.store_slot(got);
+                    self.emit("mov x0, x9");
+                }
+                Callee::SelectGot => {
+                    let ExprKind::Var(name) = &recv.kind else {
+                        unreachable!("the parser's own variable")
+                    };
+                    let got = self.selected[name];
+                    self.load_slot(got);
+                }
                 Callee::ReceivedValue => {
                     // `ch.receive_within(ms).value()`: no answer is built,
                     // just the optional.

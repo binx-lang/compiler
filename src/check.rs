@@ -310,6 +310,10 @@ pub enum Callee {
     /// `.value()` on what `receive_within` answered: the message, or none.
     ReceivedValue,
     ChanClose,
+    /// A `select` (`select_rest` in the parser), with a time limit or not:
+    /// the number of the first channel that has something. And what it had.
+    Select(bool),
+    SelectGot,
     /// Calling a function stored in a variable or parameter.
     Indirect,
     /// `json.decode(text)`: the result type (`T?`) is the expression's
@@ -8159,6 +8163,41 @@ impl Checker {
                         }
                         self.callees[e.id] = Some(callee);
                         ret
+                    }
+                    ("$select_got", Type::Chan(item)) => {
+                        self.callees[e.id] = Some(Callee::SelectGot);
+                        Type::Opt(item.clone())
+                    }
+                    ("$select" | "$select_within", _) => {
+                        let limited = name == "$select_within";
+                        let (channels, ms) = args.split_at(args.len() - usize::from(limited));
+                        let mut given = vec![(rt.clone(), recv.span)];
+                        for c in channels {
+                            given.push((self.expr(&c.value, true)?, c.value.span));
+                        }
+                        let other = given.iter().find(|(t, _)| !matches!(t, Type::Chan(_)));
+                        if let Some((t, span)) = other {
+                            return Err(Diag::new(
+                                format!("`select` waits for channels, but this is {}", self.tn(t)),
+                                *span,
+                            )
+                            .help("let a process send what comes from elsewhere to a channel: `spawn read(conn, lines)`, and here `lines.receive()`"));
+                        }
+                        for ms in ms {
+                            let given = self.expr(&ms.value, true)?;
+                            if given != Type::Int {
+                                return Err(Diag::new(
+                                    format!(
+                                        "the time limit of a `select` must be Int, but this is {}",
+                                        self.tn(&given)
+                                    ),
+                                    ms.value.span,
+                                )
+                                .help("it's a number of milliseconds: `after 5_000 -> ...` is 5 seconds"));
+                            }
+                        }
+                        self.callees[e.id] = Some(Callee::Select(limited));
+                        Type::Int
                     }
                     ("value", Type::Enum(eid)) if self.received_inner.contains_key(eid) => {
                         no_named(args)?;

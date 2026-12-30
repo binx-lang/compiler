@@ -350,7 +350,8 @@ refused ("`select` is a reserved word in edition 2027") everywhere except:
 - as a *label*: when the word is followed by `:` and preceded by `(`, `,`,
   `{` or `NL`, and it is not inside the parameter list of a top-level
   `fn name(...)`. This covers field declarations (`select: Int` in a
-  `type`) and named arguments (`Job(select: 1)`).
+  `type`) and named arguments (`Job(select: 1)`);
+- `select` before a `{`, where a value may stand: a `SelectExpr` (section 9.19).
 
 The check also looks inside interpolated strings. A module's edition comes
 from its project's `binx.json`; a file outside a project, and the standard
@@ -1358,7 +1359,7 @@ Primary    = INT | FLOAT | STRING | ISTRING | "true" | "false" | "none"
            | IDENT [ "(" Args ")" ]
            | "(" Expr ")"
            | ListLit | MapLit
-           | IfExpr | MatchExpr | Closure
+           | IfExpr | MatchExpr | SelectExpr | Closure
            | "spawn" Unary ;                        (* Unary must be a call or method call *)
 Args       = [ Arg { "," Arg } [ "," ] ] ;
 Arg        = [ IDENT ":" ] Expr ;
@@ -1367,6 +1368,7 @@ MapLit     = "{" { NL } [ Entry { { NL } "," { NL } Entry } [ { NL } "," ] ] { N
 Entry      = Expr ":" Expr ;
 IfExpr     = "if" CondExpr Block [ { NL } "else" ( IfExpr | Block ) ] ;
 MatchExpr  = "match" CondExpr Open { { NL } Arm } { NL } "}" ;  (* at least one Arm *)
+SelectExpr = "select" "{" { { NL } SelectLine } { NL } "}" ;     (* section 9.19 *)
 Arm        = Patterns "->" ( Block | ArmStatement ) [ "," ] ;
 Closure    = "fn" "(" [ CParam { "," CParam } [ "," ] ] ")" [ "->" Type ]
              ( "=>" { NL } Expr | Block ) ;
@@ -1845,6 +1847,43 @@ parser reports an error at the place ("the code is nested more than 1000 levels
 deep here", "a chain of more than 20000 steps ends here", "strings are inside
 one another more than 100 times here"). In the playground, which runs in a
 browser's smaller stack, the limits are 50 levels and 200 steps.
+
+### 9.19 `select`
+
+```
+SelectExpr = "select" "{" { { NL } SelectLine } { NL } "}" ;
+SelectLine = [ IDENT "=" ] Expr "->" ArmBody
+           | "after" Expr "->" ArmBody ;
+ArmBody    = ( Block | ArmStatement ) [ "," ] ;
+```
+
+- `select` isn't a keyword: the identifier `select` begins a `SelectExpr` when
+  a `{` follows it and a value may stand there.
+- The `Expr` of a line without `after` must be a call of `receive` without
+  arguments: "a line of `select` receives from a channel".
+- `after` begins a time limit unless a `.`, `=`, `[` or `->` follows it. There
+  is at most one, on any line.
+- At least one line receives: "`select` needs at least one channel".
+- An `ArmBody` ends as that of a `match` (section 9.13).
+
+`select` is an expression, as `match` is: its value, when used, is that of the
+line that runs.
+
+```binx
+fn main() {
+  let words: Channel[String] = channel()
+  let stop: Channel[Bool] = channel()
+  words.send("latte")
+  let heard = select {
+    stop.receive() -> "stopped"
+    w = words.receive() -> w ?? "closed"
+    after 1_000 -> {
+      "nothing"
+    }
+  }
+  print(heard)
+}
+```
 
 ## 10. Patterns
 

@@ -417,6 +417,13 @@ impl<'a> Scan<'a> {
                 "this waits for a message for as long as it takes, and this is a critical program",
                 "say how long, and what happens when nothing comes: `match readings.receive_within(100) { Message(x) -> ...  TimedOut -> ...  Closed -> ... }`",
             ),
+            Callee::Select(false) => self.say(
+                Rule::Wait,
+                at,
+                e.span,
+                "this waits for a message for as long as it takes, and this is a critical program",
+                "say how long, and what happens when nothing comes: add the line `after 100 -> ...`",
+            ),
             Callee::Panic | Callee::Dump { stop: true } => self.say(
                 Rule::Panic,
                 at,

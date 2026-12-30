@@ -483,6 +483,7 @@ fn main() {
 
 - `ch.send_within(x, ms)` waits at most that long for room in a full `channel(n)`: `if not ch.send_within(x, 0) { ... }`. `false`: nothing was sent.
 - `ch.receive()` gives `T?`: `none` once the channel is closed and empty. `for x in ch` reads until then. `ch.receive_within(ms)` waits at most that long and answers three cases: `match ch.receive_within(200) { Message(x) -> ..., TimedOut -> ..., Closed -> ... }`; when the reason doesn't matter, `ch.receive_within(200).value() ?? fallback`. No time limit: `receive()` or `for`.
+- Several channels at once: `select { stop.receive() -> return, job = jobs.receive() -> run(job), after 5_000 -> print("quiet") }` (commas, or a line for each). `job` is a `T?` (`none`: closed). The first line that has something wins, so the one that ends the loop goes first; a closed channel always has something. It gives a value, like `match`.
 - `Channel[T?]` is an error (`none` means closed): send an enum with a case like `Failed`, a type with an optional field, or `Channel[T!]` with a failure.
 - With `import process`: `p.wait()`, `p.stop()`, `process.link(p)`, `process.supervise([spawn a(), spawn b()])` restarts what crashes or goes over its memory limit, `process.limit_memory("256 MB")`, `process.share_memory("2 GB")`, `process.share_cores(4)` (it and the processes it starts use at most 4 cores).
 - `channel_named("mailer")` is one channel for the whole program, so a restarted service keeps its inbox.

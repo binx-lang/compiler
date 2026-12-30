@@ -73,7 +73,7 @@ From edition 2027 (see [Editions](#editions)), these words can't name your varia
 | `is` | testing which case a value is |
 | `macro` | code that writes code when compiling |
 | `pub` | the public part of a package |
-| `select` | waiting on several channels at once |
+| `select` | (no longer kept: it [waits for the first of several channels](concurrency.md#waiting-for-the-first-of-several-select)) |
 | `trait` | (BinX's word is `interface`) |
 | `unsafe` | direct memory access for hardware |
 | `where` | conditions on shared behavior |

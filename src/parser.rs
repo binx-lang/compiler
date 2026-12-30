@@ -116,6 +116,19 @@ pub fn parse(
 
 type R<T> = Result<T, Diag>;
 
+/// The channels of one `select` (runtime/sched.c has a bit for each).
+const MAX_SELECT: usize = 64;
+
+/// A line of a `select`, `job = jobs.receive() -> work(job)`.
+struct SelectLine {
+    /// The hidden variable that holds the channel.
+    held: String,
+    /// The name for what's received, if it has one.
+    name: Option<(String, Span)>,
+    chan: Expr,
+    body: Block,
+}
+
 /// One `catch`: the kind it handles, the failure's name, and what it does.
 type CatchClause = (Option<(String, Span)>, Option<(String, Span)>, Block);
 
@@ -3028,6 +3041,9 @@ impl Parser {
             Tok::True => ExprKind::Bool(true),
             Tok::False => ExprKind::Bool(false),
             Tok::None => ExprKind::None,
+            Tok::Ident(name) if name == "select" && self.at(&Tok::LBrace) => {
+                return self.select_rest(t.span);
+            }
             Tok::Ident(name) => {
                 if self.eat(&Tok::LParen) {
                     let args = self.call_args()?;
@@ -3289,20 +3305,7 @@ impl Parser {
             }
             self.several_patterns(&pats, &held[arms.len()..])?;
             self.expect(Tok::Arrow, "after the pattern")?;
-            let body = if self.at(&Tok::LBrace) {
-                let b = self.braced_block("this arm")?;
-                self.end_of_arm()?;
-                b
-            } else {
-                (self.no_map, self.in_arm) = (false, true);
-                let mark = self.hoisted.len();
-                let s = self.stmt();
-                self.in_arm = false;
-                let mut body: Vec<Stmt> = self.hoisted.drain(mark..).collect();
-                body.push(s?);
-                body
-            };
-            self.eat(&Tok::Comma);
+            let body = self.arm_body()?;
             // Each pattern gets an arm of its own, with a copy of the body.
             // (`as_next` lets a big `match` write that body once.)
             let last = pats.len() - 1;
@@ -3321,6 +3324,219 @@ impl Parser {
             }
         }
         Ok(self.look_inside(arms, held, ""))
+    }
+
+    /// What an arm does, after its `->`: a block or one statement.
+    fn arm_body(&mut self) -> R<Block> {
+        let body = if self.at(&Tok::LBrace) {
+            let b = self.braced_block("this arm")?;
+            self.end_of_arm()?;
+            b
+        } else {
+            (self.no_map, self.in_arm) = (false, true);
+            let mark = self.hoisted.len();
+            let s = self.stmt();
+            self.in_arm = false;
+            let mut body: Vec<Stmt> = self.hoisted.drain(mark..).collect();
+            body.push(s?);
+            body
+        };
+        self.eat(&Tok::Comma);
+        Ok(body)
+    }
+
+    /// `select { job = jobs.receive() -> work(job)  after 5_000 -> rest() }`:
+    /// what comes first of several channels, or of the time. It becomes
+    ///
+    /// ```text
+    /// match 0 { _ -> {
+    ///   let $select1 = jobs          // each channel, once, from top to bottom
+    ///   let $select2 = stop
+    ///   match $select1.$select_within($select2, 5_000) {   // or $select(...)
+    ///     0 -> { let job = $select1.$select_got()  work(job) }
+    ///     _ -> rest()
+    ///   }
+    /// } }
+    /// ```
+    ///
+    /// so nothing after the parser knows of it but those three methods. The
+    /// number is that of the line, or how many there are when the time is up.
+    fn select_rest(&mut self, start: Span) -> R<Expr> {
+        let open = self.open_block("the lines of `select`")?;
+        let saved = (self.no_map, self.in_arm);
+        let lines = self.inside(Self::select_lines);
+        (self.no_map, self.in_arm) = saved;
+        let (lines, after) = lines.map_err(|d| unclosed(d, open, "this `select`"))?;
+        let span = start.to(self.prev_span());
+        if let Some(line) = lines.get(MAX_SELECT) {
+            return Err(Diag::new(
+                format!("a `select` waits for at most {MAX_SELECT} channels"),
+                line.chan.span,
+            )
+            .help(
+                "give the senders one channel, of an enum with a case for each kind of message",
+            ));
+        }
+        let Some(first) = lines.first().map(|l| l.held.clone()) else {
+            return Err(Diag::new("`select` needs at least one channel", start).help(
+                "add a line for each channel, like `job = jobs.receive() -> work(job)`; to wait only for the time, use `time.sleep(ms)`",
+            ));
+        };
+        let call = |p: &mut Self, held: &str, name: &str, args: Vec<Expr>, at: Span| {
+            let recv = Box::new(p.node(ExprKind::Var(held.into()), at));
+            let args = args.into_iter().map(|value| Arg { name: None, value });
+            let kind = ExprKind::Method {
+                recv,
+                name: name.into(),
+                name_span: at,
+                args: args.collect(),
+            };
+            p.node(kind, at)
+        };
+        let keep = |name: &str, name_span: Span, value: Expr| Stmt {
+            span: value.span,
+            kind: StmtKind::Let {
+                name: name.into(),
+                name_span,
+                mutable: false,
+                ty: None,
+                value,
+            },
+        };
+        let mut block: Block = Vec::new();
+        let mut others = Vec::new();
+        let mut arms: Vec<Arm> = Vec::new();
+        let count = lines.len();
+        for (i, line) in lines.into_iter().enumerate() {
+            let at = line.chan.span;
+            block.push(keep(&line.held, at, line.chan));
+            if i > 0 {
+                others.push(self.node(ExprKind::Var(line.held.clone()), at));
+            }
+            let got = call(self, &line.held, "$select_got", Vec::new(), at);
+            let (name, name_span) = line.name.unwrap_or(("_".into(), at));
+            let mut body = vec![keep(&name, name_span, got)];
+            body.extend(line.body);
+            // The last one is what's left when there's no time limit.
+            let last = i + 1 == count && after.is_none();
+            arms.push(Arm {
+                pat: if last {
+                    Pattern::Wildcard
+                } else {
+                    Pattern::Int(i as i64)
+                },
+                pat_span: at,
+                body,
+                as_next: false,
+            });
+        }
+        let wait = match after {
+            Some(_) => "$select_within",
+            None => "$select",
+        };
+        if let Some((ms, body, at)) = after {
+            // Worked out after the channels, as it's written.
+            let name = format!("$select{}", self.next_id);
+            let ms_span = ms.span;
+            block.push(keep(&name, ms_span, ms));
+            others.push(self.node(ExprKind::Var(name), ms_span));
+            arms.push(Arm {
+                pat: Pattern::Wildcard,
+                pat_span: at,
+                body,
+                as_next: false,
+            });
+        }
+        let scrut = Box::new(call(self, &first, wait, others, start));
+        let choose = self.node(ExprKind::Match { scrut, arms }, span);
+        block.push(Stmt {
+            span,
+            kind: StmtKind::Expr(choose),
+        });
+        let scrut = Box::new(self.node(ExprKind::Int(0), start));
+        let whole = Arm {
+            pat: Pattern::Wildcard,
+            pat_span: start,
+            body: block,
+            as_next: false,
+        };
+        let arms = vec![whole];
+        Ok(self.node(ExprKind::Match { scrut, arms }, span))
+    }
+
+    /// The lines of a `select`, through its closing `}`.
+    fn select_lines(&mut self) -> R<(Vec<SelectLine>, Option<(Expr, Block, Span)>)> {
+        const LINE: &str = "each line waits for a message, `job = jobs.receive() -> work(job)`, or, once, for the time: `after 5_000 -> ...` (milliseconds)";
+        let mut lines: Vec<SelectLine> = Vec::new();
+        let mut after: Option<(Expr, Block, Span)> = None;
+        loop {
+            self.skip_newlines();
+            if self.eat(&Tok::RBrace) {
+                return Ok((lines, after));
+            }
+            let start = self.span();
+            if self.at(&Tok::Eof) {
+                return Err(Diag::new(
+                    "unexpected end of file: a `select` is missing its closing `}`",
+                    start,
+                ));
+            }
+            (self.no_map, self.in_arm) = (false, false);
+            let next = self.toks.get(self.pos + 1).map(|t| &t.tok);
+            let limit = matches!(self.peek(), Tok::Ident(w) if w == "after")
+                && !matches!(
+                    next,
+                    Some(Tok::Dot | Tok::Assign | Tok::LBracket | Tok::Arrow)
+                );
+            if limit {
+                self.advance();
+                let ms = self.expr()?;
+                if after.is_some() {
+                    return Err(Diag::new("this `select` has two time limits", start)
+                        .help("keep the shorter one: the other never comes"));
+                }
+                self.expect(Tok::Arrow, "after the time limit")?;
+                after = Some((ms, self.arm_body()?, start));
+                continue;
+            }
+            if self.at(&Tok::Let) || self.at(&Tok::Var) {
+                return Err(Diag::new("a line of `select` has no `let`", start)
+                    .help("write only the name: `job = jobs.receive() -> work(job)`"));
+            }
+            let name = match (self.peek().clone(), next) {
+                (Tok::Ident(name), Some(Tok::Assign)) => {
+                    self.advance();
+                    self.advance();
+                    Some((name, start))
+                }
+                _ => None,
+            };
+            let what = self.expr()?;
+            let at = what.span;
+            let chan = match what.kind {
+                ExprKind::Method {
+                    recv, name, args, ..
+                } if name == "receive" && args.is_empty() => *recv,
+                ExprKind::Method { name, .. } if name == "receive_within" => {
+                    return Err(Diag::new("in a `select`, the time limit is a line of its own", at)
+                        .help("write `jobs.receive()` here, and `after 5_000 -> ...` as the last line: it counts for all the channels"));
+                }
+                _ => {
+                    return Err(
+                        Diag::new("a line of `select` receives from a channel", at).help(LINE)
+                    )
+                }
+            };
+            self.expect(Tok::Arrow, "after the channel")?;
+            let held = format!("$select{}", self.next_id);
+            let body = self.arm_body()?;
+            lines.push(SelectLine {
+                held,
+                name,
+                chan,
+                body,
+            });
+        }
     }
 
     /// `some("a") -> x` and `some(b) -> y` become one `some(...)` arm, which

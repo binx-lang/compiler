@@ -955,6 +955,7 @@ pub const KEYWORDS: &[&str] = &[
     "for",
     "in",
     "match",
+    "select",
     "return",
     "break",
     "continue",

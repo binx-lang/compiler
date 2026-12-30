@@ -1,0 +1,156 @@
+// `select`: the first of several channels, or of the time.
+import process
+import time
+
+type Order {
+  city: String
+  cents: Int
+}
+
+fn work(orders: Channel[Order], stop: Channel[Bool]) -> String {
+  var cents = 0
+  var cities = ""
+  while true {
+    select {
+      order = orders.receive() -> {
+        match order {
+          some(o) -> {
+            cents += o.cents
+            cities += o.city + " "
+          }
+          none -> return "{cities}closed at {cents}"
+        }
+      }
+      stop.receive() -> return "{cities}stopped at {cents}"
+    }
+  }
+}
+
+fn worked(orders: Channel[Order], stop: Channel[Bool], answer: Channel[String]) {
+  answer.send(work(orders, stop))
+}
+
+// What `select` gives is a value, as with `match`.
+fn which(numbers: Channel[Int], words: Channel[String], ms: Int) -> String {
+  select {
+    n = numbers.receive() -> "number {n ?? -1}"
+    w = words.receive() -> "word {w ?? "none"}"
+    after ms -> "nothing"
+  }
+}
+
+fn may_fail(answers: Channel[Int!]) -> Int! {
+  let got = select {
+    a = answers.receive() -> a ?? Unavailable("closed")
+    after 1_000 -> Unavailable("late")
+  }
+  got
+}
+
+fn answers_with(answers: Channel[Int!], ok: Bool) {
+  let a: Int! = if ok { 7 } else { NotFound("no such order") }
+  answers.send(a)
+}
+
+fn waits(a: Channel[Int], b: Channel[Int], heard: Channel[Int]) {
+  select {
+    x = a.receive() -> heard.send(x ?? 0)
+    x = b.receive() -> heard.send(x ?? 0)
+  }
+}
+
+// What's left of a message.
+fn which_of(a: Channel[Int], b: Channel[Int]) -> Int {
+  select {
+    x = a.receive() -> x ?? 0
+    x = b.receive() -> x ?? 0
+    after 1_000 -> 0
+  }
+}
+
+fn takes(a: Channel[Int], heard: Channel[Int]) {
+  heard.send(a.receive() ?? 0)
+}
+
+fn main() -> ! {
+  let orders: Channel[Order] = channel()
+  let stop: Channel[Bool] = channel()
+  let answer: Channel[String] = channel()
+  spawn worked(orders, stop, answer)
+  orders.send(Order("Laval", 525))
+  orders.send(Order("Montreal", 725))
+  time.sleep(20)
+  stop.send(true)
+  print(answer.receive() ?? "")
+  spawn worked(orders, stop, answer)
+  time.sleep(5)
+  orders.close()
+  print(answer.receive() ?? "")
+
+  // The first line wins when several have something.
+  let numbers: Channel[Int] = channel()
+  let words: Channel[String] = channel()
+  words.send("latte")
+  numbers.send(5)
+  print(which(numbers, words, 1_000))
+  print(which(numbers, words, 1_000))
+  print(which(numbers, words, 10))
+  print(which(numbers, words, 0))
+  print(which(numbers, words, -5))
+  words.close()
+  print(which(numbers, words, 1_000))
+
+  let answers: Channel[Int!] = channel()
+  spawn answers_with(answers, true)
+  print("{may_fail(answers)}")
+  spawn answers_with(answers, false)
+  print("{may_fail(answers) catch NotFound { 404 }}")
+
+  // One that waited for two channels takes one message, and the other
+  // channel's goes to the next one waiting there: which is which depends on
+  // who runs first, but both hear something, and nothing is lost.
+  let a: Channel[Int] = channel()
+  let b: Channel[Int] = channel()
+  let heard: Channel[Int] = channel()
+  spawn waits(a, b, heard)
+  time.sleep(5)
+  spawn takes(b, heard)
+  time.sleep(5)
+  b.send(2)
+  a.send(1)
+  b.send(3)
+  var sum = (heard.receive() ?? 0) + (heard.receive() ?? 0)
+  sum += which_of(a, b)
+  print("{sum}")
+
+  // A process that waits there can be stopped, and leaves nothing behind.
+  let waiting = spawn waits(a, b, heard)
+  time.sleep(5)
+  waiting.stop()
+  let _ = waiting.wait()
+  let left = a.receive_within(5).value() ?? 0
+  a.send(8)
+  print("{left} {a.receive() ?? 0}")
+
+  // One inside another, the same channel twice, and a line that goes on.
+  let c: Channel[Int] = channel()
+  let d: Channel[Int] = channel()
+  c.send(1)
+  c.send(2)
+  d.send(3)
+  for turn in 0..3 {
+    select {
+      x = c.receive() -> {
+        if (x ?? 0) == 1 {
+          continue
+        }
+        select {
+          y = d.receive() -> print("turn {turn}: {x ?? 0} then {y ?? 0}")
+          after 5 -> print("late")
+        }
+      }
+      c.receive() -> print("never: the line above wins")
+      after 5 -> print("turn {turn}: nothing")
+    }
+  }
+}

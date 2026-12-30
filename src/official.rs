@@ -20,6 +20,7 @@ pub const KNOWN: &[&str] = &[
     "csv",
     "diff",
     "dns",
+    "docker",
     "encoding",
     "files",
     "gcp",

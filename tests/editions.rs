@@ -268,7 +268,7 @@ fn edition_2027_refuses_reserved_names() {
             "{cmd}: {e}"
         );
         assert!(
-            e.contains("(waiting on several channels at once)"),
+            e.contains("`select` waits for the first of several channels"),
             "{cmd}: {e}"
         );
     }
