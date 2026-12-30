@@ -7,6 +7,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Easier to get right
 
 - **Errors that know what you meant** ([docs](docs/ai-assistants.md)): code written from memory, by a person or an AI assistant, often uses names of other libraries. The compiler now answers with BinX's own: for `answer.json()`, `http.get(url).header(...)`, `routes.use(...)`, several lines after `=>`, a package that isn't imported or added yet, and a function that another package of the file has.
+- **`'Hello {name}'` with a variable `name` is an error** ([docs](docs/language.md#strings)): single quotes keep the braces, so people would have read `{name}`. The error says how to put the value in, or how to keep the braces. Paths of routes, `'/orders/{id}'`, are written as before. JSON in double quotes now gets an answer that helps too.
 - **Every official package has a page for AI assistants**: [llms-packages.txt](https://binx-lang.vercel.app/llms-packages.txt) lists them with their functions, made from the packages themselves.
 
 ### Programs on the same computer

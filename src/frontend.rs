@@ -198,6 +198,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
     if let Err(d) = crate::routes::check(&prog, &checked) {
         return Err((sm, d));
     }
+    if let Err(d) = crate::quotes::check(&prog, &checked, &sm) {
+        return Err((sm, d));
+    }
     let failure_report = failures::analyze(&prog, &checked, &sm);
     // Closures become functions; failures are rewritten too.
     let rows = crate::rows::lower(&mut prog, &checked, &mut next_id);

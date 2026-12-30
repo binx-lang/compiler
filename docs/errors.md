@@ -6104,6 +6104,87 @@ error: unknown type `process.Process`
   = help: it's written without the module: `Process`
 ```
 
+### in single quotes, `{name}` isn't the value of `name`
+
+```binx
+fn main() {
+  let name = "Ana"
+  print("start {name}")
+  print('Hello {name}')
+}
+```
+
+```text
+error: in single quotes, `{name}` isn't the value of `name`
+ --> app.bx:4:9
+  |
+4 |   print('Hello {name}')
+  |         ^^^^^^^^^^^^^^
+  = help: write the text in double quotes to put the value in it; to keep `{name}` as it is, write it in double quotes as `\{name}`
+```
+
+### in single quotes, `{name}` isn't the value of `name`
+
+```binx
+fn main() {
+  let name = "Ana"
+  print('Hello {name}, you never used that name')
+}
+```
+
+```text
+error: in single quotes, `{name}` isn't the value of `name`
+ --> app.bx:3:9
+  |
+3 |   print('Hello {name}, you never used that name')
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: write the text in double quotes to put the value in it; to keep `{name}` as it is, write it in double quotes as `\{name}`
+```
+
+### in single quotes, `{order}` isn't the value of `order`
+
+```binx
+type Order {
+  city: String
+}
+
+fn label(order: Order) -> String {
+  'To: {order.city}'
+}
+
+fn main() {
+  print(label(Order("Laval")))
+}
+```
+
+```text
+error: in single quotes, `{order}` isn't the value of `order`
+ --> app.bx:6:3
+  |
+6 |   'To: {order.city}'
+  |   ^^^^^^^^^^^^^^^^^^
+  = help: write the text in double quotes to put the value in it; to keep `{order}` as it is, write it in double quotes as `\{order}`
+```
+
+### in single quotes, `{item}` isn't the value of `item`
+
+```binx
+fn main() {
+  let items = ["latte"]
+  let lines = fn(item: String) => '- {item}'
+  print(lines(items[0]))
+}
+```
+
+```text
+error: in single quotes, `{item}` isn't the value of `item`
+ --> app.bx:3:35
+  |
+3 |   let lines = fn(item: String) => '- {item}'
+  |                                   ^^^^^^^^^^
+  = help: write the text in double quotes to put the value in it; to keep `{item}` as it is, write it in double quotes as `\{item}`
+```
+
 ## files
 
 ### `fs.write("notes.txt", "Montreal")` can fail, and nothing here handles that
@@ -12365,6 +12446,23 @@ error: expected `}` after the value, found `,`
 2 |   print("public/*.{jpg,png}")
   |                       ^
   = help: for text that has `{...}` itself, like a pattern, use single quotes: '*.{jpg,png}'; to put a value in the text, only one goes in each `{...}`, like "{a + b}"
+```
+
+### expected `}` after the value, found `:`
+
+```binx
+fn main() {
+  print("{"city": "Laval"}")
+}
+```
+
+```text
+error: expected `}` after the value, found `:`
+ --> app.bx:2:17
+  |
+2 |   print("{"city": "Laval"}")
+  |                 ^
+  = help: JSON goes in single quotes, where `{` and `"` stay as written: '{"a": 1}'; to put values of the program in it, use `json.encode(value)`, which writes them safely
 ```
 
 ### a Map here needs parentheses

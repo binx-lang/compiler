@@ -891,6 +891,12 @@ let raw = '{"name": "Ana"}'                                // single quotes: no 
 let both = greeting + " Welcome."                          // join with +
 ```
 
+**Which quotes?** Double quotes for text that says something about your values; single quotes for text that has braces or `"` of its own: JSON, a pattern like `'*.{jpg,png}'`, a route's path like `'/orders/{id}'`. Mixing them up is an error, not a surprise while the program runs:
+
+- `'Hello {name}'`, with a variable `name` there, is refused: it would show `{name}` to people. In a route's path it's what you mean, so `'/orders/{id}'` is fine.
+- `"{"a": 1}"` is refused, and the error offers `'{"a": 1}'`. To put values in JSON, `json.encode(value)` writes them safely.
+- To keep braces beside a value, write a backslash: `"\{name} is {name}"` gives `{name} is Ana`.
+
 ### Text over several lines: `"""`
 
 Text that runs over several lines (SQL, an email, a template) goes between two `"""`, each on a line of its own:

@@ -1441,6 +1441,9 @@ pub struct Checked {
     pub var_calls: Vec<usize>,
     /// Of those, the ones with an answer (`Method::answers`).
     pub answer_calls: Vec<usize>,
+    /// Texts with `{name}` left in them, where `name` is a variable
+    /// (quotes.rs), and that name.
+    pub braces: Vec<(Span, String)>,
     /// Lines that calculate something nobody uses: errors in the code as
     /// written (calc.rs), not in what a later pass made of it.
     pub nowhere: Vec<Diag>,
@@ -2424,6 +2427,7 @@ struct Checker {
     /// `x.m(...)` calls of `var fn`s: lowered to `x = x.m(...)`.
     var_calls: Vec<usize>,
     answer_calls: Vec<usize>,
+    braces: Vec<(Span, String)>,
     /// What the statement being checked calculates before anything else: a
     /// call here can be moved to a line of its own before it.
     firsts: HashSet<usize>,
@@ -2677,6 +2681,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         stmt_expr: None,
         var_calls: Vec::new(),
         answer_calls: Vec::new(),
+        braces: Vec::new(),
         firsts: HashSet::new(),
         last_changed: None,
         nowhere: Vec::new(),
@@ -3270,6 +3275,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         used_imports: used,
         var_calls: std::mem::take(&mut c.var_calls),
         answer_calls: std::mem::take(&mut c.answer_calls),
+        braces: std::mem::take(&mut c.braces),
         nowhere: std::mem::take(&mut c.nowhere),
         const_uses: std::mem::take(&mut c.const_uses),
         auto_try: std::mem::take(&mut c.auto_try),
@@ -7008,7 +7014,14 @@ impl Checker {
                 Type::Int
             }
             ExprKind::Bool(_) => Type::Bool,
-            ExprKind::Str(_) => Type::Str,
+            ExprKind::Str(text) => {
+                for name in crate::quotes::names(text) {
+                    if self.lookup_quiet(name).is_some() {
+                        self.braces.push((e.span, name.to_string()));
+                    }
+                }
+                Type::Str
+            }
             ExprKind::None => Type::Opt(Box::new(Type::Never)),
             ExprKind::Var(name) => match self.lookup(name) {
                 Some(l) => l.ty.clone(),

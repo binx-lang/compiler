@@ -61,6 +61,8 @@ mod moves;
 mod owntext;
 #[path = "../../src/routes.rs"]
 mod routes;
+#[path = "../../src/quotes.rs"]
+mod quotes;
 #[path = "../../src/parser.rs"]
 mod parser;
 #[path = "../../src/reach.rs"]

@@ -1136,3 +1136,36 @@ fn wait(p: process.Process) {
 fn main() {
   wait(process.self())
 }
+
+// case: in single quotes, `{name}` isn't the value of `name`
+fn main() {
+  let name = "Ana"
+  print("start {name}")
+  print('Hello {name}')
+}
+
+// case: in single quotes, `{name}` isn't the value of `name`
+fn main() {
+  let name = "Ana"
+  print('Hello {name}, you never used that name')
+}
+
+// case: in single quotes, `{order}` isn't the value of `order`
+type Order {
+  city: String
+}
+
+fn label(order: Order) -> String {
+  'To: {order.city}'
+}
+
+fn main() {
+  print(label(Order("Laval")))
+}
+
+// case: in single quotes, `{item}` isn't the value of `item`
+fn main() {
+  let items = ["latte"]
+  let lines = fn(item: String) => '- {item}'
+  print(lines(items[0]))
+}

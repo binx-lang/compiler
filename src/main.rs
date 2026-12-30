@@ -61,6 +61,7 @@ mod pkg;
 mod profile;
 mod protoc;
 mod query;
+mod quotes;
 mod reach;
 mod records;
 mod regprio;
@@ -1890,6 +1891,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         return Err(LoadError::Diag(sm, d));
     }
     if let Err(d) = routes::check(&prog, &checked) {
+        return Err(LoadError::Diag(sm, d));
+    }
+    if let Err(d) = quotes::check(&prog, &checked, &sm) {
         return Err(LoadError::Diag(sm, d));
     }
     let failure_report = failures::analyze(&prog, &checked, &sm);

@@ -3012,6 +3012,8 @@ impl Parser {
                                     .help(match sub.peek() {
                                         // `"*.{jpg,png}"`, a pattern for files.
                                         Tok::Comma => "for text that has `{...}` itself, like a pattern, use single quotes: '*.{jpg,png}'; to put a value in the text, only one goes in each `{...}`, like \"{a + b}\"",
+                                        // `"{"a": 1}"`, JSON written by hand.
+                                        Tok::Colon if matches!(e.kind, ExprKind::Str(_)) => "JSON goes in single quotes, where `{` and `\"` stay as written: '{\"a\": 1}'; to put values of the program in it, use `json.encode(value)`, which writes them safely",
                                         _ => "put one value inside `{...}` in a string, like \"{a + b}\"",
                                     }));
                                 }
