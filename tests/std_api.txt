@@ -288,6 +288,9 @@ type http.Limits
   http.Limits.closing: Int = 2
   http.Limits.max_body: Int = 16_777_216
   http.Limits.max_fields: Int = 1000
+  http.Limits.connections: Int = 0
+  http.Limits.per_visitor: Int? = none
+  http.Limits.private_addresses: Bool = false
 fn http.set_limits(l: Limits)
 let http.HEAD
 let http.BODY
@@ -677,10 +680,16 @@ fn math.rotate_left(n: Int, by: Int) -> Int
 fn math.rotate_left32(n: Int, by: Int) -> Int
 fn math.random() -> Float
 fn math.random_int(lo: Int, hi: Int) -> Int
+type net.Limits
+  net.Limits.silence: Int = 60
+  net.Limits.connections: Int = 10_000
+  net.Limits.per_visitor: Int = 100
+  net.Limits.private_addresses: Bool = false
 type net.Listener
   net.Listener.fd: Int
   net.Listener.port: Int
 fn net.Listener.accept(self) -> Conn?
+fn net.Listener.serve(self, answer: fn(Conn), limits: Limits) -> !
 fn net.Listener.close_listener(self)
 type net.Conn
   net.Conn.fd: Int
@@ -693,12 +702,15 @@ fn net.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
 @ignorable fn net.Conn.write_bytes(self, data: Bytes) -> Bool
 fn net.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
 fn net.Conn.keep(self) -> Bool
+@ignorable fn net.Conn.allow_silence(self, seconds: Int) -> Bool
 fn net.Conn.address(self) -> String
 fn net.Conn.user(self) -> Int?
 fn net.Conn.close(self)
 fn net.listen(port: Int) -> Listener?
 fn net.listen_at(port: Int) -> Listener!
 fn net.listen_on(address: String, port: Int) -> Listener!
+fn net.serve(port: Int, answer: fn(Conn)) -> !
+fn net.serve_with(port: Int, answer: fn(Conn), limits: Limits) -> !
 fn net.connect(host: String, port: Int) -> Conn!
 fn net.connect_within(host: String, port: Int, ms: Int) -> Conn!
 fn net.connect_public(host: String, port: Int, ms: Int) -> Conn!
@@ -1232,6 +1244,7 @@ type tls.Listener
   tls.Listener.tcp: net.Listener
   tls.Listener.config: Int
 fn tls.Listener.accept(self) -> Conn?
+fn tls.Listener.serve(self, answer: fn(Conn), limits: net.Limits) -> !
 fn tls.Listener.close_listener(self)
 fn tls.Listener.free_config(self)
 type tls.Certificate
@@ -1246,6 +1259,7 @@ type tls.Conn
   tls.Conn.config: Int
 fn tls.Conn.peer_subject(self) -> String
 fn tls.Conn.peer_certificate(self) -> Certificate?
+@ignorable fn tls.Conn.allow_silence(self, seconds: Int) -> Bool
 fn tls.Conn.address(self) -> String
 fn tls.Conn.version(self) -> String
 fn tls.Conn.cipher(self) -> String
@@ -1264,6 +1278,8 @@ fn tls.Conn.keep(self) -> Bool
 fn tls.Conn.close(self)
 fn tls.listen(port: Int, cert: String, key: String) -> Listener!
 fn tls.listen_on(address: String, port: Int, cert: String, key: String) -> Listener!
+fn tls.serve(port: Int, cert: String, key: String, answer: fn(Conn)) -> !
+fn tls.serve_with(port: Int, cert: String, key: String, answer: fn(Conn), limits: net.Limits) -> !
 fn tls.listen_clients(port: Int, cert: String, key: String, client_ca: String) -> Listener!
 fn tls.wrap(c: net.Conn, config: Int) -> Conn?
 fn tls.connect(host: String, port: Int) -> Conn!

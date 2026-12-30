@@ -1843,6 +1843,7 @@ static void *read_held(int64_t fd, int64_t max) {
         bx_sys_ended(began);
         if (n > 0) {
             bx_fd_after_read(fd, n < max);
+            bx_fd_moved(fd);
             return bx_str_from(read_buf, n); // exactly the bytes received
         }
         if (n < 0 && errno == EINTR) continue;
@@ -1886,11 +1887,13 @@ static int64_t write_held(int64_t fd, const BxStr *data, int64_t from) {
         if (n < 0) {
             if (errno == EINTR) continue;
             if (errno == EAGAIN) {
+                if (bx_fd_given_up(fd)) return -1;
                 if (!bx_fd_wait(fd, 1)) continue;
                 return done;
             }
             return -1;
         }
+        bx_fd_moved(fd);
         done += n;
     }
     return done;

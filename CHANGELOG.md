@@ -25,6 +25,13 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`conn.user()`**: which user's program is at the other end of a Unix socket.
 - **Strict network mode lists each socket by its path** ([docs](docs/sandbox.md#strict-network-mode)), as `"unix:/run/shop.sock"`. An entry for the network, `*` too, opens none of them. The sandbox allows none.
 
+### Servers that stay open for everybody
+
+- **`net.serve` and `tls.serve`** ([docs](docs/server-limits.md)): a server in one line, which runs a function for each client. It's safe against strangers by itself: a client is let go after a minute of silence, there are at most 10,000 connections at once and 100 from one address, and each number can be changed with `net.Limits`.
+- **`conn.allow_silence(seconds)`** gives more time to a client that has shown who it is.
+- **`http.serve` has places too** ([docs](docs/stdlib.md#limits)): `connections` and `per_visitor` in `http.Limits`. By itself, one address gets at most a quarter of the connections that the server has room for, and a quarter of the program's open files stay free for its own work. Private addresses aren't counted, so a proxy in front changes nothing.
+- **A number below 0 in `http.set_limits` changes nothing.** It used to take the limit away.
+
 ### Messages without a connection
 
 - **UDP in `net`** ([docs](docs/stdlib.md#messages-without-a-connection-udp)): `net.udp(5300)` takes messages from anybody, and `net.udp_connect(host, port)` talks with one server. For name servers, metrics, games and QUIC. Seeded tests simulate it, and `--faults` has two new ones, `lose` and `twice`.

@@ -1,0 +1,232 @@
+// The doors of servers: how many connections are inside one at once, how many
+// of them come from the same visitor, and how long one may say nothing
+// (net.Limits, http.Limits).
+//
+// Without this, one stranger with one computer can take every place a server
+// has, say nothing, and keep everybody else out. A connection counts from the
+// moment it's let in until its socket closes, whoever closes it: the runtime
+// too, when its process crashes (bx_fd_forget calls bx_door_left).
+
+#include "bx.h"
+#include <netinet/in.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+
+int64_t bx_fd_hold(int64_t h);
+void bx_fd_let(void);
+int bx_simnet_is(int64_t fd);
+int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience); // sched.c
+void bx_door_left(void *door, void *visitor);
+int bx_sim_on(void);
+uint64_t bx_hash_key(int refs, int64_t key); // map.c: with a seed of this run, that nobody outside can know
+
+// One address with connections inside.
+typedef struct Visitor {
+    uint64_t who[2];
+    int64_t inside;
+    struct Visitor *next;
+} Visitor;
+
+typedef struct Door {
+    pthread_mutex_t lock;
+    // The server, the process that looks at the time, and each connection.
+    int64_t refs;
+    int64_t inside;
+    int64_t most, each, patience; // 0: any number, or for ever
+    int own_too;                  // count addresses of private networks too
+    int shut;
+    Visitor **by_who;
+    size_t buckets, visitors;
+} Door;
+
+// A quarter of the files that a program may have open stay free: for its own
+// files, its database, and the answers it asks elsewhere.
+static int64_t places(void) {
+    struct rlimit r;
+    if (getrlimit(RLIMIT_NOFILE, &r) != 0 || r.rlim_cur == RLIM_INFINITY || r.rlim_cur > (1 << 20)) return 3 << 18;
+    int64_t n = (int64_t)r.rlim_cur / 4 * 3;
+    return n > 0 ? n : 1;
+}
+
+// `most`, `each` and `patience` (in milliseconds): 0 is no limit, but there are
+// never more connections than places. `each` -1: a quarter of the places.
+// `patience` -1: nobody looks at the time here (http.serve has its own limits).
+int64_t bx_door_new(int64_t most, int64_t each, int64_t patience, int64_t own_too) {
+    Door *d = calloc(1, sizeof *d);
+    if (!d || !(d->by_who = calloc(64, sizeof *d->by_who))) bx_fatal("out of memory");
+    pthread_mutex_init(&d->lock, NULL);
+    d->buckets = 64;
+    d->refs = patience < 0 ? 1 : 2;
+    d->most = places();
+    if (most > 0 && most < d->most) d->most = most;
+    d->each = each >= 0 ? each : d->most < 4 ? 1 : d->most / 4;
+    d->patience = patience < 0 ? 0 : patience;
+    d->own_too = own_too != 0;
+    return (int64_t)(uintptr_t)d;
+}
+
+// What http.set_limits says of the doors of the web servers that start later.
+static _Atomic int64_t web_most, web_each = -1, web_own;
+
+void bx_http_set_door(int64_t most, int64_t each, int64_t own_too) {
+    if (most >= 0) atomic_store(&web_most, most);
+    atomic_store(&web_each, each >= 0 ? each : -1);
+    atomic_store(&web_own, own_too);
+}
+
+int64_t bx_http_door(void) {
+    return bx_door_new(atomic_load(&web_most), atomic_load(&web_each), -1, atomic_load(&web_own));
+}
+
+static void let_go(Door *d) { // with the lock, which it gives back
+    int last = --d->refs == 0;
+    pthread_mutex_unlock(&d->lock);
+    if (!last) return;
+    pthread_mutex_destroy(&d->lock);
+    free(d->by_who);
+    free(d);
+}
+
+int64_t bx_door_full(int64_t door) {
+    Door *d = (Door *)(uintptr_t)door;
+    pthread_mutex_lock(&d->lock);
+    int full = d->inside >= d->most;
+    pthread_mutex_unlock(&d->lock);
+    return full;
+}
+
+// The address behind a socket, as one visitor: 0 for one that isn't counted. An
+// IPv6 customer gets 2^64 addresses or more, so those count as one.
+static int who_is(int64_t fd, int own_too, uint64_t who[2]) {
+    struct sockaddr_storage a;
+    socklen_t n = sizeof a;
+    if (getpeername((int)fd, (struct sockaddr *)&a, &n) != 0) return 0;
+    uint32_t v4;
+    if (a.ss_family == AF_INET) {
+        v4 = ntohl(((struct sockaddr_in *)&a)->sin_addr.s_addr);
+    } else if (a.ss_family == AF_INET6) {
+        const struct in6_addr *v6 = &((struct sockaddr_in6 *)&a)->sin6_addr;
+        if (!IN6_IS_ADDR_V4MAPPED(v6)) {
+            int own = IN6_IS_ADDR_LOOPBACK(v6) || IN6_IS_ADDR_LINKLOCAL(v6) || (v6->s6_addr[0] & 0xfe) == 0xfc;
+            memcpy(&who[0], v6->s6_addr, 8);
+            who[1] = 6;
+            return own_too || !own;
+        }
+        memcpy(&v4, v6->s6_addr + 12, 4);
+        v4 = ntohl(v4);
+    } else {
+        return 0; // a Unix socket: its file says who may come
+    }
+    int own = v4 >> 24 == 127 || v4 >> 24 == 10 || v4 >> 20 == 0xac1 || v4 >> 16 == 0xc0a8 || v4 >> 16 == 0xa9fe ||
+              v4 >> 22 == 0x6440 >> 6;
+    who[0] = v4;
+    who[1] = 4;
+    return own_too || !own;
+}
+
+static Visitor **place_of(Door *d, const uint64_t who[2]) {
+    Visitor **v = &d->by_who[bx_hash_key(0, (int64_t)(who[0] ^ who[1] << 61)) & (d->buckets - 1)];
+    while (*v && ((*v)->who[0] != who[0] || (*v)->who[1] != who[1])) v = &(*v)->next;
+    return v;
+}
+
+static void more_buckets(Door *d) {
+    size_t was = d->buckets;
+    Visitor **old = d->by_who, **all = calloc(was * 4, sizeof *all);
+    if (!all) return; // slower, and still right
+    d->by_who = all;
+    d->buckets = was * 4;
+    for (size_t i = 0; i < was; i++) {
+        for (Visitor *v = old[i], *next; v; v = next) {
+            next = v->next;
+            Visitor **to = place_of(d, v->who);
+            v->next = NULL;
+            *to = v;
+        }
+    }
+    free(old);
+}
+
+// Lets the connection `h` in: 0 when its visitor has as many inside as it may.
+int64_t bx_door_in(int64_t door, int64_t h) {
+    Door *d = (Door *)(uintptr_t)door;
+    int64_t fd = bx_fd_hold(h);
+    if (fd < 0 || bx_simnet_is(fd)) { // closed, or a seeded test: its network has no strangers
+        bx_fd_let();
+        return 1;
+    }
+    uint64_t who[2];
+    int counted = d->each > 0 && who_is(fd, d->own_too, who);
+    Visitor *v = NULL;
+    pthread_mutex_lock(&d->lock);
+    if (counted) {
+        Visitor **at = place_of(d, who);
+        v = *at;
+        if (v && v->inside >= d->each) {
+            pthread_mutex_unlock(&d->lock);
+            bx_fd_let();
+            return 0;
+        }
+        if (!v) {
+            v = calloc(1, sizeof *v);
+            if (!v) bx_fatal("out of memory");
+            v->who[0] = who[0];
+            v->who[1] = who[1];
+            *at = v;
+            if (++d->visitors > d->buckets * 2) more_buckets(d);
+        }
+        v->inside++;
+    }
+    d->inside++;
+    d->refs++;
+    pthread_mutex_unlock(&d->lock);
+    if (!bx_fd_inside(fd, d, v, d->patience)) bx_door_left(d, v); // no slot for so high a number
+    bx_fd_let();
+    return 1;
+}
+
+// A connection that was let in has closed.
+void bx_door_left(void *door, void *visitor) {
+    Door *d = door;
+    Visitor *v = visitor;
+    pthread_mutex_lock(&d->lock);
+    d->inside--;
+    if (v && --v->inside == 0) {
+        Visitor **at = place_of(d, v->who);
+        *at = v->next;
+        d->visitors--;
+        free(v);
+    }
+    let_go(d);
+}
+
+// Nobody else comes in: the server's part of the door ends.
+void bx_door_shut(int64_t door) {
+    Door *d = (Door *)(uintptr_t)door;
+    pthread_mutex_lock(&d->lock);
+    d->shut = 1;
+    let_go(d);
+}
+
+// For the process that looks at the time: how many milliseconds until its next
+// look, or 0 when it's not needed any more, and the door is no longer its. `gone`:
+// whether the server's process has ended. One that crashed didn't shut its door.
+int64_t bx_door_look(int64_t door, int64_t gone) {
+    Door *d = (Door *)(uintptr_t)door;
+    pthread_mutex_lock(&d->lock);
+    if (gone && !d->shut) {
+        d->shut = 1;
+        d->refs--;
+    }
+    if ((d->shut && d->inside == 0) || bx_sim_on()) {
+        let_go(d);
+        return 0;
+    }
+    int64_t ms = d->patience / 10;
+    pthread_mutex_unlock(&d->lock);
+    return ms <= 0 || ms > 1000 ? 1000 : ms;
+}

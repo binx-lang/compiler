@@ -51,6 +51,7 @@ extern fn bx_ssl_close(session: Int)
 extern fn bx_ssl_read_bytes(session: Int, max: Int) -> Bytes?
 extern fn bx_ssl_write_bytes(session: Int, data: Bytes, from: Int) -> Int
 extern fn bx_ssl_keep(session: Int) -> Bool
+extern fn bx_ssl_patience(session: Int, ms: Int) -> Bool
 extern fn bx_os_take_error() -> String
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
@@ -78,6 +79,26 @@ type Listener {
       }
     }
     none
+  }
+
+  /*
+    Takes every client that comes, until the listener is closed. `answer`
+    runs in a process of its own for each one, and the connection closes when
+    it ends. `limits` says how much one client, and all of them, may take
+    (`net.Limits()` is a good start). They count from the first moment: also
+    for a client that never begins the handshake.
+  */
+  fn serve(self, answer: fn(Conn), limits: net.Limits) -> ! {
+    let config = self.config
+    self.tcp.serve(fn(c: net.Conn) {
+      match wrap(c, config) {
+        some(conn) -> {
+          answer(conn)
+          conn.close()
+        }
+        none -> {}
+      }
+    }, limits)
   }
 
   // Stops listening, and frees the certificate and key.
@@ -137,6 +158,14 @@ type Conn {
       time.from_unix(0)
     }
     Certificate(c[0], c[1], c[2], c[3], from, until)
+  }
+
+  // How many seconds this client may be silent from now on, in place of
+  // `Limits.silence`; 0 for ever. Only for the connections of a `serve`:
+  // false for any other, and for a number below 0, which changes nothing.
+  @ignorable
+  fn allow_silence(self, seconds: Int) -> Bool {
+    seconds >= 0 and bx_ssl_patience(self.session, seconds * 1000)
   }
 
   // The IP address at the other end, "" when the connection is gone.
@@ -338,6 +367,25 @@ fn listen_on(address: String, port: Int, cert: String, key: String) -> Listener!
       return e
     }
   }
+}
+
+/*
+  A TLS server on `port`, on all addresses, for as long as the program runs:
+
+    tls.serve(9443, "cert.pem", "key.pem", echo)
+
+  `echo` runs in a process of its own for each client, and the connection
+  closes when it ends. It has the limits of `net.Limits()`, so no stranger can
+  take all the places: `serve_with` changes them. For anything else, such as
+  clients with a certificate of their own, use a listener's `serve`.
+*/
+fn serve(port: Int, cert: String, key: String, answer: fn(Conn)) -> ! {
+  serve_with(port, cert, key, answer, net.Limits())
+}
+
+// `serve`, with limits of your own.
+fn serve_with(port: Int, cert: String, key: String, answer: fn(Conn), limits: net.Limits) -> ! {
+  listen(port, cert, key)?.serve(answer, limits)
 }
 
 /*

@@ -18,6 +18,7 @@ BinX is a language that's a pleasure to write, with the power to run millions of
 | [Calling other servers: the HTTP client](http-client.md) | `http.get(url)`: tokens, JSON, forms, time limits, retries, redirects, kept connections, several requests at once, mutual TLS, proxies, tracing, and fakes for tests |
 | [Concurrency](concurrency.md) | Processes, channels and how the scheduler works |
 | [When work gets stuck](stuck-work.md) | Landmarks and `binx guard`: be told when work stops moving or the program freezes |
+| [Keeping a server open for everybody](server-limits.md) | The limits that every server has by itself: why, and how to raise them |
 | [Security made easy](security-guide.md) | The practical guide: forms, SQL, secrets, packages, and locking a program down |
 | [Safety and security](security.md) | What BinX guarantees, which checks run, and what `--unchecked` gives up |
 | [The promise: your code keeps working](stability.md) | What never breaks when you update BinX, how editions work, and what the promise doesn't cover |
