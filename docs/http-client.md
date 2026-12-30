@@ -120,6 +120,7 @@ Failures without an answer are `Unavailable` (can't connect, the time ran out, t
 | `with_query({"q": "Trois-Rivières"})` | Adds to the URL's query, encoded for you |
 | `with_body(text, type)`, `with_bytes(bytes, type)`, `with_json(value)`, `with_form(map)` | The body, for `send` |
 | `timeout(ms)` | The whole request, sending it and its answer included, must finish in this time. Each retry and each redirect gets it again. Default 30 seconds |
+| `over_unix(path)` | Through a Unix socket, to [a program on this computer](#a-program-on-this-computer) |
 | `connect_timeout(ms)` | Connecting (and the TLS handshake) must finish in this time. Default 10 seconds |
 | `retry(times, wait_ms)` | Tries again, `times` more times, waiting between tries, when the server is unreachable or answers 429 or 5xx. A refused certificate is final: the next try would end the same way. For any method: use it with a `POST` only when doing it twice is safe ([below](#connections-are-kept-and-reused)) |
 | `without_redirecting()`, `max_redirects(n)` | Redirects are followed, up to 5 by default |
@@ -185,6 +186,21 @@ fn preview(url: String) -> http.Response! {
 - Behind a proxy it fails, since the proxy looks the name up: let the proxy refuse private addresses, or list the host in `NO_PROXY`.
 
 For your own protocols there's `net.connect_public(host, port, ms)`.
+
+## A program on this computer
+
+Some programs answer HTTP on a [Unix socket](stdlib.md#unix-sockets-programs-of-one-computer), a file instead of an address. Docker is one. `over_unix` sends a request there:
+
+```
+import http
+
+fn main() -> ! {
+  let docker = http.over_unix("/var/run/docker.sock").base_url("http://docker")
+  print(docker.get("/version")?.or_fail()?.body)
+}
+```
+
+The URL still needs a server's name, which goes in the `Host` header and nowhere else. All the settings work as usual, and [proxies](#proxies) aren't used. With [strict network mode](sandbox.md#strict-network-mode), list the socket: `"unix:/var/run/docker.sock"`.
 
 ## Connections are kept and reused
 

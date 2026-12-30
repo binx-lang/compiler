@@ -152,7 +152,7 @@ pub fn encode(
                 None => continue,
             };
             let k = KINDS.iter().position(|k| k == kind).expect("checked");
-            let what = if kind == "connect" {
+            let what = if kind == "connect" && !what.starts_with("unix:/") {
                 what.to_ascii_lowercase()
             } else {
                 what.clone()
@@ -313,6 +313,7 @@ pub fn say(a: &Act) -> String {
     };
     let does = match a.1.as_str() {
         "connect" => "connects to",
+        "listen" if a.2.starts_with("unix:/") => "listens on",
         "listen" => "listens on port",
         "read" => "reads",
         "write" => "writes",

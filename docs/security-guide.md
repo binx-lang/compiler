@@ -390,8 +390,8 @@ It takes the same way as a [trap](#8-set-traps): the standard error output, and 
 
 | Kind | What it lists | Example |
 |---|---|---|
-| `"connect"` | Servers, with their port. `*.` is any subdomain, `:*` any port | `"*.example.com:443"` |
-| `"listen"` | Ports | `"8080"` |
+| `"connect"` | Servers, with their port. `*.` is any subdomain, `:*` any port. Unix sockets by their whole path | `"*.example.com:443"`, `"unix:/run/shop.sock"` |
+| `"listen"` | Ports, and Unix sockets by their whole path | `"8080"`, `"unix:/run/shop.sock"` |
 | `"read"` | Files, from the program's folder. `*` is any name in a folder, `**` anything below it | `"config/*"` |
 | `"write"` | Files it writes, removes or renames (and may read) | `"/var/log/shop/**"` |
 | `"env"` | Environment variables your code asks for | `"DATABASE_URL"` |
@@ -417,7 +417,7 @@ It takes the same way as a [trap](#8-set-traps): the standard error output, and 
 - [ ] `binx.lock` is in git, and `.env` isn't.
 - [ ] `binx audit` runs in CI.
 - [ ] Visitors reach it over HTTPS ([`http.serve_tls`](stdlib.md#tls-encrypted-connections), or a proxy in front).
-- [ ] Behind a proxy on the same computer, it listens on `127.0.0.1` only ([`http.serve_at`](stdlib.md#http-an-http11-server)), so nobody goes around the proxy.
+- [ ] Behind a proxy on the same computer, it listens on `127.0.0.1` only ([`http.serve_at`](stdlib.md#http-an-http11-server)), or on a Unix socket (`http.serve_unix`), so nobody goes around the proxy.
 - [ ] It isn't built with `--unchecked`.
 
 ## What BinX can't do for you

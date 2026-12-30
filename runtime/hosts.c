@@ -10,6 +10,7 @@
 //   <scheme> <host> <port> <path>
 //
 // scheme: "http", "https" or "any"; port: 0 for any; path: "-" for any.
+// A Unix socket is "unix - 0 <path>", and no other entry allows one.
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -78,12 +79,26 @@ static int allowed(const char *scheme, const char *host, int64_t port, const cha
         const char *pa = strchr(pt, ' ') + 1;
         int64_t want = strtoll(pt, NULL, 10);
         l = e + 1;
+        if (strncmp(sc, "unix ", 5) == 0) continue;
         if (want && want != port) continue;
         if (!bx_host_matches(h, he, low, low + n)) continue;
         if (!scheme) return 1;
         if (strncmp(sc, "any ", 4) != 0 && ((size_t)(h - 1 - sc) != strlen(scheme) || strncmp(sc, scheme, strlen(scheme)) != 0)) continue;
         if (*pa == '-') return 1;
         if (!tricky(path, pathe) && glob(pa, e, path, pathe, 0)) return 1;
+    }
+    return 0;
+}
+
+// A Unix socket, by its whole path. A `*` stays within one folder.
+int bx_unix_allowed(const char *path);
+int bx_unix_allowed(const char *path) {
+    const char *l = strchr(bx_opt_hosts, '\n');
+    if (!l) return 1; // not strict
+    for (l++; *l;) {
+        const char *e = strchr(l, '\n');
+        if (strncmp(l, "unix - 0 ", 9) == 0 && glob(l + 9, e, path, path + strlen(path), '/')) return 1;
+        l = e + 1;
     }
     return 0;
 }

@@ -3066,7 +3066,7 @@ pub fn traps(v: &J, file: &Path) -> Result<Traps, String> {
 pub struct Host {
     /// As binx.json says it.
     pub written: String,
-    /// `http`, `https` or `any`.
+    /// `http`, `https`, `any`, or `unix` (a Unix socket: only its path counts).
     scheme: &'static str,
     host: String,
     /// 0: any.
@@ -3111,6 +3111,22 @@ pub fn strict_network(v: &J, file: &Path) -> Result<Vec<Host>, String> {
 fn host_entry(text: &str) -> Result<Host, String> {
     if text.is_empty() || !text.bytes().all(|b| (0x21..0x7f).contains(&b)) {
         return Err("an address has no spaces or accents (write a name like münchen.de as xn--mnchen-3ya.de)".into());
+    }
+    // unix:/run/shop.sock, as nginx writes it.
+    // (`unix:443` is a computer called unix.)
+    if let Some(path) = text.strip_prefix("unix:").filter(|p| p.contains('/')) {
+        if !path.starts_with('/') || path.ends_with('/') || path.contains("..") {
+            return Err(
+                "a Unix socket is written with its whole path, like unix:/run/shop.sock".into(),
+            );
+        }
+        return Ok(Host {
+            written: text.to_string(),
+            scheme: "unix",
+            host: "-".into(),
+            port: 0,
+            path: path.to_string(),
+        });
     }
     let (scheme, rest) = match text.split_once("://") {
         None => ("any", text),

@@ -290,7 +290,7 @@ Everything the server can see of a request:
 
 **The `#` part of an address never reaches a server**: browsers keep it. Only JavaScript in the page can send it. `url.parse(text)` reads it from an address you have as text.
 
-**Behind nginx, a load balancer or Cloudflare**, `ip()` is theirs, and `tls()` is none, since they're the ones who connect. They put the visitor's address in a header, like `X-Forwarded-For`. Believe it only when nobody can reach your server around them ([`http.serve_at("127.0.0.1", ...)`](stdlib.md#serving)): anyone else can send the same header.
+**Behind nginx, a load balancer or Cloudflare**, `ip()` is theirs, and `tls()` is none, since they're the ones who connect. They put the visitor's address in a header, like `X-Forwarded-For`. Believe it only when nobody can reach your server around them ([`http.serve_at("127.0.0.1", ...)`](stdlib.md#serving), or a Unix socket with `http.serve_unix`): anyone else can send the same header.
 
 **Browsers and bots.** `req.tls()` gives an `http.Tls?`:
 

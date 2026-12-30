@@ -1976,6 +1976,16 @@ fn serve_at(address: String, port: Int, handler: fn(Request) -> Response, shutdo
   serve_on(server, 0, handler, shutdown, start_plain)
 }
 
+// `serve_with`, on a Unix socket: for programs of this computer only, such
+// as nginx in front of this one (`proxy_pass http://unix:/run/shop.sock;`).
+// `who` may connect. It fails as net.listen_unix does.
+//
+//   http.serve_unix("/run/shop.sock", net.MyGroup, route, http.Graceful(30))
+fn serve_unix(path: String, who: net.Allowed, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
+  let server = net.listen_unix(path, who)?
+  serve_on(server, 0, handler, shutdown, start_plain)
+}
+
 // HTTPS: `serve`, encrypted with TLS, with a certificate and its private
 // key (PEM files, from Let's Encrypt for example):
 //
@@ -2683,6 +2693,8 @@ type Pending {
   max_bytes: Int?
   target: Target
   security: tls.Client
+  // The Unix socket it goes through, "" for the network.
+  socket: String
 
   // Prepended to every URL that doesn't start with http:// or https://.
   fn base_url(self, url: String) -> Pending {
@@ -2777,6 +2789,16 @@ type Pending {
     var q = self
     q.retries = times
     q.retry_ms = sleep_ms
+    q
+  }
+
+  // Sends the request over the Unix socket at `path`, to a program of this
+  // computer. The URL's server is only a name then, and proxies aren't used:
+  //
+  //   http.over_unix("/var/run/docker.sock").get("http://docker/version")?
+  fn over_unix(self, path: String) -> Pending {
+    var q = self
+    q.socket = path
     q
   }
 
@@ -2959,7 +2981,7 @@ type Pending {
       none -> {}
     }
     let u = parse_url(url)?
-    if not bx_http_url_allowed(u.https, u.host, u.port, u.target) {
+    if not self.may_ask(u) {
       let path = u.target.slice(0, u.target.find("?") ?? u.target.len())
       return Forbidden("{origin_of(url)}{path} isn't allowed: binx.json's \"strict_network\" doesn't list it")
     }
@@ -3011,7 +3033,7 @@ type Pending {
   */
   fn upgrade(self, url: String, protocol: String) -> Upgraded! {
     let u = parse_url(self.full_url(url)?)?
-    if not bx_http_url_allowed(u.https, u.host, u.port, u.target) {
+    if not self.may_ask(u) {
       return Forbidden("{origin_of(url)} isn't allowed: binx.json's \"strict_network\" doesn't list it")
     }
     let deadline = time.now_ms() + self.timeout_ms
@@ -3058,9 +3080,19 @@ type Pending {
   // A new connection, through the proxy when one is set for this host.
   // `tunnel`: not for HTTP requests, so a proxy only passes the bytes on.
   private fn dial(self, u: Url, key: String, tunnel: Bool) -> Link! {
-    let proxy = u.proxy_for()
+    let proxy = self.proxy(u)
     let ms = if self.connect_ms < self.timeout_ms { self.connect_ms } else { self.timeout_ms }
     let deadline = time.now_ms() + ms
+    if self.socket != "" {
+      if self.security.public_only {
+        return Forbidden("public_only allows only servers of the internet, and {self.socket} is on this computer")
+      }
+      let c = net.connect_unix(self.socket, ms)?
+      if not u.https {
+        return Link(c, none, key, 0)
+      }
+      return Link(none, tls.upgrade_using(c, u.host, self.security, deadline), key, 0)
+    }
     if proxy == "" {
       if u.https {
         let c = tls.connect_using(u.host, u.port, self.security, ms)
@@ -3107,14 +3139,25 @@ type Pending {
     Link(none, c, key, 0)
   }
 
+  // The proxy for this address, "" for none.
+  private fn proxy(self, u: Url) -> String {
+    self.socket == "" ? u.proxy_for() : ""
+  }
+
+  // strict_network lists servers by their address, and Unix sockets by their
+  // path, which net looks at.
+  private fn may_ask(self, u: Url) -> Bool {
+    self.socket != "" or bx_http_url_allowed(u.https, u.host, u.port, u.target)
+  }
+
   private fn exchange(self, method: String, u: Url, headers: Map[String, String], body: Bytes) -> Response! {
-    let key = u.pool_key(self.security)
+    let key = u.pool_key(self.security) + (self.socket == "" ? "" : "|unix:{self.socket}|")
     let deadline = time.now_ms() + self.timeout_ms
     // A kept connection may close at the very moment the request goes out.
     // The server may have received it, and done what it asks, all the same:
     // it goes again, once and on a new connection, only when doing it twice
     // is doing it once.
-    match take_idle(if u.https or u.proxy_for() == "" { key } else { key + "|proxy" }) {
+    match take_idle(if u.https or self.proxy(u) == "" { key } else { key + "|proxy" }) {
       some(l) -> {
         match self.on_link(l, method, u, headers, body, deadline) {
           Done(r) -> return r
@@ -3206,6 +3249,7 @@ fn request() -> Pending {
     max_bytes: none,
     target: Memory,
     security: tls.client(),
+    socket: "",
   )
 }
 
@@ -3269,6 +3313,10 @@ fn connect_timeout(ms: Int) -> Pending {
 
 fn retry(times: Int, sleep_ms: Int) -> Pending {
   request().retry(times, sleep_ms)
+}
+
+fn over_unix(path: String) -> Pending {
+  request().over_unix(path)
 }
 
 fn without_redirecting() -> Pending {
