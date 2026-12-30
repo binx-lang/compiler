@@ -621,3 +621,51 @@ fn main() {
         assert_eq!(out(&o), "401000\ntrue\n", "{}", err(&o));
     }
 }
+
+/// `let p = spawn f(data)`: the handle's own copy of `data`, for
+/// `process.restart`, was counted for the one that started it, for ever. A
+/// server with a memory limit that starts a process for each visitor was
+/// stopped in the end, although it held nothing.
+#[test]
+fn what_a_started_process_got_is_not_counted_for_the_one_that_started_it() {
+    let program = |restart: &str| {
+        format!(
+            r#"import process
+import time
+
+fn work(data: Bytes, done: Channel[Int]) {{
+  done.send(data.len())
+}}
+
+fn main() {{
+  let done: Channel[Int] = channel()
+  let text = "0123456789".repeat(500)
+  let before = process.memory()
+  var bytes = 0
+  for i in 0..1_000 {{
+    let p = spawn work("{{i}}{{text}}".to_bytes(), done)
+    let _ = p.wait()
+    bytes += done.receive() ?? 0{restart}
+  }}
+  time.sleep(100)
+  let each = (process.memory() - before) / 1_000
+  print("{{bytes}} {{each > -100 and each < 100}} {{each}}")
+}}
+"#
+        )
+    };
+    let again = "\n    if i % 100 == 0 {\n      let again = process.restart(p)\n      let _ = again.wait()\n      bytes += done.receive() ?? 0\n    }";
+    for (name, restart, bytes) in [
+        ("handles", "", 5_002_890),
+        ("handles_again", again, 5_052_918),
+    ] {
+        for o in runs(name, &program(restart)) {
+            let said = out(&o);
+            assert!(
+                said.starts_with(&format!("{bytes} true")),
+                "{name}: {said}{}",
+                err(&o)
+            );
+        }
+    }
+}

@@ -46,7 +46,8 @@ static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_RE
 
 #define SMALL_MAX 1024
 #define STEPS_MAX 256 // up to here, a class every 16 bytes
-#define NCLASS (STEPS_MAX / 16 + 8)
+#define PROC_CLASS (STEPS_MAX / 16 + 8) // the class of processes' records: see bx_each_proc
+#define NCLASS (PROC_CLASS + 1)
 #define SPAN_SHIFT 16
 #define SPAN ((size_t)1 << SPAN_SHIFT)
 #define ARENA_SIZE ((size_t)64 << 30) // address space only: pages are used as touched
@@ -76,9 +77,10 @@ typedef struct {
 // the next batch in its second word.
 //
 // A batch is 256 blocks, or 64 KB of them when they're bigger than 256 bytes.
+#define PROC_SIZE sizeof(BxProc)
 #define EACH_CLASS(X)                                                                              \
     X(16) X(32) X(48) X(64) X(80) X(96) X(112) X(128) X(144) X(160) X(176) X(192) X(208) X(224)    \
-    X(240) X(256) X(320) X(384) X(448) X(512) X(640) X(768) X(896) X(1024)
+    X(240) X(256) X(320) X(384) X(448) X(512) X(640) X(768) X(896) X(1024) X(PROC_SIZE)
 #define BATCH_OF(size) ((size) <= STEPS_MAX ? 256 : (int)(SPAN / (size)))
 #define X(size) {size, 2 * BATCH_OF(size)},
 static const struct {
@@ -263,10 +265,9 @@ void bx_turn_move(int64_t n) {
 }
 
 // The slow path: set up the arena, or give this thread a new span.
-static __attribute__((noinline)) void *small_refill(size_t size) {
+static void *refill(unsigned c, size_t size) {
     if (atomic_load_explicit(&arena_state, memory_order_acquire) == 0) pthread_once(&arena_once, arena_init);
     if (atomic_load_explicit(&arena_state, memory_order_acquire) != 1) return big_alloc(size);
-    unsigned c = class_of(size);
     size_t sz = classes[c].size;
     SmallCache *k = cache_get();
     if (!k) k = cache_new();
@@ -290,6 +291,8 @@ static __attribute__((noinline)) void *small_refill(size_t size) {
     k->end[c] = span + (SPAN / sz) * sz;
     return span;
 }
+
+static __attribute__((noinline)) void *small_refill(size_t size) { return refill(class_of(size), size); }
 
 #ifdef BX_PROFILING
 // binx profile: one sample every 64 KB allocated, standing for those bytes.
@@ -346,7 +349,46 @@ void *bx_alloc(size_t size) {
     return big_alloc(size);
 }
 
+// ---------------------------------------------------------------- processes
+//
+// The records of processes have spans of their own, so binx top finds every
+// process by looking through those: starting one costs nothing more, and no
+// list has to be kept. A record without a `serial` is free (stack_free).
+
+static __attribute__((noinline)) void *proc_refill(void) { return refill(PROC_CLASS, PROC_SIZE); }
+
+void *bx_alloc_proc(void) {
+    SmallCache *k = arena_lo ? cache_get() : NULL;
+    void *p;
+    if (__builtin_expect(k && (p = k->free[PROC_CLASS]) != NULL, 1)) {
+        k->free[PROC_CLASS] = *(void **)p;
+        k->nfree[PROC_CLASS]--;
+        k->bytes += PROC_SIZE;
+    } else {
+        p = proc_refill();
+    }
+#ifdef BX_OWNER
+    own_new(p);
+#endif
+    return p;
+}
+
+// Every record that is or was in use. The memory stays there for good, so
+// reading it is always safe, but what it says may change meanwhile.
+void bx_each_proc(void (*f)(BxProc *p, void *with), void *with) {
+    if (!arena_lo) return;
+    size_t used = atomic_load(&arena_used);
+    if (used > ARENA_SIZE) used = ARENA_SIZE;
+    for (size_t off = 0; off < used; off += SPAN) {
+        if (span_class[off >> SPAN_SHIFT] != PROC_CLASS + 1) continue;
+        BxProc *p = (BxProc *)(arena_lo + off);
+        for (size_t i = 0; i < SPAN / PROC_SIZE; i++)
+            if (__atomic_load_n(&p[i].serial, __ATOMIC_ACQUIRE)) f(&p[i], with);
+    }
+}
+
 static inline int is_small(const void *p) { return (const char *)p >= arena_lo && (const char *)p < arena_hi; }
+int bx_is_small(const void *p) { return is_small(p); }
 
 void bx_free(void *p) {
 #ifdef BX_OWNER
@@ -467,7 +509,7 @@ static _Noreturn void own_stop(const char *what) {
 uint32_t bx_own_enter(uint64_t serial) {
     pthread_once(&own_once, own_init);
     if (!own_me) own_me = atomic_fetch_add(&own_threads, 1) + 1;
-    uint32_t before = own_now, who = (uint32_t)(serial % (PROCS - 1)) + 1, none = 0;
+    uint32_t before = own_now, who = (uint32_t)((serial & BX_SERIAL_COUNT) % (PROCS - 1)) + 1, none = 0;
     if (who == before) return before;
     if (!atomic_compare_exchange_strong(&own_hands[who], &none, own_me)) {
         char m[160];

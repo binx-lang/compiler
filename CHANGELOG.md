@@ -10,6 +10,13 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`'Hello {name}'` with a variable `name` is an error** ([docs](docs/language.md#strings)): single quotes keep the braces, so people would have read `{name}`. The error says how to put the value in, or how to keep the braces. Paths of routes, `'/orders/{id}'`, are written as before. JSON in double quotes now gets an answer that helps too.
 - **Every official package has a page for AI assistants**: [llms-packages.txt](https://binx-lang.vercel.app/llms-packages.txt) lists them with their functions, made from the packages themselves.
 
+### Less memory for each process
+
+- **Repaired: a small process takes 256 bytes again, not 1 KB** ([docs](docs/memory.md)). Since December 27, a process started with a channel, a text or a list ran two functions deep, and its stack had to grow at once. A million processes took 1,087 MB instead of 353; now it's 354 MB, and they run 16% faster than with the mistake. A test measures it from now on.
+- **Repaired: a process isn't charged any more for what it gave to those it started** ([docs](docs/concurrency.md#memory-limits-a-runaway-process-is-stopped)). With `let p = spawn work(data)`, the size of `data` stayed in the starting process's count for ever, so a server with a memory limit could be stopped in the end although it held nothing. The `Process` kept a copy of `data` for `process.restart`; now only programs that restart processes keep one, and starting a process this way is 10% faster.
+- **A process that needs a little more than 256 bytes takes 512, not 1 KB at once** ([docs](docs/memory.md)): 300,000 processes that each keep a name and a score, and wait for messages, take 413 MB instead of 567, in the same time.
+- **`binx top` costs nothing while nobody watches** ([docs](docs/cli.md#binx-top)): the program doesn't keep a list of its processes for it any more. It used to take 5% more time and 48 MB for a million of them.
+
 ### Waiting for several things
 
 - **`select`** ([docs](docs/concurrency.md#waiting-for-the-first-of-several-select)) waits for the first of several channels, or for the time: `job = jobs.receive() -> ...`, `stop.receive() -> return`, `after 5_000 -> ...`. The first line that has something wins, so you decide what's urgent. It gives a value, like `match`. The word was reserved for this from the start, so no program breaks.
