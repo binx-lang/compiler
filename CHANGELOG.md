@@ -46,6 +46,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Repaired
 
+- **On Linux, a package whose C keeps large buffers for each thread** ([docs](docs/c-libraries.md#memory-that-c-keeps-for-each-thread)) stopped every program at its start, with "cannot start a thread: Invalid argument". Threads now have room for them.
 - **Many uploads together could fill a web server's memory** ([docs](docs/server-limits.md#web-servers)). Each had a limit of 16 MB, and all of them together none: some hundred connections with half an upload each were enough. Now they may take a quarter of the machine's memory, or the container's, and one visitor a quarter of that (`http.Limits.kept`). Without room, the answer is a `503` that says to try again.
 - **Large answers that nobody reads could fill it too** ([docs](docs/server-limits.md#web-servers)): 30 clients that asked for a page of 10 MB and read nothing took a small server from 2 to 577 MB. Answers of more than 16 KB now have a limit together (`http.Limits.unread`, a quarter of the memory), and whoever finds no room gets a `503`. A big answer is also sent from where it is, instead of being copied behind its head first: half the memory for each.
 - **A slow upload or download gives way when there's no room.** At 500 bytes a second, one could keep its room for hours. For a minute after somebody was refused, slow clients must be 64 times as fast. The server writes which limit is full, once a minute, and `Retry-After` is 1 to 5 seconds, so that not everybody comes back at once.
