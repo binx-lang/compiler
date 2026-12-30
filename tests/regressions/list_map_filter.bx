@@ -1,0 +1,175 @@
+// `xs.map(f)` and `xs.filter(f)`: any type of item, functions with and
+// without copies, failures, and lists of a call.
+type Folder {
+  name: String
+  inner: List[Folder] = []
+}
+
+// A function given to its own `map`.
+fn depth(f: Folder) -> Int {
+  deepest(f.inner.map(depth)) + 1
+}
+
+fn deepest(all: List[Int]) -> Int {
+  var most = 0
+  for n in all {
+    most = n > most ? n : most
+  }
+  most
+}
+
+fn some_number(n: Int) -> Int? {
+  n
+}
+
+type Order {
+  city: String
+  cents: Int
+  note: String? = none
+
+  fn total(self) -> Int {
+    self.cents + self.cents / 10
+  }
+
+  fn cheap(self) -> Bool {
+    self.cents < 1_000
+  }
+}
+
+enum Size {
+  Small
+  Large
+}
+
+fn double(n: Int) -> Int {
+  n * 2
+}
+
+fn total_of(o: Order) -> Int {
+  o.total()
+}
+
+fn load(id: Int) -> Order! {
+  if id == 0 {
+    return NotFound("no order {id}")
+  }
+  Order("Laval", id * 100)
+}
+
+fn is_open(id: Int) -> Bool! {
+  if id > 8 {
+    return Unavailable("shop {id} doesn't answer")
+  }
+  id % 2 == 1
+}
+
+fn load_all(ids: List[Int]) -> List[Order]! {
+  ids.map(load)
+}
+
+fn only[T](items: List[T], keep: fn(T) -> Bool) -> List[T] {
+  items.filter(keep)
+}
+
+fn main() -> ! {
+  let ns = [5, 8, 13]
+  print(ns.map(double).map(fn(n) => "{n}").join(" "))
+  print(ns.filter(fn(n) => n > 5).len())
+
+  // copies of what is outside, several lines, an early answer
+  let least = 6
+  let prefix = "n"
+  print(ns.filter(fn(n) => n >= least).map(fn(n) => "{prefix}{n}").join(","))
+  let kept = ns.filter(fn(n) {
+    if n == 8 {
+      return false
+    }
+    n >= least - 1
+  })
+  print(kept.map(fn(n) => "{n}").join(","))
+  let labels = ns.map(fn(n) {
+    let twice = n * 2
+    "{twice}!"
+  })
+  print(labels.join(" "))
+
+  // types, fields, methods, enums, optionals, floats, Bools, lists
+  let orders = [Order("Montréal", 525), Order("Laval", 1_200, "no milk"), Order("Québec", 80)]
+  print(orders.map(fn(o) => o.city).join(", "))
+  var sum = 0
+  for cents in orders.filter(fn(o) => o.cheap()).map(total_of) {
+    sum += cents
+  }
+  print(sum)
+  let notes = orders.map(fn(o) => o.note)
+  print("{notes.len()} {notes[1] ?? "none"} {notes[0] ?? "none"}")
+  let sizes = orders.map(fn(o) => o.cents > 1_000 ? Large : Small)
+  print("{sizes[0]} {sizes[1]}")
+  print("{ns.map(fn(n) => n.to_float() / 2.0)[0]}")
+  print(ns.map(fn(n) => n > 5).filter(fn(big) => big).len())
+  let pairs = ns.map(fn(n) => [n, n + 1])
+  print(pairs[2][1])
+  print(orders.map(fn(o) => {"cents": o.cents})[2]["cents"] ?? 0)
+
+  // a list isn't changed; an empty one; the items of a Map; a generic
+  let nobody: List[Order] = []
+  print("{ns.len()} {nobody.map(fn(o) => o.city).len()} {nobody.filter(fn(o) => o.cheap()).len()}")
+  let stock = {"latte": 3, "tea": 0}
+  print(stock.keys().filter(fn(k) => (stock[k] ?? 0) > 0).join(","))
+  print(only(["a", "bb", "ccc"], fn(s) => s.len() > 1).join(","))
+
+  // bytes
+  let bytes: List[Byte] = [72, 105, 33]
+  print(bytes.filter(fn(b) => b != 33).to_bytes().to_string() ?? "?")
+  print(bytes.map(fn(b) => b + 1)[2])
+
+  // a failure stops it and comes out
+  print(load_all([1, 2])?.len())
+  let missing = load_all([1, 0, 2]) catch NotFound(e) {
+    print(e.message)
+    []
+  }
+  print(missing.len())
+  print([1, 2, 3].filter(fn(id) => is_open(id))?.len())
+  let shops = [1, 9, 3].filter(is_open) catch e {
+    print(e.message)
+    [7]
+  }
+  print(shops[0])
+  let some_lost = [4, 0].map(fn(id) => load(id)) catch _ { [] }
+  print(some_lost.len())
+
+  // one expression that leaves early, or that is a block
+  let cents = [0, 1].map(fn(id) -> Int {
+    let o = load(id) catch _ { return -1 }
+    o.cents
+  })
+  print("{cents[0]} {cents[1]}")
+  let there = [0, 1].map(fn(id) => load(id) catch _ { Order("nowhere", 0) })
+  print("{there[0].city} {there[1].city}")
+  let words = ns.map(fn(n) => match n {
+    5 -> "five"
+    _ -> if n > least { "more" } else { "less" }
+  })
+  print(words.join(" "))
+  let maybe: List[Int?] = ns.map(fn(n) => if n > 6 { some_number(n) } else { none })
+  print("{maybe[0] ?? -1} {maybe[1] ?? -1}")
+
+  // one inside another
+  let table = ns.map(fn(a) => ns.map(fn(b) => a * b).filter(fn(p) => p > 40))
+  print(table.map(fn(row) => "{row.len()}").join(" "))
+  let tree = Folder("a", [Folder("b"), Folder("c", [Folder("d")])])
+  print("{depth(tree)} {[tree, Folder("e")].map(depth)[1]}")
+
+  // in the function that sorts, and for a value of another process
+  var rows = [[3, 1, 9], [2], [8, 7]]
+  rows.sort_with(fn(a, b) => a.filter(fn(n) => n > 2).len() < b.filter(fn(n) => n > 2).len())
+  print(rows.map(fn(r) => "{r.len()}").join(" "))
+  let answers: Channel[List[Int]] = channel()
+  spawn work(ns, answers)
+  print((answers.receive() ?? []).len())
+}
+
+fn work(ns: List[Int], answers: Channel[List[Int]]) {
+  answers.send(ns.map(fn(n) => n + 1).filter(fn(n) => n != 9))
+}

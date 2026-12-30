@@ -19,7 +19,6 @@ Decided, and roughly in this order within each subject.
 - **More databases** (Packages): SQL Server and Cassandra.
 - **More services** (Packages): Azure, Vault and LDAP.
 - **pdf** (Packages): make invoices, tickets and reports.
-- **Waiting on several channels at once** (Language): `select`, for whichever message comes first.
 - **Leaving early** (Language): `let user = find(email) ?? return`, when there's nothing to go on with.
 - **Numbers of an exact size** (Language): from `UInt8` to `Int128`, for file formats, networks and devices.
 - **Lists joined with `+`** (Language): `morning + evening`, as text joins today.

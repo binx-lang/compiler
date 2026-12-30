@@ -449,3 +449,75 @@ fn moved() -> Order! {
 fn main() -> ! {
   print(moved()?.city)
 }
+
+// case: a line of `select` receives from a channel
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c -> print(x)
+  }
+}
+
+// case: in a `select`, the time limit is a line of its own
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c.receive_within(50) -> print("{x.value() ?? 0}")
+  }
+}
+
+// case: a line of `select` has no `let`
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    let x = c.receive() -> print("{x ?? 0}")
+  }
+}
+
+// case: `select` needs at least one channel
+fn main() {
+  select {
+    after 50 -> print("late")
+  }
+}
+
+// case: this `select` has two time limits
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")
+    after 50 -> print("late")
+    after 80 -> print("later")
+  }
+}
+
+// case: `select` waits for channels, but this is List[Int]
+fn main() {
+  let xs = [1, 2]
+  select {
+    xs.receive() -> print("heard")
+  }
+}
+
+// case: the time limit of a `select` must be Int, but this is String
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")
+    after "5 seconds" -> print("late")
+  }
+}
+
+// case: `x` is declared but never used
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    x = c.receive() -> print("heard")
+  }
+}
+
+// case: this `{` is never closed
+fn main() {
+  let c: Channel[Int] = channel(1)
+  select {
+    c.receive() -> print("heard")

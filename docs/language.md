@@ -73,7 +73,7 @@ From edition 2027 (see [Editions](#editions)), these words can't name your varia
 | `is` | testing which case a value is |
 | `macro` | code that writes code when compiling |
 | `pub` | the public part of a package |
-| `select` | waiting on several channels at once |
+| `select` | (no longer kept: it [waits for the first of several channels](concurrency.md#waiting-for-the-first-of-several-select)) |
 | `trait` | (BinX's word is `interface`) |
 | `unsafe` | direct memory access for hardware |
 | `where` | conditions on shared behavior |
@@ -606,6 +606,8 @@ Everything a List can do, besides `len`, `push` and `join`:
 | `xs.contains(v)` | Is `v` in the list? |
 | `xs.find(v)` | Where `v` is first (`Int?`): `none` if it isn't there |
 | `xs.first()`, `xs.last()` | The first or the last item (`T?`): `none` if the list is empty |
+| `xs.map(change)` | A new list with what `change` gives for each item |
+| `xs.filter(keep)` | A new list with the items for which `keep` says `true` |
 | `xs.slice(a, b)` | A new list with the items from `a` up to, but not including, `b` |
 | `xs.sort()` | Sorts numbers and text, smallest first |
 | `xs.sort_by(key)` | Sorts anything by a number or a text that `key` gives for each item |
@@ -639,6 +641,37 @@ fn main() {
 ```
 
 A position that isn't in the list stops the program for `slice`, `insert` and `remove_at`, as `xs[i]` does.
+
+**A list made from another.** `map` gives each item's replacement, `filter` keeps some of them, and one can follow the other:
+
+```binx
+type Order {
+  city: String
+  cents: Int
+}
+
+fn main() {
+  let orders = [Order("Montréal", 525), Order("Laval", 1_250), Order("Montréal", 890)]
+
+  let cities = orders.map(fn(o) => o.city)
+  print(cities.join(", "))                  // Montréal, Laval, Montréal
+
+  let large = orders.filter(fn(o) => o.cents > 800)
+  print(large.len())                        // 2
+
+  let lines = orders
+    .filter(fn(o) => o.city == "Montréal")
+    .map(fn(o) => "{o.cents / 100} $")
+  print(lines.join(", "))                   // 5 $, 8 $
+}
+```
+
+- The list itself stays as it is, so it can be in a `let`.
+- A function of your own goes by its name: `orders.map(receipt)`.
+- Over several lines: `orders.map(fn(o) {`, the lines, and `})`. With a `return` in it, `map` needs to know what it gives: `fn(o) -> String {`.
+- **When the function can fail, so can the call.** `let orders = ids.map(load)`, where `load` gives an `Order!`, stops at the first failure and passes it up, as any call does; `ids.map(load) catch e { ... }` handles it. To go on without the ones that fail, write the loop.
+- They cost what the loop written by hand does: the function's code goes into the loop. A long chain makes a list at every step, so for millions of items one loop that does it all uses less memory.
+- To add up, to look for one item or to do something with each, a `for` loop is the way: it says what happens, and can stop early.
 
 **Sorting your own types.** Say what to sort by, or which of two goes first:
 
@@ -890,6 +923,12 @@ let greeting = "Hello, {name}! You are {age} years old."   // interpolation
 let raw = '{"name": "Ana"}'                                // single quotes: no interpolation
 let both = greeting + " Welcome."                          // join with +
 ```
+
+**Which quotes?** Double quotes for text that says something about your values; single quotes for text that has braces or `"` of its own: JSON, a pattern like `'*.{jpg,png}'`, a route's path like `'/orders/{id}'`. Mixing them up is an error, not a surprise while the program runs:
+
+- `'Hello {name}'`, with a variable `name` there, is refused: it would show `{name}` to people. Where the braces are what you mean, it's fine: a route's path, `'/orders/{id}'`, and a text to look for or fill in, `text.replace('{name}', name)`.
+- `"{"a": 1}"` is refused, and the error offers `'{"a": 1}'`. To put values in JSON, `json.encode(value)` writes them safely.
+- To keep braces beside a value, write a backslash: `"\{name} is {name}"` gives `{name} is Ana`.
 
 ### Text over several lines: `"""`
 
@@ -2153,6 +2192,19 @@ fn keep(flights: List[Flight], wanted: fn(Flight) -> Bool) -> List[Flight] { ...
 let open = keep(flights, fn(f) => f.seats_left > 0)     // f is a Flight
 let cheap: fn(Flight) -> Bool = fn(f) => f.price < 500
 ```
+
+A closure that grows from one line to several only loses its `=>`: `fn(f) => f.price < 500` becomes `fn(f) {`, the lines, and `}`. The types can still be left out, `return` works, and the last line is the answer:
+
+```binx
+let cheap: fn(Flight) -> Bool = fn(f) {
+  if f.seats_left == 0 {
+    return false
+  }
+  f.price < 500
+}
+```
+
+(After `=>`, a `{` begins a Map: `fn(f) => {"price": f.price}`.)
 
 Anywhere else, write the parameter types (`fn(x: Int) => ...`); BinX says so if one is missing. The result type is worked out from the body; write it (`-> Int`) when the body uses `return`.
 

@@ -310,6 +310,10 @@ pub enum Callee {
     /// `.value()` on what `receive_within` answered: the message, or none.
     ReceivedValue,
     ChanClose,
+    /// A `select` (`select_rest` in the parser), with a time limit or not:
+    /// the number of the first channel that has something. And what it had.
+    Select(bool),
+    SelectGot,
     /// Calling a function stored in a variable or parameter.
     Indirect,
     /// `json.decode(text)`: the result type (`T?`) is the expression's
@@ -329,6 +333,10 @@ pub enum Callee {
     /// `xs.sort_with(before)`: sorted by a function written in BinX
     /// (`lists::lower`).
     ListSortWith,
+    /// `xs.map(change)`: the results of a function (lists.rs).
+    ListMap,
+    /// `xs.filter(keep)`: the items for which a function says true.
+    ListFilter,
     /// `error(message)` or a failure kind like `NotFound(message)`: the
     /// `err` case of a result, holding an `Error`. `kind` is the struct of
     /// the `Failure` case; `fields` says a second argument gives the
@@ -1441,6 +1449,9 @@ pub struct Checked {
     pub var_calls: Vec<usize>,
     /// Of those, the ones with an answer (`Method::answers`).
     pub answer_calls: Vec<usize>,
+    /// Texts with `{name}` left in them, where `name` is a variable
+    /// (quotes.rs), and that name.
+    pub braces: Vec<(Span, String)>,
     /// Lines that calculate something nobody uses: errors in the code as
     /// written (calc.rs), not in what a later pass made of it.
     pub nowhere: Vec<Diag>,
@@ -2029,6 +2040,27 @@ pub fn did_you_mean<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -
         .map(|(_, c)| c)
 }
 
+/// Is `close` a type, and not what the function `name` was meant to be?
+fn mistaken_for_a_type(name: &str, close: &str) -> bool {
+    name.starts_with(char::is_lowercase)
+        && close.starts_with(char::is_uppercase)
+        && !name.eq_ignore_ascii_case(close)
+}
+
+/// Help for what other languages' web libraries have on an answer or on
+/// routes, by a name that BinX doesn't use.
+fn web_help(on: &str, name: &str) -> Option<&'static str> {
+    Some(match (on, name) {
+        ("http.Response", "json" | "decode" | "into") => "read its body into a type of yours: `let order: Order = json.decode(answer.body)` (with `import json`)",
+        ("http.Response", "text" | "content" | "data") => "the text that came back is its `body`",
+        ("http.Response", "status_code" | "statusCode") => "the number is its `code`",
+        ("http.Response", "header" | "get_header") => "a header that came back is `answer.header_of(\"etag\")`; one to send goes before the request: `http.with_headers({\"Accept\": \"text/csv\"}).get(url)`",
+        ("http.Response", "with_headers" | "headers" | "query" | "timeout" | "bearer" | "retry" | "send") => "this is already the answer: settings go before the request, like `http.with_headers({\"Accept\": \"text/csv\"}).get(url)`",
+        ("http.Routes", "use" | "middleware" | "wrap" | "layer") => "`.around(f)` runs your function around every route, and `.before(check)` runs one before them, which can refuse",
+        _ => return None,
+    })
+}
+
 /// Levenshtein distance, ignoring case (`Total` and `total` are 0 apart),
 /// with two letters swapped (`nmae`) as one mistake.
 fn edit_distance(a: &str, b: &str) -> usize {
@@ -2403,6 +2435,7 @@ struct Checker {
     /// `x.m(...)` calls of `var fn`s: lowered to `x = x.m(...)`.
     var_calls: Vec<usize>,
     answer_calls: Vec<usize>,
+    braces: Vec<(Span, String)>,
     /// What the statement being checked calculates before anything else: a
     /// call here can be moved to a line of its own before it.
     firsts: HashSet<usize>,
@@ -2656,6 +2689,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         stmt_expr: None,
         var_calls: Vec::new(),
         answer_calls: Vec::new(),
+        braces: Vec::new(),
         firsts: HashSet::new(),
         last_changed: None,
         nowhere: Vec::new(),
@@ -3249,6 +3283,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         used_imports: used,
         var_calls: std::mem::take(&mut c.var_calls),
         answer_calls: std::mem::take(&mut c.answer_calls),
+        braces: std::mem::take(&mut c.braces),
         nowhere: std::mem::take(&mut c.nowhere),
         const_uses: std::mem::take(&mut c.const_uses),
         auto_try: std::mem::take(&mut c.auto_try),
@@ -3640,8 +3675,18 @@ impl Checker {
         let constant = |n: &str| n.len() > 1 && !n.contains(char::is_lowercase);
         let fits = |n: &&str| !types || n.starts_with(char::is_uppercase) && !constant(n);
         let names: Vec<&str> = names.iter().map(String::as_str).filter(fits).collect();
-        if let Some(close) = did_you_mean(name, names.iter().copied()) {
+        let close = did_you_mean(name, names.iter().copied());
+        if let Some(close) = close.filter(|c| !mistaken_for_a_type(name, c)) {
             return format!("did you mean `{written}.{close}`?");
+        }
+        // `throttle.per_minute`, which another package of this file has.
+        let others = self.imports.get(&self.module).into_iter().flatten();
+        let there = others.filter(|m| !m.contains(generics::UNSHOWN)).find(|m| {
+            let its = self.import_target(m).and_then(|m| self.offers.get(&m));
+            its.is_some_and(|names| names.iter().any(|n| n == name))
+        });
+        if let Some(m) = there {
+            return format!("`{m}` has it: `{m}.{name}`");
         }
         let kind = if types { "types" } else { "names" };
         match names.len() {
@@ -6977,7 +7022,14 @@ impl Checker {
                 Type::Int
             }
             ExprKind::Bool(_) => Type::Bool,
-            ExprKind::Str(_) => Type::Str,
+            ExprKind::Str(text) => {
+                for name in crate::quotes::names(text) {
+                    if self.lookup_quiet(name).is_some() {
+                        self.braces.push((e.span, name.to_string()));
+                    }
+                }
+                Type::Str
+            }
             ExprKind::None => Type::Opt(Box::new(Type::Never)),
             ExprKind::Var(name) => match self.lookup(name) {
                 Some(l) => l.ty.clone(),
@@ -7072,7 +7124,13 @@ impl Checker {
                     let help = match (cases.next(), close) {
                         (Some(case), _) => format!("write `{case}`"),
                         (None, Some(close)) => format!("did you mean `{close}`?"),
-                        (None, None) => format!("declare it before using it: `let {name} = ...`"),
+                        (None, None) => {
+                            let own = format!("declare it before using it: `let {name} = ...`");
+                            match crate::official::how_to_get(name) {
+                                Some(get) => format!("{own}; or, if you mean the official package, `import {name}` at the top of the file ({get} brings it)"),
+                                None => own,
+                            }
+                        }
                     };
                     return Err(Diag::new(format!("`{name}` is not declared"), e.span).help(help));
                 }
@@ -8054,6 +8112,10 @@ impl Checker {
                         self.edited_list(recv, name)?;
                         self.list_order(e, name, &item, args)?
                     }
+                    ("map" | "filter", Type::List(item)) => {
+                        let item = (**item).clone();
+                        self.list_each(e, name, &item, args)?
+                    }
                     (_, Type::List(item))
                         if LIST_TOOLS.iter().any(|t| t.name == name)
                             && (**item == Type::Byte || !BYTE_TOOLS.contains(&name.as_str())) =>
@@ -8101,6 +8163,41 @@ impl Checker {
                         }
                         self.callees[e.id] = Some(callee);
                         ret
+                    }
+                    ("$select_got", Type::Chan(item)) => {
+                        self.callees[e.id] = Some(Callee::SelectGot);
+                        Type::Opt(item.clone())
+                    }
+                    ("$select" | "$select_within", _) => {
+                        let limited = name == "$select_within";
+                        let (channels, ms) = args.split_at(args.len() - usize::from(limited));
+                        let mut given = vec![(rt.clone(), recv.span)];
+                        for c in channels {
+                            given.push((self.expr(&c.value, true)?, c.value.span));
+                        }
+                        let other = given.iter().find(|(t, _)| !matches!(t, Type::Chan(_)));
+                        if let Some((t, span)) = other {
+                            return Err(Diag::new(
+                                format!("`select` waits for channels, but this is {}", self.tn(t)),
+                                *span,
+                            )
+                            .help("let a process send what comes from elsewhere to a channel: `spawn read(conn, lines)`, and here `lines.receive()`"));
+                        }
+                        for ms in ms {
+                            let given = self.expr(&ms.value, true)?;
+                            if given != Type::Int {
+                                return Err(Diag::new(
+                                    format!(
+                                        "the time limit of a `select` must be Int, but this is {}",
+                                        self.tn(&given)
+                                    ),
+                                    ms.value.span,
+                                )
+                                .help("it's a number of milliseconds: `after 5_000 -> ...` is 5 seconds"));
+                            }
+                        }
+                        self.callees[e.id] = Some(Callee::Select(limited));
+                        Type::Int
                     }
                     ("value", Type::Enum(eid)) if self.received_inner.contains_key(eid) => {
                         no_named(args)?;
@@ -8251,7 +8348,7 @@ impl Checker {
                                         .filter(|n| !n.starts_with('$'))
                                         .filter(|n| **item == Type::Byte || !BYTE_TOOLS.contains(n))
                                         .collect();
-                                    format!("List methods: len, push, {}, sort_by, sort_with, and join (for a List of String)", tools.join(", "))
+                                    format!("List methods: len, push, {}, sort_by, sort_with, map, filter, and join (for a List of String)", tools.join(", "))
                                 }
                                 Type::Map(..) => {
                                     "Map methods: len, has, remove, keys, values".to_string()
@@ -8295,7 +8392,10 @@ impl Checker {
                                 Some(m) => {
                                     format!("did you mean `{m}`? It's written `.{m}(...)` in BinX")
                                 }
-                                None => help,
+                                None => match web_help(&self.tn(&rt), name) {
+                                    Some(web) => web.into(),
+                                    None => help,
+                                },
                             };
                             if let Some(d) = self.perhaps_failed(&rt, recv) {
                                 return Err(d);
@@ -8386,7 +8486,10 @@ impl Checker {
                                     format!("`{}` has no field `{name}`", self.structs[*sid].name),
                                     *name_span,
                                 )
-                                .help(self.open_fields(*sid)));
+                                .help(match web_help(&self.structs[*sid].name, name) {
+                                    Some(web) => web.into(),
+                                    None => self.open_fields(*sid),
+                                }));
                             }
                         }
                     }
@@ -8516,11 +8619,13 @@ impl Checker {
             let (module, bare) = key.rsplit_once('.').unwrap_or(("", key));
             // `total(order)` where `total` is a method: called on its value.
             let suffix = format!("${bare}");
-            let owner = self.sigs.iter().find_map(|(k, s)| {
+            // (The first by name: the same message each time.)
+            let owners = self.sigs.iter().filter_map(|(k, s)| {
                 let m = s.method.as_ref()?;
                 (s.module == module && k.ends_with(&suffix) && !m.private)
                     .then(|| (m.owner.clone(), m.on_type))
             });
+            let owner = owners.min();
             if let Some((owner, true)) = &owner {
                 return Err(Diag::new(
                     format!("`{bare}` is a function of the type `{owner}`"),
@@ -8531,12 +8636,17 @@ impl Checker {
             if let Some((owner, _)) = owner {
                 // `time.unix(5)`: the module may have a function for it.
                 let ends = format!("_{bare}");
-                let meant = self
-                    .sigs
-                    .keys()
-                    .filter_map(|k| k.strip_prefix(&format!("{module}.")))
-                    .filter(|n| n.ends_with(&ends) && !n.contains(['.', '$']))
-                    .min();
+                // Or one that is nearly it: `http.with_header`, `with_headers`.
+                let has = format!("{module}.");
+                let own = self.sigs.iter().filter(|(_, s)| !s.private && !s.ext);
+                let own = own.filter_map(|(k, _)| k.strip_prefix(&has));
+                let own: Vec<&str> = own.filter(|n| !n.contains(['.', '$'])).collect();
+                let more = format!("{bare}s");
+                let meant = own
+                    .iter()
+                    .copied()
+                    .filter(|n| n.ends_with(&ends) || **n == *more);
+                let meant = meant.min();
                 if let Some(meant) = meant.filter(|_| !args.is_empty()) {
                     return Err(Diag::new(
                         format!("`{bare}` is a method of `{owner}`, not a function"),
@@ -8611,7 +8721,10 @@ impl Checker {
                     || (self.struct_ids.contains_key(&key) || self.case_ids.contains_key(&key))
                         && !self.private_types.contains_key(&key)
             });
-            let help = match (other_language, did_you_mean(bare, names.into_iter())) {
+            // (`cache.memory()` isn't the type `cache.Memo`.)
+            let close = did_you_mean(bare, names.into_iter());
+            let close = close.filter(|c| !mistaken_for_a_type(bare, c));
+            let help = match (other_language, close) {
                 (Some(h), _) => h,
                 _ if there.is_some() => {
                     let m = there.map_or("", |m| m);
@@ -9722,7 +9835,7 @@ impl Checker {
         let own = is_builtin_method(t, name)
             || match t {
                 Type::List(_) => {
-                    matches!(name, "sort_by" | "sort_with")
+                    matches!(name, "sort_by" | "sort_with" | "map" | "filter")
                         || LIST_TOOLS.iter().any(|tool| tool.name == name)
                 }
                 Type::Chan(_) => matches!(
@@ -10283,6 +10396,80 @@ impl Checker {
             Callee::ListSortWith
         });
         Ok(Type::Unit)
+    }
+
+    /// `xs.map(change)`, a list of what `change` gives for each item, and
+    /// `xs.filter(keep)`, the items for which `keep` says true. When the
+    /// function can fail, so can the call: the first failure comes out.
+    fn list_each(&mut self, e: &Expr, name: &str, item: &Type, args: &[Arg]) -> R<Type> {
+        no_named(args)?;
+        let keeps = name == "filter";
+        let given = &read_as(item);
+        let what = self.tn(given);
+        let help = if keeps {
+            format!("give a function that says which items stay: `xs.filter(fn(x) => ...)`, where `x` is of type {what} and the answer is a Bool")
+        } else {
+            format!("give a function from an item to what takes its place: `xs.map(fn(x) => ...)`, where `x` is of type {what}")
+        };
+        if args.len() != 1 {
+            return Err(Diag::new(format!("`{name}` takes 1 function"), e.span).help(help));
+        }
+        let f = &args[0].value;
+        if let ExprKind::Closure { params, body, .. } = &f.kind {
+            if params.len() != 1 {
+                return Err(Diag::new(
+                    format!(
+                        "`{name}` gives its function 1 item at a time, but this one takes {}",
+                        params.len()
+                    ),
+                    f.span,
+                )
+                .help(help));
+            }
+            // `fn(x) => open(x)`: the answer may be a `Bool!`, as `open`'s.
+            let one = matches!(&body[..], [s] if matches!(s.kind, StmtKind::Expr(_)));
+            if keeps && !one {
+                let want = Type::Func(vec![given.clone()], Box::new(Type::Bool));
+                self.closure_want = Some(want);
+            } else {
+                self.closure_takes = Some(vec![given.clone()]);
+            }
+        }
+        let t = self.expr(f, true)?;
+        let gives = match &t {
+            Type::Func(ps, r) if ps[..] == [given.clone()] => Some((**r).clone()),
+            _ => None,
+        };
+        // What it gives when all goes well, and whether it can fail.
+        let (value, fails) = match &gives {
+            Some(r) => match self.result_of(r) {
+                Some(ok) => (Some(ok.clone()), true),
+                None => (Some(r.clone()), false),
+            },
+            None => (None, false),
+        };
+        let nothing = matches!(value, Some(Type::Unit | Type::Never));
+        let value = value.filter(|v| !nothing && (!keeps || *v == Type::Bool));
+        let Some(value) = value.filter(|v| !contains_never(v)) else {
+            let said = if nothing && !keeps {
+                "`map` makes a list of what its function gives, and this one gives nothing".into()
+            } else {
+                format!("`{name}` can't use this: it is {}", self.tn(&t))
+            };
+            let help = if nothing && !keeps {
+                "to do something with each item, write the loop: `for x in xs { ... }`".into()
+            } else {
+                help
+            };
+            return Err(Diag::new(said, f.span).help(help));
+        };
+        self.callees[e.id] = Some(if keeps {
+            Callee::ListFilter
+        } else {
+            Callee::ListMap
+        });
+        let list = Type::List(Box::new(if keeps { item.clone() } else { value }));
+        Ok(if fails { self.result_type(list) } else { list })
     }
 
     /// `List.filled(count, value)`: `count` copies of `value`, made in one

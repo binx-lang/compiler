@@ -89,7 +89,7 @@ fn main() {
 | A function that calls itself, also through others | Nothing says how deep it goes | A loop with a maximum |
 | A function that starts itself as a process again | Nothing says how many there may be | `process.supervise` |
 | `channel()` without a size, `channel_named` | The queue can fill the memory | `channel(16)` |
-| Waiting without a time limit: `c.receive()`, `process.wait(p)`, `conn.read()`, `conn.read_bytes()` | It may wait forever | `c.receive_within(100)`, `process.wait_within(p, 5_000)`, `conn.read_within(5_000)` |
+| Waiting without a time limit: `c.receive()`, `process.wait(p)`, `conn.read()`, `conn.read_bytes()`, a `select` without `after` | It may wait forever | `c.receive_within(100)`, a line `after 100 -> ...`, `process.wait_within(p, 5_000)`, `conn.read_within(5_000)` |
 | `panic`, `assert`, `dd` | They stop the process on purpose | A failure: `return error("...")` |
 | `os.exit` outside `main` | It ends everything, from anywhere | A failure; `main` decides |
 | A failure that leaves `main` | It stops the program | `catch` or `match` |

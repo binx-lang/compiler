@@ -61,6 +61,8 @@ mod moves;
 mod owntext;
 #[path = "../../src/routes.rs"]
 mod routes;
+#[path = "../../src/quotes.rs"]
+mod quotes;
 #[path = "../../src/parser.rs"]
 mod parser;
 #[path = "../../src/reach.rs"]
@@ -87,6 +89,8 @@ mod enums;
 mod defaults;
 #[path = "../../src/stdlib.rs"]
 mod stdlib;
+#[path = "../../src/official.rs"]
+mod official;
 #[path = "../../src/tags.rs"]
 mod tags;
 

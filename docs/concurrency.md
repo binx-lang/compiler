@@ -113,6 +113,7 @@ A process waiting for something that never comes is stuck, and nobody notices. T
 | `ch.receive()` | `ch.receive_within(5000)`: `Message(x)`, `TimedOut` or `Closed` |
 | `ch.send(x)`, on a full channel | `ch.send_within(x, 50)`: `true` when it went in, `false` when there was no room in time |
 | `p.wait()` (a process) | `p.wait_within(5000)`: `none` if it's still running (it keeps running; `stop` it if it should end) |
+| several channels at once | [`select`](#waiting-for-the-first-of-several-select), with a line `after 5_000 -> ...` |
 | `conn.read()` (`net`, `tls`) | `conn.read_within(5000)`: `none` if nothing arrived; the connection stays open |
 
 ```
@@ -139,6 +140,52 @@ let price = prices.receive_within(200).value() ?? 0
 - `0` (or less) takes only what's already there, without waiting.
 - On a closed and empty channel, `receive_within` answers `Closed` at once. Messages sent before the close still come first.
 - All these waits, and `time.sleep`, share one timer in the runtime, not one per wait: 200,000 sleeping processes take a quarter of a second, and a server can put a limit on every read.
+
+## Waiting for the first of several: `select`
+
+A process often waits for more than one thing: the next job, the word that it's time to stop, or simply the clock. `select` waits for whichever comes first, and does only that line:
+
+```binx
+import process
+
+type Job {
+  city: String
+}
+
+fn work(jobs: Channel[Job], stop: Channel[Bool]) {
+  while true {
+    select {
+      stop.receive() -> return
+      job = jobs.receive() -> {
+        match job {
+          some(j) -> print("packing the order for {j.city}")
+          none -> return  // the channel is closed: no more jobs
+        }
+      }
+      after 5_000 -> print("nothing for 5 seconds")
+    }
+  }
+}
+
+fn main() {
+  let jobs: Channel[Job] = channel()
+  let stop: Channel[Bool] = channel()
+  let worker = spawn work(jobs, stop)
+  jobs.send(Job("Laval"))
+  jobs.close()
+  let _ = worker.wait()
+}
+```
+
+- **Each line receives from a channel.** The name before `=` is what `receive()` gives, a `T?`: `none` when that channel is closed and empty, so the compiler makes you think of it. Leave the name out when only the moment matters, as with `stop`.
+- **`after 5_000 ->`** runs when nothing came for that many milliseconds, counted from the start of this `select`. `after 0` looks at what's there and doesn't wait. Without an `after` line, it waits as long as it takes, which costs nothing.
+- **When several have something, the first line wins.** You decide what's urgent by the order you write. That holds between processes too: whoever sends to `stop` and then to `jobs` can count on `stop` being seen first, if its line is above. So put the line that ends the loop **first**: a channel that always has a message, or one that is closed (it answers `none` at once, every time), would keep the lines below it waiting for ever.
+- **It gives a value**, like `match`: `let word = select { w = words.receive() -> w ?? "", after 100 -> "late" }` (on one line, a `,` goes between). `return`, `break` and `continue` in a line are those of the function and the loop around it.
+- **No message is lost.** Only the line that runs takes a message; those in the other channels stay for the next one who asks. If a process is stopped as a message arrives for it, another one waiting there gets it.
+
+**Why not one channel for everything?** Often that's better: an enum with a case for each kind of news, `NewJob(job)` and `Stop`, is one queue in one order. `select` is for channels that already exist, or whose senders shouldn't know of one another.
+
+**For a socket or a file**, let a process read it and send what arrives to a channel. For one channel and a time limit, `receive_within` says it in fewer words.
 
 ## Channels with a size: a slow reader slows the writer
 

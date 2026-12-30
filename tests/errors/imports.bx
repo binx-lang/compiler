@@ -158,3 +158,15 @@ import time.{Durration}
 fn main() {
   print(1)
 }
+
+// case: `limit` is not declared
+fn main() {
+  print(limit.per_minute(5))
+}
+
+// case: module `limit` not found
+import limit
+
+fn main() {
+  print(limit.per_minute(5))
+}
