@@ -17,7 +17,7 @@ BinX was designed to feel familiar to PHP developers, but it is compiled and typ
 | `[1, 2, 3]`, `$xs[] = 4` | `var xs = [1, 2, 3]`, `xs.push(4)` |
 | `['Ana' => 31]`, `$ages['Ana'] ?? 0` | `var ages = {"Ana": 31}`, `ages["Ana"] ?? 0` |
 | `count($xs)`, `foreach ($xs as $x)` | `xs.len()`, `for x in xs { ... }` |
-| `foreach ($ages as $name => $age)` | `for name in ages.keys() { let age = ages[name] ?? 0 ... }` |
+| `foreach ($ages as $name => $age)` | `for name, age in ages { ... }` |
 | `for ($i = 0; $i < 10; $i++)` | `for i in 0..10 { ... }` |
 | `&&`, `\|\|`, `!` | `and`, `or`, `not` |
 | `elseif` | `else if` |

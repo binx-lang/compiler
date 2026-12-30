@@ -14,6 +14,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **`select`** ([docs](docs/concurrency.md#waiting-for-the-first-of-several-select)) waits for the first of several channels, or for the time: `job = jobs.receive() -> ...`, `stop.receive() -> return`, `after 5_000 -> ...`. The first line that has something wins, so you decide what's urgent. It gives a value, like `match`. The word was reserved for this from the start, so no program breaks.
 
+### Loops with two names
+
+- **`for i, city in cities`** ([docs](docs/language.md#control-flow)) gives each item with its number, and **`for city, people in population`** each key of a Map with its value. No counting by hand, and no `m[key] ?? 0` for a key that is certainly there.
+
 ### Lists made from lists
 
 - **`xs.map(change)` and `xs.filter(keep)`** ([docs](docs/language.md#the-list-tools)): `orders.filter(fn(o) => o.paid).map(fn(o) => o.city)`. When the function can fail, the first failure stops it and passes up. They cost what the loop written by hand does.

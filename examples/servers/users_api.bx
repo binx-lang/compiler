@@ -48,5 +48,5 @@ fn route(req: http.Request) -> http.Response {
 
 fn main() -> ! {
   print("Listening on http://localhost:8081")
-  http.serve(8081, route)?
+  http.serve(8081, route)
 }

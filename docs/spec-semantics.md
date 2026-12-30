@@ -673,7 +673,7 @@ A map associates keys with values.
 - `m[k] = v` adds or replaces (needs a `var`). `m.remove(k)` removes and gives `Bool` (whether it was present; needs a `var`). `m.has(k)`, `m.len()`, `m.keys()` (`List[K]`), `m.values()` (`List[V]`).
 - **Iteration order is guaranteed**: `keys()` and `values()` list entries in the order their keys were first added. Replacing a value keeps its position. Removing a key and adding it again moves it to the end. A map literal with a repeated key keeps the first position and the last value.
 - Keys are hashed with a seed chosen at random when the program starts. The seed never affects the iteration order or any other observable result, only speed.
-- A `for` loop cannot iterate over a map directly; iterate `m.keys()` or `m.values()`.
+- `for k, v in m` takes each key with its value. With one name a `for` loop cannot iterate over a map: iterate `m.keys()` or `m.values()`.
 - `m["a"]["b"] = 1` is an error: `m["a"]` is an optional. Read the inner map, change it, store it back.
 - `{}` alone needs a type from context. Two maps are equal if they have the same keys, each with an equal value; the order of the keys doesn't count.
 
@@ -684,8 +684,8 @@ fn main() {
   population["Montreal"] = 1800000
   let removed = population.remove("Laval")
   population["Laval"] = 440000
-  for city in population.keys() {
-    print(city, " ", population[city] ?? 0)
+  for city, people in population {
+    print(city, " ", people)
   }
   print(removed, " ", population["Toronto"] ?? -1)
 }
@@ -1198,7 +1198,7 @@ fn main() {
 
 In your own modules (not the standard library or packages) these are **errors** that stop the build:
 
-- A `let` or `var` whose value is never read: `` `x` is declared but never used``, or `` `x` is assigned but its value is never used`` when it is only assigned. Plain assignment does not count as use; `x += 1` does (it reads `x`). Names starting with `_`, and `let _ = e`, are exempt. Parameters, `for` variables and pattern bindings are exempt.
+- A `let` or `var` whose value is never read: `` `x` is declared but never used``, or `` `x` is assigned but its value is never used`` when it is only assigned. Plain assignment does not count as use; `x += 1` does (it reads `x`). Names starting with `_`, and `let _ = e`, are exempt. Parameters, pattern bindings and the variable of a `for` with one name are exempt. In a `for` with two names, one that is never read is an error: write `_` in its place.
 - An `import` never used (1.2).
 - A statement after a `return`, `break`, `continue`, `panic(...)`, an `if`/`match` whose every branch never finishes, or a `while true` loop with no `break`: `this code never runs`.
 
@@ -1494,6 +1494,8 @@ Structured values of one type are compared part by part: records field by field,
 - `while c { ... }`: `c` is evaluated before each turn.
 - `for x in a..b`: `a` and `b` are evaluated once, before the first turn. `x` takes `a, a+1, ..., b-1`; nothing happens when `b <= a`. Changing a variable used in `b` inside the loop does not change the number of turns.
 - `for x in xs` (a list): iterates the value `xs` had when the loop started. Changes to the variable `xs` inside the loop are not seen by the loop.
+- `for i, x in xs` (a list): the same, and `i` is the item's number: 0, 1, 2, and so on.
+- `for k, v in m` (a map): each key with its value, in the map's order, as the map was when the loop started: changes to the variable `m` inside the loop are not seen by the loop.
 - `for x in ch` (a channel): receives until the channel is closed and empty (5.3).
 - `break` leaves the innermost loop; `continue` starts its next turn. Both are errors outside a loop.
 - `match`: the scrutinee is evaluated once; arms are tried from top to bottom and the first that matches runs.

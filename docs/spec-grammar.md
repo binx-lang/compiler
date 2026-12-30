@@ -1126,7 +1126,7 @@ Statement = ( Let | While | For | "break" | "continue" | Return | Spawn | ExprSt
 
 Let       = ( "let" | "var" ) IDENT [ ":" Type ] "=" Expr ;
 While     = "while" CondExpr Block ;
-For       = "for" IDENT "in" CondExpr [ ".." CondExpr ] Block ;
+For       = "for" IDENT [ "," IDENT ] "in" CondExpr [ ".." CondExpr ] Block ;
 Return    = "return" [ Expr ] ;      (* no Expr when the next token is NL, "}", EOF,
                                         or "," in a one-line match arm *)
 Spawn     = "spawn" Expr ;           (* Expr must be a call or a method call *)
@@ -1154,8 +1154,9 @@ AssignOp  = "=" | "+=" | "-=" | "*=" | "/=" | "%="
 - **`if` and `match` statements** are expression statements (sections 9.5
   and 9.13).
 - **`for`** has two forms: over a range `a..b` (the end excluded) and over a
-  value (a list, a channel, ...). The loop variable is one identifier; there
-  is no destructuring. `..` exists only here.
+  value (a list, a channel, ...). With two names, `for i, x in xs`, the value
+  is a list or a Map, never a range. The names are identifiers, and different
+  ones (both may be `_`); there is no destructuring. `..` exists only here.
 - **There is no bare block statement.** A `{` at the start of a statement
   begins a Map literal (section 9.8).
 - `break` and `continue` take no label and no value.

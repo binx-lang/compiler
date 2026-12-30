@@ -204,7 +204,7 @@ fn main() {
     err(e) -> print("error: {e.message}")                   // error: bad id
   }
 
-  // Loops: ranges leave out the end; for over lists and map keys; while; break and continue.
+  // Loops: ranges leave out the end; for over lists and Maps; while; break and continue.
   var evens: List[Int] = []
   for i in 0..10 {
     if i % 2 == 1 {
@@ -217,10 +217,13 @@ fn main() {
   }
   let names = ["latte", "croissant"]
   let prices: Map[String, Int] = {"latte": 525, "croissant": 725}
-  for k in prices.keys() {
-    if has(names, k) and not (k == "") {
-      print("{k}: {prices[k] ?? 0}")
+  for item, cents in prices {                               // a Map: each key with its value
+    if has(names, item) and not (item == "") {
+      print("{item}: {cents}")
     }
+  }
+  for i, name in names {                                    // a list: each item with its number
+    print("{i} {name}")
   }
   var n = 3
   while n > 0 {
@@ -233,6 +236,18 @@ fn main() {
   let out: Channel[Int] = channel()
   spawn square(7, out)
   print(out.receive() ?? 0)                                 // 49
+
+  // Several channels at once: the first line that has something wins.
+  let stop: Channel[Bool] = channel()
+  spawn square(8, out)
+  select {
+    stop.receive() -> print("stopped")
+    x = out.receive() -> print("got {x ?? 0}")              // got 64
+    after 5_000 -> print("nothing for 5 seconds")
+  }
+
+  // A new list from another: filter keeps some, map changes each.
+  print([1, 2, 3].filter(fn(x) => x > 1).map(fn(x) => x * 10).len())    // 2
 
   // JSON from any type.
   print(json.encode(Receipt(id: 1, total: o.total())))      // {"id":1,"total":1437}
@@ -563,7 +578,7 @@ fn routes(orders: Orders) -> http.Routes {
 }
 
 fn main() -> ! {
-  routes(Orders([Order(1, "Laval")])).serve(8080)?
+  routes(Orders([Order(1, "Laval")])).serve(8080)
 }
 ```
 

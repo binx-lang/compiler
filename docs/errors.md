@@ -14563,7 +14563,7 @@ error: cannot loop over a Map directly
   |
 3 |   for k in m {
   |            ^
-  = help: loop over its keys or values: `for key in m.keys()`, `for value in m.values()`
+  = help: name both the key and the value: `for key, value in m`; or loop over one of them: `for key in m.keys()`, `for value in m.values()`
 ```
 
 ### cannot loop over Int
@@ -15657,6 +15657,185 @@ error: this `{` is never closed
 3 |   select {
   |          ^
   = help: add a `}` to close this `select`; if it looks closed, a `{` inside it is the one missing its `}`
+```
+
+### a loop over a range has one name
+
+```binx
+fn main() {
+  for i, n in 0..3 {
+    print("{i} {n}")
+  }
+}
+```
+
+```text
+error: a loop over a range has one name
+ --> app.bx:2:10
+  |
+2 |   for i, n in 0..3 {
+  |          ^
+  = help: a range's items are the numbers themselves: `for i in 0..10 {`
+```
+
+### a loop over a channel has one name
+
+```binx
+fn main() {
+  let c: Channel[Int] = channel(1)
+  for i, n in c {
+    print("{i} {n}")
+  }
+}
+```
+
+```text
+error: a loop over a channel has one name
+ --> app.bx:3:15
+  |
+3 |   for i, n in c {
+  |               ^
+  = help: messages have no number: `for x in channel`, and count them in a `var`
+```
+
+### a loop has one or two names
+
+```binx
+fn main() {
+  for a, b, c in ["x"] {
+    print("{a}{b}{c}")
+  }
+}
+```
+
+```text
+error: a loop has one or two names
+ --> app.bx:2:11
+  |
+2 |   for a, b, c in ["x"] {
+  |           ^
+  = help: `for x in list`, `for i, x in list` or `for key, value in map`
+```
+
+### both names of this loop are `x`
+
+```binx
+fn main() {
+  for x, x in ["a"] {
+    print(x)
+  }
+}
+```
+
+```text
+error: both names of this loop are `x`
+ --> app.bx:2:10
+  |
+2 |   for x, x in ["a"] {
+  |          ^
+  = help: give the number and the item a name each: `for i, x in list`
+```
+
+### cannot loop over String with two names
+
+```binx
+fn main() {
+  for i, letter in "abc" {
+    print("{i} {letter}")
+  }
+}
+```
+
+```text
+error: cannot loop over String with two names
+ --> app.bx:2:20
+  |
+2 |   for i, letter in "abc" {
+  |                    ^^^^^
+  = help: `for i, x in list` gives each item with its number, `for key, value in map` each key with its value
+```
+
+### nothing says what this holds, and it's empty
+
+```binx
+fn main() {
+  for i, x in [] {
+    print("{i} {x}")
+  }
+}
+```
+
+```text
+error: nothing says what this holds, and it's empty
+ --> app.bx:2:15
+  |
+2 |   for i, x in [] {
+  |               ^^
+  = help: give it a name and a type first: `let list: List[Int] = []`
+```
+
+### `i` is declared but never used
+
+```binx
+fn main() {
+  for i, city in ["Laval"] {
+    print(city)
+  }
+}
+```
+
+```text
+error: `i` is declared but never used
+ --> app.bx:2:7
+  |
+2 |   for i, city in ["Laval"] {
+  |       ^
+  = help: remove it, or name it `_i` to keep it on purpose (`binx check --fix` can do this)
+
+1 piece of unused or unreachable code: run `binx check --fix app.bx` to see the fix and apply it
+```
+
+### expected `in` after the loop variables, found `cities`
+
+```binx
+fn main() {
+  let cities = ["Laval"]
+  for i, city cities {
+    print("{i} {city}")
+  }
+}
+```
+
+```text
+error: expected `in` after the loop variables, found `cities`
+ --> app.bx:3:15
+  |
+3 |   for i, city cities {
+  |               ^^^^^^
+  = help: a loop is written `for item in list {`, `for i, item in list {` or `for i in 0..10 {`
+```
+
+### this value might be a failure (List[Int]!)
+
+```binx
+fn load() -> List[Int]! {
+  [1]
+}
+
+fn main() {
+  for i, x in load() {
+    print("{i} {x}")
+  }
+}
+```
+
+```text
+error: this value might be a failure (List[Int]!)
+ --> app.bx:6:15
+  |
+6 |   for i, x in load() {
+  |               ^^^^^^
+  = help: change `fn main() {` to `fn main() -> ! {`, so a failure stops the program with its message; or handle the failure where it comes from: `... catch e { ... }`
 ```
 
 ## tags

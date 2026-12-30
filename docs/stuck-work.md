@@ -200,7 +200,7 @@ fn route(req: http.Request) -> http.Response {
 }
 
 fn main() -> ! {
-  http.serve(18231, handle)?
+  http.serve(18231, handle)
 }
 ```
 

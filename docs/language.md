@@ -43,7 +43,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing, 
 | `enum` | Declares a type whose value is one of several cases, each with its own fields: `enum Shape { ... }`. |
 | `if` / `else` | Conditionals: `if x > 3 { ... } else if ... { ... } else { ... }`. `if` is also an expression. |
 | `while` | Repeats while a condition is `true`. |
-| `for` / `in` | Loops over a list, a range (`0..10`) or a channel. |
+| `for` / `in` | Loops over a list, a Map, a range (`0..10`) or a channel. |
 | `break` / `continue` | Leave the loop, or go to its next turn. |
 | `return` | Leaves a function early, with a value if the function has one. |
 | `match` | Picks a branch by value. Every case must be handled. |
@@ -55,7 +55,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing, 
 | `interface` | Declares what a type must be able to do, for [code that takes any type that can](generics-and-interfaces.md). |
 | `extern` | Declares a function implemented in C, in the folder `c` ([Using C libraries](c-libraries.md)). |
 
-Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type`, `enum` or field only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `implements`, which says that a type has the functions of an [interface](generics-and-interfaces.md#interfaces); `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
+Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type`, `enum` or field only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `implements`, which says that a type has the functions of an [interface](generics-and-interfaces.md#interfaces); `catch`, which handles a failure; `select`, before a `{`, which [waits for the first of several channels](concurrency.md#waiting-for-the-first-of-several-select); `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this` (a method uses `self`), `async`/`await`, `try` and `throw` (a failure is a result, handled with `catch`: see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
@@ -783,8 +783,8 @@ print(population.len())                   // 3
 print(population["Montreal"] ?? 0)        // 1762949
 print(population["Toronto"] ?? 0)         // 0: reading gives an optional
 population.remove("Laval")                // true if it was there
-for city in population.keys() {
-  print("{city}: {population[city] ?? 0}")
+for city, people in population {          // each key with its value
+  print("{city}: {people}")
 }
 ```
 
@@ -794,7 +794,7 @@ for city in population.keys() {
 - **Maps are values**, like lists: `var b = a` copies (cheaply, sharing memory until one side changes).
 - **Nested Maps:** `m["a"]["b"] = 1` isn't allowed, because `m["a"]` might be missing. Take the inner Map out, change it and put it back: `var inner = m["a"] ?? {}`, `inner["b"] = 1`, `m["a"] = inner`.
 - **A Map right after `if`, `while`, `for` or `match`** needs parentheses, because a `{` there starts the block: `for k in ({"a": 1}).keys() {`.
-- **A `for` loop** goes over `m.keys()` or `m.values()`, not the Map itself.
+- **A `for` loop** takes each key with its value: `for city, people in population { ... }`. For one of them, loop over `m.keys()` or `m.values()`.
 - **Security:** keys are hashed with a random seed chosen when the program starts, so input from a client (JSON keys, form fields) can't be chosen to make lookups slow.
 
 | Method | Result |
@@ -972,7 +972,7 @@ print(["Montreal", "Quebec", "Laval"].join(", "))
 - **Interpolation takes any expression**, not just names: `"{price * 2}"`, `"{user.name}"`, `"{names.len()} names"`.
 - **Inside a loop, collect and join.** `text += piece` copies everything built so far on each pass, which gets slow for thousands of pieces. Push the pieces into a `List[String]` and `join("")` once at the end: it measures the result first and builds it in one step.
 - **Bytes join with `+` too**: `header + body` gives new `Bytes` with both.
-- **Lists don't join with `+` yet** (that's on the [roadmap](roadmap.md)); add items with `push` in a loop.
+- **Lists don't join with `+` yet** (that's on the [roadmap](roadmap.md)): `all.append(more)` puts one list at the end of another, with `all` a `var`.
 
 **Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`, and `\u{a0}` for a character by its number: for those nobody sees in the code, like a space that doesn't break the line. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
 
@@ -1473,11 +1473,34 @@ while i < 10 {
 }
 
 for x in [1, 2, 3] { ... }     // each item of a list
+for i, x in ["a", "b"] { ... } // each item with its number: 0 and "a", 1 and "b"
+for city, people in ({"Laval": 438_366}) { ... }   // a Map: each key with its value
 for i in 0..10 { ... }         // 0, 1, ..., 9: the end is excluded
 for msg in ch { ... }          // each message until the channel is closed and empty
 ```
 
 `break` leaves the innermost loop, and `continue` goes to its next turn. A condition must be a `Bool`: there's no "truthy" `0` or `""`.
+
+**A loop with two names** saves counting by hand, and the mistakes that come with it:
+
+```binx
+fn main() {
+  let stops = ["Berri-UQAM", "Champ-de-Mars", "Square-Victoria"]
+  for i, stop in stops {
+    print("{i + 1}. {stop}")              // 1. Berri-UQAM, 2. Champ-de-Mars, ...
+  }
+
+  let population = {"Montreal": 1_762_949, "Laval": 438_366}
+  for city, people in population {
+    print("{city}: {people}")
+  }
+}
+```
+
+- Numbers begin at 0, as `stops[0]` does.
+- A name that you don't need is `_`: `for _, people in population`. A name that nobody reads is an error, as for a variable.
+- **The loop goes over the list or Map as it was when it began.** Inside it you may change the variable: `stops.push("Peel")` adds a stop, and this loop doesn't visit it. To change every item in its place, a loop over the numbers is quicker with large lists, because nothing is kept aside: `for i in 0..prices.len() { prices[i] = prices[i] * 2 }`.
+- A range and a channel have one name.
 
 **A `while true` loop without a `break` never finishes**: only `return` (or a panic) leaves it. So a function can end with one, with nothing after it, and a line after it is reported as code that never runs:
 
@@ -1804,7 +1827,7 @@ import models.order.{Order, empty}       // names from one file
 - Importing a type brings its file along: after `import models.{Order}`, `order.empty()` works too.
 - **Where BinX looks:** next to the file that has the `import`, then in the project's folder. So `controllers/orders.bx` writes `import models.{Order}`, the same as `main.bx` does.
 - Two files can have the same name in different folders. A file that needs both gives one another name: `import old.order as old_order`.
-- A standard module always wins: a folder called `http` never takes the place of `import http`.
+- A standard module always wins when it's imported by its name alone: `import http` is BinX's own, also beside a file or a folder called `http`. With braces the name is a path to your files: `import net.websocket.{frame}` reads `net/websocket.bx`.
 - Capitals must match the file's: `import Models.order` is an error on a Mac too, because it would be one on Linux.
 - A misspelled name is an error that says what the folder has.
 

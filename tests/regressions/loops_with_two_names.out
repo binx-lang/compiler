@@ -1,0 +1,33 @@
+asked once
+0 Montreal
+1 Laval
+2 Longueuil
+0: 10
+2: 30
+at 0,0
+at 1,0
+n 1
+n 2
+at 0,1
+n 3
+6 6
+latte 525
+croissant 725
+4
+latte
+croissant
+new latte
+new croissant
+7 has 2
+9 has 0
+byte 0 104
+byte 1 195
+byte 2 169
+1
+21
+no list
+0
+1
+x01 x12 zx|y01 y12 zy
+0 10
+1 10

@@ -89,7 +89,7 @@ All the items of a list have the same type. Reading past the end stops the progr
 | `$ages["Ana"] ?? 0` | `ages["Ana"] ?? 0` (the same!) |
 | `isset($ages["Bruno"])` | `ages.has("Bruno")` |
 | `unset($ages["Ana"]);` | `ages.remove("Ana")` |
-| `foreach ($ages as $name => $age) { ... }` | `for name in ages.keys() { let age = ages[name] ?? 0 ... }` |
+| `foreach ($ages as $name => $age) { ... }` | `for name, age in ages { ... }` |
 
 Maps keep the order keys were added, like PHP arrays. Reading a key gives an optional, because the key might not be there, so you always say what happens when it's missing (usually with `??`).
 
@@ -361,7 +361,7 @@ fn route(req: http.Request) -> http.Response {
 }
 
 fn main() -> ! {
-  http.serve(8080, route)?
+  http.serve(8080, route)
 }
 ```
 
@@ -379,8 +379,8 @@ fn main() -> ! {
 | `array_slice($xs, 0, 3)`, `array_pop($xs)` | `xs.slice(0, 3)`, `xs.pop()` |
 | `array_search`, `array_merge`, `array_reverse` | `xs.find(x)` (an `Int?`), `xs.append(more)`, `xs.reverse()`; the last two change `xs`, a `var` |
 | `array_map`, `array_filter`, `$c->map(...)->filter(...)` | `orders.map(fn(o) => o.city)`, `orders.filter(fn(o) => o.cents > 800)`, one after the other too |
-| `foreach ($xs as $i => $x)` | `for i in 0..xs.len() { let x = xs[i] ... }` |
-| `foreach ($ages as $name => $age)` | `for name in ages.keys() { let age = ages[name] ?? 0 ... }` |
+| `foreach ($xs as $i => $x)` | `for i, x in xs { ... }` |
+| `foreach ($ages as $name => $age)` | `for name, age in ages { ... }` |
 | `str_repeat("-", 20)`, `str_pad($n, 6, "0", STR_PAD_LEFT)` | `"-".repeat(20)`, `n.pad_left(6, "0")` |
 | `number_format($x, 2)` | `x.fixed(2)` for a `Float`, `price.round(2)` for a `Decimal` (no thousands separator) |
 | `abs($n)`, `min($a, $b)` on whole numbers | `n < 0 ? -n : n`, `a < b ? a : b` |
