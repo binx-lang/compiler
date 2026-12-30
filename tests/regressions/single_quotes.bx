@@ -20,6 +20,11 @@ fn main() {
   print('{{name}} ${name} #{name}')
   print('{"city": "Montreal"} {city: 1} *.{jpg,png}')
 
+  // Looked for, or filled in.
+  let address = "https://\{city}.example"
+  print(address.replace('{city}', city.lower()), address.contains('{city}'))
+  print('Hello {name}'.replace('{name}', name))
+
   // Kept on purpose.
   print("\{name} is {name}, \{city} is {city}")
 }

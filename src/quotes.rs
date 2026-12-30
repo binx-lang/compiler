@@ -2,7 +2,8 @@
 //! text keeps `{name}` as written, and nothing said that the value is missing.
 //!
 //! A route's path is written that way on purpose (`'/orders/{id}'`), and so
-//! are `{{name}}`, `${name}` and `#{name}`, which belong to other languages.
+//! are `{{name}}`, `${name}` and `#{name}`, which belong to other languages,
+//! and a text to look for or to fill in: `text.replace('{name}', name)`.
 
 use std::collections::HashSet;
 
@@ -41,25 +42,34 @@ pub fn names(text: &str) -> Vec<&str> {
 pub fn check(prog: &Program, checked: &Checked, sm: &SourceMap) -> Result<(), Diag> {
     let single = |s: &Span| sm.text(*s).starts_with('\'');
     let wrong: Vec<_> = checked.braces.iter().filter(|(s, _)| single(s)).collect();
-    // Most programs have none: only now are the paths of routes looked for.
+    // Most programs have none: only now is it looked for where they're meant.
     if wrong.is_empty() {
         return Ok(());
     }
-    let mut paths: HashSet<usize> = HashSet::new();
+    let mut meant: HashSet<usize> = HashSet::new();
     for f in &prog.funcs {
         each_expr(&f.body, &mut |e| {
-            let ExprKind::Method { recv, args, .. } = &e.kind else {
+            let ExprKind::Method {
+                recv, name, args, ..
+            } = &e.kind
+            else {
                 return;
             };
-            let routes = matches!(&checked.types[recv.id], Type::Struct(s) if checked.structs[*s].name == "http.Routes");
-            if routes {
-                paths.extend(args.iter().map(|a| a.value.span.start));
+            let of = &checked.types[recv.id];
+            let routes = matches!(of, Type::Struct(s) if checked.structs[*s].name == "http.Routes");
+            // `address.replace('{region}', region)`, `text.contains('{name}')`:
+            // it's the braces that are looked for.
+            if routes || *of == Type::Str {
+                meant.extend(args.iter().map(|a| a.value.span.start));
+            }
+            if *of == Type::Str && name == "replace" {
+                meant.insert(recv.span.start);
             }
         });
     }
     let found = wrong
         .into_iter()
-        .filter(|(s, _)| !paths.contains(&s.start))
+        .filter(|(s, _)| !meant.contains(&s.start))
         .min_by_key(|(s, _)| s.start);
     match found {
         None => Ok(()),

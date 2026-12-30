@@ -926,7 +926,7 @@ let both = greeting + " Welcome."                          // join with +
 
 **Which quotes?** Double quotes for text that says something about your values; single quotes for text that has braces or `"` of its own: JSON, a pattern like `'*.{jpg,png}'`, a route's path like `'/orders/{id}'`. Mixing them up is an error, not a surprise while the program runs:
 
-- `'Hello {name}'`, with a variable `name` there, is refused: it would show `{name}` to people. In a route's path it's what you mean, so `'/orders/{id}'` is fine.
+- `'Hello {name}'`, with a variable `name` there, is refused: it would show `{name}` to people. Where the braces are what you mean, it's fine: a route's path, `'/orders/{id}'`, and a text to look for or fill in, `text.replace('{name}', name)`.
 - `"{"a": 1}"` is refused, and the error offers `'{"a": 1}'`. To put values in JSON, `json.encode(value)` writes them safely.
 - To keep braces beside a value, write a backslash: `"\{name} is {name}"` gives `{name} is Ana`.
 
