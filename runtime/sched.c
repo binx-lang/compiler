@@ -5623,6 +5623,8 @@ static void bx_crash_release_owned(void) {
     }
 }
 
+void bx_unix_closed(int64_t fd); // unix.c
+
 // The process `p` ends: closes the connections and files it used last, all
 // of them or, when it ended normally, those it forgot (bx_fd_forgotten).
 static void close_what_it_used(BxProc *p) {
@@ -5632,6 +5634,7 @@ static void close_what_it_used(BxProc *p) {
     for (int64_t fd = 0; fd <= hi && fd < nfds; fd++) {
         if (!bx_fd_claim(fd, p->serial)) continue;
         bx_fd_retire(fd);
+        bx_unix_closed(fd);
         bx_fd_unused(fd);
         bx_fd_forget(fd);
         close((int)fd);

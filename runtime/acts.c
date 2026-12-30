@@ -133,13 +133,19 @@ static int place_matches(const char *p, const char *s) {
     return (strcmp(pc, ":*") == 0 || strcmp(pc, sc) == 0) && bx_host_matches(p, pc, s, sc);
 }
 
+// "unix:/run/shop.sock": the path of a Unix socket. (A computer called `unix`
+// has a port there.)
+static int is_unix(const char *place) { return strncmp(place, "unix:/", 6) == 0; }
+
 static int may(int64_t owner, int kind, const char *what) {
     for (size_t i = 0; i < nmays; i++) {
         const May *m = &mays[i];
         if (m->owner != owner) continue;
         // Who may write a file may read it, as in the sandbox.
         if (m->kind != kind && !(kind == ACT_READ && m->kind == ACT_WRITE)) continue;
-        int ok = kind == ACT_CONNECT                       ? place_matches(m->pattern, what)
+        if (is_unix(what) != is_unix(m->pattern) && kind == ACT_CONNECT) continue;
+        int ok = is_unix(what) && is_unix(m->pattern)      ? path_matches(m->pattern + 5, what + 5)
+                 : kind == ACT_CONNECT                     ? place_matches(m->pattern, what)
                  : kind == ACT_READ || kind == ACT_WRITE ? path_matches(m->pattern, what)
                                                          : strcmp(m->pattern, "*") == 0 || strcmp(m->pattern, what) == 0;
         if (ok) return 1;
@@ -199,6 +205,8 @@ static int learn(uint64_t h, int ok) { // 1: new
     return 1;
 }
 
+static const char *does(int kind, const char *what) { return kind == ACT_LISTEN && is_unix(what) ? "listens on" : DOES[kind]; }
+
 static void say(const char *line) {
     BxStr *s = bx_str_from(line, (int64_t)strlen(line));
     bx_proc_mark_say(s);
@@ -248,14 +256,14 @@ int bx_act(int kind, const char *value) {
     if (refused) {
         snprintf(why, sizeof why, "binx.json's \"permissions\" doesn't allow it to the package %.60s", who);
         if (first) {
-            snprintf(line, sizeof line, "security: refused: the package %s %s %.300s, which binx.json's \"permissions\" doesn't allow it", who, DOES[kind], what);
+            snprintf(line, sizeof line, "security: refused: the package %s %s %.300s, which binx.json's \"permissions\" doesn't allow it", who, does(kind, what), what);
             say(line);
         }
         return 0;
     }
     if (first) {
         snprintf(line, sizeof line, "security: %s%s%s %s %.300s, which binx.behaviour doesn't list (\"%s\")", refuses ? "refused: " : "", who ? "the package " : "",
-                 who ? who : "your code", DOES[kind], what, NAMES[kind]);
+                 who ? who : "your code", does(kind, what), what, NAMES[kind]);
         say(line);
     }
     if (!refuses) return 1;

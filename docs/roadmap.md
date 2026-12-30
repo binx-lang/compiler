@@ -15,7 +15,6 @@ Decided, and roughly in this order within each subject.
 
 - **HTTP/2** (Web): many requests share one connection, in the web server and in the client. Your code stays the same. Today it works in the `grpc` package.
 - **HTTP/3** (Web): faster on phones and bad networks, on a `quic` package. The messages it travels on ([UDP](stdlib.md)) are here already.
-- **Unix sockets** (Web): talk to programs on the same machine, such as Docker.
 - **Native apps** (Packages): windows, buttons, forms and drawing, with the system's own controls. macOS and Linux first.
 - **More databases** (Packages): SQL Server and Cassandra.
 - **More services** (Packages): Docker, Azure, Vault and LDAP.

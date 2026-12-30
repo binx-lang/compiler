@@ -251,6 +251,7 @@ fn main() -> ! {
 | `http.serve_on(listener, 0, handler, shutdown, http.start_plain)` | Serves on a listener you opened yourself (`net.listen`), without TLS: `spawn` it in a test, and stop it with the process. |
 | `http.serve_with(port, handler, shutdown) -> !` | The same, choosing what a stop request does (an `http.Shutdown`): `http.Graceful(seconds)` or `http.Immediate`. |
 | `http.serve_at(address, port, handler, shutdown) -> !` | `serve_with`, on one of this computer's addresses only: `http.serve_at("127.0.0.1", 8080, route, http.Graceful(30))` answers programs on this computer, such as nginx in front of it, and nobody else. |
+| `http.serve_unix(path, who, handler, shutdown) -> !` | `serve_with`, on a [Unix socket](#unix-sockets-programs-of-one-computer): `http.serve_unix("/run/shop.sock", net.MyGroup, route, http.Graceful(30))`. In nginx: `proxy_pass http://unix:/run/shop.sock;`. `req.ip()` is `""` there |
 | `http.serve_tls(port, cert, key, handler) -> !` | HTTPS: the same server, encrypted with TLS 1.2 or 1.3. `cert` and `key` are PEM files: the certificate (with its chain) and its private key, from Let's Encrypt for example. If they can't be used, it fails and says why (`the private key "key.pem" doesn't belong to the certificate "cert.pem"`). |
 | `http.serve_tls_with(port, cert, key, handler, shutdown) -> !` | `serve_tls`, choosing what a stop request does. |
 
@@ -1264,13 +1265,70 @@ fn main() {
 | `conn.write_bytes_within(data, ms: Int) -> Bool!` | As `write_bytes`, but gives up after `ms` milliseconds with an `Unavailable` failure: `write_bytes` waits for as long as the other side doesn't read. Part of the data may have been sent, so close the connection then. |
 | `conn.read_bytes_up_to(max: Int) -> Bytes?` | As `read_bytes`, but never more than `max` bytes: for a server that must stop at an exact point, like where TLS starts after a plain request (MySQL's SSLRequest, SMTP's STARTTLS), then hands the connection to `tls.wrap`. Stops the program if `max` is under 1. |
 | `conn.keep() -> Bool` | This process keeps the connection from now on. A connection belongs to the process that read or wrote it last (before that, to the one that got it last, with `spawn` or from a channel), and closes when that one crashes or is stopped; a pool that lends connections calls `keep` on each one that comes back, so stopping whoever used it doesn't close it. `false` if it's closed already: don't lend it again. The same on a `tls` connection |
-| `conn.address() -> String` | The IP address at the other end, `""` when the connection is gone. The same on a `tls` connection |
+| `conn.address() -> String` | The IP address at the other end, `""` when the connection is gone, and on a [Unix socket](#unix-sockets-programs-of-one-computer). The same on a `tls` connection |
+| `conn.user() -> Int?` | On a [Unix socket](#unix-sockets-programs-of-one-computer), the number of the user whose program is at the other end. `none` on any other connection |
 | `conn.close()` | Closes the connection |
 | `listener.close_listener()` | Stops listening |
 
 Every operation that can fail returns an optional, a result or a `Bool`, so a failure can't go unnoticed. Calls that would block park only the calling process; its thread meanwhile runs other processes.
 
 Looking up a host name waits on the thread, not just the process (a few milliseconds usually; at most the timeouts in `/etc/resolv.conf`). On Linux, BinX has its own resolver, so a statically linked program finds hosts anywhere, Alpine and `scratch` containers included: it reads `/etc/hosts`, then asks the nameservers in `/etc/resolv.conf`, with its `search` domains and `ndots` (Kubernetes service names work). An answer too long for one packet (a name with dozens of addresses) is asked for again over TCP. On macOS it uses the system's.
+
+### Unix sockets: programs of one computer
+
+Two programs on the same computer don't need the network to talk. A Unix socket connects them through a file: it has a path, like `/run/shop.sock`, instead of an address and a port. Nobody outside the computer can connect, no port is taken, and the file's permissions say who inside it may. Docker, PostgreSQL and nginx all speak over them.
+
+```
+import net
+
+fn answer(conn: net.Conn) {
+  match conn.read() {
+    some(question) -> conn.write("the kitchen heard: {question}")
+    none -> print("nothing was asked")
+  }
+  conn.close()
+}
+
+fn kitchen(server: net.Listener) {
+  while true {
+    match server.accept() {
+      some(conn) -> spawn answer(conn)
+      none -> return
+    }
+  }
+}
+
+fn main() -> ! {
+  let server = net.listen_unix("kitchen.sock", net.OnlyMe)?
+  spawn kitchen(server)
+
+  let conn = net.connect_unix("kitchen.sock", 1_000)?
+  conn.write("two lattes")
+  print(conn.read() ?? "no answer")
+  server.close_listener()
+}
+```
+
+What they give is the same `Listener` and `Conn` as above, so everything a connection does works here too.
+
+| Function | Meaning |
+|---|---|
+| `net.listen_unix(path, who: net.Allowed) -> net.Listener!` | Listens at `path`. `Unavailable` when another program listens there, `Forbidden` when this one may not make the file, `Invalid` when a socket can't have that path (macOS takes at most 103 bytes, Linux 107) |
+| `net.connect_unix(path, ms: Int) -> net.Conn!` | Connects to the program that listens at `path`. `Unavailable` when none does, or when it's too busy to take the connection within `ms` milliseconds; `Forbidden` when this program may not |
+
+`net.Allowed` says who may connect:
+
+| `who` | Programs that may connect |
+|---|---|
+| `net.OnlyMe` | Those of the user who runs this one |
+| `net.MyGroup` | Those, and the ones of the file's group: for nginx in front of your program |
+| `net.Everybody` | Every program of the computer |
+
+- **The file takes care of itself.** It goes when the listener closes, or the process that listens crashes. One left by a program that was stopped at once is taken over by the next. A file that isn't a socket is never touched.
+- **To know who's there,** `conn.user()` gives the number of the other program's user, as the system says it: the program can't lie about it.
+- **For the web:** [`http.serve_unix`](#serving) answers requests on one, and [`http.over_unix`](http-client.md#a-program-on-this-computer) sends them.
+- **The program behind a socket can often do what yours may not.** Whoever talks to Docker's can start anything on the computer. So [strict network mode](sandbox.md#strict-network-mode) wants each one listed by its path, and the [sandbox](sandbox.md) allows none.
+- **In a [simulated network](network-faults.md)** they aren't there: `Unavailable`.
 
 ### Messages without a connection (UDP)
 

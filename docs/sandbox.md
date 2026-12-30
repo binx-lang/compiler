@@ -107,7 +107,8 @@ It works with or without `"sandbox"`, and covers your code and every package: `h
 | `api-*.example.com` | `api-1.example.com`, `api-montreal.example.com`: a `*` inside a name stays in that part of it |
 | `db.example.com:5432` | That server on that port, whatever the protocol |
 | `https://example.com:*` | Any port |
-| `*` | Any server |
+| `unix:/run/shop.sock` | That [Unix socket](stdlib.md#unix-sockets-programs-of-one-computer), by its whole path. A `*` stays within one folder: `unix:/run/shop/*.sock` |
+| `*` | Any server, but no Unix socket |
 
 - **An empty list, or `true`, means no server at all.** Without the key, the mode is off.
 - **Your tests too:** a test that starts a server and calls it needs `"localhost"` in the list. Requests answered by [`http.fake`](http-client.md#tests-faking-requests) never leave, so they need nothing.

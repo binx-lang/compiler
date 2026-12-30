@@ -4,6 +4,13 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Programs on the same computer
+
+- **Unix sockets** ([docs](docs/stdlib.md#unix-sockets-programs-of-one-computer)): connections through a file instead of a port, for programs of one computer. `net.listen_unix("/run/shop.sock", net.OnlyMe)` says who may connect, and `net.connect_unix(path, ms)` connects. The file goes when the listener closes, and one that was left behind is taken over.
+- **`http.over_unix(path)`** ([docs](docs/http-client.md#a-program-on-this-computer)) sends requests to a program like Docker, and **`http.serve_unix`** answers them, behind nginx for example.
+- **`conn.user()`**: which user's program is at the other end of a Unix socket.
+- **Strict network mode lists each socket by its path** ([docs](docs/sandbox.md#strict-network-mode)), as `"unix:/run/shop.sock"`. An entry for the network, `*` too, opens none of them. The sandbox allows none.
+
 ### Messages without a connection
 
 - **UDP in `net`** ([docs](docs/stdlib.md#messages-without-a-connection-udp)): `net.udp(5300)` takes messages from anybody, and `net.udp_connect(host, port)` talks with one server. For name servers, metrics, games and QUIC. Seeded tests simulate it, and `--faults` has two new ones, `lose` and `twice`.

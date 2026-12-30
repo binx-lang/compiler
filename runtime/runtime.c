@@ -1732,7 +1732,7 @@ int64_t bx_net_port(int64_t h) {
     socklen_t n = sizeof addr;
     int known = fd >= 0 && getsockname((int)fd, (struct sockaddr *)&addr, &n) == 0;
     bx_fd_let();
-    if (!known) return 0;
+    if (!known || addr.ss_family == AF_UNIX) return 0;
     if (addr.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&addr)->sin_port);
     return ntohs(((struct sockaddr_in6 *)&addr)->sin6_port);
 }
@@ -2186,11 +2186,14 @@ int64_t bx_net_connected(int64_t h, const BxStr *host, int64_t port) {
     return r;
 }
 
+void bx_unix_closed(int64_t fd); // unix.c
+
 // Closing twice, or a copy of a closed socket, does nothing.
 void bx_net_close(int64_t h) {
     int64_t fd = bx_fd_take(h);
     if (fd < 0) return;
     if (bx_simnet_is(fd)) return bx_simnet_close(fd);
+    bx_unix_closed(fd);
     bx_fd_unused(fd);
     free(pending_take(fd));
     bx_fd_forget(fd);

@@ -1,4 +1,4 @@
-// net: TCP connections, and messages without one (UDP).
+// net: TCP connections, Unix sockets, and messages without a connection (UDP).
 //
 //   import net
 //
@@ -29,6 +29,12 @@ extern fn bx_net_connect_public(host: String, port: Int) -> Int
 extern fn bx_net_public(address: String) -> Bool
 extern fn bx_net_connected(fd: Int, host: String, port: Int) -> Int
 extern fn bx_net_peer(fd: Int) -> String
+extern fn bx_unix_listen(path: String, mode: Int) -> Int
+extern fn bx_unix_connect(path: String) -> Int
+extern fn bx_unix_user(fd: Int) -> Int
+extern fn bx_time_now_ms() -> Int
+extern fn bx_time_sleep_register(ms: Int)
+extern fn bx_time_sleep_done()
 extern fn bx_udp_open(address: String, port: Int, group: Bool) -> Int
 extern fn bx_udp_connect(host: String, port: Int) -> Int
 extern fn bx_udp_lookup(host: String, port: Int) -> Bytes?
@@ -224,9 +230,18 @@ type Conn {
     bx_net_keep(self.fd)
   }
 
-  // The IP address at the other end, "" when the connection is gone.
+  // The IP address at the other end, "" when the connection is gone, and
+  // on a Unix socket.
   fn address(self) -> String {
     bx_net_peer(self.fd)
+  }
+
+  // On a Unix socket, the number of the user whose program is at the other
+  // end, as the system says it (0 is the administrator): the program can't
+  // lie about it. none on any other connection.
+  fn user(self) -> Int? {
+    let user = bx_unix_user(self.fd)
+    user < 0 ? none : user
   }
 
   fn close(self) {
@@ -368,6 +383,80 @@ private fn connected_within(fd: Int, host: String, port: Int, ms: Int) -> Conn! 
     }
   }
   error("unreachable")
+}
+
+// ================================================================ Unix sockets
+
+/*
+  Connections between programs of one computer. They have the path of a file
+  instead of an address and a port: nobody outside the computer can connect,
+  and the file's permissions say who inside it may. Docker, PostgreSQL and
+  nginx speak over them.
+
+    let server = net.listen_unix("/run/shop.sock", net.OnlyMe)?
+    let conn = net.connect_unix("/run/shop.sock", 1_000)?
+
+  What they give is the Listener and the Conn of any other connection.
+*/
+
+// Who may connect to a Unix socket. (The administrator always may.)
+enum Allowed {
+  // Programs of the user who runs this one.
+  OnlyMe
+  // Those, and the ones of the file's group.
+  MyGroup
+  // Every program of the computer.
+  Everybody
+}
+
+// Listens at `path`, and removes the file when the listener closes. A file
+// left by a program that was stopped at once is taken over. Unavailable when
+// another program listens there, Forbidden when this one may not, Invalid
+// when a socket can't have that path.
+fn listen_unix(path: String, who: Allowed) -> Listener! {
+  let mode = match who {
+    // As chmod's 600, 660 and 666.
+    OnlyMe -> 0x180
+    MyGroup -> 0x1b0
+    Everybody -> 0x1b6
+  }
+  let fd = bx_unix_listen(path, mode)
+  if fd < 0 {
+    return unix_failure(fd, "can't listen at {path}", path)
+  }
+  Listener(fd: fd, port: 0)
+}
+
+// Connects to the program that listens at `path`. Unavailable when none
+// does, or when it's too busy to take the connection within `ms`
+// milliseconds; Forbidden when this program may not.
+fn connect_unix(path: String, ms: Int) -> Conn! {
+  let start = bx_time_now_ms()
+  while true {
+    let fd = bx_unix_connect(path)
+    if fd >= 0 {
+      return Conn(fd)
+    }
+    if fd != -2 or bx_time_now_ms() - start >= ms {
+      return unix_failure(fd, "could not connect to {path}", path)
+    }
+
+    // Too many wait there: the system doesn't say when there's room.
+    bx_time_sleep_register(5)
+    bx_park()
+    bx_time_sleep_done()
+  }
+  error("unreachable")
+}
+
+private fn unix_failure(code: Int, what: String, path: String) -> Error {
+  let why = "{what}: {bx_os_take_error()}"
+  let which = {"path": path}
+  match code {
+    -3 -> Invalid(why, which)
+    -5 -> Forbidden(why, which)
+    _ -> Unavailable(why, which)
+  }
 }
 
 // ================================================================ messages (UDP)

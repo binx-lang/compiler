@@ -424,6 +424,7 @@ enum http.Body
 fn http.serve(port: Int, handler: fn(Request) -> Response) -> !
 fn http.serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_at(address: String, port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
+fn http.serve_unix(path: String, who: net.Allowed, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_tls(port: Int, cert: String, key: String, handler: fn(Request) -> Response) -> !
 fn http.serve_tls_with(port: Int, cert: String, key: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_tls_clients(port: Int, cert: String, key: String, client_ca: String, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
@@ -482,6 +483,7 @@ type http.Pending
   http.Pending.max_bytes: Int?
   http.Pending.target: Target
   http.Pending.security: tls.Client
+  http.Pending.socket: String
 fn http.Pending.base_url(self, url: String) -> Pending
 fn http.Pending.with_headers(self, headers: Map[String, String]) -> Pending
 fn http.Pending.with_token(self, token: String) -> Pending
@@ -496,6 +498,7 @@ fn http.Pending.with_form(self, fields: Map[String, String]) -> Pending
 fn http.Pending.timeout(self, ms: Int) -> Pending
 fn http.Pending.connect_timeout(self, ms: Int) -> Pending
 fn http.Pending.retry(self, times: Int, sleep_ms: Int) -> Pending
+fn http.Pending.over_unix(self, path: String) -> Pending
 fn http.Pending.without_redirecting(self) -> Pending
 fn http.Pending.max_redirects(self, n: Int) -> Pending
 fn http.Pending.max_size(self, bytes: Int) -> Pending
@@ -539,6 +542,7 @@ fn http.with_form(fields: Map[String, String]) -> Pending
 fn http.timeout(ms: Int) -> Pending
 fn http.connect_timeout(ms: Int) -> Pending
 fn http.retry(times: Int, sleep_ms: Int) -> Pending
+fn http.over_unix(path: String) -> Pending
 fn http.without_redirecting() -> Pending
 fn http.max_redirects(n: Int) -> Pending
 fn http.sink(path: String) -> Pending
@@ -690,6 +694,7 @@ fn net.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
 fn net.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
 fn net.Conn.keep(self) -> Bool
 fn net.Conn.address(self) -> String
+fn net.Conn.user(self) -> Int?
 fn net.Conn.close(self)
 fn net.listen(port: Int) -> Listener?
 fn net.listen_at(port: Int) -> Listener!
@@ -698,6 +703,12 @@ fn net.connect(host: String, port: Int) -> Conn!
 fn net.connect_within(host: String, port: Int, ms: Int) -> Conn!
 fn net.connect_public(host: String, port: Int, ms: Int) -> Conn!
 fn net.is_public(address: String) -> Bool
+enum net.Allowed
+  net.Allowed.OnlyMe
+  net.Allowed.MyGroup
+  net.Allowed.Everybody
+fn net.listen_unix(path: String, who: Allowed) -> Listener!
+fn net.connect_unix(path: String, ms: Int) -> Conn!
 type net.Peer
 fn net.Peer.address(self) -> String
 fn net.Peer.port(self) -> Int
