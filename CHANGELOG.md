@@ -46,6 +46,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Repaired
 
+- **An ML-DSA private key with impossible numbers was taken** ([docs](docs/stdlib.md#quantum-computers)). `mldsa44_sign`, `mldsa65_sign` and `mldsa87_sign` promise `Invalid` for a key that isn't one, but only looked at its length. Now its secret numbers are looked at too.
 - **A certificate that never ends looked as if it had ended in 1970** ([docs](docs/stdlib.md#tls-encrypted-connections)). Such a one says the year 9999, which a `time.Time` can't hold: `peer_certificate().valid_until` is now the last moment it can, in 2262.
 - **An IPv6 address asked for through a proxy lost its brackets**, so the proxy took its last part for the port.
 - **A time zone file with a broken rule for summer time was used with wrong dates**, and one with impossible counts could be read. The first now keeps the zone's last known offset, and the second is refused.

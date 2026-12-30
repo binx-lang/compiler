@@ -1145,7 +1145,7 @@ private fn scalar(kind: Int, text: String) -> String? {
 
 private fn must_be(kind: Int, text: String) -> String {
   match kind {
-    115 -> "must be text"
+    115 -> "must be text"  // can't happen: any text is text
     105 -> not_an_int(text.trim())
     102 -> "must be a number"
     100 -> "must be a number"
@@ -3092,7 +3092,7 @@ type Pending {
       some(c) -> bx_ws_socket(c.session)
       none -> match link.plain {
         some(c) -> c.fd
-        none -> -1
+        none -> -1  // can't happen: a link always has a connection
       }
     }
     Upgraded(link, sock, buf.slice(end, buf.len()), answer)
@@ -3824,7 +3824,7 @@ type Link {
       some(c) -> c.write_bytes_within(data, ms)
       none -> match self.plain {
         some(c) -> c.write_bytes_within(data, ms)
-        none -> false
+        none -> false  // can't happen: a link always has a connection
       }
     }
   }
@@ -3836,7 +3836,7 @@ type Link {
       some(c) -> c.read_bytes_within(ms)
       none -> match self.plain {
         some(c) -> c.read_bytes_within(ms)
-        none -> none
+        none -> none  // can't happen: a link always has a connection
       }
     }
   }
@@ -3847,7 +3847,7 @@ type Link {
       some(c) -> bx_tls_gone(c.session)
       none -> match self.plain {
         some(c) -> bx_net_gone(c.fd)
-        none -> true
+        none -> true  // can't happen: a link always has a connection
       }
     }
   }

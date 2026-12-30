@@ -109,8 +109,31 @@ void *bx_crypto_mldsa_key(int64_t level, const BxStr *seed, int64_t whole) {
     return out;
 }
 
+// Whether a whole private key holds secret numbers that a key can have. They
+// are small, from -eta to eta, but the bits they are stored in have room for
+// more, and FIPS 204 leaves looking at that to the caller: signing with
+// impossible ones could take for ever, or give something that isn't a
+// signature. They come after rho, K and tr (128 bytes). Every byte is looked
+// at whatever the others were, so that the time says nothing about the key.
+static int possible(int64_t level, const uint8_t *key) {
+    unsigned bad = 0;
+    const uint8_t *p = key + 128;
+    if (level == 65) {
+        // eta 4: from 0 to 8 in 4 bits, 11 polynomials of 128 bytes.
+        for (int i = 0; i < 11 * 128; i++) bad |= (p[i] >> 3) & (p[i] | p[i] >> 1 | p[i] >> 2) & 0x11u;
+        return bad == 0;
+    }
+    // eta 2: from 0 to 4 in 3 bits, 8 or 15 polynomials of 96 bytes.
+    int len = (level == 44 ? 8 : 15) * 96;
+    for (int i = 0; i < len; i += 3) {
+        unsigned v = p[i] | (unsigned)p[i + 1] << 8 | (unsigned)p[i + 2] << 16;
+        bad |= (v >> 2) & (v | v >> 1) & 0x249249u;
+    }
+    return bad == 0;
+}
+
 // `random` is 32 bytes; zeros give the same signature every time (FIPS 204's
-// deterministic variant).
+// deterministic variant). NULL for a private key that isn't one.
 void *bx_crypto_mldsa_sign(int64_t level, const BxStr *key, const BxStr *msg, const BxStr *context, const BxStr *random) {
     Dsa d = dsa(level);
     uint8_t pk[DSA_PK], sk[DSA_SK], sig[DSA_SIG], pre[2 + 255];
@@ -118,6 +141,8 @@ void *bx_crypto_mldsa_sign(int64_t level, const BxStr *key, const BxStr *msg, co
     if (key->len == 32) {
         (void)!d.keypair(pk, sk, private_key);
         private_key = sk;
+    } else if (!possible(level, private_key)) {
+        return NULL;
     }
     // What is signed is 0 (the message itself, not its hash), the context's
     // length, the context and the message (FIPS 204, algorithm 2).

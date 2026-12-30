@@ -1195,7 +1195,7 @@ type Block {
       return Failed("sqlite: column \"{name}\" is empty (NULL) in a row, and {field} must have a value")
     }
     let holds = match self.value(spot) {
-      Null -> "nothing"
+      Null -> "nothing"  // can't happen: a NULL has no spot
       Integer(_) -> "a whole number"
       Real(_) -> "a number"
       Text(_) -> "text"

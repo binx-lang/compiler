@@ -154,7 +154,7 @@ private fn signal_name(n: Int) -> String {
     1 -> "HUP"
     2 -> "INT"
     15 -> "TERM"
-    _ -> "{n}"
+    _ -> "{n}"  // can't happen: only those three are listened for
   }
 }
 
