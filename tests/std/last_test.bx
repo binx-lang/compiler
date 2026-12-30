@@ -1,0 +1,204 @@
+// Corners of the standard library that need an odd other side, or a value
+// that no good program would give.
+
+import crypto
+import fs
+import http
+import json
+import net
+import sqlite
+import time
+import websocket
+
+// ================================================================ keys
+
+// `key` with the byte at `spot` changed.
+private fn changed(key: Bytes, spot: Int, byte: Int) -> Bytes {
+  var out = key.to_list()
+  out[spot] = byte
+  out.to_bytes()
+}
+
+private fn refused(got: Bytes!) -> String {
+  let _ = got catch e { return e.message }
+  "signed"
+}
+
+// The secret numbers of a whole private key are small. The bits they are
+// stored in have room for more: a key with one of those isn't a key.
+fn test_private_keys_of_impossible_numbers() -> ! {
+  let seed = List.filled(32, 7)
+  let from = Bytes.from_list(seed) ?? panic("no seed")
+  let msg = "Laval".to_bytes()
+
+  let small = crypto.mldsa44_private_key(from)
+  assert(crypto.mldsa44_verify(crypto.mldsa44_public_key(from), msg, crypto.mldsa44_sign(small, msg)))
+  let middle = crypto.mldsa65_private_key(from)
+  assert(crypto.mldsa65_verify(crypto.mldsa65_public_key(from), msg, crypto.mldsa65_sign(middle, msg)))
+  let large = crypto.mldsa87_private_key(from)
+  assert(crypto.mldsa87_verify(crypto.mldsa87_public_key(from), msg, crypto.mldsa87_sign(large, msg)))
+
+  // The first and the last byte of them, with one number too large: 5 in
+  // three bits, 9 in four.
+  let no44 = "these bytes aren't an ML-DSA-44 private key"
+  assert_eq(refused(crypto.mldsa44_sign(changed(small, 128, 0x05), msg)), no44)
+  assert_eq(refused(crypto.mldsa44_sign(changed(small, 128 + 8 * 96 - 1, 0xA0), msg)), no44)
+  for spot in [128, 128 + 11 * 128 - 1] {
+    for byte in [0x09, 0x90, 0xFF] {
+      assert_eq(refused(crypto.mldsa65_sign(changed(middle, spot, byte), msg)), "these bytes aren't an ML-DSA-65 private key")
+    }
+  }
+  for spot in [128, 128 + 15 * 96 - 1] {
+    assert_eq(refused(crypto.mldsa87_sign(changed(large, spot, 0xFF), msg)), "these bytes aren't an ML-DSA-87 private key")
+  }
+}
+
+// ================================================================ json and forms
+
+type Seats {
+  rows: Map[Int, Int]
+}
+
+fn test_a_map_with_numbers_for_names() -> ! {
+  let s: Seats = http.incoming("POST", "/").with_body("rows[1]=12&rows[2]=8", "application/x-www-form-urlencoded").validated()
+  assert_eq(s.rows[2], 8)
+  assert_eq(s.rows.len(), 2)
+}
+
+type Order {
+  id: Int
+}
+
+private fn wrong_id(text: String) -> String {
+  let order: Order = json.decode_strict(text) catch e { return e.fields["id"] ?? e.message }
+  "taken: {order.id}"
+}
+
+fn test_a_number_with_a_fraction_for_an_int() -> ! {
+  for sent in ["5.5", "1e400", "-0.1"] {
+    assert_eq(wrong_id("\{\"id\": {sent}\}"), "must be a whole number")
+  }
+}
+
+// ================================================================ requests
+
+fn test_files_of_a_body_that_holds_none() {
+  let plain = http.incoming("POST", "/").with_body("x", "text/plain")
+  let sent = match plain.file("photo") {
+    some(_) -> "a file"
+    none -> "nothing"
+  }
+  assert_eq(sent, "nothing")
+
+  // Ends in the middle of its second part.
+  let cut = "--b\r\nContent-Disposition: form-data; name=\"city\"\r\n\r\nLaval\r\n--b\r\nContent-Disposition: form-data; na"
+  let broken = http.incoming("POST", "/").with_body(cut, "multipart/form-data; boundary=b")
+  assert_eq(broken.form("city").text(), "Laval")
+}
+
+fn test_other_methods_of_an_open_ended_route() {
+  let ok = fn(_r: http.Request) -> http.Response! => http.text("ok")
+  let app = http.routes().get('/files/{path...}', ok).get('/a/b/c', ok)
+  assert_eq(app.answer(http.incoming("POST", "/files/a/b")).code, 405)
+  assert_eq(app.answer(http.incoming("POST", "/a/b")).code, 404)
+}
+
+fn test_a_faked_address_without_its_scheme() -> ! {
+  http.fake({"example.com/*": http.text("yes")})
+  assert_eq(http.get("http://example.com/a").body, "yes")
+}
+
+// Three requests at once, the last one not complete: the first two are
+// answered before the server waits for the rest.
+fn test_requests_that_come_together() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  let hello = fn(req: http.Request) -> http.Response => http.text(req.body)
+  spawn http.serve_on(l, 0, hello, http.Immediate, http.start_plain)
+
+  let c = net.connect("127.0.0.1", l.port)
+  c.write("GET / HTTP/1.1\r\nHost: x\r\n\r\nGET / HTTP/1.1\r\nHost: x\r\n\r\nPOST / HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nLa")
+  let first = c.read_within(5_000) ?? ""
+  assert(first.starts_with("HTTP/1.1 200"), first)
+  c.write("valGET / HTTP/1.1\r\nHost: x\r\n\r\nGET / HT")
+  var got = ""
+  while not got.contains("Laval") {
+    got += c.read_within(5_000) ?? panic("closed: {got}")
+  }
+  c.close()
+}
+
+// Too much is refused at once; who goes on sending is heard out for a moment.
+fn test_who_never_stops_sending() -> ! {
+  http.set_limits(http.Limits(max_body: 10, closing: 1))
+  let l = net.listen(0) ?? panic("no port")
+  let hello = fn(_r: http.Request) -> http.Response => http.text("ok")
+  spawn http.serve_on(l, 0, hello, http.Immediate, http.start_plain)
+
+  let c = net.connect("127.0.0.1", l.port)
+  c.write("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000\r\n\r\n")
+  let began = time.now_ms()
+  while time.now_ms() - began < 5_000 {
+    if not c.write("x") {
+      break
+    }
+    time.sleep(20)
+  }
+  assert(time.now_ms() - began < 4_000, "never hung up")
+}
+
+// ================================================================ sqlite
+
+type City {
+  name: String
+}
+
+fn test_a_locked_database_while_preparing() -> ! {
+  let path = "{fs_dir()}/cities.db"
+  let a = sqlite.open("{path}?journal_mode=delete")
+  a.run("create table cities (name text)")
+  a.run("insert into cities values ('Laval')")
+  a.run("pragma locking_mode = exclusive")
+  a.run("insert into cities values ('Gatineau')")
+  match sqlite.open("{path}?journal_mode=delete&busy_timeout=100") {
+    ok(b) -> {
+      let found: List[City] = b.query("select name from cities") catch Unavailable { [] }
+      assert_eq(found, [])
+    }
+    err(Unavailable) -> {}
+    err(e) -> panic(e.message)
+  }
+}
+
+private fn fs_dir() -> String {
+  fs.temp_dir() catch e { panic(e.message) }
+}
+
+// ================================================================ websocket
+
+private fn talk(options: websocket.Options, run: fn(websocket.Socket) -> !) -> Int! {
+  let l = net.listen(0) ?? panic("no port")
+  let route = fn(req: http.Request) -> http.Response => websocket.accept_with(req, options, run)
+  spawn http.serve_on(l, 0, route, http.Immediate, http.start_plain)
+  l.port
+}
+
+fn test_sending_to_all_when_one_is_gone() -> ! {
+  let kept: Channel[Int] = channel(1)
+  let port = talk(websocket.Options(write_within: 300), fn(ws: websocket.Socket) -> ! {
+    let big = "x".repeat(1_000_000)
+    var open = [ws]
+    var turns = 0
+    while open.len() > 0 and turns < 100 {
+      open = websocket.send_to_all(open, big)
+      turns += 1
+    }
+    kept.send(open.len())
+  })
+  // Never reads.
+  let c = websocket.connect("ws://127.0.0.1:{port}/")
+  match kept.receive_within(9_000) {
+    Message(n) -> assert_eq(n, 0)
+    _ -> panic("still sending")
+  }
+  c.close()
+}

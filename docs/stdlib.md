@@ -915,6 +915,8 @@ For something that must hold for many years, sign with Ed25519 too, and ask for 
 | `crypto.mldsa65_verify_with(public_key, msg, signature, context) -> Bool` | Checks a signature made with a context. |
 | `crypto.mldsa65_private_key(seed) -> Bytes!` | The whole private key (4,032 bytes), for a program that signs a lot: `sign` then skips computing it each time. |
 
+A whole private key whose secret numbers are outside what ML-DSA allows is refused. One that was changed in another way still signs, but nobody can verify that signature: keep the seed, and make the key from it.
+
 The same functions with `mldsa44` (smaller: a public key of 1,312 bytes, a signature of 2,420, a private key of 2,560) and `mldsa87` (stronger: 2,592, 4,627 and 4,896): `crypto.mldsa44_public_key(seed)`, `crypto.mldsa44_sign(key, msg)`, `crypto.mldsa44_verify(public_key, msg, signature)`, `crypto.mldsa44_sign_with(key, msg, context, random)`, `crypto.mldsa44_verify_with(public_key, msg, signature, context)`, `crypto.mldsa44_private_key(seed)`, `crypto.mldsa87_public_key(seed)`, `crypto.mldsa87_sign(key, msg)`, `crypto.mldsa87_verify(public_key, msg, signature)`, `crypto.mldsa87_sign_with(key, msg, context, random)`, `crypto.mldsa87_verify_with(public_key, msg, signature, context)` and `crypto.mldsa87_private_key(seed)`.
 
 **What needs no change:** SHA-256, HMAC, AES-256 and Argon2id. Quantum computers barely weaken those.
