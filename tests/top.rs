@@ -462,6 +462,180 @@ fn lists_watches_and_cuts() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A shop where some orders ask for a line that isn't there, a tax divides by
+/// zero, and a card is refused, with its number in the message.
+const SHOP: &str = r#"import process
+import time
+
+fn price(line: List[Int], at: Int) -> Int {
+  line[at]
+}
+
+fn order(n: Int) {
+  print(price([525, 725], n % 3))
+}
+
+fn tax(total: Int, parts: Int) {
+  print(total / parts)
+}
+
+fn card(number: String) {
+  panic("card {number} refused")
+}
+
+fn closed() {
+  panic("the shop is closed")
+}
+
+fn visitor(go: Channel[Int], cart: List[Int]) {
+  let _ = go.receive()
+  print(cart.len())
+}
+
+fn main() {
+  let go: Channel[Int] = channel()
+  for i in 0..30 {
+    spawn order(i)
+  }
+  spawn tax(1437, 0)
+  spawn card("4000-1234")
+  spawn closed()
+  for _ in 0..3_000 {
+    spawn visitor(go, [])
+  }
+  let big = spawn visitor(go, List.filled(9_000, 1))
+  let _ = process.register(big, "big cart")
+  time.sleep(500)
+  print("started")
+  time.sleep(1_000)
+  for _ in 0..500 {
+    spawn visitor(go, [])
+  }
+  time.sleep(120_000)
+}
+"#;
+
+/// The output of the shop's own `print`s goes nowhere: it has to go on.
+fn shop(d: &Path) -> Running {
+    fs::write(d.join("shop.bx"), SHOP).unwrap();
+    let o = binx(d, &["build", "shop.bx", "-o", "shop"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = Running(
+        Command::new(d.join("shop"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // The visitors who come at the end are there.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !snapshot(d, run.0.id()).contains("3,502 processes") {
+        assert!(Instant::now() < deadline, "{}", snapshot(d, run.0.id()));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    run
+}
+
+/// Whether one line has all of these words, in this order.
+fn has_line(text: &str, words: &str) -> bool {
+    text.lines()
+        .any(|l| l.split_whitespace().collect::<Vec<_>>().join(" ") == words)
+}
+
+/// What crashed, how often and on which line, and where the memory is: never
+/// the values that the program works with.
+#[test]
+fn shows_crashes_and_the_biggest_functions() {
+    let d = dir("shop");
+    let run = shop(&d);
+    let pid = run.0.id().to_string();
+    let t = snapshot(&d, run.0.id());
+    for want in [
+        "3,502 processes: 3,501 receiving, 1 sleeping",
+        "list index out of bounds 10",
+        "division by zero 1",
+        "the shop is closed 1",
+        "panic 1",
+    ] {
+        assert!(
+            t.lines().any(|l| l
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .starts_with(want)),
+            "{want}:\n{t}"
+        );
+    }
+    for place in ["shop.bx:5", "shop.bx:13", "shop.bx:17", "shop.bx:21"] {
+        assert!(t.contains(place), "{place}:\n{t}");
+    }
+    assert!(!t.contains("4000") && !t.contains("1437"), "{t}");
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("visitor ") && l.contains("3,501")),
+        "{t}"
+    );
+    // The biggest is found among all of them, though it came last.
+    assert!(
+        t.lines()
+            .any(|l| l.contains("KB") && l.ends_with("big cart")),
+        "{t}"
+    );
+    assert!(t.contains("... and 3,452 more"), "{t}");
+
+    // For another program to read.
+    let j = text(&binx(&d, &["top", "--json", &pid]));
+    for want in [
+        "\"processes\": 3502,",
+        "\"crashed\": 13,",
+        "\"what\": \"division by zero\", \"where\": \"shop.bx:13\", \"times\": 1,",
+        "\"function\": \"visitor\", \"processes\": 3501,",
+        "\"name\": \"big cart\"}",
+    ] {
+        assert!(j.contains(want), "{want}:\n{j}");
+    }
+    assert!(!j.contains("4000"), "{j}");
+    assert_eq!(j.matches("\"id\": ").count(), 200);
+    let all = text(&binx(&d, &["top", "--json", "--all", &pid]));
+    assert_eq!(all.matches("\"id\": ").count(), 3502);
+
+    // A viewer that asks for everything and never reads it: the next one waits
+    // for its turn, not for ever.
+    let mut stuck = UnixStream::connect(socket(run.0.id())).unwrap();
+    stuck.write_all(b"all\n").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let from = Instant::now();
+    let o = binx(&d, &["top", "--once", &pid]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(from.elapsed() < Duration::from_secs(30));
+    drop(stuck);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A look every minute: what grew since the first one.
+#[test]
+fn remembers_the_last_minutes() {
+    let d = dir("past");
+    let run = shop(&d);
+    let t = snapshot(&d, run.0.id());
+    assert!(!t.contains("LAST MINUTE"), "{t}");
+    std::thread::sleep(Duration::from_secs(61));
+    let t = snapshot(&d, run.0.id());
+    assert!(t.contains("LAST MINUTE"), "{t}");
+    // The first look came 0.15 s after the start, before the last 500.
+    assert!(has_line(&t, "processes 3,002 3,502 +500"), "{t}");
+    assert!(has_line(&t, "crashed 13 13 same"), "{t}");
+    let grew = t.lines().find(|l| l.starts_with("visitor ")).unwrap();
+    assert!(grew.contains('+'), "{t}");
+    let j = text(&binx(&d, &["top", "--json", &run.0.id().to_string()]));
+    assert_eq!(
+        j.matches("\"held\": ").count(),
+        3,
+        "now and two looks:\n{j}"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// A process that waits for a message takes 256 bytes. When functions got a
 /// second entrance, one that was started with a channel ran two functions
 /// deep: it took 1 KB, and a million of them 1.1 GB instead of 370 MB.

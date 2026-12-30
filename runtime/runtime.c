@@ -2315,6 +2315,7 @@ void bx_print_newline(void) {
 // bx_crash releases once it has used it.
 void bx_panic(const BxStr *msg, const BxStr *where) {
     bx_crash_own((void *)msg, NULL);
+    bx_crash_words = msg->h.rc < 0 ? WORDS_WRITTEN : WORDS_MADE;
     bx_crash(msg->data, (size_t)msg->len, where);
 }
 

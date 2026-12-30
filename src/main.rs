@@ -230,7 +230,7 @@ usage:
                                                               (errors as you type, hover, go to
                                                               definition, completion, formatting)
   binx tags [<name>...] [--json] [--all] [--in <folder>]      list the code marked #[Tag(...)]
-  binx top [<pid>] [--once] [--all]                           watch a running program's processes
+  binx top [<pid>] [--once] [--all] [--json]                  watch a running program's processes
                                                               from inside, like htop
   binx guard [--within <seconds>] [--tell <program>] [--restart] <program> [args...]
                                                               watch a built program from outside, and

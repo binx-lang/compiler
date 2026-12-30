@@ -167,7 +167,7 @@ Other commands:
 | `binx report [--info] [program]` | Open a bug report with your setup filled in (`--info`: print it; a program: how it was built) |
 | `binx protoc <file.proto>... [-I <folder>] [-o <folder>] [--full-names]` | BinX code from Protocol Buffers files, for every file they import too; `-I` (or `--include`) where imports are found, `-o` (or `--out`) where the code goes, `--full-names` to name modules after their file's whole path ([Protocol Buffers](protobuf.md#binx-protoc)) |
 | `binx tags [<name>...] [--json] [--all] [--in <folder>]` | List the code marked `#[Tag(...)]`: every tag, or each place with all the names given; `--json` for tools, `--all` also reads downloaded packages, `--in` another folder ([`binx tags`](cli.md#binx-tags)) |
-| `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
+| `binx top [<pid>] [--once] [--all] [--json]` | Watch a running program: what changed, what crashed, its processes; `--once` prints one snapshot, `--all` lists every process, `--json` is for scripts ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |
 | `binx add [--exact] <repo>[@version] [--as <name>]` | Add a package, under another name with `--as`; `--exact` adds one whose name [looks like a known package's](packages.md#names-that-look-alike) |
 

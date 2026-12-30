@@ -328,6 +328,11 @@ void bx_cov_init(void);
 _Noreturn void bx_fatal(const char *msg);
 void bx_io_restore(void); // io.c: the terminal as it was, before the program ends
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where);
+// Whose words bx_crash's `msg` are, for binx top, which shows no data: the
+// runtime's, with values in them; text written in the program; or text the
+// program made while it ran.
+enum { WORDS_RUNTIME, WORDS_WRITTEN, WORDS_MADE };
+extern _Thread_local int bx_crash_words;
 // Strings the coming bx_crash owns: released once it has used them.
 void bx_crash_own(void *a, void *b);
 BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1

@@ -584,7 +584,7 @@ fn mark_json(m: &Mark) -> String {
     )
 }
 
-fn json_str(s: &str) -> String {
+pub fn json_str(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {

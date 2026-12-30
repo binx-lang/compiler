@@ -755,30 +755,58 @@ binx top              # watch the running program (or list them, if several)
 binx top <pid>        # watch this one
 binx top --once       # print one snapshot and stop (for scripts)
 binx top --all        # every process, not only those that fit the screen
+binx top --json       # the same snapshot for another program to read
 ```
 
 Like `htop`, for the processes inside one BinX program. It refreshes every second until you press Ctrl-C, or until the program ends:
 
 ```
 shop (pid 48213)   up 2h 14m   8 threads
-1204 processes: 2 running, 3 ready, 1190 receiving, 9 sleeping
-memory: 38.4 MB held by processes, 61.0 MB used by the program in all
+41,203 processes: 2 running, 3 ready, 41,189 receiving, 9 sleeping
+memory: 5.00 GB held by processes, 6.00 GB used by the program in all
 
-      ID  STATE           MEMORY  FUNCTION                  NAME
-      19  receiving      12.1 MB  cache                     cache
-       1  sleeping        2.2 KB  main
-     347  network          4.0 KB  handle
-     ...
+LAST 30 MINUTES                   THEN           NOW        CHANGE
+memory in all                 210.0 MB       6.00 GB      +5.79 GB
+held by processes             104.0 MB       5.00 GB      +4.90 GB
+processes                          900        41,203       +40,303
+started                      1,200,000     1,260,410       +60,410
+crashed                              1            38           +37
+stopped                              0             0          same
+
+CRASHED                               TIMES  LAST            WHERE
+list index out of bounds                 37  12s ago         cart.bx:41
+division by zero                          1  2h 1m ago       tax.bx:9
+
+STARTED IN                           PROCESSES      MEMORY        CHANGE
+visitor                                 41,190     4.99 GB      +4.90 GB
+cache                                        1     12.1 MB          same
+main                                         1      2.2 KB          same
 
 NAMED CHANNEL             WAITING MESSAGES     LIMIT  RECEIVERS WAITING
 mailer                                  14      1000  0
+
+      ID  STATE           MEMORY  FUNCTION                  NAME
+      19  receiving      12.1 MB  cache                     cache
+     347  network       126.0 KB  visitor
+     ...
 ```
 
-- **ID**: a number of its own for each process (`main` is 1). It's never given to another one while the program runs. Later processes mostly have higher numbers, but each core hands out its own.
-- **STATE**: `running` (on a thread right now), `ready` (waiting for a free thread), `receiving` (waiting for a message), `sleeping` (in `time.sleep`), `network` (waiting for a socket), `waiting` (anything else, such as `p.wait()` or room in a full channel).
-- **MEMORY**: what the process holds, as [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) count it. The line at the top adds the program's own total as the operating system sees it.
-- **FUNCTION** and **NAME**: the function it started in, and the name it [registered](concurrency.md) with `process.register`, if any.
+Read it from the top. **What changed** in the last half hour says whether this is new or was always so. **What crashed** says where to look first, with the file and the line. **Started in** says who holds the memory. In this one, something in `visitor` keeps 126 KB for each of 41,190 visitors who never leave, and `cart.bx:41` began to fail at about the same time.
+
+- **States**: `running` (on a thread right now), `ready` (waiting for a free thread), `receiving` (waiting for a message), `sleeping` (in `time.sleep`), `network` (waiting for a socket), `waiting` (anything else, such as `p.wait()` or room in a full channel). Many that are `ready`, second after second, mean there's more work than threads.
+- **Memory**: what the processes hold, as [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) count it, and the program's own total as the operating system sees it.
+- **Last 30 minutes**: the program takes a look at itself every minute and keeps the last 30. This part appears once there's a minute to compare with.
+- **Crashed**: processes that stopped on a panic, on a failure nothing handled, or over their memory limit. The same one on the same line counts up. The last 16 different ones are kept.
+- **Started in**: the processes together, by the function they started in, the most memory first.
 - **Named channels** (`channel_named`): how many messages wait in each. A number that keeps growing means nothing is keeping up with it.
+- **The processes**: the biggest first. **ID** is a number of its own for each (`main` is 1). It's never given to another one while the program runs. Later processes mostly have higher numbers, but each core hands out its own. **NAME** is the one it [registered](concurrency.md) with `process.register`, if any.
+
+`--json` gives all of it to a script or a dashboard: sizes in bytes, times in milliseconds, all looks of the last half hour in `past`, and the 200 biggest processes in `biggest` (every one with `--all`):
+
+```
+binx top --json 48213 | jq '.crashes[0]'
+{ "what": "list index out of bounds", "where": "cart.bx:41", "times": 37, "ago_ms": 12041 }
+```
 
 ### Which programs can be watched
 
@@ -795,13 +823,13 @@ To look into a server in production, copy `binx` there too (it's one file), and 
 ### What it costs, and how it's kept safe
 
 - **Measured**: a million processes take the same time and memory with it as without (344 and 346 ms, 354 MB both, the middle of 14 runs taking turns). The program keeps no list for it: the processes' records lie together in memory, and `binx top` looks through them when you ask. A program takes as long to start as without it.
-- **While nobody watches**: a thread sleeping in `accept()` and one socket file: no CPU.
+- **While nobody watches**: one socket file, and a thread that sleeps and takes one look a minute, for the last half hour. With a million processes that look takes 9 ms, so 0.015% of one core.
 - **While `binx top` watches**: once a second the program writes a snapshot, on a thread of its own. The processes go on meanwhile: one that ends or starts during the snapshot may be missing in it.
-- **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot: nothing can be sent to the program through it.
-- **What it tells**: states, numbers and names of functions, processes and channels. Never the data the program works with.
+- **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot, whole or with the biggest processes: nothing else can be asked, and nothing in the program can be changed through it.
+- **What it tells**: states, numbers, lines, and names of functions, processes and channels. Never the data the program works with. A crash shows its kind (`list index out of bounds`, not the index), or the text of a `panic("the shop is closed")` as it's written in the program. A text with a value in it, `panic("card {number} refused")`, is only `panic` here, with its line.
 - **In a [sandbox](sandbox.md)**, the program opens its socket before the sandbox starts, and can't touch that folder afterwards: one that somebody broke into can't take the place of another program there.
 - **`binx top` doesn't trust the program either**: it shows what the program says as plain text, so nothing in a name can command your terminal.
-- **A viewer that disconnects** early can never stop the program. A program that's killed leaves its socket file behind: the next `binx top` removes it, or the next program that opens one.
+- **A viewer that disconnects** early can never stop the program, and one that stops reading is left after 10 seconds. A program that's killed leaves its socket file behind: the next `binx top` removes it, or the next program that opens one.
 
 ## `binx lsp`
 

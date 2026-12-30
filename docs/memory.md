@@ -112,5 +112,5 @@ BinX gets Rust's "no pauses" and Erlang's "no shared memory" without Rust's life
 ## Checking it yourself
 
 - `binx profile app.bx` shows where the time and memory go.
-- `binx top` shows each live process's memory.
+- [`binx top`](cli.md#binx-top) shows which functions hold the memory of a running program, how much that grew in the last 30 minutes, and each live process.
 - `BINX_SYSTEM_MALLOC=1` sends every block to the system allocator, so tools like macOS's `leaks` or Valgrind see each one: `BINX_SYSTEM_MALLOC=1 leaks --atExit -- ./app`.
