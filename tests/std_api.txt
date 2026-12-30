@@ -1354,6 +1354,9 @@ fn url.decode(text: String) -> String
 let websocket.WRITING
 let websocket.READING
 let websocket.SAID_CLOSE
+let websocket.BODY
+let websocket.REQUESTS
+let websocket.BIG
 let websocket.TEXT
 let websocket.BINARY
 let websocket.CLOSE
