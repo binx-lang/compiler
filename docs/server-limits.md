@@ -156,7 +156,19 @@ fn main() -> ! {
 }
 ```
 
-**While there's no room, slow clients give way.** For a minute after somebody was refused, a client must be 64 times as fast as `slowest` asks: 32 KB a second instead of 500 bytes. Otherwise a few clients that send or read very slowly could keep all the room for hours. The program also writes one line a minute to its error output, with the setting's name: that's the reason for the `503`s.
+**While there's no room, whoever holds much and moves little gives way.** Somebody who wants to shut the others out has to fill the room and keep it full. They can do that slowly, so that it costs them nothing. So when a client finds no room, the server looks for the one that would need longest to move again what it holds. If that's more than 10 seconds, that client gives its room to the new one: an upload gets the `503` with `Retry-After`, and a download ends there. Some examples, on a server that's full:
+
+| A client that | Would need | What happens |
+|---|---|---|
+| has sent 100 KB of a photo from a phone, at 15 KB a second | 7 seconds | It goes on |
+| has sent 16 MB, at 5 MB a second | 3 seconds | It goes on |
+| has sent 1.5 MB, and now a few KB a second | minutes | It gives way first |
+
+- **Nothing happens while there's room.** Then a slow client only has to keep up with `slowest`.
+- **One at a time.** Only as many give way as the new client needs, the slowest for its size first.
+- **Big uploads don't end each other.** Who moves 32 KB a second or more (64 times `slowest`) gives way only to somebody who needs at most a quarter of that room. Otherwise the last to come would always end the ones before, and none would arrive.
+
+It protects small requests best. On a slow line, a large upload can still lose its place while the server is full: let the client send it again after `Retry-After`, in smaller parts if you can, or raise `kept`. The program also writes one line a minute to its error output, with the setting's name: that's the reason for the `503`s.
 
 To limit how many *requests* somebody may send, use the package [`throttle`](https://github.com/binx-packages/throttle): it answers a `429` that says when to come back.
 

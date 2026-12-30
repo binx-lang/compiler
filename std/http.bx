@@ -140,8 +140,9 @@ type Limits {
   max_body: Int = 16_777_216
   // The most that the bodies of all requests may take together, in bytes:
   // without room for one, its client gets a 503 and may try again. One visitor
-  // gets a quarter of it, so nobody can fill it alone. none: a quarter of the
-  // machine's memory, or the container's. 0: any number.
+  // gets a quarter of it, so nobody can fill it alone. When it's full, who holds
+  // much and moves little gives way. none: a quarter of the machine's memory,
+  // or the container's. 0: any number.
   kept: Int? = none
   // The same for answers that their clients haven't taken yet: a big one stays
   // in memory until then. Without room for one, its client gets a 503 instead.
