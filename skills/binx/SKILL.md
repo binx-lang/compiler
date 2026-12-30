@@ -234,6 +234,18 @@ fn main() {
   spawn square(7, out)
   print(out.receive() ?? 0)                                 // 49
 
+  // Several channels at once: the first line that has something wins.
+  let stop: Channel[Bool] = channel()
+  spawn square(8, out)
+  select {
+    stop.receive() -> print("stopped")
+    x = out.receive() -> print("got {x ?? 0}")              // got 64
+    after 5_000 -> print("nothing for 5 seconds")
+  }
+
+  // A new list from another: filter keeps some, map changes each.
+  print([1, 2, 3].filter(fn(x) => x > 1).map(fn(x) => x * 10).len())    // 2
+
   // JSON from any type.
   print(json.encode(Receipt(id: 1, total: o.total())))      // {"id":1,"total":1437}
 }
@@ -563,7 +575,7 @@ fn routes(orders: Orders) -> http.Routes {
 }
 
 fn main() -> ! {
-  routes(Orders([Order(1, "Laval")])).serve(8080)?
+  routes(Orders([Order(1, "Laval")])).serve(8080)
 }
 ```
 

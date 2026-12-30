@@ -66,6 +66,7 @@ Under a seed, `net.listen(9000)` doesn't open a real port, so the test also runs
 
 - **Pick some:** `--faults split,reset`. **All of them:** `--faults all`. **None:** `--faults none`, the same as leaving the flag out.
 - **Change how often:** add a percentage, `--faults reset:20,delay` (20% of writes reset, delays at their default), or `--faults all:10` (each fault 10% of the time). `0` turns a fault off.
+- **`disk` is about your own files**, written with `fs`. A database isn't touched by it: SQLite writes its file itself, so a test of a program with a database passes with `--faults disk` without having met one. To see what your program does when the database refuses, make it refuse: a second connection that holds the write lock, or a row that breaks a rule of the table.
 - **No real waiting:** a 30-second stall and a 5-second time limit both run on the virtual clock, so a test with a thousand stalls still takes a fraction of a second.
 
 Some things happen under a seed even without `--faults`, because real TCP does them too:

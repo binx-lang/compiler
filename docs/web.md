@@ -86,7 +86,7 @@ fn routes() -> http.Routes {
 }
 
 fn main() -> ! {
-  routes().serve(8080)?
+  routes().serve(8080)
 }
 ```
 

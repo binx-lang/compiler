@@ -361,7 +361,7 @@ fn route(req: http.Request) -> http.Response {
 }
 
 fn main() -> ! {
-  http.serve(8080, route)?
+  http.serve(8080, route)
 }
 ```
 

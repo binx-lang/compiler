@@ -55,7 +55,7 @@ A program starts at `fn main()`, which takes no parameters and returns nothing, 
 | `interface` | Declares what a type must be able to do, for [code that takes any type that can](generics-and-interfaces.md). |
 | `extern` | Declares a function implemented in C, in the folder `c` ([Using C libraries](c-libraries.md)). |
 
-Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type`, `enum` or field only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `implements`, which says that a type has the functions of an [interface](generics-and-interfaces.md#interfaces); `catch`, which handles a failure; `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
+Not keywords, but special names: `self`, the value a method is called on; `private`, before a `fn`, `type`, `enum` or field only its file may use; `extend`, which [adds methods](#adding-methods-to-other-types-extend) to another type; `implements`, which says that a type has the functions of an [interface](generics-and-interfaces.md#interfaces); `catch`, which handles a failure; `select`, before a `{`, which [waits for the first of several channels](concurrency.md#waiting-for-the-first-of-several-select); `some` in `match` patterns, and `ok` and `err`, the two cases of every result; `_` (the wildcard pattern); the built-in functions `print`, `channel`, `channel_named`, `panic`, `error`, `assert`, `assert_eq`, `dump` and `dd`; and the built-in types `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `List`, `Map`, `Channel`, `Process`, `Json`, `Error` and `Failure` (and `Byte`, only as `List[Byte]`).
 
 Words BinX deliberately doesn't have: `null` and `nil` (the compiler explains `none` instead), `class`, `this` (a method uses `self`), `async`/`await`, `try` and `throw` (a failure is a result, handled with `catch`: see [Errors](#errors-t-catch-and-failure-kinds)), and the symbols `$`, `;`, `&&` and `||`. `!` appears only in types (`User!`): negation is `not`.
 
@@ -972,7 +972,7 @@ print(["Montreal", "Quebec", "Laval"].join(", "))
 - **Interpolation takes any expression**, not just names: `"{price * 2}"`, `"{user.name}"`, `"{names.len()} names"`.
 - **Inside a loop, collect and join.** `text += piece` copies everything built so far on each pass, which gets slow for thousands of pieces. Push the pieces into a `List[String]` and `join("")` once at the end: it measures the result first and builds it in one step.
 - **Bytes join with `+` too**: `header + body` gives new `Bytes` with both.
-- **Lists don't join with `+` yet** (that's on the [roadmap](roadmap.md)); add items with `push` in a loop.
+- **Lists don't join with `+` yet** (that's on the [roadmap](roadmap.md)): `all.append(more)` puts one list at the end of another, with `all` a `var`.
 
 **Double-quoted strings** support `{expression}` interpolation of `Int`, `Float`, `Decimal`, `Bool` and `String` values. Escapes: `\n \t \r \0 \\ \" \{ \}`, and `\u{a0}` for a character by its number: for those nobody sees in the code, like a space that doesn't break the line. Write `\{` for a literal `{`; a `}` on its own needs no escape. Strings can be nested inside: `"Montreal has {population["Montreal"] ?? 0} people"`.
 
@@ -1804,7 +1804,7 @@ import models.order.{Order, empty}       // names from one file
 - Importing a type brings its file along: after `import models.{Order}`, `order.empty()` works too.
 - **Where BinX looks:** next to the file that has the `import`, then in the project's folder. So `controllers/orders.bx` writes `import models.{Order}`, the same as `main.bx` does.
 - Two files can have the same name in different folders. A file that needs both gives one another name: `import old.order as old_order`.
-- A standard module always wins: a folder called `http` never takes the place of `import http`.
+- A standard module always wins when it's imported by its name alone: `import http` is BinX's own, also beside a file or a folder called `http`. With braces the name is a path to your files: `import net.websocket.{frame}` reads `net/websocket.bx`.
 - Capitals must match the file's: `import Models.order` is an error on a Mac too, because it would be one on Linux.
 - A misspelled name is an error that says what the folder has.
 
