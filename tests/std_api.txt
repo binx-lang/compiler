@@ -288,6 +288,7 @@ type http.Limits
   http.Limits.slowest: Int = 500
   http.Limits.closing: Int = 2
   http.Limits.max_body: Int = 16_777_216
+  http.Limits.kept: Int? = none
   http.Limits.max_fields: Int = 1000
   http.Limits.connections: Int = 0
   http.Limits.per_visitor: Int? = none
@@ -425,6 +426,7 @@ enum http.Body
   http.Body.Late
   http.Body.Malformed
   http.Body.TooBig
+  http.Body.NoRoom
 fn http.serve(port: Int, handler: fn(Request) -> Response) -> !
 fn http.serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> !
 fn http.serve_at(address: String, port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> !

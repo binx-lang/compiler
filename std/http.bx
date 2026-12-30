@@ -68,6 +68,9 @@ extern fn bx_http_limit(which: Int) -> Int
 extern fn bx_http_set_slowest(bytes: Int)
 extern fn bx_http_least(which: Int) -> Int
 extern fn bx_http_has(sock: Int) -> Int
+extern fn bx_http_set_kept(bytes: Int)
+extern fn bx_http_hold(sock: Int, bytes: Int) -> Bool
+extern fn bx_http_drop(sock: Int)
 extern fn bx_http_wait(sock: Int, until: Int)
 extern fn bx_http_waited(sock: Int) -> Bool
 extern fn bx_http_closing(sock: Int) -> Int
@@ -130,8 +133,13 @@ type Limits {
   // listening, so a client that is still sending can read why.
   closing: Int = 2
   // The most a request's body may hold, in bytes (16 MB): more is refused
-  // with a 413. It's kept in memory, so think of how many can come at once.
+  // with a 413. It's kept in memory.
   max_body: Int = 16_777_216
+  // The most that the bodies of all requests may take together, in bytes:
+  // without room for one, its client gets a 503 and may try again. One visitor
+  // gets a quarter of it, so nobody can fill it alone. none: a quarter of the
+  // machine's memory, or the container's. 0: any number.
+  kept: Int? = none
   // The most fields and files read from one form. A form with more is refused
   // by `validated`, and the rest of it isn't seen by `form` and `file`.
   max_fields: Int = 1000
@@ -164,6 +172,7 @@ fn set_limits(l: Limits) {
   bx_http_set_slowest(l.slowest)
   let _ = bx_http_most(0, l.max_body)
   let _ = bx_http_most(1, l.max_fields)
+  bx_http_set_kept(l.kept ?? -1)
   bx_http_set_door(l.connections, l.per_visitor ?? -1, l.private_addresses)
 }
 
@@ -1885,6 +1894,8 @@ enum Body {
   Late
   Malformed
   TooBig
+  // The server has too many bodies in memory already (Limits.kept).
+  NoRoom
 }
 
 private fn nothing_more(_conn: Int) -> String? {
@@ -1916,6 +1927,9 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
     match more {
       none -> return if late { Late } else { Cut }
       some(chunk) -> {
+        if not bx_http_hold(sock, chunk.len()) {
+          return NoRoom
+        }
         buf = buf + chunk
         came += chunk.len()
       }
@@ -1986,6 +2000,9 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
     match more {
       none -> return if late { Late } else { Cut }
       some(chunk) -> {
+        if not bx_http_hold(sock, chunk.len()) {
+          return NoRoom
+        }
         buf = buf + chunk
         came += chunk.len()
       }
@@ -2295,7 +2312,13 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
   // rather than from the last answer.
   var until = bx_http_limit(HEAD)
   var begun = true
+  // A body was waited for, and counts as kept.
+  var holds = false
   while true {
+    if holds {
+      holds = false
+      bx_http_drop(sock)
+    }
     let head_end = bx_http_head_end(buf)
     if head_end < 0 {
       // Need more of the request head.
@@ -2378,6 +2401,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
               break
             }
           }
+          holds = true
           match read_body(buf, head_end, meta, conn, sock, read) {
             Whole(b, rest) -> {
               body = b
@@ -2396,6 +2420,13 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
             }
             TooBig -> {
               let _ = write(conn, out + error_response(413))
+              refused = true
+              break
+            }
+            NoRoom -> {
+              bx_http_drop(sock)
+              let full = text(reason(503)).status(503).with_header("Retry-After", "1")
+              let _ = write(conn, out + full.encode_response(false))
               refused = true
               break
             }

@@ -1,6 +1,7 @@
 // The doors of servers: how many connections are inside one at once, how many
 // of them come from the same visitor, and how long one may say nothing
-// (net.Limits, http.Limits).
+// (net.Limits, http.Limits). And how much memory the bodies of their requests
+// take, all together.
 //
 // Without this, one stranger with one computer can take every place a server
 // has, say nothing, and keep everybody else out. A connection counts from the
@@ -11,10 +12,16 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#else
+#include <unistd.h>
+#endif
 
 int64_t bx_fd_hold(int64_t h);
 void bx_fd_let(void);
@@ -28,6 +35,7 @@ uint64_t bx_hash_key(int refs, int64_t key); // map.c: with a seed of this run, 
 typedef struct Visitor {
     uint64_t who[2];
     int64_t inside;
+    int64_t kept; // bytes of request bodies in memory
     struct Visitor *network; // the bigger network it's a part of, counted too
     struct Visitor *next;
 } Visitor;
@@ -89,6 +97,77 @@ void bx_http_set_door(int64_t most, int64_t each, int64_t own_too) {
 
 int64_t bx_http_door(void) {
     return bx_door_new(atomic_load(&web_most), atomic_load(&web_each), -1, atomic_load(&web_own), 0);
+}
+
+// ---- request bodies in memory
+
+// How much memory this machine has, or the container that the program is in.
+// In a sandbox the file can't be read any more, so it's asked before (sandbox.c).
+int64_t bx_machine_memory(void) {
+    static _Atomic int64_t known;
+    int64_t n = atomic_load(&known);
+    if (n) return n;
+#ifdef __APPLE__
+    size_t size = sizeof n;
+    if (sysctlbyname("hw.memsize", &n, &size, NULL, 0) != 0) n = 0;
+#else
+    n = (int64_t)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE);
+    // Today's cgroups, then the old ones; "max" is no limit.
+    const char *files[] = {"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"};
+    for (int i = 0; i < 2; i++) {
+        FILE *f = fopen(files[i], "re");
+        long long held;
+        if (!f) continue;
+        if (fscanf(f, "%lld", &held) == 1 && held > 0 && held < n) n = held;
+        fclose(f);
+    }
+#endif
+    if (n <= 0) n = (int64_t)1 << 30; // the system doesn't say
+    atomic_store(&known, n);
+    return n;
+}
+
+// http.Limits.kept: -1 is a quarter of the memory, 0 any number.
+static _Atomic int64_t kept_most = -1, kept_now;
+
+void bx_http_set_kept(int64_t bytes) { atomic_store(&kept_most, bytes < 0 ? -1 : bytes); }
+
+// `n` more bytes of a body, from a visitor who's inside: 0 when there's no room
+// for them. They count when they're here, not when they're announced: else
+// somebody could take all the room by announcing. One visitor gets a quarter of
+// it, a whole IPv6 site half, and both at least one body of the largest size.
+int bx_door_keep(void *visitor, void *door, int64_t n) {
+    int64_t one = bx_http_most(0, 0), most = atomic_load(&kept_most);
+    if (most == 0) return 1;
+    if (most < 0) most = bx_machine_memory() / 4 > one ? bx_machine_memory() / 4 : one;
+    if (atomic_fetch_add(&kept_now, n) + n > most) {
+        atomic_fetch_sub(&kept_now, n);
+        return 0;
+    }
+    if (!visitor) return 1;
+    Door *d = door;
+    Visitor *v = visitor, *net = v->network;
+    int64_t each = most / 4 > one ? most / 4 : one, site = most / 2 > one ? most / 2 : one;
+    pthread_mutex_lock(&d->lock);
+    int ok = v->kept + n <= each && (!net || net->kept + n <= site);
+    if (ok) {
+        v->kept += n;
+        if (net) net->kept += n;
+    }
+    pthread_mutex_unlock(&d->lock);
+    if (!ok) atomic_fetch_sub(&kept_now, n);
+    return ok;
+}
+
+// They aren't needed any more.
+void bx_door_drop(void *visitor, void *door, int64_t n) {
+    if (visitor) {
+        Door *d = door;
+        pthread_mutex_lock(&d->lock);
+        for (Visitor *v = visitor; v; v = v->network) v->kept -= n;
+        pthread_mutex_unlock(&d->lock);
+    }
+    atomic_fetch_sub(&kept_now, n);
 }
 
 static void let_go(Door *d) { // with the lock, which it gives back

@@ -164,6 +164,11 @@ fn main() -> ! {
       print(args[1])
       http.serve(args[1].to_int() ?? 0, fn(req) => http.text(req.path == "/big" ? "x".repeat(30_000_000) : req.body))
     }
+    "web_kept" -> {
+      http.set_limits(http.Limits(max_body: 2_000_000, kept: args[2].to_int() ?? 0, private_addresses: args[3] == "each"))
+      print(args[1])
+      http.serve(args[1].to_int() ?? 0, fn(req) => http.text("got {req.body.len()}"))
+    }
     "web_full" -> {
       http.set_limits(http.Limits(connections: 2, idle: 1))
       // Mistakes, which take no limit away.
@@ -709,6 +714,61 @@ fn a_web_client_has_a_least_speed() {
     }
 }
 
+/// Each body has a most, and all of them together too: else some connections with half
+/// an upload each fill the server's memory.
+#[test]
+fn uploads_together_have_a_limit() {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n";
+    let sized = format!("{head}Content-Length: 1600000\r\n\r\n");
+    let chunked = format!("{head}Transfer-Encoding: chunked\r\n\r\n186a00\r\n");
+    let most = vec![b'a'; 1_500_000];
+    let end = vec![b'a'; 100_000];
+    // Sends most of an upload, and waits until the server has it.
+    let begin = |s: &Server, head: &str| {
+        let mut c = s.client();
+        c.write_all(head.as_bytes()).unwrap();
+        let _ = c.write_all(&most); // refused, it may be cut
+        std::thread::sleep(Duration::from_millis(300));
+        c
+    };
+    let refused = |mut c: TcpStream| {
+        let said = rest(&mut c);
+        assert!(said.starts_with("HTTP/1.1 503"), "{said}");
+        assert!(said.contains("Retry-After: 1"), "{said}");
+    };
+    // For everybody together, and for one visitor, who gets a quarter (or one body).
+    for (kept, whose) in [("4000000", "all"), ("7000000", "each")] {
+        let port = free_port().to_string();
+        let s = Server::start(&["web_kept", &port, kept, whose]);
+        let mut held = vec![begin(&s, &sized)];
+        if whose == "all" {
+            held.push(begin(&s, &chunked));
+        }
+        refused(begin(&s, &sized));
+        refused(begin(&s, &chunked));
+
+        // One that ends gives its room back, and so does one that is cut.
+        let mut first = held.remove(0);
+        first.write_all(&end).unwrap();
+        assert!(rest(&mut first).ends_with("got 1600000"));
+        drop(begin(&s, &sized));
+        std::thread::sleep(Duration::from_millis(300));
+        let mut again = begin(&s, &chunked);
+        again.write_all(&end).unwrap();
+        again.write_all(b"\r\n0\r\n\r\n").unwrap();
+        assert!(rest(&mut again).ends_with("got 1600000"));
+    }
+
+    // 0 is any number.
+    let port = free_port().to_string();
+    let s = Server::start(&["web_kept", &port, "0", "each"]);
+    let held: Vec<_> = (0..5).map(|_| begin(&s, &sized)).collect();
+    for mut c in held {
+        c.write_all(&end).unwrap();
+        assert!(rest(&mut c).ends_with("got 1600000"));
+    }
+}
+
 /// A handshake has the time of one silence in all: a letter now and then doesn't
 /// give it more.
 #[test]
@@ -756,6 +816,7 @@ int64_t bx_fd_hold(int64_t h) { return h; }
 void bx_fd_let(void) {}
 int bx_simnet_is(int64_t fd) { (void)fd; return 0; }
 int bx_sim_on(void) { return 0; }
+int64_t bx_http_most(int64_t what, int64_t set) { (void)what; return set; }
 uint64_t bx_hash_key(int refs, int64_t key) { (void)refs; return (uint64_t)key * 0x9e3779b97f4a7c15u >> 40; }
 _Noreturn void bx_fatal(const char *why) { puts(why); exit(1); }
 static void *seen[100000];

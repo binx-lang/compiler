@@ -253,7 +253,7 @@ fn add_photo(req: http.Request) -> http.Response! {
 | `f.store(folder)` | Writes it under a name nobody can guess, with the right extension, and gives the name |
 | `f.save(path)` | Writes it to exactly this path. Never one made from `f.name` |
 
-A request's body is kept in memory, up to 16 MB, and a form can have 1,000 fields and files. `http.set_limits(http.Limits(max_body: 100_000_000, max_fields: 5_000))` changes both.
+A request's body is kept in memory, up to 16 MB, and a form can have 1,000 fields and files. `http.set_limits(http.Limits(max_body: 100_000_000, max_fields: 5_000))` changes both. All bodies together have a limit as well, [`kept`](server-limits.md#web-servers).
 
 ## Cookies
 

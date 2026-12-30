@@ -46,6 +46,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ### Repaired
 
+- **Many uploads together could fill a web server's memory** ([docs](docs/server-limits.md#web-servers)). Each had a limit of 16 MB, and all of them together none: some hundred connections with half an upload each were enough. Now they may take a quarter of the machine's memory, or the container's, and one visitor a quarter of that (`http.Limits.kept`). Without room, the answer is a `503` that says to try again.
 - **A client that moved a few bytes now and then could keep its place in a server for hours** ([docs](docs/server-limits.md)). The limits counted silence, and each byte started the time again: for the body of a web request, for taking an answer (which stayed in memory), and for the TLS handshake of `tls.serve`. Now a client must move at least `slowest` bytes a second while the server waits for it, 500 by itself (`http.Limits`, `net.Limits`), and a handshake has the time of one silence in all.
 - **An IPv6 customer with thousands of networks counted as thousands of visitors** ([docs](docs/server-limits.md#the-limits-and-how-to-change-them)). All the networks of one site (`/48`) now have four visitors' places together, and never more than half of the server's.
 - **An ML-DSA private key with impossible numbers was taken** ([docs](docs/stdlib.md#quantum-computers)). `mldsa44_sign`, `mldsa65_sign` and `mldsa87_sign` promise `Invalid` for a key that isn't one, but only looked at its length. Now its secret numbers are looked at too.

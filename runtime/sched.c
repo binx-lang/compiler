@@ -927,6 +927,8 @@ typedef struct {
     _Atomic int64_t given;
     // ...and by when the whole TLS handshake must be over. 0: not counting.
     _Atomic int64_t greet_by;
+    // Bytes of a request's body that http.serve has in memory for it.
+    _Atomic int64_t kept;
 } FdSlot;
 #define LATE_NOW ((int64_t)-1)
 #define LATE ((int64_t)-2)
@@ -1424,7 +1426,31 @@ void bx_http_enforce(void) {
 // and nothing later by mistake.
 extern _Atomic int bx_ws_any; // websocket.c
 void bx_door_left(void *door, void *visitor); // doors.c
+int bx_door_keep(void *visitor, void *door, int64_t n);
+void bx_door_drop(void *visitor, void *door, int64_t n);
 void bx_ws_forget(int64_t fd);
+
+// `n` more bytes of a request's body came in on socket `h`. false when all the
+// bodies together, or this visitor's, would be too much (http.Limits.kept).
+int64_t bx_http_hold(int64_t h, int64_t n) {
+    int64_t fd = bx_fd_of(h);
+    void *door = fd >= 0 && fd < nfds ? atomic_load(&fds[fd].door) : NULL;
+    if (!door) return 1; // a seeded test: its network has no strangers
+    if (!bx_door_keep(fds[fd].visitor, door, n)) return 0;
+    atomic_fetch_add(&fds[fd].kept, n);
+    return 1;
+}
+
+static void drop_kept(FdSlot *s) {
+    int64_t n = atomic_exchange(&s->kept, 0);
+    if (n) bx_door_drop(s->visitor, atomic_load(&s->door), n);
+}
+
+// That request is over.
+void bx_http_drop(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd >= 0 && fd < nfds) drop_kept(&fds[fd]);
+}
 
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
@@ -1433,6 +1459,7 @@ void bx_fd_forget(int64_t fd) {
     limit_end(&fds[fd]); // first: goes_on may be setting the others
     atomic_store(&fds[fd].take_by, 0);
     atomic_store(&fds[fd].greet_by, 0);
+    drop_kept(&fds[fd]);
     void *door = atomic_exchange(&fds[fd].door, NULL);
     if (door) bx_door_left(door, fds[fd].visitor);
 #ifdef __linux__

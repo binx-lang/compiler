@@ -127,6 +127,20 @@ fn main() -> ! {
 
 `connections` is as many as the system allows by itself, and `per_visitor` a quarter of those: a web server often stands behind a service that brings many visitors from few addresses. WebSockets and streamed answers take a place for as long as they're open.
 
+**Uploads have a limit together, too.** The body of a request is kept in memory until your function has answered. One may have 16 MB (`max_body`), and all of them together `kept` bytes: a quarter of the memory of the machine, or of the container. Without that, thirty connections with half an upload each would take half a gigabyte, and a few hundred the whole machine. One visitor gets a quarter of `kept`, and always room for one body, so nobody can use it up alone. Private addresses count like in `per_visitor`: only when `private_addresses` is on.
+
+Whoever finds no room gets a `503` with `Retry-After: 1`, and can send it again. Bytes count when they arrive, not when they're announced. Raise it for a server that takes many large uploads and does little else:
+
+```
+import http
+
+fn main() -> ! {
+  // Up to 100 MB each, and 4 GB together.
+  http.set_limits(http.Limits(max_body: 100_000_000, kept: 4_000_000_000))
+  http.serve(8080, fn(req) => http.text("{req.body.len()} bytes"))
+}
+```
+
 To limit how many *requests* somebody may send, use the package [`throttle`](https://github.com/binx-packages/throttle): it answers a `429` that says when to come back.
 
 ## Behind a proxy

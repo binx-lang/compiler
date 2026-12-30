@@ -345,6 +345,8 @@ int bx_fd_late(int64_t fd);
 int bx_fd_given_up(int64_t fd);
 void bx_fd_moved(int64_t fd);
 void bx_fd_took(int64_t fd, int64_t n);
+int64_t bx_machine_memory(void);                 // doors.c
+int64_t bx_http_most(int64_t what, int64_t set); // sched.c
 void bx_fd_took_all(int64_t fd);
 void bx_fd_greets(int64_t fd, int over);
 // The environment (fs.c): held while reading or changing it, since setting a
