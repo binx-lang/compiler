@@ -1484,19 +1484,29 @@ static int64_t take_kept(FdSlot *s, int which, int64_t parts) {
     return n / parts;
 }
 
+// Would this one, with `kept` bytes, give way to somebody who needs `whole`? One that
+// hardly moves (16 times `slowest`: 8 KB a second): to anybody. One on a slow line:
+// only to somebody who needs no more than it holds, or a big upload would push out
+// every phone. And one that is fast enough (64 times: 32 KB a second): only to
+// somebody who needs a quarter of that. Else big uploads would end each other for
+// ever, and none would arrive.
+static int may_give(FdSlot *s, int64_t kept, int64_t whole) {
+    int64_t pace = RELAXED(s->pace) - 1, least = RELAXED(http_slowest);
+    if (pace < at_least(least, 16000)) return 1;
+    return (pace < at_least(least, 64000) ? kept : kept / 4) >= whole;
+}
+
 // Somebody (`mine`), who needs `whole` bytes in all, finds no room: the client that
-// would need longest for what it holds, and over ten seconds, gives its room. Not one
-// that is fast enough (64 times `slowest`: 32 KB a second), unless it holds four times
-// as much: big uploads would end each other for ever, and none would arrive.
-// Only one that waits for its client now, not one whose request is being
-// answered. false: nobody gives way.
+// would need longest for what it holds, and over ten seconds, gives its room. Only
+// one that waits for its client now, not one whose request is being answered.
+// false: nobody gives way.
 static int give_way(int64_t mine, int which, int64_t whole) {
-    int64_t hi = atomic_load(&fd_hi), enough = at_least(RELAXED(http_slowest), 64000), longest = 10000, until = 0, who = -1;
+    int64_t hi = atomic_load(&fd_hi), longest = 10000, until = 0, who = -1;
     for (int64_t fd = 0; fd <= hi; fd++) {
         FdSlot *s = &fds[fd];
         int64_t kept = RELAXED(s->kept[which]), v = RELAXED(s->until), ms;
         if (!kept || v <= 0 || fd == mine || (ms = to_move_again(s, which)) <= longest) continue;
-        if (RELAXED(s->pace) > enough && kept / 4 < whole) continue;
+        if (!may_give(s, kept, whole)) continue;
         longest = ms;
         until = v;
         who = fd;

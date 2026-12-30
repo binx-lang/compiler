@@ -967,22 +967,32 @@ fn under_attack<T: Send>(
     })
 }
 
-/// The attack: a few clients keep all the room for uploads full, each a little faster than
-/// the server asks of slow ones (32 KB a second), and phones on a slow line find no room,
-/// or are too slow themselves. A phone holds little, so whoever holds much gives way.
-#[test]
-fn honest_phones_upload_while_somebody_fills_the_server() {
+/// The attack: a few clients keep all the room for uploads full. Each sends `first` bytes
+/// at once and goes on a little faster than what counts as slow (32 KB a second), and
+/// comes back as soon as it's refused. Phones on a slow line found no room, or were too
+/// slow themselves, or an attacker's next upload pushed them out.
+fn phones_get_through(attackers: usize, first: usize) {
     let port = free_port().to_string();
     let s = Server::start(&["web_attacked", &port]);
     let attack = |_: &AtomicBool| {
-        upload(&s, 1_900_000, 1_400_000, 40_000);
+        upload(&s, 1_900_000, first, 40_000);
     };
-    let got = under_attack(10, attack, 10, || upload(&s, 90_000, 0, 15_000));
-    assert_eq!(got, ["HTTP/1.1 200 OK"; 10]);
+    let got = under_attack(attackers, attack, 16, || upload(&s, 150_000, 0, 15_000));
+    assert_eq!(got, ["HTTP/1.1 200 OK"; 16]);
     assert!(
         s.said().contains("no room for more uploads"),
         "it wasn't full"
     );
+}
+
+#[test]
+fn honest_phones_upload_while_somebody_fills_the_server() {
+    phones_get_through(10, 1_400_000);
+}
+
+#[test]
+fn honest_phones_upload_while_many_fill_the_server() {
+    phones_get_through(18, 600_000);
 }
 
 /// The same with answers: a few clients ask for big ones and take them slowly.

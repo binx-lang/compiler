@@ -166,6 +166,7 @@ fn main() -> ! {
 
 - **Nothing happens while there's room.** Then a slow client only has to keep up with `slowest`.
 - **One at a time.** Only as many give way as the new client needs, the slowest for its size first.
+- **Nobody gives way to somebody who needs more.** A big upload can't push out a phone, however slow the phone is. Only a client that hardly moves, less than 8 KB a second (16 times `slowest`), gives way to anybody.
 - **Big uploads don't end each other.** Who moves 32 KB a second or more (64 times `slowest`) gives way only to somebody who needs at most a quarter of that room. Otherwise the last to come would always end the ones before, and none would arrive.
 
 It protects small requests best. On a slow line, a large upload can still lose its place while the server is full: let the client send it again after `Retry-After`, in smaller parts if you can, or raise `kept`. The program also writes one line a minute to its error output, with the setting's name: that's the reason for the `503`s.
