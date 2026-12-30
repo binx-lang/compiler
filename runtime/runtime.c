@@ -50,7 +50,11 @@ static const BxDesc LIST_DESCS[3] = {{K_LIST, 0, LIST_VALS}, {K_LIST, 0, LIST_RE
 #define NCLASS (PROC_CLASS + 1)
 #define SPAN_SHIFT 16
 #define SPAN ((size_t)1 << SPAN_SHIFT)
+#ifdef BX_TSAN
+#define ARENA_SIZE ((size_t)4 << 30) // the thread sanitizer keeps most addresses for itself
+#else
 #define ARENA_SIZE ((size_t)64 << 30) // address space only: pages are used as touched
+#endif
 
 static char *arena_lo, *arena_hi; // NULL, NULL: small blocks use malloc
 static _Atomic size_t arena_used;

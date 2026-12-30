@@ -3618,6 +3618,17 @@ static uintptr_t fn_of_bits(uint64_t serial) {
     return far ? code_start + ((far - 1) << 2) : 0;
 }
 
+// An empty record. binx top may be looking at it this moment (bx_each_proc): what it
+// sees then counts for nothing, as its `serial` is 0 or changes meanwhile. memset
+// can't be marked, so the thread sanitizer gets words that are.
+static inline void proc_wipe(BxProc *p, size_t bytes) {
+#ifdef BX_TSAN
+    for (size_t i = 0; i < bytes / 8; i++) SET(((uint64_t *)p)[i], 0);
+#else
+    memset(p, 0, bytes);
+#endif
+}
+
 static BxProc *main_proc; // for binx top: `is_main` shares a byte with what its worker writes
 
 static BxProc *new_proc(void *fn) {
@@ -3629,7 +3640,7 @@ static BxProc *new_proc(void *fn) {
     int64_t before = bx_turn_used();
     BxProc *p = sim_on ? bx_alloc(bytes) : bx_alloc_proc();
     bx_turn_move(bx_turn_used() - before);
-    memset(p, 0, bytes);
+    proc_wipe(p, bytes);
     p->stack_hi = fn; // until it starts: see proc_start
     if (sim_on) more(p)->fn = fn;
     atomic_store(&p->state, ST_RUNNING);
