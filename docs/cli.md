@@ -783,6 +783,10 @@ web server, port 8080         41,190      49,152      41,190            0  NEARL
 uploads in memory             1.2 MB     4.00 GB
 answers on their way         84.0 KB     4.00 GB
 
+WAITING FOR A SERVER                 PROCESSES     LONGEST  BY PROCESS
+pay.example:443                             38      21.4 s  40961 (checkout)
+db.internal:5432                             2        3 ms  7170 (visitor)
+
 STARTED IN                           PROCESSES      MEMORY        CHANGE
 visitor                                 41,190     4.99 GB      +4.90 GB
 cache                                        1     12.1 MB          same
@@ -804,6 +808,7 @@ Read it from the top. **What changed** in the last half hour says whether this i
 - **Last 30 minutes**: the program takes a look at itself every minute and keeps the last 30. This part appears once there's a minute to compare with.
 - **Crashed**: processes that stopped on a panic, on a failure nothing handled, or over their memory limit. The same one on the same line counts up. The last 16 different ones are kept.
 - **Places**: the connections inside each server (`http.serve`, `net.serve`, `tls.serve`), the most it lets in, the most there ever were, and how many it turned away because one visitor had enough. For web servers also what the bodies of requests take in memory, and the answers that visitors haven't taken yet. `NEARLY FULL` is from 80%, and at `FULL` whoever comes next waits outside. [Limits of servers](server-limits.md) says how to change them.
+- **Waiting for a server**: which servers outside the processes wait for now, how many wait for each, how long the one that waits longest has heard nothing, and which process that is. Is this program slow, or the database, or the payment service? Here, 38 processes wait for `pay.example`, one for 21 seconds, so that's where to call. It counts every connection that the program made, whatever speaks over it: HTTP, a database, a queue. A process that listens for news all day waits long too, and that's fine.
 - **Started in**: the processes together, by the function they started in, the most memory first.
 - **Named channels** (`channel_named`): how many messages wait in each. A number that keeps growing means nothing is keeping up with it.
 - **The processes**: the biggest first. **ID** is a number of its own for each (`main` is 1). It's never given to another one while the program runs. Later processes mostly have higher numbers, but each core hands out its own. **NAME** is the one it [registered](concurrency.md) with `process.register`, if any.
@@ -833,7 +838,7 @@ IT'S IN
    3  courier   (started here)
 ```
 
-Read it upwards: it started in `courier`, which called `deliver`, which called `next_order`, and there it waits for a message. The nearest 64 functions are shown. A process that is working at that very moment has no place to show: look again. To find what keeps a process working, there's [`binx profile`](speed.md#where-does-the-time-go-binx-profile).
+Read it upwards: it started in `courier`, which called `deliver`, which called `next_order`, and there it waits for a message. When it waits for a server outside, the first line says which one, and for how long: `https_call   (waits for pay.example:443, 21.4 s so far)`. The nearest 64 functions are shown. A process that is working at that very moment has no place to show: look again. To find what keeps a process working, there's [`binx profile`](speed.md#where-does-the-time-go-binx-profile).
 
 ### Which programs can be watched
 
@@ -853,7 +858,7 @@ To look into a server in production, copy `binx` there too (it's one file), and 
 - **While nobody watches**: one socket file, and a thread that sleeps and takes one look a minute, for the last half hour. With a million processes that look takes 9 ms, so 0.015% of one core.
 - **While `binx top` watches**: once a second the program writes a snapshot, on a thread of its own. The processes go on meanwhile: one that ends or starts during the snapshot may be missing in it.
 - **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot, whole, with the biggest processes, or with one process and the functions it's in: nothing else can be asked, and nothing in the program can be changed through it.
-- **What it tells**: states, numbers, lines, and names of functions, processes and channels. Never the data the program works with. A crash shows its kind (`list index out of bounds`, not the index), or the text of a `panic("the shop is closed")` as it's written in the program. A text with a value in it, `panic("card {number} refused")`, is only `panic` here, with its line.
+- **What it tells**: states, numbers, lines, and names of functions, processes, channels, and the servers that the program connects to (the first 254 different ones; all others together are `other servers`). Never the data the program works with, and never the address of a visitor. A crash shows its kind (`list index out of bounds`, not the index), or the text of a `panic("the shop is closed")` as it's written in the program. A text with a value in it, `panic("card {number} refused")`, is only `panic` here, with its line.
 - **In a [sandbox](sandbox.md)**, the program opens its socket before the sandbox starts, and can't touch that folder afterwards: one that somebody broke into can't take the place of another program there.
 - **`binx top` doesn't trust the program either**: it shows what the program says as plain text, so nothing in a name can command your terminal.
 - **A viewer that disconnects** early can never stop the program, and one that stops reading is left after 10 seconds. A program that's killed leaves its socket file behind: the next `binx top` removes it, or the next program that opens one.

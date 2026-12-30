@@ -702,6 +702,118 @@ fn main() -> ! {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Which server outside processes wait for, how many, and for how long. A visitor of
+/// this program isn't one: an address is personal data.
+#[test]
+fn shows_the_servers_that_processes_wait_for() {
+    let d = dir("outside");
+    fs::write(
+        d.join("app.bx"),
+        r#"import net
+import os
+
+fn ask(port: Int) -> ! {
+  let c = net.connect("localhost", port)?
+  c.write("how much?")
+  print(c.read() ?? "gone")
+}
+
+fn asks(port: Int) {
+  ask(port) catch e { print(e.message) }
+}
+
+fn ask_file(path: String) -> ! {
+  let c = net.connect_unix(path, 1_000)?
+  print(c.read() ?? "gone")
+}
+
+fn asks_file(path: String) {
+  ask_file(path) catch e { print(e.message) }
+}
+
+fn hear(c: net.Conn) {
+  print(c.read() ?? "gone")
+}
+
+fn main() -> ! {
+  let port = os.args()[0].to_int() ?? 0
+  spawn asks(port)
+  spawn asks(port)
+  spawn asks_file(os.args()[2])
+  let l = net.listen(os.args()[1].to_int() ?? 0) ?? panic("no port")
+  l.serve(hear, net.Limits())
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // It answers nobody. Only on 127.0.0.1: "localhost" is often ::1 first, so the
+    // name has to come along to the next address.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let own = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let path = std::env::temp_dir().join(format!("binx-top-out-{}", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let _file = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let run = Running(
+        Command::new(d.join("app"))
+            .args([&port.to_string(), &own.to_string()])
+            .arg(&path)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = run.0.id();
+    let two: Vec<_> = (0..2).map(|_| server.accept().unwrap().0).collect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _visitor = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", own)) {
+            Ok(c) => break c,
+            Err(e) => assert!(Instant::now() < deadline, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::thread::sleep(Duration::from_millis(1_500));
+
+    let t = snapshot(&d, pid);
+    let part: Vec<&str> = t
+        .lines()
+        .skip_while(|l| !l.starts_with("WAITING FOR A SERVER"))
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .collect();
+    assert_eq!(part.len(), 2, "{t}");
+    let line = part.iter().find(|l| l.contains("localhost")).expect(&t);
+    let words: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(words[..2], [&format!("localhost:{port}"), "2"], "{t}");
+    let longest: f64 = words[2].parse().unwrap();
+    assert!((1.4..60.0).contains(&longest) && words[3] == "s", "{line}");
+    assert_eq!(words[5], "(asks)", "{t}");
+
+    // That process says the same of itself.
+    let o = binx(
+        &d,
+        &["top", "--once", &pid.to_string(), "--process", words[4]],
+    );
+    let one = text(&o);
+    let waits = format!("(waits for localhost:{port}, ");
+    assert!(one.contains(&waits), "{one}");
+
+    // Answered: nobody waits there any more.
+    drop(two);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while snapshot(&d, pid).contains("localhost") {
+        assert!(Instant::now() < deadline, "somebody still waits");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(&path);
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// One process: the functions it's in, the one that waits first.
 #[test]
 fn shows_what_one_process_is_in() {

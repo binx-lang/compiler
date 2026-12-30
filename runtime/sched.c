@@ -936,6 +936,10 @@ typedef struct {
     // was at the last look (pace_look). And whether it must give its room to another.
     _Atomic int64_t pace, came, seen, seen_at;
     _Atomic int gives;
+    // A connection that this program made: which server it leads to (`outside`; 0
+    // for a visitor's), and since when somebody waits for it. For binx top.
+    _Atomic uint32_t leads_to;
+    _Atomic int64_t asked;
 } FdSlot;
 #define LATE_NOW ((int64_t)-1)
 #define LATE ((int64_t)-2)
@@ -1429,6 +1433,28 @@ void bx_http_enforce(void) {
     }
 }
 
+// The servers this program connected to, by name, for binx top. Only added to, so
+// that it can be read without a lock. From the last place on, they share a name: a
+// program that calls addresses from outside would never stop adding.
+enum { OUTSIDE = 255 };
+static char *_Atomic outside[OUTSIDE + 1];
+static bx_lock_t outside_lock;
+
+// The connection on descriptor `fd` leads to `name`; `port` 0 when there's none.
+void bx_fd_outside(int64_t fd, const char *name, int64_t port) {
+    if (fd < 0 || fd >= nfds) return;
+    char full[300];
+    if (port) snprintf(full, sizeof full, "%.250s:%lld", name, (long long)port);
+    else snprintf(full, sizeof full, "%s", name);
+    bx_lock(&outside_lock);
+    uint32_t i = 1;
+    for (char *had; i < OUTSIDE && (had = atomic_load(&outside[i])) && strcmp(had, full); i++) {}
+    if (!atomic_load(&outside[i])) atomic_store(&outside[i], strdup(i < OUTSIDE ? full : "other servers"));
+    bx_unlock(&outside_lock);
+    if (!atomic_load(&outside[i])) bx_fatal("out of memory");
+    atomic_store(&fds[fd].leads_to, i);
+}
+
 // Before closing a socket: wake every process waiting on it now (its
 // handle is already closed, so it retries, finds that, and gives up: a
 // process waiting in accept() on a listener another closed gets none),
@@ -1562,6 +1588,7 @@ void bx_http_drop(int64_t h, int64_t which, int64_t parts) {
 
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
+    if (RELAXED(fds[fd].leads_to)) atomic_store(&fds[fd].leads_to, 0);
     if (atomic_load_explicit(&bx_ws_any, memory_order_relaxed)) bx_ws_forget(fd);
     atomic_store(&fds[fd].patience, 0);
     limit_end(&fds[fd]); // first: goes_on may be setting the others
@@ -1776,6 +1803,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     BxProc *p = bx_current();
     int bit = 1 << dir;
     if (__builtin_expect(RELAXED(s->patience) != 0, 0)) patience_begin(s, p, dir); // before anybody can see it waiting
+    if (RELAXED(s->leads_to)) atomic_store_explicit(&s->asked, bx_time_now_ms(), memory_order_relaxed);
     if (__builtin_expect(p->prio == PRIO_HIGH, 0) && lookout_on() && !watch_in(uq, s, fd, bit << URGENT_BITS)) return 0;
     if (!watch_in(gkq, s, fd, bit)) return 0;
     add_io(1);
@@ -6583,6 +6611,47 @@ static const char *top_fn_name(uint32_t fn) {
     return f ? f->name : "?";
 }
 
+// The process that waits on this socket, and since when. Its memory is never given
+// back to the system, so what has ended meanwhile only gives a serial of 0.
+static BxProc *top_waits(FdSlot *s, int64_t now, int64_t *ms) {
+    if (!RELAXED(s->leads_to)) return NULL;
+    BxProc *p = atomic_load(&s->waiter[0]);
+    if (!p) p = atomic_load(&s->waiter[1]);
+    int64_t since = now - RELAXED(s->asked);
+    *ms = since > 0 ? since : 0;
+    return p;
+}
+
+// The servers that somebody waits for, with the process that waits longest.
+static void top_outside(TopBuf *b, int64_t now) {
+    struct {
+        int64_t n, ms;
+        uint64_t serial;
+    } to[OUTSIDE + 1] = {{0, 0, 0}};
+    int64_t hi = sim_on ? -1 : atomic_load(&fd_hi), ms;
+    for (int64_t fd = 0; fd <= hi; fd++) {
+        BxProc *p = top_waits(&fds[fd], now, &ms);
+        uint64_t serial = p ? __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE) : 0;
+        uint32_t i = RELAXED(fds[fd].leads_to);
+        if (!serial || !i) continue;
+        if (!to[i].n++ || ms > to[i].ms) {
+            to[i].ms = ms;
+            to[i].serial = serial;
+        }
+    }
+    for (int i = 1; i <= OUTSIDE; i++) {
+        if (!to[i].n) continue;
+        const char *name = atomic_load(&outside[i]);
+        const char *fn = to[i].serial == PEEK(main_proc->serial) ? "main" : top_fn_name((uint32_t)(to[i].serial >> BX_SERIAL_BITS));
+        top_printf(b, "out\t");
+        top_field(b, name, strlen(name));
+        top_printf(b, "\t%lld\t%lld\t%lld\t", (long long)to[i].n, (long long)to[i].ms,
+                   (long long)(to[i].serial & BX_SERIAL_COUNT));
+        top_field(b, fn, strlen(fn));
+        top_put(b, "\n", 1);
+    }
+}
+
 static void top_line(TopBuf *b, const TopLook *l, const TopProc *t) {
     const char *fname = t->p == main_proc ? "main" : top_fn_name((uint32_t)(t->serial >> BX_SERIAL_BITS));
     top_printf(b, "proc\t%lld\t%s\t%lld\t", (long long)(t->serial & BX_SERIAL_COUNT), TOP_STATES[t->state],
@@ -6856,6 +6925,16 @@ static void top_one(TopBuf *b, TopLook *l, uint64_t id) {
             top_field(b, names[i], strlen(names[i]));
             top_put(b, "\n", 1);
         }
+        int64_t hi = atomic_load(&fd_hi), now = bx_time_now_ms(), ms;
+        for (int64_t fd = 0; fd <= hi; fd++) {
+            uint32_t to = RELAXED(fds[fd].leads_to);
+            if (!to || top_waits(&fds[fd], now, &ms) != one.p) continue;
+            const char *name = atomic_load(&outside[to]);
+            top_printf(b, "at\t");
+            top_field(b, name, strlen(name));
+            top_printf(b, "\t%lld\n", (long long)ms);
+            break;
+        }
         return;
     }
     // Too busy to be seen standing still.
@@ -6890,6 +6969,7 @@ static void top_snapshot(TopBuf *b, TopLook *l, int all, uint64_t id) {
     }
     if (id) top_one(b, l, id);
     bx_doors_tell(top_door, b);
+    top_outside(b, bx_time_now_ms());
     top_tell_past(b, now);
     top_tell_crashes(b, now);
     top_printf(b, "end\n");
