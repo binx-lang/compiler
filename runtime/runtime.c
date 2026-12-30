@@ -286,7 +286,7 @@ static void *refill(unsigned c, size_t size) {
     size_t off = atomic_fetch_add(&arena_used, SPAN);
     if (off + SPAN > ARENA_SIZE) return big_alloc(size); // reserved range used up
     char *span = arena_lo + off;
-    span_class[off >> SPAN_SHIFT] = (uint8_t)(c + 1);
+    __atomic_store_n(&span_class[off >> SPAN_SHIFT], (uint8_t)(c + 1), __ATOMIC_RELEASE); // bx_each_proc looks
     k->bump[c] = span + sz;
     k->end[c] = span + (SPAN / sz) * sz;
     return span;
@@ -380,7 +380,7 @@ void bx_each_proc(void (*f)(BxProc *p, void *with), void *with) {
     size_t used = atomic_load(&arena_used);
     if (used > ARENA_SIZE) used = ARENA_SIZE;
     for (size_t off = 0; off < used; off += SPAN) {
-        if (span_class[off >> SPAN_SHIFT] != PROC_CLASS + 1) continue;
+        if (__atomic_load_n(&span_class[off >> SPAN_SHIFT], __ATOMIC_ACQUIRE) != PROC_CLASS + 1) continue;
         BxProc *p = (BxProc *)(arena_lo + off);
         for (size_t i = 0; i < SPAN / PROC_SIZE; i++)
             if (__atomic_load_n(&p[i].serial, __ATOMIC_ACQUIRE)) f(&p[i], with);
