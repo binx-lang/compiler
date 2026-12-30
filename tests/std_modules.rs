@@ -34,6 +34,14 @@ fn every_module_has_its_tests() {
     }
 }
 
+/// What takes days: with a seed the clock is simulated.
+#[test]
+fn a_day_passes_at_once() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/std/simulated");
+    let o = binx(&["test", "--seed", "1", "silence_test.bx"], &dir);
+    assert!(o.status.success(), "{}", said(&o));
+}
+
 /// A mistake in the program itself stops it, and says what is wrong.
 #[test]
 fn a_wrong_call_stops_the_program() {
@@ -115,6 +123,16 @@ fn a_wrong_call_stops_the_program() {
             "http",
             "http.fake({})\n  let _ = http.get(\"http://example.com/\") catch _ { http.text(\"\") }\n  http.assert_not_sent(fn(_s) => true)",
             "a request like that was sent: GET http://example.com/",
+        ),
+        (
+            "http\nimport net",
+            "let ok = fn(_r: http.Request) -> http.Response => http.text(\"\")\n  for _ in 0..33 {\n    let l = net.listen(0) ?? panic(\"no port\")\n    spawn http.serve_on(l, 0, ok, http.Immediate, http.start_plain)\n  }\n  http.serve_on(net.listen(0) ?? panic(\"no port\"), 0, ok, http.Immediate, http.start_plain)",
+            "http: too many servers and listeners for signals in one program (at most 32)",
+        ),
+        (
+            "http\nimport net\nimport websocket",
+            "let l = net.listen(0) ?? panic(\"no port\")\n  let talk = fn(req: http.Request) -> http.Response => websocket.accept(req, fn(ws: websocket.Socket) -> ! { let _ = ws.receive() })\n  spawn http.serve_on(l, 0, talk, http.Immediate, http.start_plain)\n  let ws = websocket.connect(\"ws://127.0.0.1:{l.port}/\")\n  ws.close_with(1005, \"\")",
+            "websocket: 1005 isn't a code a program may close with (1000 to 4999, but not 1005, 1006 or 1015)",
         ),
     ];
     for (i, (module, code, want)) in cases.iter().enumerate() {

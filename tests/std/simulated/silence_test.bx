@@ -1,0 +1,28 @@
+// What takes days: run with a seed, where the clock is simulated and an hour
+// passes at once.
+
+import http
+import net
+import time
+import websocket
+
+private fn echo(req: http.Request) -> http.Response {
+  websocket.accept_with(req, websocket.Options(ping_every: 0), fn(ws: websocket.Socket) -> ! {
+    ws.send(ws.receive_text() ?? "")
+    ws.send(ws.receive_text() ?? "")
+  })
+}
+
+// Without pings, a connection where nothing is said for more than a day is
+// still there, on both sides.
+fn test_a_day_of_silence() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  spawn http.serve_on(l, 0, echo, http.Immediate, http.start_plain)
+  let ws = websocket.connect("ws://127.0.0.1:{l.port}/")
+  ws.send("Laval")
+  assert_eq(ws.receive_text(), "Laval")
+
+  time.sleep(100_000_000)
+  ws.send("Gatineau")
+  assert_eq(ws.receive_text(), "Gatineau")
+}

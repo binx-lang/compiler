@@ -17,7 +17,7 @@ fn selected() -> Int {
 // program up once that way): do nothing. Any other number is a bug.
 fn no_test() {
   if selected() >= 0 {
-    panic("binx test: no such test")
+    panic("binx test: no such test")  // can't happen: binx test makes the list and the names
   }
 }
 

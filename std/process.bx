@@ -412,7 +412,7 @@ private fn tend(children: List[Process], max_restarts: Int, seconds: Int, news: 
     let next = news.receive()
     let e = match next {
       some(x) -> x
-      none -> panic("process.supervise: the channel closed")
+      none -> panic("process.supervise: the channel closed")  // can't happen: nobody closes it
     }
     if e.index < 0 {
       stop_all(kids, "its supervisor was stopped")

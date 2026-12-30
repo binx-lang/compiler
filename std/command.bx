@@ -307,13 +307,13 @@ type Running {
     if self.limit <= 0 {
       return match from.receive() {
         some(got) -> self.kept(got)
-        none -> "".to_bytes()
+        none -> "".to_bytes()  // can't happen: `collect` always sends one answer
       }
     }
     let left = self.limit - (time.now_ms() - self.started)
     match from.receive_within(if left > 0 { left } else { 0 }) {
       Message(got) -> self.kept(got)
-      Closed -> "".to_bytes()
+      Closed -> "".to_bytes()  // can't happen: `collect` always sends one answer
       TimedOut -> Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
     }
   }

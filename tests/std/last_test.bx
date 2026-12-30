@@ -101,6 +101,21 @@ fn test_other_methods_of_an_open_ended_route() {
   let app = http.routes().get('/files/{path...}', ok).get('/a/b/c', ok)
   assert_eq(app.answer(http.incoming("POST", "/files/a/b")).code, 405)
   assert_eq(app.answer(http.incoming("POST", "/a/b")).code, 404)
+
+  let ordered = http.routes().in_order().get('/shops/{id}/hours', ok).get('/files/{path...}', ok)
+  assert_eq(ordered.answer(http.incoming("GET", "/shops/5")).code, 404)
+  assert_eq(ordered.answer(http.incoming("GET", "/files/a/b")).code, 200)
+}
+
+fn test_more_parts_than_allowed() {
+  http.set_limits(http.Limits(max_fields: 2))
+  var body = ""
+  for name in ["a", "b", "c"] {
+    body += "--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\nLaval\r\n"
+  }
+  let req = http.incoming("POST", "/").with_body(body + "--b--\r\n", "multipart/form-data; boundary=b")
+  assert_eq(req.form("b").text(), "Laval")
+  assert_eq(req.form("c").text(), none)
 }
 
 fn test_a_faked_address_without_its_scheme() -> ! {
