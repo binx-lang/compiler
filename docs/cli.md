@@ -756,6 +756,7 @@ binx top <pid>        # watch this one
 binx top --once       # print one snapshot and stop (for scripts)
 binx top --all        # every process, not only those that fit the screen
 binx top --json       # the same snapshot for another program to read
+binx top <pid> --process <id>   # one process: what it's waiting in
 ```
 
 Like `htop`, for the processes inside one BinX program. It refreshes every second until you press Ctrl-C, or until the program ends:
@@ -814,6 +815,26 @@ binx top --json 48213 | jq '.crashes[0]'
 { "what": "list index out of bounds", "where": "cart.bx:41", "times": 37, "ago_ms": 12041 }
 ```
 
+### One process
+
+A process that has been waiting for too long: what is it waiting in? Take its ID from the list, and look inside:
+
+```
+$ binx top 48213 --process 347
+shop (pid 48213)   up 2h 14m   8 threads
+
+process 347, registered as courier-ana
+state:  receiving
+memory: 1.0 KB
+
+IT'S IN
+   1  next_order   (waits here)
+   2  deliver
+   3  courier   (started here)
+```
+
+Read it upwards: it started in `courier`, which called `deliver`, which called `next_order`, and there it waits for a message. The nearest 64 functions are shown. A process that is working at that very moment has no place to show: look again. To find what keeps a process working, there's [`binx profile`](speed.md#where-does-the-time-go-binx-profile).
+
 ### Which programs can be watched
 
 Every program that `binx run` or `binx build` makes: when something is slow at night, it's too late to build it again. It starts to listen after 0.15 seconds, so a short tool ends without ever opening anything.
@@ -831,7 +852,7 @@ To look into a server in production, copy `binx` there too (it's one file), and 
 - **Measured**: a million processes take the same time and memory with it as without (344 and 346 ms, 354 MB both, the middle of 14 runs taking turns). The program keeps no list for it: the processes' records lie together in memory, and `binx top` looks through them when you ask. A program takes as long to start as without it.
 - **While nobody watches**: one socket file, and a thread that sleeps and takes one look a minute, for the last half hour. With a million processes that look takes 9 ms, so 0.015% of one core.
 - **While `binx top` watches**: once a second the program writes a snapshot, on a thread of its own. The processes go on meanwhile: one that ends or starts during the snapshot may be missing in it.
-- **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot, whole or with the biggest processes: nothing else can be asked, and nothing in the program can be changed through it.
+- **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot, whole, with the biggest processes, or with one process and the functions it's in: nothing else can be asked, and nothing in the program can be changed through it.
 - **What it tells**: states, numbers, lines, and names of functions, processes and channels. Never the data the program works with. A crash shows its kind (`list index out of bounds`, not the index), or the text of a `panic("the shop is closed")` as it's written in the program. A text with a value in it, `panic("card {number} refused")`, is only `panic` here, with its line.
 - **In a [sandbox](sandbox.md)**, the program opens its socket before the sandbox starts, and can't touch that folder afterwards: one that somebody broke into can't take the place of another program there.
 - **`binx top` doesn't trust the program either**: it shows what the program says as plain text, so nothing in a name can command your terminal.

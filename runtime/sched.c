@@ -6524,8 +6524,8 @@ static void top_keep(TopLook *l, const TopProc *t) {
     h[at] = *t;
 }
 
-static void top_proc(BxProc *p, void *with) {
-    TopLook *l = with;
+// One look at p: 0 when it ended meanwhile.
+static int top_see(BxProc *p, TopProc *to) {
     TopProc t = {__atomic_load_n(&p->serial, __ATOMIC_ACQUIRE), 0, TOP_READY, p};
     uint8_t s = atomic_load_explicit(&p->state, memory_order_relaxed);
     if (s != ST_RUNNING) {
@@ -6535,7 +6535,14 @@ static void top_proc(BxProc *p, void *with) {
     for (int k = 0; k < nworkers; k++)
         if (PEEK(workers[k].current) == p) t.state = TOP_RUNNING;
     t.mem = PEEK(p->mem) - dead_freed(p);
-    if (!t.serial || __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE) != t.serial) return;
+    *to = t;
+    return t.serial && __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE) == t.serial;
+}
+
+static void top_proc(BxProc *p, void *with) {
+    TopLook *l = with;
+    TopProc t;
+    if (!top_see(p, &t)) return;
     l->n++;
     l->mem += t.mem;
     l->states[t.state]++;
@@ -6666,7 +6673,94 @@ static void top_names(TopBuf *b, TopLook *l) {
     bx_unlock(&names_lock);
 }
 
-static void top_snapshot(TopBuf *b, TopLook *l, int all) {
+// ---- one process: the functions it's in
+
+typedef struct {
+    uint64_t id;
+    BxProc *p;
+} TopOne;
+
+static void top_find(BxProc *p, void *with) {
+    TopOne *o = with;
+    if ((__atomic_load_n(&p->serial, __ATOMIC_ACQUIRE) & BX_SERIAL_COUNT) == o->id) o->p = p;
+}
+
+// Where a process stands: it's looked at twice, and a stack counts only when
+// nothing moved in between.
+typedef struct {
+    uint64_t serial, fp, pc, sp;
+    char *lo, *hi;
+    int state;
+} TopStand;
+
+#if defined(__clang__) || defined(__GNUC__)
+#define RACY __attribute__((no_sanitize("thread"), no_sanitize("address"), noinline))
+#else
+#define RACY
+#endif
+
+// Reads what another core may be writing. So nothing read here is believed: a
+// pointer is followed only inside of the stack, and the stack only where
+// memory is never given back to the system.
+RACY static void top_stand(const BxProc *p, TopStand *s) {
+    const volatile BxProc *v = p;
+    *s = (TopStand){v->serial, v->fp, v->lr, v->sp, v->stack_lo, v->stack_hi, v->state};
+#if defined(__x86_64__)
+    s->pc = 0; // on the stack: see switch_x86_64.s
+    if (s->lo && s->sp >= (uint64_t)s->lo && s->sp + 72 <= (uint64_t)s->hi && s->sp % 8 == 0 && bx_is_small(s->lo))
+        s->pc = *(const volatile uint64_t *)(s->sp + 64);
+#endif
+}
+
+enum { TOP_DEEP = 64 };
+RACY static int top_walk(const TopStand *s, const char *names[TOP_DEEP]) {
+    int n = 0;
+    uint64_t f = s->fp, pc = s->pc;
+    while (n < TOP_DEEP) {
+        const FrameInfo *in = frame_find(pc);
+        if (in) names[n++] = in->name;
+        if (f < (uint64_t)s->lo || f + 16 > (uint64_t)s->hi || f % 8) break;
+        const volatile uint64_t *at = (const volatile uint64_t *)f;
+        uint64_t up = at[0];
+        pc = at[1];
+        if (up && up <= f) break; // frames only go up
+        f = up;
+    }
+    return n;
+}
+
+static void top_one(TopBuf *b, TopLook *l, uint64_t id) {
+    TopOne one = {id, NULL};
+    if (sim_on) return; // the memory of a seeded run's processes can go away
+    bx_each_proc(top_find, &one);
+    if (!one.p) return;
+    TopProc t;
+    const char *names[TOP_DEEP];
+    for (int tries = 0; tries < 20; tries++) {
+        TopStand a, z;
+        top_stand(one.p, &a);
+        if ((a.serial & BX_SERIAL_COUNT) != id) return; // it ended
+        if (!top_see(one.p, &t)) continue;
+        int n = 0;
+        if (a.state != ST_RUNNING && a.lo && bx_is_small(a.lo)) n = top_walk(&a, names);
+        top_stand(one.p, &z);
+        if (a.serial != z.serial || a.fp != z.fp || a.pc != z.pc || a.sp != z.sp || a.lo != z.lo || a.state != z.state) continue;
+        top_printf(b, "one\t");
+        top_line(b, l, &t);
+        for (int i = 0; i < n; i++) {
+            top_printf(b, "in\t");
+            top_field(b, names[i], strlen(names[i]));
+            top_put(b, "\n", 1);
+        }
+        return;
+    }
+    // Too busy to be seen standing still.
+    if (!top_see(one.p, &t) || (t.serial & BX_SERIAL_COUNT) != id) return;
+    top_printf(b, "one\t");
+    top_line(b, l, &t);
+}
+
+static void top_snapshot(TopBuf *b, TopLook *l, int all, uint64_t id) {
     int64_t now = steady_ns() / 1000000;
     memset(l, 0, sizeof *l);
     top_printf(b, "binx-top 2\nprogram\t");
@@ -6690,6 +6784,7 @@ static void top_snapshot(TopBuf *b, TopLook *l, int all) {
         top_field(b, name, strlen(name));
         top_printf(b, "\t%lld\t%lld\n", (long long)l->fns[i].n, (long long)l->fns[i].mem);
     }
+    if (id) top_one(b, l, id);
     bx_doors_tell(top_door, b);
     top_tell_past(b, now);
     top_tell_crashes(b, now);
@@ -6731,12 +6826,14 @@ static void *top_loop(void *arg) {
         // look every minute goes on.
         struct timeval patience = {10, 0};
         setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &patience, sizeof patience);
-        // What it asks for: "all" of the processes, or the biggest.
-        char asked[8] = "";
+        // What it asks for: "all" of the processes, the biggest ("top"), or
+        // these and "one" more, by its number.
+        char asked[32] = "";
         struct pollfd says = {c, POLLIN, 0};
         if (poll(&says, 1, 500) > 0 && recv(c, asked, sizeof asked - 1, 0) < 0) asked[0] = 0;
         TopBuf b = {0};
-        top_snapshot(&b, l, !strncmp(asked, "all", 3));
+        uint64_t id = strncmp(asked, "one ", 4) ? 0 : strtoull(asked + 4, NULL, 10) & BX_SERIAL_COUNT;
+        top_snapshot(&b, l, !strncmp(asked, "all", 3), id);
         for (size_t at = 0; at < b.len;) {
 #ifdef __APPLE__
             ssize_t n = send(c, b.s + at, b.len - at, 0);

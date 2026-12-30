@@ -106,9 +106,26 @@ struct Snapshot {
     past: Vec<Past>,
     crashes: Vec<Crash>,
     places: Vec<Places>,
+    /// The process that was asked for, and the functions it's in: the one that
+    /// waits first, the one it started in last.
+    one: Option<Proc>,
+    stack: Vec<String>,
 }
 
 const VERSION: &str = "binx-top 2";
+
+/// The fields of a line for one process.
+fn process(f: &[&str]) -> Proc {
+    let num = |i: usize| f.get(i).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+    let word = |i: usize| f.get(i).unwrap_or(&"").to_string();
+    Proc {
+        id: num(1),
+        state: word(2),
+        mem: num(3),
+        func: word(4),
+        name: word(5),
+    }
+}
 
 fn parse(text: &str) -> Option<Snapshot> {
     let mut lines = text.lines();
@@ -134,13 +151,9 @@ fn parse(text: &str) -> Option<Snapshot> {
                 max: num(3),
                 receivers: num(4),
             }),
-            "proc" => s.procs.push(Proc {
-                id: num(1),
-                state: f.get(2).unwrap_or(&"").to_string(),
-                mem: num(3),
-                func: f.get(4).unwrap_or(&"").to_string(),
-                name: f.get(5).unwrap_or(&"").to_string(),
-            }),
+            "proc" => s.procs.push(process(&f)),
+            "one" => s.one = Some(process(&f[1..])),
+            "in" => s.stack.push(word(1)),
             "counts" => (s.started, s.crashed, s.stopped) = (num(1), num(2), num(3)),
             "all" => (s.count, s.held) = (num(1), num(2)),
             "state" => s.states.push((word(1), num(2))),
@@ -192,10 +205,23 @@ fn parse(text: &str) -> Option<Snapshot> {
 /// million processes.
 const MOST: u64 = 1 << 30;
 
-fn fetch(pid: i32, all: bool) -> Option<Snapshot> {
+/// What to ask a program for.
+#[derive(Clone, Copy)]
+enum Ask {
+    Biggest,
+    All,
+    One(i64),
+}
+
+fn fetch(pid: i32, ask: Ask) -> Option<Snapshot> {
     let mut c = UnixStream::connect(dir().join(format!("{pid}.sock"))).ok()?;
     c.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-    c.write_all(if all { b"all\n" } else { b"top\n" }).ok()?;
+    let ask = match ask {
+        Ask::Biggest => "top\n".to_string(),
+        Ask::All => "all\n".to_string(),
+        Ask::One(id) => format!("one {id}\n"),
+    };
+    c.write_all(ask.as_bytes()).ok()?;
     let mut text = Vec::new();
     c.take(MOST).read_to_end(&mut text).ok()?;
     parse(&harmless(&text))
@@ -212,7 +238,7 @@ fn harmless(text: &[u8]) -> String {
 /// `fetch`, for a program that may have started just now.
 fn fetch_patiently(pid: i32) -> Option<Snapshot> {
     for _ in 0..10 {
-        if let Some(s) = fetch(pid, false) {
+        if let Some(s) = fetch(pid, Ask::Biggest) {
             return Some(s);
         }
         if !alive(pid) {
@@ -539,6 +565,44 @@ fn summary(s: &Snapshot, room: &Room) -> String {
     out
 }
 
+/// One process: what it does, and the functions it's in.
+fn detail(s: &Snapshot, p: &Proc) -> String {
+    let mut out = format!(
+        "{} (pid {})   up {}   {} threads\n\nprocess {}{}\nstate:  {}\nmemory: {}\n",
+        s.program,
+        s.pid,
+        uptime(s.uptime_ms),
+        s.workers,
+        p.id,
+        if p.name.is_empty() {
+            String::new()
+        } else {
+            format!(", registered as {}", p.name)
+        },
+        p.state,
+        size(p.mem)
+    );
+    if s.stack.is_empty() {
+        out += &format!(
+            "started in: {}\n(it's working right now, so there's no place to show: look again)\n",
+            p.func
+        );
+        return out;
+    }
+    out += "\nIT'S IN\n";
+    for (i, f) in s.stack.iter().enumerate() {
+        let note = if i + 1 == s.stack.len() {
+            "   (started here)"
+        } else if i == 0 {
+            "   (waits here)"
+        } else {
+            ""
+        };
+        out += &format!("{:>4}  {f}{note}\n", i + 1);
+    }
+    out
+}
+
 /// The processes, the most memory first: `limit` of them, or every one that
 /// the program told about.
 fn table(s: &Snapshot, limit: Option<usize>) -> String {
@@ -636,8 +700,19 @@ fn json(s: &Snapshot) -> String {
             json_str(&p.name)
         )
     });
+    let one = s.one.as_ref().map_or(String::new(), |p| {
+        format!(
+            ",\n  \"process\": {{\"id\": {}, \"state\": {}, \"memory\": {}, \"function\": {}, \"name\": {}, \"in\": {}}}",
+            p.id,
+            json_str(&p.state),
+            p.mem,
+            json_str(&p.func),
+            json_str(&p.name),
+            list(s.stack.iter().map(|f| json_str(f)).collect())
+        )
+    });
     format!(
-        "{{\n  \"program\": {},\n  \"pid\": {},\n  \"uptime_ms\": {},\n  \"threads\": {},\n  \"memory\": {},\n  \"held\": {},\n  \"processes\": {},\n  \"started\": {},\n  \"crashed\": {},\n  \"stopped\": {},\n  \"states\": {{{}}},\n  \"past\": {},\n  \"crashes\": {},\n  \"functions\": {},\n  \"places\": {},\n  \"channels\": {},\n  \"biggest\": {}\n}}\n",
+        "{{\n  \"program\": {},\n  \"pid\": {},\n  \"uptime_ms\": {},\n  \"threads\": {},\n  \"memory\": {},\n  \"held\": {},\n  \"processes\": {},\n  \"started\": {},\n  \"crashed\": {},\n  \"stopped\": {},\n  \"states\": {{{}}},\n  \"past\": {},\n  \"crashes\": {},\n  \"functions\": {},\n  \"places\": {},\n  \"channels\": {},\n  \"biggest\": {}{one}\n}}\n",
         json_str(&s.program),
         s.pid,
         s.uptime_ms,
@@ -670,15 +745,21 @@ pub fn top_cmd(args: &[String]) {
     let mut all = false;
     let mut as_json = false;
     let mut pid = None;
-    for a in args {
+    let mut one = None;
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
         match a.as_str() {
             "--once" => once = true,
             "--all" => all = true,
             "--json" => as_json = true,
+            "--process" => match args.next().and_then(|n| n.parse::<i64>().ok()) {
+                Some(n) if n > 0 => one = Some(n),
+                _ => fail("`--process` takes a process's ID, as `binx top` shows it: `binx top 48213 --process 347`"),
+            },
             _ => match a.parse::<i32>() {
                 Ok(p) if pid.is_none() => pid = Some(p),
                 _ => fail(&format!(
-                    "`binx top` takes a program's pid, `--once`, `--all` and `--json`, not `{a}`"
+                    "`binx top` takes a program's pid, `--once`, `--all`, `--json` and `--process ID`, not `{a}`"
                 )),
             },
         }
@@ -701,7 +782,7 @@ pub fn top_cmd(args: &[String]) {
                 _ => {
                     println!("{} BinX programs can be watched:", ps.len());
                     for p in &ps {
-                        if let Some(s) = fetch(*p, false) {
+                        if let Some(s) = fetch(*p, Ask::Biggest) {
                             println!(
                                 "  {:>8}  {:<20}  {} processes, {}, up {}",
                                 p,
@@ -718,10 +799,25 @@ pub fn top_cmd(args: &[String]) {
             }
         }
     };
+    let ask = match one {
+        Some(id) => Ask::One(id),
+        None if all => Ask::All,
+        None => Ask::Biggest,
+    };
     if once || as_json {
-        let Some(s) = fetch(pid, all) else { fail(NONE) };
+        let Some(s) = fetch(pid, ask) else { fail(NONE) };
+        if let (Some(id), None) = (one, &s.one) {
+            fail(&format!(
+                "{} has no process {id} now: it has ended, or there never was one",
+                s.program
+            ));
+        }
         if as_json {
             print!("{}", json(&s));
+            return;
+        }
+        if let Some(p) = &s.one {
+            print!("{}", detail(&s, p));
             return;
         }
         let room = Room {
@@ -733,10 +829,23 @@ pub fn top_cmd(args: &[String]) {
         return;
     }
     loop {
-        let Some(s) = fetch(pid, all) else {
+        let Some(s) = fetch(pid, ask) else {
             println!("\nThe program (pid {pid}) has ended.");
             return;
         };
+        if let Some(id) = one {
+            let Some(p) = &s.one else {
+                println!("\nProcess {id} has ended, or there never was one.");
+                return;
+            };
+            print!(
+                "\x1b[H\x1b[2J{}\n(refreshed every second; Ctrl-C to quit)\n",
+                detail(&s, p)
+            );
+            let _ = std::io::stdout().flush();
+            std::thread::sleep(Duration::from_secs(1));
+            continue;
+        }
         let rows = rows();
         let few = rows / 8;
         let room = Room {
@@ -852,6 +961,33 @@ mod tests {
         assert_eq!((grown(5, 5), more(9, 2)), ("same".into(), "-7".into()));
         assert_eq!(grown(2048, 0), "-2.0 KB");
         assert_eq!(more(3, 3), "same");
+    }
+
+    #[test]
+    fn one_process() {
+        let text = "binx-top 2\nprogram\tshop\npid\t42\nuptime_ms\t5000\nworkers\t8\none\tproc\t347\treceiving\t1024\tcourier\tAna\nin\tdeliver\nin\tcourier\nend\n";
+        let s = parse(text).unwrap();
+        assert!(s.procs.is_empty());
+        let d = detail(&s, s.one.as_ref().unwrap());
+        for line in [
+            "process 347, registered as Ana",
+            "state:  receiving",
+            "memory: 1.0 KB",
+            "   1  deliver   (waits here)",
+            "   2  courier   (started here)",
+        ] {
+            assert!(d.lines().any(|l| l == line), "{line}\n---\n{d}");
+        }
+        let j = json(&s);
+        assert!(j.contains("\"process\": {\"id\": 347, \"state\": \"receiving\", \"memory\": 1024, \"function\": \"courier\", \"name\": \"Ana\", \"in\": [\"deliver\", \"courier\"]}"), "{j}");
+
+        // Working right now: it can't be read.
+        let s = parse("binx-top 2\none\tproc\t5\trunning\t256\tbusy\t\nend\n").unwrap();
+        let d = detail(&s, s.one.as_ref().unwrap());
+        assert!(
+            d.contains("process 5\n") && d.contains("started in: busy") && d.contains("look again"),
+            "{d}"
+        );
     }
 
     #[test]

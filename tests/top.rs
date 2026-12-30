@@ -702,6 +702,161 @@ fn main() -> ! {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// One process: the functions it's in, the one that waits first.
+#[test]
+fn shows_what_one_process_is_in() {
+    let d = dir("one");
+    fs::write(
+        d.join("app.bx"),
+        r#"import process
+import time
+
+fn pause(ms: Int) {
+  time.sleep(ms)
+}
+
+fn deliver(order: Int, go: Channel[Int]) -> Int {
+  if order > 0 {
+    return deliver(order - 1, go) + 1
+  }
+  go.receive() ?? 0
+}
+
+fn courier(go: Channel[Int], stops: Int) {
+  print(deliver(stops, go))
+}
+
+fn sleeper() {
+  while true {
+    pause(60_000)
+    print("on")
+  }
+}
+
+fn busy() {
+  var n = 0
+  while n >= 0 {
+    n = (n * 31 + 7) % 1_000_003
+  }
+  print(n)
+}
+
+// Runs and waits, again and again, at different depths.
+fn restless(depth: Int) {
+  if depth > 0 {
+    restless(depth - 1)
+    return
+  }
+  time.sleep(0)
+}
+
+fn mover() {
+  var n = 0
+  while true {
+    n = (n + 1) % 40
+    restless(n)
+  }
+}
+
+fn main() {
+  let go: Channel[Int] = channel()
+  let ana = spawn courier(go, 3)
+  let _ = process.register(ana, "Ana")
+  let far = spawn courier(go, 5_000)
+  let _ = process.register(far, "Far")
+  let s = spawn sleeper()
+  let _ = process.register(s, "Sleeper")
+  let b = spawn busy()
+  let _ = process.register(b, "Busy")
+  let m = spawn mover()
+  let _ = process.register(m, "Mover")
+  time.sleep(300)
+  print("started")
+  time.sleep(120_000)
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = start(&d.join("app"));
+    let pid = run.0.id().to_string();
+    let page = snapshot(&d, run.0.id());
+    let id_of = |name: &str| {
+        let line = page.lines().find(|l| l.trim_end().ends_with(name));
+        let line = line.unwrap_or_else(|| panic!("{name}:\n{page}"));
+        line.split_whitespace().next().unwrap().to_string()
+    };
+    let look = |id: &str| text(&binx(&d, &["top", "--once", &pid, "--process", id]));
+    // Its lines "   1  deliver   (waits here)", as names.
+    let inside = |t: &str| -> Vec<String> {
+        t.lines()
+            .skip_while(|l| *l != "IT'S IN")
+            .skip(1)
+            .map(|l| l.split_whitespace().nth(1).unwrap().to_string())
+            .collect()
+    };
+
+    let t = look(&id_of("Ana"));
+    assert!(
+        t.contains("registered as Ana") && t.contains("state:  receiving"),
+        "{t}"
+    );
+    assert_eq!(
+        inside(&t),
+        ["deliver", "deliver", "deliver", "deliver", "courier"],
+        "{t}"
+    );
+    assert_eq!(
+        inside(&look(&id_of("Sleeper"))),
+        ["sleep", "pause", "sleeper"]
+    );
+    assert_eq!(inside(&look("1")), ["sleep", "main"]);
+
+    // Very deep: the first 64.
+    let t = look(&id_of("Far"));
+    let far = inside(&t);
+    assert!(far.len() == 64 || far.is_empty(), "{t}");
+    assert!(far.iter().all(|f| f == "deliver"), "{t}");
+
+    // One that never waits, and one that never stands still: whatever is
+    // shown is a way that exists, and nothing breaks.
+    assert!(look(&id_of("Busy")).contains("started in: busy"));
+    let mover = id_of("Mover");
+    for _ in 0..40 {
+        let t = look(&mover);
+        let names = inside(&t);
+        assert!(names.is_empty() || names.last().unwrap() == "mover", "{t}");
+        assert!(
+            names
+                .iter()
+                .all(|n| ["sleep", "restless", "mover"].contains(&n.as_str())),
+            "{t}"
+        );
+    }
+
+    let o = binx(&d, &["top", "--once", &pid, "--process", "999999"]);
+    assert!(
+        !o.status.success() && text(&o).contains("no process 999999 now"),
+        "{}",
+        text(&o)
+    );
+    let o = binx(&d, &["top", &pid, "--process", "Ana"]);
+    assert!(
+        !o.status.success() && text(&o).contains("takes a process's ID"),
+        "{}",
+        text(&o)
+    );
+    // Watched live until the process ends: here, one that isn't there.
+    let o = binx(&d, &["top", &pid, "--process", "999999"]);
+    assert!(
+        text(&o).contains("Process 999999 has ended"),
+        "{}",
+        text(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// A look every minute: what grew since the first one.
 #[test]
 fn remembers_the_last_minutes() {
