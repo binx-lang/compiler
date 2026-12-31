@@ -2163,7 +2163,7 @@ fn failures_at(file: &Path, rev: &str) -> Vec<failures::FnReport> {
 fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
     let mut out: HashMap<PathBuf, Vec<(usize, usize, String)>> = HashMap::new();
     // The names to take out of each `{...}` of an import, by where it opens.
-    let mut names: HashMap<(PathBuf, usize), Vec<usize>> = HashMap::new();
+    let mut names: HashMap<(PathBuf, usize), Vec<(usize, Option<String>)>> = HashMap::new();
     for u in &l.unused {
         let f = l.sm.file_at(u.diag.span.start);
         let text = &f.text;
@@ -2174,11 +2174,11 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
                 .map(|s| whole_lines(text, local(*s), ""))
                 .collect(),
             check::Fix::DeleteImport(s) => whole_lines(text, local(*s), "import").map(|e| vec![e]),
-            check::Fix::DeleteName(s) => {
+            check::Fix::DeleteName(s, file) => {
                 let at = local(*s).0;
                 if let Some(open) = text[..at].rfind('{') {
                     let key = (PathBuf::from(&f.path), open);
-                    names.entry(key).or_default().push(at);
+                    names.entry(key).or_default().push((at, file.clone()));
                 }
                 None
             }
@@ -2203,23 +2203,42 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
 }
 
 /// `import models.{Order, Line}` without the names that start at `gone`; the
-/// whole line goes when no name is left. A list with comments is left to the
+/// whole line goes when no name is left. A name whose file is used too, as in
+/// `order.first()`, leaves that file imported: `import shop.order`, or
+/// `import models.{order}` for a folder. A list with comments is left to the
 /// person: whose comment is it?
-fn without_names(text: &str, open: usize, gone: &[usize]) -> Option<(usize, usize, String)> {
+fn without_names(
+    text: &str,
+    open: usize,
+    gone: &[(usize, Option<String>)],
+) -> Option<(usize, usize, String)> {
     let close = open + text[open..].find('}')?;
     let inside = &text[open + 1..close];
     if inside.contains("//") || inside.contains("/*") {
         return None;
     }
+    // `shop.order` of `import shop.order.{`: a file, or the folder of some.
+    let path = text[..open].trim_end().trim_end_matches('.');
+    let of_file = |f: &str| {
+        path.strip_suffix(f)
+            .is_some_and(|before| before.ends_with(['.', ' ', '\t']))
+    };
     let mut at = open + 1;
-    let mut kept = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    let mut file_stays = false;
     for part in inside.split(',') {
-        if !gone.iter().any(|g| (at..at + part.len()).contains(g)) {
-            kept.push(part);
+        match gone.iter().find(|g| (at..at + part.len()).contains(&g.0)) {
+            None => kept.push(part.to_string()),
+            Some((_, Some(f))) if of_file(f) => file_stays = true,
+            Some((_, Some(f))) => kept.push(part.replace(part.trim(), f)),
+            Some((_, None)) => {}
         }
         at += part.len() + 1;
     }
     if kept.iter().all(|p| p.trim().is_empty()) {
+        if file_stays {
+            return Some((path.len(), close + 1, String::new()));
+        }
         let line = text[..open].rfind('\n').map_or(0, |p| p + 1);
         return whole_lines(text, (line, close + 1), "");
     }

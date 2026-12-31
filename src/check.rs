@@ -2253,8 +2253,9 @@ pub enum Fix {
     /// Delete the `import` line naming this module.
     DeleteImport(Span),
     /// Delete this name from the braces of its `import` line, and the line
-    /// when no name is left.
-    DeleteName(Span),
+    /// when no name is left. With the name of its file when the program still
+    /// uses that one (`order.first()`): then the file stays imported.
+    DeleteName(Span, Option<String>),
     /// Rename the variable (its value has a call that must still run, or
     /// could stop the program).
     Rename { span: Span, to: String },
@@ -3240,7 +3241,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                         module: module.clone(),
                         diag: Diag::new(format!("module `{m}` is imported but never used"), *span)
                             .help(format!("remove `{m}` from the braces of the `import` line (`binx check --fix` can do this)")),
-                        fix: Fix::DeleteName(*span),
+                        fix: Fix::DeleteName(*span, None),
                     });
                     continue;
                 }
@@ -3260,12 +3261,23 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         if prog.only_generic || for_programs(module, name) {
             continue;
         }
+        let listed = prog.named.get(module).into_iter().flatten();
+        let file = listed
+            .filter(|(_, _, at)| at == span)
+            .map(|(_, written, _)| written)
+            .find(|written| {
+                let known = prog.aliases.get(module).and_then(|a| a.get(*written));
+                known
+                    .into_iter()
+                    .chain([*written])
+                    .any(|m| used.contains(&(module.clone(), m.clone())))
+            });
         c.unused.push(Unused {
             module: module.clone(),
             diag: Diag::new(format!("`{name}` is imported but never used"), *span).help(format!(
                 "remove `{name}` from the braces of the `import` line (`binx check --fix` can do this)"
             )),
-            fix: Fix::DeleteName(*span),
+            fix: Fix::DeleteName(*span, file.cloned()),
         });
     }
     // Whole numbers too large for an Int that didn't become Decimals.

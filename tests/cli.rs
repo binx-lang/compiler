@@ -505,6 +505,11 @@ fn check_fix_names_in_braces() {
         )
         .unwrap();
     }
+    fs::write(
+        d.join("tools/tape.bx"),
+        "type Reel {\n  id: Int\n}\n\ntype Tape {\n  id: Int\n}\n\nfn use_it() -> Int {\n  1\n}\n",
+    )
+    .unwrap();
     let fixed = |imports: &str, uses: &str| {
         let main = format!("{imports}\nfn main() {{\n  print(\"{{{uses}}}\")\n}}\n");
         fs::write(d.join("app.bx"), &main).unwrap();
@@ -546,6 +551,23 @@ fn check_fix_names_in_braces() {
             "tape.use_it()",
             "import tools.{tape}\n\n",
         ),
+        // The file of a name can be used without it: it stays imported.
+        (
+            "import tools.tape.{use_it, Reel}\n",
+            "tape.use_it()",
+            "import tools.tape\n\n",
+        ),
+        (
+            "import tools.tape.{use_it, Reel}\n",
+            "tape.use_it() + Reel(1).id",
+            "import tools.tape.{Reel}\n\n",
+        ),
+        (
+            "import tools.{Tape, paint}\n",
+            "tape.use_it() + paint.use_it()",
+            "import tools.{tape, paint}\n\n",
+        ),
+        ("import time.{Time}\n", "time.now_ms()", "import time\n\n"),
     ] {
         let (ok, now, said) = fixed(imports, uses);
         assert!(ok, "{imports}{said}");
