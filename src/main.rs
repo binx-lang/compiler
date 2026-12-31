@@ -3926,18 +3926,27 @@ fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
 const CHECK_WRAPPER: &str = "__binx_check__.bx";
 
 fn check_entry(file: &Path) -> (PathBuf, HashMap<PathBuf, String>) {
-    let mut edits = HashMap::new();
     let Ok(src) = fs::read_to_string(file) else {
-        return (file.to_path_buf(), edits);
+        return (file.to_path_buf(), HashMap::new());
     };
+    entry_of(file, &src, || testrun::test_names(file))
+}
+
+/// The same for a text that may not be saved yet, as an editor has it.
+fn entry_of(
+    file: &Path,
+    src: &str,
+    tests: impl Fn() -> Vec<(String, Option<String>, bool)>,
+) -> (PathBuf, HashMap<PathBuf, String>) {
+    let mut edits = HashMap::new();
     if src.lines().any(|l| l.starts_with("fn main(")) {
         return (file.to_path_buf(), edits);
     }
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
     if name.ends_with("_test.bx") {
-        let names = testrun::test_names(file);
+        let names = tests();
         if !names.is_empty() {
-            edits.insert(file.to_path_buf(), testrun::with_main(&src, &names));
+            edits.insert(file.to_path_buf(), testrun::with_main(src, &names));
         }
         return (file.to_path_buf(), edits);
     }

@@ -408,7 +408,7 @@ fn main() {
 }
 ```
 
-- `p.wait()` waits until the process has ended and gives `Finished`, `Crashed(message)` (the message with its file and line) or `Stopped(reason)`. Any number of processes can wait for the same one, and waiting for one that ended long ago answers at once.
+- `p.wait()` waits until the process has ended and gives `Finished`, `Crashed(message)` (the message, up to 16 KB of it, with its file and line at the end) or `Stopped(reason)`. Any number of processes can wait for the same one, and waiting for one that ended long ago answers at once.
 - `p.watch(exits)` sends the same answer to a `Channel[process.Exit]` once the process ends, so one channel can hear about many processes. To know which one it was, `p.watch_as(who, ended)`:
 
 ```binx

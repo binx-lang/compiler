@@ -1,0 +1,29 @@
+// native
+// `wait()` gave the first 1,023 bytes of a panic's message: half a letter at the end
+// (the String wasn't UTF-8 any more), and without the place, which is at its end.
+import process
+
+fn stop(n: Int, before: String) {
+  panic("{before}{"é".repeat(n)}")
+}
+
+fn show(n: Int, before: String) {
+  match (spawn stop(n, before)).wait() {
+    Crashed(message) -> {
+      let whole = match message.to_bytes().to_string() {
+        some(_) -> "whole letters"
+        none -> "half a letter"
+      }
+      let end = message.slice(message.find("...") ?? (message.find(" (at") ?? 0), message.len())
+      print("{message.len()} bytes, {whole}, ends with {end}")
+    }
+    _ -> print("it didn't stop")
+  }
+}
+
+fn main() {
+  show(3, "")
+  show(1_000, "")
+  show(100_000, "")
+  show(100_000, "a")
+}

@@ -66,7 +66,7 @@ fn func_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Func> {
     let file = l.sm.file_at(at);
     let end = file.base + file.text.len();
     // (An enum's hidden functions have its name's place: enums.rs.)
-    let written = |f: &&Func| !crate::enums::is_hidden(&f.name);
+    let written = |f: &&Func| !crate::enums::is_hidden(&f.name) && !is_closure(f);
     l.prog.funcs.iter().filter(written).find(|f| {
         f.name_span.start >= file.base && f.name_span.start <= end && {
             // The last in the file, not in the list: a `var fn` ends with a
@@ -83,20 +83,50 @@ fn func_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Func> {
     })
 }
 
+/// Is it a function the compiler made of a closure? Its name's place is the
+/// whole closure (closures.rs).
+fn is_closure(f: &Func) -> bool {
+    f.name.contains("$closure")
+}
+
+/// The closures that `at` is in, from the outside in.
+fn closures_at<'p>(l: &Loaded<'p>, at: usize) -> Vec<&'p Func> {
+    let holds = |f: &&Func| is_closure(f) && contains(f.name_span, at);
+    let mut found: Vec<&Func> = l.prog.funcs.iter().filter(holds).collect();
+    found.sort_by_key(|f| f.name_span.start);
+    // (Generic code has one for each of its types.)
+    found.dedup_by_key(|f| (f.name_span.start, f.name_span.end));
+    found
+}
+
 /// The innermost expression holding `at`.
 fn expr_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Expr> {
     let f = func_at(l, at)?;
     let mut best: Option<&Expr> = None;
-    each_expr(&f.body, &mut |e| {
-        // Zero-width expressions are the compiler's own (imports.rs).
-        if contains(e.span, at)
-            && e.span.end > e.span.start
-            && best.is_none_or(|b| e.span.end - e.span.start <= b.span.end - b.span.start)
-        {
-            best = Some(e);
-        }
-    });
+    for f in std::iter::once(f).chain(closures_at(l, at)) {
+        each_expr(&f.body, &mut |e| {
+            // Zero-width expressions are the compiler's own (imports.rs), and
+            // so is what reads a name from around a closure.
+            let own = matches!(&e.kind, ExprKind::Var(n) if n == "$env");
+            if contains(e.span, at)
+                && !own
+                && !reads_from_outside(e)
+                && e.span.end > e.span.start
+                && best.is_none_or(|b| e.span.end - e.span.start <= b.span.end - b.span.start)
+            {
+                best = Some(e);
+            }
+        });
+    }
     best
+}
+
+/// `$env.rate`, which a closure's function starts with.
+fn reads_from_outside(e: &Expr) -> bool {
+    let ExprKind::Field { base, .. } = &e.kind else {
+        return false;
+    };
+    matches!(&base.kind, ExprKind::Var(n) if n == "$env")
 }
 
 /// A name in scope: a parameter, `let`/`var`, `for` variable or a name a
@@ -123,6 +153,27 @@ fn scope_at(l: &Loaded, f: &Func, at: usize) -> Vec<Binding> {
         })
         .collect();
     block(l, &f.body, at, &mut st);
+    for c in closures_at(l, at) {
+        let own = c.params.iter().filter(|p| !p.name.starts_with('$'));
+        st.extend(own.map(|p| {
+            let mut ty = None;
+            each_expr(&c.body, &mut |e| {
+                if ty.is_none() && matches!(&e.kind, ExprKind::Var(n) if *n == p.name) {
+                    ty = l.checked.types.get(e.id).cloned();
+                }
+            });
+            Binding {
+                name: p.name.clone(),
+                span: p.span,
+                detail: format!("{}: {}", p.name, copied(l, &p.ty)),
+                ty: ty.or_else(|| match &p.ty {
+                    TypeExpr::Known(t, _) => Some(t.clone()),
+                    _ => None,
+                }),
+            }
+        }));
+        block(l, &c.body, at, &mut st);
+    }
     st
 }
 
@@ -152,8 +203,10 @@ fn block(l: &Loaded, b: &Block, at: usize, st: &mut Vec<Binding>) -> bool {
                     None => t.as_ref().map_or("?".into(), |t| type_name(l.checked, t)),
                 };
                 let kw = if *mutable { "var" } else { "let" };
-                if name.starts_with("_$") {
-                    continue; // `let _ = x`: nothing to complete or hover
+                if name.starts_with("_$") || reads_from_outside(value) {
+                    // `let _ = x`: nothing to complete or hover. And what a
+                    // closure uses from around it is there already.
+                    continue;
                 }
                 st.push(Binding {
                     name: name.clone(),
@@ -457,6 +510,16 @@ pub fn funcs_written<'p>(l: &Loaded<'p>) -> impl Iterator<Item = &'p Func> {
     own.chain(l.prog.templates.funcs.values())
 }
 
+/// Every function, methods too: `pick[T]` as it's written, used or not, and
+/// not its copies (`pick[Int]`). The methods of a generic type are those of
+/// the copy that a value has.
+pub fn methods_written<'p>(l: &Loaded<'p>) -> impl Iterator<Item = &'p Func> {
+    let copy = |f: &&Func| f.method.as_ref().is_some_and(|m| is_copy(&m.name));
+    let own = l.prog.funcs.iter().filter(move |f| !copy(f));
+    let generic = l.prog.templates.funcs.values();
+    own.chain(generic.filter(|f| f.method.is_some()))
+}
+
 /// The comments right above `span`'s line: its documentation. `#` and `//`
 /// lines, and `/* */` blocks (a ` * ` at the start of their lines is
 /// decoration, and dropped), in any mix.
@@ -579,6 +642,14 @@ fn struct_decl(l: &Loaded, sid: usize) -> Option<Span> {
 pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
     // Declarations: a function's or type's name, a parameter.
     let written = |f: &&Func| !crate::enums::is_hidden(&f.name);
+    for c in closures_at(l, at) {
+        let own = c.params.iter().filter(|p| !p.name.starts_with('$'));
+        if let Some(p) = own.into_iter().find(|p| contains(p.span, at)) {
+            let text = format!("{}: {}", p.name, copied(l, &p.ty));
+            return Some((p.span, with_doc(text, String::new())));
+        }
+    }
+    let written = |f: &&Func| written(f) && !is_closure(f);
     for f in funcs_written(l).chain(&l.prog.funcs).filter(written) {
         if contains(f.name_span, at) {
             return Some((
@@ -765,7 +836,7 @@ pub fn case_text(c: &crate::ast::CaseDecl) -> String {
 /// Where the name at `at` is declared.
 pub fn definition(l: &Loaded, at: usize) -> Option<Span> {
     // On a declaration already: itself (editors then show its uses).
-    for f in &l.prog.funcs {
+    for f in l.prog.funcs.iter().filter(|f| !is_closure(f)) {
         if contains(f.name_span, at) {
             return Some(f.name_span);
         }
@@ -1490,7 +1561,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         Type::Enum(eid) => Some((&c.enums[*eid].module, &c.enums[*eid].name)),
         _ => None,
     };
-    for g in &l.prog.funcs {
+    for g in methods_written(l) {
         let Some(m) = &g.method else {
             if *t == Type::Proc && g.module == "process" && !g.is_extern && !g.private {
                 method(out, &g.name, signature(l, g));
@@ -1518,7 +1589,7 @@ fn members(l: &Loaded, t: &Type, inside: Option<(&str, &str)>, here: &str, out: 
         let real = |m| aliases.and_then(|a| a.get(m)).unwrap_or(m);
         imports.map(real).collect()
     };
-    for g in l.prog.funcs.iter().filter(|g| {
+    for g in methods_written(l).filter(|g| {
         g.module == here
             || g.method.as_ref().is_some_and(|m| m.mark.is_some())
             || seen.contains(&&g.module)
@@ -1611,6 +1682,18 @@ pub fn complete_text(good: Option<(&Loaded, &str, usize)>, text: &str, here: usi
                 members(r.l, &t, inside, &r.module, &mut items);
             }
         }
+        // What a closure being written takes, and has found so far.
+        if !after_call && !before[..from].ends_with('.') {
+            for b in r.scope.iter().rev() {
+                if !items.iter().any(|i| i.label == b.name) {
+                    items.push(Item {
+                        label: b.name.clone(),
+                        kind: 6,
+                        detail: b.detail.clone(),
+                    });
+                }
+            }
+        }
         first = expected(&r, before, from);
         items.retain(|i| !(i.kind == 20 && first.iter().any(|f| f.item.label == i.label)));
     }
@@ -1649,7 +1732,7 @@ fn reach<'a, 'p>(
     let at = then(good, text, before)?;
     // (A default and an attribute's value are kept in functions nobody wrote.)
     let func = func_at(l, at).filter(|f| !crate::defaults::is_hidden(&f.name));
-    Some(crate::reach::Reach {
+    let mut r = crate::reach::Reach {
         l,
         code: crate::reach::code_before(before)?,
         module: match func {
@@ -1658,7 +1741,9 @@ fn reach<'a, 'p>(
         },
         scope: func.map(|f| scope_at(l, f, at)).unwrap_or_default(),
         func,
-    })
+    };
+    r.enter_closures();
+    Some(r)
 }
 
 /// Inside quotes where an enum with texts is expected, those texts:

@@ -124,6 +124,8 @@ enum Step {
     Number,
     /// `( ... )` around something: from, to.
     Group(usize, usize),
+    /// `[ ... ]`, a list: the same.
+    List(usize, usize),
 }
 
 fn is_name(c: u8) -> bool {
@@ -177,7 +179,9 @@ fn chain(code: &[u8], end: usize) -> Option<(usize, Vec<Step>)> {
             b']' => {
                 let o = opener(code, e)?;
                 if !on_something(o) {
-                    return None;
+                    steps.push(Step::List(o + 1, e - 1));
+                    e = o;
+                    break;
                 }
                 steps.push(Step::Index);
                 e = o;
@@ -291,12 +295,10 @@ impl<'p> Reach<'_, 'p> {
             TypeExpr::Opt(x, _) => Type::Opt(of(x)?),
             TypeExpr::Res(Some(x), _) => return self.ty(module, x),
             TypeExpr::Fn(ps, r, _) => {
-                let ps: Option<Vec<Type>> = ps.iter().map(|p| self.ty(module, p)).collect();
-                let r = match r {
-                    Some(r) => of(r)?,
-                    None => Box::new(Type::Unit),
-                };
-                Type::Func(ps?, r)
+                // (A `T` isn't known here: the others are.)
+                let known = |t: &TypeExpr| self.ty(module, t).unwrap_or(Type::Never);
+                let r = r.as_ref().map_or(Type::Unit, |r| known(r));
+                Type::Func(ps.iter().map(known).collect(), Box::new(r))
             }
             TypeExpr::Known(t, _) => self.plain(t.clone()),
             TypeExpr::Res(None, _) | TypeExpr::Received(..) | TypeExpr::App(..) => return None,
@@ -491,6 +493,24 @@ impl<'p> Reach<'_, 'p> {
                 }
                 What::Value(self.value(end)?)
             }
+            // As its first item is.
+            Step::List(from, to) => {
+                let mut deep = 0;
+                let first = self.code[*from..*to].iter().position(|c| {
+                    match c {
+                        b'(' | b'[' | b'{' => deep += 1,
+                        b')' | b']' | b'}' => deep -= 1,
+                        _ => {}
+                    }
+                    *c == b',' && deep == 0
+                });
+                let end = trimmed(&self.code, first.map_or(*to, |n| from + n));
+                let (start, _) = chain(&self.code, end)?;
+                if trimmed(&self.code, start) > *from {
+                    return None; // a calculation
+                }
+                What::Value(Type::List(Box::new(self.value(end)?)))
+            }
             Step::Call | Step::Index | Step::Try => return None,
         };
         for step in steps {
@@ -560,8 +580,132 @@ impl<'p> Reach<'_, 'p> {
                 f.module == *home && *full == check::qualify(home, &m.owner)
             })
         };
-        let found = self.l.prog.funcs.iter().find(its);
+        let mut all = crate::ide::methods_written(self.l);
+        let found = all.find(its);
         found.map(|f| What::Call(Target::Func(f)))
+    }
+
+    // ------------------------------------------------------------ closures
+
+    /// Puts in scope what the closures around the cursor take, and the names
+    /// that they and the blocks around it have by now. The closure is being
+    /// written, so no version of the file that compiled may have it.
+    pub fn enter_closures(&mut self) {
+        // Each bracket around the cursor, and where the piece it's in starts.
+        let mut around = Vec::new();
+        let mut at = self.code.len();
+        loop {
+            let (open, _, from) = self.around(at);
+            around.push((from, at, open));
+            match open {
+                Some(o) => at = o,
+                None => break,
+            }
+        }
+        for (from, to, open) in around.into_iter().rev() {
+            if open.is_some_and(|o| self.code[o] == b'{') {
+                self.names_of_block(open.expect("a brace") + 1, from);
+            }
+            self.enter(from, to);
+        }
+    }
+
+    /// `fn(o) => o.` or `fn(o) {` in the piece from `from` to `to`.
+    fn enter(&mut self, from: usize, to: usize) {
+        let piece = &self.code[from..to];
+        let starts =
+            |i: &usize| piece[*i..].starts_with(b"fn(") && (*i == 0 || !is_name(piece[*i - 1]));
+        let Some(start) = (0..piece.len()).rev().find(starts) else {
+            return;
+        };
+        let (mut deep, mut commas) = (0, Vec::new());
+        let open = from + start + 2;
+        let close = (open..to).find(|&i| {
+            match self.code[i] {
+                b'(' | b'[' => deep += 1,
+                b')' | b']' => deep -= 1,
+                b',' if deep == 1 => commas.push(i),
+                _ => {}
+            }
+            deep == 0
+        });
+        // (The parameters themselves are still being written.)
+        let Some(close) = close else {
+            return;
+        };
+        let expected = match self.wanted(from + start).map(|w| w.ty) {
+            Some(Type::Func(ps, _)) => ps,
+            _ => Vec::new(),
+        };
+        let mut start = open + 1;
+        commas.push(close);
+        for (i, end) in commas.into_iter().enumerate() {
+            let text = String::from_utf8_lossy(&self.code[start..end]).into_owned();
+            start = end + 1;
+            let (name, ty) = match text.split_once(':') {
+                Some((name, ty)) => (name, self.type_text(ty)),
+                None => (&*text, expected.get(i).cloned()),
+            };
+            self.found(name.trim(), ty);
+        }
+    }
+
+    /// `let total = o.total()` in the lines from `from` to `to`: names that
+    /// no version that compiled has.
+    fn names_of_block(&mut self, from: usize, to: usize) {
+        let (mut start, mut deep) = (from, 0);
+        for i in from..to {
+            match self.code[i] {
+                b'(' | b'[' | b'{' => deep += 1,
+                b')' | b']' | b'}' => deep -= 1,
+                // Only this block's own lines, not those of blocks inside it;
+                // and `.get(...)` on the next line is still the same one.
+                b'\n' if deep == 0 && !self.goes_on(i, to) => {
+                    self.name_of_line(start, i);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Does the line after `end` begin with a dot?
+    fn goes_on(&self, end: usize, to: usize) -> bool {
+        let mut next = self.code[end..to].iter();
+        next.find(|c| !c.is_ascii_whitespace()) == Some(&b'.')
+    }
+
+    fn name_of_line(&mut self, start: usize, end: usize) {
+        let text = String::from_utf8_lossy(&self.code[start..end]).into_owned();
+        let text = text.trim();
+        let said = text.strip_prefix("let ").or(text.strip_prefix("var "));
+        let Some((name, _)) = said.and_then(|t| t.split_once('=')) else {
+            return;
+        };
+        let (name, ty) = match name.split_once(':') {
+            Some((name, ty)) => (name, self.type_text(ty)),
+            None => (name, self.value(end)),
+        };
+        let name = name.trim();
+        // What compiled knows best.
+        if !self.scope.iter().any(|b| b.name == name && b.ty.is_some()) {
+            self.found(name, ty);
+        }
+    }
+
+    /// Puts a name in scope, when its type is known.
+    fn found(&mut self, name: &str, ty: Option<Type>) {
+        let known = |t: &Type| !matches!(t, Type::Never | Type::Unit);
+        let is_name = !name.is_empty() && name.bytes().all(is_name) && name != "_";
+        let Some(ty) = ty.filter(known).filter(|_| is_name) else {
+            return;
+        };
+        self.scope.push(Binding {
+            name: name.to_string(),
+            span: crate::diag::Span::new(0, 0),
+            detail: format!("{name}: {}", crate::ide::type_name(self.l.checked, &ty)),
+            ty: Some(ty),
+        });
     }
 
     // ------------------------------------------------------------ the cursor
@@ -921,6 +1065,9 @@ fn built_in(t: &Type, name: &str) -> Option<(Vec<Type>, Type)> {
     }
     let opt = |x: &Type| Type::Opt(Box::new(x.clone()));
     let (int, unit) = (Type::Int, Type::Unit);
+    let takes = |xs: &[&Type], gives: Type| {
+        Type::Func(xs.iter().map(|x| (*x).clone()).collect(), Box::new(gives))
+    };
     Some(match (t, name) {
         (Type::Str | Type::Bytes | Type::List(_) | Type::Map(..), "len") => (vec![], int),
         (Type::List(x), "push") => (vec![(**x).clone()], unit),
@@ -931,6 +1078,11 @@ fn built_in(t: &Type, name: &str) -> Option<(Vec<Type>, Type)> {
         (Type::List(x), "first" | "last" | "pop") => (vec![], opt(x)),
         (Type::List(_), "slice") => (vec![int.clone(), int], t.clone()),
         (Type::List(_), "join") => (vec![Type::Str], Type::Str),
+        // What their closures take. (What `map` gives depends on it.)
+        (Type::List(x), "filter") => (vec![takes(&[x], Type::Bool)], t.clone()),
+        (Type::List(x), "map") => (vec![takes(&[x], Type::Never)], unit),
+        (Type::List(x), "sort_by") => (vec![takes(&[x], Type::Never)], unit),
+        (Type::List(x), "sort_with") => (vec![takes(&[x, x], Type::Bool)], unit),
         (Type::Map(k, _), "has" | "remove") => (vec![(**k).clone()], Type::Bool),
         (Type::Map(k, _), "keys") => (vec![], Type::List(k.clone())),
         (Type::Map(_, v), "values") => (vec![], Type::List(v.clone())),

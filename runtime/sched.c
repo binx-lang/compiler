@@ -6331,6 +6331,9 @@ static void top_crash(const char *msg, size_t len, const BxStr *where, const Fra
     bx_unlock(&top_crash_lock);
 }
 
+// The most of a panic's message that `wait()` gives: it's all printed.
+enum { LONGEST_REASON = 16 * 1024 };
+
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
@@ -6395,21 +6398,33 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         bx_own_give(c->reason);
         c->stopped = p->crefs->mem_over ? 2 : 1;
     } else if (proc_done(p)) {
-        // The message, as `wait()` gives it: "what (at file.bx:line)".
-        char buf[1024];
-        int n;
+        // The message, as `wait()` gives it: "what (at file.bx:line)". A long one
+        // is cut, after a whole letter; never the place, which is at its end.
+        const char *before = "", *after = "", *place = "";
+        int64_t place_len = 0;
         if (where) {
             const char *nl = memchr(where->data, '\n', (size_t)where->len);
-            int first = nl ? (int)(nl - where->data) : (int)where->len;
-            n = snprintf(buf, sizeof buf, "%.*s (at %.*s)", (int)len, msg, first, where->data);
+            before = " (at ", after = ")", place = where->data;
+            place_len = nl ? nl - where->data : where->len;
         } else if (top) {
-            n = snprintf(buf, sizeof buf, "%.*s (in `%s`)", (int)len, msg, top->name);
-        } else {
-            n = snprintf(buf, sizeof buf, "%.*s", (int)len, msg);
+            before = " (in `", after = "`)", place = top->name;
+            place_len = (int64_t)strlen(place);
         }
-        if (n < 0) n = 0;
-        if (n >= (int)sizeof buf) n = sizeof buf - 1;
-        ((BxChan *)proc_done(p))->reason = bx_str_from(buf, n);
+        int64_t most = (int64_t)len;
+        if (most > LONGEST_REASON) {
+            most = LONGEST_REASON;
+            while (most > LONGEST_REASON - 4 && ((unsigned char)msg[most] & 0xC0) == 0x80) most--;
+            if (!where && !top) after = "...";
+            else before = where ? "... (at " : "... (in `";
+        }
+        size_t b = strlen(before), a = strlen(after), n = 0;
+        BxStr *reason = bx_str_alloc(most + place_len + (int64_t)(b + a));
+        char *buf = reason->data;
+        memcpy(buf, msg, (size_t)most), n = (size_t)most;
+        memcpy(buf + n, before, b), n += b;
+        memcpy(buf + n, place, (size_t)place_len), n += (size_t)place_len;
+        memcpy(buf + n, after, a);
+        ((BxChan *)proc_done(p))->reason = reason;
         bx_own_give(((BxChan *)proc_done(p))->reason);
     }
     for (; f && on_stack(p, f); pc = (uintptr_t)f[1], f = (uint64_t *)f[0]) {
