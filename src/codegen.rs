@@ -2149,8 +2149,8 @@ impl<'a> Gen<'a> {
         let std = self.std_modules.iter().any(|m| *m == f.module);
         // `@unchecked(overflow)` / `@unchecked(bounds)`: one kind of check
         // off, in this function only.
-        self.checks = std || !(self.unchecked || f.unchecked("overflow"));
-        self.bounds = std || !(self.unchecked || f.unchecked("bounds"));
+        self.checks = f.keeps_check("overflow", self.unchecked, std);
+        self.bounds = f.keeps_check("bounds", self.unchecked, std);
         self.cov_here = self.cov.is_some() && std == self.cov_std;
         self.body.clear();
         self.scopes = vec![HashMap::new()];
@@ -5623,8 +5623,8 @@ impl<'a> Gen<'a> {
 
         let checks = (self.checks, self.bounds);
         let std = self.std_modules.iter().any(|m| *m == f.module);
-        self.checks = std || !(self.unchecked || f.unchecked("overflow"));
-        self.bounds = std || !(self.unchecked || f.unchecked("bounds"));
+        self.checks = f.keeps_check("overflow", self.unchecked, std);
+        self.bounds = f.keeps_check("bounds", self.unchecked, std);
         self.block(&body, true);
         (self.checks, self.bounds) = checks;
 

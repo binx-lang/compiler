@@ -78,7 +78,7 @@ or, for the whole project, in `binx.json`:
 | `c` | C's `-O2` | wraps around silently | **not checked** | off | `--unchecked --no-preempt` |
 
 - **Only your code changes.** The standard library (`http`, `json`, `net`, ...) and your packages keep every check.
-- **`@checked` keeps one function fully checked**, whatever the profile: put it on code that handles money or input from outside.
+- **`@checked` keeps one function fully checked**, whatever the profile, and with `--unchecked` and `--like-c` too: put it on code that handles money or input from outside.
   ```
   @checked
   fn charge(cents: Int, quantity: Int) -> Int {

@@ -344,6 +344,13 @@ impl Func {
         self.attr("unchecked")
             .is_some_and(|a| a.args.is_empty() || a.args.iter().any(|x| x == what))
     }
+
+    /// Is this kind of check on in this function? `all_off` is `--unchecked`, for
+    /// the whole program: the standard library (`std`) and `@checked` keep theirs.
+    /// Every part that makes code asks here, so that they can't disagree.
+    pub fn keeps_check(&self, what: &str, all_off: bool, std: bool) -> bool {
+        std || self.attr("checked").is_some() || !(all_off || self.unchecked(what))
+    }
 }
 
 #[derive(Clone)]

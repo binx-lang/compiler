@@ -11,6 +11,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **Inside a closure**: in `orders.filter(fn(o) => o.` the editor knows what `o` is, from the call around it, and the names you found on the way. While you type it, too. Hovering and "go to definition" work in there.
 - **Generic methods** are offered from the start, as you wrote them: `pick[T]`.
 
+### Repaired: `@checked` holds in an unchecked program
+
+- **`@checked` keeps a function's checks with `--unchecked` and `--like-c` too** ([docs](docs/cli.md#profiles-another-languages-trade-offs)). It did so only with a profile: with those flags, a number too large went on wrong, and a list could be written past its end, in the very functions that asked not to be.
+
 ### Repaired: a long message of a panic
 
 - **`wait()` gives up to 16 KB of a panic's message**, always whole letters, and the place (`(at shop.bx:12)`) at its end ([docs](docs/concurrency.md)). It cut at 1,023 bytes, sometimes in the middle of a letter, and lost the place.
