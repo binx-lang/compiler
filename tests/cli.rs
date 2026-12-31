@@ -91,6 +91,72 @@ fn build_into_a_folder() {
 
 /// A command that stops at a mistake, after it made its temporary folder,
 /// left the folder there. They were found by the thousand.
+/// What a build that was stopped in the middle left behind goes a day later, and
+/// nothing else in the temporary folder does.
+#[test]
+fn folders_of_stopped_builds_are_removed() {
+    let d = temp("stopped-builds");
+    fs::write(d.join("hello.bx"), "fn main() {\n  print(\"hello\")\n}\n").unwrap();
+    let tmp = d.join("tmp");
+    fs::create_dir(&tmp).unwrap();
+
+    // A process that has ended, and one that hasn't: this one.
+    let mut child = Command::new("true").spawn().unwrap();
+    let gone = child.id();
+    child.wait().unwrap();
+    let here = std::process::id();
+    let digits = "0123456789abcdef01234567";
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(25 * 60 * 60);
+    let folder = |name: String, aged: bool| {
+        let at = tmp.join(name);
+        fs::create_dir(&at).unwrap();
+        fs::write(at.join("program.s"), "x").unwrap();
+        if aged {
+            fs::File::open(&at).unwrap().set_modified(old).unwrap();
+        }
+        at
+    };
+
+    let left = folder(format!("binx-build-{gone}-{digits}"), true);
+    let kept = [
+        // Stopped a moment ago: in a container its number would mean nothing here.
+        folder(
+            format!("binx-build-{gone}-{}", digits.replace('0', "f")),
+            false,
+        ),
+        folder(format!("binx-build-{here}-{digits}"), true),
+        folder(format!("binx-build-{gone}-mine"), true),
+        folder(
+            format!(
+                "binx-build-{gone}-{}",
+                digits.replace('2', "d").to_uppercase()
+            ),
+            true,
+        ),
+        folder(format!("binx-build-0-{digits}"), true),
+        folder(format!("binx-build--1-{digits}"), true),
+        folder(format!("my-binx-build-{gone}-{digits}"), true),
+        folder("photos".into(), true),
+    ];
+    // A link with such a name: neither it nor what it points to is touched.
+    let link = tmp.join(format!("binx-build-{gone}-{}", digits.replace('1', "e")));
+    std::os::unix::fs::symlink(&kept[7], &link).unwrap();
+
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "hello.bx"])
+        .current_dir(&d)
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+    assert_eq!(out(&o), "hello\n", "{}", err(&o));
+    assert!(!left.exists(), "the stopped build's folder is still there");
+    for k in &kept {
+        assert!(k.join("program.s").exists(), "{} is gone", k.display());
+    }
+    assert!(link.symlink_metadata().is_ok());
+    fs::remove_dir_all(&d).unwrap();
+}
+
 #[test]
 fn a_mistake_leaves_no_temporary_folder() {
     let d = temp("left");
