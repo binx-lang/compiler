@@ -1931,3 +1931,287 @@ fn private_fields_in_the_editor() {
         "{r}"
     );
 }
+
+// A package: its door, a test of it, and no `main.bx`.
+const SHELF: &str = r#"type Item {
+  name: String
+  cents: Int = 0
+
+  fn label(self) -> String {
+    "{self.name} {self.cents}"
+  }
+}
+
+type Shelf {
+  items: List[Item] = []
+
+  // The first item for which `fits` is true, or what `other` makes.
+  fn pick[T](self, make: fn(Item) -> T, other: T) -> T {
+    match self.items.first() {
+      some(i) -> make(i)
+      none -> other
+    }
+  }
+}
+
+fn with_item(rule: fn(Item, Int) -> Bool) -> Bool {
+  rule(Item("latte"), 3)
+}
+
+private fn hidden(n: Int) -> Int {
+  n
+}
+"#;
+
+const SHELF_TEST: &str = r#"import shelf
+
+fn test_labels() {
+  let one = shelf.Item("latte", 525)
+  assert_eq(one.label(), "latte 525")
+}
+
+fn test_rules() -> ! {
+  assert(shelf.with_item(fn(item, n) {
+    let long = item.label()
+    long.len() > n
+  }))
+  // here
+}
+"#;
+
+impl Typing {
+    /// Typing in one of the files of a package.
+    fn in_file(name: &str, files: &[(&str, &str)], file: &str) -> Typing {
+        let dir = temp(name);
+        let app = dir.join("app");
+        for (path, text) in files {
+            let path = app.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let good = files.iter().find(|(f, _)| *f == file).unwrap().1;
+        let uri = format!("file://{}", app.join(file).display());
+        let mut lsp = Lsp::start(&dir.join("home"));
+        lsp.request("initialize", "{}");
+        let doc = format!(r#"{{"uri":"{uri}","text":{}}}"#, json(good));
+        lsp.notify(
+            "textDocument/didOpen",
+            &format!(r#"{{"textDocument":{doc}}}"#),
+        );
+        let m = lsp.diagnostics(&uri);
+        assert!(
+            m.contains("\"diagnostics\": []"),
+            "{file} has no mistake: {m}"
+        );
+        Typing {
+            lsp,
+            dir,
+            uri,
+            good: good.to_string(),
+            version: 1,
+        }
+    }
+
+    fn has(&mut self, typed: &str, wanted: &[&str]) {
+        let all = self.all(typed);
+        for w in wanted {
+            assert!(all.iter().any(|l| l == w), "{typed}: {w} in {all:?}");
+        }
+        // Each once, and none of the compiler's own.
+        for l in &all {
+            assert!(!l.contains(['$', '[']), "{typed}: {l}");
+            assert_eq!(all.iter().filter(|x| *x == l).count(), 1, "{typed}: {l}");
+        }
+    }
+}
+
+/// A test file said that it has no `main`, and offered only keywords: also in
+/// a project with a `main.bx`, which doesn't use its tests.
+#[test]
+fn a_test_file_in_the_editor() {
+    let app = ("main.bx", "fn main() {\n  print(\"hello\")\n}\n");
+    let files = [
+        ("binx.json", "{\"name\": \"shelf\"}"),
+        ("shelf.bx", SHELF),
+        ("tests/shelf_test.bx", SHELF_TEST),
+        (
+            "tests/empty_test.bx",
+            "import shelf\n\nfn made() -> shelf.Item {\n  shelf.Item(\"tea\")\n}\n",
+        ),
+        app,
+    ];
+    for (name, files) in [("test_file", &files[..4]), ("test_beside_main", &files[..])] {
+        let mut t = Typing::in_file(name, files, "tests/shelf_test.bx");
+        t.has("shelf.|", &["Item", "Shelf", "with_item"]);
+        t.has(
+            "let a = shelf.Item(\"tea\")\n  a.|",
+            &["name", "cents", "label"],
+        );
+        t.has("|", &["test_labels", "shelf", "assert_eq"]);
+
+        // Its mistakes are shown, at their place.
+        let wrong = t.good.replace("// here", "nothing()");
+        t.version += 1;
+        let (uri, version) = (t.uri.clone(), t.version);
+        let doc = format!(r#"{{"uri":"{uri}","version":{version}}}"#);
+        t.lsp.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{doc},"contentChanges":[{{"text":{}}}]}}"#,
+                json(&wrong)
+            ),
+        );
+        let m = t.lsp.diagnostics(&uri);
+        assert!(m.contains("nothing") && m.contains("\"line\": 12"), "{m}");
+    }
+    // One without tests yet.
+    let t = Typing::in_file("test_file_empty", &files[..4], "tests/empty_test.bx");
+    drop(t);
+}
+
+/// So did every file of a package, which has no `main` either; and a new file
+/// of a program that nothing imports yet had no names at all.
+#[test]
+fn a_file_of_a_package_in_the_editor() {
+    let shelf = SHELF.replace(
+        "private fn hidden(n: Int) -> Int {\n  n\n}",
+        "fn hidden(n: Int) -> Int {\n  // here\n  n\n}",
+    );
+    let main = "fn main() {\n  print(\"hello\")\n}\n";
+    for (name, file) in [
+        ("package_file", "shelf.bx"),
+        ("package_inner", "inner/shelf.bx"),
+    ] {
+        for with_main in [false, true] {
+            let mut files = vec![("binx.json", "{\"name\": \"shop\"}"), (file, &*shelf)];
+            if with_main {
+                files.push(("main.bx", main));
+            }
+            let mut t = Typing::in_file(&format!("{name}_{with_main}"), &files, file);
+            t.has("Item(\"a\").|", &["name", "label"]);
+            t.has("|", &["Shelf", "with_item", "n"]);
+        }
+    }
+}
+
+/// Inside a closure: what it takes, by its written type or by what the call
+/// wants, and what it has found so far. While the closure is being written
+/// no version of the file that compiled has it.
+#[test]
+fn inside_a_closure_in_the_editor() {
+    let files = [
+        ("binx.json", "{\"name\": \"shelf\"}"),
+        ("shelf.bx", SHELF),
+        ("shelf_test.bx", SHELF_TEST),
+    ];
+    let mut t = Typing::in_file("closures", &files, "shelf_test.bx");
+    let item = ["name", "cents", "label"];
+
+    t.has("shelf.with_item(fn(item, n) => item.|", &item);
+    t.has("shelf.with_item(fn(item, n) {\n    item.|", &item);
+    t.has(
+        "shelf.with_item(fn(item, n) {\n    |",
+        &["item", "n", "shelf"],
+    );
+    t.has("let f = fn(i: shelf.Item) => i.|", &item);
+    t.has(
+        "let f = fn(n: Int, i: shelf.Item?) -> Int {\n    n.|",
+        &["to_float"],
+    );
+    t.has("let _ = shelf.Shelf().pick(fn(i) => i.|", &item);
+
+    // The language's own.
+    let list = "let all = [shelf.Item(\"a\")]\n  ";
+    t.has(&format!("{list}let n = all.map(fn(i) => i.|"), &item);
+    t.has(
+        &format!("{list}let n = all.filter(fn(i) {{\n    i.|"),
+        &item,
+    );
+    t.has(
+        &format!("{list}all.sort_with(fn(a, b) => a.cents < b.|"),
+        &item,
+    );
+    t.has(
+        &format!("{list}let n = all.filter(fn(i) => true).|"),
+        &["len", "push"],
+    );
+
+    // One in another, and names found on the way, over several lines too.
+    t.has(
+        "shelf.with_item(fn(item, n) {\n    let bag = shelf.Shelf([item])\n    bag.items.map(fn(one) => one.|",
+        &item,
+    );
+    t.has(
+        "shelf.with_item(fn(item, n) {\n    let word = item\n      .label()\n    let m = [\n      1\n    ]\n    word.|",
+        &["len", "upper"],
+    );
+    // A name of a block that ended isn't there.
+    let all =
+        t.all("shelf.with_item(fn(item, n) {\n    if n > 1 {\n      let gone = item\n    }\n    |");
+    assert!(!all.contains(&"gone".to_string()), "{all:?}");
+    // Nothing is guessed: `T` can be anything, and a type isn't a closure.
+    assert_eq!(t.all("nobody(fn(x) => x.|"), Vec::<String>::new());
+
+    // In a closure that compiled: a place in the middle of it.
+    let inside = SHELF_TEST.replace("    long.len() > n", "    item.|\n    long.len() > n");
+    let all = labels(&t.ask_in("completion", &inside, ""), false);
+    assert!(all.iter().any(|l| l == "label"), "{all:?}");
+    let inside = SHELF_TEST.replace("    long.len() > n", "    long.|\n    long.len() > n");
+    let all = labels(&t.ask_in("completion", &inside, ""), false);
+    assert!(all.iter().any(|l| l == "upper"), "{all:?}");
+}
+
+/// Hovering inside a closure showed the function that the compiler makes of
+/// it, and going to a definition led to the closure itself.
+#[test]
+fn hover_and_definition_in_a_closure() {
+    let files = [
+        ("binx.json", "{\"name\": \"shelf\"}"),
+        ("shelf.bx", SHELF),
+        ("shelf_test.bx", SHELF_TEST),
+    ];
+    let mut t = Typing::in_file("closure_hover", &files, "shelf_test.bx");
+    for (at, said, line) in [
+        ("fn(it|em, n)", "item: shelf.Item", 8),
+        ("let long = it|em.label()", "shelf.Item", 8),
+        ("item.la|bel()", "fn shelf.Item.label(self) -> String", 4),
+        ("lo|ng.len()", "String", 9),
+    ] {
+        let text = SHELF_TEST.replacen(&at.replace('|', ""), at, 1);
+        assert_ne!(text, SHELF_TEST, "{at}");
+        let r = t.ask_in("hover", &text, "");
+        assert!(r.contains(said) && !r.contains('$'), "{at}: {r}");
+        let r = t.ask_in("definition", &text, "").replace(['\n', ' '], "");
+        assert!(
+            r.contains(&format!("\"start\":{{\"line\":{line},")),
+            "{at}: {r}"
+        );
+    }
+}
+
+/// A generic method was offered only once it was used, as `pick[Int]`.
+#[test]
+fn generic_methods_in_the_editor() {
+    let files = [
+        ("binx.json", "{\"name\": \"shelf\"}"),
+        ("shelf.bx", SHELF),
+        ("shelf_test.bx", SHELF_TEST),
+    ];
+    let mut t = Typing::in_file("generic_methods", &files, "shelf_test.bx");
+    t.has("shelf.Shelf().|", &["items", "pick"]);
+    let used = SHELF_TEST.replace(
+        "// here",
+        "let s = shelf.Shelf()\n  assert_eq(s.pick(fn(i) => i.cents, 0), 0)\n  // here",
+    );
+    let mut t = Typing::in_file(
+        "generic_used",
+        &[files[0], files[1], ("shelf_test.bx", &used)],
+        "shelf_test.bx",
+    );
+    t.has("s.|", &["items", "pick"]);
+    let r = t.ask("completion", "s.pi|", "");
+    assert!(
+        r.contains("fn shelf.Shelf.pick[T](self, make: fn(Item) -> T, other: T) -> T"),
+        "{r}"
+    );
+}

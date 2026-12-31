@@ -5,9 +5,11 @@
 /// it's published.
 pub const KNOWN: &[&str] = &[
     "aws",
+    "azure",
     "beanstalkd",
     "bignum",
     "bio",
+    "blake3",
     "brotli",
     "cache",
     "cbor",
@@ -64,6 +66,7 @@ pub const KNOWN: &[&str] = &[
     "otp",
     "parse",
     "postgres",
+    "proptest",
     "protobuf",
     "qr",
     "queue",

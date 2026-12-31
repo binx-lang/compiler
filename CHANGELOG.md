@@ -4,6 +4,17 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### The editor helps in tests, packages and closures
+
+- **Test files** ([docs](docs/editors.md)): every `_test.bx` said "this program has no `main` function" and completed only keywords. Now it shows its real mistakes and completes like any other file, also in a project with a `main.bx`.
+- **The files of a package**, and a new file that nothing imports yet: the same.
+- **Inside a closure**: in `orders.filter(fn(o) => o.` the editor knows what `o` is, from the call around it, and the names you found on the way. While you type it, too. Hovering and "go to definition" work in there.
+- **Generic methods** are offered from the start, as you wrote them: `pick[T]`.
+
+### Repaired: a long message of a panic
+
+- **`wait()` gives up to 16 KB of a panic's message**, always whole letters, and the place (`(at shop.bx:12)`) at its end ([docs](docs/concurrency.md)). It cut at 1,023 bytes, sometimes in the middle of a letter, and lost the place.
+
 ### Repaired: what two bug hunts found in the sandbox, the network and the runtime
 
 Each of these has a test that attacks it, and failed before.

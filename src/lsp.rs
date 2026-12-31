@@ -134,6 +134,26 @@ struct Server {
     out: Box<dyn Write>,
 }
 
+fn has_main(text: &str) -> bool {
+    text.lines().any(|l| l.starts_with("fn main("))
+}
+
+/// The tests of a file being written, for the `main` that runs them: none
+/// while it can't be read. One that takes something, or gives something, is
+/// said when it runs.
+fn tests_in(text: &str) -> Vec<(String, Option<String>, bool)> {
+    let module = crate::lexer::lex(text, 0).and_then(|t| crate::parser::parse(t, 0, "", false));
+    let Ok((module, _)) = module else {
+        return Vec::new();
+    };
+    let tests = module.funcs.iter().filter_map(|f| {
+        let can_fail = matches!(f.ret, Some(crate::ast::TypeExpr::Res(None, _)));
+        let runs = f.name.starts_with("test_") && f.params.is_empty();
+        (runs && (f.ret.is_none() || can_fail)).then(|| (f.name.clone(), None, can_fail))
+    });
+    tests.collect()
+}
+
 impl Server {
     fn send(&mut self, msg: J) {
         let body = msg.pretty();
@@ -169,7 +189,6 @@ impl Server {
     /// The program a file is part of: itself if it has a `main`, else an
     /// open file that does, else main.bx at the top of its project.
     fn entry_for(&self, path: &Path) -> PathBuf {
-        let has_main = |t: &str| t.lines().any(|l| l.starts_with("fn main("));
         let text = self
             .docs
             .get(&path_to_uri(path))
@@ -201,24 +220,52 @@ impl Server {
         path.to_path_buf()
     }
 
+    /// How `file` is checked when no program has it: a test file with the
+    /// `main` that `binx test` gives it, a package's file through a small
+    /// program that imports it (as `binx check` does).
+    fn alone(&self, file: &Path) -> (PathBuf, HashMap<PathBuf, String>) {
+        let mut edits = self.edits();
+        let text = edits.get(file).cloned().unwrap_or_default();
+        let (entry, own) = crate::entry_of(file, &text, || tests_in(&text));
+        edits.extend(own);
+        // No test yet, or a name that nothing can import.
+        if entry == file && edits.get(file) == Some(&text) && !has_main(&text) {
+            edits.insert(file.to_path_buf(), format!("{text}\n\nfn main() {{\n}}\n"));
+        }
+        (entry, edits)
+    }
+
     /// Checks the program `uri` is part of, and shows its errors.
     #[allow(clippy::result_large_err)]
     fn check(&mut self, uri: &str) {
-        let path = self.entry_for(&uri_to_path(uri));
-        let edits = self.edits();
+        let file = uri_to_path(uri);
+        let is_test = file.to_string_lossy().ends_with("_test.bx");
+        let mut path = self.entry_for(&file);
+        let mut edits = self.edits();
+        if is_test || path == file {
+            (path, edits) = self.alone(&file);
+        }
         let text = self
             .docs
             .get(&path_to_uri(&path))
             .cloned()
             .unwrap_or_default();
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_load(&path, &edits)));
+        let load = |path: &Path, edits: &HashMap<PathBuf, String>| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_load(path, edits)))
+        };
+        let mut result = load(&path, &edits);
+        // The project's program doesn't use this file (yet).
+        let has_it = |l: &Loaded| l.sm.files.iter().any(|f| Path::new(&f.path) == file);
+        if path != file && matches!(&result, Ok(Ok(l)) if !has_it(l)) {
+            (path, edits) = self.alone(&file);
+            result = load(&path, &edits);
+        }
         // (file uri → diagnostics)
         let mut by_file: HashMap<String, Vec<J>> = HashMap::new();
         // kind: 0 an error, 1 an unused name, 2 a warning.
         let mut add = |sm: &SourceMap, d: &diag::Diag, kind: u8| {
             let f = sm.file_at(d.span.start);
-            if f.path.starts_with("<std>/") {
+            if f.path.starts_with("<std>/") || f.path.ends_with(crate::CHECK_WRAPPER) {
                 return;
             }
             let file_uri = path_to_uri(Path::new(&f.path));
