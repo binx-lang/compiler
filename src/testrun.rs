@@ -536,7 +536,7 @@ pub fn test_cmd(args: &[String]) {
             for (file, (lines, ran)) in cov {
                 all += lines.len();
                 hit += ran.len();
-                let pct = 100.0 * ran.len() as f64 / lines.len().max(1) as f64;
+                let pct = percent(ran.len(), lines.len());
                 let missed: Vec<usize> = lines.difference(ran).copied().collect();
                 let col = if pct >= 100.0 {
                     green
@@ -555,10 +555,11 @@ pub fn test_cmd(args: &[String]) {
                     }
                 );
             }
-            let pct = 100.0 * hit as f64 / all.max(1) as f64;
+            let pct = percent(hit, all);
             println!("  {:<width$}  {pct:>5.1}%", "Total");
             if let Some(min) = min_cov {
-                if pct + 1e-9 < min {
+                let exact = 100.0 * hit as f64 / all.max(1) as f64;
+                if exact + 1e-9 < min {
                     below_min = true;
                     println!("{red}Coverage {pct:.1}% is below the minimum of {min}%{reset}");
                 }
@@ -642,6 +643,16 @@ fn counts(path: &str) -> bool {
         return true;
     }
     std::env::current_dir().is_ok_and(|d| p.starts_with(d))
+}
+
+/// How much of `all` ran, as it's shown: 100.0 only when every line did.
+fn percent(hit: usize, all: usize) -> f64 {
+    let pct = 100.0 * hit as f64 / all.max(1) as f64;
+    if hit < all {
+        pct.min(99.9)
+    } else {
+        pct
+    }
 }
 
 /// `3, 7..9, 12`: line numbers as ranges.

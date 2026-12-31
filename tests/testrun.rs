@@ -141,6 +141,28 @@ fn test_uses_a_helper() {
     let o = binx(&root.join("more"), &["test", "--min", "60"]);
     assert!(o.status.success(), "{}", text(&o));
 
+    // One line of 2,500 is missing: that's 99.9%, not "100.0% is below 100%".
+    let long = "  n += 1\n".repeat(2_500);
+    fs::create_dir_all(root.join("long")).unwrap();
+    fs::write(
+        root.join("long/long.bx"),
+        format!("fn steps(from: Int) -> Int {{\n  var n = from\n  if n < 0 {{\n    n = 0\n  }}\n{long}  n\n}}\n"),
+    )
+    .unwrap();
+    fs::write(
+        root.join("long/long_test.bx"),
+        "import long\n\nfn test_steps() {\n  assert_eq(long.steps(1), 2_501)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&root.join("long"), &["test", "--coverage", "--min", "100"]);
+    let t = text(&o);
+    assert!(
+        !o.status.success()
+            && t.contains("long.bx   99.9%  not run: 4")
+            && t.contains("Coverage 99.9% is below the minimum of 100%"),
+        "{t}"
+    );
+
     // A test file can't have its own main, and tests take nothing.
     fs::write(
         root.join("more/bad_test.bx"),

@@ -427,6 +427,8 @@ impl Made<'_> {
                 let sid = *sid;
                 self.same_fields(sid, "a", "b", span)
             }
+            // An interface that no type implements: there's no value to compare.
+            Type::Enum(eid) if self.chk.enums[*eid].cases.is_empty() => "true".to_string(),
             Type::Enum(eid) => {
                 let cases = self.chk.enums[*eid].cases.clone();
                 let mut code = "match a {\n".to_string();

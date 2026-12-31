@@ -189,3 +189,14 @@ fn test_the_older_name_of_encode() {
 fn test_an_address_from_another_address() {
   assert_eq(http.resolve("https://a.example/x/y", "//b.example/z"), "https://b.example/z")
 }
+
+// The last fake answers, also when it came in the same instant as the one before. (They
+// were told apart by the clock, which goes in steps.)
+fn test_the_last_of_two_fakes_answers() -> ! {
+  for _ in 0..300 {
+    http.fake({"*": http.text("old")})
+    http.fake({"*": http.text("new")})
+    assert_eq(http.get("http://example.qc.ca/")?.body, "new")
+  }
+  http.stop_faking()
+}

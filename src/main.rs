@@ -513,8 +513,8 @@ struct Loaded {
     /// `@unchecked` settings in packages binx.json doesn't allow, ignored:
     /// (where it's written, the package).
     ignored: Vec<(diag::Span, String)>,
-    /// Where packages write `@inline`, `@noinline` and `@cold`: how their author made them fast, and
-    /// nothing for you to know at each build.
+    /// Where packages write `@inline`, `@noinline`, `@cold` and `@checked`: their author's choices,
+    /// and nothing for you to know at each build.
     their_hints: Vec<diag::Span>,
     /// `@trusted` functions in packages: (where it's written, the package).
     vouched: Vec<(diag::Span, String)>,
@@ -841,9 +841,9 @@ fn for_the_check(a: &ast::Attr) -> bool {
     )
 }
 
-/// They only say how code is compiled. A package's own aren't listed: how it
-/// is fast is its own business.
-const SPEED_HINTS: [&str; 3] = ["inline", "noinline", "cold"];
+/// They only say how code is compiled, or keep checks on. A package's own aren't
+/// listed: how it is fast, and where it's careful, is its own business.
+const ITS_AUTHORS: [&str; 4] = ["inline", "noinline", "cold", "checked"];
 
 /// `ship`: for `binx build`, which lists everything. The others leave out the
 /// sandbox: every new project has one, it only makes the program safer, and
@@ -893,7 +893,7 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -
         // (`@ignorable` and `@sql` change what's accepted, not what the
         // program does.)
         let theirs = |a: &ast::Attr| {
-            SPEED_HINTS.contains(&a.name.as_str())
+            ITS_AUTHORS.contains(&a.name.as_str())
                 && l.their_hints.iter().any(|s| s.start == a.span.start)
         };
         for a in f.attrs.iter().filter(|a| !for_the_check(a) && !theirs(a)) {
@@ -1617,7 +1617,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                     .flat_map(|f| {
                         f.attrs
                             .iter()
-                            .filter(|a| SPEED_HINTS.contains(&a.name.as_str()))
+                            .filter(|a| ITS_AUTHORS.contains(&a.name.as_str()))
                     })
                     .map(|a| a.span),
             );

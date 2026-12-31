@@ -3633,7 +3633,8 @@ fn fake(responses: Map[String, Response]) {
     http.fake_with(fn(s: http.Sent) => s.method == "GET" ? http.json(order) : http.text("").status(405))
 */
 fn fake_with(answer: fn(Sent) -> Response!) {
-  let name = "binx.http.fake.{time.now().ns}"
+  // Two fakes in the same instant are still two.
+  let name = "binx.http.fake.{crypto.random_bytes(12).hex()}"
   let book: Channel[FakeAsk] = channel_named(name)
   spawn fake_book(answer, book)
   process.put("http.fake", name)

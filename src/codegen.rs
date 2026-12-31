@@ -3900,7 +3900,8 @@ impl<'a> Gen<'a> {
                 let mut b = format!(".quad 12, {}", cases.len());
                 // An `ok` with no box around its value has no type to go by
                 // (0): it's what isn't the failure, which goes first.
-                let bare = self.chk.ok_is_value(cases[0]);
+                // (An interface that no type implements has no cases.)
+                let bare = cases.first().is_some_and(|c| self.chk.ok_is_value(*c));
                 let cases = if bare {
                     vec![cases[1], cases[0]]
                 } else {
