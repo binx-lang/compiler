@@ -65,6 +65,9 @@ fn main() {
   let mail: Channel[String] = channel_named("mailer")
   mail.send("a")
   mail.send("b")
+  // As the standard library names its own: binx top leaves those out.
+  let idle: Channel[Int] = channel_named("binx.http.idle:http://laval.example")
+  idle.send(1)
   let l = spawn listener(channel())
   let _ = process.register(l, "listener")
   for i in 0..5 {
@@ -143,6 +146,7 @@ fn with_top_shows_the_processes() {
             .any(|l| l.starts_with("mailer") && l.split_whitespace().nth(1) == Some("2")),
         "{t}"
     );
+    assert!(!t.contains("binx.http"), "{t}");
 
     // A viewer that hangs up at once, again and again, doesn't stop it.
     for _ in 0..20 {
@@ -700,6 +704,18 @@ fn main() -> ! {
     wait_for(&format!("web server, port {web} 0 4 4 0"));
     wait_for(&format!("server, port {other} 0 100 2 1"));
     let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn says_how_it_is_used() {
+    for ask in ["--help", "-h"] {
+        let o = binx(Path::new("."), &["top", ask]);
+        assert!(o.status.success(), "{}", text(&o));
+        let t = text(&o);
+        for want in ["binx top PID", "--process ID", "--once", "--all", "--json"] {
+            assert!(t.contains(want), "{want} missing: {t}");
+        }
+    }
 }
 
 /// How long a web server takes for its answers: most of them, and the slow ones that

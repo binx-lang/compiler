@@ -6898,6 +6898,8 @@ static void top_names(TopBuf *b, TopLook *l) {
         for (Name *e = names[i]; e; e = e->next) {
             BxChan *c = e->c;
             if (e->type != -1) {
+                // The standard library's own: nothing the program's writer knows.
+                if (e->len > 5 && !memcmp(e->name, "binx.", 5)) continue;
                 top_printf(b, "chan\t");
                 top_field(b, e->name, e->len);
                 // Nobody takes names_lock while holding a channel's lock.

@@ -879,6 +879,18 @@ fn fail(msg: &str) -> ! {
     std::process::exit(1)
 }
 
+const HELP: &str = "binx top: what a running BinX program is doing
+
+  binx top                     the program that runs, or a list when there are several
+  binx top PID                 that one
+  binx top PID --process ID    one process: the functions it's in, and what it waits for
+
+  --once    show it once, instead of again every second
+  --all     every process, not only the biggest
+  --json    everything as JSON, once
+
+It only looks: it can't change the program. https://binx-lang.org/docs/cli#binx-top";
+
 const NONE: &str = "no BinX program can be watched right now: start one with `binx run app.bx` or build it with `binx build app.bx` (without `--no-top`, or \"build\": {\"top\": false} in binx.json)";
 
 pub fn top_cmd(args: &[String]) {
@@ -890,6 +902,10 @@ pub fn top_cmd(args: &[String]) {
     let mut args = args.iter();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--help" | "-h" => {
+                println!("{HELP}");
+                return;
+            }
             "--once" => once = true,
             "--all" => all = true,
             "--json" => as_json = true,
