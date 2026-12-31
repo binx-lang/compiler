@@ -278,3 +278,135 @@ fn main() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `--unchecked` and `--like-c` turn checks off in the whole program, and never looked at
+/// `@checked`: a number got wrong and a list was written past its end in the very
+/// functions that asked not to be. Each kind of code is made by another part of the
+/// compiler. (Found by the package blake3.)
+#[test]
+fn checked_functions_stay_checked_in_an_unchecked_program() {
+    let d = dir("flags");
+    let code = r#"import os
+
+// Only numbers: LLVM makes it.
+@checked
+fn total(xs: List[Int]) -> Int {
+  var sum = 0
+  for x in xs {
+    sum += x
+  }
+  sum
+}
+
+@checked
+fn filled(size: Int, more: Int) -> List[Int] {
+  var out: List[Int] = List.filled(size, 0)
+  for i in 0..size {
+    out[i + more] = i
+  }
+  out
+}
+
+@checked
+fn read(xs: List[Int], i: Int) -> Int {
+  xs[i]
+}
+
+@checked
+fn again(n: Int, x: Int) -> Int {
+  n == 0 ? x : again(n - 1, x * 4)
+}
+
+// Texts too: BinX's own part makes it, and LLVM the loop inside.
+@checked
+fn told(xs: List[Int], name: String) -> String {
+  var sum = 0
+  for x in xs {
+    sum += x
+  }
+  "{name}: {sum}"
+}
+
+@checked
+fn letter(names: List[String], i: Int) -> String {
+  "{names[i]}!"
+}
+
+@checked
+fn inside(xs: List[Int], more: Int) -> List[Int] {
+  xs.map(fn(x) => x + more)
+}
+
+@checked
+fn first_after[T](xs: List[T], i: Int) -> T {
+  xs[i + 1]
+}
+
+type Till {
+  cents: Int
+
+  @checked
+  fn times(self, n: Int) -> Int {
+    self.cents * n
+  }
+}
+
+// Nobody asked for these.
+fn wraps(x: Int) -> Int {
+  x + 1
+}
+
+fn main() {
+  let large = [9_223_372_036_854_775_807, 1]
+  match os.args()[0] {
+    "total" -> print(total(large))
+    "filled" -> print(filled(4, 1).len())
+    "read" -> print(read(large, 2))
+    "again" -> print(again(40, 1))
+    "told" -> print(told(large, "cents"))
+    "letter" -> print(letter(["a"], 1))
+    "inside" -> print(inside(large, 1)[0])
+    "generic" -> print(first_after(large, 1))
+    "method" -> print(Till(large[0]).times(2))
+    _ -> print(wraps(large[0]))
+  }
+}
+"#;
+    fs::write(d.join("main.bx"), code).unwrap();
+    for (flag, llvm) in [
+        ("--unchecked", "1"),
+        ("--unchecked", "0"),
+        ("--like-c", "1"),
+    ] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .current_dir(&d)
+            .env("BINX_LLVM", llvm)
+            .args(["build", flag, "main.bx", "-o", "app"])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", text(&o).1);
+        for (what, stops) in [
+            ("total", "integer overflow"),
+            ("filled", "out of bounds"),
+            ("read", "out of bounds"),
+            ("again", "integer overflow"),
+            ("told", "integer overflow"),
+            ("letter", "out of bounds"),
+            ("inside", "integer overflow"),
+            ("generic", "out of bounds"),
+            ("method", "integer overflow"),
+        ] {
+            let (ok, out, err) = run(&d, what);
+            assert!(
+                !ok && err.contains(stops),
+                "{flag}, LLVM {llvm}: {what}: {out}{err}"
+            );
+        }
+        // The flag still does what it says everywhere else.
+        if flag == "--unchecked" {
+            let (ok, out, err) = run(&d, "wraps");
+            assert!(ok && out.trim() == "-9223372036854775808", "{out}{err}");
+        }
+    }
+    let _ = fs::remove_dir_all(&d);
+}

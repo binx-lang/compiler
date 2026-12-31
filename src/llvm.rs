@@ -1138,7 +1138,8 @@ pub fn compute_functions(
     let rec = recursive(prog, chk, &set);
     for f in &prog.funcs {
         let sym = func_sym(f);
-        let checked = !unchecked || std_modules.contains(&f.module.as_str());
+        let std = std_modules.contains(&f.module.as_str());
+        let checked = f.keeps_check("overflow", unchecked, std);
         if checked && rec.contains(&sym) && !has_loop(&f.body) {
             cand.remove(&sym);
         }
@@ -1458,10 +1459,11 @@ pub struct Options<'a> {
 
 impl Options<'_> {
     /// Does an overflow stop the program in this function? The standard
-    /// library always checks; `--unchecked` and `@unchecked(overflow)` don't.
+    /// library and `@checked` always check; `--unchecked` and
+    /// `@unchecked(overflow)` don't.
     fn checks(&self, f: &Func) -> bool {
-        self.std_modules.contains(&f.module.as_str())
-            || !(self.unchecked || f.unchecked("overflow"))
+        let std = self.std_modules.contains(&f.module.as_str());
+        f.keeps_check("overflow", self.unchecked, std)
     }
 }
 
@@ -2704,7 +2706,7 @@ pub fn generate(
         // `@unchecked(overflow)` / `@unchecked(bounds)` turn off one kind
         // of check in this function only.
         let checks = opt.checks(f);
-        let bounds = std || !(opt.unchecked || f.unchecked("bounds"));
+        let bounds = f.keeps_check("bounds", opt.unchecked, std);
         let mut g = Fg {
             chk,
             sm,

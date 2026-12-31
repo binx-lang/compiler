@@ -126,16 +126,21 @@ private fn say(ws: websocket.Socket, text: String, heard: Channel[String]) {
 // It never reads: the ones who write to it aren't held for ever, nor the room.
 fn test_a_side_that_never_reads() -> ! {
   let heard: Channel[String] = channel(8)
+  let begun: Channel[Bool] = channel(1)
   let big = "Laval ".repeat(4_000_000)
   let port = serve(websocket.Options(write_within: 150), fn(ws: websocket.Socket) -> ! {
     spawn say(ws, big, heard)
-    time.sleep(20)
+    let _ = begun.receive()
     let open = websocket.send_to_all([ws], "short")
     heard.send("{open.len()} open")
     heard.send(ws.send("late") == true ? "sent" : "closed")
     time.sleep(300)
   })
   let c = raw(port)
+
+  // The first of it, so that the long message is on its way; then nothing more.
+  let _ = c.read()
+  begun.send(true)
   var all = [told(heard), told(heard), told(heard)]
   all.sort()
   assert_eq(all, ["0 open", "closed", "the message wasn't taken within 150 ms"])
