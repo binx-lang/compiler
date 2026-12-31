@@ -406,7 +406,7 @@ fn main() -> ! {
 | Swagger (`l5-swagger`), Scribe | [`openapi`](https://github.com/binx-packages/openapi): each route says what it takes and gives, and that makes the page, the document, and the check of each request |
 | Mail | [`mail`](https://github.com/binx-packages/mail) |
 | Migrations | [`migrate`](https://github.com/binx-packages/migrate) |
-| `DB::`, PDO | `let users: List[User] = db.query("select * from users where city = {city}")` ([Databases](databases.md)). SQLite is built in ([`sqlite`](sqlite.md)); [`postgres`](https://github.com/binx-packages/postgres) and [`mysql`](https://github.com/binx-packages/mysql) are packages |
+| `DB::`, PDO | `let users: List[User] = db.query("select * from users where city = {city}")` ([Databases](databases.md)). SQLite is built in ([`sqlite`](sqlite.md)); [`postgres`](https://github.com/binx-packages/postgres), [`mysql`](https://github.com/binx-packages/mysql) and [`sqlserver`](https://github.com/binx-packages/sqlserver) are packages |
 | `Redis::` | [`redis`](https://github.com/binx-packages/redis) |
 | `Cache::lock`, `onOneServer()`, `Cache::add` | `team.lock`, `team.lead` and `stock.add` of [`cluster`](https://github.com/binx-packages/cluster), without a Redis in the middle: the servers agree among themselves |
 | Blade | [`template`](https://github.com/binx-packages/template) |
