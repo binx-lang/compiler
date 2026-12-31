@@ -1,0 +1,39 @@
+// The text of an enum in a string, inside a function given to `map`, `filter`,
+// `sort_by` or `sort_with`: it was the case's name, "Added" and not "add", and
+// nothing said so.
+import json
+
+enum Act {
+  Added = "add"
+  Removed = "delete"
+}
+
+type Step {
+  act: Act
+  n: Int = 0
+}
+
+fn shown(s: Step) -> String {
+  "{s.act}-{s.n}"
+}
+
+fn main() {
+  let all = [Step(Removed, 1), Step(Added, 2)]
+  print(all.map(fn(s) => "{s.act}").join(" "))
+  print(all.map(fn(s: Step) => "{s.act} and {s.act}").join(" "))
+  print(all.map(shown).join(" "))
+  print(all.map(shown).join(" "))
+  let begin = "act"
+  print(all.map(fn(s) => "{begin}={s.act}").join(" "))
+  print(all.map(fn(s) => [s.act].map(fn(a) => "{a}{s.act}").join("")).join(" "))
+  print("{all.filter(fn(s) => "{s.act}" == "add").len()}")
+
+  var sorted = all
+  sorted.sort_by(fn(s) => "{s.act}")
+  print(sorted.map(shown).join(" "))
+  sorted.sort_with(fn(a, b) => "{a.act}" > "{b.act}")
+  print(sorted.map(shown).join(" "))
+  print([Added, Removed].map(fn(a) => json.encode(a)).join(" "))
+  let one = fn(s: Step) => "{s.act}"
+  print(one(all[0]))
+}

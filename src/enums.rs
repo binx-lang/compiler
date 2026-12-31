@@ -18,8 +18,6 @@
 //! `Status$find`, gives none for a text that isn't there: rows.rs reads
 //! columns with it. JSON is runtime/json.c's (its kind 16).
 
-use std::collections::HashSet;
-
 use crate::ast::*;
 use crate::check::{qualify, Checked, FAILURE_KINDS};
 use crate::diag::{Diag, Span};
@@ -232,16 +230,19 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
     if chk.enum_texts.is_empty() {
         return false;
     }
-    // The value is met again inside its call.
-    let mut done = HashSet::new();
+    // The value is met again right away, inside its call. (Only then is it left
+    // alone: a function written into the loop of `map` is there twice, with
+    // the same ids.)
+    let mut inside = None;
     for f in &mut prog.funcs {
         each_expr_in_mut(&mut f.body, &mut |e| {
             let Some(eid) = chk.enum_texts.get(&e.id) else {
                 return;
             };
-            if !done.insert(e.id) {
+            if inside.take() == Some(e.id) {
                 return;
             }
+            inside = Some(e.id);
             let (span, id) = (e.span, *next_id);
             *next_id += 1;
             let name = format!("{ABSOLUTE}{}", hidden(&chk.enums[*eid].name, "text"));

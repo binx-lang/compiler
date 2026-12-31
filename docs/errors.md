@@ -353,6 +353,30 @@ error: this gives one row, and List[User] is wanted here
    = help: for a list, call `query`
 ```
 
+### this value is inside a comment, which begins with `--` or `/*`: it would never be sent
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("shop.db")
+  let city = "Laval"
+  let least = 5
+  db.exec("delete from orders where city = {city}
+    -- and cents < {least}
+    and paid = 0")
+}
+```
+
+```text
+error: this value is inside a comment, which begins with `--` or `/*`: it would never be sent
+ --> app.bx:8:21
+  |
+8 |     -- and cents < {least}
+  |                     ^^^^^
+  = help: take the comment out, or the value: `-- and city = ...`
+```
+
 ### this value is inside quotes, where the database reads only text
 
 ```binx

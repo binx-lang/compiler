@@ -311,6 +311,8 @@ pub enum Misplaced {
     Name(usize, String),
     /// `$1` or `?` in SQL without a list of values.
     Param(usize, usize),
+    /// `-- and open = {open}`: nobody would read it.
+    Comment(usize),
 }
 
 /// Looks for values where the database takes none.
@@ -357,7 +359,12 @@ pub fn misplaced(text: &str, dialect: Dialect) -> Option<Misplaced> {
             _ => {}
         }
     }
-    None
+    let read_there = |n| {
+        toks.iter()
+            .any(|t| matches!(t.kind, Kind::Hole(k) | Kind::HoleInText(k) if k == n))
+    };
+    let holes = text.bytes().filter(|&b| b == 0).count();
+    (0..holes).find(|&n| !read_there(n)).map(Misplaced::Comment)
 }
 
 /// A piece of the SQL as the database gets it.
@@ -623,6 +630,8 @@ mod tests {
         assert_eq!(at("select 1 from t_\0"), name(0, "as part of a name"));
         assert_eq!(at("select t.\0"), name(0, "as part of a name"));
         assert_eq!(at("select 1 as \0"), name(0, "where a name goes"));
+        assert_eq!(at("a = \0 -- \0\n and b = \0"), Some(Misplaced::Comment(1)));
+        assert_eq!(at("a = \0 /* \0 */"), Some(Misplaced::Comment(1)));
         // In a comment nobody reads it, and it still counts.
         assert_eq!(at("-- \0\n/* \0 */ a = '\0'"), Some(Misplaced::Quoted(2)));
     }
