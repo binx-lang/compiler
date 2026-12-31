@@ -54,6 +54,8 @@ extern fn bx_http_url_allowed(https: Bool, host: String, port: Int, target: Stri
 extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
 extern fn bx_http_response_head(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
 extern fn bx_http_busy(delta: Int)
+extern fn bx_http_began() -> Int
+extern fn bx_http_answered(began: Int)
 extern fn bx_http_busy_count() -> Int
 extern fn bx_http_draining() -> Bool
 extern fn bx_http_drain(listener: Int)
@@ -2467,7 +2469,9 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         }
         let req = Request(parts[0], parts[1], parts[2], parts[3], head, body, secure, peer, "", "", secure ? conn : 0)
 
+        let began = bx_http_began()
         let res = handler(req)
+        bx_http_answered(began)
         // Decided after the handler: if a shutdown began meanwhile, this
         // answer closes the connection.
         let keep_alive = stays_open(meta) and not bx_http_draining()

@@ -1,0 +1,21 @@
+fn half(n: Int) -> Int {
+  n / 2
+}
+
+fn less(a: Int, b: Int) -> Bool {
+  a > b
+}
+
+fn big(n: Int) -> Bool {
+  n > 15
+}
+
+fn all(xs: List[Int]) -> List[Int] {
+  xs.map(half)
+}
+
+fn report(xs: List[Int], by: Int) -> String {
+  var ys = xs.map(fn(x) => x + by).filter(big)
+  ys.sort_with(less)
+  ys.map(fn(x) => "shop {x}").join(",")
+}

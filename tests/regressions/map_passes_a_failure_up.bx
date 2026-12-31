@@ -1,0 +1,43 @@
+// `let ys = xs.map(may_fail)` in a function that can fail: refused, with an error
+// about code that BinX itself had written.
+fn small(n: Int) -> Int! {
+  if n == 3 {
+    return NotFound("three")
+  }
+  n * 10
+}
+
+fn even(n: Int) -> Bool! {
+  if n > 5 {
+    return Invalid("too large")
+  }
+  n % 2 == 0
+}
+
+fn sum(xs: List[Int]) -> Int! {
+  let ys = xs.map(small)
+  let zs = xs.map(fn(x) -> Int! { small(x) + 1 })
+  let some_of = xs.filter(even)
+  var all = some_of.len() * 1000
+  for i, y in ys {
+    all += y + zs[i]
+  }
+  all
+}
+
+fn told(xs: List[Int]) -> String {
+  match sum(xs) {
+    ok(n) -> "{n}"
+    err(e) -> e.message
+  }
+}
+
+fn main() {
+  print(told([1, 2]))
+  print(told([1, 2, 3]))
+  print(told([1, 6]))
+  match [1, 2].map(small) {
+    ok(ys) -> print(ys.len())
+    err(e) -> print(e.message)
+  }
+}

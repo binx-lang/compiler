@@ -1,0 +1,40 @@
+// `prices.map(discount)` with a parameter `discount` used the function of the
+// program that is called the same.
+fn discount(cents: Int) -> Int {
+  cents - 100
+}
+
+fn big(n: Int) -> Bool {
+  n > 100
+}
+
+fn less(a: Int, b: Int) -> Bool {
+  a > b
+}
+
+fn apply(prices: List[Int], discount: fn(Int) -> Int) -> List[Int] {
+  prices.map(discount)
+}
+
+fn keep(xs: List[Int], big: fn(Int) -> Bool) -> Int {
+  xs.filter(big).len()
+}
+
+fn sorted(xs: List[Int], less: fn(Int, Int) -> Bool) -> List[Int] {
+  var out = xs
+  out.sort_with(less)
+  out
+}
+
+fn show(xs: List[Int]) {
+  print(xs.map(fn(x) => "{x}").join(" "))
+}
+
+fn main() {
+  show(apply([1000, 2000], fn(cents) => cents / 2))
+  show(apply([1000, 2000], discount))
+  print(keep([1, 50, 200], fn(n) => n > 10))
+  print(keep([1, 50, 200], big))
+  show(sorted([2, 3, 1], fn(a, b) => a < b))
+  show(sorted([2, 3, 1], less))
+}

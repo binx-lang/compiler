@@ -1,0 +1,13 @@
+// See mask_of_the_loop: a `let` in the loop.
+fn f(xs: List[Int], n: Int) -> Int {
+  var sum = 0
+  for i in 0..n {
+    let m = 3
+    sum += xs[i & m]
+  }
+  sum
+}
+
+fn main() {
+  print(f([1, 2, 3, 4], 10))
+}

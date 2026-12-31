@@ -86,6 +86,28 @@ struct Places {
     refused: i64,
 }
 
+/// The answers of the last `ms`: half took at most `p50` nanoseconds, 95 of 100 at
+/// most `p95`, and so on.
+#[derive(Default)]
+struct Answers {
+    ms: i64,
+    count: i64,
+    p50: i64,
+    p95: i64,
+    p99: i64,
+    slowest: i64,
+}
+
+/// A server that processes wait for now, and the one that waits longest.
+#[derive(Default)]
+struct Outside {
+    server: String,
+    waiting: i64,
+    longest_ms: i64,
+    id: i64,
+    func: String,
+}
+
 #[derive(Default)]
 struct Snapshot {
     program: String,
@@ -110,6 +132,12 @@ struct Snapshot {
     /// waits first, the one it started in last.
     one: Option<Proc>,
     stack: Vec<String>,
+    /// The server that it waits for, and for how many milliseconds.
+    at: Option<(String, i64)>,
+    /// The servers that processes wait for.
+    outside: Vec<Outside>,
+    /// How long web servers took for their answers.
+    answers: Vec<Answers>,
 }
 
 const VERSION: &str = "binx-top 2";
@@ -154,6 +182,14 @@ fn parse(text: &str) -> Option<Snapshot> {
             "proc" => s.procs.push(process(&f)),
             "one" => s.one = Some(process(&f[1..])),
             "in" => s.stack.push(word(1)),
+            "at" => s.at = Some((word(1), num(2))),
+            "out" => s.outside.push(Outside {
+                server: word(1),
+                waiting: num(2),
+                longest_ms: num(3),
+                id: num(4),
+                func: word(5),
+            }),
             "counts" => (s.started, s.crashed, s.stopped) = (num(1), num(2), num(3)),
             "all" => (s.count, s.held) = (num(1), num(2)),
             "state" => s.states.push((word(1), num(2))),
@@ -189,6 +225,14 @@ fn parse(text: &str) -> Option<Snapshot> {
                 highest: num(5),
                 refused: num(6),
             }),
+            "answers" => s.answers.push(Answers {
+                ms: num(1),
+                count: num(2),
+                p50: num(3),
+                p95: num(4),
+                p99: num(5),
+                slowest: num(6),
+            }),
             "end" => ended = true,
             _ => {}
         }
@@ -196,6 +240,7 @@ fn parse(text: &str) -> Option<Snapshot> {
     for f in &mut s.funcs {
         f.before = before.get(&f.name).copied();
     }
+    s.outside.sort_by_key(|o| -o.longest_ms);
     // The last one first.
     s.crashes.sort_by_key(|c| c.ago_ms);
     ended.then_some(s)
@@ -302,6 +347,32 @@ fn uptime(ms: i64) -> String {
     }
 }
 
+/// The time of an answer, which is known to an eighth: "850 ns", "12 µs", "4.2 ms".
+fn quick(ns: i64) -> String {
+    let short = |n: f64, unit: &str| {
+        if n < 10.0 {
+            format!("{n:.1} {unit}")
+        } else {
+            format!("{n:.0} {unit}")
+        }
+    };
+    match ns {
+        ..1000 => format!("{ns} ns"),
+        1000..1_000_000 => short(ns as f64 / 1e3, "µs"),
+        1_000_000..1_000_000_000 => short(ns as f64 / 1e6, "ms"),
+        _ => wait(ns / 1_000_000),
+    }
+}
+
+/// A wait: 850 is "850 ms", 4200 is "4.2 s".
+fn wait(ms: i64) -> String {
+    match ms {
+        ..1000 => format!("{ms} ms"),
+        1000..60_000 => format!("{:.1} s", ms as f64 / 1000.0),
+        _ => uptime(ms),
+    }
+}
+
 fn clip(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
@@ -366,10 +437,11 @@ fn more(from: i64, to: i64) -> String {
     }
 }
 
-/// How many functions and crashes are shown.
+/// How many functions, crashes and servers are shown.
 struct Room {
     funcs: usize,
     crashes: usize,
+    servers: usize,
 }
 
 /// One line of the places: it says so when there's little room left.
@@ -517,6 +589,54 @@ fn summary(s: &Snapshot, room: &Room) -> String {
         }
     }
 
+    if !s.answers.is_empty() {
+        out += &format!(
+            "\n{:<24}  {:>10}  {:>10}  {:>10}  {:>10}  {:>10}\n",
+            "ANSWERS", "HOW MANY", "HALF IN", "95% IN", "99% IN", "SLOWEST"
+        );
+        for a in &s.answers {
+            let when = if a.ms >= s.uptime_ms {
+                "since the start".to_string()
+            } else if a.ms < 120_000 {
+                "last minute".to_string()
+            } else {
+                format!("last {} minutes", a.ms / 60_000)
+            };
+            out += &format!(
+                "{when:<24}  {:>10}  {:>10}  {:>10}  {:>10}  {:>10}\n",
+                thousands(a.count),
+                quick(a.p50),
+                quick(a.p95),
+                quick(a.p99),
+                quick(a.slowest)
+            );
+        }
+    }
+
+    if !s.outside.is_empty() {
+        out += &format!(
+            "\n{:<34}  {:>10}  {:>10}  {}\n",
+            "WAITING FOR A SERVER", "PROCESSES", "LONGEST", "BY PROCESS"
+        );
+        let shown = s.outside.len().min(room.servers);
+        for o in &s.outside[..shown] {
+            out += &format!(
+                "{:<34}  {:>10}  {:>10}  {} ({})\n",
+                clip(&o.server, 34),
+                thousands(o.waiting),
+                wait(o.longest_ms),
+                o.id,
+                clip(&o.func, 24)
+            );
+        }
+        if s.outside.len() > shown {
+            out += &format!(
+                "   ... and {} more (`--once` shows them)\n",
+                s.outside.len() - shown
+            );
+        }
+    }
+
     // With one function there's nothing to compare.
     if s.funcs.len() > 1 {
         out += &format!(
@@ -583,20 +703,21 @@ fn detail(s: &Snapshot, p: &Proc) -> String {
         size(p.mem)
     );
     if s.stack.is_empty() {
-        out += &format!(
-            "started in: {}\n(it's working right now, so there's no place to show: look again)\n",
-            p.func
-        );
+        let why = if p.state == "running" {
+            "it's working right now, so there's no place to show"
+        } else {
+            "it went on while I looked"
+        };
+        out += &format!("started in: {}\n({why}: look again)\n", p.func);
         return out;
     }
     out += "\nIT'S IN\n";
     for (i, f) in s.stack.iter().enumerate() {
-        let note = if i + 1 == s.stack.len() {
-            "   (started here)"
-        } else if i == 0 {
-            "   (waits here)"
-        } else {
-            ""
+        let note = match (&s.at, i) {
+            (Some((server, ms)), 0) => format!("   (waits for {server}, {} so far)", wait(*ms)),
+            _ if i + 1 == s.stack.len() => "   (started here)".to_string(),
+            (None, 0) => "   (waits here)".to_string(),
+            _ => String::new(),
         };
         out += &format!("{:>4}  {f}{note}\n", i + 1);
     }
@@ -679,6 +800,22 @@ fn json(s: &Snapshot) -> String {
             p.refused
         )
     });
+    let answers = s.answers.iter().map(|a| {
+        format!(
+            "{{\"last_ms\": {}, \"count\": {}, \"p50_ns\": {}, \"p95_ns\": {}, \"p99_ns\": {}, \"slowest_ns\": {}}}",
+            a.ms, a.count, a.p50, a.p95, a.p99, a.slowest
+        )
+    });
+    let outside = s.outside.iter().map(|o| {
+        format!(
+            "{{\"server\": {}, \"processes\": {}, \"longest_ms\": {}, \"process\": {}, \"function\": {}}}",
+            json_str(&o.server),
+            o.waiting,
+            o.longest_ms,
+            o.id,
+            json_str(&o.func)
+        )
+    });
     let chans = s.chans.iter().map(|c| {
         format!(
             "{{\"name\": {}, \"waiting\": {}, \"limit\": {}, \"receivers\": {}}}",
@@ -702,17 +839,21 @@ fn json(s: &Snapshot) -> String {
     });
     let one = s.one.as_ref().map_or(String::new(), |p| {
         format!(
-            ",\n  \"process\": {{\"id\": {}, \"state\": {}, \"memory\": {}, \"function\": {}, \"name\": {}, \"in\": {}}}",
+            ",\n  \"process\": {{\"id\": {}, \"state\": {}, \"memory\": {}, \"function\": {}, \"name\": {}, \"in\": {}{}}}",
             p.id,
             json_str(&p.state),
             p.mem,
             json_str(&p.func),
             json_str(&p.name),
-            list(s.stack.iter().map(|f| json_str(f)).collect())
+            list(s.stack.iter().map(|f| json_str(f)).collect()),
+            s.at.as_ref().map_or(String::new(), |(server, ms)| format!(
+                ", \"waits_for\": {{\"server\": {}, \"ms\": {ms}}}",
+                json_str(server)
+            ))
         )
     });
     format!(
-        "{{\n  \"program\": {},\n  \"pid\": {},\n  \"uptime_ms\": {},\n  \"threads\": {},\n  \"memory\": {},\n  \"held\": {},\n  \"processes\": {},\n  \"started\": {},\n  \"crashed\": {},\n  \"stopped\": {},\n  \"states\": {{{}}},\n  \"past\": {},\n  \"crashes\": {},\n  \"functions\": {},\n  \"places\": {},\n  \"channels\": {},\n  \"biggest\": {}{one}\n}}\n",
+        "{{\n  \"program\": {},\n  \"pid\": {},\n  \"uptime_ms\": {},\n  \"threads\": {},\n  \"memory\": {},\n  \"held\": {},\n  \"processes\": {},\n  \"started\": {},\n  \"crashed\": {},\n  \"stopped\": {},\n  \"states\": {{{}}},\n  \"past\": {},\n  \"crashes\": {},\n  \"functions\": {},\n  \"places\": {},\n  \"answers\": {},\n  \"waiting_for\": {},\n  \"channels\": {},\n  \"biggest\": {}{one}\n}}\n",
         json_str(&s.program),
         s.pid,
         s.uptime_ms,
@@ -728,6 +869,8 @@ fn json(s: &Snapshot) -> String {
         list(crashes.collect()),
         list(funcs.collect()),
         list(places.collect()),
+        list(answers.collect()),
+        list(outside.collect()),
         list(chans.collect()),
         list(procs.collect())
     )
@@ -737,6 +880,18 @@ fn fail(msg: &str) -> ! {
     eprintln!("error: {msg}");
     std::process::exit(1)
 }
+
+const HELP: &str = "binx top: what a running BinX program is doing
+
+  binx top                     the program that runs, or a list when there are several
+  binx top PID                 that one
+  binx top PID --process ID    one process: the functions it's in, and what it waits for
+
+  --once    show it once, instead of again every second
+  --all     every process, not only the biggest
+  --json    everything as JSON, once
+
+It only looks: it can't change the program. https://binx-lang.org/docs/cli#binx-top";
 
 const NONE: &str = "no BinX program can be watched right now: start one with `binx run app.bx` or build it with `binx build app.bx` (without `--no-top`, or \"build\": {\"top\": false} in binx.json)";
 
@@ -749,6 +904,10 @@ pub fn top_cmd(args: &[String]) {
     let mut args = args.iter();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--help" | "-h" => {
+                println!("{HELP}");
+                return;
+            }
             "--once" => once = true,
             "--all" => all = true,
             "--json" => as_json = true,
@@ -823,6 +982,7 @@ pub fn top_cmd(args: &[String]) {
         let room = Room {
             funcs: if all { usize::MAX } else { 10 },
             crashes: usize::MAX,
+            servers: usize::MAX,
         };
         let limit = if all { None } else { Some(50) };
         print!("{}{}", summary(&s, &room), table(&s, limit));
@@ -851,6 +1011,7 @@ pub fn top_cmd(args: &[String]) {
         let room = Room {
             funcs: few.clamp(3, 10),
             crashes: few.clamp(2, 8),
+            servers: few.clamp(2, 8),
         };
         let above = summary(&s, &room);
         // The empty line and the titles, "... more", and the last two lines.
@@ -872,6 +1033,7 @@ mod tests {
     const ALL: Room = Room {
         funcs: usize::MAX,
         crashes: usize::MAX,
+        servers: usize::MAX,
     };
 
     #[test]
@@ -936,9 +1098,40 @@ mod tests {
         let few = Room {
             funcs: 1,
             crashes: 1,
+            servers: 1,
         };
         let r = summary(&s, &few);
         assert_eq!(r.matches("... and 1 more").count(), 2, "{r}");
+
+        // The servers that somebody waits for, the longest first.
+        let s = parse("binx-top 2\nout\tdb.local:5432\t12\t850\t7\torder\nout\tpay.example:443\t1\t64200\t9\tcharge\none\tproc\t9\twaiting for the network\t300\tcharge\t\nin\thttps\nin\tcharge\nat\tpay.example:443\t4200\nend\n").unwrap();
+        let r = summary(&s, &ALL);
+        assert!(
+            r.contains("pay.example:443                              1       1m 4s  9 (charge)\n"),
+            "{r}"
+        );
+        assert!(
+            r.find("pay.example").unwrap() < r.find("db.local").unwrap(),
+            "{r}"
+        );
+        assert!(r.contains("850 ms  7 (order)"), "{r}");
+        assert!(summary(&s, &few).contains("... and 1 more"), "{r}");
+        let one = detail(&s, s.one.as_ref().unwrap());
+        assert!(one.contains("   1  https   (waits for pay.example:443, 4.2 s so far)\n   2  charge   (started here)\n"), "{one}");
+        let j = json(&s);
+        assert!(j.contains("\"waiting_for\": [{\"server\": \"pay.example:443\", \"processes\": 1, \"longest_ms\": 64200, \"process\": 9, \"function\": \"charge\"}, "), "{j}");
+        assert!(
+            j.contains("\"waits_for\": {\"server\": \"pay.example:443\", \"ms\": 4200}}"),
+            "{j}"
+        );
+
+        // How long answers took.
+        let s = parse("binx-top 2\nuptime_ms\t1830500\nanswers\t64000\t1210\t850\t11776\t4194304\t9663676416\nanswers\t1830500\t41000\t900\t1000\t2000\t10000000000\nend\n").unwrap();
+        let r = summary(&s, &ALL);
+        assert!(r.contains("last minute                    1,210      850 ns       12 µs      4.2 ms       9.7 s\n"), "{r}");
+        assert!(r.contains("since the start               41,000"), "{r}");
+        let j = json(&s);
+        assert!(j.contains("\"answers\": [{\"last_ms\": 64000, \"count\": 1210, \"p50_ns\": 850, \"p95_ns\": 11776, "), "{j}");
 
         // Cut off before `end`, or of another version: not a snapshot.
         assert!(parse("binx-top 2\npid\t1\n").is_none());

@@ -1,0 +1,10 @@
+// See byte_counts_past_255: in a loop, and below 0.
+fn main() {
+  var bytes = "az".to_bytes().to_list()
+  for i in 0..99 {
+    bytes[0] -= 1
+    if i > 95 {
+      print(bytes[0])
+    }
+  }
+}

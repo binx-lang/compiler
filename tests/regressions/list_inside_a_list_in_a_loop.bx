@@ -1,0 +1,46 @@
+// `rows[0].push(i)` in a loop: the loop went on reading the list that was there
+// before the push copied it, as if nothing had been added.
+type Cart {
+  items: List[Int]
+}
+
+fn filled(start: List[List[String]]) -> String {
+  var rows = start
+  var out: List[String] = []
+  for i in 0..4 {
+    rows[0].push("item {i}")
+    let extra = ["x{i}", "y{i}"]
+    out.push("{rows[0].len()} {extra.len()}")
+  }
+  out.join("; ")
+}
+
+fn main() {
+  var rows: List[List[Int]] = [[1, 2, 3], [4, 5, 6]]
+  let before = rows
+  for i in 0..2 {
+    let _ = rows[0].pop()
+    rows[1].insert(0, i)
+    print("{rows[0].len()} {rows[1].len()} {rows[1][0]}")
+  }
+  print("{before[0].len()} {before[1].len()}")
+
+  var carts = [Cart([1]), Cart([2])]
+  let old = carts
+  for i in 0..3 {
+    carts[0].items.push(i)
+    print(carts[0].items.len())
+  }
+  print(old[0].items.len())
+
+  var turns = 0
+  var lists: List[List[Int]] = [[], []]
+  let first = lists
+  while lists[0].len() < 3 and turns < 10 {
+    lists[0].push(turns)
+    turns += 1
+  }
+  print("{turns} {first[0].len()}")
+
+  print(filled([["first {1}"], []]))
+}

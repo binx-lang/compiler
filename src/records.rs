@@ -65,6 +65,7 @@ pub fn lower(
         orig: prog.funcs.clone(),
         syms: HashMap::new(),
         can: HashMap::new(),
+        found: Vec::new(),
         made: HashMap::new(),
         new_funcs: Vec::new(),
         changed: false,
@@ -118,6 +119,8 @@ struct Lower<'a> {
     syms: HashMap<String, usize>,
     /// (function, parameter) -> can that `Bytes` parameter take a view?
     can: HashMap<(usize, usize), bool>,
+    /// Those that can, in the order they were found.
+    found: Vec<(usize, usize)>,
     /// (function, parameter) -> the name of its copy that takes a view.
     made: HashMap<(usize, usize), String>,
     new_funcs: Vec<Func>,
@@ -697,6 +700,7 @@ impl Lower<'_> {
         }
         // Recursion: assume yes while looking.
         self.can.insert((fi, pi), true);
+        let since = self.found.len();
         let (body, name) = (f.body.clone(), f.params[pi].name.clone());
         let others = f
             .params
@@ -705,6 +709,15 @@ impl Lower<'_> {
             .all(|(j, p)| j == pi || p.name != name);
         let ok = others && self.block_ok(&body, &name);
         self.can.insert((fi, pi), ok);
+        if ok {
+            self.found.push((fi, pi));
+        } else {
+            // What was found since may rest on that wrong guess: look again
+            // when somebody asks.
+            for f in self.found.split_off(since) {
+                self.can.remove(&f);
+            }
+        }
         ok
     }
 

@@ -2143,6 +2143,7 @@ static int64_t connect_to(const BxStr *host, int64_t port, int only_public) {
         return -1;
     }
     bx_fd_register(fd);
+    bx_fd_outside(fd, h, port);
     if (i + 1 < naddrs) pending_put(fd, addrs, lens, i + 1, naddrs);
     return bx_fd_opened(bx_fd_handle(fd));
 }
@@ -2222,11 +2223,14 @@ static int64_t raw_connected(int64_t fd, const BxStr *host, int64_t port) {
         return -2;
     }
     // This address refused or can't be reached: the next one, if any.
-    if (next_address(fd, &e)) return raw_connected(fd, host, port);
     char h[256];
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
     memcpy(h, host->data, n);
     h[n] = 0;
+    if (next_address(fd, &e)) {
+        bx_fd_outside(fd, h, port); // a new socket, to the same server
+        return raw_connected(fd, host, port);
+    }
     net_err(h, port, connect_reason(e));
     return -1;
 }

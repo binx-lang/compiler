@@ -1456,6 +1456,15 @@ pub struct Options<'a> {
     pub one_piece: bool,
 }
 
+impl Options<'_> {
+    /// Does an overflow stop the program in this function? The standard
+    /// library always checks; `--unchecked` and `@unchecked(overflow)` don't.
+    fn checks(&self, f: &Func) -> bool {
+        self.std_modules.contains(&f.module.as_str())
+            || !(self.unchecked || f.unchecked("overflow"))
+    }
+}
+
 /// Parameters that get the same whole-number literal at every call, as
 /// (function symbol, parameter index) -> value. Compute functions use the
 /// value itself, so LLVM can fold it in, as C and Rust do once they inline:
@@ -1553,7 +1562,7 @@ fn constant_params(prog: &Program, chk: &Checked, lists: bool) -> HashMap<(Strin
 /// `for n in 0..3000000` gets `n < 2^22`. Functions that can be called in
 /// ways not written as calls (passed as values, methods, named arguments)
 /// get 64. Bits only grow, from 0, until no call needs more.
-fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
+fn param_bits(prog: &Program, chk: &Checked, opt: &Options) -> HashMap<(String, usize), u32> {
     fn calls(e: &Expr, chk: &Checked, out: &mut Vec<Expr>, opaque: &mut HashSet<String>) {
         if let Some(sym) = &chk.fnrefs[e.id] {
             opaque.insert(sym.clone());
@@ -1613,7 +1622,7 @@ fn param_bits(prog: &Program, chk: &Checked) -> HashMap<(String, usize), u32> {
     for _ in 0..64 * bits.len() + 2 {
         let mut changed = false;
         for (f, calls) in &sites {
-            let proofs = !f.unchecked("overflow"); // it may wrap: see `func`
+            let proofs = opt.checks(f); // else it may wrap: see `func`
             let env = value_bits(f, &bits, proofs);
             for c in calls {
                 let (ExprKind::Call { args, .. }, Some(Callee::Func { sym, .. })) =
@@ -1664,6 +1673,21 @@ struct SafeIndex {
     /// and the read's width. `list` is then the variable holding the
     /// record's size, which the index plus `width - 1` must stay below.
     guard: Option<(usize, i64)>,
+}
+
+/// Does `e` read a variable for which `is` says true?
+fn reads_any(e: &Expr, is: &dyn Fn(&str) -> bool) -> bool {
+    if let ExprKind::Var(n) = &e.kind {
+        return is(n);
+    }
+    let found = std::cell::Cell::new(false);
+    crate::ast::each_child(
+        e,
+        &mut |x| found.set(found.get() || reads_any(x, is)),
+        // Code in blocks (an `if` as a value) is never part of an index.
+        &mut |_| found.set(true),
+    );
+    found.get()
 }
 
 /// The indexes of `body` (the body of `for var in a..b`) that `range_loop`
@@ -1828,12 +1852,17 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
         if sc.pushed.contains(&list) || sc.changed.contains(&list) || list == var {
             continue;
         }
-        // The loop's own lets this index can see: bound once, with `let`.
-        let lets: HashMap<String, Expr> = sc.lets[..seen]
-            .iter()
-            .filter(|(n, _)| sc.bound.get(n) == Some(&1))
-            .cloned()
-            .collect();
+        // The loop's own lets this index can see: bound once, with `let`. One
+        // that uses a name from outside that the loop declares later
+        // (`let a = i + k` and then `let k = 0`) can't be written out: the
+        // name means something else by then.
+        let mut lets: HashMap<String, Expr> = HashMap::new();
+        for (n, v) in &sc.lets[..seen] {
+            let later = |x: &str| sc.bound.contains_key(x) && !lets.contains_key(x);
+            if sc.bound.get(n) == Some(&1) && !reads_any(v, &later) {
+                lets.insert(n.clone(), v.clone());
+            }
+        }
         let mut ops = Vec::new();
         let Some(moves) = affine(&index, var, &sc.changed, &lets, &mut ops, 0) else {
             continue;
@@ -2093,11 +2122,13 @@ fn loop_facts(chk: &Checked, var: &str, body: &Block) -> (Vec<BoundedIndex>, Vec
         Bound::Name(m) => !sc.resized.contains(m) && !sc.declared.contains(m) && m != var,
     };
     let mut all = sc.indexes;
+    all.retain(|(_, max, _)| max.iter().all(fixed));
     for (list, x, id) in sc.var_indexes {
         // `xs[k]`, where the loop only sets `k = ... & mask`: k is at most
         // its first value or `mask`.
         if let (Some(ms), false) = (sc.masked.get(&x), sc.unmasked.contains(&x)) {
-            if !sc.declared.contains(&x) && x != var {
+            if !sc.declared.contains(&x) && x != var && ms.iter().all(fixed) {
+                // The loop changes `x`, but its first value is what counts.
                 let mut max = ms.clone();
                 max.push(Bound::Name(x.clone()));
                 all.push((list, max, id));
@@ -2108,13 +2139,6 @@ fn loop_facts(chk: &Checked, var: &str, body: &Block) -> (Vec<BoundedIndex>, Vec
         .into_iter()
         .filter(|(l, _, _)| !sc.resized.contains(l) && !sc.declared.contains(l) && l != var)
         .map(|(list, max, id)| BoundedIndex { list, max, id })
-        .filter(|b| {
-            b.max.iter().enumerate().all(|(i, x)| {
-                // The last bound of a masked index is the variable itself:
-                // the loop changes it, but its first value is what counts.
-                fixed(x) || (i + 1 == b.max.len() && matches!(x, Bound::Name(_)))
-            })
-        })
         .collect();
     let counters = sc
         .counters
@@ -2461,7 +2485,8 @@ fn value_bits(
                         expr_bits(step, &env, checked),
                         expr_bits(bound, &env, checked),
                     );
-                    if bv < 64 && bs < 64 && bb < 64 {
+                    // (A square that wraps can be below any bound.)
+                    if bv < 64 && bs < 64 && bb < 64 && (checked || !square) {
                         let below = if *square { bb.div_ceil(2) } else { bb };
                         below.max(bs) + 1
                     } else {
@@ -2657,7 +2682,7 @@ pub fn generate(
 ) -> Vec<String> {
     let rec = recursive(prog, chk, set);
     let consts = constant_params(prog, chk, false);
-    let pbits = param_bits(prog, chk);
+    let pbits = param_bits(prog, chk, opt);
     let list_lens = constant_params(prog, chk, true);
     // Taken from the whole functions, so it covers their outlined loops
     // too (an outlined loop's expressions keep their ids).
@@ -2678,7 +2703,7 @@ pub fn generate(
         let std = opt.std_modules.contains(&f.module.as_str());
         // `@unchecked(overflow)` / `@unchecked(bounds)` turn off one kind
         // of check in this function only.
-        let checks = std || !(opt.unchecked || f.unchecked("overflow"));
+        let checks = opt.checks(f);
         let bounds = std || !(opt.unchecked || f.unchecked("bounds"));
         let mut g = Fg {
             chk,
@@ -3450,12 +3475,10 @@ impl Fg<'_> {
     fn func(&mut self, f: &Func, recursive: bool) -> String {
         let (params, ret) = signature(f).expect("compute function");
         self.ret = ret;
-        // `--unchecked` promises that the program doesn't overflow, as C
-        // does: so the range proofs hold there too (k-mers: 0.37 s ->
-        // 0.27 s). If it does overflow, results are unspecified.
-        // `@unchecked(overflow)` promises the opposite: that it may wrap
-        // (a hash), so there only what can't wrap is known to be small.
-        self.proofs = !f.unchecked("overflow");
+        // Without the checks a number may wrap around (a hash), and the docs
+        // promise that it does: so there only what can't wrap is known to
+        // be small.
+        self.proofs = self.checks;
         self.bits = value_bits(f, self.pbits, self.proofs);
         self.scopes.push(HashMap::new());
         let sig: Vec<String> = if self.env.is_some() {

@@ -55,6 +55,7 @@
 #include <sys/un.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #endif
 
 #define INITIAL_STACK 256
@@ -936,6 +937,10 @@ typedef struct {
     // was at the last look (pace_look). And whether it must give its room to another.
     _Atomic int64_t pace, came, seen, seen_at;
     _Atomic int gives;
+    // A connection that this program made: which server it leads to (`outside`; 0
+    // for a visitor's), and since when somebody waits for it. For binx top.
+    _Atomic uint32_t leads_to;
+    _Atomic int64_t asked;
 } FdSlot;
 #define LATE_NOW ((int64_t)-1)
 #define LATE ((int64_t)-2)
@@ -1429,6 +1434,28 @@ void bx_http_enforce(void) {
     }
 }
 
+// The servers this program connected to, by name, for binx top. Only added to, so
+// that it can be read without a lock. From the last place on, they share a name: a
+// program that calls addresses from outside would never stop adding.
+enum { OUTSIDE = 255 };
+static char *_Atomic outside[OUTSIDE + 1];
+static bx_lock_t outside_lock;
+
+// The connection on descriptor `fd` leads to `name`; `port` 0 when there's none.
+void bx_fd_outside(int64_t fd, const char *name, int64_t port) {
+    if (fd < 0 || fd >= nfds) return;
+    char full[300];
+    if (port) snprintf(full, sizeof full, "%.250s:%lld", name, (long long)port);
+    else snprintf(full, sizeof full, "%s", name);
+    bx_lock(&outside_lock);
+    uint32_t i = 1;
+    for (char *had; i < OUTSIDE && (had = atomic_load(&outside[i])) && strcmp(had, full); i++) {}
+    if (!atomic_load(&outside[i])) atomic_store(&outside[i], strdup(i < OUTSIDE ? full : "other servers"));
+    bx_unlock(&outside_lock);
+    if (!atomic_load(&outside[i])) bx_fatal("out of memory");
+    atomic_store(&fds[fd].leads_to, i);
+}
+
 // Before closing a socket: wake every process waiting on it now (its
 // handle is already closed, so it retries, finds that, and gives up: a
 // process waiting in accept() on a listener another closed gets none),
@@ -1577,6 +1604,7 @@ void bx_http_drop(int64_t h, int64_t which, int64_t parts) {
 
 void bx_fd_forget(int64_t fd) {
     if (fd < 0 || fd >= nfds) return;
+    if (RELAXED(fds[fd].leads_to)) atomic_store(&fds[fd].leads_to, 0);
     if (atomic_load_explicit(&bx_ws_any, memory_order_relaxed)) bx_ws_forget(fd);
     atomic_store(&fds[fd].patience, 0);
     limit_end(&fds[fd]); // first: goes_on may be setting the others
@@ -1791,6 +1819,7 @@ int64_t bx_fd_wait(int64_t fd, int64_t dir) {
     BxProc *p = bx_current();
     int bit = 1 << dir;
     if (__builtin_expect(RELAXED(s->patience) != 0, 0)) patience_begin(s, p, dir); // before anybody can see it waiting
+    if (RELAXED(s->leads_to)) atomic_store_explicit(&s->asked, bx_time_now_ms(), memory_order_relaxed);
     if (__builtin_expect(p->prio == PRIO_HIGH, 0) && lookout_on() && !watch_in(uq, s, fd, bit << URGENT_BITS)) return 0;
     if (!watch_in(gkq, s, fd, bit)) return 0;
     add_io(1);
@@ -6542,18 +6571,21 @@ static int64_t top_started_ms;
 
 static int64_t top_rss(void) {
 #ifdef __APPLE__
-    struct mach_task_basic_info info;
-    mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &n) == KERN_SUCCESS)
-        return (int64_t)info.resident_size;
+    // Also what macOS has compressed: memory that nobody touches for a while.
+    task_vm_info_data_t info;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &n) == KERN_SUCCESS)
+        return (int64_t)info.phys_footprint;
     return 0;
 #else
-    FILE *f = fopen("/proc/self/statm", "r");
+    FILE *f = fopen("/proc/self/status", "r");
     if (!f) return 0;
-    long size = 0, rss = 0;
-    int ok = fscanf(f, "%ld %ld", &size, &rss) == 2;
+    char line[256];
+    long kb, all = 0; // in memory, and swapped out
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "VmRSS: %ld", &kb) == 1 || sscanf(line, "VmSwap: %ld", &kb) == 1) all += kb;
     fclose(f);
-    return ok ? (int64_t)rss * sysconf(_SC_PAGESIZE) : 0;
+    return (int64_t)all * 1024;
 #endif
 }
 
@@ -6596,6 +6628,47 @@ typedef struct {
 static const char *top_fn_name(uint32_t fn) {
     const FrameInfo *f = fn ? frame_find(fn_of_bits((uint64_t)fn << BX_SERIAL_BITS) + 1) : NULL;
     return f ? f->name : "?";
+}
+
+// The process that waits on this socket, and since when. Its memory is never given
+// back to the system, so what has ended meanwhile only gives a serial of 0.
+static BxProc *top_waits(FdSlot *s, int64_t now, int64_t *ms) {
+    if (!RELAXED(s->leads_to)) return NULL;
+    BxProc *p = atomic_load(&s->waiter[0]);
+    if (!p) p = atomic_load(&s->waiter[1]);
+    int64_t since = now - RELAXED(s->asked);
+    *ms = since > 0 ? since : 0;
+    return p;
+}
+
+// The servers that somebody waits for, with the process that waits longest.
+static void top_outside(TopBuf *b, int64_t now) {
+    struct {
+        int64_t n, ms;
+        uint64_t serial;
+    } to[OUTSIDE + 1] = {{0, 0, 0}};
+    int64_t hi = sim_on ? -1 : atomic_load(&fd_hi), ms;
+    for (int64_t fd = 0; fd <= hi; fd++) {
+        BxProc *p = top_waits(&fds[fd], now, &ms);
+        uint64_t serial = p ? __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE) : 0;
+        uint32_t i = RELAXED(fds[fd].leads_to);
+        if (!serial || !i) continue;
+        if (!to[i].n++ || ms > to[i].ms) {
+            to[i].ms = ms;
+            to[i].serial = serial;
+        }
+    }
+    for (int i = 1; i <= OUTSIDE; i++) {
+        if (!to[i].n) continue;
+        const char *name = atomic_load(&outside[i]);
+        const char *fn = to[i].serial == PEEK(main_proc->serial) ? "main" : top_fn_name((uint32_t)(to[i].serial >> BX_SERIAL_BITS));
+        top_printf(b, "out\t");
+        top_field(b, name, strlen(name));
+        top_printf(b, "\t%lld\t%lld\t%lld\t", (long long)to[i].n, (long long)to[i].ms,
+                   (long long)(to[i].serial & BX_SERIAL_COUNT));
+        top_field(b, fn, strlen(fn));
+        top_put(b, "\n", 1);
+    }
 }
 
 static void top_line(TopBuf *b, const TopLook *l, const TopProc *t) {
@@ -6699,7 +6772,9 @@ typedef struct {
     int64_t at, rss, held, procs, started, crashed, stopped;
     TopFn fns[TOP_PAST_FNS];
     int nfns;
+    uint32_t answers[BX_ANSWER_TIMES];
 } TopPast;
+static void answers_now(uint32_t *n);
 static TopPast *top_past; // a ring, used by top_loop's thread alone
 static int64_t top_npast;
 
@@ -6711,9 +6786,82 @@ static void top_remember(TopLook *l) {
     Counts c = counts_now();
     *t = (TopPast){.at = steady_ns() / 1000000, .rss = top_rss(), .held = l->mem, .procs = l->n,
                    .started = c.started, .crashed = c.crashed, .stopped = c.stopped};
+    answers_now(t->answers);
     int n = top_sort(l);
     t->nfns = n < TOP_PAST_FNS ? n : TOP_PAST_FNS;
     memcpy(t->fns, l->fns, (size_t)t->nfns * sizeof t->fns[0]);
+}
+
+// How long a web server's function took for its answers, for binx top. Each worker
+// counts its own, so it costs two looks at a clock and nothing is shared. On ARM
+// that's the processor's counter, the same on every core: asking the system for the
+// time took most of what this cost.
+#ifdef __aarch64__
+static int64_t answer_clock(void) { return (int64_t)ticks(); }
+
+static uint64_t answer_ns(int64_t took) {
+    uint64_t each_second;
+    __asm__("mrs %0, cntfrq_el0" : "=r"(each_second));
+    return took < 0 ? 0 : (uint64_t)((double)took * (1e9 / (double)each_second));
+}
+#else
+static int64_t answer_clock(void) { return steady_ns(); }
+static uint64_t answer_ns(int64_t ns) { return ns < 0 ? 0 : (uint64_t)ns; }
+#endif
+
+// 0: nobody counts.
+int64_t bx_http_began(void) { return bx_opt_top && !sim_on ? answer_clock() : 0; }
+
+void bx_http_answered(int64_t began) {
+    if (!began) return;
+    uint64_t ns = answer_ns(answer_clock() - began);
+    if (ns < 128) ns = 128;
+    int e = 63 - __builtin_clzll(ns), i = (e - 7) * 8 + (int)(ns >> (e - 3) & 7);
+    if (i >= BX_ANSWER_TIMES) i = BX_ANSWER_TIMES - 1;
+    _Atomic uint32_t *n = &bx_tls_worker->answers[i];
+    atomic_store_explicit(n, RELAXED(*n) + 1, memory_order_relaxed);
+}
+
+static void answers_now(uint32_t *n) {
+    memset(n, 0, BX_ANSWER_TIMES * sizeof *n);
+    for (int k = 0; k < nworkers; k++)
+        for (int i = 0; i < BX_ANSWER_TIMES; i++) n[i] += RELAXED(workers[k].answers[i]);
+}
+
+// The most that a time counted at `i` can be.
+static int64_t answer_time(int i) { return (int64_t)(9 + i % 8) << (i / 8 + 4); }
+
+// One line for the answers since `then` (NULL: since the start), `ms` ago.
+static void top_answers(TopBuf *b, const uint32_t *now, const uint32_t *then, int64_t ms) {
+    int64_t all = 0, most = 0, upto = 0, at[3] = {0, 0, 0};
+    static const int of[3] = {50, 95, 99};
+    for (int i = 0; i < BX_ANSWER_TIMES; i++) {
+        uint32_t n = now[i] - (then ? then[i] : 0);
+        all += n;
+        if (n) most = answer_time(i);
+    }
+    if (!all) return;
+    for (int i = 0, k = 0; i < BX_ANSWER_TIMES && k < 3; i++) {
+        upto += (uint32_t)(now[i] - (then ? then[i] : 0));
+        while (k < 3 && upto * 100 >= all * of[k]) at[k++] = answer_time(i);
+    }
+    top_printf(b, "answers\t%lld\t%lld\t%lld\t%lld\t%lld\t%lld\n", (long long)ms, (long long)all, (long long)at[0],
+               (long long)at[1], (long long)at[2], (long long)most);
+}
+
+// Those of the last minute, and of all the time that is remembered.
+static void top_tell_answers(TopBuf *b, int64_t now) {
+    uint32_t n[BX_ANSWER_TIMES];
+    answers_now(n);
+    int64_t held = top_npast < TOP_PAST ? top_npast : TOP_PAST;
+    const TopPast *minute = NULL, *first = held ? &top_past[(top_npast - held) % TOP_PAST] : NULL;
+    for (int64_t i = 0; i < held; i++) {
+        const TopPast *t = &top_past[(top_npast - held + i) % TOP_PAST];
+        if (now - t->at >= 60000) minute = t;
+    }
+    if (minute && minute != first) top_answers(b, n, minute->answers, now - minute->at);
+    if (first && top_npast > TOP_PAST) top_answers(b, n, first->answers, now - first->at);
+    else top_answers(b, n, NULL, now - top_started_ms);
 }
 
 static void top_tell_past(TopBuf *b, int64_t now) {
@@ -6769,6 +6917,8 @@ static void top_names(TopBuf *b, TopLook *l) {
         for (Name *e = names[i]; e; e = e->next) {
             BxChan *c = e->c;
             if (e->type != -1) {
+                // The standard library's own: nothing the program's writer knows.
+                if (e->len > 5 && !memcmp(e->name, "binx.", 5)) continue;
                 top_printf(b, "chan\t");
                 top_field(b, e->name, e->len);
                 // Nobody takes names_lock while holding a channel's lock.
@@ -6818,16 +6968,38 @@ typedef struct {
 #define RACY
 #endif
 
+// 16 bytes of a stack that may be given back to the system at this very moment:
+// the system copies them, or says no. (Small stacks lie in memory that stays.)
+RACY static int top_peek(const TopStand *s, uint64_t at, uint64_t to[2]) {
+    if (bx_is_small(s->lo)) {
+        to[0] = ((const volatile uint64_t *)at)[0];
+        to[1] = ((const volatile uint64_t *)at)[1];
+        return 1;
+    }
+#ifdef __APPLE__
+    mach_vm_size_t n = 0;
+    return mach_vm_read_overwrite(mach_task_self(), at, 16, (mach_vm_address_t)to, &n) == KERN_SUCCESS && n == 16;
+#else
+    int p[2];
+    if (pipe2(p, O_CLOEXEC | O_NONBLOCK)) return 0;
+    // Not write(): the thread sanitizer would look at the bytes itself.
+    int ok = syscall(SYS_write, p[1], at, 16) == 16 && read(p[0], to, 16) == 16;
+    close(p[0]);
+    close(p[1]);
+    return ok;
+#endif
+}
+
 // Reads what another core may be writing. So nothing read here is believed: a
-// pointer is followed only inside of the stack, and the stack only where
-// memory is never given back to the system.
+// pointer is followed only inside of the stack, and read with top_peek.
 RACY static void top_stand(const BxProc *p, TopStand *s) {
     const volatile BxProc *v = p;
     *s = (TopStand){v->serial, v->fp, v->lr, v->sp, v->stack_lo, v->stack_hi, v->state};
 #if defined(__x86_64__)
     s->pc = 0; // on the stack: see switch_x86_64.s
-    if (s->lo && s->sp >= (uint64_t)s->lo && s->sp + 72 <= (uint64_t)s->hi && s->sp % 8 == 0 && bx_is_small(s->lo))
-        s->pc = *(const volatile uint64_t *)(s->sp + 64);
+    uint64_t at[2];
+    if (s->lo && s->sp >= (uint64_t)s->lo && s->sp + 72 <= (uint64_t)s->hi && s->sp % 8 == 0 && top_peek(s, s->sp + 56, at))
+        s->pc = at[1];
 #endif
 }
 
@@ -6839,7 +7011,8 @@ RACY static int top_walk(const TopStand *s, const char *names[TOP_DEEP]) {
         const FrameInfo *in = frame_find(pc);
         if (in) names[n++] = in->name;
         if (f < (uint64_t)s->lo || f + 16 > (uint64_t)s->hi || f % 8) break;
-        const volatile uint64_t *at = (const volatile uint64_t *)f;
+        uint64_t at[2];
+        if (!top_peek(s, f, at)) break;
         uint64_t up = at[0];
         pc = at[1];
         if (up && up <= f) break; // frames only go up
@@ -6861,7 +7034,7 @@ static void top_one(TopBuf *b, TopLook *l, uint64_t id) {
         if ((a.serial & BX_SERIAL_COUNT) != id) return; // it ended
         if (!top_see(one.p, &t)) continue;
         int n = 0;
-        if (a.state != ST_RUNNING && a.lo && bx_is_small(a.lo)) n = top_walk(&a, names);
+        if (a.state != ST_RUNNING && a.lo) n = top_walk(&a, names);
         top_stand(one.p, &z);
         if (a.serial != z.serial || a.fp != z.fp || a.pc != z.pc || a.sp != z.sp || a.lo != z.lo || a.state != z.state) continue;
         top_printf(b, "one\t");
@@ -6870,6 +7043,16 @@ static void top_one(TopBuf *b, TopLook *l, uint64_t id) {
             top_printf(b, "in\t");
             top_field(b, names[i], strlen(names[i]));
             top_put(b, "\n", 1);
+        }
+        int64_t hi = atomic_load(&fd_hi), now = bx_time_now_ms(), ms;
+        for (int64_t fd = 0; fd <= hi; fd++) {
+            uint32_t to = RELAXED(fds[fd].leads_to);
+            if (!to || top_waits(&fds[fd], now, &ms) != one.p) continue;
+            const char *name = atomic_load(&outside[to]);
+            top_printf(b, "at\t");
+            top_field(b, name, strlen(name));
+            top_printf(b, "\t%lld\n", (long long)ms);
+            break;
         }
         return;
     }
@@ -6905,7 +7088,9 @@ static void top_snapshot(TopBuf *b, TopLook *l, int all, uint64_t id) {
     }
     if (id) top_one(b, l, id);
     bx_doors_tell(top_door, b);
+    top_outside(b, bx_time_now_ms());
     top_tell_past(b, now);
+    top_tell_answers(b, now);
     top_tell_crashes(b, now);
     top_printf(b, "end\n");
     for (size_t i = 0; i < l->nnamed; i++) free(l->named[i].name);

@@ -1,0 +1,20 @@
+// `bytes[i] += 1` past 255 came out as 0: nothing checked that it fits.
+fn count(all: List[Byte], n: Int) -> List[Byte] {
+  var bytes = all
+  for i in 0..n {
+    bytes[i % 2] = bytes[i % 2] + 1
+  }
+  bytes
+}
+
+fn main() {
+  var bytes = "az".to_bytes().to_list()
+  bytes[1] += 5
+  bytes[0] -= 97
+  print("{bytes[0]} {bytes[1]}")
+  let more = count(bytes, 20)
+  print("{more[0]} {more[1]}")
+  bytes[1] = 255
+  bytes[1] += 1
+  print("{bytes[0]} {bytes[1]}")
+}

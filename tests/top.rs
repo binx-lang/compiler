@@ -65,6 +65,9 @@ fn main() {
   let mail: Channel[String] = channel_named("mailer")
   mail.send("a")
   mail.send("b")
+  // As the standard library names its own: binx top leaves those out.
+  let idle: Channel[Int] = channel_named("binx.http.idle:http://laval.example")
+  idle.send(1)
   let l = spawn listener(channel())
   let _ = process.register(l, "listener")
   for i in 0..5 {
@@ -143,6 +146,7 @@ fn with_top_shows_the_processes() {
             .any(|l| l.starts_with("mailer") && l.split_whitespace().nth(1) == Some("2")),
         "{t}"
     );
+    assert!(!t.contains("binx.http"), "{t}");
 
     // A viewer that hangs up at once, again and again, doesn't stop it.
     for _ in 0..20 {
@@ -191,9 +195,10 @@ fn without_it_there_is_no_socket() {
 #[test]
 fn a_program_that_ends_removes_its_socket() {
     let d = dir("ends");
+    // Long enough for a machine that pauses for half a second.
     fs::write(
         d.join("app.bx"),
-        "import time\n\nfn main() {\n  time.sleep(300)\n  print(\"done\")\n}\n",
+        "import time\n\nfn main() {\n  time.sleep(3_000)\n  print(\"done\")\n}\n",
     )
     .unwrap();
     let o = binx(&d, &["build", "--with-top", "app.bx", "-o", "app"]);
@@ -699,6 +704,281 @@ fn main() -> ! {
     drop(visitor);
     wait_for(&format!("web server, port {web} 0 4 4 0"));
     wait_for(&format!("server, port {other} 0 100 2 1"));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A request that waits for a slow server, inside of a web server: that's where one looks
+/// at night. Its stack has grown, so it isn't where small ones are.
+#[test]
+fn looks_inside_a_request_that_waits() {
+    let d = dir("inside");
+    fs::write(
+        d.join("app.bx"),
+        r#"import http
+import os
+
+fn ask_the_bank(port: String) -> String! {
+  let res = http.get("http://127.0.0.1:{port}/pay")
+  res.body
+}
+
+fn checkout(req: http.Request) -> http.Response! {
+  http.text(ask_the_bank(os.args()[1]) + req.path)
+}
+
+fn main() -> ! {
+  http.routes().get('/pay', checkout).serve(os.args()[0].to_int() ?? 0)
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let bank = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bank_port = bank.local_addr().unwrap().port();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let run = Running(
+        Command::new(d.join("app"))
+            .args([port.to_string(), bank_port.to_string()])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut c = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(e) => assert!(Instant::now() < deadline, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    write!(c, "GET /pay HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let _asked = bank.accept().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+
+    let pid = run.0.id();
+    let t = snapshot(&d, pid);
+    let line = t
+        .lines()
+        .find(|l| l.starts_with(&format!("127.0.0.1:{bank_port} ")))
+        .expect(&t);
+    let id = line.split_whitespace().nth(4).unwrap();
+    let o = binx(&d, &["top", "--once", &pid.to_string(), "--process", id]);
+    let one = text(&o);
+    assert!(one.contains("IT'S IN"), "{one}");
+    assert!(
+        one.contains(&format!("(waits for 127.0.0.1:{bank_port}, ")),
+        "{one}"
+    );
+    // Which function of the program asked, and for whom.
+    let at = |name: &str| one.lines().position(|l| l.contains(name)).expect(&one);
+    assert!(
+        at("ask_the_bank") < at("checkout") && at("checkout") < at("serve_conn"),
+        "{one}"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn says_how_it_is_used() {
+    for ask in ["--help", "-h"] {
+        let o = binx(Path::new("."), &["top", ask]);
+        assert!(o.status.success(), "{}", text(&o));
+        let t = text(&o);
+        for want in ["binx top PID", "--process ID", "--once", "--all", "--json"] {
+            assert!(t.contains(want), "{want} missing: {t}");
+        }
+    }
+}
+
+/// How long a web server takes for its answers: most of them, and the slow ones that
+/// an average would hide.
+#[test]
+fn shows_how_long_answers_take() {
+    let d = dir("answers");
+    fs::write(
+        d.join("app.bx"),
+        r#"import http
+import os
+import time
+
+fn route(req: http.Request) -> http.Response {
+  if req.path == "/slow" {
+    time.sleep(300)
+  }
+  http.text("ok")
+}
+
+fn main() -> ! {
+  http.serve(os.args()[0].to_int() ?? 0, route)
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let run = Running(
+        Command::new(d.join("app"))
+            .arg(port.to_string())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut c = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(e) => assert!(Instant::now() < deadline, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // 3 of 100 are slow: 95 of 100 aren't, and 99 of 100 are.
+    use std::io::{Read, Write};
+    for i in 0..100 {
+        let path = if i % 40 == 7 { "/slow" } else { "/" };
+        write!(c, "GET {path} HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+        let mut got = Vec::new();
+        let mut part = [0; 512];
+        while !got.ends_with(b"\r\n\r\nok") {
+            let n = c.read(&mut part).unwrap();
+            assert!(n > 0, "closed");
+            got.extend_from_slice(&part[..n]);
+        }
+    }
+    let o = binx(&d, &["top", "--json", &run.0.id().to_string()]);
+    let j = text(&o);
+    let of = |name: &str| -> f64 {
+        let at = j.find(&format!("\"{name}\": ")).expect(&j) + name.len() + 4;
+        let end = j[at..].find([',', '}']).unwrap();
+        j[at..at + end].parse().unwrap()
+    };
+    assert!(j.contains("\"answers\": [{\"last_ms\": "), "{j}");
+    assert_eq!(of("count"), 100.0, "{j}");
+    assert!(of("p50_ns") < 100e6 && of("p95_ns") < 290e6, "{j}");
+    assert!((300e6..2e9).contains(&of("p99_ns")), "{j}");
+    assert!(of("slowest_ns") >= of("p99_ns"), "{j}");
+    let t = snapshot(&d, run.0.id());
+    assert!(t.contains("\nANSWERS "), "{t}");
+    assert!(t.contains("\nsince the start  "), "{t}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Which server outside processes wait for, how many, and for how long. A visitor of
+/// this program isn't one: an address is personal data.
+#[test]
+fn shows_the_servers_that_processes_wait_for() {
+    let d = dir("outside");
+    fs::write(
+        d.join("app.bx"),
+        r#"import net
+import os
+
+fn ask(port: Int) -> ! {
+  let c = net.connect("localhost", port)?
+  c.write("how much?")
+  print(c.read() ?? "gone")
+}
+
+fn asks(port: Int) {
+  ask(port) catch e { print(e.message) }
+}
+
+fn ask_file(path: String) -> ! {
+  let c = net.connect_unix(path, 1_000)?
+  print(c.read() ?? "gone")
+}
+
+fn asks_file(path: String) {
+  ask_file(path) catch e { print(e.message) }
+}
+
+fn hear(c: net.Conn) {
+  print(c.read() ?? "gone")
+}
+
+fn main() -> ! {
+  let port = os.args()[0].to_int() ?? 0
+  spawn asks(port)
+  spawn asks(port)
+  spawn asks_file(os.args()[2])
+  let l = net.listen(os.args()[1].to_int() ?? 0) ?? panic("no port")
+  l.serve(hear, net.Limits())
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    // It answers nobody. Only on 127.0.0.1: "localhost" is often ::1 first, so the
+    // name has to come along to the next address.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let own = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let path = std::env::temp_dir().join(format!("binx-top-out-{}", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let _file = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let run = Running(
+        Command::new(d.join("app"))
+            .args([&port.to_string(), &own.to_string()])
+            .arg(&path)
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = run.0.id();
+    let two: Vec<_> = (0..2).map(|_| server.accept().unwrap().0).collect();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let _visitor = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", own)) {
+            Ok(c) => break c,
+            Err(e) => assert!(Instant::now() < deadline, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::thread::sleep(Duration::from_millis(1_500));
+
+    let t = snapshot(&d, pid);
+    let part: Vec<&str> = t
+        .lines()
+        .skip_while(|l| !l.starts_with("WAITING FOR A SERVER"))
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .collect();
+    assert_eq!(part.len(), 2, "{t}");
+    let line = part.iter().find(|l| l.contains("localhost")).expect(&t);
+    let words: Vec<&str> = line.split_whitespace().collect();
+    assert_eq!(words[..2], [&format!("localhost:{port}"), "2"], "{t}");
+    let longest: f64 = words[2].parse().unwrap();
+    assert!((1.4..60.0).contains(&longest) && words[3] == "s", "{line}");
+    assert_eq!(words[5], "(asks)", "{t}");
+
+    // That process says the same of itself.
+    let o = binx(
+        &d,
+        &["top", "--once", &pid.to_string(), "--process", words[4]],
+    );
+    let one = text(&o);
+    let waits = format!("(waits for localhost:{port}, ");
+    assert!(one.contains(&waits), "{one}");
+
+    // Answered: nobody waits there any more.
+    drop(two);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while snapshot(&d, pid).contains("localhost") {
+        assert!(Instant::now() < deadline, "somebody still waits");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = fs::remove_file(&path);
     let _ = fs::remove_dir_all(&d);
 }
 

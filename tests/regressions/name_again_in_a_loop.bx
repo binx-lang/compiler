@@ -1,0 +1,27 @@
+// `let a = i + k`, and then a new `k` in the loop: the check before the loop
+// worked `a` out with the new one, and nothing checked `xs[a + k]`.
+fn read(xs: List[Int], n: Int, k: Int) -> Int {
+  var sum = 0
+  for i in 0..n {
+    let a = i + k
+    let k = 0
+    sum += xs[a + k]
+  }
+  sum
+}
+
+fn main() {
+  var near: List[List[Int]] = []
+  for i in 0..16 {
+    near.push([4_242, 4_242, 4_242, 4_242])
+    near.push([i, 0, 0, 0])
+  }
+  var found = 0
+  for k in 4..40 {
+    let s = read(near[9], 4, k)
+    if s >= 4_242 and s < 20_000 {
+      found += 1
+    }
+  }
+  print("sums made of another list's numbers: {found}")
+}

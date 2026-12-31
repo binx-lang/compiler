@@ -147,6 +147,7 @@ int64_t bx_unix_connect(const BxStr *path) {
         return because(FAILED, strerror(e));
     }
     bx_fd_register(fd);
+    bx_fd_outside(fd, full, 0);
     return bx_fd_opened(bx_fd_handle(fd));
 }
 

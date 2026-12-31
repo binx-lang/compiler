@@ -1,0 +1,24 @@
+// Two functions that call each other with a record of `records(n)`, and only one
+// can take it where it is: the compiler stopped.
+fn even(rec: Bytes, n: Int) -> Int {
+  if n == 0 {
+    return rec.byte(0)
+  }
+  odd(rec, n - 1) + rec.slice(0, 1).len()
+}
+
+fn odd(rec: Bytes, n: Int) -> Int {
+  if n == 0 {
+    return rec.byte(1)
+  }
+  even(rec, n - 1)
+}
+
+fn main() {
+  for rec in "abcdefgh".to_bytes().records(2) {
+    print(even(rec, 2))
+  }
+  for rec in "abcdefgh".to_bytes().records(2) {
+    print(odd(rec, 2))
+  }
+}

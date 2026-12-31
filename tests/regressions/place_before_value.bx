@@ -1,0 +1,70 @@
+// Which item is worked out first, and once: `xs[i] = value` used the `i` that the
+// value had changed, `rows[f()].push(g())` ran `g` first, and
+// `rows[f()].sort_by(...)` ran `f` twice.
+fn say(s: String, v: Int) -> Int {
+  print(s)
+  v
+}
+
+fn late(n: Int) -> Int {
+  var xs = List.filled(n, 0)
+  var i = 0
+  for k in 0..3 {
+    xs[i] = if k < 5 {
+      i = k + 1
+      5 + k
+    } else {
+      1
+    }
+  }
+  var sum = 0
+  for j in 0..n {
+    sum = sum * 10 + xs[j]
+  }
+  sum
+}
+
+fn main() {
+  var seats = ["free", "free", "free"]
+  var i = 0
+  seats[i] = if i == 0 {
+    i = 2
+    "Ana"
+  } else {
+    "Bob"
+  }
+  print("{seats.join(" ")} {i}")
+
+  var grid = [[1, 2], [3, 4]]
+  i = 0
+  grid[i][i] = if i == 0 {
+    i = 1
+    9
+  } else {
+    8
+  }
+  print("{grid[0][0]} {grid[1][1]}")
+
+  var prices = {"a": 1, "b": 2}
+  var key = "a"
+  prices[key] = if prices.len() == 2 {
+    key = "b"
+    10
+  } else {
+    20
+  }
+  print("{prices["a"] ?? 0} {prices["b"] ?? 0}")
+  print(late(5))
+
+  var rows = [[3, 1, 2], [9, 8, 7]]
+  rows[say("sort_with", 0)].sort_with(fn(a, b) => a < b)
+  rows[say("sort_by", 1)].sort_by(fn(x) => x)
+  rows[say("which", 0)].push(say("what", 5))
+  rows[say("which", 1)].insert(say("where", 0), say("what", 6))
+  rows[say("which", 0)].truncate(say("how many", 3))
+  let sums = {"a": 1, "b": 2}
+  var maps = [sums, sums]
+  maps[say("map", 1)].remove("{say("key", 1)}a".slice(1, 2))
+  print("{maps[0].len()} {maps[1].len()}")
+  print(rows.map(fn(g) => g.map(fn(x) => "{x}").join(" ")).join(" / "))
+}
