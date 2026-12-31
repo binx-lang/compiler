@@ -1,0 +1,37 @@
+/*
+  interface_of_nobody.bx: values with an interface in them that no type implements.
+
+  `dump`, `==` and `assert_eq` of one stopped the compiler: it looked for the
+  interface's first type.
+*/
+
+interface Life {
+  fn name(self) -> String
+}
+
+type Box {
+  city: String
+  life: Life?
+}
+
+fn text_of(b: Box) -> String {
+  match b.life {
+    some(l) -> "{b.city}: {l.name()}"
+    none -> "{b.city}: nobody"
+  }
+}
+
+fn main() {
+  let box = Box("Montreal", none)
+  dump(box)
+  dump([box])
+  assert_eq(box, Box("Montreal", none))
+  print("{box == Box("Laval", none)} {[box] == [box]}")
+
+  let ch: Channel[Box] = channel(1)
+  ch.send(box)
+  match ch.receive() {
+    some(b) -> print(text_of(b))
+    none -> print("closed")
+  }
+}

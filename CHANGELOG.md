@@ -7,6 +7,8 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 ### Repaired: what a build and a test say
 
 - **A package's `@checked` functions** aren't listed under `settings:` any more: nobody needs to act on a package that is careful. Yours still are.
+- **`dump`, `==` and `assert_eq`** of a value with an interface in it that no type of the program implements stopped the compiler with an error of its own.
+- **`http.fake` twice in a row** ([docs](docs/http-client.md)): the second could get the first one's answers, now and then.
 - **`binx test --coverage`** ([docs](docs/cli.md)) said "Coverage 100.0% is below the minimum of 100%" when one line of thousands was missing. Now it says 99.9%: 100% means every line.
 
 ### The editor helps in tests, packages and closures
