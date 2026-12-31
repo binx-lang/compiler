@@ -288,7 +288,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
             V::Int(found.map_or(-1, |i| i as i64 + from))
         }
         "bx_http_wait" => V::Unit,
-        "bx_http_waited" => V::Bool(false),
+        "bx_http_waited" | "bx_http_gives" => V::Bool(false),
         _ => return None,
     })
 }
