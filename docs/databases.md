@@ -1,6 +1,6 @@
 # Databases
 
-A query fills your own types, the values go inside the SQL without ever becoming part of it, and a misspelled column stops the build. It works the same in PostgreSQL, MySQL, MariaDB and SQLite:
+A query fills your own types, the values go inside the SQL without ever becoming part of it, and a misspelled column stops the build. It works the same in PostgreSQL, MySQL, MariaDB and SQLite, and the packages [`sqlserver`](https://github.com/binx-packages/sqlserver) and [`cassandra`](https://github.com/binx-packages/cassandra) fill your types in the same way:
 
 ```binx
 import sqlite
