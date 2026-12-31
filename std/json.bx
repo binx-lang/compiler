@@ -97,7 +97,7 @@ private fn listed(wrong: Map[String, String]) -> String {
   var out: List[String] = []
   for name in wrong.keys() {
     if out.len() == 5 {
-      let least = wrong.len() >= MOST_WRONG ? "at least " : ""
+      let least = wrong.len() >= most_wrong() ? "at least " : ""
       return "{out.join(", ")}, and {least}{wrong.len() - 5} more"
     }
     let why = wrong[name] ?? ""
@@ -271,7 +271,9 @@ private fn is_number(text: String) -> Bool {
 }
 
 // The most mistakes that an answer names.
-let MOST_WRONG = 100
+private fn most_wrong() -> Int {
+  100
+}
 
 // Finds what is wrong in JSON that didn't fill a type: only used once it
 // failed, so it can take its time.
@@ -290,7 +292,7 @@ private type JsonCheck {
 
   // Enough to tell: a list with a million wrong items isn't told item by item.
   fn enough(self) -> Bool {
-    self.broken or self.wrong.len() >= MOST_WRONG
+    self.broken or self.wrong.len() >= most_wrong()
   }
 
   // The next byte that isn't a space; 0 at the end.

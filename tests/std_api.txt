@@ -657,7 +657,6 @@ let io.PRETEND
 fn io.pretend(input: String)
 fn json.encode(value: Json) -> String
 fn json.encode_with_secrets(value: Json) -> String
-let json.MOST_WRONG
 fn math.has_multiply_add() -> Bool
 fn math.pi() -> Float
 fn math.tau() -> Float
