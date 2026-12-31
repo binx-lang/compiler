@@ -113,3 +113,31 @@ fn a_long_line_is_read_once() {
     }
     std::fs::remove_dir_all(&d).unwrap();
 }
+
+/// A type's methods in the help: `read[T]` is there as `read`, once, however
+/// many copies the program made of it; a private one isn't.
+#[test]
+fn help_lists_generic_methods() {
+    let d = std::env::temp_dir().join(format!("binx-generic-help-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let kept = "type Kept {\n  note: String\n\n  fn plain(self) -> String { self.note }\n\n  \
+                fn read[T](self, other: T) -> T { self.hidden(other) }\n\n  \
+                private fn hidden[T](self, other: T) -> T { other }\n}\n\n";
+    for (call, help) in [
+        ("k.zzz()", "Kept's methods: plain, read; its fields: note\n"),
+        ("k.raed(1)", "did you mean `read`?"),
+    ] {
+        let text = format!(
+            "{kept}fn main() {{\n  let k = Kept(\"a\")\n  print(k.read(5))\n  print(k.read(\"b\"))\n  print({call})\n}}\n"
+        );
+        std::fs::write(d.join("kept.bx"), text).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["check", "kept.bx"])
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(help), "{call}: {err}");
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+}
