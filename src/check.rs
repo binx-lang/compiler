@@ -4572,8 +4572,16 @@ impl Checker {
     }
 
     /// An argument that says nothing about a `T`, but takes it from the
-    /// others: a field's default, `Leaf`, or a generic call without values.
+    /// others: a field's default, `Leaf`, a generic call without values, or
+    /// one whose values don't say it (`label("Hello")`, a `View[E]`).
     fn unsettled(&self, e: &Expr) -> bool {
+        if self.templates.is_empty() {
+            return generics::is_default(e);
+        }
+        let last = |b: &Block| match b.last().map(|s| &s.kind) {
+            Some(StmtKind::Expr(e)) => self.unsettled(e),
+            _ => false,
+        };
         let of = |m: &str, name: &str| {
             let target = self
                 .import_target(m)
@@ -4584,19 +4592,68 @@ impl Checker {
         generics::is_default(e)
             || match &e.kind {
                 ExprKind::Var(n) => self.lookup_quiet(n).is_none() && own(n),
-                ExprKind::Call { name, args, .. } => args.is_empty() && own(name),
+                ExprKind::List(items) => items.iter().all(|x| self.unsettled(x)),
+                ExprKind::If {
+                    then,
+                    els: Some(els),
+                    ..
+                } => last(then) || last(els),
+                ExprKind::Match { arms, .. } => arms.iter().any(|a| last(&a.body)),
+                ExprKind::Call { name, args, .. } => {
+                    own(name) && self.says_nothing(&qualify(&self.module, name), args)
+                }
                 ExprKind::Field { base, name, .. } => {
                     matches!(&base.kind, ExprKind::Var(m) if of(m, name))
                 }
                 ExprKind::Method {
                     recv, name, args, ..
-                } => {
-                    args.is_empty()
-                        && (matches!(&recv.kind, ExprKind::Var(m) if of(m, name))
-                            || self.template_meant(recv).is_some())
-                }
+                } => match &recv.kind {
+                    ExprKind::Var(m) if of(m, name) => {
+                        let m = self.import_target(m).expect("`of` found it");
+                        self.says_nothing(&qualify(&m, name), args)
+                    }
+                    _ => self
+                        .template_meant(recv)
+                        .is_some_and(|key| self.says_nothing(&format!("{key}${name}"), args)),
+                },
                 _ => false,
             }
+    }
+
+    /// Do the values given to the generic `key` leave out what one of its
+    /// types is? (Too many or too few values: said with the others.)
+    fn says_nothing(&self, key: &str, args: &[Arg]) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        let Some(what) = self.templates.get(key) else {
+            return false;
+        };
+        let (params, takes) = (what.params(), what.takes());
+        // (`[T, S: Store[T]]`: what `S` is may tell it.)
+        if params
+            .iter()
+            .any(|p| matches!(p.needs, Some(TypeExpr::App(..))))
+        {
+            return false;
+        }
+        let mut told: Vec<Option<Type>> = vec![None; params.len()];
+        for (i, a) in args.iter().enumerate() {
+            let ty = match &a.name {
+                Some((n, _)) => takes.iter().find(|(f, _)| f == n),
+                None => takes.get(i),
+            };
+            let Some((_, ty)) = ty else { return false };
+            if !generics::unknown(ty, params, &told) || self.unsettled(&a.value) {
+                continue;
+            }
+            for (p, t) in params.iter().zip(&mut told) {
+                if generics::unknown(ty, std::slice::from_ref(p), &[None]) {
+                    *t = Some(Type::Unit);
+                }
+            }
+        }
+        told.contains(&None)
     }
 
     /// `Page` in `Page.empty()`, or `pages.Page`: the generic type it names.
@@ -7321,7 +7378,20 @@ impl Checker {
                 let mut branches = Vec::new();
                 let item_want = self.item_want.take();
                 let num = self.item_number();
-                for it in items {
+                // Those that know what a `T` is go first, and tell the others:
+                // `[label("Hello"), button("Save", Save)]`.
+                let waits: Vec<bool> = items
+                    .iter()
+                    .map(|x| !self.copy_want.contains_key(&x.id) && self.unsettled(x))
+                    .collect();
+                let mut order: Vec<usize> = (0..items.len()).collect();
+                order.sort_by_key(|&i| waits[i]);
+                for &i in &order {
+                    let it = &items[i];
+                    if let (true, Some((t, _))) = (waits[i], branches.first()) {
+                        let t: &Type = t;
+                        self.want_copy(it, &t.clone());
+                    }
                     self.num_want = num.clone();
                     if matches!(it.kind, ExprKind::Closure { .. }) {
                         self.closure_want = item_want.clone();
@@ -7340,6 +7410,11 @@ impl Checker {
                         ).help("this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here"));
                     }
                     branches.push((t, Some(it.id)));
+                }
+                if waits.contains(&true) {
+                    let mut placed: Vec<_> = order.into_iter().zip(branches).collect();
+                    placed.sort_by_key(|(i, _)| *i);
+                    branches = placed.into_iter().map(|(_, b)| b).collect();
                 }
                 let each: Vec<Option<&Expr>> = items.iter().map(Some).collect();
                 self.numbers_agree(&each, &mut branches);

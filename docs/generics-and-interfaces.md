@@ -393,7 +393,7 @@ fn main() {
 }
 ```
 
-In a type written down (`let empty: Stack[Float]`, a parameter, a field) you say what fills the blank. In a call you don't: `Pair("Montreal", 514)` is a `Pair[String, Int]` from what it was given, and `Stack()` is a `Stack[Float]` from where it goes. When nothing tells, the compiler asks:
+In a type written down (`let empty: Stack[Float]`, a parameter, a field) you say what fills the blank. In a call you don't: `Pair("Montreal", 514)` is a `Pair[String, Int]` from what it was given, and `Stack()` is a `Stack[Float]` from where it goes. In a list, the items that know it tell the others: `[Stack([1.5]), Stack()]`. When nothing tells, the compiler asks:
 
 ```
 error: nothing here tells what `T` of `Stack[T]` is

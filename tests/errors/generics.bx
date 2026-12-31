@@ -21,6 +21,30 @@ fn main() {
   print("{x.len()}")
 }
 
+// case: nothing here tells what `T` of `none_of[T]` is
+fn none_of[T](_why: String) -> List[T] {
+  []
+}
+
+fn main() {
+  let xs = [none_of("a"), none_of("b")]
+  print("{xs.len()}")
+}
+
+// case: the items of this list have different types
+fn one_of[T](x: T) -> List[T] {
+  [x]
+}
+
+fn none_of[T](_why: String) -> List[T] {
+  []
+}
+
+fn main() {
+  let xs = [none_of("a"), one_of(1), one_of("b")]
+  print("{xs.len()}")
+}
+
 // case: argument 2 of `first_or` must be String, but this is Int
 fn first_or[T](items: List[T], fallback: T) -> T {
   items.first() ?? fallback
