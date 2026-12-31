@@ -504,3 +504,186 @@ fn messages_have_no_race_and_no_memory_error() {
         let _ = fs::remove_dir_all(&d);
     }
 }
+
+/// Processes of every kind that `binx top` can meet: they start, end, crash,
+/// go deep and come back, wait, and have names, for some seconds.
+const RESTLESS: &str = r#"import process
+import time
+
+fn deep(n: Int) -> Int {
+  if n == 0 {
+    time.sleep(1)
+    return 0
+  }
+  deep(n - 1) + 1
+}
+
+fn mover(until: Int) {
+  var n = 0
+  while time.now_ms() < until {
+    n = (n + 7) % 90
+    let _ = deep(n)
+  }
+}
+
+fn price(line: List[Int], at: Int) -> Int {
+  line[at]
+}
+
+fn child(n: Int, words: List[String], done: Channel[Int]) {
+  if n % 97 == 0 {
+    print(price([], n))
+  }
+  done.send(words.join(" ").len())
+}
+
+fn parent(until: Int) {
+  let done: Channel[Int] = channel(8)
+  var sum = 0
+  while time.now_ms() < until {
+    for i in 1..20 {
+      spawn child(i, ["Montreal", "{i}", "Laval"], done)
+    }
+    for _ in 1..20 {
+      sum += done.receive() ?? 0
+    }
+  }
+  if sum == 0 {
+    print("nothing came")
+  }
+}
+
+// A named channel, full and empty in turns, with somebody waiting in it.
+fn taker(until: Int) {
+  let mail: Channel[Int] = channel_named("mail")
+  while time.now_ms() < until {
+    let _ = mail.receive_within(5)
+  }
+}
+
+fn giver(until: Int) {
+  let mail: Channel[Int] = channel_named("mail")
+  while time.now_ms() < until {
+    for i in 0..50 {
+      mail.send(i)
+    }
+    time.sleep(1)
+  }
+}
+
+// Has a name for a moment, and ends with it.
+fn passer(done: Channel[Int]) {
+  time.sleep(1)
+  done.send(1)
+}
+
+fn names(until: Int, n: Int) {
+  let done: Channel[Int] = channel()
+  while time.now_ms() < until {
+    let p = spawn passer(done)
+    let _ = process.register(p, "passer {n}")
+    let _ = done.receive()
+  }
+}
+
+// Always takes memory that nobody had before: some megabytes a second.
+fn grower(until: Int) {
+  var kept: List[String] = []
+  while time.now_ms() < until {
+    for i in 0..1_000 {
+      kept.push("order {i} of Montreal")
+    }
+    time.sleep(10)
+  }
+  if kept.len() == 0 {
+    print("nothing kept")
+  }
+}
+
+fn main() {
+  let until = time.now_ms() + 4_000
+  for i in 0..4 {
+    let m = spawn mover(until)
+    let _ = process.register(m, "mover {i}")
+    spawn parent(until)
+    spawn taker(until)
+    spawn giver(until)
+    spawn names(until, i)
+  }
+  let lost: Channel[Int] = channel(1)
+  for i in 0..5 {
+    spawn child(97 * i, [], lost)
+  }
+  spawn grower(until)
+  time.sleep(4_500)
+  print("done")
+}
+"#;
+
+/// `binx top` reads what other threads are writing, all the time, on purpose.
+/// Both sides have to be marked, and it may not read freed memory: looked at
+/// hundreds of times, not only by the program itself once a minute.
+#[test]
+fn binx_top_looks_without_a_race() {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    extern "C" {
+        fn getuid() -> u32;
+    }
+    for name in ["thread", "address"] {
+        let d = dir(&format!("top-{name}"));
+        if !works(&d, name) {
+            let _ = fs::remove_dir_all(&d);
+            continue;
+        }
+        fs::write(d.join("app.bx"), RESTLESS).unwrap();
+        let o = binx(&d, &["build", "--sanitize", name, "app.bx", "-o", "app"]);
+        assert!(o.status.success(), "{}", err(&o));
+        let child = Command::new(d.join("app"))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::from(fs::File::create(d.join("err.txt")).unwrap()))
+            .spawn()
+            .unwrap();
+        let socket = format!("/tmp/binx-{}/{}.sock", unsafe { getuid() }, child.id());
+        let ask = |what: &str| -> Option<String> {
+            let mut c = UnixStream::connect(&socket).ok()?;
+            c.write_all(what.as_bytes()).ok()?;
+            let mut text = String::new();
+            c.read_to_string(&mut text).ok()?;
+            text.ends_with("end\n").then_some(text)
+        };
+        let (mut looks, mut stacks, mut listed) = (0, 0, false);
+        let until = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < until {
+            let Some(all) = ask("all\n") else {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
+            };
+            looks += 1;
+            // Whoever is there, one by one: most have moved on or ended.
+            let ids = all.lines().filter_map(|l| l.strip_prefix("proc\t"));
+            for id in ids.filter_map(|l| l.split('\t').next()).take(12) {
+                listed = true;
+                if let Some(one) = ask(&format!("one {id}\n")) {
+                    looks += 1;
+                    stacks += one.contains("\nin\t") as i32;
+                }
+            }
+        }
+        let o = child.wait_with_output().unwrap();
+        let e = fs::read_to_string(d.join("err.txt")).unwrap();
+        assert!(!e.contains("Sanitizer"), "--sanitize {name}:\n{e}");
+        assert!(
+            o.status.success() && out(&o) == "done\n",
+            "{}\n{e}",
+            out(&o)
+        );
+        // Without BinX's own memory area, no process would be listed or looked at.
+        assert!(listed, "--sanitize {name}: no process was listed");
+        assert!(
+            looks > 40 && stacks > 5,
+            "--sanitize {name}: {looks} looks, {stacks} stacks"
+        );
+        let _ = fs::remove_dir_all(&d);
+    }
+}

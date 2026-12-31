@@ -58,6 +58,16 @@ void bx_cov_file(void); // names this process's own file: at the start, and afte
 #define bx_asan_unpoison(p, n) ((void)(p), (void)(n))
 #endif
 
+// `--sanitize thread`: ThreadSanitizer wants what two threads touch on purpose
+// to be marked on both sides.
+#if defined(__SANITIZE_THREAD__)
+#define BX_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define BX_TSAN 1
+#endif
+#endif
+
 // The program ends on a panic (status 101). With AddressSanitizer, what
 // was live is never freed then, which isn't a leak: the leak check (run
 // when the program exits) is only for programs that end normally, so a
@@ -328,6 +338,11 @@ void bx_cov_init(void);
 _Noreturn void bx_fatal(const char *msg);
 void bx_io_restore(void); // io.c: the terminal as it was, before the program ends
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where);
+// Whose words bx_crash's `msg` are, for binx top, which shows no data: the
+// runtime's, with values in them; text written in the program; or text the
+// program made while it ran.
+enum { WORDS_RUNTIME, WORDS_WRITTEN, WORDS_MADE };
+extern _Thread_local int bx_crash_words;
 // Strings the coming bx_crash owns: released once it has used them.
 void bx_crash_own(void *a, void *b);
 BxStr *bx_str_alloc(int64_t len);                 // uninitialised bytes, rc 1

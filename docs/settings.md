@@ -27,7 +27,7 @@ Three rules hold for all of them:
   },
   "build": {
     "profile": "rust",
-    "top": true,
+    "top": false,
     "allow_unchecked": ["cobol"]
   },
   "permissions": {
@@ -68,7 +68,7 @@ Three rules hold for all of them:
 | `replace` | Takes a package from somewhere else, for your project and every package that asks for it. A package's own `replace` is ignored | `{"github.com/acme/money": "../money"}`, or a repository with its version | none | [Your own copy of a package](packages.md#your-own-copy-of-a-package-replace) |
 | `packages.wait_days` | How many days a new version waits before `binx add` and `binx update` take it. One you ask for by number, or that fixes a known security problem, doesn't wait | a whole number from `0` (no wait) to `365` | `7` | [New versions wait](packages.md#new-versions-wait) |
 | `build.profile` | Which checks to turn off in your code, as another language's fast build does | `"safe"`, `"go"`, `"rust"`, `"c"` | `"safe"` | [Profiles](cli.md#profiles-another-languages-trade-offs) |
-| `build.top` | Whether [`binx top`](cli.md#binx-top) can watch the built program | `true`, `false` | `false` for `binx build`, `true` for `binx run` | [`binx top`](cli.md#binx-top) |
+| `build.top` | Whether [`binx top`](cli.md#binx-top) can watch the built program | `true`, `false` | `true` (`false` in a [critical program](critical-mode.md)) | [`binx top`](cli.md#binx-top) |
 | `build.allow_unchecked` | Packages whose own `@unchecked` settings apply (others' are ignored) | package names | none | [Safety](packages.md#safety) |
 | `processes.memory` | The memory limit each process starts with (all but `main`) | `"256 MB"`, or `{"each": ...}` | none | [Memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) |
 | `tasks` | The project's commands, run with `binx task <name>`: one command, or a list run in order (`@name` runs another task) | `"binx test"`, `["binx fmt --check", "binx test"]` | none (`binx new` adds a few) | [`binx task`](cli.md#binx-task) |
@@ -115,7 +115,7 @@ For `binx build`, `binx run` and `binx test`:
 | `--unchecked` | No overflow or index checks in your code and packages (both). For experiments; prefer a profile or `@unchecked` | [Security](security.md#--unchecked-speed-in-exchange-for-safety) |
 | `--like-c` | Experimental: `--unchecked --no-preempt`, plus C's overflow rules and fixed 8 MB stacks (called `--bare-metal` until December 2026; the old name now stops with an error that names this one) | [Which mode to use](cli.md#which-mode-to-use) |
 | `--strict` | Every check on, ignoring `@unchecked` and the profile (audits; `binx test` uses it to compare) | [Build](cli.md#binx-build) |
-| `--with-top` / `--no-top` | Whether `binx top` can watch the program (wins over `binx.json`; `binx run` includes it unless `--no-top`) | [`binx top`](cli.md#binx-top) |
+| `--with-top` / `--no-top` | Whether `binx top` can watch the program (wins over `binx.json`) | [`binx top`](cli.md#binx-top) |
 | `--offline` | Nothing from the network: packages from `vendor/` or the shared store, versions from `binx.lock`; missing ones are an error (every command) | [Building offline](packages.md#building-offline---offline) |
 | `--sanitize <list>` | Build the C runtime so that it's checked while it runs, for testing: `address`, `owner`, `thread`, `undefined` (`run`, `test`, `build`; this computer only) | [Sanitizers](testing.md#sanitizers-checking-the-c-runtime) |
 | `--system-libc` | Linux: use the system's C library instead of building one in (smaller, but not for Alpine or `scratch`) | [Deploying](deploying.md) |
@@ -167,7 +167,7 @@ Other commands:
 | `binx report [--info] [program]` | Open a bug report with your setup filled in (`--info`: print it; a program: how it was built) |
 | `binx protoc <file.proto>... [-I <folder>] [-o <folder>] [--full-names]` | BinX code from Protocol Buffers files, for every file they import too; `-I` (or `--include`) where imports are found, `-o` (or `--out`) where the code goes, `--full-names` to name modules after their file's whole path ([Protocol Buffers](protobuf.md#binx-protoc)) |
 | `binx tags [<name>...] [--json] [--all] [--in <folder>]` | List the code marked `#[Tag(...)]`: every tag, or each place with all the names given; `--json` for tools, `--all` also reads downloaded packages, `--in` another folder ([`binx tags`](cli.md#binx-tags)) |
-| `binx top [<pid>] [--once] [--all]` | Watch a running program's processes; `--once` prints one snapshot, `--all` lists every process ([`binx top`](cli.md#binx-top)) |
+| `binx top [<pid>] [--process ID] [--once] [--all] [--json]` | Watch a running program: what changed, what crashed, its processes; `--once` prints one snapshot, `--all` lists every process, `--process ID` shows the functions one process is in, `--json` is for scripts ([`binx top`](cli.md#binx-top)) |
 | `binx skills install [--project \| --dir <folder>]` | Where to install the skills for AI assistants ([AI assistants](ai-assistants.md)) |
 | `binx add [--exact] <repo>[@version] [--as <name>]` | Add a package, under another name with `--as`; `--exact` adds one whose name [looks like a known package's](packages.md#names-that-look-alike) |
 

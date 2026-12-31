@@ -75,7 +75,7 @@ The sandbox protects what's *in* a file. A program can still find out whether an
 It also reaches, when they apply:
 
 - **A `.env` file** in the folder where the program runs, for [`env`](stdlib.md#env-environment-variables-and-env-files).
-- **`binx top`'s socket**, in `/tmp/binx-<user>`, when the program was built with it ([`binx top`](cli.md#binx-top)).
+- **`binx top`'s socket**, which the program opens before the sandbox starts ([`binx top`](cli.md#binx-top)). The folder it's in, `/tmp/binx-<user>`, is closed to the program: other programs' sockets are there too.
 - **The coverage and profile files** of `binx test --coverage` and `binx profile`: the folder named in `BINX_COVERAGE` or `BINX_PROFILE` when the program starts, whole.
 
 ## Strict network mode

@@ -1,5 +1,5 @@
-//! `binx top`: a program built with `--with-top` (or binx.json's
-//! `"build": {"top": true}`, or started by `binx run`) answers on a socket in
+//! `binx top`: a program (unless it's built with `--no-top`, or binx.json's
+//! `"build": {"top": false}`) answers on a socket in
 //! /tmp/binx-<user id>/ with its processes; a plain `binx build` has none.
 
 use std::fs;
@@ -169,10 +169,10 @@ fn with_top_shows_the_processes() {
 }
 
 #[test]
-fn a_plain_build_has_no_socket() {
+fn without_it_there_is_no_socket() {
     let d = dir("plain");
     fs::write(d.join("app.bx"), PROGRAM).unwrap();
-    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    let o = binx(&d, &["build", "--no-top", "app.bx", "-o", "app"]);
     assert!(o.status.success(), "{}", text(&o));
     // Sockets of programs killed long ago go first: this one may get the
     // process number of one of them.
@@ -214,43 +214,133 @@ fn a_program_that_ends_removes_its_socket() {
 }
 
 #[test]
-fn binx_json_turns_it_on() {
+fn every_build_has_it_and_binx_json_turns_it_off() {
     let d = dir("json");
     fs::write(d.join("app.bx"), PROGRAM).unwrap();
-    fs::write(
-        d.join("binx.json"),
-        r#"{"name": "app", "version": "0.1.0", "build": {"top": true}}"#,
-    )
-    .unwrap();
-    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert!(
-        text(&o).contains("`binx top` can connect to it"),
-        "{}",
-        text(&o)
-    );
-    let p = start(&d.join("app"));
-    assert!(snapshot(&d, p.0.id()).contains("7 processes"));
-    drop(p);
-    // `--no-top` wins over binx.json.
-    let o = binx(&d, &["build", "--no-top", "app.bx", "-o", "app2"]);
-    assert!(o.status.success(), "{}", text(&o));
-    let p = start(&d.join("app2"));
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!socket(p.0.id()).exists());
-    drop(p);
-    fs::write(
-        d.join("binx.json"),
-        r#"{"name": "app", "version": "0.1.0", "build": {"top": "yes"}}"#,
-    )
-    .unwrap();
-    let o = binx(&d, &["build", "app.bx", "-o", "app3"]);
+    let json = |top: &str| {
+        let build = format!(r#"{{"name": "app", "version": "0.1.0"{top}}}"#);
+        fs::write(d.join("binx.json"), build).unwrap();
+    };
+    let watched = |args: &[&str], out: &str| {
+        let o = binx(&d, &[&["build", "app.bx", "-o", out], args].concat());
+        assert!(o.status.success(), "{}", text(&o));
+        let p = start(&d.join(out));
+        // Well after the moment it opens at.
+        std::thread::sleep(Duration::from_millis(600));
+        let there = socket(p.0.id()).exists();
+        assert!(!there || snapshot(&d, p.0.id()).contains("7 processes"));
+        (there, text(&o))
+    };
+    json("");
+    assert!(watched(&[], "app").0);
+    assert!(!watched(&["--no-top"], "app1").0);
+    json(r#", "build": {"top": false}"#);
+    let (there, said) = watched(&[], "app2");
+    assert!(!there);
+    assert!(said.contains("`binx top` can't look into it"), "{said}");
+    // The command's word wins.
+    assert!(watched(&["--with-top"], "app3").0);
+    json(r#", "build": {"top": "yes"}"#);
+    let o = binx(&d, &["build", "app.bx", "-o", "app4"]);
     assert!(!o.status.success());
     assert!(
         text(&o).contains("\"top\" is true or false"),
         "{}",
         text(&o)
     );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_critical_program_has_only_what_it_was_asked_for() {
+    let d = dir("critical");
+    fs::write(
+        d.join("app.bx"),
+        "import time\n\nfn main() {\n  print(\"started\")\n  time.sleep(20_000)\n}\n",
+    )
+    .unwrap();
+    fs::write(d.join("binx.json"), r#"{"name": "pump", "edition": "2027", "critical": true, "processes": {"memory": {"each": "16 MB", "together": "64 MB"}}, "sandbox": true}"#).unwrap();
+    let args = ["build", "app.bx", "-o", "app", "--with-top"];
+    for there in [false, true] {
+        let o = binx(&d, &args[..if there { 5 } else { 4 }]);
+        assert!(o.status.success(), "{}", text(&o));
+        let p = start(&d.join("app"));
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(socket(p.0.id()).exists(), there);
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Most tools end within milliseconds: they don't open anything.
+#[test]
+fn a_program_opens_its_socket_only_after_a_moment() {
+    let d = dir("moment");
+    fs::write(d.join("app.bx"), "import fs\nimport os\n\nfn main() {\n  let folder = (os.args().last() ?? \"\")\n  print(fs.exists(\"{folder}/{os.pid()}.sock\"))\n}\n").unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let folder = socket(0).parent().unwrap().to_path_buf();
+    // (A computer that stands still for so long right then: not every time.)
+    let early = (0..5).any(|_| {
+        let o = Command::new(d.join("app")).arg(&folder).output().unwrap();
+        text(&o).trim() == "false"
+    });
+    assert!(early);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The sockets of all the user's programs are in one folder: one that somebody
+/// broke into can't take the others' away. (It used to be allowed to write
+/// there, to remove its own at the end.)
+#[test]
+fn a_sandboxed_program_can_t_touch_the_sockets() {
+    let d = dir("boxed");
+    fs::write(
+        d.join("app.bx"),
+        r#"import fs
+import os
+import time
+
+fn main() {
+  let folder = os.args().last() ?? ""
+  var broken = 2
+  fs.remove("{folder}/{os.pid()}.sock") catch _ { broken -= 1 }
+  fs.write("{folder}/another", "x") catch _ { broken -= 1 }
+  print(broken > 0 ? "broken" : "safe")
+  time.sleep(60_000)
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        d.join("binx.json"),
+        r#"{"name": "app", "version": "0.1.0", "sandbox": {"write": ["data"]}}"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+
+    // One that was left behind, by a program that can't exist.
+    let left = socket(2_147_483_646);
+    fs::create_dir_all(left.parent().unwrap()).unwrap();
+    fs::write(&left, "").unwrap();
+    let mut c = Command::new(d.join("app"))
+        .arg(left.parent().unwrap())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut out = c.stdout.take().unwrap();
+    let mut said = [0u8; 5];
+    use std::io::Read;
+    out.read_exact(&mut said).unwrap();
+    let p = Running(c);
+    assert_eq!(&said, b"safe\n");
+    assert!(!left.exists(), "it wasn't swept");
+    assert!(socket(p.0.id()).exists());
+    assert!(snapshot(&d, p.0.id()).contains("1 process: 1 sleeping"));
+    let pid = p.0.id();
+    drop(p);
+    let _ = binx(&d, &["top", "--once"]);
+    assert!(!socket(pid).exists());
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -369,6 +459,425 @@ fn lists_watches_and_cuts() {
     );
     drop(short);
     drop(crowd);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A shop where some orders ask for a line that isn't there, a tax divides by
+/// zero, and a card is refused, with its number in the message.
+const SHOP: &str = r#"import process
+import time
+
+fn price(line: List[Int], at: Int) -> Int {
+  line[at]
+}
+
+fn order(n: Int) {
+  print(price([525, 725], n % 3))
+}
+
+fn tax(total: Int, parts: Int) {
+  print(total / parts)
+}
+
+fn card(number: String) {
+  panic("card {number} refused")
+}
+
+fn closed() {
+  panic("the shop is closed")
+}
+
+fn visitor(go: Channel[Int], cart: List[Int]) {
+  let _ = go.receive()
+  print(cart.len())
+}
+
+fn main() {
+  let go: Channel[Int] = channel()
+  for i in 0..30 {
+    spawn order(i)
+  }
+  spawn tax(1437, 0)
+  spawn card("4000-1234")
+  spawn closed()
+  for _ in 0..3_000 {
+    spawn visitor(go, [])
+  }
+  let big = spawn visitor(go, List.filled(9_000, 1))
+  let _ = process.register(big, "big cart")
+  time.sleep(500)
+  print("started")
+  time.sleep(1_000)
+  for _ in 0..500 {
+    spawn visitor(go, [])
+  }
+  time.sleep(120_000)
+}
+"#;
+
+/// The output of the shop's own `print`s goes nowhere: it has to go on.
+fn shop(d: &Path) -> Running {
+    fs::write(d.join("shop.bx"), SHOP).unwrap();
+    let o = binx(d, &["build", "shop.bx", "-o", "shop"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = Running(
+        Command::new(d.join("shop"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    // The visitors who come at the end are there.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !snapshot(d, run.0.id()).contains("3,502 processes") {
+        assert!(Instant::now() < deadline, "{}", snapshot(d, run.0.id()));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    run
+}
+
+/// Whether one line has all of these words, in this order.
+fn has_line(text: &str, words: &str) -> bool {
+    text.lines()
+        .any(|l| l.split_whitespace().collect::<Vec<_>>().join(" ") == words)
+}
+
+/// What crashed, how often and on which line, and where the memory is: never
+/// the values that the program works with.
+#[test]
+fn shows_crashes_and_the_biggest_functions() {
+    let d = dir("shop");
+    let run = shop(&d);
+    let pid = run.0.id().to_string();
+    let t = snapshot(&d, run.0.id());
+    for want in [
+        "3,502 processes: 3,501 receiving, 1 sleeping",
+        "list index out of bounds 10",
+        "division by zero 1",
+        "the shop is closed 1",
+        "panic 1",
+    ] {
+        assert!(
+            t.lines().any(|l| l
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .starts_with(want)),
+            "{want}:\n{t}"
+        );
+    }
+    for place in ["shop.bx:5", "shop.bx:13", "shop.bx:17", "shop.bx:21"] {
+        assert!(t.contains(place), "{place}:\n{t}");
+    }
+    assert!(!t.contains("4000") && !t.contains("1437"), "{t}");
+    assert!(
+        t.lines()
+            .any(|l| l.starts_with("visitor ") && l.contains("3,501")),
+        "{t}"
+    );
+    // The biggest is found among all of them, though it came last.
+    assert!(
+        t.lines()
+            .any(|l| l.contains("KB") && l.ends_with("big cart")),
+        "{t}"
+    );
+    assert!(t.contains("... and 3,452 more"), "{t}");
+
+    // For another program to read.
+    let j = text(&binx(&d, &["top", "--json", &pid]));
+    for want in [
+        "\"processes\": 3502,",
+        "\"crashed\": 13,",
+        "\"what\": \"division by zero\", \"where\": \"shop.bx:13\", \"times\": 1,",
+        "\"function\": \"visitor\", \"processes\": 3501,",
+        "\"name\": \"big cart\"}",
+    ] {
+        assert!(j.contains(want), "{want}:\n{j}");
+    }
+    assert!(!j.contains("4000"), "{j}");
+    assert_eq!(j.matches("\"id\": ").count(), 200);
+    let all = text(&binx(&d, &["top", "--json", "--all", &pid]));
+    assert_eq!(all.matches("\"id\": ").count(), 3502);
+
+    // A viewer that asks for everything and never reads it: the next one waits
+    // for its turn, not for ever.
+    let mut stuck = UnixStream::connect(socket(run.0.id())).unwrap();
+    stuck.write_all(b"all\n").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let from = Instant::now();
+    let o = binx(&d, &["top", "--once", &pid]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(from.elapsed() < Duration::from_secs(30));
+    drop(stuck);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The places of each server: how many are inside, the most that may be, the
+/// most that ever were, and how many were turned away.
+#[test]
+fn shows_the_places_of_servers() {
+    let d = dir("places");
+    fs::write(
+        d.join("app.bx"),
+        r#"import http
+import net
+import os
+
+fn hello(_req: http.Request) -> http.Response {
+  http.text("hello")
+}
+
+fn echo(c: net.Conn) {
+  while true {
+    match c.read() {
+      some(_) -> {}
+      none -> return
+    }
+  }
+}
+
+fn web(port: Int) {
+  http.serve(port, hello) catch e { print(e.message) }
+}
+
+fn main() -> ! {
+  http.set_limits(http.Limits(connections: 4, per_visitor: 4, private_addresses: true))
+  spawn web(os.args()[0].to_int() ?? 0)
+  let doors = net.listen(os.args()[1].to_int() ?? 0) ?? panic("no port")
+  print("started")
+  doors.serve(echo, net.Limits(connections: 100, per_visitor: 2, private_addresses: true))
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let free = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let (web, other) = (free(), free());
+    let run = Running(
+        Command::new(d.join("app"))
+            .args([web.to_string(), other.to_string()])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let pid = run.0.id();
+    let connect = |port: u16| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(c) => return c,
+                Err(e) => assert!(Instant::now() < deadline, "{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    // Every place of the web server; and three of one visitor at the other,
+    // which lets each in twice.
+    let inside: Vec<_> = (0..4).map(|_| connect(web)).collect();
+    let visitor: Vec<_> = (0..3).map(|_| connect(other)).collect();
+    let wait_for = |line: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let t = snapshot(&d, pid);
+            if has_line(&t, line) {
+                return t;
+            }
+            assert!(Instant::now() < deadline, "{line}:\n{t}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait_for(&format!("web server, port {web} 4 4 4 0 FULL"));
+    let t = wait_for(&format!("server, port {other} 2 100 2 1"));
+    assert!(t.contains("uploads in memory"), "{t}");
+
+    // They leave: the places are free, and the highest stays.
+    drop(inside);
+    drop(visitor);
+    wait_for(&format!("web server, port {web} 0 4 4 0"));
+    wait_for(&format!("server, port {other} 0 100 2 1"));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// One process: the functions it's in, the one that waits first.
+#[test]
+fn shows_what_one_process_is_in() {
+    let d = dir("one");
+    fs::write(
+        d.join("app.bx"),
+        r#"import process
+import time
+
+fn pause(ms: Int) {
+  time.sleep(ms)
+}
+
+fn deliver(order: Int, go: Channel[Int]) -> Int {
+  if order > 0 {
+    return deliver(order - 1, go) + 1
+  }
+  go.receive() ?? 0
+}
+
+fn courier(go: Channel[Int], stops: Int) {
+  print(deliver(stops, go))
+}
+
+fn sleeper() {
+  while true {
+    pause(60_000)
+    print("on")
+  }
+}
+
+fn busy() {
+  var n = 0
+  while n >= 0 {
+    n = (n * 31 + 7) % 1_000_003
+  }
+  print(n)
+}
+
+// Runs and waits, again and again, at different depths.
+fn restless(depth: Int) {
+  if depth > 0 {
+    restless(depth - 1)
+    return
+  }
+  time.sleep(0)
+}
+
+fn mover() {
+  var n = 0
+  while true {
+    n = (n + 1) % 40
+    restless(n)
+  }
+}
+
+fn main() {
+  let go: Channel[Int] = channel()
+  let ana = spawn courier(go, 3)
+  let _ = process.register(ana, "Ana")
+  let far = spawn courier(go, 5_000)
+  let _ = process.register(far, "Far")
+  let s = spawn sleeper()
+  let _ = process.register(s, "Sleeper")
+  let b = spawn busy()
+  let _ = process.register(b, "Busy")
+  let m = spawn mover()
+  let _ = process.register(m, "Mover")
+  time.sleep(300)
+  print("started")
+  time.sleep(120_000)
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = start(&d.join("app"));
+    let pid = run.0.id().to_string();
+    let page = snapshot(&d, run.0.id());
+    let id_of = |name: &str| {
+        let line = page.lines().find(|l| l.trim_end().ends_with(name));
+        let line = line.unwrap_or_else(|| panic!("{name}:\n{page}"));
+        line.split_whitespace().next().unwrap().to_string()
+    };
+    let look = |id: &str| text(&binx(&d, &["top", "--once", &pid, "--process", id]));
+    // Its lines "   1  deliver   (waits here)", as names.
+    let inside = |t: &str| -> Vec<String> {
+        t.lines()
+            .skip_while(|l| *l != "IT'S IN")
+            .skip(1)
+            .map(|l| l.split_whitespace().nth(1).unwrap().to_string())
+            .collect()
+    };
+
+    let t = look(&id_of("Ana"));
+    assert!(
+        t.contains("registered as Ana") && t.contains("state:  receiving"),
+        "{t}"
+    );
+    assert_eq!(
+        inside(&t),
+        ["deliver", "deliver", "deliver", "deliver", "courier"],
+        "{t}"
+    );
+    assert_eq!(
+        inside(&look(&id_of("Sleeper"))),
+        ["sleep", "pause", "sleeper"]
+    );
+    assert_eq!(inside(&look("1")), ["sleep", "main"]);
+
+    // Very deep: the first 64.
+    let t = look(&id_of("Far"));
+    let far = inside(&t);
+    assert!(far.len() == 64 || far.is_empty(), "{t}");
+    assert!(far.iter().all(|f| f == "deliver"), "{t}");
+
+    // One that never waits, and one that never stands still: whatever is
+    // shown is a way that exists, and nothing breaks.
+    assert!(look(&id_of("Busy")).contains("started in: busy"));
+    let mover = id_of("Mover");
+    for _ in 0..40 {
+        let t = look(&mover);
+        let names = inside(&t);
+        assert!(names.is_empty() || names.last().unwrap() == "mover", "{t}");
+        assert!(
+            names
+                .iter()
+                .all(|n| ["sleep", "restless", "mover"].contains(&n.as_str())),
+            "{t}"
+        );
+    }
+
+    let o = binx(&d, &["top", "--once", &pid, "--process", "999999"]);
+    assert!(
+        !o.status.success() && text(&o).contains("no process 999999 now"),
+        "{}",
+        text(&o)
+    );
+    let o = binx(&d, &["top", &pid, "--process", "Ana"]);
+    assert!(
+        !o.status.success() && text(&o).contains("takes a process's ID"),
+        "{}",
+        text(&o)
+    );
+    // Watched live until the process ends: here, one that isn't there.
+    let o = binx(&d, &["top", &pid, "--process", "999999"]);
+    assert!(
+        text(&o).contains("Process 999999 has ended"),
+        "{}",
+        text(&o)
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A look every minute: what grew since the first one.
+#[test]
+fn remembers_the_last_minutes() {
+    let d = dir("past");
+    let run = shop(&d);
+    let t = snapshot(&d, run.0.id());
+    assert!(!t.contains("LAST MINUTE"), "{t}");
+    std::thread::sleep(Duration::from_secs(61));
+    let t = snapshot(&d, run.0.id());
+    assert!(t.contains("LAST MINUTE"), "{t}");
+    // The first look came 0.15 s after the start, before the last 500.
+    assert!(has_line(&t, "processes 3,002 3,502 +500"), "{t}");
+    assert!(has_line(&t, "crashed 13 13 same"), "{t}");
+    let grew = t.lines().find(|l| l.starts_with("visitor ")).unwrap();
+    assert!(grew.contains('+'), "{t}");
+    let j = text(&binx(&d, &["top", "--json", &run.0.id().to_string()]));
+    assert_eq!(
+        j.matches("\"held\": ").count(),
+        3,
+        "now and two looks:\n{j}"
+    );
     let _ = fs::remove_dir_all(&d);
 }
 

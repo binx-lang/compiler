@@ -52,7 +52,18 @@ typedef struct Door {
     int shut;
     Visitor **by_who;
     size_t buckets, visitors;
+    // For binx top: a web server's or another's, the port that people come in
+    // by, the most that were ever inside, and how many were turned away
+    // because their visitor had enough.
+    int web, port;
+    int64_t highest, refused;
+    struct Door *next, *prev;
 } Door;
+
+// All doors that are open. Whoever holds this may take a door's lock, never
+// the other way round.
+static pthread_mutex_t all_doors_lock = PTHREAD_MUTEX_INITIALIZER;
+static Door *all_doors;
 
 // A quarter of the files that a program may have open stay free: for its own
 // files, its database, and the answers it asks elsewhere.
@@ -83,6 +94,11 @@ int64_t bx_door_new(int64_t most, int64_t each, int64_t patience, int64_t own_to
     d->slowest = slowest < 0 ? 0 : slowest;
     d->patience = patience < 0 ? 0 : patience;
     d->own_too = own_too != 0;
+    d->web = patience < 0;
+    pthread_mutex_lock(&all_doors_lock);
+    if ((d->next = all_doors)) all_doors->prev = d;
+    all_doors = d;
+    pthread_mutex_unlock(&all_doors_lock);
     return (int64_t)(uintptr_t)d;
 }
 
@@ -198,9 +214,43 @@ static void let_go(Door *d) { // with the lock, which it gives back
     int last = --d->refs == 0;
     pthread_mutex_unlock(&d->lock);
     if (!last) return;
+    pthread_mutex_lock(&all_doors_lock);
+    if (d->next) d->next->prev = d->prev;
+    if (d->prev) d->prev->next = d->next;
+    else all_doors = d->next;
+    pthread_mutex_unlock(&all_doors_lock);
     pthread_mutex_destroy(&d->lock);
     free(d->by_who);
     free(d);
+}
+
+// The places of each server, for binx top.
+void bx_doors_tell(void (*tell)(void *with, const char *what, const int64_t n[5]), void *with) {
+    int web = 0;
+    pthread_mutex_lock(&all_doors_lock);
+    for (Door *d = all_doors; d; d = d->next) {
+        pthread_mutex_lock(&d->lock);
+        int64_t n[] = {d->port, d->inside, d->most, d->highest, d->refused};
+        int open = !d->shut || d->inside;
+        pthread_mutex_unlock(&d->lock);
+        web |= open && d->web;
+        if (open) tell(with, d->web ? "web" : "net", n);
+    }
+    pthread_mutex_unlock(&all_doors_lock);
+    for (int i = 0; web && i < 2; i++) {
+        int64_t most = atomic_load(&kept_most[i]);
+        int64_t n[] = {0, atomic_load(&kept_now[i]), most < 0 ? bx_machine_memory() / 4 : most, 0, 0};
+        tell(with, i ? "answers" : "uploads", n);
+    }
+}
+
+// The port that a connection came in by, 0 for a Unix socket.
+static int port_of(int64_t fd) {
+    struct sockaddr_storage a;
+    socklen_t n = sizeof a;
+    if (getsockname((int)fd, (struct sockaddr *)&a, &n) != 0) return 0;
+    if (a.ss_family == AF_INET) return ntohs(((struct sockaddr_in *)&a)->sin_port);
+    return a.ss_family == AF_INET6 ? ntohs(((struct sockaddr_in6 *)&a)->sin6_port) : 0;
 }
 
 int64_t bx_door_full(int64_t door) {
@@ -307,12 +357,14 @@ int64_t bx_door_in(int64_t door, int64_t h) {
     int counted = d->each > 0 && who_is(fd, d->own_too, who);
     Visitor *v = NULL;
     pthread_mutex_lock(&d->lock);
+    if (!d->highest) d->port = port_of(fd); // the first one
     if (counted && !(v = one_more(d, who))) {
+        d->refused++;
         pthread_mutex_unlock(&d->lock);
         bx_fd_let();
         return 0;
     }
-    d->inside++;
+    if (++d->inside > d->highest) d->highest = d->inside;
     d->refs++;
     pthread_mutex_unlock(&d->lock);
     if (!bx_fd_inside(fd, d, v, d->patience, d->slowest)) bx_door_left(d, v); // no slot for so high a number

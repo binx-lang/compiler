@@ -9,6 +9,7 @@ A server in BinX has limits from the first line you write: how long a client may
 - [Web servers](#web-servers)
 - [Behind a proxy](#behind-a-proxy)
 - [More connections than the system allows](#more-connections-than-the-system-allows)
+- [How full is it right now?](#how-full-is-it-right-now)
 - [What limits can't do](#what-limits-cant-do)
 
 ## Why there are limits
@@ -191,6 +192,10 @@ The system counts connections as open files, and BinX never uses more than three
 | Docker Compose | `ulimits:` with `nofile: 65536`, under the service |
 
 Then raise `connections` too, if you want more than 10,000 in `net` or `tls`. A client that waits costs little: in BinX, a process of its own for each one takes a few hundred bytes to begin with, and the system keeps some kilobytes for each connection.
+
+## How full is it right now?
+
+[`binx top`](cli.md#binx-top) shows each server of a running program: the connections inside, the most it lets in, the most there ever were, and how many it turned away. Look at it before you change a limit: a server whose highest number stays far below doesn't need more places.
 
 ## What limits can't do
 

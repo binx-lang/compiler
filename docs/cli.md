@@ -34,7 +34,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--sanitize <list>` | Builds the C runtime so that it's checked while it runs, for testing: `address` (memory errors), `owner` (a value touched by the wrong process), `thread` (data races) and `undefined` (undefined behavior), as `--sanitize address,undefined`. Works with `run`, `test` and `build`, for this computer only (not with `--target`). `address` and `thread` can't be combined. See [Sanitizers](testing.md#sanitizers-checking-the-c-runtime). |
 | `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
 | `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
-| `--with-top` | Lets [`binx top`](#binx-top) watch the program while it runs. Off by default for `binx build`, because keeping the list of live processes makes starting and ending one slightly slower (measured: 2.4% on the million-process benchmark). Also `"build": {"top": true}` in `binx.json`; `--no-top` turns it off again. `binx run` includes it unless you add `--no-top`. |
+| `--no-top` | Leaves out what lets [`binx top`](#binx-top) look into the program while it runs (also `"build": {"top": false}` in `binx.json`). Every other build has it: it costs nothing while nobody looks. `--with-top` puts it in a [critical program](critical-mode.md), which doesn't have it by itself |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
 
 ### How long a build takes
@@ -362,7 +362,7 @@ Flags must come **before** the file name here, because everything after the file
 
 **Stopping.** The program stops with `binx run`. A TERM sent to `binx run` (by `kill`, `docker stop`, systemd or a CI time limit) goes on to the program, so a server finishes the requests it's handling, as it would on its own ([graceful shutdown](stdlib.md#stopping-graceful-shutdown)); binx then ends with the program's exit code. Ctrl-C, Ctrl-\\ and a closed terminal reach the program directly, and binx waits for it. A program ended by a signal gives 128 plus the signal's number, as a shell reports it (143 for TERM). The program also gets TERM if `binx run` itself is killed outright (`kill -9`): at once on Linux, within a second on macOS.
 
-A program started by `binx run` can be watched with [`binx top`](#binx-top) (it costs nothing that matters while developing); add `--no-top` to leave that out.
+A program started by `binx run` can be watched with [`binx top`](#binx-top); add `--no-top` to leave that out.
 
 ## `binx run --watch`
 
@@ -755,48 +755,108 @@ binx top              # watch the running program (or list them, if several)
 binx top <pid>        # watch this one
 binx top --once       # print one snapshot and stop (for scripts)
 binx top --all        # every process, not only those that fit the screen
+binx top --json       # the same snapshot for another program to read
+binx top <pid> --process <id>   # one process: what it's waiting in
 ```
 
 Like `htop`, for the processes inside one BinX program. It refreshes every second until you press Ctrl-C, or until the program ends:
 
 ```
 shop (pid 48213)   up 2h 14m   8 threads
-1204 processes: 2 running, 3 ready, 1190 receiving, 9 sleeping
-memory: 38.4 MB held by processes, 61.0 MB used by the program in all
+41,203 processes: 2 running, 3 ready, 41,189 receiving, 9 sleeping
+memory: 5.00 GB held by processes, 6.00 GB used by the program in all
 
-      ID  STATE           MEMORY  FUNCTION                  NAME
-      19  receiving      12.1 MB  cache                     cache
-       1  sleeping        2.2 KB  main
-     347  network          4.0 KB  handle
-     ...
+LAST 30 MINUTES                   THEN           NOW        CHANGE
+memory in all                 210.0 MB       6.00 GB      +5.79 GB
+held by processes             104.0 MB       5.00 GB      +4.90 GB
+processes                          900        41,203       +40,303
+started                      1,200,000     1,260,410       +60,410
+crashed                              1            38           +37
+stopped                              0             0          same
+
+CRASHED                               TIMES  LAST            WHERE
+list index out of bounds                 37  12s ago         cart.bx:41
+division by zero                          1  2h 1m ago       tax.bx:9
+
+PLACES                        IN USE        MOST     HIGHEST  TURNED AWAY
+web server, port 8080         41,190      49,152      41,190            0  NEARLY FULL
+uploads in memory             1.2 MB     4.00 GB
+answers on their way         84.0 KB     4.00 GB
+
+STARTED IN                           PROCESSES      MEMORY        CHANGE
+visitor                                 41,190     4.99 GB      +4.90 GB
+cache                                        1     12.1 MB          same
+main                                         1      2.2 KB          same
 
 NAMED CHANNEL             WAITING MESSAGES     LIMIT  RECEIVERS WAITING
 mailer                                  14      1000  0
+
+      ID  STATE           MEMORY  FUNCTION                  NAME
+      19  receiving      12.1 MB  cache                     cache
+     347  network       126.0 KB  visitor
+     ...
 ```
 
-- **ID**: a number of its own for each process (`main` is 1). It's never given to another one while the program runs. Later processes mostly have higher numbers, but each core hands out its own.
-- **STATE**: `running` (on a thread right now), `ready` (waiting for a free thread), `receiving` (waiting for a message), `sleeping` (in `time.sleep`), `network` (waiting for a socket), `waiting` (anything else, such as `p.wait()` or room in a full channel).
-- **MEMORY**: what the process holds, as [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) count it. The line at the top adds the program's own total as the operating system sees it.
-- **FUNCTION** and **NAME**: the function it started in, and the name it [registered](concurrency.md) with `process.register`, if any.
+Read it from the top. **What changed** in the last half hour says whether this is new or was always so. **What crashed** says where to look first, with the file and the line. **Started in** says who holds the memory. In this one, something in `visitor` keeps 126 KB for each of 41,190 visitors who never leave, and `cart.bx:41` began to fail at about the same time.
+
+- **States**: `running` (on a thread right now), `ready` (waiting for a free thread), `receiving` (waiting for a message), `sleeping` (in `time.sleep`), `network` (waiting for a socket), `waiting` (anything else, such as `p.wait()` or room in a full channel). Many that are `ready`, second after second, mean there's more work than threads.
+- **Memory**: what the processes hold, as [memory limits](concurrency.md#memory-limits-a-runaway-process-is-stopped) count it, and the program's own total as the operating system sees it.
+- **Last 30 minutes**: the program takes a look at itself every minute and keeps the last 30. This part appears once there's a minute to compare with.
+- **Crashed**: processes that stopped on a panic, on a failure nothing handled, or over their memory limit. The same one on the same line counts up. The last 16 different ones are kept.
+- **Places**: the connections inside each server (`http.serve`, `net.serve`, `tls.serve`), the most it lets in, the most there ever were, and how many it turned away because one visitor had enough. For web servers also what the bodies of requests take in memory, and the answers that visitors haven't taken yet. `NEARLY FULL` is from 80%, and at `FULL` whoever comes next waits outside. [Limits of servers](server-limits.md) says how to change them.
+- **Started in**: the processes together, by the function they started in, the most memory first.
 - **Named channels** (`channel_named`): how many messages wait in each. A number that keeps growing means nothing is keeping up with it.
+- **The processes**: the biggest first. **ID** is a number of its own for each (`main` is 1). It's never given to another one while the program runs. Later processes mostly have higher numbers, but each core hands out its own. **NAME** is the one it [registered](concurrency.md) with `process.register`, if any.
+
+`--json` gives all of it to a script or a dashboard: sizes in bytes, times in milliseconds, all looks of the last half hour in `past`, and the 200 biggest processes in `biggest` (every one with `--all`):
+
+```
+binx top --json 48213 | jq '.crashes[0]'
+{ "what": "list index out of bounds", "where": "cart.bx:41", "times": 37, "ago_ms": 12041 }
+```
+
+### One process
+
+A process that has been waiting for too long: what is it waiting in? Take its ID from the list, and look inside:
+
+```
+$ binx top 48213 --process 347
+shop (pid 48213)   up 2h 14m   8 threads
+
+process 347, registered as courier-ana
+state:  receiving
+memory: 1.0 KB
+
+IT'S IN
+   1  next_order   (waits here)
+   2  deliver
+   3  courier   (started here)
+```
+
+Read it upwards: it started in `courier`, which called `deliver`, which called `next_order`, and there it waits for a message. The nearest 64 functions are shown. A process that is working at that very moment has no place to show: look again. To find what keeps a process working, there's [`binx profile`](speed.md#where-does-the-time-go-binx-profile).
 
 ### Which programs can be watched
 
-| Started with | `binx top` can watch it |
-|---|---|
-| `binx run app.bx` | yes (add `--no-top` to leave it out) |
-| `binx build --with-top app.bx`, or `"build": {"top": true}` in `binx.json` | yes |
-| `binx build app.bx` | no: nothing is added to the program |
+Every program that `binx run` or `binx build` makes: when something is slow at night, it's too late to build it again. It starts to listen after 0.15 seconds, so a short tool ends without ever opening anything.
 
-To watch a server in production, build it with `--with-top` and copy `binx` to the server too (it's one file). `binx top` runs as the same user as the program.
+| To leave it out | |
+|---|---|
+| One build | `binx build --no-top app.bx`, or `binx run --no-top app.bx` |
+| Every build of a project | `"build": {"top": false}` in `binx.json` |
+| [Critical programs](critical-mode.md) | It's left out by itself. `--with-top`, or `"top": true`, puts it in |
+
+To look into a server in production, copy `binx` there too (it's one file), and run `binx top` as the user that runs the program.
 
 ### What it costs, and how it's kept safe
 
-- **Measured**: a million processes take the same time and memory with it as without (344 and 346 ms, 354 MB both, the middle of 14 runs taking turns). The program keeps no list for it: the processes' records lie together in memory, and `binx top` looks through them when you ask. Starting takes 0.15 ms longer, for the socket and its thread.
-- **While nobody watches**: a thread sleeping in `accept()` and one socket file: no CPU.
+- **Measured**: a million processes take the same time and memory with it as without (344 and 346 ms, 354 MB both, the middle of 14 runs taking turns). The program keeps no list for it: the processes' records lie together in memory, and `binx top` looks through them when you ask. A program takes as long to start as without it.
+- **While nobody watches**: one socket file, and a thread that sleeps and takes one look a minute, for the last half hour. With a million processes that look takes 9 ms, so 0.015% of one core.
 - **While `binx top` watches**: once a second the program writes a snapshot, on a thread of its own. The processes go on meanwhile: one that ends or starts during the snapshot may be missing in it.
-- **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot: nothing can be sent to the program through it.
-- **A viewer that disconnects** early can never stop the program, and a program that's killed leaves its socket file behind, which the next `binx top` removes.
+- **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot, whole, with the biggest processes, or with one process and the functions it's in: nothing else can be asked, and nothing in the program can be changed through it.
+- **What it tells**: states, numbers, lines, and names of functions, processes and channels. Never the data the program works with. A crash shows its kind (`list index out of bounds`, not the index), or the text of a `panic("the shop is closed")` as it's written in the program. A text with a value in it, `panic("card {number} refused")`, is only `panic` here, with its line.
+- **In a [sandbox](sandbox.md)**, the program opens its socket before the sandbox starts, and can't touch that folder afterwards: one that somebody broke into can't take the place of another program there.
+- **`binx top` doesn't trust the program either**: it shows what the program says as plain text, so nothing in a name can command your terminal.
+- **A viewer that disconnects** early can never stop the program, and one that stops reading is left after 10 seconds. A program that's killed leaves its socket file behind: the next `binx top` removes it, or the next program that opens one.
 
 ## `binx lsp`
 

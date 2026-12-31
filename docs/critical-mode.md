@@ -104,6 +104,8 @@ And `binx.json` must have:
 
 There are no exceptions to write down, on purpose: a critical program that was built follows every rule.
 
+[`binx top`](cli.md#binx-top) is left out of it: a program that can't fail holds only what it needs. `"build": {"top": true}` puts it in.
+
 ## The one loop that never ends: `@endless`
 
 A pump keeps pumping until it's turned off. Write `@endless` above the function whose work that is. It allows one `while true` in that function, and nothing else: the loops inside it still need a maximum.

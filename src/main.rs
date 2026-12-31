@@ -230,9 +230,8 @@ usage:
                                                               (errors as you type, hover, go to
                                                               definition, completion, formatting)
   binx tags [<name>...] [--json] [--all] [--in <folder>]      list the code marked #[Tag(...)]
-  binx top [<pid>] [--once] [--all]                           watch a running program's processes
-                                                              (built with --with-top, or started
-                                                              by binx run), like htop
+  binx top [<pid>] [--process ID] [--once] [--all] [--json]  watch a running program's processes
+                                                              from inside, like htop
   binx guard [--within <seconds>] [--tell <program>] [--restart] <program> [args...]
                                                               watch a built program from outside, and
                                                               say when it freezes, crashes or gets stuck
@@ -308,10 +307,10 @@ options for build, run and test:
                  8 MB stack per process with no growth checks (running out
                  crashes the program; a million processes no longer fit).
                  For trusted, run-and-exit number crunching and benchmarks.
-  --with-top     let `binx top` watch the program (binx run includes it;
-                 binx build only with this flag or `top: true` in binx.json's
-                 build section, as it makes starting a process slightly slower).
-                 --no-top leaves it out.
+  --no-top       leave out what lets `binx top` look into the program while it
+                 runs (also `top: false` in binx.json's build section). It costs
+                 nothing while nobody looks, and answers only the user who runs
+                 the program. --with-top puts it in a critical program.
   --strict       every check on, ignoring the `@unchecked` settings in the
                  code (for tests and security audits). `binx test` also
                  runs code with `@unchecked` this way, and compares.
@@ -412,7 +411,8 @@ struct Opts {
     /// `--with-top` / `--no-top`: whether `binx top` can connect to the
     /// program (overrides binx.json's `"build": {"top": ...}`).
     top: Option<bool>,
-    /// Without either: `binx run` includes it, `build` and `test` don't.
+    /// Without either: `run` and `build` include it (but not in a critical
+    /// program), `test` doesn't.
     top_default: bool,
     /// `binx profile`: build for sampling.
     profiling: bool,
@@ -909,9 +909,9 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -
             ));
         }
     }
-    if l.top == Some(true) {
+    if l.top == Some(false) {
         lines.push(
-            "  `binx top` can connect to it (binx.json \"build\": {\"top\": true})".to_string(),
+            "  `binx top` can't look into it (binx.json \"build\": {\"top\": false})".to_string(),
         );
     }
     // (A critical program's `main` has the limits too.)
@@ -1210,8 +1210,10 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         })
         .collect();
     let mut cov = Vec::new();
-    // `--with-top`/`--no-top`, else binx.json, else on for `binx run` only.
-    let top = opts.top.or(l.top).unwrap_or(opts.top_default);
+    // `--with-top`/`--no-top`, else binx.json, else on for `run` and `build`.
+    // A program that can't fail has nothing in it that it wasn't asked for.
+    let usual = opts.top_default && l.critical.is_none();
+    let top = opts.top.or(l.top).unwrap_or(usual);
     let asm = codegen::generate(
         &prog,
         &checked,
@@ -3710,6 +3712,7 @@ fn work() {
             let mut out = None;
             let mut opts = Opts {
                 release: true,
+                top_default: true,
                 ..Opts::default()
             };
             let mut it = args[1..].iter();
