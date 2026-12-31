@@ -17,6 +17,7 @@ Each of these has a test that attacks it, and failed before.
 - **Several processes can write on one TLS connection** ([docs](docs/stdlib.md)): when the other side read slowly, their data could mix or be lost.
 - **A SQLite database opened only to read stays that way** ([docs](docs/sqlite.md)): `attach` could open another file, and `vacuum into` could write one.
 - **JSON that isn't UTF-8 is refused** ([docs](docs/stdlib.md)), so no text of yours holds broken characters. And of a body with a million mistakes, the answer names the first 100, not all of them.
+- **Gone from what a program can name**, because they were inner parts: `sqlite.Statement`'s field `sql`, and `idle_since` and `link_gone` of the HTTP client's connection.
 - **Smaller ones:** an address with control characters gets a 400; the `Connection` header is read as the list it is; one SQL statement used by many processes at once; numbers near the ends of a shared `Table`; `os.exit` writes what an open file still held; of two variables with one name, a started program gets the last.
 
 ### Repaired: what three bug hunts found in the compiler
