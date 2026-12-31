@@ -311,6 +311,18 @@ impl Code {
 /// A `$` in a name, which the code written here can't have.
 const DOLLAR: &str = "_QQ_";
 
+/// How the names of the functions made here start.
+pub const MADE: &str = "rows$";
+
+/// A variable of the code written here, with a name that no program can write:
+/// a file may import something called `first`, `text` or `r`.
+fn unwritten(name: &str) -> String {
+    match name {
+        "_" => name.to_string(),
+        n => format!("_$rows_{n}"),
+    }
+}
+
 /// A text as BinX writes it.
 pub fn literal(s: &str) -> String {
     let mut out = String::from("\"");
@@ -346,7 +358,7 @@ impl Made<'_> {
 
     /// Adds the function `code` holds to `module`, and gives its name.
     fn function(&mut self, module: &str, code: Code, span: Span) -> String {
-        let name = format!("rows${}", self.funcs.len() + 1);
+        let name = format!("{MADE}{}", self.funcs.len() + 1);
         let toks = crate::lexer::lex(&code.text, 0).expect("rows: generated code lexes");
         let (m, n) = crate::parser::parse(toks, self.next_id, module, false)
             .expect("rows: generated code parses");
@@ -379,6 +391,7 @@ impl Made<'_> {
         };
         for p in &mut f.params {
             p.span = span;
+            p.name = unwritten(&p.name);
             known(&mut p.ty);
         }
         if let Some(t) = &mut f.ret {
@@ -401,6 +414,20 @@ impl Made<'_> {
                         }
                     }
                 }
+                ExprKind::Var(v) if !v.starts_with("rows$") => *v = unwritten(v),
+                ExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        match &mut a.pat {
+                            Pattern::Some(n) => *n = unwritten(n),
+                            Pattern::Case(_, names) => {
+                                for n in names {
+                                    *n = unwritten(n);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 ExprKind::Call {
                     name, name_span, ..
                 } => {
@@ -414,14 +441,24 @@ impl Made<'_> {
         each_block_mut(&mut f.body, true, &mut |b| {
             for s in b.iter_mut() {
                 s.span = span;
-                if let StmtKind::Let {
-                    ty: Some(t),
-                    name_span,
-                    ..
-                } = &mut s.kind
-                {
-                    known(t);
-                    *name_span = span;
+                match &mut s.kind {
+                    StmtKind::Let {
+                        name,
+                        name_span,
+                        ty,
+                        ..
+                    } => {
+                        *name = unwritten(name);
+                        *name_span = span;
+                        if let Some(t) = ty {
+                            known(t);
+                        }
+                    }
+                    StmtKind::For { var, var_span, .. } => {
+                        *var = unwritten(var);
+                        *var_span = span;
+                    }
+                    _ => {}
                 }
             }
         });

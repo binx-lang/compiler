@@ -1,0 +1,99 @@
+// What a generic call is for, when only the values around it say it: the other
+// items of its list, or the place where the whole list goes. It was "nothing
+// here tells what `E` of `label[E]` is", for a list that said it in the next item.
+
+enum Did {
+  Pressed
+  Typed(text: String)
+}
+
+type View[E] {
+  text: String
+  click: E? = none
+  inside: List[View[E]] = []
+  boxed: Bool = false
+}
+
+type Tree[T] {
+  value: T
+  under: List[Tree[T]] = []
+}
+
+fn label[E](text: String) -> View[E] {
+  View(text)
+}
+
+fn button[E](text: String, click: E) -> View[E] {
+  View(text, click: click)
+}
+
+fn column[E](inside: List[View[E]]) -> View[E] {
+  View("column", inside: inside, boxed: true)
+}
+
+fn row[E](inside: List[View[E]]) -> View[E] {
+  View("row", inside: inside, boxed: true)
+}
+
+fn said(v: View[Did]) -> String {
+  if v.boxed {
+    let all = v.inside.map(fn(x) => said(x))
+    return "{v.text}({all.join(", ")})"
+  }
+  match v.click {
+    some(Pressed) -> "{v.text}:Pressed"
+    some(_) -> "{v.text}:?"
+    none -> v.text
+  }
+}
+
+// Only the answer's type says it.
+fn labels() -> View[Did] {
+  column([label("a"), label("b")])
+}
+
+fn deep() -> View[Did] {
+  column([label("a"), column([label("b"), row([label("c")])])])
+}
+
+fn chosen(late: Bool) -> View[Did] {
+  column([late ? label("late") : button("now", Pressed), button("Save", Pressed)])
+}
+
+fn matched(n: Int) -> View[Did] {
+  column([
+    button("Save", Pressed),
+    match n {
+      1 -> label("first")
+      _ -> label("second")
+    },
+  ])
+}
+
+fn size[T](t: Tree[T]) -> Int {
+  var n = 1
+  for x in t.under {
+    n += size(x)
+  }
+  n
+}
+
+fn nothing[T]() -> List[T] {
+  []
+}
+
+fn main() {
+  // The next item says it, and the one before.
+  print(said(column([label("Hello"), button("Save", Pressed)])))
+  print(said(column([button("Save", Pressed), label("Hello")])))
+  print(said(column([row([label("a"), label("b")]), row([]), button("Save", Pressed)])))
+  print(said(labels()))
+  print(said(deep()))
+  print(said(chosen(true)))
+  print(said(matched(2)))
+
+  let tree = Tree(1, [Tree(2), Tree(3)])
+  print("{size(tree)} {tree.under.len()}")
+  let lists = [nothing(), [5], nothing()]
+  print("{lists[1].len()} {lists[2].len()}")
+}

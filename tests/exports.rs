@@ -1033,3 +1033,94 @@ fn a_mark_from_the_door_counts_as_used() {
     let (ok, said) = d.check("unused.bx");
     assert!(!ok && said.contains("is imported but never used"), "{said}");
 }
+
+/// `dump` said `letter$parts$$message.Message` of a package's type, where
+/// people write `letter.Message`. The types that a package keeps to itself,
+/// lists of them, and a failing `assert_eq` too.
+#[test]
+fn a_value_is_shown_with_the_names_people_write() {
+    let d = Dir::new(&[
+        ("letter/binx.json", r#"{"name": "letter"}"#),
+        (
+            "letter/letter.bx",
+            "export parts.message.{Message}\n\nfn hello() -> Message {\n  Message(\"Ana\")\n}\n",
+        ),
+        (
+            "letter/parts/message.bx",
+            "type Stamp {\n  cents: Int\n}\n\ntype Message {\n  to: String\n  stamps: List[Stamp] = [Stamp(5)]\n}\n",
+        ),
+        (
+            "app/binx.json",
+            r#"{"name": "app", "dependencies": {"letter": "../letter"}}"#,
+        ),
+        ("app/models/order.bx", "type Order {\n  id: Int\n}\n"),
+        (
+            "app/main.bx",
+            "import letter\nimport models.{Order}\n\nfn main() {\n  dump(letter.hello())\n  dump([Order(5)])\n}\n",
+        ),
+        (
+            "app/main_test.bx",
+            "import letter\n\nfn test_it() {\n  assert_eq(letter.hello(), letter.Message(\"Léa\"))\n}\n",
+        ),
+    ]);
+    for llvm in ["1", "0"] {
+        let (ok, said) = d.binx("app", llvm, &["run", "main.bx"]);
+        assert!(ok, "{llvm}: {said}");
+        for want in [
+            "letter.Message { to: \"Ana\", stamps: [message.Stamp { cents: 5 }] }",
+            "[order.Order { id: 5 }]",
+        ] {
+            assert!(said.contains(want), "{llvm}: {want}: {said}");
+        }
+        assert!(!said.contains('$'), "{llvm}: {said}");
+    }
+    let (ok, said) = d.binx("app", "1", &["test"]);
+    assert!(!ok && said.contains("letter.Message {"), "{said}");
+    assert!(!said.contains('$'), "{said}");
+}
+
+/// Importing a package that only another package lists talked about a file of
+/// yours that nobody had.
+#[test]
+fn a_package_that_only_another_one_lists() {
+    let d = Dir::new(&[
+        ("ink/binx.json", r#"{"name": "ink"}"#),
+        ("ink/ink.bx", "fn black() -> Int {\n  5\n}\n"),
+        (
+            "letter/binx.json",
+            r#"{"name": "letter", "dependencies": {"ink": "../ink"}}"#,
+        ),
+        (
+            "letter/letter.bx",
+            "import ink\n\nfn color() -> Int {\n  ink.black()\n}\n",
+        ),
+        (
+            "app/binx.json",
+            r#"{"name": "app", "dependencies": {"letter": "../letter"}}"#,
+        ),
+        (
+            "app/main.bx",
+            "import ink\nimport letter\n\nfn main() {\n  print(letter.color() + ink.black())\n}\n",
+        ),
+    ]);
+    let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
+    assert!(!ok, "{said}");
+    assert!(
+        said.contains(
+            "the package `ink` is here for another package, and binx.json doesn't list it"
+        ) && said.contains("binx.json's \"dependencies\""),
+        "{said}"
+    );
+    // With such a file, it's about the file.
+    d.write("app/ink.bx", "fn black() -> Int {\n  1\n}\n");
+    let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
+    assert!(!ok && said.contains("rename ink.bx"), "{said}");
+    // Listed, it's used.
+    let _ = fs::remove_file(d.0.join("app/ink.bx"));
+    d.write(
+        "app/binx.json",
+        r#"{"name": "app", "dependencies": {"letter": "../letter", "ink": "../ink"}}"#,
+    );
+    let (ok, said) = d.binx("app", "1", &["run", "main.bx"]);
+    assert!(ok && said.contains("10"), "{said}");
+}

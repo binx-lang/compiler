@@ -17,6 +17,7 @@
 //! runtime/list.c: see `check::LIST_TOOLS`.)
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::ast::*;
 use crate::check::{order_of, symbol, Callee, Checked, Type, LIST_TOOLS};
@@ -32,6 +33,11 @@ pub fn is_hidden(name: &str) -> bool {
             && name[i + w.len()..].starts_with(|c: char| c.is_ascii_digit())
     })
 }
+
+/// Set while the lines that run are counted (`binx test --coverage`): the
+/// functions given to `map`, `filter` and `sort_with` are then called, and not
+/// written into the loop, where nobody would see their lines run.
+pub static COUNTS_LINES: AtomicBool = AtomicBool::new(false);
 
 /// Rewrites the program; true if anything changed.
 pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
@@ -50,7 +56,8 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
             Some(Callee::ListSortWith | Callee::ListMap | Callee::ListFilter)
         )
     };
-    let bodies: Bodies = if chk.callees.iter().any(uses) {
+    let counted = COUNTS_LINES.load(Ordering::Relaxed);
+    let bodies: Bodies = if !counted && chk.callees.iter().any(uses) {
         let of = |f: &Func| {
             let what = Body {
                 module: f.module.clone(),

@@ -1094,6 +1094,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         fail("`--strict` turns every check on and `--unchecked` turns them off: use one of them");
     }
     let mut opts = opts;
+    let counted = opts.coverage || std_coverage().is_some();
+    lists::COUNTS_LINES.store(counted, std::sync::atomic::Ordering::Relaxed);
     let mut l = load(path, edits);
     if opts.testing {
         // Tests may loop and wait as they like: the program is what's
@@ -1747,6 +1749,17 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                             .as_ref()
                             .and_then(|p| p.pkgs.iter().find(|p| p.name == own))
                         {
+                            // Nobody has such a file: they meant the package.
+                            if !file.is_file() {
+                                return Err(LoadError::Diag(
+                                    sm,
+                                    diag::Diag::new(
+                                        format!("the package `{imp}` is here for another package, and binx.json doesn't list it"),
+                                        span,
+                                    )
+                                    .help(format!("to use it yourself, add it to binx.json's \"dependencies\" as the other package has it: `binx add` and its address (it is in {})", p.dir.display())),
+                                ));
+                            }
                             return Err(LoadError::Diag(sm, diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
                                     .help(format!("rename {imp}.bx, or add the package to binx.json to use it (it is in {})", p.dir.display()))),
                             );
@@ -1840,6 +1853,19 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 }
             }
             imports.push(written);
+        }
+        // A list in the SQL, and a column of JSON, need it (rows.rs), also when
+        // nobody wrote the import.
+        let speaks = |f: &ast::Func| f.attr("values").is_some() || f.attr("fills").is_some();
+        if module.funcs.iter().any(speaks) && seen.insert("json".to_string()) {
+            let json = STD.iter().find(|(n, _)| *n == "json").expect("it's there");
+            queue.push((
+                "json".to_string(),
+                PathBuf::from("<std>/json.bx"),
+                json.1.to_string(),
+                true,
+                None,
+            ));
         }
         prog.imports.insert(name.clone(), imports);
         prog.import_spans.insert(name, spans);
@@ -2152,7 +2178,7 @@ fn failures_at(file: &Path, rev: &str) -> Vec<failures::FnReport> {
 fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
     let mut out: HashMap<PathBuf, Vec<(usize, usize, String)>> = HashMap::new();
     // The names to take out of each `{...}` of an import, by where it opens.
-    let mut names: HashMap<(PathBuf, usize), Vec<usize>> = HashMap::new();
+    let mut names: HashMap<(PathBuf, usize), Vec<(usize, Option<String>)>> = HashMap::new();
     for u in &l.unused {
         let f = l.sm.file_at(u.diag.span.start);
         let text = &f.text;
@@ -2163,11 +2189,11 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
                 .map(|s| whole_lines(text, local(*s), ""))
                 .collect(),
             check::Fix::DeleteImport(s) => whole_lines(text, local(*s), "import").map(|e| vec![e]),
-            check::Fix::DeleteName(s) => {
+            check::Fix::DeleteName(s, file) => {
                 let at = local(*s).0;
                 if let Some(open) = text[..at].rfind('{') {
                     let key = (PathBuf::from(&f.path), open);
-                    names.entry(key).or_default().push(at);
+                    names.entry(key).or_default().push((at, file.clone()));
                 }
                 None
             }
@@ -2192,23 +2218,42 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
 }
 
 /// `import models.{Order, Line}` without the names that start at `gone`; the
-/// whole line goes when no name is left. A list with comments is left to the
+/// whole line goes when no name is left. A name whose file is used too, as in
+/// `order.first()`, leaves that file imported: `import shop.order`, or
+/// `import models.{order}` for a folder. A list with comments is left to the
 /// person: whose comment is it?
-fn without_names(text: &str, open: usize, gone: &[usize]) -> Option<(usize, usize, String)> {
+fn without_names(
+    text: &str,
+    open: usize,
+    gone: &[(usize, Option<String>)],
+) -> Option<(usize, usize, String)> {
     let close = open + text[open..].find('}')?;
     let inside = &text[open + 1..close];
     if inside.contains("//") || inside.contains("/*") {
         return None;
     }
+    // `shop.order` of `import shop.order.{`: a file, or the folder of some.
+    let path = text[..open].trim_end().trim_end_matches('.');
+    let of_file = |f: &str| {
+        path.strip_suffix(f)
+            .is_some_and(|before| before.ends_with(['.', ' ', '\t']))
+    };
     let mut at = open + 1;
-    let mut kept = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    let mut file_stays = false;
     for part in inside.split(',') {
-        if !gone.iter().any(|g| (at..at + part.len()).contains(g)) {
-            kept.push(part);
+        match gone.iter().find(|g| (at..at + part.len()).contains(&g.0)) {
+            None => kept.push(part.to_string()),
+            Some((_, Some(f))) if of_file(f) => file_stays = true,
+            Some((_, Some(f))) => kept.push(part.replace(part.trim(), f)),
+            Some((_, None)) => {}
         }
         at += part.len() + 1;
     }
     if kept.iter().all(|p| p.trim().is_empty()) {
+        if file_stays {
+            return Some((path.len(), close + 1, String::new()));
+        }
         let line = text[..open].rfind('\n').map_or(0, |p| p + 1);
         return whole_lines(text, (line, close + 1), "");
     }

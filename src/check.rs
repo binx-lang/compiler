@@ -2253,8 +2253,9 @@ pub enum Fix {
     /// Delete the `import` line naming this module.
     DeleteImport(Span),
     /// Delete this name from the braces of its `import` line, and the line
-    /// when no name is left.
-    DeleteName(Span),
+    /// when no name is left. With the name of its file when the program still
+    /// uses that one (`order.first()`): then the file stays imported.
+    DeleteName(Span, Option<String>),
     /// Rename the variable (its value has a call that must still run, or
     /// could stop the program).
     Rename { span: Span, to: String },
@@ -3049,6 +3050,13 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         c.module = f.module.clone();
         let key = qualify(&f.module, &f.name);
         // Said where the function is written, not only where it's called.
+        if f.params.len() == 9 && f.params[8].name == "$env" {
+            return Err(Diag::new(
+                "a function that uses a value from around it has at most 7 parameters",
+                f.name_span,
+            )
+            .help("what it uses takes the place of the eighth: group related parameters into a type (`type Options { ... }`) and pass one value of it"));
+        }
         if f.params.len() > 8 {
             return Err(Diag::new(
                 "functions with more than 8 parameters are not supported yet",
@@ -3233,7 +3241,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
                         module: module.clone(),
                         diag: Diag::new(format!("module `{m}` is imported but never used"), *span)
                             .help(format!("remove `{m}` from the braces of the `import` line (`binx check --fix` can do this)")),
-                        fix: Fix::DeleteName(*span),
+                        fix: Fix::DeleteName(*span, None),
                     });
                     continue;
                 }
@@ -3253,12 +3261,23 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         if prog.only_generic || for_programs(module, name) {
             continue;
         }
+        let listed = prog.named.get(module).into_iter().flatten();
+        let file = listed
+            .filter(|(_, _, at)| at == span)
+            .map(|(_, written, _)| written)
+            .find(|written| {
+                let known = prog.aliases.get(module).and_then(|a| a.get(*written));
+                known
+                    .into_iter()
+                    .chain([*written])
+                    .any(|m| used.contains(&(module.clone(), m.clone())))
+            });
         c.unused.push(Unused {
             module: module.clone(),
             diag: Diag::new(format!("`{name}` is imported but never used"), *span).help(format!(
                 "remove `{name}` from the braces of the `import` line (`binx check --fix` can do this)"
             )),
-            fix: Fix::DeleteName(*span),
+            fix: Fix::DeleteName(*span, file.cloned()),
         });
     }
     // Whole numbers too large for an Int that didn't become Decimals.
@@ -4553,8 +4572,16 @@ impl Checker {
     }
 
     /// An argument that says nothing about a `T`, but takes it from the
-    /// others: a field's default, `Leaf`, or a generic call without values.
+    /// others: a field's default, `Leaf`, a generic call without values, or
+    /// one whose values don't say it (`label("Hello")`, a `View[E]`).
     fn unsettled(&self, e: &Expr) -> bool {
+        if self.templates.is_empty() {
+            return generics::is_default(e);
+        }
+        let last = |b: &Block| match b.last().map(|s| &s.kind) {
+            Some(StmtKind::Expr(e)) => self.unsettled(e),
+            _ => false,
+        };
         let of = |m: &str, name: &str| {
             let target = self
                 .import_target(m)
@@ -4565,19 +4592,68 @@ impl Checker {
         generics::is_default(e)
             || match &e.kind {
                 ExprKind::Var(n) => self.lookup_quiet(n).is_none() && own(n),
-                ExprKind::Call { name, args, .. } => args.is_empty() && own(name),
+                ExprKind::List(items) => items.iter().all(|x| self.unsettled(x)),
+                ExprKind::If {
+                    then,
+                    els: Some(els),
+                    ..
+                } => last(then) || last(els),
+                ExprKind::Match { arms, .. } => arms.iter().any(|a| last(&a.body)),
+                ExprKind::Call { name, args, .. } => {
+                    own(name) && self.says_nothing(&qualify(&self.module, name), args)
+                }
                 ExprKind::Field { base, name, .. } => {
                     matches!(&base.kind, ExprKind::Var(m) if of(m, name))
                 }
                 ExprKind::Method {
                     recv, name, args, ..
-                } => {
-                    args.is_empty()
-                        && (matches!(&recv.kind, ExprKind::Var(m) if of(m, name))
-                            || self.template_meant(recv).is_some())
-                }
+                } => match &recv.kind {
+                    ExprKind::Var(m) if of(m, name) => {
+                        let m = self.import_target(m).expect("`of` found it");
+                        self.says_nothing(&qualify(&m, name), args)
+                    }
+                    _ => self
+                        .template_meant(recv)
+                        .is_some_and(|key| self.says_nothing(&format!("{key}${name}"), args)),
+                },
                 _ => false,
             }
+    }
+
+    /// Do the values given to the generic `key` leave out what one of its
+    /// types is? (Too many or too few values: said with the others.)
+    fn says_nothing(&self, key: &str, args: &[Arg]) -> bool {
+        if args.is_empty() {
+            return true;
+        }
+        let Some(what) = self.templates.get(key) else {
+            return false;
+        };
+        let (params, takes) = (what.params(), what.takes());
+        // (`[T, S: Store[T]]`: what `S` is may tell it.)
+        if params
+            .iter()
+            .any(|p| matches!(p.needs, Some(TypeExpr::App(..))))
+        {
+            return false;
+        }
+        let mut told: Vec<Option<Type>> = vec![None; params.len()];
+        for (i, a) in args.iter().enumerate() {
+            let ty = match &a.name {
+                Some((n, _)) => takes.iter().find(|(f, _)| f == n),
+                None => takes.get(i),
+            };
+            let Some((_, ty)) = ty else { return false };
+            if !generics::unknown(ty, params, &told) || self.unsettled(&a.value) {
+                continue;
+            }
+            for (p, t) in params.iter().zip(&mut told) {
+                if generics::unknown(ty, std::slice::from_ref(p), &[None]) {
+                    *t = Some(Type::Unit);
+                }
+            }
+        }
+        told.contains(&None)
     }
 
     /// `Page` in `Page.empty()`, or `pages.Page`: the generic type it names.
@@ -7302,7 +7378,20 @@ impl Checker {
                 let mut branches = Vec::new();
                 let item_want = self.item_want.take();
                 let num = self.item_number();
-                for it in items {
+                // Those that know what a `T` is go first, and tell the others:
+                // `[label("Hello"), button("Save", Save)]`.
+                let waits: Vec<bool> = items
+                    .iter()
+                    .map(|x| !self.copy_want.contains_key(&x.id) && self.unsettled(x))
+                    .collect();
+                let mut order: Vec<usize> = (0..items.len()).collect();
+                order.sort_by_key(|&i| waits[i]);
+                for &i in &order {
+                    let it = &items[i];
+                    if let (true, Some((t, _))) = (waits[i], branches.first()) {
+                        let t: &Type = t;
+                        self.want_copy(it, &t.clone());
+                    }
                     self.num_want = num.clone();
                     if matches!(it.kind, ExprKind::Closure { .. }) {
                         self.closure_want = item_want.clone();
@@ -7321,6 +7410,11 @@ impl Checker {
                         ).help("this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here"));
                     }
                     branches.push((t, Some(it.id)));
+                }
+                if waits.contains(&true) {
+                    let mut placed: Vec<_> = order.into_iter().zip(branches).collect();
+                    placed.sort_by_key(|(i, _)| *i);
+                    branches = placed.into_iter().map(|(_, b)| b).collect();
                 }
                 let each: Vec<Option<&Expr>> = items.iter().map(Some).collect();
                 self.numbers_agree(&each, &mut branches);
@@ -11260,6 +11354,15 @@ fn answers_first(prog: &mut Program, calls: &HashSet<usize>, next_id: &mut usize
         if calls.contains(&e.id) {
             // What is known about the answer is known by the old id.
             let name = format!("{ANSWER}{}", e.id);
+            // Rows that fill a type: the call is in `rows$1(walk.next())`.
+            if let ExprKind::Call { name: f, args, .. } = &mut e.kind {
+                if f.starts_with(crate::rows::MADE) {
+                    let call = &mut args[0].value;
+                    let kind = std::mem::replace(&mut call.kind, ExprKind::Var(name.clone()));
+                    let (id, span) = (fresh(next_id), call.span);
+                    return Some((Expr { id, kind, span }, name));
+                }
+            }
             let kind = std::mem::replace(&mut e.kind, ExprKind::Var(name.clone()));
             let (id, span) = (fresh(next_id), e.span);
             return Some((Expr { id, kind, span }, name));

@@ -596,3 +596,161 @@ fn a_driver_that_cannot_send_a_value() {
         "`fn bytea(b: Bytes) -> String`",
     );
 }
+
+/// A name that a file imports could be one of those that the code which fills
+/// a type had for itself: `import words.{first}` stopped every query of that
+/// file, with an error inside of the standard library.
+#[test]
+fn imported_names_dont_meet_the_code_that_fills_a_type() {
+    let names = [
+        "text", "first", "read", "out", "block", "blocks", "columns", "got", "r", "v", "x", "p",
+        "p0", "c0", "d1", "v0", "items", "sql", "on",
+    ];
+    let all: String = names
+        .iter()
+        .map(|n| format!("fn {n}() -> Int {{\n  1\n}}\n\n"))
+        .collect();
+    let sum: Vec<String> = names.iter().map(|n| format!("{n}()")).collect();
+    let main = format!(
+        "import sqlite\nimport words.{{{}}}\n\ntype Cafe {{\n  city: String\n  seats: Int\n  tags: List[String]\n  owner: String?\n}}\n\nfn main() -> ! {{\n  let db = sqlite.open(\":memory:\")\n  let cafes: List[Cafe] = db.query(\"select 'Laval' as city, 5 as seats, '[]' as tags, null as owner\")\n  let ids = [1, 5]\n  let one: Int? = db.one(\"select 7 where 5 in ({{ids}})\")\n  let sum = {}\n  print(\"{{cafes[0].seats}} {{one ?? 0}} {{sum}}\")\n}}\n",
+        names.join(", "),
+        sum.join(" + ")
+    );
+    let p = Project::new("names", "", &[("words.bx", &all), ("main.bx", &main)]);
+    let (ok, out, err) = p.binx(&["run", "main.bx"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, format!("5 7 {}\n", names.len()));
+}
+
+/// `@fills` on a `var fn` stopped the compiler ("a method's call"). The rows
+/// fill the type, and the value keeps its change.
+#[test]
+fn a_method_that_changes_its_value_fills_a_type() {
+    let main = r##"import blocks.{Walk}
+
+type Cafe {
+  city: String
+}
+
+type Tour {
+  walk: Walk
+  seen: Int = 0
+
+  var fn more(self) -> Int! {
+    let cafes: List[Cafe] = self.walk.next()
+    self.seen += cafes.len()
+    self.walk.at
+  }
+}
+
+fn main() -> ! {
+  var walk = Walk()
+  let cafes: List[Cafe] = walk.next()
+  print("{cafes.len()} {cafes[1].city} {walk.at}")
+  let again: List[Cafe]! = walk.next()
+  match again {
+    ok(all) -> print("{all.len()} {walk.at}")
+    err(e) -> print(e.message)
+  }
+  var tour = Tour(walk)
+  let at = tour.more()
+  print("{at} {tour.seen}")
+}
+"##;
+    let p = Project::new("varfn", "", &[("blocks.bx", BLOCKS), ("main.bx", main)]);
+    let (ok, out, err) = p.binx(&["run", "main.bx"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "2 1 1\n2 2\n3 2\n");
+}
+
+/// A list in the SQL needs `json`, which the file with the query doesn't
+/// import, nor does the driver.
+#[test]
+fn a_list_in_the_sql_brings_json_along() {
+    let main = "import conn\n\nfn main() -> ! {\n  let ids = [1, 2]\n  let _ = conn.Conn(\"here\").query(\"select a from t where id in ({ids})\")\n}\n";
+    let p = Project::new("nojson", "", &[("conn.bx", CONN), ("main.bx", main)]);
+    let (ok, out, err) = p.binx(&["run", "main.bx"]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        "here select a from t where id in (select value from json_each(?)) 1\n"
+    );
+}
+
+/// Rows that come in blocks, one after the other.
+const BLOCKS: &str = r##"import time
+
+type Block {
+  n: Int
+
+  fn size(self) -> Int { self.n }
+  fn columns_of(self) -> List[String] { ["city"] }
+  fn place(self, _name: String) -> Int { 0 }
+  fn spot(self, row: Int, _column: Int) -> Int { row }
+  fn direct(self, _column: Int) -> Int { 0 }
+  fn int_now(self, spot: Int, _column: Int) -> Int { spot }
+  fn bool_now(self, _spot: Int, _column: Int) -> Bool { true }
+  fn float_now(self, _spot: Int, _column: Int) -> Float { 0.0 }
+  fn string_at(self, spot: Int, _column: Int) -> String? { "{spot}" }
+  fn int_at(self, spot: Int, _column: Int) -> Int? { spot }
+  fn float_at(self, _spot: Int, _column: Int) -> Float? { none }
+  fn decimal_at(self, _spot: Int, _column: Int) -> Decimal? { none }
+  fn bool_at(self, _spot: Int, _column: Int) -> Bool? { none }
+  fn bytes_at(self, _spot: Int, _column: Int) -> Bytes? { none }
+  fn time_at(self, _spot: Int, _column: Int) -> time.Time? { none }
+  fn json_at(self, _spot: Int, _column: Int) -> String? { none }
+  fn refused(self, _spot: Int, _column: Int, _field: String, _want: String) -> ! { return Failed("no") }
+  fn missing(self, _name: String, _field: String) -> ! { return Failed("no") }
+}
+
+type Row {
+  n: Int
+}
+
+type Walk {
+  at: Int = 0
+
+  @fills(next_blocks)
+  var fn next(self) -> List[Row]! {
+    self.at += 1
+    []
+  }
+
+  var fn next_blocks(self) -> List[Block]! {
+    self.at += 1
+    [Block(2)]
+  }
+}
+"##;
+
+/// A driver that imports nothing.
+const CONN: &str = r##"type Row {
+  names: List[String]
+}
+
+enum Value {
+  Null
+  Text(s: String)
+}
+
+fn text(s: String) -> Value {
+  Text(s)
+}
+
+type Conn {
+  address: String
+
+  @sql(sql)
+  @values(values, sqlite, query_with)
+  fn query(self, sql: String, values: List[String?]) -> List[Row]! {
+    print("{self.address} {sql} {values.len()}")
+    []
+  }
+
+  @sql(sql)
+  fn query_with(self, sql: String, values: List[Value]) -> List[Row]! {
+    print("{self.address} {sql} {values.len()}")
+    []
+  }
+}
+"##;

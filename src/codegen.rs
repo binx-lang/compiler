@@ -3880,7 +3880,9 @@ impl<'a> Gen<'a> {
                 format!(".quad {kind}, {}", self.dump_desc(x))
             }
             Type::Struct(sid) => {
+                // As the program calls it: `mail.Message`, not its inner folders.
                 let name = self.chk.structs[*sid].name.clone();
+                let name = crate::diag::without_folders(name, "");
                 let fields = self.chk.structs[*sid].fields.clone();
                 let nl = self.string_label(&name);
                 let mut b = format!(".quad 3, {nl}, {}", fields.len());

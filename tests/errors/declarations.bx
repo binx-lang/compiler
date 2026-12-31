@@ -410,6 +410,16 @@ fn address(street: String, number: Int, unit: Int, city: String, province: Strin
 fn main() {
 }
 
+// case: a function that uses a value from around it has at most 7 parameters
+fn ask(price: fn(Int, Int, Int, Int, Int, Int, Int, Int) -> Int) -> Int {
+  price(1, 2, 3, 4, 5, 6, 7, 8)
+}
+
+fn main() {
+  let tip = 5
+  print(ask(fn(a, b, c, d, e, f, g, h) => a + b + c + d + e + f + g + h + tip))
+}
+
 // case: the default of `Order.cents` must be Int, but it's String
 type Order {
   city: String = "Montreal"

@@ -1399,7 +1399,13 @@ pub fn compile(prog: &crate::ast::Program, chk: &Checked, sm: SourceMap) -> Opti
     let structs = chk
         .structs
         .iter()
-        .map(|s| (s.name.clone(), s.fields.clone()))
+        // As the program calls each: `mail.Message`, not its inner folders.
+        .map(|s| {
+            (
+                crate::diag::without_folders(s.name.clone(), ""),
+                s.fields.clone(),
+            )
+        })
         .collect();
     let structs = Structs {
         all: structs,

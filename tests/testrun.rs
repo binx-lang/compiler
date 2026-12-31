@@ -316,6 +316,76 @@ fn coverage_of_constants() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The function given to `map`, `filter` or `sort_with` is written into the
+/// loop, so its own lines counted as not run.
+#[test]
+fn coverage_of_functions_given_to_a_list() {
+    let dir = std::env::temp_dir().join(format!("binx-list-coverage-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("parts.bx"),
+        r##"type Item {
+  a: String
+  n: Int = 0
+}
+
+type Box {
+  name: String
+  items: List[Item]
+}
+
+fn boxed(name: String, all: List[String]) -> Box {
+  Box(
+    name: name,
+    items: all.map(fn(s) => Item(s.upper())),
+  )
+}
+
+fn long_ones(all: List[String]) -> List[String] {
+  all.filter(fn(s) {
+    s.len() > 1
+  })
+}
+
+fn sorted(all: List[Item]) -> List[Item] {
+  var out = all
+  out.sort_with(fn(a, b) {
+    a.n < b.n
+  })
+  out.sort_by(fn(x) {
+    x.a
+  })
+  out
+}
+
+fn nobody(all: List[String]) -> List[Int] {
+  all.map(fn(s) {
+    s.len()
+  })
+}
+"##,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("parts_test.bx"),
+        r##"import parts.{Item, boxed, long_ones, sorted}
+
+fn test_it() {
+  assert_eq(boxed("b", ["x"]).items[0].a, "X")
+  assert_eq(long_ones(["a", "bb"]), ["bb"])
+  assert_eq(sorted([Item("b"), Item("a", 5)])[0].a, "a")
+}
+"##,
+    )
+    .unwrap();
+    let o = binx(&dir, &["test", "--coverage"]);
+    let t = text(&o);
+    assert!(o.status.success(), "{t}");
+    // `nobody`, which no test calls, and nothing else.
+    assert!(t.contains("not run: 36..37\n"), "{t}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `assert_eq` shows whole values when they differ, as `dump` does.
 #[test]
 fn assert_eq_shows_whole_values() {

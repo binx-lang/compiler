@@ -1462,6 +1462,28 @@ error: functions with more than 8 parameters are not supported yet
   = help: group related values into a type (`type Options { ... }`) and pass one value of it
 ```
 
+### a function that uses a value from around it has at most 7 parameters
+
+```binx
+fn ask(price: fn(Int, Int, Int, Int, Int, Int, Int, Int) -> Int) -> Int {
+  price(1, 2, 3, 4, 5, 6, 7, 8)
+}
+
+fn main() {
+  let tip = 5
+  print(ask(fn(a, b, c, d, e, f, g, h) => a + b + c + d + e + f + g + h + tip))
+}
+```
+
+```text
+error: a function that uses a value from around it has at most 7 parameters
+ --> app.bx:7:13
+  |
+7 |   print(ask(fn(a, b, c, d, e, f, g, h) => a + b + c + d + e + f + g + h + tip))
+  |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: what it uses takes the place of the eighth: group related parameters into a type (`type Options { ... }`) and pass one value of it
+```
+
 ### the default of `Order.cents` must be Int, but it's String
 
 ```binx
@@ -6391,6 +6413,54 @@ error: nothing here tells what `T` of `none_of[T]` is
 6 |   let x = none_of()
   |           ^^^^^^^
   = help: say it where the value goes: `let found: ... = none_of(...)`
+```
+
+### nothing here tells what `T` of `none_of[T]` is
+
+```binx
+fn none_of[T](_why: String) -> List[T] {
+  []
+}
+
+fn main() {
+  let xs = [none_of("a"), none_of("b")]
+  print("{xs.len()}")
+}
+```
+
+```text
+error: nothing here tells what `T` of `none_of[T]` is
+ --> app.bx:6:13
+  |
+6 |   let xs = [none_of("a"), none_of("b")]
+  |             ^^^^^^^
+  = help: say it where the value goes: `let found: ... = none_of(...)`
+```
+
+### the items of this list have different types: List[Int] and List[String]
+
+```binx
+fn one_of[T](x: T) -> List[T] {
+  [x]
+}
+
+fn none_of[T](_why: String) -> List[T] {
+  []
+}
+
+fn main() {
+  let xs = [none_of("a"), one_of(1), one_of("b")]
+  print("{xs.len()}")
+}
+```
+
+```text
+error: the items of this list have different types: List[Int] and List[String]
+  --> app.bx:10:12
+   |
+10 |   let xs = [none_of("a"), one_of(1), one_of("b")]
+   |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: every branch must give a value of the same type: convert one of them (text from a number: "{n}"; a number from text: `s.to_int()`)
 ```
 
 ### argument 2 of `first_or` must be String, but this is Int
