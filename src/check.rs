@@ -11279,6 +11279,15 @@ fn answers_first(prog: &mut Program, calls: &HashSet<usize>, next_id: &mut usize
         if calls.contains(&e.id) {
             // What is known about the answer is known by the old id.
             let name = format!("{ANSWER}{}", e.id);
+            // Rows that fill a type: the call is in `rows$1(walk.next())`.
+            if let ExprKind::Call { name: f, args, .. } = &mut e.kind {
+                if f.starts_with(crate::rows::MADE) {
+                    let call = &mut args[0].value;
+                    let kind = std::mem::replace(&mut call.kind, ExprKind::Var(name.clone()));
+                    let (id, span) = (fresh(next_id), call.span);
+                    return Some((Expr { id, kind, span }, name));
+                }
+            }
             let kind = std::mem::replace(&mut e.kind, ExprKind::Var(name.clone()));
             let (id, span) = (fresh(next_id), e.span);
             return Some((Expr { id, kind, span }, name));

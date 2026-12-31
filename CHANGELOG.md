@@ -11,6 +11,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`dump` and a failing `assert_eq`** name a package's types as you write them, `pdf.Margins`; they said `pdf$layout$$style.Margins`.
 - **Two messages say what's wrong**: importing a package that only another package lists, and a closure with eight parameters that also uses a value from around it (it can have seven).
 - **`binx check --fix`** removed a whole import when only the names in its braces were unused, and the program didn't compile any more. The file stays imported when it's used: `import pdf.{Margins}` becomes `import pdf`.
+- **Queries that fill a type** ([docs](docs/databases.md)): a file that imported something called `text`, `first`, `read` or another such name couldn't have any; `@fills` on a `var fn` stopped the compiler; and a list in the SQL needed an `import json` somewhere.
 - **`http.fake` twice in a row** ([docs](docs/http-client.md)): the second could get the first one's answers, now and then.
 - **A function with eight parameters, called through a variable or a field,** stopped the compiler on Intel and AMD: `x86: no place for x8`.
 - **"Kept has no method `raed`"** lists the methods with types of their own too, `fn read[T](...)`, and suggests them.

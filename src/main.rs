@@ -1852,6 +1852,19 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             }
             imports.push(written);
         }
+        // A list in the SQL, and a column of JSON, need it (rows.rs), also when
+        // nobody wrote the import.
+        let speaks = |f: &ast::Func| f.attr("values").is_some() || f.attr("fills").is_some();
+        if module.funcs.iter().any(speaks) && seen.insert("json".to_string()) {
+            let json = STD.iter().find(|(n, _)| *n == "json").expect("it's there");
+            queue.push((
+                "json".to_string(),
+                PathBuf::from("<std>/json.bx"),
+                json.1.to_string(),
+                true,
+                None,
+            ));
+        }
         prog.imports.insert(name.clone(), imports);
         prog.import_spans.insert(name, spans);
         prog.types.extend(module.types);
