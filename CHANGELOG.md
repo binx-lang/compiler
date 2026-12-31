@@ -4,6 +4,10 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Repaired: coverage never rounds up to 100%
+
+- **`binx test --coverage`** ([docs](docs/cli.md)) said "Coverage 100.0% is below the minimum of 100%" when one line of thousands was missing. Now it says 99.9%: 100% means every line.
+
 ### The editor helps in tests, packages and closures
 
 - **Test files** ([docs](docs/editors.md)): every `_test.bx` said "this program has no `main` function" and completed only keywords. Now it shows its real mistakes and completes like any other file, also in a project with a `main.bx`.
