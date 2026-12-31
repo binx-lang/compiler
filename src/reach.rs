@@ -1166,6 +1166,8 @@ mod tests {
             ("\"__\".len", 0, vec![Step::Text, name("len")]),
             ("0..12", 3, vec![Step::Number]),
             ("(a + b).c", 0, vec![Step::Group(1, 6), name("c")]),
+            ("[1, 2]", 0, vec![Step::List(1, 5)]),
+            ("= [a, b].len", 2, vec![Step::List(3, 7), name("len")]),
         ] {
             assert_eq!(
                 chain(text.as_bytes(), text.len()),
@@ -1173,7 +1175,7 @@ mod tests {
                 "{text}"
             );
         }
-        for text in ["", "a +", "[1, 2]", ")", "a)"] {
+        for text in ["", "a +", "]", "1, 2]", ")", "a)"] {
             assert_eq!(chain(text.as_bytes(), text.len()), None, "{text}");
         }
     }
