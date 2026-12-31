@@ -74,6 +74,13 @@ type Hpack {
       out.size -= out.names[out.first].len() + out.values[out.first].len() + 32
       out.first += 1
     }
+    // Those that left are let go together, now and then: kept, a connection
+    // whose calls each bring something new would grow for as long as it lives.
+    if out.first >= 128 and out.first * 2 >= out.names.len() {
+      out.names = out.names.slice(out.first, out.names.len())
+      out.values = out.values.slice(out.first, out.values.len())
+      out.first = 0
+    }
     out
   }
 }
@@ -238,8 +245,20 @@ type Huffman {
   }
 
   fn hpack_decode(self, table: Hpack, block: Bytes) -> Decoded {
+    self.hpack_decode_within(table, block, 0)
+  }
+
+  /*
+    The same, for headers of at most `most` bytes once they're unfolded (0: any
+    number), counted as HTTP/2 does: each name, its value and 32 more. One byte
+    can stand for a field of 4 KB, so a small block can fill a memory. Longer
+    ones aren't kept (`too_big`), but still read to the end: the table must be
+    the same on both sides, or the connection's next headers would be nonsense.
+  */
+  fn hpack_decode_within(self, table: Hpack, block: Bytes, most: Int) -> Decoded {
     var t = table
     var headers: List[String] = []
+    var size = 0
     var at = 0
     let broken = Decoded(table, [], false)
     while at < block.len() {
@@ -249,21 +268,24 @@ type Huffman {
         let i = hp_read_int(block, at, 7)
         match t.hp_entry(i.value) {
           some(e) -> {
-            headers.push(e[0])
-            headers.push(e[1])
+            size += e[0].len() + e[1].len() + 32
+            if most <= 0 or size <= most {
+              headers.push(e[0])
+              headers.push(e[1])
+            }
           }
           none -> return broken
         }
         at = i.next
       } else if b >= 32 and b < 64 {
         // A new size for the dynamic table.
-        let size = hp_read_int(block, at, 5)
-        if size.next < 0 or size.value > 4096 {
+        let room = hp_read_int(block, at, 5)
+        if room.next < 0 or room.value > 4096 {
           return broken
         }
-        t.max = size.value
+        t.max = room.value
         t = t.hp_fit()
-        at = size.next
+        at = room.next
       } else {
         // A literal: 01 adds it to the table, 0000 and 0001 don't.
         let indexing = b >= 64
@@ -290,13 +312,19 @@ type Huffman {
         if v.next < 0 {
           return broken
         }
-        headers.push(name)
-        headers.push(v.text)
+        size += name.len() + v.text.len() + 32
+        if most <= 0 or size <= most {
+          headers.push(name)
+          headers.push(v.text)
+        }
         if indexing {
           t = t.hp_add(name, v.text)
         }
         at = v.next
       }
+    }
+    if most > 0 and size > most {
+      return Decoded(t, [], true, too_big: true)
     }
     Decoded(t, headers, true)
   }
@@ -360,6 +388,8 @@ type Decoded {
   table: Hpack
   headers: List[String]
   ok: Bool
+  // Longer than allowed: the headers were dropped, the table is right.
+  too_big: Bool = false
 }
 
 private fn bytes_of(list: List[Int]) -> Bytes {

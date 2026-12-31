@@ -70,7 +70,8 @@ extern fn bx_http_set_slowest(bytes: Int)
 extern fn bx_http_least(which: Int) -> Int
 extern fn bx_http_has(sock: Int) -> Int
 extern fn bx_http_set_kept(which: Int, bytes: Int)
-extern fn bx_http_hold(sock: Int, which: Int, bytes: Int) -> Bool
+extern fn bx_http_hold(sock: Int, which: Int, bytes: Int, whole: Int) -> Bool
+extern fn bx_http_gives(sock: Int) -> Bool
 extern fn bx_http_hold_answer(sock: Int, body: String) -> Bool
 extern fn bx_http_drop(sock: Int, which: Int, parts: Int)
 extern fn bx_http_wait(sock: Int, until: Int)
@@ -139,8 +140,9 @@ type Limits {
   max_body: Int = 16_777_216
   // The most that the bodies of all requests may take together, in bytes:
   // without room for one, its client gets a 503 and may try again. One visitor
-  // gets a quarter of it, so nobody can fill it alone. none: a quarter of the
-  // machine's memory, or the container's. 0: any number.
+  // gets a quarter of it, so nobody can fill it alone. When it's full, who holds
+  // much and moves little gives way. none: a quarter of the machine's memory,
+  // or the container's. 0: any number.
   kept: Int? = none
   // The same for answers that their clients haven't taken yet: a big one stays
   // in memory until then. Without room for one, its client gets a 503 instead.
@@ -1953,10 +1955,10 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
     let more = read(conn)
     let late = bx_http_waited(sock)
     match more {
-      none -> return if late { Late } else { Cut }
+      none -> return if bx_http_gives(sock) { NoRoom } else if late { Late } else { Cut }
       some(chunk) -> {
         // Twice: putting the body together takes that much for a moment.
-        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len()) {
+        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len(), 2 * length) {
           return NoRoom
         }
         buf = buf + chunk
@@ -2027,10 +2029,10 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
     let more = read(conn)
     let late = bx_http_waited(sock)
     match more {
-      none -> return if late { Late } else { Cut }
+      none -> return if bx_http_gives(sock) { NoRoom } else if late { Late } else { Cut }
       some(chunk) -> {
         // Twice: putting the body together takes that much for a moment.
-        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len()) {
+        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len(), 2 * (body.len() + buf.len() + chunk.len())) {
           return NoRoom
         }
         buf = buf + chunk
@@ -2203,7 +2205,7 @@ private type Taking {
     // client takes its part, so what counts is how much the client has.
     let part = bx_http_has(self.sock) - self.had
     self.begin()
-    part > 0 and part >= bx_http_least(SEND)
+    part > 0 and part >= bx_http_least(SEND) and not bx_http_gives(self.sock)
   }
 
   private var fn begin(self) {

@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -185,6 +186,17 @@ fn main() -> ! {
       http.set_limits(http.Limits(max_body: 2_000_000, kept: 4_000_000, body: 2))
       print(args[1])
       http.serve(args[1].to_int() ?? 0, fn(req) => http.text("got {req.body.len()}"))
+    }
+    "web_attacked" -> {
+      http.set_limits(http.Limits(max_body: 2_000_000, kept: 16_000_000, unread: 160_000_000, body: 4, send: 4))
+      print(args[1])
+      let app = fn(req: http.Request) -> http.Response => match req.path {
+        // Ten of them leave less room than one page needs.
+        "/big" -> http.text("x".repeat(15_995_000) + "the end")
+        "/page" -> http.text("x".repeat(60_000) + "the end")
+        _ -> http.text("got {req.body.len()}")
+      }
+      http.serve(args[1].to_int() ?? 0, app)
     }
     "web_full" -> {
       http.set_limits(http.Limits(connections: 2, idle: 1))
@@ -849,34 +861,222 @@ fn unread_answers_together_have_a_limit() {
     }
 }
 
-/// While there's no room for uploads, one that only drips gives its room back: at 500
-/// bytes a second, one of 16 MB could keep it for hours.
+/// While there's no room for uploads, one that only drips gives its room back at once: at
+/// 500 bytes a second, one of 16 MB could keep it for hours.
 #[test]
 fn a_slow_upload_gives_way_when_there_is_no_room() {
-    let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1900000\r\n\r\n";
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 1900000\r\n\r\n";
     let port = free_port().to_string();
     let s = Server::start(&["web_tight", &port]);
     let mut slow = s.client();
     slow.write_all(head.as_bytes()).unwrap();
     slow.write_all(&vec![b'a'; 1_500_000]).unwrap();
     // 4 KB a second is enough, for longer than two of its limits.
-    let drip = |slow: &mut TcpStream, times: usize| {
-        (0..times).all(|_| {
-            std::thread::sleep(Duration::from_millis(250));
-            slow.write_all(&[b'a'; 1000]).is_ok() && waits_now(slow)
-        })
-    };
-    assert!(drip(&mut slow, 20), "let go while there was room");
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(250));
+        let went = slow.write_all(&[b'a'; 1000]).is_ok() && waits_now(&slow);
+        assert!(went, "let go while there was room");
+    }
 
-    // Somebody finds no room: now 4 KB a second is too little.
+    // Somebody needs the room, and gets it. The slow one hears that there's none left,
+    // and when to come back.
     let mut other = s.client();
     other.write_all(head.as_bytes()).unwrap();
-    let _ = other.write_all(&vec![b'a'; 1_500_000]);
-    assert!(rest(&mut other).starts_with("HTTP/1.1 503"));
-    let began = Instant::now();
-    assert!(!drip(&mut slow, 40), "it still keeps its room");
-    between(began, 0, 8_000);
+    other.write_all(&vec![b'a'; 1_900_000]).unwrap();
+    assert!(rest(&mut other).ends_with("got 1900000"));
+    let said = rest(&mut slow);
+    assert!(
+        said.starts_with("HTTP/1.1 503") && said.contains("Retry-After: "),
+        "{said}"
+    );
     assert!(s.said().contains("no room for more uploads"));
+}
+
+/// Sends `size` bytes: `first` at once, and then `each` a second. The answer's first
+/// line, or "" when the server says nothing more.
+fn upload(s: &Server, size: usize, first: usize, each: usize) -> String {
+    let mut c = s.client();
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n";
+    write!(c, "{head}Content-Length: {size}\r\n\r\n").unwrap();
+    let mut went = first;
+    let mut ok = c.write_all(&vec![b'a'; first]).is_ok();
+    while ok && went < size && waits_now(&c) {
+        std::thread::sleep(Duration::from_millis(200));
+        let part = (each / 5).min(size - went);
+        ok = c.write_all(&vec![b'a'; part]).is_ok();
+        went += part;
+    }
+    let mut said = Vec::new();
+    let _ = c.read_to_end(&mut said);
+    let said = String::from_utf8_lossy(&said).to_string();
+    said.lines().next().unwrap_or("").to_string()
+}
+
+/// Asks for `path` and takes `each` bytes a second of it, until it's `over`: whether all of it came, and
+/// the first line of what came.
+fn download(s: &Server, path: &str, each: usize, over: &AtomicBool) -> (bool, String) {
+    let mut c = s.client();
+    small_steps(&c, 16_384);
+    let asked = write!(
+        c,
+        "GET {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+    );
+    let (mut said, mut part) = (Vec::new(), vec![0; each / 10]);
+    while asked.is_ok() && !over.load(Relaxed) {
+        match c.read(&mut part) {
+            Ok(n @ 1..) => said.extend_from_slice(&part[..n]),
+            _ => break,
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let text = String::from_utf8_lossy(&said).to_string();
+    (
+        text.ends_with("the end"),
+        text.lines().next().unwrap_or("").to_string(),
+    )
+}
+
+/// Runs `attack` in several threads, again and again, and after three seconds `honest` in
+/// others, one after the other begun. What the honest ones got.
+fn under_attack<T: Send>(
+    attackers: usize,
+    attack: impl Fn(&AtomicBool) + Sync,
+    honest: usize,
+    work: impl Fn() -> T + Sync,
+) -> Vec<T> {
+    let over = AtomicBool::new(false);
+    std::thread::scope(|t| {
+        for _ in 0..attackers {
+            t.spawn(|| {
+                while !over.load(Relaxed) {
+                    attack(&over);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        let all: Vec<_> = (0..honest)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(300));
+                t.spawn(&work)
+            })
+            .collect();
+        let got = all.into_iter().map(|h| h.join().unwrap()).collect();
+        over.store(true, Relaxed);
+        got
+    })
+}
+
+/// The attack: a few clients keep all the room for uploads full. Each sends `first` bytes
+/// at once and goes on a little faster than what counts as slow (32 KB a second), and
+/// comes back as soon as it's refused. Phones on a slow line found no room, or were too
+/// slow themselves, or an attacker's next upload pushed them out.
+fn phones_get_through(attackers: usize, first: usize) {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    let attack = |_: &AtomicBool| {
+        upload(&s, 1_900_000, first, 40_000);
+    };
+    let got = under_attack(attackers, attack, 16, || upload(&s, 150_000, 0, 15_000));
+    assert_eq!(got, ["HTTP/1.1 200 OK"; 16]);
+    assert!(
+        s.said().contains("no room for more uploads"),
+        "it wasn't full"
+    );
+}
+
+#[test]
+fn honest_phones_upload_while_somebody_fills_the_server() {
+    phones_get_through(10, 1_400_000);
+}
+
+#[test]
+fn honest_phones_upload_while_many_fill_the_server() {
+    phones_get_through(18, 600_000);
+}
+
+/// The same with answers: a few clients ask for big ones and take them slowly.
+#[test]
+fn honest_visitors_get_pages_while_somebody_fills_the_server() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    let attack = |over: &AtomicBool| {
+        download(&s, "/big", 60_000, over);
+    };
+    let got = under_attack(12, attack, 10, || {
+        download(&s, "/page", 40_000, &AtomicBool::new(false))
+    });
+    assert_eq!(got, vec![(true, "HTTP/1.1 200 OK".to_string()); 10]);
+    assert!(
+        s.said().contains("no room for more answers"),
+        "it wasn't full"
+    );
+}
+
+/// The attack: hang up before the server can know how fast one is (that takes about a
+/// second), and come back at once. Whoever is always new was never asked to give way.
+#[test]
+fn honest_phones_upload_while_somebody_keeps_coming_back() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    let attack = |_: &AtomicBool| {
+        let mut c = s.client();
+        let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1900000\r\n\r\n";
+        let _ = write!(c, "{head}");
+        let _ = c.write_all(&vec![b'a'; 1_400_000]);
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    let got = under_attack(12, attack, 16, || upload(&s, 150_000, 0, 15_000));
+    assert_eq!(got, ["HTTP/1.1 200 OK"; 16]);
+    assert!(
+        s.said().contains("no room for more uploads"),
+        "it wasn't full"
+    );
+}
+
+/// The same with answers, which costs an attacker nearly nothing: ask for the biggest
+/// page, take none of it, hang up and ask again.
+#[test]
+fn honest_visitors_get_pages_while_somebody_keeps_asking() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    let attack = |_: &AtomicBool| {
+        let mut c = s.client();
+        let _ = write!(c, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n");
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    let over = AtomicBool::new(false);
+    let got = under_attack(16, attack, 16, || download(&s, "/page", 100_000, &over));
+    assert_eq!(got, vec![(true, "HTTP/1.1 200 OK".to_string()); 16]);
+    assert!(
+        s.said().contains("no room for more answers"),
+        "it wasn't full"
+    );
+}
+
+/// No attack, only more big uploads than there's room for, and none of them fast. The next
+/// one doesn't end one that is well on its way: else, as long as new ones keep coming,
+/// none would ever arrive.
+#[test]
+fn big_uploads_do_not_end_each_other() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    // Each takes about 11 seconds, and there's room for four of them.
+    let got: Vec<String> = std::thread::scope(|t| {
+        let all: Vec<_> = (0..50)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(400));
+                t.spawn(|| upload(&s, 1_900_000, 1_000_000, 80_000))
+            })
+            .collect();
+        all.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    // Those that came last have nobody after them. Of the others, 3 to 7 arrive (which ones
+    // is chance: each takes the room that another left), and none at all when a fast one
+    // gives way to anybody.
+    let arrived = got[..40].iter().filter(|l| l.contains("200")).count();
+    println!("{arrived} of the first 40 arrived: {got:?}");
+    assert!(arrived >= 1, "none arrived: {got:?}");
 }
 
 /// Is it open, with nothing to read this moment?

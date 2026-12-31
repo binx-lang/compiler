@@ -188,6 +188,7 @@ private fn start_client_conn(d: Dial, link: h2.Link, keeper: Channel[h2.Event], 
     ping_every_ms: d.ping_every,
     ping_timeout_ms: d.ping_limit,
     stream_limit: d.calls_limit,
+    max_metadata: d.metadata_limit,
     report: keeper,
     generation: gen,
   )

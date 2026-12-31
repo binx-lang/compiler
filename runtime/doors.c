@@ -148,30 +148,22 @@ int64_t bx_machine_memory(void) {
 // (http.Limits.kept), 1 answers that their clients haven't taken yet (unread).
 // -1 is a quarter of the memory, 0 any number.
 static _Atomic int64_t kept_most[2] = {-1, -1}, kept_now[2];
-static _Atomic int64_t kept_full[2]; // when somebody last found no room
-static _Atomic int64_t kept_said[2]; // and when that was last written down
+static _Atomic int64_t kept_said[2]; // when it was last written down that there's no room
 
 void bx_http_set_kept(int64_t which, int64_t bytes) { atomic_store(&kept_most[which], bytes < 0 ? -1 : bytes); }
-
-// Whether somebody found no room in the last minute. Then who is slow must be
-// faster (bx_http_least), and gives the room back sooner.
-int bx_door_tight(int64_t which) {
-    int64_t at = atomic_load_explicit(&kept_full[which], memory_order_relaxed);
-    return at && bx_time_now_ms() - at < 60000;
-}
 
 // There's no room for anybody: said at most once a minute, for whoever runs
 // the server and wonders about the 503s.
 static void no_room(int64_t which, int64_t most) {
     int64_t now = bx_time_now_ms(), said = atomic_load(&kept_said[which]);
-    atomic_store(&kept_full[which], now);
     if (said && now - said < 60000) return;
     if (!atomic_compare_exchange_strong(&kept_said[which], &said, now)) return;
     fprintf(stderr, "http: no room for more %s: they may take %lld bytes together (http.Limits.%s), and some clients get a 503\n",
             which ? "answers" : "uploads", (long long)most, which ? "unread" : "kept");
 }
 
-// `n` more bytes for a visitor who's inside: 0 when there's no room for them.
+// `n` more bytes for a visitor who's inside: 0 when its own share is full, -1 when
+// there's no room for anybody (then somebody else may give way: bx_http_hold).
 // Those of a body count when they're here, not when they're announced: else
 // somebody could take all the room by announcing. One visitor gets a quarter of
 // it, a whole IPv6 site half, and both at least one body of the largest size
@@ -183,7 +175,7 @@ int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n) {
     if (atomic_fetch_add(&kept_now[which], n) + n > most) {
         atomic_fetch_sub(&kept_now[which], n);
         no_room(which, most);
-        return 0;
+        return -1;
     }
     if (!visitor) return 1;
     Door *d = door;

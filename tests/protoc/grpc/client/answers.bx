@@ -8,7 +8,7 @@ import protobuf
 import time
 import protocols.h2
 import client.calls.{Call, Reply}
-import client.dialing.{CALL_CANCELLED, CLIENT_CLOSED, CONNECT, GRPC, GRPC_WEB}
+import client.dialing.{CALL_CANCELLED, CLIENT_CLOSED, CONNECT, GRPC, GRPC_WEB, TOO_MUCH}
 import client.unary.{Attempt, attempt_failed}
 import messages.codecs.{Codec, content_type_code, media_type}
 import messages.codes.{CANCELLED, DEADLINE_EXCEEDED, INTERNAL, OK, RESOURCE_EXHAUSTED, UNAVAILABLE, UNIMPLEMENTED, UNKNOWN, code_of, http_code}
@@ -77,6 +77,9 @@ fn finish_other(c: Call, notes: Channel[h2.Note], deadline: Int, codec: Codec) -
             }
             if code == h2.CANCEL {
               return attempt_failed(CANCELLED, "the server cancelled the call", 0)
+            }
+            if code == h2.ENHANCE_YOUR_CALM {
+              return attempt_failed(RESOURCE_EXHAUSTED, TOO_MUCH, 0)
             }
             return attempt_failed(INTERNAL, "the server ended the call with HTTP/2 error {code}", 0)
           }
@@ -317,6 +320,9 @@ fn finish_unary(c: Call, notes: Channel[h2.Note], deadline: Int) -> Attempt {
             }
             if code == h2.CANCEL {
               return attempt_failed(CANCELLED, "the server cancelled the call", 0)
+            }
+            if code == h2.ENHANCE_YOUR_CALM {
+              return attempt_failed(RESOURCE_EXHAUSTED, TOO_MUCH, 0)
             }
             return attempt_failed(INTERNAL, "the server ended the call with HTTP/2 error {code}", 0)
           }

@@ -19,6 +19,9 @@ let CLIENT_CLOSED = "this client was closed"
 // Why a call stopped by its Canceller fails (CANCELLED).
 let CALL_CANCELLED = "the call was cancelled"
 
+// Why a call fails when one side brings more headers than the other allows.
+let TOO_MUCH = "more metadata than allowed (max_metadata), or too many cancelled calls"
+
 // The protocols a call can speak (Dial.protocol).
 let GRPC = 0
 let GRPC_WEB = 1
@@ -49,6 +52,7 @@ type Dial {
   calls_limit: Int = 0
   agent: String = ""
   max_in: Int = 4194304
+  metadata_limit: Int = 65536
   max_out: Int = -1
   gzip_on: Bool = false
   deadline_ms: Int = 0
@@ -228,6 +232,14 @@ type Dial {
   fn max_receive(self, bytes: Int) -> Dial {
     var d = self
     d.max_in = bytes
+    d
+  }
+
+  // The most bytes of headers or trailers an answer may bring over HTTP/2,
+  // unfolded (64 KB without it; 0: any number).
+  fn max_metadata(self, bytes: Int) -> Dial {
+    var d = self
+    d.metadata_limit = bytes
     d
   }
 

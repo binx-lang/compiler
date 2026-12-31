@@ -142,6 +142,16 @@ fn main() -> ! {
 }
 ```
 
+**A WebSocket's message counts as an upload until it's whole.** A stranger could begin one of a megabyte on each connection, never end it, and hold that memory for nothing. So as soon as more than 16 KB of a message have come, it takes its room in `kept`, and has to go on like a request's body: at least `slowest` bytes for each second, looked at every `body` seconds (500 and 60 by themselves). What happens to one that can't go on:
+
+| Why | Close code |
+|---|---|
+| It came too slowly | `1008` |
+| There was no room, or it had to give its room to somebody else | `1013`, "try again later" |
+| It was larger than `max_message` | `1009` |
+
+Your function gets an `Invalid` failure with that code in `e.fields["code"]`. A connection that says nothing has no such limit: it holds nothing, and [pings](stdlib.md#websocket-settings) find out whether it's still there. If your clients send many large messages, raise `kept`; if they're on very slow lines, lower `slowest`.
+
 **Answers have one of their own.** A big answer stays in memory until its client has taken it, and a stranger can ask for many and read none. All answers of more than 16 KB may take `unread` bytes together, a quarter of the memory by itself, and one visitor a quarter of that (always one answer, however big). Whoever finds no room gets a `503` too, never half an answer. It's a limit apart from the uploads', so that one can't use up the other's room.
 
 Three things don't count, because they take no memory for each client: small answers, answers that you [stream](stdlib.md#streamed-answers-and-server-sent-events), and a page that your program keeps anyway, such as one that it made once at the start and gives to everybody. For large files, streaming is the better way:
@@ -156,7 +166,21 @@ fn main() -> ! {
 }
 ```
 
-**While there's no room, slow clients give way.** For a minute after somebody was refused, a client must be 64 times as fast as `slowest` asks: 32 KB a second instead of 500 bytes. Otherwise a few clients that send or read very slowly could keep all the room for hours. The program also writes one line a minute to its error output, with the setting's name: that's the reason for the `503`s.
+**While there's no room, whoever holds much and moves little gives way.** Somebody who wants to shut the others out has to fill the room and keep it full. They can do that slowly, so that it costs them nothing. So when a client finds no room, the server looks for the one that would need longest to move again what it holds. If that's more than 10 seconds, that client gives its room to the new one: an upload gets the `503` with `Retry-After`, and a download ends there. Some examples, on a server that's full:
+
+| A client that | Would need | What happens |
+|---|---|---|
+| has sent 100 KB of a photo from a phone, at 15 KB a second | 7 seconds | It goes on |
+| has sent 16 MB, at 5 MB a second | 3 seconds | It goes on |
+| has sent 1.5 MB, and now a few KB a second | minutes | It gives way first |
+
+- **Nothing happens while there's room.** Then a slow client only has to keep up with `slowest`.
+- **One at a time.** Only as many give way as the new client needs, the slowest for its size first.
+- **Nobody gives way to somebody who needs more.** So a big upload can't push out a phone on a slow line. Only a client that hardly moves, less than 8 KB a second (16 times `slowest`), gives way to anybody.
+- **Big uploads don't end each other.** Who moves 32 KB a second or more (64 times `slowest`) gives way only to somebody who needs at most a quarter of that room. Otherwise the last to come would always end the ones before, and none would arrive.
+- **New clients aren't safe either.** For the first second or so, the server doesn't know how fast somebody is. When none of the others can give way, the new one that holds the most does, and only to somebody who needs at most a quarter of that. Otherwise an attacker would hang up and come back all the time, always be new, and keep the room for good.
+
+It protects small requests best. On a slow line, a large upload can still lose its place while the server is full: let the client send it again after `Retry-After`, in smaller parts if you can, or raise `kept`. The program also writes one line a minute to its error output, with the setting's name: that's the reason for the `503`s.
 
 To limit how many *requests* somebody may send, use the package [`throttle`](https://github.com/binx-packages/throttle): it answers a `429` that says when to come back.
 

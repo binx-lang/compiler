@@ -9,7 +9,7 @@ mod ports;
 use ports::free_port;
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -791,6 +791,118 @@ fn pieces_pings_and_single_bytes() {
         ),
         want
     );
+}
+
+/// A server for strangers: 10 MB for what isn't whole yet, and two seconds for each part.
+fn for_strangers(name: &str) -> Server {
+    serve(
+        name,
+        r#"import http
+import websocket
+
+fn sizes(ws: websocket.Socket) -> ! {
+  while true {
+    match ws.receive()? {
+      some(m) -> match m {
+        Text(t) -> { ws.send("{t.len()}")? }
+        Binary(b) -> { ws.send("{b.len()}")? }
+      }
+      none -> return
+    }
+  }
+}
+
+fn main() -> ! {
+  http.set_limits(http.Limits(kept: 10_000_000, body: 2))
+  http.serve(PORT, fn(req) => websocket.accept(req, sizes))
+}
+"#,
+    )
+}
+
+/// The head of one binary message of `size` bytes, masked with zeros.
+fn begins(size: u64) -> Vec<u8> {
+    let mut f = vec![0x82, 0x80 | 127];
+    f.extend(size.to_be_bytes());
+    f.extend([0; 4]);
+    f
+}
+
+/// What comes until the server closes, or for `ms`: its last frame, and whether it closed.
+fn last_words(s: &mut TcpStream, ms: u64) -> (Vec<u8>, bool) {
+    // macOS refuses this on a connection that was cut: reading it says so at once.
+    let _ = s.set_read_timeout(Some(Duration::from_millis(ms)));
+    let (mut got, mut part) = (Vec::new(), [0; 4096]);
+    loop {
+        match s.read(&mut part) {
+            Ok(n @ 1..) => got.extend_from_slice(&part[..n]),
+            Ok(_) => break (got, true),
+            Err(e) => {
+                let waits = matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
+                break (got, !waits);
+            }
+        }
+    }
+}
+
+/// The attack: messages that begin and don't end. All of them together have the room
+/// of uploads (http.Limits.kept), not a megabyte for each connection.
+#[test]
+fn unfinished_messages_together_have_a_limit() {
+    let s = for_strangers("strangers");
+    let mut all: Vec<_> = (0..30)
+        .map(|_| {
+            let mut c = ask(s.1, ("", "")).0;
+            let _ = c.write_all(&begins(1_000_000));
+            let _ = c.write_all(&vec![0; 900_000]);
+            c
+        })
+        .collect();
+
+    // Everybody else goes on meanwhile.
+    let mut other = ask(s.1, ("", "")).0;
+    other.write_all(&frame(0x81, b"Montreal")).unwrap();
+    let mut said = [0; 3];
+    other.read_exact(&mut said).unwrap();
+    assert_eq!(said, [0x81, 1, b'8']);
+
+    let mut refused = 0;
+    for c in &mut all {
+        let (said, over) = last_words(c, 20);
+        refused += over as usize;
+        // One that was still sending may lose the last words.
+        assert!(!over || said.is_empty() || said.ends_with(&closed(1013)));
+    }
+    println!("{refused} of 30 were refused");
+    assert!(refused >= 24, "only {refused} of 30 were refused");
+    assert!(refused < 30, "there was room for a few");
+}
+
+/// The other half: one that holds its room, and sends a byte now and then.
+#[test]
+fn a_message_that_drips_is_let_go() {
+    let s = for_strangers("drips");
+    let mut quiet = ask(s.1, ("", "")).0;
+    let mut slow = ask(s.1, ("", "")).0;
+    slow.write_all(&begins(120_000)).unwrap();
+    let mut drips = ask(s.1, ("", "")).0;
+    drips.write_all(&begins(1_000_000)).unwrap();
+    drips.write_all(&vec![0; 100_000]).unwrap();
+    for _ in 0..60 {
+        slow.write_all(&[0; 2_000]).unwrap(); // 20 KB a second: a phone on a slow line
+        let _ = drips.write_all(&[0]);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let (said, over) = last_words(&mut drips, 200);
+    assert!(over, "it still holds its place");
+    assert!(said.is_empty() || said.ends_with(&closed(1008)), "{said:?}");
+
+    let (said, _) = last_words(&mut slow, 500);
+    assert!(said.ends_with(b"\x81\x06120000"), "{said:?}");
+    // One that says nothing holds nothing, and has no such limit.
+    quiet.write_all(&frame(0x81, b"still here")).unwrap();
+    let (said, _) = last_words(&mut quiet, 500);
+    assert!(said.ends_with(b"\x81\x0210"), "{said:?}");
 }
 
 /// Many programs unpack a whole connection with one unpacker, which stops at
