@@ -15,6 +15,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **`http.fake` twice in a row** ([docs](docs/http-client.md)): the second could get the first one's answers, now and then.
 - **A function with eight parameters, called through a variable or a field,** stopped the compiler on Intel and AMD: `x86: no place for x8`.
 - **"Kept has no method `raed`"** lists the methods with types of their own too, `fn read[T](...)`, and suggests them.
+- **`binx test --coverage`** said that lines weren't run which were: those of a function given to `map`, `filter` or `sort_with` on lines of its own.
 - **`binx test --coverage`** ([docs](docs/cli.md)) said "Coverage 100.0% is below the minimum of 100%" when one line of thousands was missing. Now it says 99.9%: 100% means every line.
 
 ### The editor helps in tests, packages and closures

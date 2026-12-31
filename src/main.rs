@@ -1094,6 +1094,8 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
         fail("`--strict` turns every check on and `--unchecked` turns them off: use one of them");
     }
     let mut opts = opts;
+    let counted = opts.coverage || std_coverage().is_some();
+    lists::COUNTS_LINES.store(counted, std::sync::atomic::Ordering::Relaxed);
     let mut l = load(path, edits);
     if opts.testing {
         // Tests may loop and wait as they like: the program is what's
