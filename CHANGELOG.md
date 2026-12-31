@@ -17,6 +17,7 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 - **"Kept has no method `raed`"** lists the methods with types of their own too, `fn read[T](...)`, and suggests them.
 - **The text of an enum inside `map`, `filter` and the others** was the case's name when the function made a string of it: with `Added = "add"`, `steps.map(fn(s) => "{s.act}")` gave `Added`, and `filter(fn(s) => "{s.act}" == "add")` found nothing.
 - **A value inside a comment of the SQL** ([docs](docs/databases.md)), `-- and city = {city}`, is an error when it compiles. It wasn't sent, and left a zero byte in the SQL.
+- **A build stopped in the middle** (Ctrl-C, a computer that went down) left its temporary folder for ever, sometimes a gigabyte. The next build that you run a day later or more removes it.
 - **Generic calls in a list** ([docs](docs/generics-and-interfaces.md)) learn their type from the other items, and from where the whole list goes: `column([label("Hello"), button("Save", Pressed)])` was "nothing here tells what `E` of `label[E]` is".
 - **`binx test --coverage`** said that lines weren't run which were: those of a function given to `map`, `filter` or `sort_with` on lines of its own.
 - **`binx test --coverage`** ([docs](docs/cli.md)) said "Coverage 100.0% is below the minimum of 100%" when one line of thousands was missing. Now it says 99.9%: 100% means every line.

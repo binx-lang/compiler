@@ -2540,6 +2540,7 @@ fn temp_dir() -> PathBuf {
     CLEANS.call_once(|| {
         // SAFETY: a plain C call; `remove_builds` never unwinds.
         unsafe { atexit(remove_builds) };
+        sweep_builds(&env::temp_dir());
     });
     if let Ok(mut all) = BUILDS.lock() {
         all.push(dir.clone());
@@ -2562,6 +2563,44 @@ extern "C" fn remove_builds() {
 
 extern "C" {
     fn atexit(f: extern "C" fn()) -> i32;
+    fn getuid() -> u32;
+}
+
+/// Removes the folders that a `binx` stopped in the middle left behind (Ctrl-C,
+/// a computer that went down): they can be large, and nobody else would.
+///
+/// The temporary folder is everybody's, so only a folder with the exact name
+/// that `private_dir` gives, of this user, not a link. A day old too: programs in
+/// a container can share the folder and have numbers that nobody has here.
+fn sweep_builds(all: &Path) {
+    use std::os::unix::fs::MetadataExt as _;
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    for entry in fs::read_dir(all).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(build_of) else {
+            continue;
+        };
+        // (Of the entry itself: a link isn't followed.)
+        let Ok(about) = entry.metadata() else {
+            continue;
+        };
+        let old = about.modified().ok().and_then(|t| t.elapsed().ok());
+        // SAFETY: plain C calls; signal 0 only asks whether the process exists.
+        let (mine, runs) = unsafe { (about.uid() == getuid(), kill(pid, 0) == 0) };
+        if about.is_dir() && mine && !runs && old.is_some_and(|t| t > day) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// The process in `binx-build-PID-24 hexadecimal digits`.
+fn build_of(name: &str) -> Option<i32> {
+    let (pid, random) = name.strip_prefix("binx-build-")?.split_once('-')?;
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    if random.len() != 24 || !random.bytes().all(hex) {
+        return None;
+    }
+    pid.parse().ok().filter(|p| *p > 1)
 }
 
 /// A new temporary folder only this user can open. The temporary folder is
