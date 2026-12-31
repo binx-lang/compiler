@@ -204,7 +204,9 @@ The URL still needs a server's name, which goes in the `Host` header and nowhere
 
 ## Connections are kept and reused
 
-A connection to a server stays open after its answer and is reused by the next request to the same server, from any process of the program, which avoids a new TCP connection and TLS handshake every time. A connection unused for 50 seconds is closed. One the server has closed meanwhile isn't used, and neither is one on which something came that nobody asked for: those bytes would be read as the answer to your next request.
+A connection to a server stays open after its answer and is reused by the next request to the same server, from any process of the program, which avoids a new TCP connection and TLS handshake every time. A connection unused for 50 seconds is closed. One the server has closed meanwhile isn't used, and neither is one on which something came that nobody asked for: those bytes would be read as the answer to your next request. A 204 or a 304 that announces a body ends its connection too.
+
+One case can't be told apart by any client: a server that answers a `HEAD`, and sends a body that doesn't belong there at the very moment your next request leaves. If you ask servers that you don't trust with `HEAD`, keep no connections: `http.keep_connections(0, 0)`.
 
 **Not too many stay open.** A system allows a program only so many open files, and each connection is one. A program that asks a thousand servers would soon have none left, so at most a quarter of them hold kept connections (256 with a limit of 1,024). When there's no room, the one that waited longest closes. To change it, for the whole program:
 

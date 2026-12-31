@@ -547,9 +547,10 @@ fn a_body_without_a_place_is_nobodys_answer() {
       show("after {odd}", api.get("/mine"))
     }
     // A HEAD names the length of a body that never comes, so what tells a
-    // liar is only that something is there when the connection is taken again.
+    // liar is only that something is there when the connection is taken again:
+    // long enough for it to come, also on a busy computer.
     let _ = api.head(odd)
-    time.sleep(120)
+    time.sleep(1_500)
     show("after HEAD {odd}", api.get("/mine"))
   }
 }
