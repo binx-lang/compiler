@@ -9,7 +9,7 @@ cat <<'END'
 ## Install it
 
 ```sh
-curl -fsSL https://binx-lang.vercel.app/install.sh | sh
+curl -fsSL https://binx-lang.org/install.sh | sh
 ```
 
 Or download the file for your computer below, check it with its `.sha256`, make it executable (`chmod +x`) and put it in a folder of your `PATH`. BinX is one file.

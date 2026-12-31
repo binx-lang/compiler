@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs BinX:
 #
-#   curl -fsSL https://binx-lang.vercel.app/install.sh | sh
+#   curl -fsSL https://binx-lang.org/install.sh | sh
 #
 # It downloads one file, the newest binx for this computer, from
 # https://github.com/binx-lang/compiler/releases, checks that it's the file the

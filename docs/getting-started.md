@@ -18,7 +18,7 @@ A program is built for the system the compiler runs on: build on Linux for Linux
 ## Installing
 
 ```sh
-curl -fsSL https://binx-lang.vercel.app/install.sh | sh
+curl -fsSL https://binx-lang.org/install.sh | sh
 ```
 
 It downloads one file, the newest binx for your computer, from [GitHub](https://github.com/binx-lang/compiler/releases/latest). The file must match the checksum of the release, and must run on your computer, before it's put in `~/.binx/bin`. Then the script adds that folder to your `PATH` and says in which file. It never asks for a password. Open a new terminal, and:

@@ -7,7 +7,7 @@ BinX is new, so AI assistants haven't learned it from the internet the way they 
 
 Use both: the skills make the first draft right more often, and the MCP server lets the assistant fix what's left by itself.
 
-For the [official packages](https://binx-lang.vercel.app/packages), the site has a page for each that an assistant can read before it uses one: what it's for, how to add it, an example, and every function and type. Start from [llms-packages.txt](https://binx-lang.vercel.app/llms-packages.txt), all of them in short, or [llms.txt](https://binx-lang.vercel.app/llms.txt), the language and the list. An assistant without the internet reads the package's README, which `binx add` puts on your computer.
+For the [official packages](https://binx-lang.org/packages), the site has a page for each that an assistant can read before it uses one: what it's for, how to add it, an example, and every function and type. Start from [llms-packages.txt](https://binx-lang.org/llms-packages.txt), all of them in short, or [llms.txt](https://binx-lang.org/llms.txt), the language and the list. An assistant without the internet reads the package's README, which `binx add` puts on your computer.
 
 When an assistant guesses all the same, the compiler answers with what exists: `http.get(url).header(...)` is told to write `http.with_headers({...}).get(url)`, and `limit.per_minute(5)` in a file without `import limit` learns that it's an official package, and which command brings it.
 
