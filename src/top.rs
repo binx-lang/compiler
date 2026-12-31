@@ -86,6 +86,18 @@ struct Places {
     refused: i64,
 }
 
+/// The answers of the last `ms`: half took at most `p50` nanoseconds, 95 of 100 at
+/// most `p95`, and so on.
+#[derive(Default)]
+struct Answers {
+    ms: i64,
+    count: i64,
+    p50: i64,
+    p95: i64,
+    p99: i64,
+    slowest: i64,
+}
+
 /// A server that processes wait for now, and the one that waits longest.
 #[derive(Default)]
 struct Outside {
@@ -124,6 +136,8 @@ struct Snapshot {
     at: Option<(String, i64)>,
     /// The servers that processes wait for.
     outside: Vec<Outside>,
+    /// How long web servers took for their answers.
+    answers: Vec<Answers>,
 }
 
 const VERSION: &str = "binx-top 2";
@@ -210,6 +224,14 @@ fn parse(text: &str) -> Option<Snapshot> {
                 most: num(4),
                 highest: num(5),
                 refused: num(6),
+            }),
+            "answers" => s.answers.push(Answers {
+                ms: num(1),
+                count: num(2),
+                p50: num(3),
+                p95: num(4),
+                p99: num(5),
+                slowest: num(6),
             }),
             "end" => ended = true,
             _ => {}
@@ -322,6 +344,23 @@ fn uptime(ms: i64) -> String {
         format!("{}m {}s", s / 60, s % 60)
     } else {
         format!("{}h {}m", s / 3600, s / 60 % 60)
+    }
+}
+
+/// The time of an answer, which is known to an eighth: "850 ns", "12 µs", "4.2 ms".
+fn quick(ns: i64) -> String {
+    let short = |n: f64, unit: &str| {
+        if n < 10.0 {
+            format!("{n:.1} {unit}")
+        } else {
+            format!("{n:.0} {unit}")
+        }
+    };
+    match ns {
+        ..1000 => format!("{ns} ns"),
+        1000..1_000_000 => short(ns as f64 / 1e3, "µs"),
+        1_000_000..1_000_000_000 => short(ns as f64 / 1e6, "ms"),
+        _ => wait(ns / 1_000_000),
     }
 }
 
@@ -550,6 +589,30 @@ fn summary(s: &Snapshot, room: &Room) -> String {
         }
     }
 
+    if !s.answers.is_empty() {
+        out += &format!(
+            "\n{:<24}  {:>10}  {:>10}  {:>10}  {:>10}  {:>10}\n",
+            "ANSWERS", "HOW MANY", "HALF IN", "95% IN", "99% IN", "SLOWEST"
+        );
+        for a in &s.answers {
+            let when = if a.ms >= s.uptime_ms {
+                "since the start".to_string()
+            } else if a.ms < 120_000 {
+                "last minute".to_string()
+            } else {
+                format!("last {} minutes", a.ms / 60_000)
+            };
+            out += &format!(
+                "{when:<24}  {:>10}  {:>10}  {:>10}  {:>10}  {:>10}\n",
+                thousands(a.count),
+                quick(a.p50),
+                quick(a.p95),
+                quick(a.p99),
+                quick(a.slowest)
+            );
+        }
+    }
+
     if !s.outside.is_empty() {
         out += &format!(
             "\n{:<34}  {:>10}  {:>10}  {}\n",
@@ -735,6 +798,12 @@ fn json(s: &Snapshot) -> String {
             p.refused
         )
     });
+    let answers = s.answers.iter().map(|a| {
+        format!(
+            "{{\"last_ms\": {}, \"count\": {}, \"p50_ns\": {}, \"p95_ns\": {}, \"p99_ns\": {}, \"slowest_ns\": {}}}",
+            a.ms, a.count, a.p50, a.p95, a.p99, a.slowest
+        )
+    });
     let outside = s.outside.iter().map(|o| {
         format!(
             "{{\"server\": {}, \"processes\": {}, \"longest_ms\": {}, \"process\": {}, \"function\": {}}}",
@@ -782,7 +851,7 @@ fn json(s: &Snapshot) -> String {
         )
     });
     format!(
-        "{{\n  \"program\": {},\n  \"pid\": {},\n  \"uptime_ms\": {},\n  \"threads\": {},\n  \"memory\": {},\n  \"held\": {},\n  \"processes\": {},\n  \"started\": {},\n  \"crashed\": {},\n  \"stopped\": {},\n  \"states\": {{{}}},\n  \"past\": {},\n  \"crashes\": {},\n  \"functions\": {},\n  \"places\": {},\n  \"waiting_for\": {},\n  \"channels\": {},\n  \"biggest\": {}{one}\n}}\n",
+        "{{\n  \"program\": {},\n  \"pid\": {},\n  \"uptime_ms\": {},\n  \"threads\": {},\n  \"memory\": {},\n  \"held\": {},\n  \"processes\": {},\n  \"started\": {},\n  \"crashed\": {},\n  \"stopped\": {},\n  \"states\": {{{}}},\n  \"past\": {},\n  \"crashes\": {},\n  \"functions\": {},\n  \"places\": {},\n  \"answers\": {},\n  \"waiting_for\": {},\n  \"channels\": {},\n  \"biggest\": {}{one}\n}}\n",
         json_str(&s.program),
         s.pid,
         s.uptime_ms,
@@ -798,6 +867,7 @@ fn json(s: &Snapshot) -> String {
         list(crashes.collect()),
         list(funcs.collect()),
         list(places.collect()),
+        list(answers.collect()),
         list(outside.collect()),
         list(chans.collect()),
         list(procs.collect())
@@ -1036,6 +1106,14 @@ mod tests {
             j.contains("\"waits_for\": {\"server\": \"pay.example:443\", \"ms\": 4200}}"),
             "{j}"
         );
+
+        // How long answers took.
+        let s = parse("binx-top 2\nuptime_ms\t1830500\nanswers\t64000\t1210\t850\t11776\t4194304\t9663676416\nanswers\t1830500\t41000\t900\t1000\t2000\t10000000000\nend\n").unwrap();
+        let r = summary(&s, &ALL);
+        assert!(r.contains("last minute                    1,210      850 ns       12 µs      4.2 ms       9.7 s\n"), "{r}");
+        assert!(r.contains("since the start               41,000"), "{r}");
+        let j = json(&s);
+        assert!(j.contains("\"answers\": [{\"last_ms\": 64000, \"count\": 1210, \"p50_ns\": 850, \"p95_ns\": 11776, "), "{j}");
 
         // Cut off before `end`, or of another version: not a snapshot.
         assert!(parse("binx-top 2\npid\t1\n").is_none());

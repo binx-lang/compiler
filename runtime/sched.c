@@ -6753,7 +6753,9 @@ typedef struct {
     int64_t at, rss, held, procs, started, crashed, stopped;
     TopFn fns[TOP_PAST_FNS];
     int nfns;
+    uint32_t answers[BX_ANSWER_TIMES];
 } TopPast;
+static void answers_now(uint32_t *n);
 static TopPast *top_past; // a ring, used by top_loop's thread alone
 static int64_t top_npast;
 
@@ -6765,9 +6767,67 @@ static void top_remember(TopLook *l) {
     Counts c = counts_now();
     *t = (TopPast){.at = steady_ns() / 1000000, .rss = top_rss(), .held = l->mem, .procs = l->n,
                    .started = c.started, .crashed = c.crashed, .stopped = c.stopped};
+    answers_now(t->answers);
     int n = top_sort(l);
     t->nfns = n < TOP_PAST_FNS ? n : TOP_PAST_FNS;
     memcpy(t->fns, l->fns, (size_t)t->nfns * sizeof t->fns[0]);
+}
+
+// How long a web server's function took for its answers, for binx top. Each worker
+// counts its own, so it costs two looks at the clock and nothing is shared.
+// 0: nobody counts.
+int64_t bx_http_began(void) { return bx_opt_top && !sim_on ? steady_ns() : 0; }
+
+void bx_http_answered(int64_t began) {
+    if (!began) return;
+    uint64_t ns = (uint64_t)(steady_ns() - began);
+    if (ns < 128) ns = 128;
+    int e = 63 - __builtin_clzll(ns), i = (e - 7) * 8 + (int)(ns >> (e - 3) & 7);
+    if (i >= BX_ANSWER_TIMES) i = BX_ANSWER_TIMES - 1;
+    _Atomic uint32_t *n = &bx_tls_worker->answers[i];
+    atomic_store_explicit(n, RELAXED(*n) + 1, memory_order_relaxed);
+}
+
+static void answers_now(uint32_t *n) {
+    memset(n, 0, BX_ANSWER_TIMES * sizeof *n);
+    for (int k = 0; k < nworkers; k++)
+        for (int i = 0; i < BX_ANSWER_TIMES; i++) n[i] += RELAXED(workers[k].answers[i]);
+}
+
+// The most that a time counted at `i` can be.
+static int64_t answer_time(int i) { return (int64_t)(9 + i % 8) << (i / 8 + 4); }
+
+// One line for the answers since `then` (NULL: since the start), `ms` ago.
+static void top_answers(TopBuf *b, const uint32_t *now, const uint32_t *then, int64_t ms) {
+    int64_t all = 0, most = 0, upto = 0, at[3] = {0, 0, 0};
+    static const int of[3] = {50, 95, 99};
+    for (int i = 0; i < BX_ANSWER_TIMES; i++) {
+        uint32_t n = now[i] - (then ? then[i] : 0);
+        all += n;
+        if (n) most = answer_time(i);
+    }
+    if (!all) return;
+    for (int i = 0, k = 0; i < BX_ANSWER_TIMES && k < 3; i++) {
+        upto += (uint32_t)(now[i] - (then ? then[i] : 0));
+        while (k < 3 && upto * 100 >= all * of[k]) at[k++] = answer_time(i);
+    }
+    top_printf(b, "answers\t%lld\t%lld\t%lld\t%lld\t%lld\t%lld\n", (long long)ms, (long long)all, (long long)at[0],
+               (long long)at[1], (long long)at[2], (long long)most);
+}
+
+// Those of the last minute, and of all the time that is remembered.
+static void top_tell_answers(TopBuf *b, int64_t now) {
+    uint32_t n[BX_ANSWER_TIMES];
+    answers_now(n);
+    int64_t held = top_npast < TOP_PAST ? top_npast : TOP_PAST;
+    const TopPast *minute = NULL, *first = held ? &top_past[(top_npast - held) % TOP_PAST] : NULL;
+    for (int64_t i = 0; i < held; i++) {
+        const TopPast *t = &top_past[(top_npast - held + i) % TOP_PAST];
+        if (now - t->at >= 60000) minute = t;
+    }
+    if (minute && minute != first) top_answers(b, n, minute->answers, now - minute->at);
+    if (first && top_npast > TOP_PAST) top_answers(b, n, first->answers, now - first->at);
+    else top_answers(b, n, NULL, now - top_started_ms);
 }
 
 static void top_tell_past(TopBuf *b, int64_t now) {
@@ -6971,6 +7031,7 @@ static void top_snapshot(TopBuf *b, TopLook *l, int all, uint64_t id) {
     bx_doors_tell(top_door, b);
     top_outside(b, bx_time_now_ms());
     top_tell_past(b, now);
+    top_tell_answers(b, now);
     top_tell_crashes(b, now);
     top_printf(b, "end\n");
     for (size_t i = 0; i < l->nnamed; i++) free(l->named[i].name);

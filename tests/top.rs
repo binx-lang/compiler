@@ -702,6 +702,82 @@ fn main() -> ! {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// How long a web server takes for its answers: most of them, and the slow ones that
+/// an average would hide.
+#[test]
+fn shows_how_long_answers_take() {
+    let d = dir("answers");
+    fs::write(
+        d.join("app.bx"),
+        r#"import http
+import os
+import time
+
+fn route(req: http.Request) -> http.Response {
+  if req.path == "/slow" {
+    time.sleep(300)
+  }
+  http.text("ok")
+}
+
+fn main() -> ! {
+  http.serve(os.args()[0].to_int() ?? 0, route)
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let run = Running(
+        Command::new(d.join("app"))
+            .arg(port.to_string())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut c = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(e) => assert!(Instant::now() < deadline, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    // 3 of 100 are slow: 95 of 100 aren't, and 99 of 100 are.
+    use std::io::{Read, Write};
+    for i in 0..100 {
+        let path = if i % 40 == 7 { "/slow" } else { "/" };
+        write!(c, "GET {path} HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+        let mut got = Vec::new();
+        let mut part = [0; 512];
+        while !got.ends_with(b"\r\n\r\nok") {
+            let n = c.read(&mut part).unwrap();
+            assert!(n > 0, "closed");
+            got.extend_from_slice(&part[..n]);
+        }
+    }
+    let o = binx(&d, &["top", "--json", &run.0.id().to_string()]);
+    let j = text(&o);
+    let of = |name: &str| -> f64 {
+        let at = j.find(&format!("\"{name}\": ")).expect(&j) + name.len() + 4;
+        let end = j[at..].find([',', '}']).unwrap();
+        j[at..at + end].parse().unwrap()
+    };
+    assert!(j.contains("\"answers\": [{\"last_ms\": "), "{j}");
+    assert_eq!(of("count"), 100.0, "{j}");
+    assert!(of("p50_ns") < 100e6 && of("p95_ns") < 290e6, "{j}");
+    assert!((300e6..2e9).contains(&of("p99_ns")), "{j}");
+    assert!(of("slowest_ns") >= of("p99_ns"), "{j}");
+    let t = snapshot(&d, run.0.id());
+    assert!(t.contains("\nANSWERS "), "{t}");
+    assert!(t.contains("\nsince the start  "), "{t}");
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// Which server outside processes wait for, how many, and for how long. A visitor of
 /// this program isn't one: an address is personal data.
 #[test]

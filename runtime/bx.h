@@ -511,6 +511,10 @@ void bx_turn_move(int64_t n);       // n bytes stop counting for this turn (a me
 
 // One per OS thread running processes. Compiled code keeps a pointer to the
 // current worker in x28 and reads the first fields at fixed offsets.
+// Times from 128 ns to more than a quarter of an hour: eight steps for each
+// doubling, so one is right to an eighth.
+enum { BX_ANSWER_TIMES = 33 * 8 };
+
 typedef struct BxWorker {
     int64_t limit;       // @0   lowest allowed sp of the running process (all
                          //      ones: "yield soon", set by the monitor thread)
@@ -543,6 +547,8 @@ typedef struct BxWorker {
     // process.stats(): processes this worker started, and ended (of which
     // crashed, and stopped). Each worker counts its own: nothing shared.
     _Atomic int64_t n_started, n_ended, n_crashed, n_stopped;
+    // The answers that web servers made on it, by how long they took (sched.c).
+    _Atomic uint32_t answers[BX_ANSWER_TIMES];
     _Atomic uint64_t turns;  // processes run so far (the monitor watches it)
     _Atomic int64_t holds;   // the socket a system call of its uses now, plus 1 (bx_fd_hold)
     // binx top: the live processes started on this worker (only when the
