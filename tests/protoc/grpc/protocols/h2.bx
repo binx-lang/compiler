@@ -126,6 +126,8 @@ type Link {
   // How long the other side may take nothing of what's sent to it (0: for
   // ever).
   patience: Int = 20000
+  // How long a client has to show that it speaks the protocol (0: for ever).
+  greeting: Int = 60000
 
   // What arrived: none when the other side closed, Unavailable when
   // nothing came within `ms`.
@@ -183,8 +185,23 @@ type Link {
     }
   }
 
-  fn patient(self, ms: Int) -> Link {
+  // From here on the other side may be silent for as long as it likes: it
+  // showed that it speaks the protocol, and calls can wait for hours.
+  fn trust(self) {
+    match self.secure {
+      some(c) -> c.allow_silence(0)
+      none -> {}
+    }
+    match self.plain {
+      some(c) -> c.allow_silence(0)
+      none -> {}
+    }
+  }
+
+  // `ms` for taking what it's sent, `greeting` ms for its first bytes.
+  fn patient(self, ms: Int, greeting: Int) -> Link {
     var l = self
+    l.greeting = greeting
     l.patience = ms
     l
   }
@@ -208,6 +225,9 @@ type Link {
 enum Event {
   // A frame from the other side.
   In(frame: Frame)
+
+  // The reader handed over many frames: it goes on when the manager got here.
+  Turn(on: Channel[Bool])
 
   // The reader stopped: the other side closed, or sent something broken.
   Lost(why: String, code: Int)
@@ -245,7 +265,8 @@ enum Event {
   Reply(stream: Int, head: List[String], data: Bytes, tail: List[String])
 
   // A new connection, for a server's own process (never a manager's).
-  Accepted(link: Link)
+  // It keeps its place in the server until `over` hears something.
+  Accepted(link: Link, over: Channel[Bool])
 
   /*
     From Options.report to a manager that said Ended: it was forgotten,
@@ -305,14 +326,26 @@ type Arrival {
 
 // ---------------------------------------------------------------- the reader
 
+// How many frames the reader hands over before it looks whether the manager
+// keeps up.
+let TURN = 64
+
 /*
   Reads frames and hands them to the manager. A server first checks the
   client's preface. A frame longer than this side allows ends the
   connection (FRAME_SIZE_ERROR), as the protocol says.
+
+  It's never more than two TURNS of frames ahead of the manager: without
+  that, whatever a client sends faster than it's handled would wait in memory,
+  and one client could fill it. Then the client waits too: its system does,
+  as nobody reads.
 */
 private fn read_frames(link: Link, inbox: Channel[Event], expect_preface: Bool, first: Bytes) {
   var buf = first
   var preface = expect_preface
+  let turns: Channel[Bool] = channel()
+  var handed = 0
+  let since = time.now_ms()
 
   while true {
     if preface and buf.len() >= 24 {
@@ -322,6 +355,7 @@ private fn read_frames(link: Link, inbox: Channel[Event], expect_preface: Bool, 
       }
       buf = buf.slice(24, buf.len())
       preface = false
+      link.trust()
     }
 
     // Every whole frame in the buffer.
@@ -340,9 +374,22 @@ private fn read_frames(link: Link, inbox: Channel[Event], expect_preface: Bool, 
       let stream = (buf.byte(at + 5) & 127) << 24 | buf.byte(at + 6) << 16 | buf.byte(at + 7) << 8 | buf.byte(at + 8)
       inbox.send(In(Frame(kind, flags, stream, buf.slice(at + 9, at + 9 + n))))
       at += 9 + n
+
+      handed += 1
+      if handed % TURN == 0 {
+        inbox.send(Turn(turns))
+        if handed > TURN {
+          let _ = turns.receive()
+        }
+      }
     }
     if at > 0 {
       buf = buf.slice(at, buf.len())
+    }
+
+    if preface and link.greeting > 0 and time.now_ms() - since > link.greeting {
+      inbox.send(Lost("the connection's preface didn't come in time", NO_ERROR))
+      return
     }
 
     // A time limit on each read, so the process can be stopped.
@@ -398,6 +445,12 @@ type Options {
     max_requests_per_connection: it spreads calls over servers again.
   */
   stream_limit: Int = 0
+  // How many more streams a client may cancel than it lets end (0: any number).
+  max_cancelled: Int = 1000
+  // Only those that lived for less than this many milliseconds count.
+  quick_ms: Int = 100
+  // The most bytes of headers in one block, unfolded (0: any number).
+  max_metadata: Int = 65536
   // Where to say that the connection takes no more streams, and the
   // number it's told by.
   report: Channel[Event]? = none
@@ -431,10 +484,12 @@ type Stream {
   got_end: Bool
   // The process answering it, stopped if the stream is cancelled.
   owner: Process?
+  // When it was opened (time.now_ms).
+  began: Int
 }
 
 private fn new_stream(notes: Channel[Note], window: Int) -> Stream {
-  Stream(notes, window, STREAM_WINDOW, 0, empty(), false, false, [], false, false, false, false, none)
+  Stream(notes, window, STREAM_WINDOW, 0, empty(), false, false, [], false, false, false, false, none, time.now_ms())
 }
 
 // ---------------------------------------------------------------- the manager
@@ -490,6 +545,9 @@ type Manager {
   ping_sent: Int
   started: Int
   closing_since: Int
+  // Streams that were cancelled, less those that ended well since: see `cancelled`.
+  given_up: Int = 0
+  given_up_at: Int = 0
 
   // ------------------------------------------------ writing
 
@@ -556,6 +614,38 @@ type Manager {
     self.lose("HTTP/2 error: {why}")
   }
 
+  /*
+    A client's stream ended before its answer: cancelled, or broken so that
+    this side ended it. That's everyday life for some of them, but opening one
+    costs a client nothing and a server a process, so one that does little else
+    is let go. Each that ends well makes up for one cancelled, and so do 30
+    milliseconds. `false`: that was one too many, and the connection is lost.
+
+    Only those cancelled soon after they `began` count. A proxy whose calls run
+    into their time limits cancels hundreds of them, but each had its time, and
+    only `max_streams` can be open at once: that's no way to make many.
+  */
+  var fn cancelled(self, began: Int) -> Bool {
+    if not self.options.server or self.options.max_cancelled <= 0 {
+      return true
+    }
+    let now = time.now_ms()
+    if now - began >= self.options.quick_ms {
+      return true
+    }
+    let forgiven = (now - self.given_up_at) / 30
+    if forgiven > 0 {
+      self.given_up = self.given_up > forgiven ? self.given_up - forgiven : 0
+      self.given_up_at = now
+    }
+    self.given_up += 1
+    if self.given_up <= self.options.max_cancelled {
+      return true
+    }
+    self.fail(ENHANCE_YOUR_CALM, "too many requests cancelled")
+    false
+  }
+
   // Ends one stream with RST_STREAM, telling its owner.
   var fn reset(self, id: Int, code: Int) {
     self.write(frame_bytes(RST_STREAM, 0, id, be32(code)))
@@ -568,6 +658,7 @@ type Manager {
         }
         self.streams.remove(id)
         self.open_queued()
+        let _ = self.cancelled(st.began)
       }
       none -> {}
     }
@@ -667,6 +758,9 @@ type Manager {
     match self.streams[id] {
       some(st) -> {
         let sent_all = st.sent_end and st.pending.len() == 0 and not st.has_trailers
+        if sent_all and self.given_up > 0 {
+          self.given_up -= 1
+        }
         if sent_all and st.got_end {
           self.streams.remove(id)
           self.open_queued()
@@ -784,6 +878,7 @@ type Manager {
         self.last_heard = time.now_ms()
         self.frame(f)
       }
+      Turn(on) -> on.send(true)
       Lost(why, code) -> {
         if code != NO_ERROR {
           self.fail(code, why)
@@ -877,7 +972,7 @@ type Manager {
       }
       Ended(_) -> {}
       Idle(_) -> {}
-      Accepted(_) -> {}
+      Accepted(_, _) -> {}
       Forgotten -> self.forgotten = true
       Shut(now) -> {
         if now {
@@ -1074,7 +1169,7 @@ type Manager {
 
   // A whole header block: decoded, then given to its stream.
   var fn header_block(self, id: Int, block: Bytes, end: Bool) {
-    let d = self.huff.hpack_decode(self.table, block)
+    let d = self.huff.hpack_decode_within(self.table, block, self.options.max_metadata)
     if not d.ok {
       self.fail(COMPRESSION_ERROR, "a header block HPACK can't read")
       return
@@ -1083,6 +1178,10 @@ type Manager {
 
     match self.streams[id] {
       some(s) -> {
+        if d.too_big {
+          self.reset(id, ENHANCE_YOUR_CALM)
+          return
+        }
         var st = s
         st.notes.send(Headers(d.headers, end))
         if end {
@@ -1116,6 +1215,11 @@ type Manager {
       self.write(frame_bytes(RST_STREAM, 0, id, be32(REFUSED_STREAM)))
       return
     }
+    if d.too_big {
+      self.write(frame_bytes(RST_STREAM, 0, id, be32(ENHANCE_YOUR_CALM)))
+      let _ = self.cancelled(time.now_ms())
+      return
+    }
     let notes: Channel[Note] = channel()
     var st = new_stream(notes, self.peer.initial_window)
     st.got_end = end
@@ -1145,6 +1249,7 @@ type Manager {
         }
         self.streams.remove(f.stream)
         self.open_queued()
+        let _ = self.cancelled(st.began)
       }
       none -> {}
     }
@@ -1432,7 +1537,10 @@ fn run(link: Link, inbox: Channel[Event], options: Options, arrivals: Channel[Ar
   if not options.server {
     hello = PREFACE.to_bytes()
   }
-  let mine = setting(2, 0) + setting(3, options.max_streams) + setting(4, STREAM_WINDOW)
+  var mine = setting(2, 0) + setting(3, options.max_streams) + setting(4, STREAM_WINDOW)
+  if options.max_metadata > 0 {
+    mine = mine + setting(6, options.max_metadata)
+  }
   hello = hello + frame_bytes(SETTINGS, 0, 0, mine)
   hello = hello + frame_bytes(WINDOW_UPDATE, 0, 0, be32(CONNECTION_WINDOW - DEFAULT_WINDOW))
   m.write(hello)

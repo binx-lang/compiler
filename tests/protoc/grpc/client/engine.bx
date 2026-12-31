@@ -5,9 +5,9 @@
 
 import time
 import protocols.h2
-import client.dialing.{CALL_CANCELLED, CONNECT, GRPC_WEB}
+import client.dialing.{CALL_CANCELLED, CONNECT, GRPC_WEB, TOO_MUCH}
 import client.streams.{HEADERS, Outcome, RECEIVE, TRAILERS, outcome_failed}
-import messages.codes.{CANCELLED, DEADLINE_EXCEEDED, INTERNAL, OK, UNAVAILABLE, UNIMPLEMENTED}
+import messages.codes.{CANCELLED, DEADLINE_EXCEEDED, INTERNAL, OK, RESOURCE_EXHAUSTED, UNAVAILABLE, UNIMPLEMENTED}
 import messages.metadata.{metadata_from}
 import protocols.connect_rpc.{connect_error_json, metadata_json}
 import protocols.framing.{envelope, percent_encode, trailer_block}
@@ -138,6 +138,8 @@ type Engine {
       Reset(code) -> {
         if code == h2.CANCEL {
           self.end_with(CANCELLED, "the other side cancelled the call", "")
+        } else if code == h2.ENHANCE_YOUR_CALM {
+          self.end_with(RESOURCE_EXHAUSTED, TOO_MUCH, "")
         } else {
           self.end_with(INTERNAL, "the call was ended with HTTP/2 error {code}", "")
         }

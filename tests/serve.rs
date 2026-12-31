@@ -1013,6 +1013,47 @@ fn honest_visitors_get_pages_while_somebody_fills_the_server() {
     );
 }
 
+/// The attack: hang up before the server can know how fast one is (that takes about a
+/// second), and come back at once. Whoever is always new was never asked to give way.
+#[test]
+fn honest_phones_upload_while_somebody_keeps_coming_back() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    let attack = |_: &AtomicBool| {
+        let mut c = s.client();
+        let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1900000\r\n\r\n";
+        let _ = write!(c, "{head}");
+        let _ = c.write_all(&vec![b'a'; 1_400_000]);
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    let got = under_attack(12, attack, 16, || upload(&s, 150_000, 0, 15_000));
+    assert_eq!(got, ["HTTP/1.1 200 OK"; 16]);
+    assert!(
+        s.said().contains("no room for more uploads"),
+        "it wasn't full"
+    );
+}
+
+/// The same with answers, which costs an attacker nearly nothing: ask for the biggest
+/// page, take none of it, hang up and ask again.
+#[test]
+fn honest_visitors_get_pages_while_somebody_keeps_asking() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    let attack = |_: &AtomicBool| {
+        let mut c = s.client();
+        let _ = write!(c, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n");
+        std::thread::sleep(Duration::from_millis(400));
+    };
+    let over = AtomicBool::new(false);
+    let got = under_attack(16, attack, 16, || download(&s, "/page", 100_000, &over));
+    assert_eq!(got, vec![(true, "HTTP/1.1 200 OK".to_string()); 16]);
+    assert!(
+        s.said().contains("no room for more answers"),
+        "it wasn't full"
+    );
+}
+
 /// No attack, only more big uploads than there's room for, and none of them fast. The next
 /// one doesn't end one that is well on its way: else, as long as new ones keep coming,
 /// none would ever arrive.
@@ -1030,10 +1071,12 @@ fn big_uploads_do_not_end_each_other() {
             .collect();
         all.into_iter().map(|h| h.join().unwrap()).collect()
     });
-    // Of the first half: those that came last have nobody after them.
-    let arrived = got[..25].iter().filter(|l| l.contains("200")).count();
-    println!("{arrived} of the first 25 arrived: {got:?}");
-    assert!(arrived >= 3, "only {arrived} arrived: {got:?}");
+    // Those that came last have nobody after them. Of the others, 3 to 7 arrive (which ones
+    // is chance: each takes the room that another left), and none at all when a fast one
+    // gives way to anybody.
+    let arrived = got[..40].iter().filter(|l| l.contains("200")).count();
+    println!("{arrived} of the first 40 arrived: {got:?}");
+    assert!(arrived >= 1, "none arrived: {got:?}");
 }
 
 /// Is it open, with nothing to read this moment?

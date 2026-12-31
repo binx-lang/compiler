@@ -21,29 +21,20 @@ type Listen {
   plain: net.Listener? = none
   secure: tls.Listener? = none
 
-  fn accept(self) -> h2.Link? {
+  /*
+    Takes every client, within `limits`, until the listener closes. `take`
+    runs in a process of its own for each, and the connection closes when it
+    returns.
+  */
+  fn serve(self, take: fn(h2.Link), limits: net.Limits) -> ! {
     match self.secure {
-      some(l) -> {
-        match l.accept() {
-          some(c) -> return h2.Link(secure: c)
-          none -> {}
-        }
-      }
-      none -> {
-        match self.plain {
-          some(l) -> {
-            match l.accept() {
-              some(c) -> return h2.Link(plain: c)
-              none -> {}
-            }
-          }
-          none -> {}
-        }
-      }
+      some(l) -> l.serve(fn(c: tls.Conn) { take(h2.Link(secure: c)) }, limits)?
+      none -> {}
     }
-    // Accepting failed: a TLS handshake that didn't work, or too many
-    // open files.
-    none
+    match self.plain {
+      some(l) -> l.serve(fn(c: net.Conn) { take(h2.Link(plain: c)) }, limits)?
+      none -> {}
+    }
   }
 
   fn close(self) {
@@ -106,6 +97,11 @@ private fn stop_when_told(signals: Channel[String], inbox: Channel[h2.Event]) {
 }
 
 fn start_on(s: Server, l: Listen, port: Int) -> Running! {
+  let most = s.limits
+  if most.connections < 0 or most.per_visitor < 0 or most.silence < 0 or most.slowest < 0 {
+    l.close()
+    return Invalid("a connection limit is below 0: give a number above it, or 0 for no limit")
+  }
   let inbox: Channel[h2.Event] = channel()
   let done: Channel[Bool] = channel()
   var server = s
@@ -136,7 +132,7 @@ fn start_on(s: Server, l: Listen, port: Int) -> Running! {
 // The server's own process: it takes the connections the acceptor hands
 // it, and stops them all when it's told to stop.
 private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Channel[Bool], port: Int, health: Channel[HealthAsk]?) {
-  let acceptor = spawn accept_loop(l, inbox)
+  let acceptor = spawn accept_loop(l, inbox, s.limits)
   var conns: Map[Int, Channel[h2.Event]] = {}
   var gen = 0
   var stopping = false
@@ -167,15 +163,16 @@ private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Chan
       none -> {}
       some(e) -> {
         match e {
-          Accepted(link) -> {
+          Accepted(link, over) -> {
             if stopping {
               link.close()
+              over.send(true)
             } else {
               gen += 1
               let arrivals: Channel[h2.Arrival] = channel()
               let conn: Channel[h2.Event] = channel()
               conns[gen] = conn
-              spawn serve_conn(s, link.patient(s.ping_limit), conn, inbox, gen, arrivals)
+              spawn serve_conn(s, link.patient(s.ping_limit, s.limits.silence * 1000), conn, inbox, gen, arrivals, over)
               spawn dispatch(s, arrivals)
             }
           }
@@ -194,14 +191,9 @@ private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Chan
                 some(h) -> h.send(health_checks.AllNotServing)
                 none -> {}
               }
-              // The acceptor waits in accept: a connection wakes it.
-              acceptor.stop()
-              match net.connect_within("127.0.0.1", port, 1000) {
-                ok(c) -> c.close()
-                err(_) -> {}
-              }
-              acceptor.wait_within(1000)
+              // The acceptor ends when there's nothing more to accept.
               l.close()
+              acceptor.wait_within(1000)
               for k in conns.keys() {
                 match conns[k] {
                   some(c) -> c.send(h2.Shut(now))
@@ -222,10 +214,13 @@ private fn run_server(s: Server, l: Listen, inbox: Channel[h2.Event], done: Chan
   One connection: HTTP/2 or HTTP/1.1, by what TLS agreed (ALPN), or by
   its first bytes (HTTP/2 starts with "PRI * HTTP/2.0").
 */
-private fn serve_conn(s: Server, link: h2.Link, conn: Channel[h2.Event], report: Channel[h2.Event], gen: Int, arrivals: Channel[h2.Arrival]) {
+private fn serve_conn(s: Server, link: h2.Link, conn: Channel[h2.Event], report: Channel[h2.Event], gen: Int, arrivals: Channel[h2.Arrival], over: Channel[Bool]) {
   var options = h2.Options(
     server: true,
     max_streams: s.streams_limit,
+    max_cancelled: s.cancelled_limit,
+    quick_ms: s.quick_cancel,
+    max_metadata: s.metadata_limit,
     ping_every_ms: s.ping_every,
     ping_timeout_ms: s.ping_limit,
     max_idle_ms: s.idle_limit,
@@ -239,8 +234,9 @@ private fn serve_conn(s: Server, link: h2.Link, conn: Channel[h2.Event], report:
   } else {
     h2.run(link, conn, options, arrivals)
   }
-  // The connection is over: its dispatcher ends too.
+  // The connection is over: its dispatcher ends too, and its place is free.
   arrivals.close()
+  over.send(true)
 }
 
 // HTTP/2 or HTTP/1.1, by the first bytes (TLS too: ALPN is read lazily).
@@ -254,7 +250,8 @@ private fn sniff(s: Server, link: h2.Link, conn: Channel[h2.Event], o2: h2.Optio
 
   // Until two bytes came, or the first isn't the preface's `P`.
   var first = h2.empty()
-  let deadline = time.now_ms() + s.h1_idle
+  let most = link.greeting > 0 and link.greeting < s.h1_idle ? link.greeting : s.h1_idle
+  let deadline = time.now_ms() + most
   while first.len() < 2 and (first.len() == 0 or first.byte(0) == 80) {
     // A server stopping meanwhile ends it.
     match conn.receive_within(0).value() {
@@ -289,6 +286,7 @@ private fn sniff(s: Server, link: h2.Link, conn: Channel[h2.Event], o2: h2.Optio
     options.first = first
     h2.run(link, conn, options, arrivals)
   } else {
+    link.trust()
     serve_h1(s, link, first, conn, o2, secure, arrivals)
   }
 }
@@ -306,14 +304,14 @@ private fn serve_h1(s: Server, link: h2.Link, first: Bytes, conn: Channel[h2.Eve
   h1.serve(link, first, conn, o, arrivals)
 }
 
-private fn accept_loop(l: Listen, inbox: Channel[h2.Event]) {
-  while true {
-    match l.accept() {
-      some(link) -> inbox.send(h2.Accepted(link))
-      // Accepting failed (too many open files, say): a moment, then again.
-      none -> time.sleep(50)
-    }
+private fn accept_loop(l: Listen, inbox: Channel[h2.Event], limits: net.Limits) {
+  let take = fn(link: h2.Link) {
+    let over: Channel[Bool] = channel(1)
+    inbox.send(h2.Accepted(link, over))
+    // It keeps its place until it's over.
+    let _ = over.receive()
   }
+  l.serve(take, limits) catch _ {}
 }
 
 // Every new call on a connection gets a process of its own.
