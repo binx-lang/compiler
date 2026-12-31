@@ -1499,19 +1499,34 @@ static int may_give(FdSlot *s, int64_t kept, int64_t whole) {
 // Somebody (`mine`), who needs `whole` bytes in all, finds no room: the client that
 // would need longest for what it holds, and over ten seconds, gives its room. Only
 // one that waits for its client now, not one whose request is being answered.
+//
+// Who came a moment ago has no speed yet (pace_look). It gives way when none of the
+// others does, and like a fast one: only to somebody who needs a quarter of what it
+// holds. Else whoever hangs up and comes back all the time would keep the room.
 // false: nobody gives way.
 static int give_way(int64_t mine, int which, int64_t whole) {
     int64_t hi = atomic_load(&fd_hi), longest = 10000, until = 0, who = -1;
+    int64_t newest = -1, most = 0, its = 0;
     for (int64_t fd = 0; fd <= hi; fd++) {
         FdSlot *s = &fds[fd];
         int64_t kept = RELAXED(s->kept[which]), v = RELAXED(s->until), ms;
-        if (!kept || v <= 0 || fd == mine || (ms = to_move_again(s, which)) <= longest) continue;
+        if (!kept || v <= 0 || fd == mine) continue;
+        if (!RELAXED(s->pace) && kept > most && kept / 4 >= whole) {
+            newest = fd;
+            most = kept;
+            its = v;
+        }
+        if ((ms = to_move_again(s, which)) <= longest) continue;
         if (!may_give(s, kept, whole)) continue;
         longest = ms;
         until = v;
         who = fd;
     }
-    if (who < 0 || to_move_again(&fds[mine], which) > longest) return 0;
+    if (who < 0 || to_move_again(&fds[mine], which) > longest) {
+        if (newest < 0) return 0;
+        who = newest;
+        until = its;
+    }
     FdSlot *s = &fds[who];
     // As in bx_http_enforce: while it's LATE_NOW, it can't be closed.
     if (!atomic_compare_exchange_strong(&s->until, &until, LATE_NOW)) return 1; // it just went on: look again
