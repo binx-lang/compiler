@@ -11933,6 +11933,102 @@ error: this has text that the program didn't write, and `Conn.query` reads it as
    = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
 ```
 
+### `asked` can be anybody's text, and `Conn.query` reads it as SQL
+
+```binx
+// (As a Map's key: it comes back out of `keys()`.)
+import sqlite
+
+fn search(db: sqlite.Conn, asked: List[String]) -> Int! {
+  var columns: Map[String, Int] = {}
+  for a in asked {
+    columns[a] = 1
+  }
+  var sql = "select id from orders where 1 = 1"
+  for c in columns.keys() {
+    sql += " and {c} = '1'"
+  }
+  db.query(sql, []).len()
+}
+
+fn main() -> ! {
+  print(search(sqlite.open(":memory:"), ["id"]))
+}
+```
+
+```text
+error: `asked` can be anybody's text, and `Conn.query` reads it as SQL
+  --> app.bx:13:12
+   |
+13 |   db.query(sql, []).len()
+   |            ^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list
+```
+
+### this has text that the program didn't write, and `Conn.query` reads it as SQL
+
+```binx
+// (A Map's key, from the loop with two names.)
+import env
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let asked = {(env.get("COLUMN") ?? "id"): "1"}
+  for name, _ in asked {
+    print(db.query("select {name} from orders", []).len())
+  }
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.query` reads it as SQL
+ --> app.bx:9:29
+  |
+9 |     print(db.query("select {name} from orders", []).len())
+  |                             ^^^^
+  = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### `user` can be anybody's text, and `find` reads it as code
+
+```binx
+// (A key put in by a `var fn`, in a field.)
+type Asked {
+  names: Map[String, Int] = {}
+
+  var fn add(self, name: String) {
+    self.names[name] = 1
+  }
+}
+
+@code(query)
+fn find(query: String) {
+  print(query)
+}
+
+fn search(user: String) {
+  var asked = Asked()
+  asked.add(user)
+  for name, n in asked.names {
+    find("{name} {n}")
+  }
+}
+
+fn main() {
+  search("city")
+}
+```
+
+```text
+error: `user` can be anybody's text, and `find` reads it as code
+  --> app.bx:19:12
+   |
+19 |     find("{name} {n}")
+   |            ^^^^
+   = help: give it apart from the code, as a value. If `user` is code written by the program, say so above this function, and each call is checked: `@code(user)`
+```
+
 ## Code structure
 
 ### expected `)` to close the argument list, found `}`

@@ -1,0 +1,16 @@
+// `xs[i]` in `for i in 0..xs.len()` had no check when the loop took items
+// out with pop, truncate or remove_at: it read memory given back.
+fn main() {
+  var xs = ["one {1}", "two {2}", "three {3}", "four {4}"]
+  var kept: List[String] = []
+  for i in 0..xs.len() {
+    if i == 1 {
+      let _ = xs.pop()
+      let _ = xs.pop()
+      kept.push("password {i} is hunter2")
+      kept.push("password {i + 1} is hunter3")
+    }
+    print("{i}: {xs[i]}")
+  }
+  print(kept.len())
+}

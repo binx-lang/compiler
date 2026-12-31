@@ -1,0 +1,33 @@
+// native: it has another file.
+// Two files each with a `half`: `xs.map(half)` in one used the one of the other.
+import same_names.{shop}
+
+fn half(n: Int) -> Int {
+  n * 100
+}
+
+fn less(a: Int, b: Int) -> Bool {
+  a < b
+}
+
+fn big(n: Int) -> Bool {
+  n > 25
+}
+
+fn report(xs: List[Int], by: Int) -> String {
+  var ys = xs.map(fn(x) => x * by).filter(big)
+  ys.sort_with(less)
+  ys.map(fn(x) => "main {x}").join(",")
+}
+
+fn show(xs: List[Int]) {
+  print(xs.map(fn(x) => "{x}").join(" "))
+}
+
+fn main() {
+  show(shop.all([10, 20]))
+  show([10, 20].map(half))
+  show([10, 20].map(shop.half))
+  print(report([10, 30, 20], 2))
+  print(shop.report([10, 30, 20], 2))
+}

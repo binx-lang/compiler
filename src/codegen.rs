@@ -2838,7 +2838,7 @@ impl<'a> Gen<'a> {
             StmtKind::Assign { target, value } if !self.counted(self.ty(target)) => {
                 // An Int or Bool into a list item or field: value first,
                 // kept in a register while the cell is found.
-                let mark = self.settle_indexes(target);
+                let mark = self.settle_indexes(target, &mut std::iter::once(value));
                 self.expr(value, true);
                 let h = self.hold(!self.place_call_free(target));
                 let byte = self.place_addr(target);
@@ -2852,7 +2852,7 @@ impl<'a> Gen<'a> {
                 self.drop_settled(mark);
             }
             StmtKind::Assign { target, value } => {
-                let mark = self.settle_indexes(target);
+                let mark = self.settle_indexes(target, &mut std::iter::once(value));
                 self.giving = self.handed_over(target, value);
                 self.expr(value, true);
                 self.giving = None;
@@ -3191,7 +3191,7 @@ impl<'a> Gen<'a> {
     /// struct/list along the path unique first (copy-on-write).
     /// Returns whether the cell is a byte (an item of a `List[Bool]`).
     fn place_addr(&mut self, target: &Expr) -> bool {
-        let mark = self.settle_indexes(target);
+        let mark = self.settle_indexes(target, &mut std::iter::empty());
         let byte = self.place_addr_settled(target);
         self.drop_settled(mark);
         byte
@@ -3200,15 +3200,28 @@ impl<'a> Gen<'a> {
     /// Evaluates into slots the index expressions of a place that can run
     /// code (a call, a block), left to right, before its address is taken:
     /// that code could share or replace the very value the address is in.
+    /// And every one, when `then` (what's worked out before the place is
+    /// used) can change a variable: `xs[i] = if late { i = 2 ... }`.
     /// Returns the mark for `drop_settled`.
-    fn settle_indexes(&mut self, target: &Expr) -> usize {
+    fn settle_indexes<'e>(
+        &mut self,
+        target: &Expr,
+        then: &mut dyn Iterator<Item = &'e Expr>,
+    ) -> usize {
         let mark = self.settled.len();
         let place = as_place(target).expect("checked place");
+        if !place.steps.iter().any(|s| matches!(s, Step::Index { .. })) {
+            return mark;
+        }
+        let mut all = false;
+        for e in then {
+            all |= changes(self.chk, e);
+        }
         for step in &place.steps {
             let Step::Index { index, .. } = step else {
                 continue;
             };
-            if quiet(self.chk, index) || self.settled.iter().any(|(id, ..)| *id == index.id) {
+            if self.stays(index, all) {
                 continue;
             }
             self.expr(index, true);
@@ -3218,6 +3231,26 @@ impl<'a> Gen<'a> {
             self.settled.push((index.id, slot, r));
         }
         mark
+    }
+
+    /// Is this index the same whenever it's worked out? `all`: a variable can
+    /// change in between.
+    fn stays(&self, index: &Expr, all: bool) -> bool {
+        (quiet(self.chk, index) && (!all || matches!(index.kind, ExprKind::Int(_))))
+            || self.settled.iter().any(|(id, ..)| *id == index.id)
+    }
+
+    /// Does this call change a list or Map whose place has to be settled
+    /// before the arguments are worked out?
+    fn picks_first(&self, e: &Expr, recv: &Expr, args: &[Arg]) -> bool {
+        let Some(place) = as_place(recv).filter(|_| edits(self.chk, e) && !args.is_empty()) else {
+            return false;
+        };
+        let all = args.iter().any(|a| changes(self.chk, &a.value));
+        place
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::Index { index, .. } if !self.stays(index, all)))
     }
 
     /// Forgets the indexes settled since `mark`, keeping x0.
@@ -4215,6 +4248,12 @@ impl<'a> Gen<'a> {
                     "bx_str_from_bytes"
                 });
                 self.drop_base(owned);
+            }
+            // `rows[pick()].push(next())`: which list, and then what.
+            ExprKind::Method { recv, args, .. } if self.picks_first(e, recv, args) => {
+                let mark = self.settle_indexes(recv, &mut args.iter().map(|a| &a.value));
+                self.expr_inner(e, want);
+                self.drop_settled(mark);
             }
             ExprKind::Method { recv, args, .. } => match self.callee(e) {
                 Callee::JsonDecode(defaults) => {
@@ -6857,10 +6896,15 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-/// Variables the block writes into through a place (`xs[i] = v`, `p.x = v`)
-/// or pushes onto (`xs.push(v)`).
-/// Flags: 1 = written as a list (`xs[i] = v`, `xs.push(v)`), 2 = pushed onto.
+/// Variables the block writes into through a place (`xs[i] = v`, `p.x = v`,
+/// `rows[i].push(v)`) or changes with a method (`xs.push(v)`, `xs.pop()`).
+/// Flags: 1 = written as a list (`xs[i] = v`, `xs.push(v)`), 2 = changed with
+/// a method: its length and where its items are can be others.
 fn written_roots(chk: &Checked, b: &Block, out: &mut Vec<(String, u8)>) {
+    /// An item of a list (`xs[i]`), not a Map's value or a field.
+    fn by_number(chk: &Checked, s: &Step) -> bool {
+        matches!(s, Step::Index { base_id, .. } if matches!(chk.types[*base_id], Type::List(_)))
+    }
     fn add(out: &mut Vec<(String, u8)>, n: &str, flags: u8) {
         match out.iter_mut().find(|(x, _)| x == n) {
             Some(e) => e.1 |= flags,
@@ -6869,11 +6913,12 @@ fn written_roots(chk: &Checked, b: &Block, out: &mut Vec<(String, u8)>) {
     }
     fn expr(chk: &Checked, e: &Expr, out: &mut Vec<(String, u8)>) {
         match &e.kind {
-            ExprKind::Method {
-                recv, name, args, ..
-            } => {
-                if let (ExprKind::Var(n), "push") = (&recv.kind, name.as_str()) {
-                    add(out, n, 3);
+            ExprKind::Method { recv, args, .. } => {
+                if let Some(p) = as_place(recv).filter(|_| edits(chk, e)) {
+                    match p.steps.first() {
+                        None => add(out, p.root, 3),
+                        Some(first) => add(out, p.root, by_number(chk, first) as u8),
+                    }
                 }
                 expr(chk, recv, out);
                 args.iter().for_each(|a| expr(chk, &a.value, out));
@@ -6891,9 +6936,7 @@ fn written_roots(chk: &Checked, b: &Block, out: &mut Vec<(String, u8)>) {
             StmtKind::Assign { target, value } => {
                 if let Some(p) = as_place(target) {
                     if let Some(first) = p.steps.first() {
-                        // Flag 1: written by index as a list (`xs[i] = v`), not a Map key.
-                        let list = matches!(first, Step::Index { base_id, .. } if matches!(chk.types[*base_id], Type::List(_)));
-                        add(out, p.root, list as u8);
+                        add(out, p.root, by_number(chk, first) as u8);
                     }
                 }
                 expr(chk, target, out);
@@ -7227,6 +7270,45 @@ fn positive_names(f: &Func) -> HashSet<String> {
         .into_iter()
         .filter(|n| st.decls.get(n) == Some(&1) && !st.bad.contains(n))
         .collect()
+}
+
+/// Is `e` a method that changes the list or Map it's called on?
+fn edits(chk: &Checked, e: &Expr) -> bool {
+    match &chk.callees[e.id] {
+        Some(Callee::Push | Callee::MapRemove) => true,
+        Some(Callee::ListTool(i)) => crate::check::LIST_TOOLS[*i].edits,
+        _ => false,
+    }
+}
+
+/// Has `e` a block that changes a variable: `if c { i = 2 ... }`?
+fn changes(chk: &Checked, e: &Expr) -> bool {
+    if quiet(chk, e) {
+        return false;
+    }
+    let found = std::cell::Cell::new(edits(chk, e));
+    each_child(
+        e,
+        &mut |x| found.set(found.get() || changes(chk, x)),
+        &mut |b| {
+            let assigns = |s: &Stmt| matches!(s.kind, StmtKind::Assign { .. });
+            fn any(b: &Block, is: &dyn Fn(&Stmt) -> bool) -> bool {
+                b.iter().any(|s| {
+                    is(s)
+                        || match &s.kind {
+                            StmtKind::While { body, .. } | StmtKind::For { body, .. } => {
+                                any(body, is)
+                            }
+                            _ => false,
+                        }
+                })
+            }
+            let mut hit = any(b, &assigns);
+            for_each_expr(b, &mut |x| hit |= changes(chk, x));
+            found.set(found.get() || hit);
+        },
+    );
+    found.get()
 }
 
 /// Can evaluating `e` change or share any variable? Not when it only reads:

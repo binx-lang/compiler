@@ -1,0 +1,19 @@
+// `xs[i & m]` had no check when the loop changed `m`: it read other lists.
+fn sum_masked(xs: List[Int], from: Int, n: Int) -> Int {
+  var m = 3
+  var sum = 0
+  for i in from..n {
+    sum += xs[i & m]
+    m = 63
+  }
+  sum
+}
+
+fn main() {
+  var near: List[List[Int]] = []
+  for _ in 0..16 {
+    near.push([4_242, 4_242, 4_242, 4_242])
+    near.push([0, 0, 0, 0])
+  }
+  print(sum_masked(near[9], 0, 40))
+}

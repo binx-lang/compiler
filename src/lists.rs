@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
-use crate::check::{order_of, Callee, Checked, Type, LIST_TOOLS};
+use crate::check::{order_of, symbol, Callee, Checked, Type, LIST_TOOLS};
 use crate::diag::Span;
 use crate::lexer::{lex, Tok, Token};
 
@@ -40,6 +40,7 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
         names: HashMap::new(),
         funcs: Vec::new(),
         next_id: *next_id,
+        module: String::new(),
     };
     let mut changed = false;
     // What the functions given to `sort_with`, `map` and `filter` do.
@@ -52,13 +53,17 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
     let bodies: Bodies = if chk.callees.iter().any(uses) {
         let of = |f: &Func| {
             let what = (f.module.clone(), f.params.clone(), f.body.clone());
-            (f.name.clone(), what)
+            (symbol(&f.module, &f.name, f.is_extern), what)
         };
         prog.funcs.iter().map(of).collect()
     } else {
         HashMap::new()
     };
     for f in &mut prog.funcs {
+        made.module.clone_from(&f.module);
+        // `rows[pick()].sort_by(...)` names its list twice from here on, so
+        // which one it is gets worked out before: `let $at0 = pick()`.
+        each_block_mut(&mut f.body, true, &mut |b| made.settle(b));
         // `xs.sort_with(before)` is a line of its own (it gives nothing):
         // `xs = $list1(xs, before)`.
         each_block_mut(&mut f.body, true, &mut |b| {
@@ -107,6 +112,8 @@ struct Made<'a> {
     names: HashMap<(String, Vec<Type>), String>,
     funcs: Vec<Func>,
     next_id: usize,
+    /// Of the code being translated.
+    module: String,
 }
 
 impl Made<'_> {
@@ -172,6 +179,45 @@ impl Made<'_> {
             changed = true;
         }
         changed
+    }
+
+    /// For the sorts that are given a function: every index of their list
+    /// that isn't a number or a name, put in a variable of its own.
+    fn settle(&mut self, b: &mut Block) {
+        let mut at = 0;
+        while at < b.len() {
+            let mut before = Vec::new();
+            if let StmtKind::Expr(Expr {
+                kind: ExprKind::Method { recv, name, .. },
+                ..
+            }) = &mut b[at].kind
+            {
+                let list = matches!(self.chk.types.get(recv.id), Some(Type::List(_)));
+                if list && matches!(name.as_str(), "sort_by" | "sort_with") {
+                    self.settle_place(recv, &mut before);
+                }
+            }
+            let n = before.len();
+            b.splice(at..at, before);
+            at += n + 1;
+        }
+    }
+
+    fn settle_place(&mut self, place: &mut Expr, before: &mut Block) {
+        match &mut place.kind {
+            ExprKind::Field { base, .. } => self.settle_place(base, before),
+            ExprKind::Index { base, index } => {
+                self.settle_place(base, before);
+                if !matches!(index.kind, ExprKind::Var(_) | ExprKind::Int(_)) {
+                    let name = format!("$at{}", self.next_id);
+                    let span = index.span;
+                    let read = self.expr(ExprKind::Var(name.clone()), span);
+                    let value = std::mem::replace(&mut **index, read);
+                    before.push(hidden(name, span, value));
+                }
+            }
+            _ => {}
+        }
     }
 
     fn expr(&mut self, kind: ExprKind, span: Span) -> Expr {
@@ -497,7 +543,7 @@ impl Made<'_> {
         bodies: &Bodies,
         span: Span,
     ) -> Option<Expr> {
-        let (body, copies) = body_of(f, bodies);
+        let (body, copies) = self.body_of(f, bodies);
         let (function, (module, params, body)) = body?;
         let (reads, rest) = after_copies(body, copies.is_some());
         let [Stmt {
@@ -520,7 +566,9 @@ impl Made<'_> {
         let what = format!("{} {function}", if keeps { "filter" } else { "map" });
         let (name, new) = self.name(&what, types);
         if new {
+            let here = std::mem::replace(&mut self.module, module.clone());
             let code = self.inside(value, bodies);
+            self.module = here;
             self.add_each(keeps, &name, types, gives, code, params, reads, span);
             let made = self.funcs.last_mut().expect("just added");
             // It lives in the function's module, whose names it uses.
@@ -535,6 +583,32 @@ impl Made<'_> {
         let mut args = vec![xs.clone()];
         args.extend(copies.cloned());
         Some(self.call(name, args, span))
+    }
+
+    /// What the function value `f` does, when it's a function of the program or
+    /// a closure, and for one that copied something, the struct with the copies.
+    fn body_of<'b, 'f>(
+        &self,
+        f: &'f Expr,
+        bodies: &'b Bodies,
+    ) -> (Option<(String, &'b Body)>, Option<&'f Expr>) {
+        let closure = |n: &str| symbol(&self.module, n, false);
+        let (named, copies) = match &f.kind {
+            // (`$`: a closure's own name.)
+            ExprKind::Var(n) if n.contains('$') => (Some(closure(n)), None),
+            // The function, not a variable that is called the same: which one a
+            // variable holds is known only while the program runs.
+            ExprKind::Var(_) => (self.chk.fnrefs.get(f.id).cloned().flatten(), None),
+            ExprKind::AsFunc(made, _) => match &made.kind {
+                ExprKind::Call { name, .. } => {
+                    (name.strip_suffix("$env").map(closure), Some(&**made))
+                }
+                _ => (None, None),
+            },
+            _ => (None, None),
+        };
+        let body = named.and_then(|n| bodies.get(&n).map(|b| (n, b)));
+        (body, copies)
     }
 
     /// A copy of `value`, with the list tools in it translated.
@@ -625,7 +699,7 @@ impl Made<'_> {
             self.chk.types[xs.id].clone(),
             self.chk.types[before.id].clone(),
         ];
-        let (body, copies) = body_of(&before, bodies);
+        let (body, copies) = self.body_of(&before, bodies);
         if let Some((_, (module, params, body))) = body {
             let (reads, rest) = after_copies(body, copies.is_some());
             let names: Vec<String> = params.iter().take(2).map(|p| p.name.clone()).collect();
@@ -892,7 +966,8 @@ const ITEM: &str = "hidden_item";
 const KEY: &str = "hidden_key";
 const KEYS: &str = "hidden_all";
 
-/// Each function's module, parameters and body, by name.
+/// Each function's module, parameters and body, by its symbol: two files can
+/// each have a function of the same name.
 type Bodies = HashMap<String, Body>;
 type Body = (String, Vec<Param>, Block);
 
@@ -906,24 +981,6 @@ struct Key {
     down: bool,
     /// A Bool: false before true.
     flag: bool,
-}
-
-/// What the function value `f` does, when it's a function of the program or
-/// a closure, and for one that copied something, the struct with the copies.
-fn body_of<'b, 'f>(
-    f: &'f Expr,
-    bodies: &'b Bodies,
-) -> (Option<(&'f str, &'b Body)>, Option<&'f Expr>) {
-    let (named, copies) = match &f.kind {
-        ExprKind::Var(n) => (Some(n), None),
-        ExprKind::AsFunc(made, _) => match &made.kind {
-            ExprKind::Call { name, .. } => (name.strip_suffix("$env").map(|_| name), Some(&**made)),
-            _ => (None, None),
-        },
-        _ => (None, None),
-    };
-    let named = named.map(|n| n.strip_suffix("$env").unwrap_or(n));
-    (named.and_then(|n| Some((n, bodies.get(n)?))), copies)
 }
 
 /// The first lines of a closure's body, which read its copies back, and the

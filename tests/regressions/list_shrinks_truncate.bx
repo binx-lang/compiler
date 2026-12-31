@@ -1,0 +1,14 @@
+// See list_shrinks_in_its_loop: with truncate, reading numbers.
+fn main() {
+  var xs = [1, 2, 3, 4]
+  var sum = 0
+  for i in 0..xs.len() {
+    if i == 1 {
+      xs.truncate(1)
+      xs.truncate(1)
+    }
+    sum += xs[i]
+    print(xs[i])
+  }
+  print(sum)
+}

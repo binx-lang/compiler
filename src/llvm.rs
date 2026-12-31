@@ -1666,6 +1666,21 @@ struct SafeIndex {
     guard: Option<(usize, i64)>,
 }
 
+/// Does `e` read a variable for which `is` says true?
+fn reads_any(e: &Expr, is: &dyn Fn(&str) -> bool) -> bool {
+    if let ExprKind::Var(n) = &e.kind {
+        return is(n);
+    }
+    let found = std::cell::Cell::new(false);
+    crate::ast::each_child(
+        e,
+        &mut |x| found.set(found.get() || reads_any(x, is)),
+        // Code in blocks (an `if` as a value) is never part of an index.
+        &mut |_| found.set(true),
+    );
+    found.get()
+}
+
 /// The indexes of `body` (the body of `for var in a..b`) that `range_loop`
 /// can check once before the loop. None when the body has a loop inside
 /// (keeping the copy small). The list must not be pushed to or assigned in
@@ -1828,12 +1843,17 @@ fn safe_indexes(chk: &Checked, var: &str, body: &Block) -> Vec<SafeIndex> {
         if sc.pushed.contains(&list) || sc.changed.contains(&list) || list == var {
             continue;
         }
-        // The loop's own lets this index can see: bound once, with `let`.
-        let lets: HashMap<String, Expr> = sc.lets[..seen]
-            .iter()
-            .filter(|(n, _)| sc.bound.get(n) == Some(&1))
-            .cloned()
-            .collect();
+        // The loop's own lets this index can see: bound once, with `let`. One
+        // that uses a name from outside that the loop declares later
+        // (`let a = i + k` and then `let k = 0`) can't be written out: the
+        // name means something else by then.
+        let mut lets: HashMap<String, Expr> = HashMap::new();
+        for (n, v) in &sc.lets[..seen] {
+            let later = |x: &str| sc.bound.contains_key(x) && !lets.contains_key(x);
+            if sc.bound.get(n) == Some(&1) && !reads_any(v, &later) {
+                lets.insert(n.clone(), v.clone());
+            }
+        }
         let mut ops = Vec::new();
         let Some(moves) = affine(&index, var, &sc.changed, &lets, &mut ops, 0) else {
             continue;
@@ -2093,11 +2113,13 @@ fn loop_facts(chk: &Checked, var: &str, body: &Block) -> (Vec<BoundedIndex>, Vec
         Bound::Name(m) => !sc.resized.contains(m) && !sc.declared.contains(m) && m != var,
     };
     let mut all = sc.indexes;
+    all.retain(|(_, max, _)| max.iter().all(fixed));
     for (list, x, id) in sc.var_indexes {
         // `xs[k]`, where the loop only sets `k = ... & mask`: k is at most
         // its first value or `mask`.
         if let (Some(ms), false) = (sc.masked.get(&x), sc.unmasked.contains(&x)) {
-            if !sc.declared.contains(&x) && x != var {
+            if !sc.declared.contains(&x) && x != var && ms.iter().all(fixed) {
+                // The loop changes `x`, but its first value is what counts.
                 let mut max = ms.clone();
                 max.push(Bound::Name(x.clone()));
                 all.push((list, max, id));
@@ -2108,13 +2130,6 @@ fn loop_facts(chk: &Checked, var: &str, body: &Block) -> (Vec<BoundedIndex>, Vec
         .into_iter()
         .filter(|(l, _, _)| !sc.resized.contains(l) && !sc.declared.contains(l) && l != var)
         .map(|(list, max, id)| BoundedIndex { list, max, id })
-        .filter(|b| {
-            b.max.iter().enumerate().all(|(i, x)| {
-                // The last bound of a masked index is the variable itself:
-                // the loop changes it, but its first value is what counts.
-                fixed(x) || (i + 1 == b.max.len() && matches!(x, Bound::Name(_)))
-            })
-        })
         .collect();
     let counters = sc
         .counters

@@ -329,6 +329,15 @@ impl<'a, 'b> Body<'a, 'b> {
                 if let ExprKind::Index { base, .. } = &target.kind {
                     from |= self.stored(base, value);
                 }
+                // `m[name] = 1`: `m.keys()` gives `name` back.
+                let mut place = target;
+                while let ExprKind::Index { base, .. } | ExprKind::Field { base, .. } = &place.kind
+                {
+                    if let ExprKind::Index { index, .. } = &place.kind {
+                        from |= self.expr(index);
+                    }
+                    place = base;
+                }
                 self.put_place(target, from);
             }
             StmtKind::While { cond, body } => {
@@ -345,7 +354,12 @@ impl<'a, 'b> Body<'a, 'b> {
                     ForIter::Range(a, b) => {
                         self.expr(a);
                         self.expr(b);
-                        0
+                        // `for name, _ in form`: here still a loop by number,
+                        // but `name` is one of the Map's keys.
+                        match &b.kind {
+                            ExprKind::Method { recv, .. } if is_pairs(recv) => self.expr(recv),
+                            _ => 0,
+                        }
                     }
                     ForIter::List(l) => self.expr(l),
                 };
