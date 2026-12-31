@@ -195,9 +195,10 @@ fn without_it_there_is_no_socket() {
 #[test]
 fn a_program_that_ends_removes_its_socket() {
     let d = dir("ends");
+    // Long enough for a machine that pauses for half a second.
     fs::write(
         d.join("app.bx"),
-        "import time\n\nfn main() {\n  time.sleep(300)\n  print(\"done\")\n}\n",
+        "import time\n\nfn main() {\n  time.sleep(3_000)\n  print(\"done\")\n}\n",
     )
     .unwrap();
     let o = binx(&d, &["build", "--with-top", "app.bx", "-o", "app"]);
