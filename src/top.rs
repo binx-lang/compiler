@@ -703,10 +703,12 @@ fn detail(s: &Snapshot, p: &Proc) -> String {
         size(p.mem)
     );
     if s.stack.is_empty() {
-        out += &format!(
-            "started in: {}\n(it's working right now, so there's no place to show: look again)\n",
-            p.func
-        );
+        let why = if p.state == "running" {
+            "it's working right now, so there's no place to show"
+        } else {
+            "it went on while I looked"
+        };
+        out += &format!("started in: {}\n({why}: look again)\n", p.func);
         return out;
     }
     out += "\nIT'S IN\n";

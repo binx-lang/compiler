@@ -55,6 +55,7 @@
 #include <sys/un.h>
 #ifdef __APPLE__
 #include <mach/mach.h>
+#include <mach/mach_vm.h>
 #endif
 
 #define INITIAL_STACK 256
@@ -6570,18 +6571,21 @@ static int64_t top_started_ms;
 
 static int64_t top_rss(void) {
 #ifdef __APPLE__
-    struct mach_task_basic_info info;
-    mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
-    if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &n) == KERN_SUCCESS)
-        return (int64_t)info.resident_size;
+    // Also what macOS has compressed: memory that nobody touches for a while.
+    task_vm_info_data_t info;
+    mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &n) == KERN_SUCCESS)
+        return (int64_t)info.phys_footprint;
     return 0;
 #else
-    FILE *f = fopen("/proc/self/statm", "r");
+    FILE *f = fopen("/proc/self/status", "r");
     if (!f) return 0;
-    long size = 0, rss = 0;
-    int ok = fscanf(f, "%ld %ld", &size, &rss) == 2;
+    char line[256];
+    long kb, all = 0; // in memory, and swapped out
+    while (fgets(line, sizeof line, f))
+        if (sscanf(line, "VmRSS: %ld", &kb) == 1 || sscanf(line, "VmSwap: %ld", &kb) == 1) all += kb;
     fclose(f);
-    return ok ? (int64_t)rss * sysconf(_SC_PAGESIZE) : 0;
+    return (int64_t)all * 1024;
 #endif
 }
 
@@ -6949,16 +6953,38 @@ typedef struct {
 #define RACY
 #endif
 
+// 16 bytes of a stack that may be given back to the system at this very moment:
+// the system copies them, or says no. (Small stacks lie in memory that stays.)
+RACY static int top_peek(const TopStand *s, uint64_t at, uint64_t to[2]) {
+    if (bx_is_small(s->lo)) {
+        to[0] = ((const volatile uint64_t *)at)[0];
+        to[1] = ((const volatile uint64_t *)at)[1];
+        return 1;
+    }
+#ifdef __APPLE__
+    mach_vm_size_t n = 0;
+    return mach_vm_read_overwrite(mach_task_self(), at, 16, (mach_vm_address_t)to, &n) == KERN_SUCCESS && n == 16;
+#else
+    int p[2];
+    if (pipe2(p, O_CLOEXEC | O_NONBLOCK)) return 0;
+    // Not write(): the thread sanitizer would look at the bytes itself.
+    int ok = syscall(SYS_write, p[1], at, 16) == 16 && read(p[0], to, 16) == 16;
+    close(p[0]);
+    close(p[1]);
+    return ok;
+#endif
+}
+
 // Reads what another core may be writing. So nothing read here is believed: a
-// pointer is followed only inside of the stack, and the stack only where
-// memory is never given back to the system.
+// pointer is followed only inside of the stack, and read with top_peek.
 RACY static void top_stand(const BxProc *p, TopStand *s) {
     const volatile BxProc *v = p;
     *s = (TopStand){v->serial, v->fp, v->lr, v->sp, v->stack_lo, v->stack_hi, v->state};
 #if defined(__x86_64__)
     s->pc = 0; // on the stack: see switch_x86_64.s
-    if (s->lo && s->sp >= (uint64_t)s->lo && s->sp + 72 <= (uint64_t)s->hi && s->sp % 8 == 0 && bx_is_small(s->lo))
-        s->pc = *(const volatile uint64_t *)(s->sp + 64);
+    uint64_t at[2];
+    if (s->lo && s->sp >= (uint64_t)s->lo && s->sp + 72 <= (uint64_t)s->hi && s->sp % 8 == 0 && top_peek(s, s->sp + 56, at))
+        s->pc = at[1];
 #endif
 }
 
@@ -6970,7 +6996,8 @@ RACY static int top_walk(const TopStand *s, const char *names[TOP_DEEP]) {
         const FrameInfo *in = frame_find(pc);
         if (in) names[n++] = in->name;
         if (f < (uint64_t)s->lo || f + 16 > (uint64_t)s->hi || f % 8) break;
-        const volatile uint64_t *at = (const volatile uint64_t *)f;
+        uint64_t at[2];
+        if (!top_peek(s, f, at)) break;
         uint64_t up = at[0];
         pc = at[1];
         if (up && up <= f) break; // frames only go up
@@ -6992,7 +7019,7 @@ static void top_one(TopBuf *b, TopLook *l, uint64_t id) {
         if ((a.serial & BX_SERIAL_COUNT) != id) return; // it ended
         if (!top_see(one.p, &t)) continue;
         int n = 0;
-        if (a.state != ST_RUNNING && a.lo && bx_is_small(a.lo)) n = top_walk(&a, names);
+        if (a.state != ST_RUNNING && a.lo) n = top_walk(&a, names);
         top_stand(one.p, &z);
         if (a.serial != z.serial || a.fp != z.fp || a.pc != z.pc || a.sp != z.sp || a.lo != z.lo || a.state != z.state) continue;
         top_printf(b, "one\t");

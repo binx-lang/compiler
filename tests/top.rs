@@ -706,6 +706,81 @@ fn main() -> ! {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A request that waits for a slow server, inside of a web server: that's where one looks
+/// at night. Its stack has grown, so it isn't where small ones are.
+#[test]
+fn looks_inside_a_request_that_waits() {
+    let d = dir("inside");
+    fs::write(
+        d.join("app.bx"),
+        r#"import http
+import os
+
+fn ask_the_bank(port: String) -> String! {
+  let res = http.get("http://127.0.0.1:{port}/pay")
+  res.body
+}
+
+fn checkout(req: http.Request) -> http.Response! {
+  http.text(ask_the_bank(os.args()[1]) + req.path)
+}
+
+fn main() -> ! {
+  http.routes().get('/pay', checkout).serve(os.args()[0].to_int() ?? 0)
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let bank = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bank_port = bank.local_addr().unwrap().port();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let run = Running(
+        Command::new(d.join("app"))
+            .args([port.to_string(), bank_port.to_string()])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut c = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(e) => assert!(Instant::now() < deadline, "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    write!(c, "GET /pay HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+    let _asked = bank.accept().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+
+    let pid = run.0.id();
+    let t = snapshot(&d, pid);
+    let line = t
+        .lines()
+        .find(|l| l.starts_with(&format!("127.0.0.1:{bank_port} ")))
+        .expect(&t);
+    let id = line.split_whitespace().nth(4).unwrap();
+    let o = binx(&d, &["top", "--once", &pid.to_string(), "--process", id]);
+    let one = text(&o);
+    assert!(one.contains("IT'S IN"), "{one}");
+    assert!(
+        one.contains(&format!("(waits for 127.0.0.1:{bank_port}, ")),
+        "{one}"
+    );
+    // Which function of the program asked, and for whom.
+    let at = |name: &str| one.lines().position(|l| l.contains(name)).expect(&one);
+    assert!(
+        at("ask_the_bank") < at("checkout") && at("checkout") < at("serve_conn"),
+        "{one}"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn says_how_it_is_used() {
     for ask in ["--help", "-h"] {
