@@ -1007,6 +1007,18 @@ static void not_alone(int64_t fd) {
     SET(*opener, 0);
 }
 
+// The connection `h` waits for whoever needs it next (idle.c), so it doesn't end
+// with the process that used it; then somebody took it.
+void bx_fd_nobodys(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    uint64_t *owner = owner_of(fd);
+    if (!owner) return;
+    SET(*owner, 0);
+    not_alone(fd);
+}
+
+void bx_fd_mine(int64_t h) { bx_fd_own(bx_fd_of(h)); }
+
 // Set while the process that runs ends normally.
 static _Thread_local int ends_well;
 
@@ -3849,7 +3861,10 @@ void *bx_proc_returned(void *r) {
     }
     BxStr *m = ((BxStr **)((void **)r)[2])[2]; // err(error: Error), Error.message
     char buf[700];
-    int n = snprintf(buf, sizeof buf, "a failure nothing handled: %.*s", (int)(m->len > 600 ? 600 : m->len), m->data);
+    int64_t most = m->len;
+    if (most > 600) // never in the middle of a letter
+        for (most = 600; most > 596 && ((unsigned char)m->data[most] & 0xC0) == 0x80;) most--;
+    int n = snprintf(buf, sizeof buf, "a failure nothing handled: %.*s", (int)most, m->data);
     bx_crash_own(r, NULL);
     bx_crash(buf, (size_t)n, NULL);
 }
@@ -3918,9 +3933,10 @@ static void spawn_proc(BxProc *p, int64_t n, int64_t refmask, int64_t *stack, in
     BxProc *parent = bx_tls_worker ? bx_tls_worker->current : NULL;
     if (spawn_node >= 0) parent = NULL;
     if (sim_on) more(p)->node = spawn_node >= 0 ? spawn_node : parent ? more(parent)->node : 0;
-    // A process that starts in the standard library (`spawn http.get(url)`)
-    // acts for whoever started it (acts.c).
-    if (__builtin_expect(refmask >> 16 & bx_acts_on, 0)) {
+    // A process acts for whoever started it (acts.c) until a function that isn't
+    // the standard library's does: `spawn http.get(url)`, and `spawn f(url)` where
+    // `f` is http.get, which only the running program knows.
+    if (__builtin_expect(bx_acts_on, 0)) {
         int64_t owner, through;
         bx_acting(&owner, &through);
         p->owner = (uint16_t)owner;
@@ -5095,12 +5111,41 @@ static BxProc *swait_first(BxChan *c) {
     return p;
 }
 
+// With c locked: the few that wait, with `p` in its place among them, get new
+// numbers, one after the other. The ring spans every number since the one that
+// waits longest, and a `send_within` that gives up takes one each time: beside a
+// sender that waits for hours, the ring would grow for ever.
+static void swait_again(BxChan *c, BxProc *p) {
+    BxProc **nw = calloc((size_t)c->swcap, sizeof(BxProc *)), *all[2] = {p, NULL};
+    if (!nw) bx_fatal("out of memory");
+    uint32_t from = (uint32_t)c->shead, no = c->swait_next, mask = (uint32_t)(c->swcap - 1);
+    c->shead = no;
+    for (int64_t i = 0; i <= c->swcap; i++) {
+        BxProc *q = i < c->swcap ? *swait_slot(c, from + (uint32_t)i) : NULL;
+        if (!q && i < c->swcap) continue;
+        // `p` goes before the first one with a higher number, or last.
+        all[0] = p && (!q || (int32_t)(p->swait_no - q->swait_no) < 0) ? p : NULL;
+        if (all[0]) p = NULL, all[0]->in_swait = SWAIT_IN;
+        all[1] = q;
+        for (int k = 0; k < 2; k++)
+            if (all[k]) nw[(all[k]->swait_no = no++) & mask] = all[k];
+    }
+    free(c->swait);
+    c->swait = nw;
+    c->swait_next = no;
+    c->nswait++;
+}
+
 // With c locked: `p` waits in the slot of its number.
 static void swait_put(BxChan *c, BxProc *p) {
     uint32_t first = (uint32_t)c->shead, end = c->swait_next;
     if (!c->nswait || (int32_t)(p->swait_no - first) < 0) first = p->swait_no;
     else if (end - first > c->swcap)
         while (!*swait_slot(c, first)) first++; // those that left the front
+    if (end - first > c->swcap && (c->nswait + 1) * 4 <= c->swcap) {
+        swait_again(c, p);
+        return;
+    }
     if (end - first > c->swcap) {
         int64_t ncap = c->swcap ? c->swcap : 4;
         while (ncap < end - first) ncap *= 2;
@@ -6163,6 +6208,7 @@ static const FrameInfo *frame_find(uintptr_t pc) {
 // Who is acting (acts.c): the nearest function that isn't the standard
 // library's, and the standard module it went through (its owner: below 0;
 // 0 when none).
+enum { NOBODYS = -1000 }; // a function the compiler made (src/behaviour.rs): no step at all
 void bx_acting(int64_t *owner, int64_t *through) {
     BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
     *owner = p ? p->owner : 0;
@@ -6181,7 +6227,7 @@ void bx_acting(int64_t *owner, int64_t *through) {
             *owner = fi->owner;
             return;
         }
-        *through = fi->owner;
+        if (fi->owner != NOBODYS) *through = fi->owner;
     }
 }
 
@@ -6432,6 +6478,10 @@ static int64_t top_at; // when, or 0: it's open, or there is none
 static void top_listen(int boxed);
 static void top_start(void);
 
+// The web client's kept connections (idle.c): closes those whose time is over,
+// and gives the ms until the next one's. NULL until one is kept.
+int64_t (*bx_idle_look)(void);
+
 static void *monitor(void *arg) {
     (void)arg;
     uint64_t turns = 0;
@@ -6473,9 +6523,13 @@ static void *monitor(void *arg) {
             top_listen(0);
             top_start();
         }
+        int64_t (*idle_look)(void) = sim_on ? NULL : __atomic_load_n(&bx_idle_look, __ATOMIC_ACQUIRE);
+        int64_t idle_ms = idle_look ? idle_look() : -1;
         if (now - ran_at >= STILL_AFTER_MS && all_asleep()) {
             atomic_store(&still, 1 + deep);
-            if (all_asleep()) q_sleep(monitor_q, &STILL_LOOK[deep]);
+            struct timespec until = STILL_LOOK[deep];
+            if (idle_ms >= 0 && idle_ms / 1000 < until.tv_sec) until = (struct timespec){idle_ms / 1000, idle_ms % 1000 * 1000000 + 1};
+            if (all_asleep()) q_sleep(monitor_q, &until);
             else atomic_store(&still, 0);
             deep = atomic_load(&still) != 0;
             if (deep) continue; // nobody stirred

@@ -1,0 +1,33 @@
+// native
+// Browsers leave out tabs: `/<tab>/evil.example` is another site. And an address's
+// scheme can be in capitals, and a path can go up (`../`).
+import http
+import process
+
+fn go(path: String) {
+  let _ = http.redirect(path)
+}
+
+fn main() {
+  for path in ["/orders?a=b", "//evil.example", "/\\evil.example", "/\t/evil.example", "/\n/evil.example", "/\r\\evil.example"] {
+    match spawn_and_wait(path) {
+      true -> print("goes")
+      false -> print("refused")
+    }
+  }
+  match http.parse_url("HTTPS://Laval.example/x") {
+    ok(u) -> print("{u.https} {u.host} {u.port}")
+    err(e) -> print(e.message)
+  }
+  for to in ["HTTPS://b.example/x", "../three", "./four", "../../../up", "five/./six/../seven/", "/a/b/../c?q=/../z", "..", "mailto:ana@example.com", "a:b/c", "/x:y"] {
+    print(http.resolve("http://a.example/one/two", to))
+  }
+}
+
+fn spawn_and_wait(path: String) -> Bool {
+  let p = spawn go(path)
+  match p.wait() {
+    Finished -> true
+    _ -> false
+  }
+}

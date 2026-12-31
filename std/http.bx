@@ -82,6 +82,10 @@ extern fn bx_http_closing(sock: Int) -> Int
 extern fn bx_http_enforce()
 extern fn bx_http_log_err(line: String)
 extern fn bx_net_gone(h: Int) -> Bool
+extern fn bx_http_idle_keep(key: String, secure: Bool, conn: Int, config: Int)
+extern fn bx_http_idle_take(key: String, secure: Bool) -> List[Int]
+extern fn bx_http_idle_limits(most: Int, ms: Int)
+extern fn bx_http_no_body(code: Int) -> Bool
 extern fn bx_net_close(h: Int)
 extern fn bx_os_sig_listen(mask: Int) -> Int
 extern fn bx_os_sig_next(h: Int) -> Int
@@ -613,7 +617,8 @@ fn html(body: String) -> Response {
 // choose (`?next=https://...`) would lend them this site's name. For another
 // site on purpose, `redirect_away`.
 fn redirect(path: String) -> Response {
-  let here = path.starts_with("/") and not path.starts_with("//") and not path.starts_with("/\\")
+  // Browsers leave out tabs and line breaks: `/<tab>/shop.example` is `//shop.example`.
+  let here = path.starts_with("/") and not path.starts_with("//") and not path.starts_with("/\\") and not has_control(path)
   if not here {
     panic("http.redirect goes to a page of this site, a path like /orders: for another site, use http.redirect_away")
   }
@@ -732,14 +737,11 @@ fn failure(e: Error) -> Response {
     bx_http_log_err("error: {e.message}")
     message = reason(500)
   }
-  var fields = ""
-  for name in e.fields.keys() {
-    if fields != "" {
-      fields = fields + ","
-    }
-    fields = fields + json.encode(name) + ":" + json.encode(e.fields[name] ?? "")
+  var fields: List[String] = []
+  for name, why in e.fields {
+    fields.push("{json.encode(name)}:{json.encode(why)}")
   }
-  let body = "\{\"error\":{json.encode(message)},\"fields\":\{{fields}\}\}"
+  let body = "\{\"error\":{json.encode(message)},\"fields\":\{{fields.join(",")}\}\}"
   Response(code, "application/json", body, [], NotStreamed)
 }
 
@@ -2423,7 +2425,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         }
         let head = bx_http_text(buf, 0, head_end)
         var body = ""
-        if meta >= 0 and buf.len() >= head_end + meta / 2 {
+        if meta >= 0 and buf.len() >= head_end + meta / 2 and meta / 2 <= most_bytes() {
           // All here already, as most requests are.
           body = bx_http_bytes(buf, head_end, head_end + meta / 2)
           buf = bx_http_bytes(buf, head_end + meta / 2, buf.len())
@@ -2508,7 +2510,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
             // Not a request any more: a shutdown doesn't wait for it.
             busy = false
             bx_http_busy(-1)
-            let link = if secure { Link(none, tls.Conn(conn, 0), "", 0) } else { Link(net.Conn(conn), none, "", 0) }
+            let link = if secure { Link(none, tls.Conn(conn, 0), "") } else { Link(net.Conn(conn), none, "") }
             run(Upgraded(link, sock, buf.to_bytes(), res))
             break
           }
@@ -2516,7 +2518,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         }
         // A big one: it counts until the client has it, and goes out from
         // where it is, after its head.
-        if res.body.len() > BIG and req.method != "HEAD" {
+        if res.body.len() > BIG and req.method != "HEAD" and not bx_http_no_body(res.code) {
           if not bx_http_hold_answer(sock, res.body) {
             out = out + no_room().encode_response(keep_alive)
             if not write(conn, out) or not keep_alive {
@@ -3258,17 +3260,17 @@ type Pending {
       }
       let c = net.connect_unix(self.socket, ms)?
       if not u.https {
-        return Link(c, none, key, 0)
+        return Link(c, none, key)
       }
-      return Link(none, tls.upgrade_using(c, u.host, self.security, deadline), key, 0)
+      return Link(none, tls.upgrade_using(c, u.host, self.security, deadline), key)
     }
     if proxy == "" {
       if u.https {
         let c = tls.connect_using(u.host, u.port, self.security, ms)
-        return Link(none, c, key, 0)
+        return Link(none, c, key)
       }
       let c = if self.security.public_only { net.connect_public(u.host, u.port, ms) } else { net.connect_within(u.host, u.port, ms) }
-      return Link(c, none, key, 0)
+      return Link(c, none, key)
     }
     let via = parse_url(proxy) catch e {
       return Invalid("the proxy setting isn't a URL: {proxy}")
@@ -3281,7 +3283,7 @@ type Pending {
     }
     if not u.https and not tunnel {
       // Plain HTTP goes to the proxy, which forwards it (see `target_for`).
-      return Link(tcp, none, key + "|proxy", 0)
+      return Link(tcp, none, key + "|proxy")
     }
     // HTTPS: a tunnel through the proxy, then TLS with the server itself.
     let server = "{written_host(u.host)}:{u.port}"
@@ -3290,7 +3292,7 @@ type Pending {
       tcp.close()
       return Unavailable("the proxy {via.host}:{via.port} closed the connection")
     }
-    let link = Link(tcp, none, key, 0)
+    let link = Link(tcp, none, key)
     let answer = link.read_answer("CONNECT", deadline, 64 * 1024, Memory, 0) catch e {
       tcp.close()
       return Unavailable("the proxy {via.host}:{via.port} didn't answer: {e.message}")
@@ -3300,13 +3302,13 @@ type Pending {
       return Unavailable("the proxy {via.host}:{via.port} refused the tunnel: HTTP {answer.code}")
     }
     if not u.https {
-      return Link(tcp, none, key, 0)
+      return Link(tcp, none, key)
     }
     let c = tls.upgrade_using(tcp, u.host, self.security, deadline) catch e {
       let why = "can't connect to {u.host}:{u.port} through the proxy: {e.message}"
       return unavailable(e) ? Unavailable(why) : error(why)
     }
-    Link(none, c, key, 0)
+    Link(none, c, key)
   }
 
   // The proxy for this address, "" for none.
@@ -3327,7 +3329,7 @@ type Pending {
     // The server may have received it, and done what it asks, all the same:
     // it goes again, once and on a new connection, only when doing it twice
     // is doing it once.
-    match take_idle(if u.https or self.proxy(u) == "" { key } else { key + "|proxy" }) {
+    match take_idle(if u.https or self.proxy(u) == "" { key } else { key + "|proxy" }, u.https) {
       some(l) -> {
         match self.on_link(l, method, u, headers, body, deadline) {
           Done(r) -> return r
@@ -3795,7 +3797,7 @@ type Url {
   // The kept connections for one server and its TLS settings.
   fn pool_key(self, s: tls.Client) -> String {
     let scheme = if self.https { "https" } else { "http" }
-    "binx.http.idle:{scheme}://{self.host}:{self.port}|{s.ca_file}|{s.cert}{s.public_only ? "|public" : ""}"
+    "{scheme}://{self.host}:{self.port}|{s.ca_file}|{s.cert}{s.public_only ? "|public" : ""}"
   }
 
   // HTTP_PROXY or HTTPS_PROXY (either case) for this URL, unless NO_PROXY
@@ -3840,11 +3842,12 @@ private fn written_host(host: String) -> String {
 }
 
 fn parse_url(url: String) -> Url! {
-  let https = url.starts_with("https://")
+  let scheme = url.slice(0, url.find("://") ?? 0).lower()
+  let https = scheme == "https"
   if has_control(url) {
     return Invalid("a URL can't have line breaks or other control characters: {one_line(url)}")
   }
-  if not https and not url.starts_with("http://") {
+  if not https and scheme != "http" {
     return Invalid("not an http:// or https:// URL: {url}")
   }
   let rest = without_fragment(url.slice(if https { 8 } else { 7 }, url.len()))
@@ -3909,7 +3912,7 @@ private fn is_method(text: String) -> Bool {
 
 // Where a redirect's Location points, from the URL it came from.
 fn resolve(from: String, location: String) -> String {
-  if location.starts_with("http://") or location.starts_with("https://") {
+  if has_scheme(location) {
     return location
   }
   let origin = origin_of(from)
@@ -3918,7 +3921,7 @@ fn resolve(from: String, location: String) -> String {
     return "{scheme}:{location}"
   }
   if location.starts_with("/") {
-    return origin + location
+    return origin + without_dots(location)
   }
   let path = without_fragment(from.slice(origin.len(), from.len()))
   if location == "" or location.starts_with("#") {
@@ -3940,7 +3943,45 @@ fn resolve(from: String, location: String) -> String {
     }
     i -= 1
   }
-  origin + dir + location
+  origin + without_dots(dir + location)
+}
+
+// "https://...", but also "mailto:...": an address by itself, not a path.
+private fn has_scheme(location: String) -> Bool {
+  let colon = location.find(":") ?? 0
+  for i in 0..colon {
+    let b = location.byte(i) | 32
+    let letter = b >= 97 and b <= 122
+    let c = location.byte(i)
+    if not letter and (i == 0 or not (c >= 48 and c <= 57 or c == 43 or c == 45 or c == 46)) {
+      return false
+    }
+  }
+  colon > 0
+}
+
+// "/one/../three" is "/three" (RFC 3986, 5.2.4). What follows a `?` or `#` stays.
+private fn without_dots(location: String) -> String {
+  let end = location.find_any(["?", "#"]) ?? location.len()
+  let path = location.slice(0, end)
+  if not path.contains("/.") {
+    return location
+  }
+  let parts = path.split("/")
+  var out: List[String] = []
+  for i, part in parts {
+    if part == ".." or part == "." {
+      if part == ".." and out.len() > 1 {
+        let _ = out.pop()
+      }
+      if i == parts.len() - 1 {
+        out.push("")
+      }
+    } else {
+      out.push(part)
+    }
+  }
+  out.join("/") + location.slice(end, location.len())
 }
 
 // A URL without its `#fragment`, which is for the client only: it's never sent.
@@ -3959,12 +4000,14 @@ fn origin_of(url: String) -> String {
 
 // ---------------------------------------------------------------- the wire
 
-// A connection to a server: plain or TLS, and when it was last used.
+// A connection to a server: plain or TLS.
 type Link {
   plain: net.Conn?
   secure: tls.Conn?
   key: String
-  idle_since: Int
+
+  // Nothing reads it any more. Packages that make a link of their own give it.
+  idle_since: Int = 0
 
   // Sends all of `data`; a failure when the server didn't take it in `ms`.
   fn link_write(self, data: Bytes, ms: Int) -> Bool! {
@@ -3989,17 +4032,6 @@ type Link {
     }
   }
 
-  // The server closed it, as far as this side has heard. Without waiting.
-  fn link_gone(self) -> Bool {
-    match self.secure {
-      some(c) -> bx_tls_gone(c.session)
-      none -> match self.plain {
-        some(c) -> bx_net_gone(c.fd)
-        none -> true  // can't happen: a link always has a connection
-      }
-    }
-  }
-
   fn link_close(self) {
     match self.secure {
       some(c) -> c.close()
@@ -4011,10 +4043,13 @@ type Link {
   }
 
   fn keep(self) {
-    let idle: Channel[Link] = channel_named(self.key)
-    var kept = self
-    kept.idle_since = time.now_ms()
-    idle.send(kept)
+    match self.secure {
+      some(c) -> bx_http_idle_keep(self.key, true, c.session, c.config)
+      none -> match self.plain {
+        some(c) -> bx_http_idle_keep(self.key, false, c.fd, 0)
+        none -> {}  // can't happen: a link always has a connection
+      }
+    }
   }
 
   fn read_answer(self, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer! {
@@ -4061,7 +4096,10 @@ type Link {
     let rest = data.slice(split + 4, data.len())
     let keep_alive = not (bx_http_header(head, "connection") ?? "").lower().contains("close") and head.starts_with("HTTP/1.1")
     if method == "HEAD" or method == "CONNECT" and code == 200 {
-      return Answer(code, head, "".to_bytes(), keep_alive)
+      // A server that sends a body all the same: the next request on this
+      // connection would take it for its own answer. (What comes later is
+      // seen when the connection is taken again: idle.c, quiet.)
+      return Answer(code, head, "".to_bytes(), keep_alive and rest.len() == 0)
     }
 
     // Only a successful answer goes elsewhere than in memory: an error's
@@ -4110,7 +4148,10 @@ type Link {
   // The body: by chunks, by its length, or until the server closes.
   private fn body(self, head: String, code: Int, start: Bytes, job: Reading) -> Got! {
     if code == 204 or code == 304 {
-      return Got("".to_bytes(), true)
+      // The same here: one that says it has a body may be about to send it. (A
+      // 304 may say how long the page is, but hardly any server does.)
+      let says = ((bx_http_header(head, "content-length") ?? "0") != "0" or (bx_http_header(head, "transfer-encoding") ?? "") != "")
+      return Got("".to_bytes(), start.len() == 0 and not says)
     }
     if (bx_http_header(head, "transfer-encoding") ?? "").lower().contains("chunked") {
       return self.chunked(start, job)
@@ -4327,22 +4368,26 @@ private fn repeatable(method: String, headers: Map[String, String]) -> Bool {
   false
 }
 
+// How the client keeps connections open between requests, for the whole program:
+// `most` of them at a time (then the one that waited longest closes), each for
+// `ms` milliseconds at most. By default a quarter of the files the program may
+// have open, for 50 seconds. `keep_connections(0, 0)` keeps none.
+fn keep_connections(most: Int, ms: Int) {
+  bx_http_idle_limits(if most < 0 { 0 } else { most }, if ms < 0 { 0 } else { ms })
+}
+
 // A kept connection, unused for less than 50 s (servers close idle ones
 // after a minute or more; Go keeps them 90 s, nginx 75 s), and which the
 // server hasn't closed.
-private fn take_idle(key: String) -> Link? {
-  let idle: Channel[Link] = channel_named(key)
-  while true {
-    match idle.receive_within(0).value() {
-      some(l) -> {
-        if time.now_ms() - l.idle_since < 50_000 and not l.link_gone() {
-          return l
-        }
-        l.link_close()
-      }
-      none -> return none
-    }
+private fn take_idle(key: String, secure: Bool) -> Link? {
+  let kept = bx_http_idle_take(key, secure)
+  if kept.len() == 0 {
+    return none
   }
+  if secure {
+    return Link(none, tls.Conn(kept[0], kept[1]), key)
+  }
+  Link(net.Conn(kept[0]), none, key)
 }
 
 enum Tried {

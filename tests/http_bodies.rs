@@ -194,3 +194,77 @@ fn bodies_arrive_whole_and_no_request_hides_in_one() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A handler that gives a 204 or a 304 a body, a visitor's text: the body was
+/// sent, and a proxy, which knows that these have none, read it as the answer
+/// to the next visitor's request.
+#[test]
+fn an_answer_without_a_body_has_none() {
+    let dir = std::env::temp_dir().join(format!("binx-http-nobody-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = (25000..32000)
+        .find(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .unwrap();
+    std::fs::write(
+        dir.join("main.bx"),
+        r#"import http
+
+fn answer(req: http.Request) -> http.Response {
+  match req.path {
+    "/204" -> http.text(req.body).status(204)
+    "/304" -> http.text(req.body).status(304)
+    "/200" -> http.text(req.body)
+    _ -> http.text("the answer of {req.path}")
+  }
+}
+
+fn main() -> ! {
+  http.serve_with(PORT, answer, http.Immediate)?
+}
+"#
+        .replace("PORT", &port.to_string()),
+    )
+    .unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "main.bx", "-o", "main"])
+        .current_dir(&dir)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let _server = Kill(Command::new(dir.join("main")).spawn().unwrap());
+    let began = Instant::now();
+    let forged = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nFORGED";
+    for path in ["/204", "/304", "/200"] {
+        let mut c = loop {
+            match TcpStream::connect(("127.0.0.1", port)) {
+                Ok(c) => break c,
+                Err(_) => assert!(began.elapsed() < Duration::from_secs(10)),
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let ask = format!(
+            "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{forged}\
+             GET /home HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+            forged.len()
+        );
+        c.write_all(ask.as_bytes()).unwrap();
+        let mut said = String::new();
+        c.read_to_string(&mut said).unwrap();
+        // Read as a proxy does.
+        let (head, rest) = said.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.starts_with(&format!("HTTP/1.1 {}", &path[1..])),
+            "{head}"
+        );
+        let rest = if path == "/200" {
+            rest.strip_prefix(forged).expect("a 200 keeps its body")
+        } else {
+            assert!(!head.to_lowercase().contains("content-length"), "{head}");
+            rest
+        };
+        assert_eq!(bodies(rest), ["the answer of /home"], "{path}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -50,6 +50,7 @@ typedef struct Obj {
     int asked; // a connection's, under its mutex: SQLite would have waited for a lock
     int64_t tail; // a statement's: bytes of the SQL it used
     int64_t total; // a statement's: the connection's total changes when it began
+    _Atomic int claimed; // a statement's: a process is running it
     _Atomic int64_t changed; // a connection's: rows the last statement changed
     char *sql;               // a statement's own SQL, when it can be kept
     int64_t sql_len;
@@ -290,31 +291,55 @@ static void lock_leave(sqlite3_mutex *m) {
     bx_unlock(&m->lock);
 }
 
+void bx_trap_file(const char *path); // runtime/traps.c
+
+// Every database SQLite opens comes through here: the program's own, and those
+// that its SQL names (`attach`, `vacuum into`). So the list of what the program
+// does, and the traps, hold for them too. (Its journals and temporary files don't:
+// they belong to a database that was allowed.)
+static int (*system_open)(sqlite3_vfs *, sqlite3_filename, sqlite3_file *, int, int *);
+static _Thread_local int was_refused;
+
+static int open_file(sqlite3_vfs *v, sqlite3_filename name, sqlite3_file *f, int flags, int *got) {
+    if (name && *name && flags & SQLITE_OPEN_MAIN_DB) {
+        bx_trap_file(name);
+        if (!bx_act(flags & SQLITE_OPEN_READWRITE ? ACT_WRITE : ACT_READ, name)) {
+            f->pMethods = NULL; // SQLite asks: nothing to close
+            was_refused = 1;
+            return SQLITE_PERM;
+        }
+    }
+    return system_open(v, name, f, flags, got);
+}
+
 static void set_up(void) {
     static const sqlite3_mutex_methods locks = {locks_ready, locks_ready, lock_new, lock_free,
                                                 lock_take,   lock_try,    lock_leave, NULL, NULL};
     sqlite3_config(SQLITE_CONFIG_MUTEX, &locks);
     sqlite3_initialize();
     sqlite3_vfs *v = sqlite3_vfs_find(NULL);
-    if (v) v->xSetSystemCall(v, "getcwd", (sqlite3_syscall_ptr)bx_sandbox_getcwd);
+    if (!v) return;
+    v->xSetSystemCall(v, "getcwd", (sqlite3_syscall_ptr)bx_sandbox_getcwd);
+    system_open = v->xOpen;
+    v->xOpen = open_file;
 }
-
-void bx_trap_file(const char *path); // runtime/traps.c
 
 // A handle even when opening failed: read its error, then close it.
 int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, set_up);
     char *p = c_string(path);
-    bx_trap_file(p);
     sqlite3 *db = NULL;
-    // flags 1 only reads; a database in memory touches no file.
-    int memory = !*p || strcmp(p, ":memory:") == 0;
-    int ok = memory || bx_act(flags & 1 ? ACT_READ : ACT_WRITE, p);
-    sqlite3_open_v2(ok ? p : ":memory:", &db, (int)flags | SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE, NULL);
+    int more = SQLITE_OPEN_FULLMUTEX | SQLITE_OPEN_EXRESCODE;
+    was_refused = 0;
+    sqlite3_open_v2(p, &db, (int)flags | more, NULL);
     free(p);
+    if (was_refused) { // one that failed to open can't be given the reason
+        sqlite3_close(db);
+        sqlite3_open_v2(":memory:", &db, (int)flags | more, NULL);
+    }
     if (!db) bx_fatal("sqlite: out of memory");
-    if (!ok) sqlite3_set_errmsg(db, SQLITE_PERM, bx_act_why());
+    if (was_refused) sqlite3_set_errmsg(db, SQLITE_PERM, bx_act_why());
     Obj *o = calloc(1, sizeof *o);
     if (!o) bx_fatal("out of memory");
     o->kind = 1;
@@ -533,6 +558,25 @@ void bx_sqlite_finalize(int64_t h) {
     Obj *s = obj_get(h, 2, 1);
     if (!s) return;
     obj_put(s);
+    obj_put(s);
+}
+
+// A statement runs in steps, its values first and then its rows: one process at a
+// time, or one would get another's. 1: it's this process's until bx_sqlite_unclaim.
+// (Of a process that was stopped in between it stays taken: the others go on with
+// one of their own.)
+int64_t bx_sqlite_claim(int64_t h) {
+    Obj *s = obj_get(h, 2, 0);
+    if (!s) return 0;
+    int64_t got = !atomic_exchange(&s->claimed, 1);
+    obj_put(s);
+    return got;
+}
+
+void bx_sqlite_unclaim(int64_t h) {
+    Obj *s = obj_get(h, 2, 0);
+    if (!s) return;
+    atomic_store(&s->claimed, 0);
     obj_put(s);
 }
 

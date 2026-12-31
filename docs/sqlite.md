@@ -66,6 +66,8 @@ sqlite.open(":memory:")
 
 A setting that doesn't exist, or a value it doesn't take, fails with `Invalid` and says what's allowed. SQLite's own `file:` addresses also work, as SQLite reads them (`file:shop.db?mode=ro&cache=private`).
 
+**`mode=ro` only reads, whatever the SQL says.** Writing fails with `Forbidden`, and so do `attach`, which could open another file to write in, and `vacuum into`, which makes one. Use it for reports, and wherever SQL comes from somebody else.
+
 
 ## Running SQL
 

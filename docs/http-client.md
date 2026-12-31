@@ -204,7 +204,23 @@ The URL still needs a server's name, which goes in the `Host` header and nowhere
 
 ## Connections are kept and reused
 
-A connection to a server stays open after its answer and is reused by the next request to the same server, from any process of the program, which avoids a new TCP connection and TLS handshake every time. A connection unused for 50 seconds is closed. One the server has closed meanwhile isn't used.
+A connection to a server stays open after its answer and is reused by the next request to the same server, from any process of the program, which avoids a new TCP connection and TLS handshake every time. A connection unused for 50 seconds is closed. One the server has closed meanwhile isn't used, and neither is one on which something came that nobody asked for: those bytes would be read as the answer to your next request. A 204 or a 304 that announces a body ends its connection too.
+
+One case can't be told apart by any client: a server that answers a `HEAD`, and sends a body that doesn't belong there at the very moment your next request leaves. If you ask servers that you don't trust with `HEAD`, keep no connections: `http.keep_connections(0, 0)`.
+
+**Not too many stay open.** A system allows a program only so many open files, and each connection is one. A program that asks a thousand servers would soon have none left, so at most a quarter of them hold kept connections (256 with a limit of 1,024). When there's no room, the one that waited longest closes. To change it, for the whole program:
+
+```binx
+import http
+
+fn main() -> ! {
+  http.keep_connections(20, 5_000)  // at most 20, each for at most 5 seconds
+  let rates = http.get("https://example.com/rates")
+  print(rates.code)
+}
+```
+
+Raise it when you ask many different servers again and again; lower the time when a server or a firewall on the way closes connections sooner. `http.keep_connections(0, 0)` keeps none: each request then makes a connection of its own, which is slower.
 
 **A request is never sent twice behind your back when that could matter.** A server can close a kept connection at the very moment a request goes out. The client can't know whether the request arrived, so it sends it again by itself, once and on a new connection, only when repeating it changes nothing: `GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS` and `TRACE`. A `POST` or a `PATCH` (a payment, an order) fails with `Unavailable` instead, and you decide: look whether it was done, or send it again.
 

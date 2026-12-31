@@ -16,10 +16,12 @@ use std::collections::HashMap;
 /// The name of the method that `checks[0](5)` calls.
 pub const CALL: &str = "$call";
 
-/// Is `name` one of the functions made here, as [`call`] writes it?
+/// Is `name` one of the functions made here? A call writes it with
+/// [`ABSOLUTE`] before it, and the function itself has the bare name.
 pub fn made(name: &str) -> bool {
     name.strip_prefix(ABSOLUTE)
-        .is_some_and(|n| n.starts_with("call$"))
+        .unwrap_or(name)
+        .starts_with("call$")
 }
 
 /// Rewrites the calls noted in `calls`: the expression, and the type of the

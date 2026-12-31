@@ -1,0 +1,22 @@
+// native
+// An entry that should stay for ever, with the largest number, was gone at once, and
+// two processes could both get a claim.
+import process
+import shared
+
+fn main() {
+  let far = 9_223_372_036_854_775_807
+  let t: shared.Table[String, Int] = shared.table()
+  t.put_for("a", 1, far)
+  t.put_with("b", 2, shared.Life(fresh: far))
+  t.put_with("c", 3, shared.Life(idle: far))
+  t.put("d", 4)
+  let _ = t.touch("d", shared.Life(ms: far))
+  print("{t.get("a") ?? -1} {t.get("b") ?? -1} {t.get("c") ?? -1} {t.get("d") ?? -1}")
+  match t.find("b") {
+    some(f) -> print("old: {f.old}")
+    none -> print("gone")
+  }
+  print(t.claim("k", process.current(), far) > 0)
+  print(t.claim("k", process.current(), far) > 0)
+}

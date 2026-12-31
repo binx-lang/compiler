@@ -2597,10 +2597,17 @@ impl<'a> Gen<'a> {
         // references (offsets from x29), for releasing them if it crashes.
         let offs: Vec<String> = refs.iter().map(|&k| (16 + 8 * k).to_string()).collect();
         let fn_calls = self.label("fcalls");
+        // `rule.test(path)` goes through a function that nobody wrote: whoever
+        // called it acts (bx_acting, runtime/sched.c). Not -1, the standard
+        // library's own business, which needs no permission.
+        let owner = if crate::held::made(&f.name) {
+            crate::behaviour::NOBODYS
+        } else {
+            self.owners.get(&f.module).copied().unwrap_or(0)
+        };
         let _ = writeln!(
             self.frames,
-            "    .quad {sym}, {fn_end}, {fn_refs}, {fn_name}, {fn_calls}, {}",
-            self.owners.get(&f.module).copied().unwrap_or(0)
+            "    .quad {sym}, {fn_end}, {fn_refs}, {fn_name}, {fn_calls}, {owner}"
         );
         let sites = std::mem::take(&mut self.call_sites);
         let mut lists = String::new();
@@ -5771,15 +5778,6 @@ impl<'a> Gen<'a> {
             if self.chk.holds_open(self.ty(a)) {
                 mask |= 1 << (24 + i);
             }
-        }
-        // A function of the standard library acts for whoever starts it
-        // (runtime/acts.c); any other has an owner of its own.
-        if self
-            .std_modules
-            .iter()
-            .any(|m| sym.starts_with(&format!("_bx_{m}__")))
-        {
-            mask |= 1 << 16;
         }
         // 2: a result, whose failure crashes the process if nothing handled
         // it (bx_proc_returned, runtime/sched.c).

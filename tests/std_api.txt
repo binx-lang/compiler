@@ -593,10 +593,9 @@ type http.Link
   http.Link.plain: net.Conn?
   http.Link.secure: tls.Conn?
   http.Link.key: String
-  http.Link.idle_since: Int
+  http.Link.idle_since: Int = 0
 fn http.Link.link_write(self, data: Bytes, ms: Int) -> Bool!
 fn http.Link.link_read(self, ms: Int) -> Bytes?!
-fn http.Link.link_gone(self) -> Bool
 fn http.Link.link_close(self)
 fn http.Link.keep(self)
 fn http.Link.read_answer(self, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer!
@@ -611,6 +610,7 @@ fn http.Reading.hand(self, piece: Bytes) -> !
 type http.Got
   http.Got.body: Bytes
   http.Got.reusable: Bool
+fn http.keep_connections(most: Int, ms: Int)
 enum http.Tried
   http.Tried.Done(result: Response!)
   http.Tried.Stale
@@ -1016,7 +1016,6 @@ let sqlite.WAIT
 type sqlite.Statement
   sqlite.Statement.conn: Int
   sqlite.Statement.h: Int
-  sqlite.Statement.sql: String
   sqlite.Statement.timeout: Int
   sqlite.Statement.limit: Int
 fn sqlite.Statement.fetch(self, values: List[String?]) -> List[Row]!

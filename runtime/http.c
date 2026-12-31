@@ -124,6 +124,9 @@ void *bx_http_parse_head(const BxStr *buf, int64_t end) {
     if (line_end - ver != 8 || memcmp(ver, "HTTP/1.", 7) != 0) return NULL;
     for (const char *c = p; c < sp1; c++)
         if (!is_token((unsigned char)*c)) return NULL;
+    // They'd reach the program's logs and terminals as they are.
+    for (const char *c = t; c < sp2; c++)
+        if ((unsigned char)*c < 0x20 || *c == 0x7f) return NULL;
     (void)e;
 
     BxList *l = bx_list_new(1, 4);
@@ -204,10 +207,11 @@ void *bx_http_request_header(const BxStr *head, const BxStr *name) {
 }
 
 typedef struct {
-    int has_len, has_conn, has_te;
+    int has_len, has_te;
+    int close, stay; // what `Connection` says
     int bad; // two answers to how long the body is
-    const char *len, *conn, *te;
-    int64_t lenn, connn, ten;
+    const char *len, *te;
+    int64_t lenn, ten;
 } Meta;
 
 static int eq_nocase(const char *a, int64_t n, const char *b);
@@ -230,11 +234,19 @@ static int meta_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *c
         m->has_te = 1, m->te = v, m->ten = vl;
         return 0;
     }
-    if (nl == 10 && !m->has_conn) {
+    if (nl == 10) {
         static const char cn[] = "connection";
         int same = 1;
         for (int i = 0; i < 10 && same; i++) same = lower((unsigned char)n[i]) == (unsigned char)cn[i];
-        if (same) m->has_conn = 1, m->conn = v, m->connn = vl;
+        // A list, "TE, close", and there may be several.
+        for (const char *e = v + vl; same && v < e;) {
+            const char *comma = memchr(v, ',', (size_t)(e - v)), *end = comma ? comma : e, *next = comma ? comma + 1 : e;
+            while (v < end && (*v == ' ' || *v == '\t')) v++;
+            while (end > v && (end[-1] == ' ' || end[-1] == '\t')) end--;
+            if (eq_nocase(v, end - v, "close")) m->close = 1;
+            if (eq_nocase(v, end - v, "keep-alive")) m->stay = 1;
+            v = next;
+        }
     }
     return 0;
 }
@@ -262,8 +274,7 @@ int64_t bx_http_meta(const BxStr *buf, int64_t end, const BxStr *version) {
     int old = version->len == 8 && memcmp(version->data, "HTTP/1.0", 8) == 0;
     if (m.has_te && (m.has_len || old || !eq_nocase(m.te, m.ten, "chunked"))) return -1;
     int keep;
-    if (old) keep = m.has_conn && eq_nocase(m.conn, m.connn, "keep-alive");
-    else keep = !(m.has_conn && eq_nocase(m.conn, m.connn, "close"));
+    keep = !m.close && (!old || m.stay);
     return m.has_te ? -2 - keep : n * 2 + keep;
 }
 
@@ -315,9 +326,33 @@ void *bx_http_header_pairs(const BxStr *head) {
 // ever written out, never read as text). Shared, not copied.
 BxStr *bx_http_raw(const BxStr *data) { return bx_retain((void *)data); }
 
+// 1xx, 204 and 304 end with their head.
+int64_t bx_http_no_body(int64_t code) { return code < 200 || code == 204 || code == 304; }
+
+static BxStr *bare(int64_t code, const BxStr *reason, const BxStr *extra, int64_t keep_alive) {
+    const char *close = keep_alive ? "" : "Connection: close\r\n";
+    int64_t cap = 64 + reason->len + extra->len;
+    char *b = malloc((size_t)cap);
+    if (!b) bx_fatal("out of memory");
+    int n = snprintf(b, (size_t)cap, "HTTP/1.1 %lld ", (long long)code);
+    memcpy(b + n, reason->data, (size_t)reason->len);
+    n += (int)reason->len;
+    memcpy(b + n, "\r\n", 2);
+    n += 2;
+    memcpy(b + n, extra->data, (size_t)extra->len);
+    n += (int)extra->len;
+    n += snprintf(b + n, (size_t)(cap - n), "%s\r\n", close);
+    BxStr *s = bx_str_from(b, n);
+    free(b);
+    return s;
+}
+
 // The whole response in one allocation, or (`with_body` 0) only its head.
 static BxStr *response(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
                        const BxStr *extra, int64_t keep_alive, int with_body) {
+    // A client doesn't read a body after these: it would take one for the next
+    // answer on the connection (RFC 9112, 6.3). Nor is there a length to tell.
+    if (bx_http_no_body(code)) return bare(code, reason, extra, keep_alive);
     char codes[24], lens[24];
     int cn = bx_fmt_int(codes, code), ln = bx_fmt_int(lens, body->len);
     static const char close_hdr[] = "Connection: close\r\n";

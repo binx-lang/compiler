@@ -1,0 +1,29 @@
+// native
+// Each `send_within` that gave up made the channel larger while another sender waited
+// there: 12 MB for a million tries.
+import os
+import time
+
+fn waits(c: Channel[Int], n: Int) {
+  c.send(n)
+}
+
+fn main() {
+  let c: Channel[Int] = channel(1)
+  c.send(1)
+  spawn waits(c, 2)
+  time.sleep(50)
+  spawn waits(c, 3)
+  time.sleep(50)
+  let before = os.usage().resident
+  for _ in 0..2_000_000 {
+    let _ = c.send_within(9, 0)
+  }
+  print(os.usage().resident - before < 8_000_000)
+  // Those that waited go first, in the order they came.
+  spawn waits(c, 4)
+  time.sleep(50)
+  for _ in 0..4 {
+    print(c.receive() ?? 0)
+  }
+}

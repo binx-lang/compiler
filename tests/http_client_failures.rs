@@ -499,3 +499,154 @@ fn main() -> ! {
          1 connection\nunavailable\n3 connections\nfailed\n0 connections\n"
     );
 }
+
+/// An answer that has no body by its nature (204, 304, or to a HEAD) and
+/// brings one anyway: those bytes were read as the answer to the next
+/// request, also when they came a moment later.
+#[test]
+fn a_body_without_a_place_is_nobodys_answer() {
+    fn talk(mut s: TcpStream, _: &Mutex<Vec<String>>) {
+        let forged = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nFORGED";
+        while let Some(asked) = next_request(&mut s) {
+            let (method, path) = asked.split_once(' ').unwrap();
+            let answer = if let Some(kind) = path.strip_prefix("/odd-") {
+                let code = match (method, &kind[..3]) {
+                    ("HEAD", _) => "200 OK",
+                    (_, "304") => "304 Not Modified",
+                    _ => "204 No Content",
+                };
+                let head = format!(
+                    "HTTP/1.1 {code}\r\nContent-Length: {}\r\n\r\n",
+                    forged.len()
+                );
+                if s.write_all(head.as_bytes()).is_err() {
+                    return;
+                }
+                if kind.ends_with("late") {
+                    thread::sleep(Duration::from_millis(60));
+                }
+                forged.to_string()
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{path}",
+                    path.len()
+                )
+            };
+            if s.write_all(answer.as_bytes()).is_err() {
+                return;
+            }
+        }
+    }
+    let (port, _) = serve(talk);
+    let src = format!(
+        "{SHOW}{}",
+        r#"  for odd in ["/odd-204", "/odd-304", "/odd-204-late", "/odd-304-late"] {
+    for pause in [0, 120] {
+      let _ = api.get(odd)
+      time.sleep(pause)
+      show("after {odd}", api.get("/mine"))
+    }
+    // A HEAD names the length of a body that never comes, so what tells a
+    // liar is only that something is there when the connection is taken again:
+    // long enough for it to come, also on a busy computer.
+    let _ = api.head(odd)
+    time.sleep(1_500)
+    show("after HEAD {odd}", api.get("/mine"))
+  }
+}
+"#
+    );
+    let said = run("forged", &src, port);
+    assert_eq!(said.lines().count(), 12, "{said}");
+    for l in said.lines() {
+        assert!(l.ends_with(": 200 [/mine]"), "{said}");
+    }
+}
+
+/// A client that asks many servers kept a connection to each, for ever: at
+/// some server it had no files left, and every request after that failed.
+#[test]
+fn kept_connections_leave_room_for_others() {
+    let answer = |mut s: TcpStream| {
+        while next_request(&mut s).is_some() {
+            if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")
+                .is_err()
+            {
+                return;
+            }
+        }
+    };
+    let ports: Vec<String> = (0..90)
+        .map(|_| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = l.local_addr().unwrap().port();
+            thread::spawn(move || {
+                for s in l.incoming() {
+                    thread::spawn(move || answer(s.unwrap()));
+                }
+            });
+            port.to_string()
+        })
+        .collect();
+    let dir = temp("many");
+    fs::write(
+        dir.join("main.bx"),
+        r#"import http
+import os
+
+fn main() {
+  var good = 0
+  for round in 0..2 {
+    for port in os.args() {
+      match http.get("http://127.0.0.1:{port}/{round}") {
+        ok(_) -> good += 1
+        err(e) -> print(e.message)
+      }
+    }
+  }
+  print(good)
+}
+"#,
+    )
+    .unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "main.bx", "-o", "main"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(built.status.success());
+    let o = Command::new("sh")
+        .args(["-c", "ulimit -n 64; exec ./main \"$@\"", "sh"])
+        .args(&ports)
+        .current_dir(&dir)
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "180\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `http.keep_connections`: how many stay open, and for how long.
+#[test]
+fn kept_connections_end_when_asked() {
+    fn talk(mut s: TcpStream, log: &Mutex<Vec<String>>) {
+        log.lock().unwrap().push("open".into());
+        while next_request(&mut s).is_some() {
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+        }
+        log.lock().unwrap().push("closed".into());
+    }
+    let (port, seen) = serve(talk);
+    let ask = "  let _ = api.get(\"/\")?\n  let _ = api.get(\"/\")?\n  time.sleep(700)\n";
+    let count = |setting: &str, name: &str| {
+        seen.lock().unwrap().clear();
+        let src = format!("{SHOW}  {setting}\n{ask}  show(\"last\", api.get(\"/\"))\n  time.sleep(300)\n  os.exit(0)\n}}\n");
+        assert_eq!(run(name, &src, port), "last: 200 [hi]\n");
+        let log = seen.lock().unwrap();
+        log.iter().filter(|l| *l == "open").count()
+    };
+    assert_eq!(count("", "kept"), 1);
+    assert_eq!(count("http.keep_connections(8, 200)", "short"), 2);
+    assert_eq!(count("http.keep_connections(0, 0)", "none"), 3);
+}

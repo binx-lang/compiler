@@ -1,0 +1,38 @@
+// native
+// A body of 200 KB with only wrong items kept a core busy for 16 seconds, and got
+// an answer of 3 MB. An answer names 1,000 mistakes at most.
+import http
+import json
+import time
+
+type Order {
+  tags: List[String]
+}
+
+fn save(req: http.Request) -> http.Response! {
+  let o: Order = req.validated()
+  http.text("{o.tags.len()}")
+}
+
+fn main() {
+  let body = "\{\"tags\":[" + "1,".repeat(200_000) + "1]}"
+  let started = time.now_ms()
+  let res = http.answer(save(http.incoming("POST", "/orders").with_body(body, "application/json")))
+  print("{res.code} {res.body.len() < 50_000} {time.now_ms() - started < 5_000}")
+  let few = http.answer(save(http.incoming("POST", "/orders").with_body("\{\"tags\":[1,\"a\",2]}", "application/json")))
+  print(few.body)
+  let o: Order! = json.decode(body)
+  match o {
+    ok(_) -> print("decoded")
+    err(e) -> print(e.message)
+  }
+
+  // A failure of the program's own, with many fields.
+  var fields: Map[String, String] = {}
+  for i in 0..50_000 {
+    fields["f{i}"] = "wrong"
+  }
+  let again = time.now_ms()
+  let all = http.failure(Invalid("many", fields))
+  print("{all.body.len()} {time.now_ms() - again < 2_000}")
+}

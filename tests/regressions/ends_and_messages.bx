@@ -1,0 +1,46 @@
+// native
+// `os.exit` lost what was written to a file that was still open; of two variables of
+// one name, a program got the first; a long failure was cut inside a letter; and a
+// date of 1677 stopped `since`.
+import command
+import env
+import fs
+import os
+import process
+import time
+
+fn fails(text: String) -> ! {
+  Invalid(text)
+}
+
+fn main() -> ! {
+  if os.args().len() > 0 {
+    let f = fs.create(os.args()[0])
+    f.write_line("paid 1295")
+    os.exit(0)
+  }
+  let path = "{fs.temp_dir()}/out.txt"
+  command.new(os.executable()).arg(path).run()?.check()?
+  print(fs.read(path)?.trim())
+
+  let c = command.new("/usr/bin/env").clean_env().env("CITY", "Laval").env("A", "1").env("CITY", "Montreal")
+  print(c.run()?.output().trim().replace("\n", " "))
+
+  for before in [597, 598, 599, 600] {
+    let p = spawn fails("a".repeat(before) + "é😀b")
+    match p.wait() {
+      Crashed(why) -> print("{why.len()} {(why.to_bytes().to_string() ?? "not UTF-8").len() == why.len()}")
+      _ -> print("ended well")
+    }
+  }
+
+  let old = time.parse("1677-10-01T00:00:00Z")
+  print("{old.since().in_seconds() > 9_000_000_000} {old.until().in_seconds() < -9_000_000_000}")
+  let late = time.parse("2261-12-31T00:00:00Z")
+  print("{old.between(late).in_seconds()} {late.between(old).in_seconds()}")
+
+  match env.set("CITY", "La\0val") {
+    ok -> print("set")
+    err(e) -> print(e.message.ends_with("zero byte"))
+  }
+}

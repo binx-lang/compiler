@@ -139,7 +139,9 @@ static int cpath(const BxStr *s, char *out, size_t cap, const char *what) {
     // The words of the messages that only look.
     int looks = !strcmp(what, "open") || !strncmp(what, "read", 4) || !strncmp(what, "list", 4) ||
                 !strncmp(what, "find", 4);
-    if (!bx_act(looks ? ACT_READ : ACT_WRITE, out)) {
+    int itself = !strcmp(what, "remove") || !strncmp(what, "rename", 6) || !strcmp(what, "create the link") ||
+                 !strcmp(what, "read the link") || !strcmp(what, "read about the link");
+    if (!(itself ? bx_act_itself : bx_act)(looks ? ACT_READ : ACT_WRITE, out)) {
         set_err(what, out, bx_act_why());
         return 0;
     }
@@ -1845,7 +1847,7 @@ void *bx_fs_info(const BxStr *path, int64_t follow) {
     clear_err();
     char p[1024];
     struct stat st;
-    if (!cpath(path, p, sizeof p, "read about")) return NULL;
+    if (!cpath(path, p, sizeof p, follow ? "read about" : "read about the link")) return NULL;
     if ((follow ? stat(p, &st) : lstat(p, &st)) < 0) {
         set_errno("read about", p, errno);
         return NULL;
@@ -1997,7 +1999,7 @@ int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
         return 0;
     }
     if (memchr(value->data, 0, (size_t)value->len)) {
-        set_err_text("an environment variable's value can't contain a zero byte", 58);
+        set_err_text("an environment variable's value can't contain a zero byte", 57);
         return 0;
     }
     memcpy(n, name->data, (size_t)name->len);
@@ -2044,6 +2046,7 @@ void bx_main_failed(BxStr *msg, int64_t code) {
 
 void bx_os_exit(int64_t code) {
     fflush(stdout);
+    flush_all();
     bx_io_restore();
     bx_cov_flush();
     _exit((int)code);

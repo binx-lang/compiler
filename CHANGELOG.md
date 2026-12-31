@@ -4,6 +4,22 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Repaired: what two bug hunts found in the sandbox, the network and the runtime
+
+Each of these has a test that attacks it, and failed before.
+
+- **The sandbox on macOS** ([docs](docs/sandbox.md)): C code that was taken over could still read other programs' arguments and environment, use the memory and semaphores they share by a name, read a closed file's attributes, and slow other programs down.
+- **A package's permissions hold for work it hands on** ([docs](docs/packages.md#they-hold-while-the-program-runs-too)): it got through by giving a function to `map`, `filter` or `sort_with`, or by starting a process with it.
+- **A link counts as the file it leads to** in [`binx.behaviour`](docs/security-guide.md#9-hold-it-to-what-it-does). And after some thousand different files, warnings went silent; they don't any more.
+- **An answer 204 or 304 never has a body** ([docs](docs/web.md)), also when your function gives it one. With a visitor's text in it, a proxy could read that text as the answer to the next visitor.
+- **The HTTP client throws away what nobody asked for** ([docs](docs/http-client.md#connections-are-kept-and-reused)): a server that sent a body after a 204, or after a `HEAD`, could choose your next answer.
+- **The HTTP client leaves room for others**: it kept a connection to every server it had ever asked. New: `http.keep_connections(20, 5_000)` sets how many stay open, and for how long.
+- **Several processes can write on one TLS connection** ([docs](docs/stdlib.md)): when the other side read slowly, their data could mix or be lost.
+- **A SQLite database opened only to read stays that way** ([docs](docs/sqlite.md)): `attach` could open another file, and `vacuum into` could write one.
+- **JSON that isn't UTF-8 is refused** ([docs](docs/stdlib.md)), so no text of yours holds broken characters. And of a body with a million mistakes, the answer names the first 1,000, not all of them.
+- **Gone from what a program can name**, because they were inner parts: `sqlite.Statement`'s field `sql`, and `link_gone` of the HTTP client's connection.
+- **Smaller ones:** an address with control characters gets a 400; the `Connection` header is read as the list it is; one SQL statement used by many processes at once; numbers near the ends of a shared `Table`; `os.exit` writes what an open file still held; of two variables with one name, a started program gets the last.
+
 ### Repaired: what three bug hunts found in the compiler
 
 Each of these has a test that failed before.

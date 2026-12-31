@@ -545,6 +545,14 @@ typedef struct {
     char *early;
     int64_t early_len;
     BxHello hello; // server: what the client said first
+    // Several processes may write (bx_ssl_write). Whose record waits for room, and
+    // how much of its data it holds; and what others sent for a process meanwhile.
+    struct Paid {
+        uint64_t who; // the process, and which bytes of what: after a write that
+        const void *data; // it gave up (its time was over), the next one is another
+        int64_t from, len;
+    } waits, *paid;
+    int npaid, cpaid;
 } Session;
 
 // The session behind handle `h`, with a reference for the caller (give it
@@ -572,6 +580,7 @@ static void session_put(Session *s) {
     if (--s->refs > 0) return;
     mbedtls_ssl_free(&s->ssl);
     free(s->early);
+    free(s->paid);
     bx_hello_end(&s->hello);
     config_free(s->cfg);
     pthread_mutex_destroy(&s->lock);
@@ -800,6 +809,33 @@ void *bx_ssl_read(int64_t sess, int64_t max) {
     return out;
 }
 
+// `p` went out while another process wrote.
+static void paid_add(Session *s, struct Paid p) {
+    if (s->npaid == s->cpaid) {
+        s->cpaid = s->cpaid ? s->cpaid * 2 : 4;
+        s->paid = realloc(s->paid, (size_t)s->cpaid * sizeof *s->paid);
+        if (!s->paid) bx_fatal("out of memory");
+    }
+    s->paid[s->npaid++] = p;
+}
+
+static int same_write(const struct Paid *p, uint64_t who, const void *data, int64_t from) {
+    return p->who == who && p->data == data && p->from == from;
+}
+
+// How many bytes of this write others sent since its last try.
+static int64_t paid_take(Session *s, uint64_t who, const void *data, int64_t from) {
+    for (int i = 0; i < s->npaid; i++)
+        if (s->paid[i].who == who) {
+            struct Paid p = s->paid[i];
+            s->paid[i] = s->paid[--s->npaid];
+            return same_write(&p, who, data, from) ? p.len : 0;
+        }
+    return 0;
+}
+
+int mbedtls_ssl_flush_output(mbedtls_ssl_context *ssl); // Mbed TLS's own (ssl_misc.h)
+
 // Writes `data` from byte `from` on. Returns how far it got (the caller
 // parks and retries when bx_io_wait_needed()), or -1 if the connection is
 // broken.
@@ -807,12 +843,32 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
     Session *s = session_use(sess);
     if (!s) return -1; // closed
     bx_fd_own(s->fd);
-    int64_t done = from;
+    uint64_t me = bx_proc_now_serial();
+    int64_t done = from + paid_take(s, me, data, from);
+    /*
+      A record that found no room waits inside Mbed TLS, and the next write sends
+      it and says that *its* bytes went. When that is another process's, its own
+      would be lost, and the first one's sent twice. So what waits goes out first,
+      and is noted as sent for the process it belongs to.
+    */
+    if (s->ssl.MBEDTLS_PRIVATE(out_left) && s->waits.who && !same_write(&s->waits, me, data, done)) {
+        int n = mbedtls_ssl_flush_output(&s->ssl);
+        if (n) {
+            session_done(s);
+            return n == MBEDTLS_ERR_SSL_WANT_WRITE ? done : -1;
+        }
+        if (s->waits.who != me) paid_add(s, s->waits);
+    }
+    s->waits.who = 0;
     while (done < data->len) {
         int n = mbedtls_ssl_write(&s->ssl, (const unsigned char *)data->data + done, (size_t)(data->len - done));
         if (n > 0) {
             done += n;
             continue;
+        }
+        if (n == MBEDTLS_ERR_SSL_WANT_WRITE && s->ssl.MBEDTLS_PRIVATE(out_left)) {
+            int64_t most = mbedtls_ssl_get_max_out_record_payload(&s->ssl);
+            s->waits = (struct Paid){me, data, done, data->len - done < most ? data->len - done : most};
         }
         if (n != MBEDTLS_ERR_SSL_WANT_READ && n != MBEDTLS_ERR_SSL_WANT_WRITE) done = -1;
         break;
@@ -873,6 +929,17 @@ int64_t bx_tls_gone(int64_t h) {
     }
     session_done(s);
     return gone;
+}
+
+// Open, and the other side sent nothing: for a connection that waits for its next
+// request (idle.c), where whatever comes is nobody's answer.
+int64_t bx_tls_quiet(int64_t h) {
+    if (bx_tls_gone(h)) return 0;
+    Session *s = session_use(h);
+    if (!s) return 0;
+    int64_t ok = !s->early;
+    session_done(s);
+    return ok;
 }
 
 // Sends without ever waiting: for the goodbye message.
@@ -1063,3 +1130,5 @@ static void cleanup_on(void) {
 // The same, for tls's read_bytes and write_bytes (binary data).
 void *bx_ssl_read_bytes(int64_t session, int64_t max) { return bx_ssl_read(session, max); }
 int64_t bx_ssl_write_bytes(int64_t session, const BxStr *data, int64_t from) { return bx_ssl_write(session, data, from); }
+
+int64_t bx_tls_socket_of(int64_t session) { return session_socket(session); }

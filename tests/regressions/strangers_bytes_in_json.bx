@@ -1,0 +1,52 @@
+// native
+// A body, or what a connection gives, can hold any bytes. JSON made Strings of them
+// that weren't UTF-8, and sent them on.
+import json
+import net
+
+type Named {
+  name: String
+}
+
+fn send(to: Int, bytes: List[Int]) {
+  match net.connect("127.0.0.1", to) {
+    ok(c) -> {
+      let _ = c.write_bytes(Bytes.from_list(bytes) ?? "".to_bytes())
+      c.close()
+    }
+    err(e) -> print(e.message)
+  }
+}
+
+fn got(l: net.Listener, middle: List[Int]) -> String {
+  var all: List[Int] = []
+  for b in "\{\"name\":\"caf".to_bytes().to_list() {
+    all.push(b)
+  }
+  for b in middle {
+    all.push(b)
+  }
+  all.push(34)
+  all.push(125)
+  spawn send(l.port, all)
+  match l.accept() {
+    some(c) -> c.read() ?? ""
+    none -> ""
+  }
+}
+
+fn main() -> ! {
+  match net.listen(0) {
+    some(l) -> {
+      for middle in [[195, 169], [255, 195], [195], [237, 160, 128], [240, 159, 152, 128]] {
+        let text = got(l, middle)
+        let n: Named! = json.decode(text)
+        match n {
+          ok(v) -> print("name: {v.name}")
+          err(e) -> print(e.message.starts_with("the text isn't valid JSON") ? "refused" : e.message)
+        }
+      }
+    }
+    none -> print("no port")
+  }
+}

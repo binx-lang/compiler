@@ -43,17 +43,17 @@ type Time {
 
   // How long ago this was (negative if it's in the future).
   fn since(self) -> Duration {
-    Duration(bx_time_wall_ns() - self.ns)
+    apart(bx_time_wall_ns(), self.ns)
   }
 
   // How long until this (negative if it's in the past).
   fn until(self) -> Duration {
-    Duration(self.ns - bx_time_wall_ns())
+    apart(self.ns, bx_time_wall_ns())
   }
 
   // How long from this to `b`: positive when `b` is later.
   fn between(self, b: Time) -> Duration {
-    Duration(b.ns - self.ns)
+    apart(b.ns, self.ns)
   }
 
   // The local date and time of `t`, in ns since 1970 as if in UTC.
@@ -610,6 +610,18 @@ type Time {
     }
     plural(secs, "second")
   }
+}
+
+// How far `a` is from `b`. Two dates can be further apart than fits (292 years),
+// and one of them may come from a visitor: then the longest there is.
+private fn apart(a: Int, b: Int) -> Duration {
+  if b < 0 and a > 9223372036854775807 + b {
+    return Duration(9223372036854775807)
+  }
+  if b > 0 and a < -9223372036854775807 + b {
+    return Duration(-9223372036854775807)
+  }
+  Duration(a - b)
 }
 
 // A length of time in nanoseconds; negative when it goes backwards.

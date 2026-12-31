@@ -415,7 +415,7 @@ The build looks at imports. But a package can also be *handed* something: `money
 security: refused: the package money connects to rates.example.com:443, which binx.json's "permissions" doesn't allow it
 ```
 
-The call fails like any other (`Forbidden` for the network), and the program goes on.
+The call fails like any other (`Forbidden` for the network), and the program goes on. It makes no difference how the package gets the call made: with `map` or `filter`, from a field, or by starting a process (`spawn send(url)`), the package is the one who acts.
 
 To let the package use it anyway, hand it a function **of yours**. Then it's your code that acts, and you decide what it may ask for:
 

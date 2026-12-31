@@ -1,0 +1,17 @@
+goes
+refused
+refused
+refused
+refused
+refused
+true laval.example 443
+HTTPS://b.example/x
+http://a.example/three
+http://a.example/one/four
+http://a.example/up
+http://a.example/one/five/seven/
+http://a.example/a/c?q=/../z
+http://a.example/
+mailto:ana@example.com
+a:b/c
+http://a.example/x:y

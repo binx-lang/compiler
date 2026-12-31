@@ -522,7 +522,7 @@ impl Made<'_> {
     /// first failure leaves the loop, and comes out.
     fn each(&mut self, keeps: bool, types: [Type; 3], span: Span) -> String {
         let what = if keeps { "filter" } else { "map" };
-        let (name, new) = self.name(what, &types);
+        let (name, new) = self.name(&self.for_here(what), &types);
         if new {
             let result = |t: &Type| match t {
                 Type::Enum(eid) => self.chk.result_inner.get(eid).cloned(),
@@ -546,8 +546,31 @@ impl Made<'_> {
             let [xs, function, gives] = types;
             let types = [xs, function, gives, list];
             self.add(&name, "xs: TY0, call: TY1", answer, &body, &types, span);
+            self.put_here(1);
         }
-        name
+        self.named_here(name)
+    }
+
+    // `call` may be a function of the standard library: then whoever wrote
+    // `xs.map(call)` is the one that reads a file with it (runtime/acts.c),
+    // not the program. So the loop belongs to that module, one for each.
+    fn for_here(&self, what: &str) -> String {
+        format!("{what} in {}", self.module)
+    }
+
+    fn put_here(&mut self, made: usize) {
+        let first = self.funcs.len() - made;
+        for f in &mut self.funcs[first..] {
+            f.module.clone_from(&self.module);
+        }
+    }
+
+    fn named_here(&self, name: String) -> String {
+        if self.module.is_empty() {
+            name
+        } else {
+            format!("{}.{name}", self.module)
+        }
     }
 
     /// The same, with the function's code in the loop, so that it costs what
@@ -807,11 +830,11 @@ impl Made<'_> {
     /// A stable merge sort of the items' positions: runs of 8 by insertion,
     /// then merged from one list into another and back.
     fn merge_sort(&mut self, types: &[Type; 2], span: Span) -> String {
-        let (name, new) = self.name("sort_with", types);
+        let (name, new) = self.name(&self.for_here("sort_with"), types);
         if !new {
-            return name;
+            return self.named_here(name);
         }
-        let (merge, _) = self.name("merge", types);
+        let (merge, _) = self.name(&self.for_here("merge"), types);
         let body = "let n = from.len()
              var out = into
              var start = 0
@@ -873,7 +896,17 @@ impl Made<'_> {
              out"
         );
         self.add(&name, "xs: TY0, call: TY1", "TY0", &body, types, span);
-        name
+        self.put_here(2);
+        let whole = self.named_here(merge.clone());
+        let made = self.funcs.last_mut().expect("just added");
+        each_expr_in_mut(&mut made.body, &mut |e| {
+            if let ExprKind::Call { name, .. } = &mut e.kind {
+                if *name == merge {
+                    name.clone_from(&whole);
+                }
+            }
+        });
+        self.named_here(name)
     }
 
     // ------------------------------------------------------------ writing it
