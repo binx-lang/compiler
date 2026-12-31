@@ -860,6 +860,7 @@ To look into a server in production, copy `binx` there too (it's one file), and 
 ### What it costs, and how it's kept safe
 
 - **Measured**: a million processes take the same time and memory with it as without (344 and 346 ms, 354 MB both, the middle of 14 runs taking turns). The program keeps no list for it: the processes' records lie together in memory, and `binx top` looks through them when you ask. A program takes as long to start as without it.
+- **A web server that counts how long its answers take**: 422,415 requests a second instead of 423,132 with 16 connections, and 848,655 instead of 849,260 with 256 (Linux on ARM64, the middle of 24 and 32 runs taking turns). Two runs of the same program differ more than that.
 - **While nobody watches**: one socket file, and a thread that sleeps and takes one look a minute, for the last half hour. With a million processes that look takes 9 ms, so 0.015% of one core.
 - **While `binx top` watches**: once a second the program writes a snapshot, on a thread of its own. The processes go on meanwhile: one that ends or starts during the snapshot may be missing in it.
 - **Who can connect**: the socket is in `/tmp/binx-<your user id>/`, a folder only your user can open. If that folder belongs to someone else or others can open it, the program runs without `binx top` rather than expose anything. The socket only answers with the snapshot, whole, with the biggest processes, or with one process and the functions it's in: nothing else can be asked, and nothing in the program can be changed through it.

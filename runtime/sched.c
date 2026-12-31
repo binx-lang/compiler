@@ -6793,13 +6793,28 @@ static void top_remember(TopLook *l) {
 }
 
 // How long a web server's function took for its answers, for binx top. Each worker
-// counts its own, so it costs two looks at the clock and nothing is shared.
+// counts its own, so it costs two looks at a clock and nothing is shared. On ARM
+// that's the processor's counter, the same on every core: asking the system for the
+// time took most of what this cost.
+#ifdef __aarch64__
+static int64_t answer_clock(void) { return (int64_t)ticks(); }
+
+static uint64_t answer_ns(int64_t took) {
+    uint64_t each_second;
+    __asm__("mrs %0, cntfrq_el0" : "=r"(each_second));
+    return took < 0 ? 0 : (uint64_t)((double)took * (1e9 / (double)each_second));
+}
+#else
+static int64_t answer_clock(void) { return steady_ns(); }
+static uint64_t answer_ns(int64_t ns) { return ns < 0 ? 0 : (uint64_t)ns; }
+#endif
+
 // 0: nobody counts.
-int64_t bx_http_began(void) { return bx_opt_top && !sim_on ? steady_ns() : 0; }
+int64_t bx_http_began(void) { return bx_opt_top && !sim_on ? answer_clock() : 0; }
 
 void bx_http_answered(int64_t began) {
     if (!began) return;
-    uint64_t ns = (uint64_t)(steady_ns() - began);
+    uint64_t ns = answer_ns(answer_clock() - began);
     if (ns < 128) ns = 128;
     int e = 63 - __builtin_clzll(ns), i = (e - 7) * 8 + (int)(ns >> (e - 3) & 7);
     if (i >= BX_ANSWER_TIMES) i = BX_ANSWER_TIMES - 1;
