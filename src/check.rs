@@ -9466,6 +9466,10 @@ impl Checker {
                 return Err(Diag::new("this value is inside quotes, where the database reads only text", given[n].span)
                     .help("take the quotes away: `where city = {city}`; for a part of a text, build it first: `let start = \"{name}%\"`, then `where name like {start}`"));
             }
+            Some(Misplaced::Comment(n)) => {
+                return Err(Diag::new("this value is inside a comment, which begins with `--` or `/*`: it would never be sent", given[n].span)
+                    .help("take the comment out, or the value: `-- and city = ...`"));
+            }
             Some(Misplaced::Name(n, place)) => {
                 return Err(Diag::new(format!("a value can't go {place}: the database needs a name there"), given[n].span)
                     .help(format!("write the name in the SQL. To choose between some, take a text of your own for each (`let order = if newest {{ \"id desc\" }} else {{ \"id\" }}`) and give the list of values too: then every `{{...}}` is part of the SQL, and the values go in the list (`{list}`)")));
