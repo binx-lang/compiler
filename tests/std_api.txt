@@ -593,6 +593,7 @@ type http.Link
   http.Link.plain: net.Conn?
   http.Link.secure: tls.Conn?
   http.Link.key: String
+  http.Link.idle_since: Int = 0
 fn http.Link.link_write(self, data: Bytes, ms: Int) -> Bool!
 fn http.Link.link_read(self, ms: Int) -> Bytes?!
 fn http.Link.link_close(self)

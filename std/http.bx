@@ -4006,6 +4006,9 @@ type Link {
   secure: tls.Conn?
   key: String
 
+  // Nothing reads it any more. Packages that make a link of their own give it.
+  idle_since: Int = 0
+
   // Sends all of `data`; a failure when the server didn't take it in `ms`.
   fn link_write(self, data: Bytes, ms: Int) -> Bool! {
     match self.secure {

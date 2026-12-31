@@ -272,7 +272,7 @@ private fn is_number(text: String) -> Bool {
 
 // The most mistakes that an answer names.
 private fn most_wrong() -> Int {
-  100
+  1_000
 }
 
 // Finds what is wrong in JSON that didn't fill a type: only used once it

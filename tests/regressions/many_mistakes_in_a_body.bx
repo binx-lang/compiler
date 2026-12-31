@@ -1,6 +1,6 @@
 // native
 // A body of 200 KB with only wrong items kept a core busy for 16 seconds, and got
-// an answer of 3 MB. An answer names 100 mistakes at most.
+// an answer of 3 MB. An answer names 1,000 mistakes at most.
 import http
 import json
 import time
@@ -18,7 +18,7 @@ fn main() {
   let body = "\{\"tags\":[" + "1,".repeat(200_000) + "1]}"
   let started = time.now_ms()
   let res = http.answer(save(http.incoming("POST", "/orders").with_body(body, "application/json")))
-  print("{res.code} {res.body.len() < 5_000} {time.now_ms() - started < 5_000}")
+  print("{res.code} {res.body.len() < 50_000} {time.now_ms() - started < 5_000}")
   let few = http.answer(save(http.incoming("POST", "/orders").with_body("\{\"tags\":[1,\"a\",2]}", "application/json")))
   print(few.body)
   let o: Order! = json.decode(body)
