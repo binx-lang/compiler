@@ -1235,7 +1235,7 @@ fn main() {
 - A function with a result type must give a value on every path: its body's last expression is its value, and every `if` used as that value needs an `else` (`` `f` must return Int, but its body can finish without a value``).
 - `return v` in a function without a result type is an error; `return` without a value in a function with one is an error (except `-> !`).
 - A function body that ends in `while true { ... }` without `break` needs nothing after it.
-- A function has at most 8 parameters (`functions with more than 8 parameters are not supported yet`, reported where it is declared).
+- A function has at most 8 parameters (`functions with more than 8 parameters are not supported yet`, reported where it is declared). A closure that uses a value from around it has at most 7: that value takes the place of one.
 - Recursion, direct and mutual, is allowed. Its depth is limited only by the stack (4.12).
 - A call must give exactly as many arguments as there are parameters. Arguments are positional: named arguments are allowed only when creating a record or enum case (`named arguments are only used when creating a type's value`).
 

@@ -3049,6 +3049,13 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         c.module = f.module.clone();
         let key = qualify(&f.module, &f.name);
         // Said where the function is written, not only where it's called.
+        if f.params.len() == 9 && f.params[8].name == "$env" {
+            return Err(Diag::new(
+                "a function that uses a value from around it has at most 7 parameters",
+                f.name_span,
+            )
+            .help("what it uses takes the place of the eighth: group related parameters into a type (`type Options { ... }`) and pass one value of it"));
+        }
         if f.params.len() > 8 {
             return Err(Diag::new(
                 "functions with more than 8 parameters are not supported yet",

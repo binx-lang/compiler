@@ -1078,3 +1078,49 @@ fn a_value_is_shown_with_the_names_people_write() {
     assert!(!ok && said.contains("letter.Message {"), "{said}");
     assert!(!said.contains('$'), "{said}");
 }
+
+/// Importing a package that only another package lists talked about a file of
+/// yours that nobody had.
+#[test]
+fn a_package_that_only_another_one_lists() {
+    let d = Dir::new(&[
+        ("ink/binx.json", r#"{"name": "ink"}"#),
+        ("ink/ink.bx", "fn black() -> Int {\n  5\n}\n"),
+        (
+            "letter/binx.json",
+            r#"{"name": "letter", "dependencies": {"ink": "../ink"}}"#,
+        ),
+        (
+            "letter/letter.bx",
+            "import ink\n\nfn color() -> Int {\n  ink.black()\n}\n",
+        ),
+        (
+            "app/binx.json",
+            r#"{"name": "app", "dependencies": {"letter": "../letter"}}"#,
+        ),
+        (
+            "app/main.bx",
+            "import ink\nimport letter\n\nfn main() {\n  print(letter.color() + ink.black())\n}\n",
+        ),
+    ]);
+    let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
+    assert!(!ok, "{said}");
+    assert!(
+        said.contains(
+            "the package `ink` is here for another package, and binx.json doesn't list it"
+        ) && said.contains("binx.json's \"dependencies\""),
+        "{said}"
+    );
+    // With such a file, it's about the file.
+    d.write("app/ink.bx", "fn black() -> Int {\n  1\n}\n");
+    let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
+    assert!(!ok && said.contains("rename ink.bx"), "{said}");
+    // Listed, it's used.
+    let _ = fs::remove_file(d.0.join("app/ink.bx"));
+    d.write(
+        "app/binx.json",
+        r#"{"name": "app", "dependencies": {"letter": "../letter", "ink": "../ink"}}"#,
+    );
+    let (ok, said) = d.binx("app", "1", &["run", "main.bx"]);
+    assert!(ok && said.contains("10"), "{said}");
+}

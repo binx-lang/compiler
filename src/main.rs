@@ -1747,6 +1747,17 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                             .as_ref()
                             .and_then(|p| p.pkgs.iter().find(|p| p.name == own))
                         {
+                            // Nobody has such a file: they meant the package.
+                            if !file.is_file() {
+                                return Err(LoadError::Diag(
+                                    sm,
+                                    diag::Diag::new(
+                                        format!("the package `{imp}` is here for another package, and binx.json doesn't list it"),
+                                        span,
+                                    )
+                                    .help(format!("to use it yourself, add it to binx.json's \"dependencies\" as the other package has it: `binx add` and its address (it is in {})", p.dir.display())),
+                                ));
+                            }
                             return Err(LoadError::Diag(sm, diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
                                     .help(format!("rename {imp}.bx, or add the package to binx.json to use it (it is in {})", p.dir.display()))),
                             );
