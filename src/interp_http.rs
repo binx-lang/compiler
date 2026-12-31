@@ -289,7 +289,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
         }
         "bx_http_wait" | "bx_http_answered" => V::Unit,
         "bx_http_began" => V::Int(0),
-        "bx_http_waited" => V::Bool(false),
+        "bx_http_waited" | "bx_http_gives" => V::Bool(false),
         _ => return None,
     })
 }
