@@ -5220,7 +5220,10 @@ impl<'a> Gen<'a> {
                 let ExprKind::Call { name, .. } = &e.kind else {
                     unreachable!()
                 };
-                let all: Vec<&Expr> = args.iter().map(|a| &a.value).collect();
+                // The last one is the function value itself (closures.rs), for
+                // what a closure copied. A function has at most eight parameters,
+                // so after eight nobody reads it, and Intel has no place for it.
+                let all: Vec<&Expr> = args.iter().map(|a| &a.value).take(8).collect();
                 self.args_to_regs(&all);
                 let slot = self.lookup(name);
                 // A function value is an object; its first field is the code.

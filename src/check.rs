@@ -3813,10 +3813,22 @@ impl Checker {
             })
             .collect();
         found.sort_by_key(|(_, s)| s.order);
+        // (`read[Int]` is a copy of `read`, which comes below.)
         let mut names: Vec<String> = found
             .into_iter()
             .map(|(k, _)| k[prefix.len()..].to_string())
+            .filter(|n| !n.contains('['))
             .collect();
+        // Those with types of their own, `fn read[T](self)`.
+        let mut own: Vec<(usize, &str)> = self
+            .templates
+            .funcs
+            .iter()
+            .filter(|(_, f)| f.method.as_ref().is_some_and(|m| !m.private && !m.on_type))
+            .filter_map(|(k, f)| Some((f.name_span.start, k.strip_prefix(&prefix)?)))
+            .collect();
+        own.sort_unstable();
+        names.extend(own.into_iter().map(|(_, n)| n.to_string()));
         if self.has_text(t) && !names.iter().any(|n| n == "text") {
             names.push("text".into());
         }

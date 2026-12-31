@@ -1,0 +1,39 @@
+/*
+  A function with eight parameters called through a value, `f(...)`: the value goes
+  with the call, as a ninth argument, and Intel had no place for it (the compiler
+  stopped with "x86: no place for x8").
+*/
+
+type Rule {
+  test: fn(String, List[Int], Int, Int, Int, Int, Int, String) -> String
+}
+
+fn plain(a: String, b: List[Int], c: Int, d: Int, e: Int, f: Int, g: Int, h: String) -> String {
+  "{a}{b.len()}{c}{d}{e}{f}{g}{h}"
+}
+
+fn call(f: fn(String, List[Int], Int, Int, Int, Int, Int, String) -> String) -> String {
+  f("a", [1, 2], 3, 4, 5, 6, 7, "h")
+}
+
+// With a stack that grows on the way.
+fn deep(n: Int, f: fn(String, List[Int], Int, Int, Int, Int, Int, String) -> String) -> Int {
+  if n == 0 {
+    return call(f).len()
+  }
+  deep(n - 1, f) + 1
+}
+
+fn main() {
+  print(call(plain))
+  print(call(Rule(plain).test))
+  print(call(fn(a, _b, c, _d, _e, _f, _g, h) => "{h}{c}{a}"))
+  print("{deep(5_000, plain)}")
+
+  // Many times: nothing is kept too long, or freed twice.
+  var size = 0
+  for _ in 0..100_000 {
+    size += call(plain).len()
+  }
+  print("{size}")
+}
