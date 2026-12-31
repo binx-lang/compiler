@@ -1,8 +1,16 @@
 # Changelog
 
-What changed in BinX, newest first. BinX hasn't had a numbered release yet: everything so far is part of the first development version, **0.1.0-dev**. Every item links to what it is, in the docs.
+What changed in BinX, newest first. Every item links to what it is, in the docs.
 
-## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
+## 0.1.0 (January 2027: macOS on Apple Silicon; Linux on ARM64 and x86-64)
+
+The first release. BinX is a language that's a pleasure to write, with the power to run millions of processes in very little memory. The compiler, the standard library, the tests, the formatter and the editor's help are one file.
+
+BinX is still in development: some features may change before 1.0. When one does, this page says so, and what to write instead ([what to expect](docs/stability.md)).
+
+### Installing BinX
+
+- **One command installs it** ([docs](docs/getting-started.md#installing)): `curl -fsSL https://binx-lang.vercel.app/install.sh | sh`. It downloads one file, checks it against the release's checksum, and puts it in `~/.binx/bin`. The same files are on [GitHub](https://github.com/binx-lang/compiler/releases/latest).
 
 ### Repaired: what a build and a test say
 

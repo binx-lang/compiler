@@ -6,19 +6,50 @@ BinX runs on, and produces programs for, 64-bit ARM and 64-bit Intel/AMD (x86-64
 
 | System | Examples | You need |
 |---|---|---|
-| **macOS** | Any Mac with Apple Silicon (M1 or newer) | Rust, and the Xcode Command Line Tools for the system `cc`: `xcode-select --install` |
-| **Linux, ARM** | Raspberry Pi 4 and 5 (64-bit OS), AWS Graviton, Ampere and other ARM servers, Linux on an Apple Silicon Mac (in Docker or a VM) | Rust, a C compiler (`sudo apt install build-essential`), and ideally clang 15 or newer (`sudo apt install clang`) |
-| **Linux, Intel/AMD (x86-64)** | Most cloud servers (AWS, Google Cloud, Azure, DigitalOcean, Hetzner), PCs and laptops running Linux | Rust, a C compiler (`sudo apt install build-essential`), and ideally clang 15 or newer (`sudo apt install clang`) |
+| **macOS** | Any Mac with Apple Silicon (M1 or newer) | The Xcode Command Line Tools, for the system `cc`: `xcode-select --install` |
+| **Linux, ARM** | Raspberry Pi 4 and 5 (64-bit OS), AWS Graviton, Ampere and other ARM servers, Linux on an Apple Silicon Mac (in Docker or a VM) | A C compiler (`sudo apt install build-essential`), and ideally clang 15 or newer (`sudo apt install clang`) |
+| **Linux, Intel/AMD (x86-64)** | Most cloud servers (AWS, Google Cloud, Azure, DigitalOcean, Hetzner), PCs and laptops running Linux | A C compiler (`sudo apt install build-essential`), and ideally clang 15 or newer (`sudo apt install clang`) |
 
-- Rust (to build the compiler): <https://rustup.rs>
 - On Linux, clang makes number-heavy code much faster: BinX compiles its compute functions through LLVM. Without clang 15 or newer, BinX still works, using its own back end for everything. If your clang has a version in its name (`clang-16`), point BinX at it: `export BINX_CLANG=clang-16`.
 - **Not yet:** Macs with Intel processors, Windows, phones and microcontrollers. See [where BinX runs, and where it will](roadmap.md#where-binx-runs-and-where-it-will).
 
 A program is built for the system the compiler runs on: build on Linux for Linux, on a Mac for macOS.
 
-## Building the compiler
+## Installing
 
 ```sh
+curl -fsSL https://binx-lang.vercel.app/install.sh | sh
+```
+
+It downloads one file, the newest binx for your computer, from [GitHub](https://github.com/binx-lang/compiler/releases/latest). The file must match the checksum of the release, and must run on your computer, before it's put in `~/.binx/bin`. Then the script adds that folder to your `PATH` and says in which file. It never asks for a password. Open a new terminal, and:
+
+```sh
+binx --version
+```
+
+The runtime and the standard library are inside that file, so nothing else needs installing. Later, [`binx self-update`](cli.md#binx-self-update) brings the newest version.
+
+You can [read the script](https://github.com/binx-lang/compiler/blob/main/install.sh) before you run it. It takes a few settings, before `sh`, as in `curl ... | BINX_VERSION=0.1.0 sh`:
+
+| Setting | What it does |
+|---|---|
+| `BINX_VERSION=0.1.0` | That version instead of the newest |
+| `BINX_INSTALL=/opt/tools` | Another folder: binx goes to `/opt/tools/bin` |
+| `BINX_NO_PATH=1` | Leaves your shell's file alone, and says what to add |
+| `BINX_DOWNLOADS=url` | A mirror with the files of a release, inside a company for example |
+
+**By hand:** download the file for your computer from [the releases](https://github.com/binx-lang/compiler/releases/latest), then `chmod +x binx-linux-x86_64` and move it to a folder of your `PATH`, named `binx`. On a Mac, a file that the browser downloaded also needs `xattr -d com.apple.quarantine binx-macos-arm64`.
+
+**To remove it:** delete the folder `~/.binx` and the line with `.binx/bin` in your shell's file.
+
+> BinX is still in development, and some features may change before 1.0. [What to expect](stability.md).
+
+## Building the compiler yourself
+
+For this you need Rust too (<https://rustup.rs>):
+
+```sh
+git clone https://github.com/binx-lang/compiler binx
 cd binx
 cargo build --release
 ```
@@ -29,9 +60,7 @@ The compiler is now at `./target/release/binx`. To type `binx` from anywhere, ad
 export PATH="$PWD/target/release:$PATH"
 ```
 
-The runtime and the standard library are built into the `binx` binary, so nothing else needs installing.
-
-To stay up to date, run `git pull` and `cargo build --release` again. Once BinX publishes releases, a downloaded binx updates itself with [`binx self-update`](cli.md#binx-self-update), and commands mention when a newer version is out.
+To stay up to date, run `git pull` and `cargo build --release` again.
 
 Three commands you'll use all the time:
 

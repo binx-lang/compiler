@@ -38,6 +38,6 @@ if [ "${1:-}" = "--publish" ]; then
   printf 'Publish v%s to github.com/binx-lang/compiler? [y/N] ' "$version"
   read -r answer
   [ "$answer" = y ] || { echo "not published"; exit 1; }
-  notes=$(awk '/^## /{n++} n==1' ../CHANGELOG.md)
+  notes=$(../ci/release-notes.sh)
   gh release create "v$version" --repo binx-lang/compiler --title "BinX $version" --notes "$notes" binx-*
 fi

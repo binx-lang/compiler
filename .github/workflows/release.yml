@@ -1,0 +1,83 @@
+# The files of a release: one binx per system, and its checksum next to it,
+# in the form that install.sh and `binx self-update` read.
+#
+# A tag v0.1.0 builds them, installs each one with install.sh, runs a program
+# with it, and makes a DRAFT release: a person looks at it and publishes it.
+# A pull request that touches these files does everything but the draft.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  pull_request:
+    paths: [install.sh, .github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.file }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    strategy:
+      matrix:
+        include:
+          - { on: macos-15, file: binx-macos-arm64 }
+          # The oldest Ubuntu that GitHub has: what's built there also runs on
+          # every newer Linux (glibc 2.35).
+          - { on: ubuntu-22.04-arm, file: binx-linux-arm64 }
+          - { on: ubuntu-22.04, file: binx-linux-x86_64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked
+        env:
+          BINX_RELEASE: 1
+      - run: |
+          mkdir dist
+          cp target/release/binx "dist/$FILE"
+          cd dist
+          shasum -a 256 "$FILE" > "$FILE.sha256"
+        env:
+          FILE: ${{ matrix.file }}
+      # As a person would: the installer, a new project, its tests, a program.
+      - name: Install it and use it
+        run: |
+          export HOME="$RUNNER_TEMP/home" SHELL=/bin/bash
+          mkdir -p "$HOME"
+          BINX_DOWNLOADS="file://$PWD/dist" sh install.sh
+          export PATH="$HOME/.binx/bin:$PATH"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          binx --version | grep -q "^binx $version "
+          cd "$RUNNER_TEMP"
+          printf 'fn main() {\n  print("Hello, Montreal!")\n}\n' > hello.bx
+          test "$(binx run hello.bx)" = "Hello, Montreal!"
+          binx new web shop
+          cd shop && binx test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: dist/*
+
+  draft:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "$TAG" = "v$version"
+          (cd dist && sha256sum -c ./*.sha256)
+          ci/release-notes.sh > notes.md
+          gh release create "$TAG" --draft --verify-tag --title "BinX $version" --notes-file notes.md dist/*
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}

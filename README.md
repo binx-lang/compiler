@@ -91,7 +91,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 
 ## Status
 
-BinX is young: version **0.1.0-dev**. It runs on Apple Silicon Macs and on Linux (64-bit ARM, and Intel and AMD x86-64). Files, HTTPS, SQLite and an editor language server are built in, and PostgreSQL, MySQL and Redis are [packages](docs/packages.md). What comes next is on the [roadmap](docs/roadmap.md).
+BinX is young: version **0.1**, still in development, and some features may change before 1.0 ([what to expect](docs/stability.md)). It runs on Apple Silicon Macs and on Linux (64-bit ARM, and Intel and AMD x86-64). Files, HTTPS, SQLite and an editor language server are built in, and PostgreSQL, MySQL and Redis are [packages](docs/packages.md). What comes next is on the [roadmap](docs/roadmap.md).
 
 ## Contributing
 

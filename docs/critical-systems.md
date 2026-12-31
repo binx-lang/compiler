@@ -104,7 +104,7 @@ The same goes for **several programs at once**. The `sim` module starts nodes in
 
 In full, with what it doesn't cover: [The promise: your code keeps working](stability.md).
 
-- **Code that compiles today keeps compiling.** A program written for edition 2027 compiles, unchanged, with every future BinX. A change that would break code goes into a new edition, which a project opts into; `binx upgrade` moves code to it and fixes what it can. [Editions](language.md#editions)
+- **From version 1.0, code that compiles keeps compiling.** Until then some features may change, and you choose when to move to a new version. A program written for edition 2027 compiles, unchanged, with every future BinX. A change that would break code goes into a new edition, which a project opts into; `binx upgrade` moves code to it and fixes what it can. [Editions](language.md#editions)
 - **Editions mix.** One program can use packages written in different editions.
 - **Behaviour doesn't change silently.** A check, a failure kind or a library function keeps its meaning within an edition.
 - **What defines the language:** the [specification](spec.md) (its [grammar](spec-grammar.md) and [semantics](spec-semantics.md), precise enough to write a second compiler from), the [standard library reference](stdlib.md), and the conformance suite that enforces them: every example program with its expected output, and every error message with the program that triggers it. Every example in the specification is itself a test, run by the native build and by the interpreter, so the two can't drift apart. Another implementation of BinX would be correct when it passes them.
