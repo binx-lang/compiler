@@ -373,7 +373,11 @@ fn main() {
 }
 "#;
     fs::write(d.join("main.bx"), code).unwrap();
-    for (flag, llvm) in [("--unchecked", "1"), ("--unchecked", "0"), ("--like-c", "1")] {
+    for (flag, llvm) in [
+        ("--unchecked", "1"),
+        ("--unchecked", "0"),
+        ("--like-c", "1"),
+    ] {
         let o = Command::new(env!("CARGO_BIN_EXE_binx"))
             .current_dir(&d)
             .env("BINX_LLVM", llvm)
