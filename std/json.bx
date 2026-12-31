@@ -97,7 +97,8 @@ private fn listed(wrong: Map[String, String]) -> String {
   var out: List[String] = []
   for name in wrong.keys() {
     if out.len() == 5 {
-      return "{out.join(", ")}, and {wrong.len() - 5} more"
+      let least = wrong.len() >= MOST_WRONG ? "at least " : ""
+      return "{out.join(", ")}, and {least}{wrong.len() - 5} more"
     }
     let why = wrong[name] ?? ""
     // In a list by itself the path is only numbers, and "0.1 is required" reads
@@ -269,6 +270,9 @@ private fn is_number(text: String) -> Bool {
   text.len() > 0 and (text.byte(0) == 45 or text.byte(0) >= 48 and text.byte(0) <= 57)
 }
 
+// The most mistakes that an answer names.
+let MOST_WRONG = 100
+
 // Finds what is wrong in JSON that didn't fill a type: only used once it
 // failed, so it can take its time.
 private type JsonCheck {
@@ -283,6 +287,11 @@ private type JsonCheck {
   open: List[Int] = []
   broken: Bool = false
   wrong: Map[String, String] = {}
+
+  // Enough to tell: a list with a million wrong items isn't told item by item.
+  fn enough(self) -> Bool {
+    self.broken or self.wrong.len() >= MOST_WRONG
+  }
 
   // The next byte that isn't a space; 0 at the end.
   fn next(self) -> Int {
@@ -348,7 +357,7 @@ private type JsonCheck {
     let item = self.in_shape + 1
     var i = 0
     self.at += 1
-    while self.next() != 93 and not self.broken {
+    while self.next() != 93 and not self.enough() {
       self.in_shape = item
       self.check(path == "" ? "{i}" : "{path}.{i}")
       i += 1
@@ -366,7 +375,7 @@ private type JsonCheck {
     let before = if path == "" { "" } else { "{path}." }
     var seen: Map[String, Bool] = {}
     self.at += 1
-    while self.next() != 125 and not self.broken {
+    while self.next() != 125 and not self.enough() {
       self.at = past_spaces(self.text, self.at)
       let end = past_value(self.text, self.at)
       let name = piece(self.text, self.at + 1, end - 1)

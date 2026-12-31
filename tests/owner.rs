@@ -86,12 +86,18 @@ fn all_of(folder: &str) {
             s.spawn(|| {
                 while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let file = format!("{name}.bx");
-                    let o = command(&d, &home, &["run", &file, "--sanitize", "owner"])
+                    let o = command(&d, &home, &["run", "--sanitize", "owner", &file])
                         .envs(asked_env(&d.join(&file)))
                         .output()
                         .unwrap();
                     let want = std::fs::read(d.join(format!("{name}.out"))).unwrap();
                     let err = text(&o.stderr);
+                    // After the file's name the flag was the program's own
+                    // argument: nothing here was checked, for weeks.
+                    assert!(
+                        err.contains("sanitizers: owner"),
+                        "{name} ran without the check:\n{err}"
+                    );
                     if o.stdout != want
                         || err.contains("owner: ")
                         || err.contains("freed a value twice")
@@ -145,7 +151,7 @@ fn processes_that_share_all_they_can() {
         let o = binx(
             &d,
             &d.join("home"),
-            &["run", "main.bx", "--sanitize", "owner"],
+            &["run", "--sanitize", "owner", "main.bx"],
         );
         assert!(o.status.success(), "{at_once}: {}", text(&o.stderr));
         assert_eq!(text(&o.stdout), "16000000\n");

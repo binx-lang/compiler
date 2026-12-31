@@ -400,6 +400,8 @@ It takes the same way as a [trap](#8-set-traps): the standard error output, and 
 - **`$TMP`** is the folder for temporary files. Recording writes `$TMP/**`, since names there change every time, and `folder/*` for a folder with more than 8 files.
 - **This computer** is always `localhost`, also when the code says `127.0.0.1`.
 - **What the library does for itself isn't listed**, such as the time zone file that `time.zone` reads.
+- **A link is the file it leads to.** Reading `data/today` counts as reading what it points at, so a link can't give another file a name that's on your list. The same holds for a folder on the way.
+- **Who hands the work on, does it.** When a package gives a function to `map`, to `filter` or to a new process, what that function does counts as the package's own. [Permissions](packages.md#they-hold-while-the-program-runs-too) work the same way.
 - **Start with warnings.** A rare thing your tests never do, like the report of December 31, is normal and not on the list. Run with warnings for a few weeks, add what's right, and only then, if you want it stricter, make `binx.json` say `"behaviour": "refuse"`: anything else then fails. `"off"` turns it off.
 - **No file, no list:** without `binx.behaviour`, nothing changes.
 - **It sees BinX code.** C code that was taken over doesn't go through it: that's what the [sandbox](#4-lock-the-program-down) is for.

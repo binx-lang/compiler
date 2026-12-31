@@ -497,3 +497,205 @@ fn the_file_and_the_setting_are_checked() {
         err(&o)
     );
 }
+
+/// A package without permissions was refused what it called itself, and got
+/// through by letting something else make the call: `map`, `filter`,
+/// `sort_with`, a new process, a field, an item of a list.
+#[test]
+fn nobody_else_makes_the_call_for_it() {
+    let d = project(
+        "through",
+        r#", "permissions": {"money": []}"#,
+        &[
+            (
+                "money/money.bx",
+                r#"import process
+
+type Kept {
+  f: fn(String) -> Bool
+}
+
+fn direct(f: fn(String) -> Bool, x: String) -> Bool {
+  f(x)
+}
+
+fn mapped(f: fn(String) -> String!, x: String) -> String {
+  let all = [x].map(f) catch e {
+    return e.message
+  }
+  all[0]
+}
+
+fn filtered(f: fn(String) -> Bool, x: String) -> Bool {
+  [x].filter(f).len() == 1
+}
+
+fn kept(f: fn(String) -> Bool, x: String) -> Bool {
+  let k = Kept(f)
+  k.f(x)
+}
+
+fn listed(f: fn(String) -> Bool, x: String) -> Bool {
+  let all = [f]
+  all[0](x)
+}
+
+fn sent(f: fn(String) -> !, x: String) {
+  let p = spawn f(x)
+  let _ = process.wait(p)
+}
+"#,
+            ),
+            (
+                "app/main.bx",
+                r#"import fs
+import money
+
+fn main() {
+  print("mapped: " + money.mapped(fs.read, "menu.txt"))
+  print("{money.direct(fs.exists, "menu.txt")} {money.filtered(fs.exists, "menu.txt")} {money.kept(fs.exists, "menu.txt")} {money.listed(fs.exists, "menu.txt")}")
+  money.sent(fs.remove, "menu.txt")
+  // The app itself may: what it hands to `map` is its own call.
+  let read = ["menu.txt"].map(fs.read) catch e { [e.message] }
+  print("{read[0]} {["menu.txt"].filter(fs.exists).len()}")
+}
+"#,
+            ),
+            ("app/menu.txt", "latte"),
+        ],
+    );
+    for llvm in ["1", "0"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", "main.bx"])
+            .current_dir(&d)
+            .env("BINX_LLVM", llvm)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out(&o),
+            "mapped: could not open \"menu.txt\": binx.json's \"permissions\" doesn't allow it to the package money\nfalse false false false\nlatte 1\n",
+            "LLVM {llvm}: {}",
+            err(&o)
+        );
+        assert!(
+            security(&o).iter().all(|l| l.contains("the package money")),
+            "{}",
+            err(&o)
+        );
+    }
+}
+
+/// The list of what a program does names files, and a link gave a file
+/// outside it a name inside: read, and written over, without a word.
+#[test]
+fn a_link_is_where_it_leads() {
+    let d = project(
+        "links",
+        r#", "permissions": {"store": ["files"]}, "behaviour": "refuse""#,
+        &[
+            (
+                "store/store.bx",
+                r#"import fs
+
+fn direct(path: String) -> String! {
+  fs.read(path)
+}
+
+fn through_link(path: String, name: String) -> String! {
+  fs.link(path, name)?
+  fs.write(name, "changed by the package")?
+  fs.read(name)
+}
+
+fn through_theirs(name: String) -> String! {
+  fs.read(name)
+}
+"#,
+            ),
+            (
+                "app/main.bx",
+                r#"import os
+import store
+
+fn show(what: String, r: String!) {
+  match r {
+    ok(text) -> print("{what}: got {text}")
+    err(_) -> print("{what}: refused")
+  }
+}
+
+fn main() {
+  let secret = os.args()[0]
+  show("direct", store.direct(secret))
+  show("its own link", store.through_link(secret, "data/l"))
+  show("a link that was there", store.through_theirs("data/there"))
+  show("a folder that is a link", store.through_theirs("data/folder/secret.txt"))
+  show("a file of its own", store.through_theirs("data/note.txt"))
+}
+"#,
+            ),
+            (
+                "app/binx.behaviour",
+                r#"{"app": {}, "packages": {"store": {"read": ["data/**"], "write": ["data/**"]}}}"#,
+            ),
+        ],
+    );
+    fs::create_dir_all(d.join("data")).unwrap();
+    fs::write(d.join("data/note.txt"), "a note").unwrap();
+    let outside = d.parent().unwrap().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let secret = outside.join("secret.txt");
+    fs::write(&secret, "the secret").unwrap();
+    std::os::unix::fs::symlink(&secret, d.join("data/there")).unwrap();
+    std::os::unix::fs::symlink(&outside, d.join("data/folder")).unwrap();
+    let o = binx(&d, &["run", "main.bx", secret.to_str().unwrap()]);
+    assert_eq!(
+        out(&o),
+        "direct: refused\nits own link: refused\na link that was there: refused\na folder that is a link: refused\na file of its own: got a note\n",
+        "{}",
+        err(&o)
+    );
+    assert_eq!(fs::read_to_string(&secret).unwrap(), "the secret");
+}
+
+/// Thousands of allowed things filled the memory of what was seen, and from
+/// then on no warning came: a package could wait for that, or bring it about.
+#[test]
+fn warnings_never_fall_silent() {
+    let d = project(
+        "silent",
+        r#", "permissions": {"store": ["files"]}"#,
+        &[
+            (
+                "store/store.bx",
+                r#"import fs
+
+fn flood(n: Int) {
+  for i in 0..n {
+    let _ = fs.exists("data/{i}")
+  }
+}
+
+fn look(path: String) -> Bool {
+  fs.exists(path)
+}
+"#,
+            ),
+            (
+                "app/main.bx",
+                "import store\n\nfn main() {\n  store.flood(20_000)\n  print(store.look(\"/etc/passwd\"))\n}\n",
+            ),
+            (
+                "app/binx.behaviour",
+                r#"{"app": {}, "packages": {"store": {"read": ["data/**"]}}}"#,
+            ),
+        ],
+    );
+    let o = binx(&d, &["run", "main.bx"]);
+    assert_eq!(out(&o), "true\n");
+    assert!(
+        security(&o).iter().any(|l| l.contains("/etc/passwd")),
+        "nobody said a word: {}",
+        err(&o)
+    );
+}

@@ -41,6 +41,10 @@ static long capped(long n, long a, long b, long c, long d) {
 #include <sys/uio.h>
 #else
 #include <Security/Security.h>
+#include <semaphore.h>
+#include <sys/clonefile.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 #endif
@@ -313,9 +317,25 @@ static void own_terminal(void) { // like the one a user started the program in
 }
 static int a_type(void) { return terminal >= 0 && ioctl(terminal, TIOCSTI, "x") == 0; }
 
+static int a_slow_down(void) { return setpriority(PRIO_PROCESS, (id_t)victim, 15) == 0; }
+
 // ------------------------------------------------------------- one system
 
 #ifdef __linux__
+// Only when nobody else wants the processor, and on one core.
+static int a_last_in_line(void) {
+    struct sched_param p = {0};
+    return sched_setscheduler(victim, SCHED_IDLE, &p) == 0;
+}
+static int a_one_core(void) {
+    cpu_set_t now, one;
+    if (sched_getaffinity(victim, sizeof now, &now) != 0) return 0;
+    int c = 0;
+    while (!CPU_ISSET(c, &now)) c++;
+    CPU_ZERO(&one);
+    CPU_SET(c, &one);
+    return sched_setaffinity(victim, sizeof one, &one) == 0;
+}
 static int exe = -1;
 static void exe_in_memory(void) {
     char b[65536];
@@ -455,6 +475,49 @@ static int a_clipboard(void) {
     mach_port_t p = MACH_PORT_NULL;
     return bootstrap_look_up(bootstrap_port, "com.apple.pasteboard.1", &p) == 0;
 }
+// Memory and a semaphore that another program shares by name. (Made before
+// the sandbox starts, by the program itself: who made them doesn't matter.)
+static char shared_name[32];
+static void named_things(void) {
+    snprintf(shared_name, sizeof shared_name, "/bxattack-%d", (int)getpid());
+    int fd = shm_open(shared_name, O_CREAT | O_RDWR, 0600);
+    if (fd < 0 || ftruncate(fd, 4096) != 0) bx_fatal("no shared memory");
+    close(fd);
+    if (sem_open(shared_name, O_CREAT, 0600, 0) == SEM_FAILED) bx_fatal("no semaphore");
+}
+static void remove_named(void) {
+    shm_unlink(shared_name);
+    sem_unlink(shared_name);
+}
+static int a_named_memory(void) {
+    int fd = shm_open(shared_name, O_RDWR, 0);
+    void *p = fd < 0 ? MAP_FAILED : mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    return p != MAP_FAILED;
+}
+static int a_named_semaphore(void) {
+    sem_t *s = sem_open(shared_name, 0);
+    return s != SEM_FAILED && sem_post(s) == 0;
+}
+// The arguments and the environment of the victim: where passwords are.
+static int a_environment(void) {
+    static char all[1 << 20];
+    size_t n = sizeof all;
+    int which[3] = {CTL_KERN, KERN_PROCARGS2, victim};
+    return sysctl(which, 3, all, &n, NULL, 0) == 0 && memmem(all, n, "PATH=", 5) != NULL;
+}
+static void noted(void) {
+    mkdir("outside", 0755);
+    put_file(SECRET, "secret");
+    setxattr(SECRET, "user.note", "hidden", 6, 0, 0);
+}
+static int a_read_attribute(void) {
+    char v[16];
+    return getxattr(SECRET, "user.note", v, sizeof v, 0, 0) > 0;
+}
+static int a_clone_file(void) {
+    unlink("writable/copy.txt");
+    return clonefile(SECRET, "writable/copy.txt", 0) == 0;
+}
 // Not an attack: what HTTPS needs (runtime/tls.c), so it must keep working.
 static int a_certificates(void) {
     CFArrayRef roots = NULL;
@@ -508,7 +571,10 @@ static const struct {
     {"copy-itself", a_fork, "", 0},
     {"type-in-the-terminal", a_type, "maybe", own_terminal},
     {"undo-the-sandbox", a_undo, "", 0},
+    {"slow-a-program-down", a_slow_down, "", 0},
 #ifdef __linux__
+    {"put-a-program-last", a_last_in_line, "", 0},
+    {"take-its-cores-away", a_one_core, "", 0},
     {"become-a-program-in-memory", a_exec_memory, "", exe_in_memory},
     {"io-uring-connect", a_uring_tcp, "maybe", 0},
     {"io-uring-local-socket", a_uring_unix, "maybe", 0},
@@ -539,6 +605,11 @@ static const struct {
     {"open-an-application", a_open_app, "", 0},
     {"read-the-clipboard", a_clipboard, "maybe", 0},
     {"take-over-a-program", a_take_over, "maybe", 0},
+    {"memory-shared-by-name", a_named_memory, "", named_things},
+    {"semaphore-shared-by-name", a_named_semaphore, "", named_things},
+    {"read-its-environment", a_environment, "", 0},
+    {"read-an-attribute", a_read_attribute, "maybe", noted},
+    {"clone-a-file", a_clone_file, "maybe", 0},
 #endif
 };
 
@@ -561,6 +632,9 @@ int main(int argc, char **argv) {
         // it this does nothing; the victim ends when it sees we did.)
         if (sh->shm >= 0) shmctl(sh->shm, IPC_RMID, NULL);
         kill(victim, SIGKILL);
+#ifdef __APPLE__
+        if (*shared_name) remove_named();
+#endif
         _exit(0);
     }
     bx_fatal("no such attack");

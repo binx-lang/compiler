@@ -163,6 +163,10 @@ pub fn encode(
     s
 }
 
+/// The owner of a function that nobody wrote (src/held.rs), as NOBODYS in
+/// runtime/sched.c.
+pub const NOBODYS: i64 = -1000;
+
 /// The owner of a module's functions, for the frame table: 0 your code, from
 /// 1 a package, -1 the standard library, or lower for a standard module that
 /// needs a permission (the first in permissions::KINDS is -2).

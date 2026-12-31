@@ -82,7 +82,16 @@ static char **environment(const BxList *vars, int64_t inherit) {
         n++;
     }
     bx_unlock(&bx_env_lock);
-    for (int64_t j = 0; j < vars->len; j++) out[n++] = c_string((const BxStr *)vars->items[j]);
+    for (int64_t j = 0; j < vars->len; j++) {
+        const BxStr *v = (const BxStr *)vars->items[j];
+        size_t k = name_len(v->data, (size_t)v->len);
+        int replaced = 0; // by a later one
+        for (int64_t i = j + 1; i < vars->len && !replaced; i++) {
+            const BxStr *w = (const BxStr *)vars->items[i];
+            replaced = name_len(w->data, (size_t)w->len) == k && memcmp(w->data, v->data, k) == 0;
+        }
+        if (!replaced) out[n++] = c_string(v);
+    }
     return out;
 }
 

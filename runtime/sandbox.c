@@ -143,6 +143,13 @@ static void enforce(void) {
     put(prof, cap, &at, "(deny ipc-sysv*)\n(deny mach-lookup)\n(deny mach-register)\n"
                         "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd.libinfo\")"
                         " (global-name \"com.apple.system.notification_center\"))\n");
+    // Memory and semaphores shared by name are the same door with another
+    // handle. The C library reads one of them, about changed settings.
+    put(prof, cap, &at, "(deny ipc-posix-shm*)\n(deny ipc-posix-sem*)\n"
+                        "(allow ipc-posix-shm-read* (ipc-posix-name \"apple.shm.notification_center\"))\n");
+    // Nor a look at them: their arguments and environment hold passwords.
+    put(prof, cap, &at, "(deny process-info*)\n(allow process-info* (target self))\n(deny system-sched)\n"
+                        "(deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))\n");
     // Nor typing into the terminal it was started from.
     put(prof, cap, &at, "(deny file-ioctl (ioctl-command (_IO \"t\" 114)))\n");
     put(prof, cap, &at, allow_net ? "(deny network* (remote unix-socket))\n" : "(deny network*)\n");
@@ -156,7 +163,8 @@ static void enforce(void) {
         put(prof, cap, &at, "(allow mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.trustd.agent\"))\n");
     }
     // Files: nothing but what's listed, plus the system's own.
-    put(prof, cap, &at, "(deny file-read-data)\n(deny file-write*)\n(allow file-read-data");
+    // (An attribute is a small file beside the file.)
+    put(prof, cap, &at, "(deny file-read-data file-read-xattr)\n(deny file-write*)\n(allow file-read-data file-read-xattr");
     put(prof, cap, &at, " (subpath \"/System\") (subpath \"/usr/lib\") (subpath \"/usr/share\") (subpath \"/Library/Preferences\")");
     for (size_t i = 0; i < sizeof SYSTEM_READ / sizeof *SYSTEM_READ; i++) {
         put(prof, cap, &at, " (subpath ");
@@ -314,6 +322,8 @@ static const int NEVER[] = {
     SYS_ptrace, SYS_process_vm_readv, SYS_process_vm_writev, SYS_kcmp, SYS_tkill, SYS_rt_sigqueueinfo,
     SYS_rt_tgsigqueueinfo, 424 /* pidfd_send_signal */, 434 /* pidfd_open */, 438 /* pidfd_getfd */,
     440 /* process_madvise */,
+    // Slowing them down: these take a whole group or user, too.
+    SYS_setpriority, SYS_ioprio_set, SYS_migrate_pages, SYS_move_pages,
     // Shared memory and queues other programs may be using.
     SYS_shmget, SYS_shmat, SYS_shmctl, SYS_msgget, SYS_msgsnd, SYS_msgrcv, SYS_msgctl, SYS_semget, SYS_semop,
     SYS_semtimedop, SYS_semctl, SYS_mq_open, SYS_mq_unlink,
@@ -350,7 +360,7 @@ static const int NEVER[] = {
 };
 
 static int seccomp(void) {
-    static struct bx_sock_filter f[2 * (sizeof NEVER / sizeof *NEVER) + 96];
+    static struct bx_sock_filter f[2 * (sizeof NEVER / sizeof *NEVER) + 128];
     int n = 0;
 #define STMT(c, kk) (f[n++] = (struct bx_sock_filter){(c), 0, 0, (kk)})
 #define JUMP(c, kk, t, e) (f[n++] = (struct bx_sock_filter){(c), (t), (e), (kk)})
@@ -378,11 +388,21 @@ static int seccomp(void) {
     STMT(RET_K, RET_ALLOW);
     // Signals, and limits: this program's own only.
     const int own[] = {SYS_kill, SYS_tgkill, SYS_prlimit64};
-    for (int i = 0; i < 3; i++) {
+    for (size_t i = 0; i < sizeof own / sizeof *own; i++) {
         JUMP(JEQ_K, (uint32_t)own[i], 0, 5);
         STMT(LD_W_ABS, S_ARG0);
         JUMP(JEQ_K, (uint32_t)getpid(), 2, 0);
         JUMP(JEQ_K, 0, own[i] == SYS_prlimit64 ? 1 : 0, 0); // prlimit's 0 is itself; kill's isn't
+        STMT(RET_K, RET_ERRNO(EPERM));
+        STMT(RET_K, RET_ALLOW);
+    }
+    // How soon a program gets its turn, and on which cores: this thread's own
+    // only (0), as the runtime asks for its lookout.
+    const int turns[] = {SYS_sched_setattr, SYS_sched_setparam, SYS_sched_setscheduler, SYS_sched_setaffinity};
+    for (size_t i = 0; i < sizeof turns / sizeof *turns; i++) {
+        JUMP(JEQ_K, (uint32_t)turns[i], 0, 4);
+        STMT(LD_W_ABS, S_ARG0);
+        JUMP(JEQ_K, 0, 1, 0);
         STMT(RET_K, RET_ERRNO(EPERM));
         STMT(RET_K, RET_ALLOW);
     }

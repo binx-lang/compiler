@@ -368,11 +368,17 @@ int64_t bx_table_ends(void *chan, int64_t key) {
     return left;
 }
 
+// `ms` after `start`; the end of time when that is further away.
+static int64_t after(int64_t start, int64_t ms) {
+    int64_t t;
+    return __builtin_add_overflow(start, ms, &t) ? INT64_MAX : t;
+}
+
 // Gives an entry its ends, from `start` on.
 static void lasts(Item *x, int64_t start, int64_t ms, int64_t idle, int64_t fresh) {
-    x->until = ms ? start + ms : 0;
-    x->idle = idle;
-    x->fresh = fresh ? start + fresh : 0;
+    x->until = ms ? after(start, ms) : 0;
+    x->idle = idle > INT64_MAX / 2 ? INT64_MAX / 2 : idle; // it's added to `last` in many places
+    x->fresh = fresh ? after(start, fresh) : 0;
     x->last = start;
 }
 
@@ -813,7 +819,7 @@ int64_t bx_table_claim(void *chan, int64_t key, void *slot, int64_t ms) {
     Item *x = item(t, refs, key, slot);
     x->claim = CLAIMED;
     int64_t i, now = bx_time_now_ms();
-    x->until = now + ms;
+    x->until = after(now, ms);
 
     Gone gone = {.n = 0};
     Shard *s = shard_of(t, x->hash);

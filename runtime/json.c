@@ -421,13 +421,21 @@ static void put_utf8(Buf *b, uint32_t c) {
     put(b, u, n);
 }
 
+int bx_utf8_valid(const unsigned char *p, int64_t n); // runtime.c
+
 // A JSON string (r->p at the opening quote) into `b`. 0 on error.
 static int read_str(Rd *r, Buf *b) {
     if (r->p >= r->end || *r->p != '"') return 0;
     r->p++;
     for (;;) {
         const unsigned char *run = r->p;
-        while (r->p < r->end && *r->p != '"' && *r->p != '\\' && *r->p >= 0x20) r->p++;
+        unsigned char high = 0;
+        while (r->p < r->end && *r->p != '"' && *r->p != '\\' && *r->p >= 0x20) high |= *r->p++;
+        // A String is UTF-8, also one from a body or a file with any bytes.
+        if (high >= 0x80 && !bx_utf8_valid(run, r->p - run)) {
+            r->p = run;
+            return 0;
+        }
         put(b, (const char *)run, r->p - run);
         if (r->p >= r->end || *r->p < 0x20) return 0; // unterminated, or a raw control character
         if (*r->p++ == '"') return 1;

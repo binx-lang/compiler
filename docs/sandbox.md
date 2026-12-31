@@ -32,6 +32,7 @@ For a project you already have, `binx check --permissions` lists what your code 
 | `"temp"` | [A folder of its own for temporary files](#a-folder-for-temporary-files) | `false` |
 | `"unsupported"` | What happens on a system that can't enforce the sandbox: `"refuse"` doesn't run the program, `"warn"` runs it unprotected with a warning | `"refuse"` |
 
+- **Other programs' memory, arguments and environment** can't be seen, nor can they be slowed down: passwords are often in there. Memory and semaphores that programs share by a name are closed as well.
 - **Permissions, owners and dates of files** can't be changed: on Linux anywhere, not even in the `"write"` folders (it has no way to allow it only there), on macOS anywhere outside them.
 - **`"sandbox": true`** is the strictest: no network, no files.
 - **`"sandbox": false`**, or leaving it out, means no sandbox.

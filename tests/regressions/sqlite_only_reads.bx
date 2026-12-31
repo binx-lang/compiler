@@ -1,0 +1,22 @@
+// native
+// `file:shop.db?mode=ro` failed: it chose a journal for a database that it can't change.
+import fs
+import sqlite
+
+fn main() -> ! {
+  let folder = fs.temp_dir()
+  let db = sqlite.open("{folder}/shop.db")
+  db.run("create table t (n integer); insert into t values (7)")
+  // As most programs leave a database: opening it chooses another journal.
+  let _ = db.query("pragma journal_mode = delete", [])
+  db.close()
+  for path in ["{folder}/shop.db?mode=ro", "file:{folder}/shop.db?mode=ro", "file:{folder}/shop.db"] {
+    let c = sqlite.open(path)
+    print(c.one("select n from t", []).int("n") ?? 0)
+    match c.run("insert into t values (8)") {
+      ok(n) -> print("wrote {n}")
+      err(e) -> print(e.message)
+    }
+    c.close()
+  }
+}

@@ -33,6 +33,8 @@ extern fn bx_sqlite_info(h: Int, what: Int) -> Int
 extern fn bx_sqlite_backup(from: Int, to: Int) -> Int
 extern fn bx_sqlite_version() -> String
 extern fn bx_sqlite_prepare(h: Int, sql: String) -> Int
+extern fn bx_sqlite_claim(st: Int) -> Bool
+extern fn bx_sqlite_unclaim(st: Int)
 extern fn bx_sqlite_finalize(h: Int)
 extern fn bx_sqlite_stmt_info(h: Int, what: Int) -> Int
 extern fn bx_sqlite_bind(h: Int, i: Int, kind: Int, n: Int, f: Float, b: Bytes) -> Int
@@ -139,6 +141,9 @@ private fn parse_path(path: String) -> Config! {
   if path.starts_with("file:") {
     cfg.flags = 6 | 64
     cfg.memory = path.contains("mode=memory") or path.starts_with("file::memory:")
+    if path.contains("mode=ro") or path.contains("immutable=1") {
+      cfg.flags = 1 | 64  // only reads: no journal to choose
+    }
     if cfg.memory {
       cfg.journal_mode = "memory"
     }
@@ -381,11 +386,7 @@ type Conn {
         r
       }
       Direct(h) -> {
-        let limit = patience(self.cfg.busy_timeout, self.cfg.timeout)
-        let st = prepare_one(h, sql, limit, self.cfg.timeout)
-        let r: Ran! = run_prepared(h, st, values, limit, self.cfg.timeout)
-        bx_sqlite_finalize(st)
-        r
+        run_once(h, sql, values, patience(self.cfg.busy_timeout, self.cfg.timeout), self.cfg.timeout)
       }
     }
   }
@@ -682,7 +683,7 @@ private fn connect(cfg: Config) -> Int! {
       var hint = ""
       if (rc & 255) == 14 {
         // Read-only (flags 1) never makes the file; otherwise it's the folder.
-        hint = if cfg.flags == 1 { " (is it there, and may this program read it?)" } else { " (is there a folder for it, and may this program write there?)" }
+        hint = if cfg.flags & 1 == 1 { " (is it there, and may this program read it?)" } else { " (is there a folder for it, and may this program write there?)" }
       }
       said.message = "sqlite: could not open \"{cfg.path}\": {why}{hint}"
       return said
@@ -691,7 +692,7 @@ private fn connect(cfg: Config) -> Int! {
   bx_sqlite_keep(h, cfg.statement_cache)
 
   var setup = ["pragma foreign_keys = {if cfg.foreign_keys { "on" } else { "off" }}"]
-  if cfg.flags != 1 and not cfg.memory {
+  if cfg.flags & 1 == 0 and not cfg.memory {
     setup.push("pragma journal_mode = {checked(cfg.journal_mode)}")
   }
   setup.push("pragma synchronous = {checked(cfg.synchronous)}")
@@ -811,6 +812,15 @@ private fn prepare_one(h: Int, sql: String, limit: Int, timeout: Int) -> Int! {
   st
 }
 
+// Prepares `sql` for this run alone.
+@sql(sql)
+private fn run_once(h: Int, sql: String, values: List[Value], limit: Int, timeout: Int) -> Ran! {
+  let st = prepare_one(h, sql, limit, timeout)
+  let r: Ran! = run_prepared(h, st, values, limit, timeout)
+  bx_sqlite_finalize(st)
+  r
+}
+
 private fn run_prepared(h: Int, st: Int, values: List[Value], limit: Int, timeout: Int) -> Ran! {
   let wanted = bx_sqlite_stmt_info(st, 1)
   if values.len() != wanted {
@@ -871,11 +881,14 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], limit: Int, timeou
   }
 }
 
-// A statement prepared once, to run many times with different values.
+// A statement prepared once, to run many times with different values. Several
+// processes can use it at once: each gets its own rows.
 type Statement {
   conn: Int
   h: Int
-  sql: String
+
+  // Private: only `prepare` makes a statement, from SQL that was looked at.
+  private sql: String
   timeout: Int
 
   // How long it waits for a lock another connection has, in milliseconds.
@@ -914,11 +927,23 @@ type Statement {
     bx_sqlite_finalize(self.h)
   }
 
+  // `prepare` asked for SQL that the program wrote.
+  @trusted(sql)
+  private fn prepared_sql(self) -> String {
+    self.sql
+  }
+
   private fn run_with(self, values: List[Value]) -> Ran! {
     if bx_sqlite_stmt_info(self.h, 4) == 0 {
       return Unavailable("sqlite: the statement was released")
     }
-    run_prepared(self.conn, self.h, values, self.limit, self.timeout)
+    if not bx_sqlite_claim(self.h) {
+      // Another process is running it: the same SQL, apart.
+      return run_once(self.conn, self.prepared_sql(), values, self.limit, self.timeout)
+    }
+    let r: Ran! = run_prepared(self.conn, self.h, values, self.limit, self.timeout)
+    bx_sqlite_unclaim(self.h)
+    r
   }
 }
 

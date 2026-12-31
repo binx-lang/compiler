@@ -1,0 +1,36 @@
+// native
+// Several processes with one prepared statement got each other's rows.
+import sqlite
+
+fn ask(s: sqlite.Statement, id: Int, wrong: Channel[Int]) {
+  var n = 0
+  for _ in 0..1000 {
+    match s.fetch_with([sqlite.Integer(id)]) {
+      ok(rows) -> if rows.len() != 1 or (rows[0].int("id") ?? -1) != id { n += 1 }
+      err(_) -> n += 1
+    }
+  }
+  wrong.send(n)
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table t (id integer primary key); insert into t values (1), (2), (3), (4)")
+  let s = db.prepare("select id from t where id = ?")
+  let wrong: Channel[Int] = channel()
+  for id in 1..5 {
+    spawn ask(s, id, wrong)
+  }
+  var all = 0
+  for _ in 0..4 {
+    all += wrong.receive() ?? 1
+  }
+  print("wrong: {all}")
+  // Alone it still works, and once released it says so.
+  print(s.fetch_with([sqlite.Integer(3)])?.len())
+  s.release()
+  match s.fetch_with([sqlite.Integer(3)]) {
+    ok(_) -> print("still there")
+    err(e) -> print(e.message)
+  }
+}

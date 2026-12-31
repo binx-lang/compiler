@@ -466,6 +466,7 @@ enum { ACT_CONNECT, ACT_LISTEN, ACT_READ, ACT_WRITE, ACT_ENV, ACT_RUN };
 extern int bx_acts_on;
 void bx_acts_init(void);
 int bx_act(int kind, const char *value); // 0: refused, and bx_act_why says why
+int bx_act_itself(int kind, const char *path); // a link at its end isn't followed
 int bx_act_connect(const char *host, int64_t port);
 int bx_act_listen(int64_t port);
 const char *bx_act_why(void);
