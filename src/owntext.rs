@@ -468,6 +468,12 @@ impl<'a, 'b> Body<'a, 'b> {
                 let mut all = 0;
                 for a in arms {
                     let outside = self.scope.len();
+                    // (A failure can come from further away, with any text in
+                    // its message: as for a `catch`.)
+                    let from = match &a.pat {
+                        Pattern::Case(case, _) if case == "err" => OUTSIDE,
+                        _ => from,
+                    };
                     for n in a.pat.binds() {
                         self.declare(n, a.pat_span, from);
                     }

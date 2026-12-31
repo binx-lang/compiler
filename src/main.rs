@@ -867,6 +867,10 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -
         }
     }
     for f in &l.prog.funcs {
+        // A closure, or code made for a `map`: its function says it.
+        if f.name.contains('$') {
+            continue;
+        }
         // A constant's or a default's hidden function is BinX's, not a
         // setting you wrote.
         if f.attrs.is_empty()

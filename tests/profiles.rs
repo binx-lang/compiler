@@ -221,3 +221,60 @@ fn binx_test_compares_the_profile_with_every_check_on() {
     );
     assert!(all.contains("integer overflow"), "{all}");
 }
+
+/// A function given to `map` or `filter` is put into their loop: with its settings.
+#[test]
+fn checked_functions_stay_checked_in_a_map() {
+    let d = dir("map");
+    let code = r#"import os
+
+@checked
+fn price(x: Int) -> Int {
+  x * 4611686018427387904
+}
+
+@checked
+fn large(x: Int) -> Bool {
+  x * 4611686018427387904 > 5
+}
+
+@checked
+fn inside(xs: List[Int]) -> List[Int] {
+  xs.map(fn(x) => x * 4611686018427387904)
+}
+
+let PRICES = [1, 2, 3]
+
+@checked
+fn known(i: Int) -> Int {
+  PRICES[i]
+}
+
+fn main() {
+  let xs = [4]
+  match os.args()[0] {
+    "map" -> print(xs.map(price)[0])
+    "filter" -> print(xs.filter(large).len())
+    "closure" -> print(inside(xs)[0])
+    _ -> print(xs.map(known)[0])
+  }
+}
+"#;
+    fs::write(d.join("map.bx"), code).unwrap();
+    let o = binx(&d, &["build", "map.bx", "--profile", "c", "-o", "map"]);
+    let notes = text(&o).1;
+    assert!(o.status.success(), "{notes}");
+    assert!(notes.contains("@checked on `price`"), "{notes}");
+    assert!(!notes.contains('$'), "names nobody wrote: {notes}");
+    for (what, stops) in [
+        ("map", "integer overflow"),
+        ("filter", "integer overflow"),
+        ("closure", "integer overflow"),
+        ("index", "list index out of bounds"),
+    ] {
+        let o = Command::new(d.join("map")).arg(what).output().unwrap();
+        let (out, err) = text(&o);
+        assert!(err.contains(stops), "{what}: {out}{err}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}

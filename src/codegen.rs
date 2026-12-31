@@ -1575,6 +1575,8 @@ impl<'a> Gen<'a> {
         if !matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
             || *self.ty(value) != Type::Int
             || self.chk.wrap[value.id]
+            // Into a List[Byte]: what comes out has to fit.
+            || self.chk.to_byte[value.id]
         {
             return None;
         }
@@ -4983,9 +4985,11 @@ impl<'a> Gen<'a> {
         self.emit(cmp);
         self.emit(format!("csel x3, x{var}, x3, {no}"));
         // Past the largest (or smallest) Int, it comes out on the wrong side.
-        let t = self.trap(Trap::Overflow, value.span.start);
-        self.emit(format!("cmp x3, x{var}"));
-        self.emit(format!("b.{wrong} {t}"));
+        if self.checks {
+            let t = self.trap(Trap::Overflow, value.span.start);
+            self.emit(format!("cmp x3, x{var}"));
+            self.emit(format!("b.{wrong} {t}"));
+        }
         self.emit(format!("mov x{var}, x3"));
         true
     }

@@ -1,0 +1,49 @@
+// `@unchecked(overflow)`: `if a > b { x += 100 }` stopped all the same, code put
+// into the loop of a `map` lost the setting, and with LLVM what came after an
+// overflow (a division, a square in a condition) was worked out as if none could be.
+@unchecked(overflow)
+fn bump(n: Int, a: Int, b: Int) -> Int {
+  var x = n
+  if a > b {
+    x += 100
+  }
+  x
+}
+
+@unchecked(overflow)
+fn mix(x: Int) -> Int {
+  x * 1099511628211 * 1099511628211
+}
+
+@unchecked(overflow)
+fn mix_all(xs: List[Int]) -> List[Int] {
+  xs.map(fn(x) => x * 1099511628211 * 1099511628211)
+}
+
+@unchecked(overflow)
+fn squares(n: Int, start: Int, step: Int) -> Int {
+  var v = start
+  var turns = 0
+  while v * v <= n and turns < 3 {
+    v += step
+    turns += 1
+  }
+  v / 3
+}
+
+@unchecked(overflow)
+fn doubled(n: Int) -> Int {
+  var x = n
+  for i in 0..3 {
+    x = x + x + i
+  }
+  x / 2
+}
+
+fn main() {
+  print(bump(9223372036854775807, 2, 1))
+  print([12345].map(mix)[0])
+  print(mix_all([12345])[0])
+  print(squares(1000, 4294967296, 4294967296))
+  print(doubled(2000000000000000000))
+}

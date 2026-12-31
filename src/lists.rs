@@ -52,7 +52,12 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
     };
     let bodies: Bodies = if chk.callees.iter().any(uses) {
         let of = |f: &Func| {
-            let what = (f.module.clone(), f.params.clone(), f.body.clone());
+            let what = Body {
+                module: f.module.clone(),
+                params: f.params.clone(),
+                code: f.body.clone(),
+                checks: f.check_attrs(),
+            };
             (symbol(&f.module, &f.name, f.is_extern), what)
         };
         prog.funcs.iter().map(of).collect()
@@ -278,12 +283,20 @@ impl Made<'_> {
                 self.chk.types[e.id].clone(),
             ];
             let (xs, f) = ((**recv).clone(), args.remove(0).value);
-            e.kind = match self.each_inside(keeps, &types, &xs, &f, bodies, span) {
-                Some(call) => call.kind,
+            // `let ys = xs.map(may_fail)`: its failure goes up by itself. Said
+            // here, since the checker knows the call by the id it had.
+            let passes = self.chk.auto_try.contains(&e.id);
+            let call = match self.each_inside(keeps, &types, &xs, &f, bodies, span) {
+                Some(call) => call,
                 None => {
                     let name = self.each(keeps, types, span);
-                    self.call(name, vec![xs, f], span).kind
+                    self.call(name, vec![xs, f], span)
                 }
+            };
+            e.kind = if passes {
+                ExprKind::Try(Box::new(call))
+            } else {
+                call.kind
             };
             e.id = self.id();
             return true;
@@ -511,11 +524,17 @@ impl Made<'_> {
         let what = if keeps { "filter" } else { "map" };
         let (name, new) = self.name(what, &types);
         if new {
-            // Of a `List[Int]!`, the list. (With a `?`: those that need none
-            // in your code got it before this.)
-            let (list, call) = match &types[2] {
-                Type::Enum(eid) => (self.chk.result_inner[eid].clone(), "call(x)?"),
-                list => (list.clone(), "call(x)"),
+            let result = |t: &Type| match t {
+                Type::Enum(eid) => self.chk.result_inner.get(eid).cloned(),
+                _ => None,
+            };
+            let fails = matches!(&types[1], Type::Func(_, gives) if result(gives).is_some());
+            // Of a `List[Int]!`, the list.
+            let list = result(&types[2]).unwrap_or_else(|| types[2].clone());
+            let (call, answer) = if fails {
+                ("call(x)?", "TY3!")
+            } else {
+                ("call(x)", "TY3")
             };
             let one = if keeps {
                 "if it { out.push(x) }"
@@ -526,7 +545,7 @@ impl Made<'_> {
                 format!("var out: TY3 = []\nfor x in xs {{\nlet it = {call}\n{one}\n}}\nout");
             let [xs, function, gives] = types;
             let types = [xs, function, gives, list];
-            self.add(&name, "xs: TY0, call: TY1", "TY2", &body, &types, span);
+            self.add(&name, "xs: TY0, call: TY1", answer, &body, &types, span);
         }
         name
     }
@@ -544,8 +563,9 @@ impl Made<'_> {
         span: Span,
     ) -> Option<Expr> {
         let (body, copies) = self.body_of(f, bodies);
-        let (function, (module, params, body)) = body?;
-        let (reads, rest) = after_copies(body, copies.is_some());
+        let (function, body) = body?;
+        let (module, params) = (&body.module, &body.params);
+        let (reads, rest) = after_copies(&body.code, copies.is_some());
         let [Stmt {
             kind: StmtKind::Expr(value) | StmtKind::Return(Some(value)),
             ..
@@ -574,6 +594,7 @@ impl Made<'_> {
             // It lives in the function's module, whose names it uses.
             made.module = module.clone();
             made.params.extend(copies.and(params.get(1)).cloned());
+            made.attrs.clone_from(&body.checks);
         }
         let name = if module.is_empty() {
             name
@@ -700,15 +721,17 @@ impl Made<'_> {
             self.chk.types[before.id].clone(),
         ];
         let (body, copies) = self.body_of(&before, bodies);
-        if let Some((_, (module, params, body))) = body {
-            let (reads, rest) = after_copies(body, copies.is_some());
+        if let Some((_, body)) = body {
+            let (module, params) = (&body.module, &body.params);
+            let (reads, rest) = after_copies(&body.code, copies.is_some());
             let names: Vec<String> = params.iter().take(2).map(|p| p.name.clone()).collect();
             if let Some(keys) = order_keys(self.chk, &names, rest) {
                 let env = copies.and(params.get(2)).cloned();
                 let mut name = self.sort_by_keys(&types[0], &keys, reads, env, span);
                 // It lives in the closure's module, whose names it uses.
+                let f = self.funcs.last_mut().expect("just added");
+                f.attrs.clone_from(&body.checks);
                 if !module.is_empty() {
-                    let f = self.funcs.last_mut().expect("just added");
                     f.module = module.clone();
                     name = format!("{module}.{name}");
                 }
@@ -966,10 +989,16 @@ const ITEM: &str = "hidden_item";
 const KEY: &str = "hidden_key";
 const KEYS: &str = "hidden_all";
 
-/// Each function's module, parameters and body, by its symbol: two files can
-/// each have a function of the same name.
+/// Each function, by its symbol: two files can each have one of the same name.
 type Bodies = HashMap<String, Body>;
-type Body = (String, Vec<Param>, Block);
+
+struct Body {
+    module: String,
+    params: Vec<Param>,
+    code: Block,
+    /// Its `@unchecked` or `@checked`, which its code keeps wherever it goes.
+    checks: Vec<Attr>,
+}
 
 /// What a list is sorted by, worked out from one item.
 struct Key {
@@ -1306,7 +1335,9 @@ fn place_types(t: &mut TypeExpr, types: &[Type], chk: &Checked, span: Span) {
                 *t = crate::closures::rewritten(&types[i], chk, span);
             }
         }
-        TypeExpr::List(x, _) | TypeExpr::Opt(x, _) => place_types(x, types, chk, span),
+        TypeExpr::List(x, _) | TypeExpr::Opt(x, _) | TypeExpr::Res(Some(x), _) => {
+            place_types(x, types, chk, span)
+        }
         _ => {}
     }
 }

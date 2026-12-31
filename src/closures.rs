@@ -63,6 +63,8 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
         let mut new_types = Vec::new();
         for f in &mut prog.funcs {
             let host = f.name.clone();
+            // What's written in a function follows its settings.
+            let checks = f.check_attrs();
             each_expr_in_mut(&mut f.body, &mut |e| {
                 let ExprKind::Closure { .. } = &e.kind else {
                     return;
@@ -74,7 +76,9 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
                 let ExprKind::Closure { params, body, .. } = kind else {
                     unreachable!()
                 };
-                let (func, decl, value) = build(&name, params, body, info, e.span, next_id, chk);
+                let (mut func, decl, value) =
+                    build(&name, params, body, info, e.span, next_id, chk);
+                func.attrs.clone_from(&checks);
                 e.kind = value;
                 new_funcs.push(func);
                 new_types.extend(decl);

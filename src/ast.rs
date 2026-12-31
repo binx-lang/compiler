@@ -328,6 +328,16 @@ impl Func {
         self.attrs.iter().find(|a| a.name == name)
     }
 
+    /// `@unchecked` and `@checked`, for code that moves from here to a function
+    /// of its own.
+    pub fn check_attrs(&self) -> Vec<Attr> {
+        let all = self
+            .attrs
+            .iter()
+            .filter(|a| matches!(a.name.as_str(), "unchecked" | "checked"));
+        all.cloned().collect()
+    }
+
     /// Does `@unchecked` turn off this kind of check (`overflow` or
     /// `bounds`)? A bare `@unchecked` turns off both.
     pub fn unchecked(&self, what: &str) -> bool {

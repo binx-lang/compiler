@@ -4,6 +4,20 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Repaired: what three bug hunts found in the compiler
+
+Each of these has a test that failed before.
+
+- **A loop that takes items out of its own list is checked again.** In `for i in 0..xs.len()`, with `xs.pop()`, `truncate` or `remove_at` inside, `xs[i]` could read memory that was given back. It stops with "list index out of bounds", as everywhere else. The same for `xs[i & m]` when the loop changes `m`, and for a `let` in the loop that takes the name of a variable outside it.
+- **Adding to a list inside a list, in a loop** (`rows[0].push(x)`): the loop could go on reading the old list, without the new items.
+- **`xs.map(f)`, `filter` and `sort_with` always call the `f` you see there**, also when a function of the same name exists in the file, or in another one.
+- **A byte that goes past 255 stops the program** ([docs](docs/language.md)), also with `bytes[i] += 1`. It came out as 0.
+- **A visitor's text can't reach SQL or HTML as a Map's key** ([docs](docs/security-guide.md)): through `form.keys()`, `for name, value in form`, or a failure's message that went up through several functions. Each of these stops the build now.
+- **`xs[i] = value` works out `i` first, and `rows[pick()].push(next())` calls `pick` first**, as the language says, also when `value` changes `i`.
+- **`@checked` and `@unchecked` stay with a function that is given to `map`, `filter` or `sort_with`**, and count for the closures written in it. Without overflow checks, numbers wrap around everywhere, as documented; a division after that could give another number.
+- **`let ys = xs.map(may_fail)` passes the failure up by itself**, as every other call does.
+- Two programs that made the compiler itself stop: a mask that the loop makes, and two functions that call each other with a record.
+
 ### Easier to get right
 
 - **Errors that know what you meant** ([docs](docs/ai-assistants.md)): code written from memory, by a person or an AI assistant, often uses names of other libraries. The compiler now answers with BinX's own: for `answer.json()`, `http.get(url).header(...)`, `routes.use(...)`, several lines after `=>`, a package that isn't imported or added yet, and a function that another package of the file has.

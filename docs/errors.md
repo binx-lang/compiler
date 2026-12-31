@@ -12029,6 +12029,47 @@ error: `user` can be anybody's text, and `find` reads it as code
    = help: give it apart from the code, as a value. If `user` is code written by the program, say so above this function, and each call is checked: `@code(user)`
 ```
 
+### this has text that the program didn't write, and `Conn.exec` reads it as SQL
+
+```binx
+// (The message of a failure that went up through a function in between.)
+import sqlite
+
+fn check(name: String) -> Int! {
+  if name.len() > 3 {
+    return Invalid("bad name {name}")
+  }
+  name.len()
+}
+
+fn size(name: String) -> Int! {
+  let n = check(name)
+  n + 1
+}
+
+fn save(db: sqlite.Conn, name: String) -> ! {
+  match size(name) {
+    ok(n) -> print(n)
+    err(e) -> {
+      let _ = db.exec("insert into log values ('{e.message}')", [])
+    }
+  }
+}
+
+fn main() -> ! {
+  save(sqlite.open(":memory:"), "Laval")
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.exec` reads it as SQL
+  --> app.bx:20:50
+   |
+20 |       let _ = db.exec("insert into log values ('{e.message}')", [])
+   |                                                  ^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
 ## Code structure
 
 ### expected `)` to close the argument list, found `}`
