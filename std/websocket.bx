@@ -62,12 +62,6 @@ let WRITING = 0
 let READING = 1
 let SAID_CLOSE = 2
 
-// http's numbers for a request's body: its time limit, and the room it takes.
-let BODY = 1
-let REQUESTS = 0
-// Up to here, a message that isn't whole yet is too small to count.
-let BIG = 16_384
-
 // How a message travels: its opcode.
 let TEXT = 1
 let BINARY = 2
@@ -141,7 +135,7 @@ type Socket {
     while true {
       let kind = bx_ws_next(id)
       if counted > 0 and (kind == TEXT or kind == BINARY) {
-        bx_http_drop(id, REQUESTS, 1)
+        bx_http_drop(id, http.REQUESTS, 1)
       }
       if kind == TEXT {
         return Text(bx_http_raw(bx_ws_take(id)))
@@ -180,16 +174,16 @@ type Socket {
       // never end it: so it takes its room among the uploads, and has to go on
       // as fast as they do (http.Limits: kept, body, slowest).
       let held = if self.server { bx_ws_held(id) } else { 0 }
-      let big = held > BIG
+      let big = held > http.BIG  // smaller ones are too small to count
       if big {
         if held > counted {
-          if not bx_http_hold(id, REQUESTS, 2 * (held - counted), 2 * held) {
+          if not bx_http_hold(id, http.REQUESTS, 2 * (held - counted), 2 * held) {
             return self.no_more(1013)
           }
           counted = held
         }
-        if until == 0 or held - had >= bx_http_least(BODY) {
-          until = bx_http_limit(BODY)
+        if until == 0 or held - had >= bx_http_least(http.BODY) {
+          until = bx_http_limit(http.BODY)
           had = held
         }
         bx_http_wait(id, until)
