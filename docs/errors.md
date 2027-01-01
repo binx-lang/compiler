@@ -495,27 +495,6 @@ error: the SQL has a `?`, but `exec` got no list of values
   = help: put the value where it goes, `where city = {city}`, or give the list after the SQL
 ```
 
-### `Conn.execute` takes its values in a list, not inside the text
-
-```binx
-import sqlite
-
-fn main() -> ! {
-  let db = sqlite.open("shop.db")
-  let id = 5
-  let _ = db.execute("delete from orders where id = {id}")
-}
-```
-
-```text
-error: `Conn.execute` takes its values in a list, not inside the text
- --> app.bx:6:11
-  |
-6 |   let _ = db.execute("delete from orders where id = {id}")
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  = help: these take them inside the text, and send them apart: `exec`, `insert`, `one`, `query`
-```
-
 ### SQL can't have a zero byte in it
 
 ```binx

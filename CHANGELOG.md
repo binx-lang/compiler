@@ -10,6 +10,7 @@ Each attack is a test now, and succeeded before.
 
 - **A WebSocket room doesn't wait for a slow listener** ([docs](docs/stdlib.md#websocket-settings)). `websocket.send_to_all` waited for each, 10 seconds at most: five that read nothing silenced a room for 34 seconds. Now what a slow one is behind waits for it alone, up to `behind` bytes (256 KB), and past that it's closed.
 - **Asking for a big page again and again, and taking none of it,** kept everybody else from that page while the memory for answers was full ([docs](docs/server-limits.md#web-servers)).
+- **Many big WebSocket messages at the same moment** ended each other, and none arrived. Uploads that don't say how big they are ended those that had just begun.
 - **Many connections that each hold a little** could keep all the room for uploads. The visitor who holds the most in all gives some back now.
 
 ### Repaired: proxies, forms, SQLite, and the editor

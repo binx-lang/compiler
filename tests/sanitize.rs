@@ -415,7 +415,7 @@ fn sanitize_mistakes() {
         ),
     ] {
         let o = binx(&d, args);
-        assert_eq!(o.status.code(), Some(1), "{args:?}");
+        assert_eq!(o.status.code(), Some(2), "{args:?}"); // the command was mistyped
         assert!(err(&o).contains(want), "{args:?}:\n{}", err(&o));
     }
 

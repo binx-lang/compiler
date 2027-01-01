@@ -1217,7 +1217,9 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
 /// `compile`, with some files' text given in `edits` instead of read from disk.
 fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Compiled {
     if opts.strict && opts.unchecked {
-        fail("`--strict` turns every check on and `--unchecked` turns them off: use one of them");
+        mistyped(
+            "`--strict` turns every check on and `--unchecked` turns them off: use one of them",
+        );
     }
     let mut opts = opts;
     let counted = opts.coverage || std_coverage().is_some();
@@ -3105,7 +3107,7 @@ fn sanitizers(list: &str) -> String {
         }
     }
     if on[0] && on[2] {
-        fail("`address` and `thread` can't be in one program (each replaces the other's memory allocator): run them one after the other, `--sanitize address` then `--sanitize thread`");
+        mistyped("`address` and `thread` can't be in one program (each replaces the other's memory allocator): run them one after the other, `--sanitize address` then `--sanitize thread`");
     }
     NAMES
         .iter()
@@ -3980,12 +3982,12 @@ fn work() {
         } else if a == "--target" {
             match raw.next() {
                 Some(t) if !t.starts_with('-') => args.push(format!("--target={t}")),
-                _ => fail("`--target` needs a system: linux-arm64 or linux-x86_64 (`binx build --target linux-x86_64 app.bx`)"),
+                _ => mistyped("`--target` needs a system: linux-arm64 or linux-x86_64 (`binx build --target linux-x86_64 app.bx`)"),
             }
         } else if a == "--sanitize" {
             match raw.next() {
                 Some(p) if !p.starts_with('-') => args.push(format!("--sanitize={p}")),
-                _ => fail("`--sanitize` needs a sanitizer: address, owner, thread or undefined (`binx test --sanitize address`)"),
+                _ => mistyped("`--sanitize` needs a sanitizer: address, owner, thread or undefined (`binx test --sanitize address`)"),
             }
         } else if a == "--profile" {
             match raw.next() {
@@ -4052,7 +4054,7 @@ fn work() {
                     "--critical" => critical::ask(),
                     "--since" => match it.next() {
                         Some(r) => since = Some(r.clone()),
-                        None => fail("`--since` needs a git revision: `binx check --failures --since v1.2 main.bx`"),
+                        None => mistyped("`--since` needs a git revision: `binx check --failures --since v1.2 main.bx`"),
                     },
                     _ if file.is_none() => file = Some(PathBuf::from(a)),
                     _ => usage(),
@@ -4060,11 +4062,11 @@ fn work() {
             }
             let file = file.unwrap_or_else(|| usage());
             if (strict || since.is_some()) && !show_failures {
-                fail("`--strict` and `--since` go with `--failures`: `binx check --failures --strict main.bx`");
+                mistyped("`--strict` and `--since` go with `--failures`: `binx check --failures --strict main.bx`");
             }
             if show_permissions {
                 if show_failures || fix {
-                    fail("`--permissions` goes alone: `binx check --permissions main.bx`");
+                    mistyped("`--permissions` goes alone: `binx check --permissions main.bx`");
                 }
                 let (entry, edits) = check_entry(&file);
                 let l = load(&entry, &edits);

@@ -2231,7 +2231,7 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
       none -> return if bx_http_gives(sock) { NoRoom } else if late { Late } else { Cut }
       some(chunk) -> {
         // Twice: putting the body together takes that much for a moment.
-        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len(), 2 * (body.size + buf.len() + chunk.len())) {
+        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len(), -2 * (body.size + buf.len() + chunk.len())) {
           return NoRoom
         }
         buf = buf + chunk

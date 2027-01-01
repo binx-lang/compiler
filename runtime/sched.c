@@ -979,6 +979,7 @@ typedef struct {
     _Atomic int64_t pace, came, seen, seen_at;
     _Atomic int gives;
     _Atomic int still; // new, and took nothing of its answer for a quarter of a second
+    _Atomic int64_t had, had_at; // how much of it the client had when it last took some, and when
     // A connection of http.serve that waits for a request: 1, between two; 2, for
     // its first one, or with a part of one here. Nobody's answer is lost with it.
     _Atomic int rests;
@@ -1445,9 +1446,13 @@ static void patience_begin(FdSlot *s, BxProc *p, int64_t dir) {
     }
 }
 
+static void pace_look(FdSlot *s, int64_t now);
+
 // The system took `n` bytes for the client...
 void bx_fd_took(int64_t fd, int64_t n) {
-    if (fd >= 0 && fd < nfds) atomic_fetch_add_explicit(&fds[fd].given, n, memory_order_relaxed);
+    if (fd < 0 || fd >= nfds) return;
+    atomic_fetch_add_explicit(&fds[fd].given, n, memory_order_relaxed);
+    if (RELAXED(fds[fd].kept[1]) && !RELAXED(fds[fd].pace)) pace_look(&fds[fd], bx_time_now_ms());
 }
 
 // ...and all there was: the next thing to send has a time of its own.
@@ -1515,7 +1520,6 @@ int bx_fd_given_up(int64_t fd) { return bx_fd_late(fd) && RELAXED(fds[fd].patien
 // look, in case one was just about to wait. While one is LATE_NOW its owner
 // can't go on to close it, so the number can't be another connection's by then.
 static int socket_ready(int64_t fd, int dir);
-static void pace_look(FdSlot *s, int64_t now);
 void bx_http_enforce(void) {
     int64_t now = bx_time_now_ms(), hi = atomic_load(&fd_hi);
     atomic_store(&http_clock, now);
@@ -1579,15 +1583,33 @@ void bx_ws_forget(int64_t fd);
 static void pace_look(FdSlot *s, int64_t now) {
     int64_t body = RELAXED(s->kept[0]), answer = RELAXED(s->kept[1]), at = RELAXED(s->seen_at);
     if (!body && !answer) return;
+    // An answer that nobody takes shows at once. The client's own system takes the first
+    // part of it, often hundreds of kilobytes, whether anybody reads it or not: so what
+    // counts is how long ago it last took some, and a speed is measured from there on.
+    if (answer && at && !RELAXED(s->pace)) {
+        int64_t has = client_has(s - fds);
+        if (has > RELAXED(s->had)) {
+            atomic_store(&s->had, has);
+            atomic_store(&s->had_at, now);
+            atomic_store(&s->still, 0);
+        } else if (!RELAXED(s->still) && now - RELAXED(s->had_at) >= 250) {
+            atomic_store(&s->still, 1);
+            atomic_store(&s->seen, has);
+            atomic_store(&s->seen_at, now);
+            return;
+        }
+    }
     if (at && now - at < 500) {
-        // Too early for a speed. But an answer that nobody takes shows at once.
-        if (answer && now - at >= 250 && !RELAXED(s->pace)) atomic_store(&s->still, client_has(s - fds) <= RELAXED(s->seen));
-        return;
+        return; // too early for a speed
     }
     int64_t total = answer ? client_has(s - fds) : RELAXED(s->came), moved = total - RELAXED(s->seen);
     atomic_store(&s->seen, total);
     atomic_store(&s->seen_at, now);
-    if (!at) return; // the first look
+    if (!at) { // the first look
+        atomic_store(&s->had, total);
+        atomic_store(&s->had_at, now);
+        return;
+    }
     moved = moved > 0 ? moved * 1000 / (now - at) : 0;
     int64_t before = RELAXED(s->pace) - 1;
     atomic_store(&s->pace, 1 + (before < 0 ? moved : (before * 3 + moved) / 4)); // a line may pause for a second
@@ -1637,6 +1659,8 @@ static int may_give(FdSlot *s, int64_t kept, int64_t whole) {
 // others does, and like a fast one: only to somebody who needs a quarter of what it
 // holds, or as much as it holds when it took nothing of its answer so far. Else
 // whoever hangs up and comes back all the time would keep the room.
+// Somebody who doesn't say how much will come (`whole` below 0: so much so far)
+// doesn't end those: each looks small while it begins.
 //
 // And when there's none of those either, the visitor who holds most of all gives some
 // back, when that's over four times what this one would have: many connections that
@@ -1644,13 +1668,16 @@ static int may_give(FdSlot *s, int64_t kept, int64_t whole) {
 // at all. Nobody who holds one thing loses it so.
 // false: nobody gives way.
 static int give_way(int64_t mine, int which, int64_t whole) {
-    int64_t hi = atomic_load(&fd_hi), longest = 10000, until = 0, who = -1;
+    int64_t hi = atomic_load(&fd_hi), longest = 10000, until = 0, who = -1, now = bx_time_now_ms();
+    int says = whole >= 0;
+    if (!says) whole = -whole;
     int64_t newest = -1, most = 0, its = 0;
     for (int64_t fd = 0; fd <= hi; fd++) {
         FdSlot *s = &fds[fd];
         int64_t kept = RELAXED(s->kept[which]), v = RELAXED(s->until), ms;
         if (!kept || v <= 0 || fd == mine) continue;
-        if (!RELAXED(s->pace) && kept > most && (RELAXED(s->still) ? kept : kept / 4) >= whole) {
+        if (which) pace_look(s, now); // the last look may be a second old
+        if (says && !RELAXED(s->pace) && kept > most && (RELAXED(s->still) ? kept : kept / 4) >= whole) {
             newest = fd;
             most = kept;
             its = v;
@@ -1699,7 +1726,8 @@ int64_t bx_http_gives(int64_t h) {
 }
 
 // `n` more bytes of a request's body came in on socket `h` (`which` 0), or an
-// answer of `n` bytes waits for it (1); `whole` is what it will need in all.
+// answer of `n` bytes waits for it (1); `whole` is what it will need in all, or
+// below 0 what it needs so far, when nobody knows.
 // false when there's no room for them (http.Limits.kept and unread, doors.c).
 int64_t bx_http_hold(int64_t h, int64_t which, int64_t n, int64_t whole) {
     int64_t fd = bx_fd_of(h);
@@ -1710,7 +1738,7 @@ int64_t bx_http_hold(int64_t h, int64_t which, int64_t n, int64_t whole) {
     int ok = bx_door_keep(s->visitor, door, which, n);
     for (int i = 0; ok < 0 && i < 16 && give_way(fd, (int)which, whole); i++) ok = bx_door_keep(s->visitor, door, which, n);
     if (ok <= 0) return 0;
-    atomic_fetch_add(&s->kept[which], n);
+    if (!atomic_fetch_add(&s->kept[which], n) && which) pace_look(s, bx_time_now_ms()); // its time begins now
     if (!which) atomic_fetch_add_explicit(&s->came, n / 2, memory_order_relaxed);
     return 1;
 }

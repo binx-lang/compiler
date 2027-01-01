@@ -44,6 +44,7 @@ extern fn bx_fd_pin(sock: Int, noted: Bool)
 extern fn bx_ws_take(id: Int) -> Bytes
 extern fn bx_ws_code(id: Int) -> Int
 extern fn bx_ws_held(id: Int) -> Int
+extern fn bx_ws_whole(id: Int) -> Int
 extern fn bx_ws_mark(id: Int, which: Int, on: Int) -> Int
 extern fn bx_ws_is_open(id: Int) -> Bool
 extern fn bx_ws_later(id: Int, frame: Bytes, most: Int) -> Int
@@ -186,7 +187,7 @@ type Socket {
       let big = held > http.BIG  // smaller ones are too small to count
       if big {
         if held > counted {
-          if not bx_http_hold(id, http.REQUESTS, 2 * (held - counted), 2 * held) {
+          if not bx_http_hold(id, http.REQUESTS, 2 * (held - counted), 2 * bx_ws_whole(id)) {
             return self.no_more(1013)
           }
           counted = held

@@ -356,6 +356,18 @@ int64_t bx_ws_held(int64_t id) {
     return n;
 }
 
+// And how many it will have, as far as the other side says: below 0 when more frames
+// follow this one.
+int64_t bx_ws_whole(int64_t id) {
+    Ws *w = get(id);
+    if (!w) return 0;
+    int64_t held = (int64_t)(w->mlen + w->len - w->at), n = (int64_t)(w->mlen + w->left);
+    if (n < held) n = held;
+    if (!w->last || !w->left) n = -n;
+    put(w);
+    return n;
+}
+
 int64_t bx_ws_code(int64_t id) {
     Ws *w = get(id);
     if (!w) return 1006;

@@ -1087,7 +1087,9 @@ fn honest_visitors_get_pages_while_somebody_keeps_asking() {
 }
 
 /// The same, and the honest ones want that very page: they need as much room as whoever
-/// keeps asking, so nobody had to give way to them.
+/// keeps asking, so nobody had to give way to them. All come from one address, so for a
+/// quarter of a second after a burst the newest look all the same, and some are refused.
+/// But whoever asks again gets it.
 #[test]
 fn honest_visitors_get_the_page_that_somebody_keeps_asking_for() {
     let port = free_port().to_string();
@@ -1097,8 +1099,42 @@ fn honest_visitors_get_the_page_that_somebody_keeps_asking_for() {
         let _ = write!(c, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n");
         std::thread::sleep(Duration::from_millis(900));
     };
-    let got = under_attack(14, attack, 16, || whole_page(&s));
+    let got = under_attack(14, attack, 16, || {
+        for _ in 0..2 {
+            let got = whole_page(&s);
+            if got.0 {
+                return got;
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        whole_page(&s)
+    });
     assert_eq!(got, vec![(true, "HTTP/1.1 200 OK".to_string()); 16]);
+}
+
+/// Uploads that don't say how big they'll be looked small while they were: each ended one
+/// that had begun just before it, and would have been over in a moment.
+#[test]
+fn chunked_uploads_do_not_end_those_that_just_began() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_kept", &port, "12860000", "all"]);
+    let begin = || {
+        let mut c = s.client();
+        let head = "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n186a00\r\n";
+        let _ = c.write_all(head.as_bytes());
+        let _ = c.write_all(&vec![b'a'; 1_599_000]);
+        c
+    };
+    let first: Vec<_> = (0..4).map(|_| begin()).collect(); // they fill the room
+    std::thread::sleep(Duration::from_millis(100));
+    let next: Vec<_> = (0..8).map(|_| begin()).collect();
+    std::thread::sleep(Duration::from_millis(50));
+    for mut c in first {
+        let _ = c.write_all(&[b'a'; 1000]);
+        let _ = c.write_all(b"\r\n0\r\n\r\n");
+        assert!(rest(&mut c).ends_with("got 1600000"));
+    }
+    drop(next);
 }
 
 /// A connection that comes from `from`, another address of this computer: all of 127.x.x.x
@@ -1282,8 +1318,8 @@ int64_t bx_http_most(int64_t what, int64_t set) { (void)what; return set; }
 uint64_t bx_hash_key(int refs, int64_t key) { (void)refs; return (uint64_t)key * 0x9e3779b97f4a7c15u >> 40; }
 _Noreturn void bx_fatal(const char *why) { puts(why); exit(1); }
 static void *seen[100000];
-int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience, int64_t slowest) {
-    (void)door; (void)patience; (void)slowest;
+int bx_fd_inside(int64_t fd, void *door, void *visitor, void *network, int64_t patience, int64_t slowest) {
+    (void)door; (void)network; (void)patience; (void)slowest;
     seen[fd] = visitor;
     return 1;
 }
