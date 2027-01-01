@@ -393,3 +393,13 @@ pub unsafe extern "C" fn binx_complete(p: *const u8, n: usize, at: usize) -> *co
         json.join(",")
     ))
 }
+
+// What the files above use of main.rs. The playground has no folders and no commands, so
+// nobody calls them here.
+fn is_folder(e: &std::fs::DirEntry) -> bool {
+    e.file_type().is_ok_and(|t| t.is_dir())
+}
+
+fn mistyped(msg: impl AsRef<str>) -> ! {
+    panic!("binx: {}", msg.as_ref())
+}

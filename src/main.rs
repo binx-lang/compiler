@@ -2680,7 +2680,6 @@ fn check_fix(path: &Path, yes: bool) {
 
 // ---------------------------------------------------------------- fmt
 
-/// The `.bx` files under `paths` (folders are searched recursively).
 /// A folder itself, not a link to one: a link to a folder above goes round without end, and
 /// one that leads out of the project isn't the project.
 pub(crate) fn is_folder(e: &fs::DirEntry) -> bool {
@@ -2693,6 +2692,7 @@ pub(crate) fn is_yours(name: &str) -> bool {
     !name.starts_with('.') && !matches!(name, "target" | "node_modules" | "vendor")
 }
 
+/// The `.bx` files under `paths` (folders are searched recursively).
 fn bx_files(paths: &[String]) -> Vec<PathBuf> {
     fn walk(p: &Path, out: &mut Vec<PathBuf>) {
         if p.is_dir() {
