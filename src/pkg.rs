@@ -862,11 +862,66 @@ fn c_settings(m: &Manifest, dir: &Path) -> Result<crate::native::Settings, Strin
     }
 }
 
-/// SHA-256 of the package files the compiler reads: binx.json and the .bx
-/// files in the package's folder, by name, then everything in its folder
-/// `c/` (its C code), then those of the folders inside it that it uses as
-/// packages of its own (`"parser": "./parser"`).
+/// What isn't the package's own in its folder: BinX's marks beside its files, git's
+/// folder, and what the Mac's Finder leaves in each folder that somebody opens.
+fn not_the_packages(name: &str, top: bool) -> bool {
+    name == ".DS_Store"
+        || top
+            && matches!(
+                name,
+                ".git" | ".binx-complete" | ".binx-info" | ".binx-signer"
+            )
+}
+
+/// SHA-256 of every file of a package, by its path in it: its code, its tests, its texts
+/// and its pictures. So whatever changes there, however small, is noticed.
 fn checksum(key: &str, dir: &Path) -> Result<String, String> {
+    // Refuses a folder outside the package: nothing could vouch for its files.
+    inner_folders(key, dir)?;
+    let mut files = BTreeMap::new();
+    let mut todo = vec![(String::new(), dir.to_path_buf())];
+    while let Some((at, folder)) = todo.pop() {
+        let inside =
+            fs::read_dir(&folder).map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+        for e in inside {
+            let e = e.map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if not_the_packages(&name, at.is_empty()) {
+                continue;
+            }
+            let path = e.path();
+            let kind = e
+                .file_type()
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            if kind.is_symlink() {
+                // Refused on download (`no_links`), so this one came later.
+                return Err(format!(
+                    "{} is a symbolic link, which a package can't have: delete that folder to download it again",
+                    path.display()
+                ));
+            }
+            if kind.is_dir() {
+                todo.push((format!("{at}{name}/"), path));
+            } else if kind.is_file() {
+                files.insert(format!("{at}{name}"), path);
+            } else {
+                return Err(format!(
+                    "{} is neither a file nor a folder: delete that folder to download it again",
+                    path.display()
+                ));
+            }
+        }
+    }
+    let mut h = Sha256::new();
+    for (name, path) in files {
+        hash_file(&mut h, &name, &path)?;
+    }
+    Ok(h.hex())
+}
+
+/// What `checksum` was before 0.1.0: the code in the package's own folder and in those that
+/// it uses as packages, and nothing of the rest. A binx.lock that has it must be renewed.
+fn checksum_before(key: &str, dir: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
     hash_folder(&mut h, dir, "")?;
     for (name, path) in inner_folders(key, dir)? {
@@ -1278,14 +1333,15 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     // again: a changed cache must not get into a new lock.
                     if let Some(l) = history.get(key) {
                         if l.commit == commit && l.sha256 != sum {
-                            // Before binx.lock covered inner folders, it
-                            // held the sum of the package's own folder.
+                            // Before binx.lock covered every file, it held the
+                            // sum of the code in some folders.
                             let mut own = Sha256::new();
                             hash_folder(&mut own, &dir, "")?;
-                            let older = own.hex() == l.sha256;
+                            let older =
+                                own.hex() == l.sha256 || checksum_before(key, &dir)? == l.sha256;
                             if older && mode == Mode::Locked {
                                 return Err(format!(
-                                    "binx.lock was written by an older binx, and doesn't cover the folders inside {key} {version}: delete {} and run `binx update`",
+                                    "binx.lock was written by an older binx, and doesn't cover every file of {key} {version}: delete {} and run `binx update`",
                                     dir.display()
                                 ));
                             }
@@ -2261,6 +2317,12 @@ mod tests {
         hash_folder(&mut own, &dir, "").unwrap();
         let old = lock(own.hex());
         assert!(old.contains("was written by an older binx"), "{old}");
+        // And one from before every file was.
+        fs::create_dir_all(dir.join("parts")).unwrap();
+        write(dir.join("parts/names.bx"), "");
+        let old = lock(checksum_before("tax", &dir).unwrap());
+        assert!(old.contains("was written by an older binx"), "{old}");
+        assert_eq!(lock(checksum("tax", &dir).unwrap()), "");
         let changed = lock("0".repeat(64));
         assert!(changed.contains("don't match binx.lock"), "{changed}");
         let _ = fs::remove_dir_all(&root);
@@ -2556,7 +2618,7 @@ pub fn vendor(args: &[String]) -> Result<(), String> {
         keep.insert(dest.clone());
         if dest != c.dir {
             let _ = fs::remove_dir_all(&dest);
-            copy_package(&c.dir, &dest)?;
+            copy_package(&c.dir, &dest, true)?;
         }
         println!("vendor/{}  ({key} {})", rel.display(), l.version);
         n += 1;
@@ -2596,11 +2658,11 @@ fn find_vendored(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// A package's files (binx.json, its .bx files, and the rest, but not the
 /// store's own markers).
-fn copy_package(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_package(from: &Path, to: &Path, top: bool) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
     for e in fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with(".binx-") || name == ".git" {
+        if not_the_packages(&name, top) {
             continue;
         }
         let (src, dst) = (e.path(), to.join(&name));
@@ -2611,7 +2673,7 @@ fn copy_package(from: &Path, to: &Path) -> Result<(), String> {
             ));
         }
         if src.is_dir() {
-            copy_package(&src, &dst)?;
+            copy_package(&src, &dst, false)?;
         } else {
             fs::copy(&src, &dst).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
         }

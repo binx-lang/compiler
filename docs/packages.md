@@ -205,13 +205,13 @@ A package marked "via a package" stays at the version the package that needs it 
 
 ## `binx.lock`
 
-`binx.lock` records the exact version of every package your program uses, directly or through other packages: the git commit, and a SHA-256 checksum of its files. **Commit it**, as you would `composer.lock`.
+`binx.lock` records the exact version of every package your program uses, directly or through other packages: the git commit, and a SHA-256 checksum of all its files. **Commit it**, as you would `composer.lock`.
 
 - **Builds are reproducible.** Every build, on every computer, uses the commits in the lock, until you run `binx add`, `binx remove` or `binx update`, or raise a version in `binx.json` yourself.
 - **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked, and `binx update` stops and tells you the tag moved.
 - **The downloads are checked against it**, on every build and by `binx update` too: files that changed on your computer never get into a new lock.
 - **A downloaded package stays in its folder.** One that holds a symbolic link, or that depends on a folder outside itself (`../other`), is refused, since it could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
-- **Changed files stop the build.** Before using a package, BinX checks its files against the checksum in the lock, those of the folders inside it that it uses (`"parser": "./parser"`) included. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
+- **Changed files stop the build.** Before using a package, BinX checks every file of it against the checksum in the lock: its code, its tests, its README, in all its folders. One letter changed, a file added or a file missing is enough. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
 
 ## Signed packages
 

@@ -1997,6 +1997,92 @@ fn use_tax(env: &Env, src: &Path, version: &str) {
     ));
 }
 
+/// Every file of a package counts, its README too: one that's changed, added, missing or
+/// swapped for a link, in any of its folders, in the download cache or in vendor/, stops
+/// the build. (Before, only the code beside its binx.json was looked at.)
+#[test]
+fn any_change_in_a_package_is_noticed() {
+    let (root, src, env) = tax_project("folders");
+    fs::create_dir_all(src.join("parts/deep")).unwrap();
+    fs::write(
+        src.join("tax.bx"),
+        "import parts.{names}\n\nfn place() -> String {\n  names.place()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("parts/names.bx"),
+        "import parts.deep.{words}\n\nfn place() -> String {\n  words.place()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("parts/deep/words.bx"),
+        "fn place() -> String {\n  \"folders\"\n}\n",
+    )
+    .unwrap();
+    fs::write(src.join("README.md"), "Read me.\n").unwrap();
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "in folders"]);
+    git(&src, &["tag", "v1.1.0"]);
+    use_tax(&env, &src, "1.1.0");
+    assert_eq!(env.run("main.bx"), "folders\n");
+    env.ok(&["vendor"]);
+
+    for place in [env.app.join("vendor"), env.home.join("packages")] {
+        for file in ["names.bx", "words.bx"] {
+            let f = walk(&place)
+                .into_iter()
+                .find(|p| p.ends_with(file))
+                .expect("the file in the package's folder");
+            let good = fs::read_to_string(&f).unwrap();
+
+            // The attack: other code in a file that isn't beside binx.json.
+            fs::write(&f, good.replace("fn place", "fn other() {\n}\n\nfn place")).unwrap();
+            env.fails(&["run", "main.bx"], "don't match binx.lock");
+            env.fails(&["update"], "don't match binx.lock");
+            fs::write(&f, &good).unwrap();
+
+            // One more file beside it.
+            let more = f.with_file_name("more.bx");
+            fs::write(&more, "fn more() {\n}\n").unwrap();
+            env.fails(&["run", "main.bx"], "don't match binx.lock");
+            fs::remove_file(&more).unwrap();
+
+            // The same text behind a link, which could change later.
+            let away = root.join("away.txt");
+            fs::rename(&f, &away).unwrap();
+            std::os::unix::fs::symlink(&away, &f).unwrap();
+            env.fails(&["run", "main.bx"], "is a symbolic link");
+            fs::remove_file(&f).unwrap();
+            fs::rename(&away, &f).unwrap();
+            assert_eq!(env.run("main.bx"), "folders\n");
+        }
+
+        // One letter of a text that nothing builds, and that text gone.
+        let readme = walk(&place)
+            .into_iter()
+            .find(|p| p.ends_with("README.md"))
+            .expect("README.md");
+        let good = fs::read_to_string(&readme).unwrap();
+        fs::write(&readme, good.replace("Read", "read")).unwrap();
+        env.fails(&["run", "main.bx"], "don't match binx.lock");
+        fs::remove_file(&readme).unwrap();
+        env.fails(&["run", "main.bx"], "don't match binx.lock");
+        fs::write(&readme, &good).unwrap();
+
+        // A hidden file counts; the one the Mac's Finder leaves in a folder doesn't.
+        let hidden = readme.with_file_name(".hidden");
+        fs::write(&hidden, "").unwrap();
+        env.fails(&["run", "main.bx"], "don't match binx.lock");
+        fs::remove_file(&hidden).unwrap();
+        fs::write(readme.with_file_name(".DS_Store"), "x").unwrap();
+        assert_eq!(env.run("main.bx"), "folders\n");
+
+        // Then the store, without the copy in vendor/.
+        let _ = fs::remove_dir_all(env.app.join("vendor"));
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// `binx update` checks what it already has against binx.lock, and says when
 /// the files behind a version changed.
 #[test]
