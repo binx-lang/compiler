@@ -28,6 +28,27 @@ use crate::check::{
 use crate::decimal::{Dec, DivError};
 use crate::diag::SourceMap;
 
+/// A size that the program was asked for, before the memory is: as
+/// `bx_size_fits` in runtime/runtime.c. Without it the whole interpreter
+/// ended, where a built program loses the one process.
+fn fits(bytes: i64, what: &str) -> Result<(), String> {
+    if bytes < 1 << 26 {
+        return Ok(());
+    }
+    #[cfg(target_family = "wasm")]
+    let has = Some(1u64 << 30); // the page's own memory is small
+    #[cfg(not(target_family = "wasm"))]
+    let has = crate::memory::machine();
+    match has {
+        Some(has) if bytes as u64 > has => Err(format!(
+            "{what} would take {} MB, more than all the memory of this computer ({} MB)",
+            bytes >> 20,
+            has >> 20
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum V {
     Unit,
@@ -2647,6 +2668,7 @@ impl Vm {
                         "List.filled can't make a list of {n} items: no computer has that much memory"
                     ));
                 }
+                fits(n.saturating_mul(size_of::<V>() as i64), "this list")?;
                 st.push(V::List(shared(vec![v; n as usize])));
             }
             Op::Len => {
@@ -3681,6 +3703,7 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             if (s.len() as i64).checked_mul(n).is_none() {
                 return Err("this text would be too long".into());
             }
+            fits(s.len() as i64 * n, "this text")?;
             V::Str(s.repeat(n as usize).into())
         }
         "pad_left" | "pad_right" => {
@@ -3689,6 +3712,7 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             if missing > isize::MAX as i64 / fill.len().max(1) as i64 {
                 return Err("this text would be too long".into());
             }
+            fits(missing.saturating_mul(fill.len() as i64), "this text")?;
             let fill: String = fill.chars().cycle().take(missing as usize).collect();
             V::Str(
                 if name == "pad_left" {

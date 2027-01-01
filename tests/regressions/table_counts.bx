@@ -1,0 +1,102 @@
+// native
+// A limit counts what's there: entries that ended, and claims, never take a place for good.
+import process
+import shared
+import time
+
+fn fill(t: shared.Table[Int, Int], from: Int, n: Int, ms: Int) {
+  for i in from..from + n { t.put_for(i, i, ms) }
+}
+
+fn whole(name: String, t: shared.Table[Int, Int], n: Int) {
+  let before = t.gone().evicted
+  for i in 0..n { t.put(1_000_000 + i, i) }
+  let early = t.gone().evicted - before
+  for i in 0..2 * n { t.put(2_000_000 + i, i) }
+  print("{name}: {t.len()} of {n}, {early} left before it was full")
+}
+
+fn main() {
+  let forever = 9223372036854775807
+
+  // ended, taken out by clean()
+  let a: shared.Table[Int, Int] = shared.table()
+  a.limit(50, 3)
+  for round in 0..5 {
+    fill(a, round * 100, 40, 1)
+    time.sleep(5)
+    a.clean()
+  }
+  whole("after clean", a, 50)
+
+  // ended, found by the writes themselves
+  let b: shared.Table[Int, Int] = shared.table()
+  b.limit(50, 3)
+  for round in 0..5 {
+    fill(b, round * 100, 40, 1)
+    time.sleep(5)
+    fill(b, round * 100, 40, 1)
+    time.sleep(5)
+  }
+  b.clean()
+  whole("after writes", b, 50)
+
+  // claims, written over an entry that ended, left to end, and filled
+  let c: shared.Table[Int, Int] = shared.table()
+  c.limit(50, 3)
+  for round in 0..5 {
+    fill(c, 0, 40, 1)
+    time.sleep(5)
+    for i in 0..40 {
+      let v = c.claim(i, process.current(), 1)
+      if i % 2 == 0 {
+        let _ = c.fill(i, i, shared.Life(ms: 1), v)
+      }
+    }
+    time.sleep(5)
+    c.clean()
+  }
+  whole("after claims", c, 50)
+
+  // claims that were forgotten
+  for i in 0..40 { let _ = c.claim(i, process.current(), 60_000) }
+  for i in 0..40 { c.forget(i) }
+  print("forgotten: {c.len()}")
+
+  // the longest times there are
+  let d: shared.Table[Int, Int] = shared.table()
+  d.put_with(1, 1, shared.Life(ms: forever))
+  d.put_with(2, 2, shared.Life(idle: forever))
+  d.put_with(3, 3, shared.Life(fresh: forever))
+  print("for ever: {d.get(1) ?? 0} {d.get(2) ?? 0} {d.get(3) ?? 0} {d.len()} {d.clean()}")
+  let third = match d.find(3) {
+    some(x) -> x.old
+    none -> true
+  }
+  print("old: {third}")
+  print("left: {(d.expires_in(1) ?? -1) > 1_000_000_000} {(d.expires_in(2) ?? -1) > 1_000_000_000}")
+
+  // one that was read lives on, one that wasn't doesn't; a write of a number starts it again
+  let e: shared.Table[Int, Int] = shared.table()
+  e.put_with(1, 1, shared.Life(idle: 1_500))
+  e.put_with(2, 2, shared.Life(idle: 1_500))
+  e.put_with(3, 3, shared.Life(idle: 1_500))
+  for i in 0..8 {
+    time.sleep(300)
+    let _ = e.get(1)
+    let _ = e.peek(2)
+    e.put(4, i)
+  }
+  print("idle: {e.has(1)} {e.has(2)} {e.has(3)}")
+
+  // an entry whose time is over leaves first, though it was read
+  let f: shared.Table[Int, Int] = shared.table()
+  f.limit(3, 3)
+  f.put_for(1, 1, 30)
+  f.put(2, 2)
+  f.put(3, 3)
+  let _ = f.get(1)
+  time.sleep(50)
+  f.put(4, 4)
+  print("ended first: {f.has(1)} {f.has(2)} {f.has(3)} {f.has(4)}")
+}

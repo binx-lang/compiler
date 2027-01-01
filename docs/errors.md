@@ -12893,6 +12893,131 @@ error: this has text that the program didn't write, and `run` reads it as SQL
    = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
 ```
 
+### this has text that the program didn't write, and `ask` reads it as SQL
+
+```binx
+// (The message of a failure that carries it.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn failing(text: String) -> Int! {
+  return Invalid("no {text}")
+}
+
+fn page(req: http.Request) -> Int {
+  failing(req.body) catch e { ask(e.message) }
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `ask` reads it as SQL
+  --> app.bx:14:35
+   |
+14 |   failing(req.body) catch e { ask(e.message) }
+   |                                   ^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `ask` reads it as SQL
+
+```binx
+// (Kept in a list of bytes.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  var b: List[Byte] = [65]
+  b[0] = req.body.byte(0)
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `ask` reads it as SQL
+  --> app.bx:12:7
+   |
+12 |   ask(b.to_bytes().to_string() ?? "")
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `ask` reads it as SQL
+
+```binx
+// (Pushed into one.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  var b: List[Byte] = []
+  b.push(req.body.byte(0))
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `ask` reads it as SQL
+  --> app.bx:12:7
+   |
+12 |   ask(b.to_bytes().to_string() ?? "")
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `ask` reads it as SQL
+
+```binx
+// (And a list filled with it.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  let b: List[Byte] = List.filled(3, req.body.byte(0))
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `ask` reads it as SQL
+  --> app.bx:11:7
+   |
+11 |   ask(b.to_bytes().to_string() ?? "")
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
 ## Code structure
 
 ### expected `)` to close the argument list, found `}`
