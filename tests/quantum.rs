@@ -3,6 +3,9 @@
 //! vectors, every key exchange between two BinX programs, OpenSSL on the other
 //! side, and a proxy that changes the handshake on its way.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -316,7 +319,10 @@ fn openssl_agrees() {
         .output()
         .is_ok_and(|o| text(&o).contains("X25519MLKEM768"));
     if !has {
-        eprintln!("this computer's OpenSSL doesn't have X25519MLKEM768: skipped");
+        skip(
+            "openssl-mlkem",
+            "this computer's OpenSSL doesn't have X25519MLKEM768",
+        );
         return;
     }
     let dir = temp("openssl");

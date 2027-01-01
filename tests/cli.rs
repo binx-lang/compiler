@@ -2,6 +2,9 @@
 //! in the cases the other tests don't reach, and the usage and error
 //! messages for wrong arguments.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -1409,6 +1412,7 @@ fn loops_outlined_and_guarded() {
         // No clang here (some Linux systems): everything stays on BinX's
         // own back end, which tests/examples.rs covers.
         assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        skip("clang", "no clang here: nothing went through LLVM");
         let _ = fs::remove_dir_all(&d);
         return;
     };
@@ -1448,6 +1452,7 @@ fn tally_lists_skip_only_their_overflow_check() {
     assert!(o.status.success(), "{}", err(&o));
     let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
         assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        skip("clang", "no clang here: nothing went through LLVM");
         let _ = fs::remove_dir_all(&d);
         return;
     };
@@ -1491,6 +1496,7 @@ fn decimal_loops_compile_inline() {
     assert!(o.status.success(), "{}", err(&o));
     let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
         assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        skip("clang", "no clang here: nothing went through LLVM");
         let _ = fs::remove_dir_all(&d);
         return;
     };
@@ -1575,6 +1581,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), want);
     let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
         assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        skip("clang", "no clang here: nothing went through LLVM");
         let _ = fs::remove_dir_all(&d);
         return;
     };

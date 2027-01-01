@@ -4,6 +4,9 @@
 //! after signed ones, is refused. binx.json's "signers" and "signatures"
 //! make the rules stricter. `binx verify` and `binx sbom` show the signers.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -697,7 +700,10 @@ fn binx_sign_explains_its_mistakes() {
 fn keys_that_hold_against_quantum_computers() {
     let kinds = Command::new("ssh").args(["-Q", "key-sig"]).output();
     if !kinds.is_ok_and(|o| text(&o).contains("ssh-mldsa44-ed25519\n")) {
-        eprintln!("this computer's OpenSSH doesn't have ssh-mldsa44-ed25519 keys: skipped");
+        skip(
+            "openssh-mldsa",
+            "this computer's OpenSSH doesn't have ssh-mldsa44-ed25519 keys",
+        );
         return;
     }
     let lab = Lab::new("quantum");

@@ -4,6 +4,9 @@
 //! crash, are stopped, or run out of their memory limit. docs/memory.md
 //! promises it. macOS only (`leaks` is part of its developer tools).
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -113,7 +116,7 @@ fn check(binx: &str, dir: &Path, file: &Path) -> Result<(), String> {
 #[test]
 fn every_example_ends_with_no_leaks() {
     if !cfg!(target_os = "macos") || Command::new("leaks").arg("--help").output().is_err() {
-        eprintln!("skipped: needs macOS's `leaks`");
+        skip("leaks", "needs macOS's `leaks`");
         return;
     }
     let dir = std::env::temp_dir().join(format!("binx-leaks-{}", std::process::id()));
@@ -146,7 +149,7 @@ fn every_example_ends_with_no_leaks() {
     .is_some_and(|t| t.contains(": 0 leaks for"));
     if !works {
         let _ = fs::remove_dir_all(&dir);
-        eprintln!("skipped: `leaks` can't inspect programs on this machine");
+        skip("leaks", "`leaks` can't inspect programs on this machine");
         return;
     }
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");

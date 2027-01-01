@@ -6,6 +6,9 @@
 //! Compiled with runtime/sandbox.c itself, so every change to the sandbox
 //! faces all of them, on every system.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -122,7 +125,7 @@ fn every_attack_works_outside_the_sandbox_and_fails_inside() {
         tried += 1;
         for (what, exe, network) in &builds {
             let Some(through) = try_it(exe, &dir, &a.name, "on") else {
-                println!("the sandbox can't be enforced on this system");
+                skip("sandbox", "the sandbox can't be enforced on this system");
                 return;
             };
             let allowed = a.net && *network;

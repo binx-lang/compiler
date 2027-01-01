@@ -1,6 +1,9 @@
 //! `process.share_cores(4)`: a process and the ones it starts use at most 4
 //! cores, and `"processes": {"cores": 4}` in binx.json: the whole program.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -102,6 +105,7 @@ fn stopped_while_waiting_for_a_place() {
 fn fewer_cores_take_longer() {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     if cores < 4 {
+        skip("4-cores", "needs 4 cores");
         return;
     }
     let d = dir("speed");

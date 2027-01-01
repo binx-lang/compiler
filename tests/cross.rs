@@ -6,6 +6,9 @@
 //! BINX_TEST_KITS names a folder holding them and their SHA256SUMS: the
 //! programs built are then run on Linux with Docker, when it's there.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -221,7 +224,7 @@ fn answers_the_question_in_a_terminal() {
         .output()
         .is_ok_and(|o| o.status.success())
     {
-        eprintln!("skipped: needs python3");
+        skip("python3", "needs python3");
         return;
     }
     let d = temp("terminal");
@@ -398,7 +401,10 @@ fn refuses_a_download_that_doesnt_match() {
 #[test]
 fn builds_and_runs_on_linux() {
     let Some(kits) = std::env::var_os("BINX_TEST_KITS").map(PathBuf::from) else {
-        eprintln!("skipped: set BINX_TEST_KITS to a folder of kits (kits/build.sh)");
+        skip(
+            "kits",
+            "set BINX_TEST_KITS to a folder of kits (kits/build.sh)",
+        );
         return;
     };
     let d = temp("real");

@@ -6,6 +6,9 @@
 //! signatures give; and runtime/p256 against fiat-crypto and mbedTLS
 //! (tests/p256/compare.c). Compiled with LLVM and with BinX's own code generator.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -435,7 +438,7 @@ d of another key: crypto.p256_from_jwk: \"d\" doesn't match \"x\" and \"y\"
 #[test]
 fn agrees_with_openssl() {
     if !openssl_here() {
-        eprintln!("skipped: no openssl here");
+        skip("openssl", "no openssl here");
         return;
     }
     let dir = temp("openssl");

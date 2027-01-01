@@ -1,6 +1,9 @@
 //! Unix sockets (net.listen_unix, net.connect_unix, http.over_unix and
 //! http.serve_unix): what they do, who may use one, and the files they leave.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -546,6 +549,7 @@ fn the_sandbox_allows_none() {
         r#"{"name": "a", "sandbox": {"network": true, "write": ["."], "unsupported": "warn"}}"#,
     );
     if said.contains("unsupported") || said.contains("can't enforce") {
+        skip("sandbox", "the sandbox can't be enforced here");
         return;
     }
     assert!(

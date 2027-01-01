@@ -1,0 +1,52 @@
+// Tables that are gone, and claims that end, give their memory back.
+import process
+import shared
+
+fn grows(name: String, f: fn(Int)) {
+  // the first round fills what is kept for later
+  for i in 0..300 { f(i) }
+  let before = process.stats().memory
+  for i in 0..3_000 { f(i) }
+  let more = (process.stats().memory - before) / 1_048_576
+  print("{name}: {if more < 20 { "gives it back" } else { "keeps it" }}")
+}
+
+// 20 KB each
+fn big(i: Int) -> String { "{i % 10}".repeat(20_000) }
+
+fn written_over(i: Int) {
+  let t: shared.Table[Int, String] = shared.table()
+  for k in 0..3 { t.put(1, big(i + k)) }
+}
+
+fn removed(i: Int) {
+  let t: shared.Table[Int, String] = shared.table()
+  t.put(1, big(i))
+  t.forget(1)
+}
+
+fn never_asked(i: Int) {
+  let t: shared.Table[Int, String] = shared.table()
+  t.follow()
+  for k in 0..3 { t.put(1, big(i + k)) }
+}
+
+fn claims_forgotten(t: shared.Table[String, Int], i: Int) {
+  let key = "{i % 7}{big(i)}"
+  let _ = t.claim(key, process.current(), 60_000)
+  t.forget(key)
+}
+
+fn claims_left(i: Int) {
+  let t: shared.Table[String, Int] = shared.table()
+  let _ = t.claim(big(i), process.current(), 60_000)
+}
+
+fn main() {
+  grows("written over", written_over)
+  grows("removed", removed)
+  grows("left, never asked", never_asked)
+  grows("claims in a table that goes", claims_left)
+  let one: shared.Table[String, Int] = shared.table()
+  grows("claims forgotten", fn(i) { claims_forgotten(one, i) })
+}

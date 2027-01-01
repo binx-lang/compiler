@@ -2,6 +2,9 @@
 //! itself never leaves half a file of yours behind. A full disk is played by
 //! the limit on the size of a file (`ulimit -f`), with its signal ignored.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -335,7 +338,7 @@ fn closes(d: &Path) -> bool {
 fn a_file_in_a_closed_folder() {
     let d = temp("shut");
     if !closes(&d) {
-        eprintln!("skipped: this user can write anywhere");
+        skip("root", "this user can write anywhere");
         return;
     }
     fs::write(d.join("shut/t.bx"), "fn main() {\nprint(1)\n}\n").unwrap();

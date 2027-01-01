@@ -4,8 +4,11 @@
 //! after 800,000 of them.) Stopped processes must release everything too,
 //! and a stop racing with channel traffic must never hang. The program's
 //! peak memory is read with wait4.
+mod skip;
+
 mod ports;
 use ports::free_port;
+use skip::skip;
 
 use std::fs;
 use std::process::Command;
@@ -409,7 +412,9 @@ fn main() {
 fn waiting_work_finds_a_free_core() {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     if cores < 3 {
-        return; // no core is free: something else always runs
+        // No core is free: something else always runs.
+        skip("3-cores", "needs 3 cores");
+        return;
     }
     let exe = build(
         "free_core",

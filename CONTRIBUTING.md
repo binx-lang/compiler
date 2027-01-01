@@ -2,7 +2,7 @@
 
 Thank you for helping. The rules are short, and they're the same ones PHP, Rust and Go use:
 
-1. **Every change comes with a test.** A new feature gets tests that show it working, including its error cases. A bug fix gets a test that fails without the fix.
+1. **Every change comes with a test.** A new feature gets tests that show it working, including its error cases. A bug fix gets a test that fails without the fix. A test that needs something the computer may not have (`openssl`, four cores) says so with `skip("openssl", "why")` (`tests/skip/mod.rs`); on GitHub only what `BINX_MAY_SKIP` lists may be missing.
 2. **Every existing test must still pass.** Run the whole suite before you open a pull request:
 
    ```sh
