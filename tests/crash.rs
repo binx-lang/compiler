@@ -103,3 +103,18 @@ fn a_like_c_crash_names_the_likely_cause() {
         "{err}"
     );
 }
+
+/// An index outside a list in such a build isn't a mistake of C code: the
+/// message said that BinX code can't cause it.
+#[test]
+fn an_unchecked_crash_names_the_likely_cause() {
+    let (err, code) = crash_message(&["--unchecked"], "BUS");
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains(
+            "crash: the program touched memory it doesn't own (some of its code is unchecked)"
+        ) && err.contains("build it without --unchecked")
+            && !err.contains("BinX code can't cause this"),
+        "{err}"
+    );
+}

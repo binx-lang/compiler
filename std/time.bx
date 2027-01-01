@@ -56,13 +56,31 @@ type Time {
     apart(b.ns, self.ns)
   }
 
-  // The local date and time of `t`, in ns since 1970 as if in UTC.
-  private fn local_ns(self) -> Int {
-    self.ns + self.offset * 1000000000
+  // How far the local clock is past a multiple of `part` nanoseconds. Each
+  // piece by itself: their sum may not fit at the ends of what a Time can hold.
+  private fn clock_past(self, part: Int) -> Int {
+    let a = floor_mod(self.ns, part)
+    let b = floor_mod(self.offset * 1000000000, part)
+    a >= part - b ? a - (part - b) : a + b
   }
 
-  // The same in whole seconds, which fits at the very ends of what a Time
-  // can hold too.
+  // This moment, `secs` seconds and `ns` nanoseconds later.
+  private fn later(self, secs: Int, ns: Int) -> Time {
+    // Far from the ends, as nearly always: nothing here can overflow.
+    if self.ns > -4_000_000_000_000_000_000 and self.ns < 4_000_000_000_000_000_000 and secs > -4_000_000_000 and secs < 4_000_000_000 and ns > -1_000_000_000_000_000_000 and ns < 1_000_000_000_000_000_000 {
+      return moment(self.ns + secs * 1000000000 + ns, self)
+    }
+    var s = floor_div(self.ns, 1000000000) + secs + floor_div(ns, 1000000000)
+    var frac = floor_mod(self.ns, 1000000000) + floor_mod(ns, 1000000000)
+    if frac >= 1000000000 {
+      s += 1
+      frac -= 1000000000
+    }
+    moment(held_ns(s, frac), self)
+  }
+
+  // The local date and time of `t`, in whole seconds since 1970 as if in UTC.
+  // (In nanoseconds it wouldn't fit at the very ends of what a Time can hold.)
   private fn local_secs(self) -> Int {
     floor_div(self.ns, 1000000000) + self.offset
   }
@@ -117,23 +135,28 @@ type Time {
   // Plus a Duration: exact time, so across a daylight saving change the clock
   // shows one hour more or less than you might expect (use add_days for days).
   fn add(self, d: Duration) -> Time {
-    moment(self.ns + d.ns, self)
+    // Far from the ends, as nearly always: the sum can't overflow.
+    if self.ns > -4_000_000_000_000_000_000 and self.ns < 4_000_000_000_000_000_000 and d.ns > -4_000_000_000_000_000_000 and d.ns < 4_000_000_000_000_000_000 {
+      return moment(self.ns + d.ns, self)
+    }
+    self.later(0, d.ns)
   }
 
   fn subtract(self, d: Duration) -> Time {
-    moment(self.ns - d.ns, self)
+    // (In two parts: the longest Duration back has no positive twin.)
+    self.later(0 - floor_div(d.ns, 1000000000), 0 - floor_mod(d.ns, 1000000000))
   }
 
   fn add_seconds(self, n: Int) -> Time {
-    moment(self.ns + n * 1000000000, self)
+    self.later(n, 0)
   }
 
   fn add_minutes(self, n: Int) -> Time {
-    moment(self.ns + n * 60000000000, self)
+    self.later(n * 60, 0)
   }
 
   fn add_hours(self, n: Int) -> Time {
-    moment(self.ns + n * 3600000000000, self)
+    self.later(n * 3600, 0)
   }
 
   // Calendar days: the same time of day `n` days later, even across a daylight
@@ -181,14 +204,14 @@ type Time {
   // The first moment of the day `n` days after `t`'s.
   private fn start_of_day_after(self, n: Int) -> Time {
     let day = self.local_day()
-    when_clocks_read((day + n) * 86400000000000, self)[0]
+    when_clocks_read((day + n) * 86400, 0, self)[0]
   }
 
-  // The last nanosecond before clocks read `local` (see from_local) for the
-  // first time after `t`.
+  // The last nanosecond before clocks read `local` (in seconds: see
+  // when_clocks_read) for the first time after `t`.
   private fn last_before(self, local: Int) -> Time {
     var end = self
-    for m in when_clocks_read(local, self) {
+    for m in when_clocks_read(local, 0, self) {
       end = moment(m.ns - 1, self)
       if m.ns > self.ns {
         break
@@ -200,7 +223,7 @@ type Time {
   // The first moment of the month.
   fn start_of_month(self) -> Time {
     let d = self.local_day()
-    when_clocks_read(civil_ns(year_of_days(d), month_of_days(d), 1, 0, 0, 0), self)[0]
+    when_clocks_read(civil_secs(year_of_days(d), month_of_days(d), 1, 0, 0, 0), 0, self)[0]
   }
 
   // Rounded down to a multiple of `d` of the local clock: `t.truncate(time.minutes(15))`.
@@ -209,17 +232,22 @@ type Time {
     if d.ns <= 0 {
       return self
     }
-    let local = self.local_ns()
-    let past = floor_mod(local, d.ns)
+    let past = self.clock_past(d.ns)
     if d.ns < 86400000000000 {
-      let start = moment(self.ns - past, self)
+      let start = self.later(0, 0 - past)
       if start.offset == self.offset {
         return start
       }
     }
 
     // Whole days, or the clocks changed on the way back.
-    when_clocks_read(local - past, self)[0]
+    var secs = self.local_secs() - past / 1000000000
+    var frac = floor_mod(self.ns, 1000000000) - past % 1000000000
+    if frac < 0 {
+      secs -= 1
+      frac += 1000000000
+    }
+    when_clocks_read(secs, frac, self)[0]
   }
 
   // Whole seconds since 1970-01-01 UTC.
@@ -265,8 +293,7 @@ type Time {
 
   // 1 is Monday, 7 is Sunday (ISO 8601, PHP's "N").
   fn weekday(self) -> Int {
-    // 1970-01-01 was a Thursday.
-    floor_mod(self.local_day() + 3, 7) + 1
+    weekday_of_days(self.local_day())
   }
 
   // 1 for January 1st, up to 366.
@@ -373,7 +400,7 @@ type Time {
   // The last nanosecond of the day: 23:59:59.999999999.
   fn end_of_day(self) -> Time {
     let day = self.local_day()
-    self.last_before((day + 1) * 86400000000000)
+    self.last_before((day + 1) * 86400)
   }
 
   // In an hour that happens twice, the one `t` is in.
@@ -382,8 +409,8 @@ type Time {
   }
 
   fn end_of_hour(self) -> Time {
-    let left = 3600000000000 - floor_mod(self.local_ns(), 3600000000000)
-    let end = moment(self.ns + left - 1, self)
+    let left = 3600000000000 - self.clock_past(3600000000000)
+    let end = self.later(0, left - 1)
     match self.zone {
       some(z) -> if end.offset != self.offset {
         // The clocks change before the hour is over: it ends there.
@@ -403,19 +430,19 @@ type Time {
   // Sunday at 23:59:59.999999999.
   fn end_of_week(self) -> Time {
     let day = self.local_day()
-    self.last_before((day + 8 - self.weekday()) * 86400000000000)
+    self.last_before((day + 8 - self.weekday()) * 86400)
   }
 
   fn end_of_month(self) -> Time {
-    self.last_before(civil_ns(self.year(), self.month() + 1, 1, 0, 0, 0))
+    self.last_before(civil_secs(self.year(), self.month() + 1, 1, 0, 0, 0))
   }
 
   fn start_of_year(self) -> Time {
-    when_clocks_read(civil_ns(self.year(), 1, 1, 0, 0, 0), self)[0]
+    when_clocks_read(civil_secs(self.year(), 1, 1, 0, 0, 0), 0, self)[0]
   }
 
   fn end_of_year(self) -> Time {
-    self.last_before(civil_ns(self.year() + 1, 1, 1, 0, 0, 0))
+    self.last_before(civil_secs(self.year() + 1, 1, 1, 0, 0, 0))
   }
 
   // 1 to 31: how many days the month of `t` has.
@@ -431,23 +458,38 @@ type Time {
   // weekend the first weekday counts as one (Saturday plus one is Monday), as
   // Carbon's addWeekdays. The time of day stays.
   fn add_weekdays(self, n: Int) -> Time {
-    var r = self
+    if n == 0 {
+      return self
+    }
     var left = if n < 0 { 0 - n } else { n }
     let step = if n < 0 { -1 } else { 1 }
+
+    // Counted on the calendar, and put on the clock once at the end: a zone
+    // may have skipped a whole day (Samoa had no 30 December 2011).
+    let day = self.local_day()
+    var moved = 0
+
     // Off a weekend first: five weekdays are then exactly a week.
-    while left > 0 and r.is_weekend() {
-      r = r.add_days(step)
-      if r.is_weekday() {
-        left = left - 1
+    while left > 0 and weekday_of_days(day + moved) >= 6 {
+      moved += step
+      if weekday_of_days(day + moved) <= 5 {
+        left -= 1
       }
     }
-    r = r.add_days(step * (left / 5) * 7)
+    moved += step * (left / 5) * 7
     left = left % 5
     while left > 0 {
-      r = r.add_days(step)
-      if r.is_weekday() {
-        left = left - 1
+      moved += step
+      if weekday_of_days(day + moved) <= 5 {
+        left -= 1
       }
+    }
+    var r = self.add_days(moved)
+
+    // The day it came to was the skipped one, and the next is a weekend.
+    while r.is_weekend() {
+      moved += step
+      r = self.add_days(moved)
     }
     r
   }
@@ -719,12 +761,12 @@ type Zone {
   // The first moment of a day in a zone: `montreal.date_in(2026, 12, 17)`.
   // Midnight, or 1:00 when the clocks go forward over it.
   fn date_in(self, year: Int, month: Int, day: Int) -> Time {
-    when_clocks_read(civil_ns(year, month, day, 0, 0, 0), Time(0, 0, self))[0]
+    when_clocks_read(civil_secs(year, month, day, 0, 0, 0), 0, Time(0, 0, self))[0]
   }
 
   // A local date and time in a zone: `montreal.date_time_in(2026, 12, 17, 9, 30, 0)`.
   fn date_time_in(self, year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Time {
-    from_local(civil_ns(year, month, day, hour, minute, second), Time(0, 0, self))
+    local_at(civil_secs(year, month, day, hour, minute, second), 0, Time(0, 0, self))
   }
 
   // The same for numbers that came from outside: Invalid when there's no such
@@ -943,20 +985,13 @@ private fn offset_when(z: Zone, local: Int) -> Int {
   z.offset_at(local - after) == after ? after : before
 }
 
-// The moment whose local date and time (in ns since 1970, as if in UTC) is
-// `local`, as `like` sees it.
-private fn from_local(local: Int, like: Time) -> Time {
-  match like.zone {
-    some(z) -> {
-      let ns = local - offset_when(z, floor_div(local, 1000000000)) * 1000000000
-      Time(ns, z.offset_at(floor_div(ns, 1000000000)), z)
-    }
-    none -> Time(local - like.offset * 1000000000, like.offset, none)
-  }
+// 1 for Monday to 7 for Sunday: the day `days` after 1970-01-01, a Thursday.
+private fn weekday_of_days(days: Int) -> Int {
+  floor_mod(days + 3, 7) + 1
 }
 
-// The same from whole seconds and nanoseconds, for a sum that may pass what
-// an Int of nanoseconds holds on its way, or for good.
+// The moment whose local date and time (in seconds since 1970, as if in UTC,
+// and nanoseconds) is `local` and `frac`, as `like` sees it.
 private fn local_at(local: Int, frac: Int, like: Time) -> Time {
   let off = match like.zone {
     some(z) -> offset_when(z, local)
@@ -964,33 +999,43 @@ private fn local_at(local: Int, frac: Int, like: Time) -> Time {
   }
   match ns_within(local - off, frac) {
     some(ns) -> moment(ns, like)
-    none -> {
-      let d = floor_div(local, 86400)
-      let date = "{year_of_days(d)}-{pad(month_of_days(d), 2)}-{pad(day_of_days(d), 2)}"
-      panic("{date} is outside the times BinX can hold (1677-09-21 to 2262-04-11)")
-    }
+    none -> panic(outside(local))
   }
 }
 
-// Every moment the clocks read `local` (see from_local), as `like` sees
+// What stops the program for a day that no Time can hold.
+private fn outside(secs: Int) -> String {
+  let d = floor_div(secs, 86400)
+  let date = "{year_of_days(d)}-{pad(month_of_days(d), 2)}-{pad(day_of_days(d), 2)}"
+  "{date} is outside the times BinX can hold (1677-09-21 to 2262-04-11)"
+}
+
+// ns_within, for a time that a calculation gave: stops when it's outside.
+private fn held_ns(secs: Int, frac: Int) -> Int {
+  match ns_within(secs, frac) {
+    some(ns) -> ns
+    none -> panic(outside(secs))
+  }
+}
+
+// Every moment the clocks read `secs` and `frac` (see local_at), as `like` sees
 // them, earliest first: one, or two when the clocks went back over it. When
 // they went forward over it, the moment they did: the first after it.
-private fn when_clocks_read(local: Int, like: Time) -> List[Time] {
+private fn when_clocks_read(secs: Int, frac: Int, like: Time) -> List[Time] {
   let z = match like.zone {
     some(z) -> z
-    none -> return [from_local(local, like)]
+    none -> return [local_at(secs, frac, like)]
   }
 
   // The offsets in use well before and well after it.
-  let secs = floor_div(local, 1000000000)
   let before = z.offset_at(secs - 86400)
   let after = z.offset_at(secs + 86400)
   var found: List[Time] = []
   if z.offset_at(secs - before) == before {
-    found.push(Time(local - before * 1000000000, before, z))
+    found.push(Time(held_ns(secs - before, frac), before, z))
   }
   if after != before and z.offset_at(secs - after) == after {
-    found.push(Time(local - after * 1000000000, after, z))
+    found.push(Time(held_ns(secs - after, frac), after, z))
   }
   if found.len() == 0 {
     found.push(moment(change_between(z, secs - after, secs - before) * 1000000000, like))
@@ -1668,6 +1713,9 @@ private fn parse_slowly(text: String) -> Time! {
   }
   var frac = 0
   if i < n and (s.byte(i) == 46 or s.byte(i) == 44) {
+    if i == 16 {
+      return Invalid("a fraction goes after the seconds: \"{text}\" (expected HH:MM:SS.fff)")
+    }
     i = i + 1
     var width = 0
     while i < n and s.byte(i) >= 48 and s.byte(i) <= 57 {
@@ -1714,7 +1762,8 @@ private fn parse_slowly(text: String) -> Time! {
 
 // Reads text written with a layout (the tokens of `format`):
 // `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`.
-// Read as UTC; missing parts are 1 (month, day) or 0.
+// Read as UTC, or at the offset that `Z` or `ZZ` reads; missing parts are 1
+// (month, day) or 0.
 fn parse_format(text: String, layout: String) -> Time! {
   var y = 1970
   var mo = 1
@@ -1724,6 +1773,8 @@ fn parse_format(text: String, layout: String) -> Time! {
   var sec = 0
   var frac = 0
   var pm = -1
+  var twelve = false
+  var offset = 0
   var i = 0
   var p = 0
   let n = layout.len()
@@ -1775,8 +1826,18 @@ fn parse_format(text: String, layout: String) -> Time! {
       p = p + 2
       continue
     }
-    if tok == "Z" {
+    if tok == "Z" or tok == "ZZ" {
+      match read_offset(text, p, tok == "Z") {
+        some(read) -> {
+          p = read[0]
+          offset = read[1]
+        }
+        none -> return mismatch(text, layout)
+      }
       continue
+    }
+    if tok == "z" {
+      return Invalid("a layout with `z` is only for writing: letters like EST name several zones. `Z` reads an offset, -05:00")
     }
     // Numeric tokens: an exact width when doubled, 1 or 2 digits when single.
     let width = if tok == "YYYY" {
@@ -1819,6 +1880,7 @@ fn parse_format(text: String, layout: String) -> Time! {
       d = v
     } else if k == 72 or k == 104 {
       h = v
+      twelve = k == 104
     } else if tok == "mm" {
       mi = v
     } else if tok == "ss" {
@@ -1834,6 +1896,10 @@ fn parse_format(text: String, layout: String) -> Time! {
   if p != text.len() {
     return mismatch(text, layout)
   }
+  // The 12-hour clock goes from 1 to 12, and "15:00 AM" is no time.
+  if twelve and (h < 1 or h > 12) or pm == 0 and h > 12 or pm == 1 and h == 0 {
+    return mismatch(text, layout)
+  }
   if pm == 1 and h < 12 {
     h = h + 12
   } else if pm == 0 and h == 12 {
@@ -1842,10 +1908,44 @@ fn parse_format(text: String, layout: String) -> Time! {
   if mo < 1 or mo > 12 or d < 1 or d > days_in_month(y, mo) or h > 23 or mi > 59 or sec > 60 {
     return mismatch(text, layout)
   }
-  match ns_within(civil_secs(y, mo, d, h, mi, sec), frac) {
-    some(ns) -> utc_moment(ns)
+  match ns_within(civil_secs(y, mo, d, h, mi, sec) - offset, frac) {
+    some(ns) -> Time(ns, offset, none)
     none -> out_of_range(text)
   }
+}
+
+// The offset that `s` has at `at`, as `format` writes it: "-05:00" (`-0500`
+// without `colon`), with seconds too in old times, or the letter Z. Gives where
+// it ends and the seconds.
+private fn read_offset(s: String, at: Int, colon: Bool) -> List[Int]? {
+  if at >= s.len() {
+    return none
+  }
+  let sign = s.byte(at)
+  if sign == 90 or sign == 122 {
+    return [at + 1, 0]
+  }
+  if sign != 43 and sign != 45 {
+    return none
+  }
+  let gap = if colon { 1 } else { 0 }
+  let h = number_at(s, at + 1, 2)
+  let m = number_at(s, at + 3 + gap, 2)
+  if h < 0 or h > 23 or m < 0 or m > 59 or colon and s.byte(at + 3) != 58 {
+    return none
+  }
+  var end = at + 5 + gap
+  var total = (h * 60 + m) * 60
+
+  // (`-0500` and a year right after it would read the same: only with colons.)
+  if colon and end < s.len() and s.byte(end) == 58 {
+    let more = number_at(s, end + 1, 2)
+    if more >= 0 and more <= 59 {
+      total += more
+      end += 3
+    }
+  }
+  [end, sign == 45 ? 0 - total : total]
 }
 
 private fn mismatch(text: String, layout: String) -> Time! {

@@ -130,7 +130,7 @@ static u256 divmod10(u256 a, unsigned *rem) {
 
 // ---------------------------------------------------------------- arithmetic
 
-// a and b with a common scale (the larger); 0 if that needs 38+ digits.
+// a and b with a common scale (the larger); 0 if that needs more than 38 digits.
 static int align(const BxDec *a, const BxDec *b, i128 *ca, i128 *cb, int64_t *scale) {
     init_pow10();
     int64_t s = scale_of(a) > scale_of(b) ? scale_of(a) : scale_of(b);
@@ -142,12 +142,27 @@ static int align(const BxDec *a, const BxDec *b, i128 *ca, i128 *cb, int64_t *sc
     return 1;
 }
 
+// a + b, or a - b, when one of them needs more than 38 digits at the common
+// scale: the result may still fit (1 - 0.333...3 does). In 256 bits; NULL when
+// it doesn't.
+static void *wide_sum(const BxDec *a, const BxDec *b, int minus) {
+    int64_t s = scale_of(a) > scale_of(b) ? scale_of(a) : scale_of(b);
+    i128 x = coef(a), y = coef(b);
+    int nx = x < 0, ny = (y < 0) != minus;
+    if (nx == ny) return NULL; // further from zero than the one that doesn't fit
+    u256 mx = mul128(mag(x), POW10[s - scale_of(a)]), my = mul128(mag(y), POW10[s - scale_of(b)]);
+    int c = cmp256(mx, my);
+    u256 r = c >= 0 ? sub256(mx, my) : sub256(my, mx);
+    if (r.hi || r.lo >= LIMIT) return NULL;
+    return mk(with_sign(r.lo, c >= 0 ? nx : ny), s);
+}
+
 void *bx_dec_add(const BxDec *a, const BxDec *b) {
     if (is_inline(a) & is_inline(b) && ((uintptr_t)a & 127) == ((uintptr_t)b & 127)) // same scale
         return mk((i128)inline_coef(a) + inline_coef(b), scale_of(a));
     i128 x, y;
     int64_t s;
-    if (!align(a, b, &x, &y, &s)) return NULL;
+    if (!align(a, b, &x, &y, &s)) return wide_sum(a, b, 0);
     i128 r = x + y; // |x|, |y| < 10^38: no i128 overflow (< 2 * 10^38 < 2^127)
     if (mag(r) >= LIMIT) return NULL;
     return mk(r, s);
@@ -158,7 +173,7 @@ void *bx_dec_sub(const BxDec *a, const BxDec *b) {
         return mk((i128)inline_coef(a) - inline_coef(b), scale_of(a));
     i128 x, y;
     int64_t s;
-    if (!align(a, b, &x, &y, &s)) return NULL;
+    if (!align(a, b, &x, &y, &s)) return wide_sum(a, b, 1);
     i128 r = x - y;
     if (mag(r) >= LIMIT) return NULL;
     return mk(r, s);
@@ -475,6 +490,12 @@ static int64_t out_of(void *r, BxDecV *out) {
     out->s = scale_of(r);
     if (!is_inline(r)) bx_free(r);
     return 1;
+}
+
+int64_t bx_dec_sum_v(i128 a, int64_t sa, i128 b, int64_t sb, int64_t minus, BxDecV *out) {
+    BxDecTmp x, y;
+    const BxDec *l = tmp(&x, a, sa), *r = tmp(&y, b, sb);
+    return out_of(minus ? bx_dec_sub(l, r) : bx_dec_add(l, r), out);
 }
 
 int64_t bx_dec_mul_v(i128 a, int64_t sa, i128 b, int64_t sb, BxDecV *out) {

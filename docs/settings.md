@@ -87,7 +87,9 @@ Three rules hold for all of them:
 | `behaviour` | What happens when the program does something `binx.behaviour` doesn't list (a file next to `binx.json`, written by `binx test --record`) | `"warn"`, `"refuse"` (it fails), `"off"` | `"warn"`; without the file, nothing | [The behaviour list](security-guide.md#9-hold-it-to-what-it-does) |
 | `permissions` | What each package may reach: the network, files, environment variables, other programs, C code. A package reaching more, or one the list doesn't name, is a build error at its `import` line | `{"postgres": ["network"], "money": []}`; kinds `"network"`, `"files"`, `"environment"`, `"programs"`, `"c"` | none: packages may reach nothing (`binx add` and `binx allow` write the list, `binx check --permissions` shows what each uses) | [Permissions](packages.md#permissions-what-a-package-can-reach) |
 
-Sizes are written as text: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
+Sizes are written as text with their unit: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
+
+A name that BinX doesn't know stops the build, so that `"sanbox"` never leaves a program without its sandbox. These say something to a reader only, and BinX skips them: `"//"` (a note of your own), `$schema`, `authors`, `description`, `documentation`, `homepage`, `keywords`, `license`, `private`, `repository` and `version`.
 
 ### Profiles
 

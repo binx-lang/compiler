@@ -2087,7 +2087,15 @@ impl Vm {
             Some(Native::Math(name)) if name.starts_with("bx_math_float") => {
                 let r = match (name.as_str(), args.first()) {
                     ("bx_math_float_bits", Some(V::Float(x))) => V::Int(x.to_bits() as i64),
-                    ("bx_math_float_from_bits", Some(V::Int(n))) => V::Float(f64::from_bits(*n as u64)),
+                    ("bx_math_float_from_bits", Some(V::Int(n))) => {
+                        // A signalling NaN becomes the ordinary one (float.c).
+                        let x = f64::from_bits(*n as u64);
+                        V::Float(if x.is_nan() {
+                            f64::from_bits(*n as u64 | 1 << 51)
+                        } else {
+                            x
+                        })
+                    }
                     ("bx_math_float32_bits", Some(V::Float(x))) => V::Int((*x as f32).to_bits() as i64),
                     ("bx_math_float32_from_bits", Some(V::Int(n))) => V::Float(f32::from_bits(*n as u32) as f64),
                     _ => unreachable!("math {name}"),

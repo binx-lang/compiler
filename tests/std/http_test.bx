@@ -3,6 +3,7 @@
 import fs
 import http
 import process
+import time
 
 // ================================================================ what was sent
 
@@ -199,4 +200,35 @@ fn test_the_last_of_two_fakes_answers() -> ! {
     assert_eq(http.get("http://example.qc.ca/")?.body, "new")
   }
   http.stop_faking()
+}
+
+// A file called `..` was dropped, as if nobody had sent it. (Names that aren't
+// UTF-8: tests/http_bodies.rs.)
+fn test_a_file_whose_name_is_odd() {
+  let wanted = {"..": "file", "photos/": "file", "docs/a.pdf": "a.pdf"}
+  for sent, kept in wanted {
+    let text = a_file("f", "laval").replace("a.bin", sent)
+    let up = sent_with_files(text + "--cut--").file("f") ?? panic("no file for {sent}")
+    assert_eq(up.name, kept)
+  }
+  // A field left empty has no name at all.
+  assert_eq(sent_with_files(a_file("f", "").replace("a.bin", "") + "--cut--").files("f").len(), 0)
+}
+
+// Every field was written again, one by one, to read one of them.
+fn test_one_field_of_a_big_form() {
+  let text = "a".repeat(16_000)
+  var sent: List[String] = []
+  for i in 0..900 {
+    sent.push(a_field("f{i}", text))
+  }
+  sent.push(a_field("city[]", "Laval") + a_field("city[]", "Gatineau") + "--cut--")
+  let req = sent_with_files(sent.join(""))
+  let began = time.now_ms()
+  for i in 0..5 {
+    assert_eq((req.form("f{i}").text() ?? "").len(), 16_000)
+  }
+  assert(time.now_ms() - began < 1_000, "{time.now_ms() - began} ms")
+  assert_eq(req.form("city").list(), ["Laval", "Gatineau"])
+  assert_eq(req.form("nobody").text() ?? "", "")
 }

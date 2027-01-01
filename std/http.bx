@@ -78,6 +78,8 @@ extern fn bx_http_least(which: Int) -> Int
 extern fn bx_http_has(sock: Int) -> Int
 extern fn bx_http_set_kept(which: Int, bytes: Int)
 extern fn bx_http_hold(sock: Int, which: Int, bytes: Int, whole: Int) -> Bool
+extern fn bx_http_rest(sock: Int, how: Int)
+extern fn bx_http_end_rests(door: Int, all: Bool)
 extern fn bx_http_gives(sock: Int) -> Bool
 extern fn bx_http_hold_answer(sock: Int, body: String) -> Bool
 extern fn bx_http_drop(sock: Int, which: Int, parts: Int)
@@ -259,7 +261,7 @@ type Request {
   fn form(self, name: String) -> url.Value {
     match self.content_type() {
       "application/x-www-form-urlencoded" -> url.value_in(self.body, name)
-      "multipart/form-data" -> url.value_in(text_fields(self), name)
+      "multipart/form-data" -> url.value_in(text_fields(self, name), name)
       _ -> url.value(name, none)
     }
   }
@@ -278,7 +280,7 @@ type Request {
   fn form_names(self) -> List[String] {
     match self.content_type() {
       "application/x-www-form-urlencoded" -> url.names_in(self.body)
-      "multipart/form-data" -> url.names_in(text_fields(self))
+      "multipart/form-data" -> url.names_in(text_fields(self, ""))
       _ -> []
     }
   }
@@ -294,7 +296,7 @@ type Request {
     }
     let kind = self.content_type()
     if kind == "multipart/form-data" {
-      return fill_from(text_fields(self), shape)
+      return fill_from(text_fields(self, ""), shape)
     }
     if kind == "application/x-www-form-urlencoded" or self.body == "" {
       return fill_from(self.body, shape)
@@ -1376,7 +1378,11 @@ private fn parts(req: Request) -> List[Part] {
         }
         let type_of = bx_http_header(head, "Content-Type") ?? ""
         let from = if head_end + 4 > end { end } else { head_end + 4 }
-        out.push(Part(name, is_file, base_name(file ?? ""), type_of, from, end))
+        // A file whose name has nothing to keep (`..`, `photos/`) is still a
+        // file: only a field left empty has no name at all.
+        let sent = file ?? ""
+        let kept = base_name(sent)
+        out.push(Part(name, is_file, kept == "" and sent != "" ? "file" : kept, type_of, from, end))
       }
       none -> {}
     }
@@ -1385,16 +1391,16 @@ private fn parts(req: Request) -> List[Part] {
   out
 }
 
-// The text fields of a form with files, as a query string.
-private fn text_fields(req: Request) -> String {
-  var out = ""
+// The text fields of a form with files, as a query string. `only` leaves out what
+// has another name ("": nothing), which may be megabytes.
+private fn text_fields(req: Request, only: String) -> String {
+  var out: List[String] = []
   for p in parts(req) {
-    if not p.is_file {
-      let value = url.encode(bx_http_bytes(req.body, p.from, p.end))
-      out = out + (out == "" ? "" : "&") + "{url.encode(p.name)}={value}"
+    if not p.is_file and (only == "" or p.name == only or p.name.starts_with("{only}[")) {
+      out.push("{url.encode(p.name)}={url.encode(bx_http_bytes(req.body, p.from, p.end))}")
     }
   }
-  out
+  out.join("&")
 }
 
 // A setting of a header's value: `name` in `form-data; name="photo"`.
@@ -1439,7 +1445,8 @@ private fn parameter(value: String, name: String) -> String? {
       }
     }
     if found {
-      return text.to_bytes().to_string() ?? ""
+      // (An old program sends `café.jpg` in another alphabet than UTF-8.)
+      return text.to_bytes().to_string_lossy()
     }
   }
   none
@@ -1458,7 +1465,7 @@ private fn base_name(path: String) -> String {
       out.push(c)
     }
   }
-  let name = out.to_bytes().to_string() ?? ""
+  let name = out.to_bytes().to_string_lossy()
   if name == "." or name == ".." { "" } else { name }
 }
 
@@ -1956,10 +1963,11 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
   if length > most_bytes() {
     return TooBig
   }
-  var buf = start
+  var got = Pieces()
+  got.add(start)
   var until = bx_http_limit(BODY)
   var came = 0
-  while buf.len() < head_end + length {
+  while got.size < head_end + length {
     bx_http_wait(sock, until)
     let more = read(conn)
     let late = bx_http_waited(sock)
@@ -1970,7 +1978,7 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
         if not bx_http_hold(sock, REQUESTS, 2 * chunk.len(), 2 * length) {
           return NoRoom
         }
-        buf = buf + chunk
+        got.add(chunk)
         came += chunk.len()
       }
     }
@@ -1979,7 +1987,38 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
       came = 0
     }
   }
+  let buf = got.whole()
   Whole(bx_http_bytes(buf, head_end, head_end + length), bx_http_bytes(buf, head_end + length, buf.len()))
+}
+
+/*
+  What came of a body so far. Joined two by two, as the small pieces pair up, and
+  all at the end: adding each piece to the whole would copy a big upload thousands
+  of times.
+*/
+private type Pieces {
+  size: Int = 0
+  list: List[String] = []
+
+  var fn add(self, piece: String) {
+    self.size += piece.len()
+    self.list.push(piece)
+    while self.list.len() > 1 {
+      let last = self.list.len() - 1
+      let before = self.list[last - 1].len()
+      // Each byte is copied a few times at most: pieces at least double. From
+      // 1 MB on they stay apart until the end.
+      if before > self.list[last].len() or before >= 1_048_576 {
+        return
+      }
+      self.list[last - 1] = self.list[last - 1] + self.list[last]
+      self.list.truncate(last)
+    }
+  }
+
+  fn whole(self) -> String {
+    self.list.len() == 1 ? self.list[0] : self.list.join("")
+  }
 }
 
 // A body in chunks (an upload whose size the client didn't know when it
@@ -1989,19 +2028,37 @@ private fn read_body(start: String, head_end: Int, meta: Int, conn: Int, sock: I
 private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> String?) -> Body {
   var buf = start
   var at = 0
-  var body = ""
+  var body = Pieces()
+  // How much of the chunk being read is still to come, and whether the line
+  // break after it is.
+  var left = 0
+  var ends = false
   var until = bx_http_limit(BODY)
   var came = 0
   while true {
-    let line = bx_http_chunk(buf, at)
+    if left > 0 and at < buf.len() {
+      let to = buf.len() - at < left ? buf.len() : at + left
+      body.add(bx_http_bytes(buf, at, to))
+      left -= to - at
+      at = to
+      ends = left == 0
+    }
+    if ends and buf.len() >= at + 2 {
+      if bx_http_bytes(buf, at, at + 2) != "\r\n" {
+        return Malformed
+      }
+      at += 2
+      ends = false
+    }
+
+    let line = left > 0 or ends ? -1 : bx_http_chunk(buf, at)
     if line == -2 {
       return Malformed
     }
-
     if line >= 0 {
       let size = line / 2048
       let data = at + line % 2048
-      if body.len() + size > most_bytes() {
+      if body.size + size > most_bytes() {
         return TooBig
       }
 
@@ -2009,22 +2066,19 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
         // The empty line that ends the trailer: right here, or after its
         // lines. One byte short of it may be there already.
         if bx_http_bytes(buf, data, data + 2) == "\r\n" {
-          return Whole(body, bx_http_bytes(buf, data + 2, buf.len()))
+          return Whole(body.whole(), bx_http_bytes(buf, data + 2, buf.len()))
         }
         let trailer = bx_http_bytes(buf, data, buf.len())
         let end = bx_http_head_end(trailer)
         if end >= 0 {
-          return Whole(body, bx_http_bytes(trailer, end, trailer.len()))
+          return Whole(body.whole(), bx_http_bytes(trailer, end, trailer.len()))
         }
         if trailer.len() > 65536 {
           return Malformed
         }
-      } else if buf.len() >= data + size + 2 {
-        if bx_http_bytes(buf, data + size, data + size + 2) != "\r\n" {
-          return Malformed
-        }
-        body = body + bx_http_bytes(buf, data, data + size)
-        at = data + size + 2
+      } else {
+        at = data
+        left = size
         continue
       }
     }
@@ -2041,7 +2095,7 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
       none -> return if bx_http_gives(sock) { NoRoom } else if late { Late } else { Cut }
       some(chunk) -> {
         // Twice: putting the body together takes that much for a moment.
-        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len(), 2 * (body.len() + buf.len() + chunk.len())) {
+        if not bx_http_hold(sock, REQUESTS, 2 * chunk.len(), 2 * (body.size + buf.len() + chunk.len())) {
           return NoRoom
         }
         buf = buf + chunk
@@ -2156,8 +2210,9 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
       none -> break
     }
   }
-  bx_door_shut(door)
   server.close_listener()
+  // Whoever is between two requests has all its answers: it closes now.
+  bx_http_end_rests(door, false)
   let seconds = match shutdown {
     Graceful(s) -> s
     Immediate -> 0
@@ -2166,6 +2221,10 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   while bx_http_busy_count() > 0 and time.now_ms() < deadline {
     time.sleep(10)
   }
+  // And now everybody who still waits to ask: what answers them may be closed by
+  // the code after this.
+  bx_http_end_rests(door, true)
+  bx_door_shut(door)
   bx_net_close(signals)
 }
 
@@ -2387,7 +2446,12 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         until = bx_http_limit(if begun { HEAD } else { IDLE })
       }
       bx_http_wait(sock, until)
+      bx_http_rest(sock, begun ? 2 : 1)
+      if not begun and bx_http_draining() {
+        break
+      }
       let more = read(conn)
+      bx_http_rest(sock, 0)
       let late = bx_http_waited(sock)
       match more {
         none -> {

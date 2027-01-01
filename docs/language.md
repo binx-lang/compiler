@@ -846,7 +846,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 | `x.floor()` / `x.ceil()` / `x.trunc()` | `Float`: down, up, toward zero | `(-7.5).floor()` is `-8.0` |
 | `x.abs()` | `Float` | |
 | `x.sqrt()` | `Float`; `NaN` for negative numbers | |
-| `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored | |
+| `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored. Of `0.0` and `-0.0`, which are equal, either may come | |
 | `x.multiply_add(y, z)` | `Float`: `x * y + z`, rounded once at the end instead of twice. See [below](#multiplying-and-adding-in-one-step) | `0.1.multiply_add(10, -1)` is `5.551115123125783e-17`: what 0.1 really is, times 10, less 1 |
 | `x.is_nan()` | `Bool` | |
 | `x.fixed(n)` | `String` with `n` decimals (0 to 30), rounded half to even | `0.125.fixed(2)` is `"0.12"` |
@@ -891,7 +891,7 @@ print("total: {subtotal + gst + qst}")         // total: 68.65
 **Precision.** A Decimal has at most 38 digits in total, and at most 38 after the point.
 
 - `+`, `-` and `*` are always exact. `1.10 + 2.205` is `3.305`.
-- `/` is exact when the answer ends: `10 / 4` is `2.5`. Otherwise it keeps 38 significant digits, rounded half to even: `1 / 3` is `0.33333333333333333333333333333333333333`.
+- `/` is exact when the answer ends: `10 / 4` is `2.5`. Otherwise it keeps as many digits as fit, rounded half to even: 38 digits in total and at most 38 after the point. `1 / 3` is `0.33333333333333333333333333333333333333`, and `1 / 30`, whose first digit after the point is a 0, has 37 digits.
 - A result that doesn't fit is never shortened silently. The program stops with "Decimal overflow" at that line, in every build mode, as integer overflow does. Dividing by zero stops it too.
 
 **The scale is kept.** `19.90` prints as `19.90`, `price * 3` as `59.70`, and JSON writes `19.90`. Comparisons ignore trailing zeros: `1.50 == 1.5` is `true`.
@@ -908,7 +908,7 @@ print("total: {subtotal + gst + qst}")         // total: 68.65
 | `d.to_float()` | `Float`, the nearest one |
 | `d.to_int()` | `Int?`, toward zero; `none` if it's out of range |
 | `n.to_decimal()` | From an `Int`, exactly |
-| `x.to_decimal()` | `Decimal?` from a `Float`: the shortest text of the Float (`0.1` gives `0.1`); `none` for `NaN` or infinity |
+| `x.to_decimal()` | `Decimal?` from a `Float`: the shortest text of the Float (`0.1` gives `0.1`); `none` for `NaN`, infinity and what a Decimal can't hold (`1e300`, `1e-40`) |
 | `s.to_decimal()` | `Decimal?` from a `String`: `"1234.50"`, `"-3"`, `"1.5e3"`; `none` otherwise |
 
 `%` doesn't work on Decimals: use `x - (x / y).trunc(0) * y`.

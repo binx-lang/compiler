@@ -318,6 +318,17 @@ pub fn generate(
         ".globl _bx_opt_like_c\n_bx_opt_like_c:\n    .quad {}",
         like_c as u8
     );
+    // Some of the code doesn't check its indexes (`--unchecked`, or
+    // `@unchecked` on a function): what a crash says depends on it.
+    let no_bounds = prog.funcs.iter().any(|f| {
+        let std = g.std_modules.iter().any(|m| *m == f.module);
+        !f.keeps_check("bounds", unchecked, std)
+    });
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_no_bounds\n_bx_opt_no_bounds:\n    .quad {}",
+        no_bounds as u8
+    );
     // What `binx top` connects to (runtime/sched.c, "binx top").
     let _ = writeln!(
         data,

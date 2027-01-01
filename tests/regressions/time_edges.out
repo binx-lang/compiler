@@ -1,0 +1,32 @@
+Thu 2011-12-29 12:00
+Thu 2011-12-29 12:00
+Sat 2011-12-31 12:00
+Mon 2012-01-02 12:00
+Tue 2012-01-03 12:00
+Mon 2012-01-09 12:00
+Mon 2012-01-02
+2262-04-12T13:00:00+14:00 2262-04-12T00:00:00+14:00
+2262-04-12T13:30:00+14:00 2262-04-12T00:00:00+14:00
+1677-09-20T13:59:59.999999999-11:00 1677-09-20T23:59:59.999999999-11:00
+a fraction goes after the seconds: "2026-12-17T14:30.45" (expected HH:MM:SS.fff)
+a fraction goes after the seconds: "2026-12-17T14:30,5Z" (expected HH:MM:SS.fff)
+2026-12-17T14:30:45.5: 2026-12-17T14:30:45.5Z
+2026-12-17 09:30 -05:00: 2026-12-17T09:30:00-05:00
+2026-12-17 09:30 -0500: 2026-12-17T09:30:00-05:00
+-0500 2026: 2026-01-01T00:00:00-05:00
+2026-12-17 09:30Z: 2026-12-17T09:30:00Z
+1850-01-01 00:00 -05:17:32: 1850-01-01T00:00:00-05:17:32
+"2026-12-17 09:30" doesn't match the layout "YYYY-MM-DD HH:mmZ"
+"2026-12-17 09:30-0500" doesn't match the layout "YYYY-MM-DD HH:mmZ"
+"2026-12-17 09:30-05:0" doesn't match the layout "YYYY-MM-DD HH:mmZ"
+"2026-12-17 09:30-25:00" doesn't match the layout "YYYY-MM-DD HH:mmZ"
+"2026-12-17 09:30+" doesn't match the layout "YYYY-MM-DD HH:mmZ"
+a layout with `z` is only for writing: letters like EST name several zones. `Z` reads an offset, -05:00
+"15:00 AM" doesn't match the layout "hh:mm A"
+"00:30 PM" doesn't match the layout "hh:mm A"
+"23:00 PM" doesn't match the layout "hh:mm A"
+12:30 AM: 1970-01-01T00:30:00Z
+12:30 PM: 1970-01-01T12:30:00Z
+01:05 PM: 1970-01-01T13:05:00Z
+"15:00 AM" doesn't match the layout "HH:mm A"
+15:00 PM: 1970-01-01T15:00:00Z

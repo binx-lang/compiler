@@ -494,7 +494,7 @@ Methods: `n.to_float()` (exact up to 2^53, otherwise the nearest `Float`) and `n
 
 A `Float` is written as text (by `print`, in `"{x}"`, by `dump`) as the shortest decimal that reads back as the same number. It is positional when 1e-4 <= |x| < 1e16 (and for zero), always with at least one digit after the point (`2.0`, `1000000000000000.0`), and scientific otherwise (`1e16`, `1e-5`, `1.5e-7`). The special values are written `NaN`, `inf` and `-inf`; negative zero is `-0.0`.
 
-Conversions: `x.to_int()` is `Int?`, truncating toward zero, `none` for `NaN`, infinities and values outside the `Int` range. `x.to_decimal()` is `Decimal?`, from the shortest text of `x`, `none` for `NaN` and infinities. Other methods (`round`, `floor`, `ceil`, `trunc`, `abs`, `sqrt`, `min`, `max`, `is_nan`, `fixed`) are listed in the standard-library part. `round` rounds halves away from zero; `fixed(n)` rounds half to even.
+Conversions: `x.to_int()` is `Int?`, truncating toward zero, `none` for `NaN`, infinities and values outside the `Int` range. `x.to_decimal()` is `Decimal?`, from the shortest text of `x`, `none` for `NaN`, infinities and values that a `Decimal` can't hold. Other methods (`round`, `floor`, `ceil`, `trunc`, `abs`, `sqrt`, `min`, `max`, `is_nan`, `fixed`) are listed in the standard-library part. `round` rounds halves away from zero; `fixed(n)` rounds half to even.
 
 ```binx
 fn main() {
@@ -519,8 +519,8 @@ fn main() {
 A `Decimal` is an exact decimal number: a coefficient `c` with |c| < 10^38 (at most 38 digits) and a scale `s` from 0 to 38 (digits after the point). Its value is c × 10^-s. Values are immutable.
 
 - **Literals.** A number literal becomes a `Decimal` only where a `Decimal` is expected (2.1). `let x = 19.99` alone is a `Float`. The literal's scale is the number of digits written after the point: `19.90` has scale 2.
-- `+` and `-` are exact; the result's scale is the larger of the two scales. `*` is exact; the result's scale is the sum of the scales.
-- `/` gives the exact quotient when it has at most 38 significant digits, with the smallest scale that represents it exactly (`10 / 4` is `2.5`). Otherwise it keeps 38 significant digits, rounded half to even (`2 / 3` is `0.66666666666666666666666666666666666667`).
+- `+` and `-` are exact; the result's scale is the larger of the two scales. `*` is exact; the result's scale is the sum of the scales, less the zeros at its end that must go for the result to fit.
+- `/` gives the exact quotient when it has at most 38 significant digits, with the smallest scale that represents it exactly (`10 / 4` is `2.5`). Otherwise it keeps as many digits as fit, at most 38 in total and at most 38 after the point, rounded half to even (`2 / 3` is `0.66666666666666666666666666666666666667`).
 - A result whose coefficient would need more than 38 digits, or whose scale would exceed 38, **panics** with `Decimal overflow`. This is never turned off by any setting.
 - Division by zero panics with `division by zero`.
 - `%` is not defined on `Decimal` (compile error).

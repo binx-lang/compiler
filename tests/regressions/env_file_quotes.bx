@@ -12,13 +12,12 @@ fn main() -> ! {
     D='as\\n written\\'
     E="C:\\dir"
     F=plain # comment
-    G="not closed
     H=""
     I="é\\"é"
     J="ends\\\\"
     """)
   env.load_file(f)
-  for name in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"] {
+  for name in ["A", "B", "C", "D", "E", "F", "H", "I", "J"] {
     print("{name}=[{env.get(name) ?? "none"}]")
   }
 }

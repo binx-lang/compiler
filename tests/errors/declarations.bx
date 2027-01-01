@@ -530,3 +530,17 @@ fn main() {
   }
   print(A)
 }
+
+// case: there's no constant or case `Lo` here
+enum Level {
+  Low
+  High
+}
+
+type Order {
+  level: Level = Lo
+}
+
+fn main() {
+  print(Order().level == High)
+}

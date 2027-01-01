@@ -174,7 +174,7 @@ fn main() {
   process.limit_memory("64mb")
   process.limit_memory("128M")
   process.limit_memory("2 GB")
-  process.limit_memory("1048576")
+  process.limit_memory("1048576 B")
   print("ok")
   process.limit_memory("64 MiB")
 }
@@ -184,6 +184,17 @@ fn main() {
         assert!(
             err(&o).contains("\"64 MiB\" is not a memory size: write a number and B, KB, MB or GB, e.g. \"64 MB\""),
             "{}",
+            err(&o)
+        );
+    }
+    // Without one, it was that many bytes.
+    let src =
+        "import process\n\nfn main() {\n  process.limit_memory(\"256\")\n  print(\"limited\")\n}\n";
+    for o in runs("no_unit", src) {
+        assert!(
+            err(&o).contains("\"256\" is not a memory size") && out(&o).is_empty(),
+            "{}{}",
+            out(&o),
             err(&o)
         );
     }
@@ -499,7 +510,7 @@ fn binx_json_process_settings_are_checked() {
         assert!(err(&built).contains(expected), "{name}: {}", err(&built));
     }
     // Sizes are written like process.limit_memory's.
-    for ok in ["512 KB", "64mb", "2G", "1048576"] {
+    for ok in ["512 KB", "64mb", "2G", "1048576 B"] {
         let (_, built) = project(
             "sizes",
             &format!(r#"{{"name": "app", "version": "0.1.0", "processes": {{"memory": "{ok}"}}}}"#),

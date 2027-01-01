@@ -1,0 +1,59 @@
+// native
+// Dates where a zone skipped a day, the last hours that a Time can hold, and
+// texts that were read wrong or not at all.
+import time
+
+fn read(text: String) {
+  match time.parse(text) {
+    ok(t) -> print("{text}: {t.iso()}")
+    err(e) -> print(e.message)
+  }
+}
+
+fn with(text: String, layout: String) {
+  match time.parse_format(text, layout) {
+    ok(t) -> print("{text}: {t.iso()}")
+    err(e) -> print(e.message)
+  }
+}
+
+fn main() -> ! {
+  // Samoa had no 30 December 2011: `add_weekdays(-1)` never came back.
+  let apia = time.zone("Pacific/Apia")?
+  let t = apia.date_time_in(2011, 12, 31, 12, 0, 0)
+  for n in [-2, -1, 0, 1, 2, 6] {
+    print(t.add_weekdays(n).format("ddd YYYY-MM-DD HH:mm"))
+  }
+  print(apia.date_time_in(2011, 12, 29, 12, 0, 0).add_weekdays(1).format("ddd YYYY-MM-DD"))
+
+  // The ends of what a Time holds: these fit, and stopped the program.
+  let late = time.parse("2262-04-12T13:30:00+14:00")?
+  print(late.start_of_hour().iso(), " ", late.start_of_day().iso())
+  print(late.truncate(time.minutes(45)).iso(), " ", late.truncate(time.days(1)).iso())
+  let early = time.parse("1677-09-20T13:30:00-11:00")?
+  print(early.end_of_hour().iso(), " ", early.end_of_day().iso())
+
+  // A point where the second colon should be.
+  read("2026-12-17T14:30.45")
+  read("2026-12-17T14:30,5Z")
+  read("2026-12-17T14:30:45.5")
+
+  // What `format` writes with an offset, its layout reads.
+  let here = time.parse("2026-12-17T09:30:00-05:00")?
+  for layout in ["YYYY-MM-DD HH:mm Z", "YYYY-MM-DD HH:mm ZZ", "ZZ YYYY"] {
+    with(here.format(layout), layout)
+  }
+  with("2026-12-17 09:30Z", "YYYY-MM-DD HH:mmZ")
+  with("1850-01-01 00:00 -05:17:32", "YYYY-MM-DD HH:mm Z")
+  for text in ["2026-12-17 09:30", "2026-12-17 09:30-0500", "2026-12-17 09:30-05:0", "2026-12-17 09:30-25:00", "2026-12-17 09:30+"] {
+    with(text, "YYYY-MM-DD HH:mmZ")
+  }
+  with("2026 EST", "YYYY z")
+
+  // The 12-hour clock.
+  for text in ["15:00 AM", "00:30 PM", "23:00 PM", "12:30 AM", "12:30 PM", "01:05 PM"] {
+    with(text, "hh:mm A")
+  }
+  with("15:00 AM", "HH:mm A")
+  with("15:00 PM", "HH:mm A")
+}
