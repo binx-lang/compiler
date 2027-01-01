@@ -166,11 +166,44 @@ fn main() {
     );
     let o = sh(
         &d,
-        "./t > out & p=$!; while ! grep -q ready out; do sleep 0.1; done; kill -TERM $p; wait $p; echo \"status $?\"; cat out",
+        "./t > out & p=$!; while ! grep -qs ready out; do sleep 0.1; done; kill -TERM $p; wait $p; echo \"status $?\"; cat out",
     );
     let all = said(&o);
     assert!(all.contains("status 143"), "{all}");
     assert!(!all.contains("still here"), "{all}");
+}
+
+/// A program that only doesn't want to be ended by the signals: `_` keeps the channel.
+/// One that comes while the program ends, when `main` has just let go of the channel,
+/// doesn't make a good end look like a bad one. (The repair above did, sometimes.)
+#[test]
+fn signals_that_a_process_ignores() {
+    let d = built(
+        "ignored",
+        r#"import os
+import time
+
+fn main() {
+  let _ = os.signals()
+  print("ready")
+  time.sleep(os.args().len() > 0 ? 1_500 : 10)
+  print("still here")
+}
+"#,
+    );
+    let o = sh(
+        &d,
+        "./t long > out & p=$!; while ! grep -qs ready out; do sleep 0.1; done; kill -HUP $p; sleep 0.3; kill -HUP $p; kill -TERM $p; wait $p; echo \"status $?\"; cat out",
+    );
+    assert_eq!(said(&o), "status 0\nready\nstill here\n");
+
+    // As many signals as a shell can send, until the end, 150 times.
+    let o = sh(
+        &d,
+        "i=0; bad=0; while [ $i -lt 150 ]; do i=$((i+1)); rm -f out; ./t > out & p=$!; while ! [ -s out ]; do :; done; \
+         while kill -HUP $p 2>/dev/null; do :; done; wait $p || bad=$((bad+1)); done 2>/dev/null; echo \"$bad ended badly\"",
+    );
+    assert_eq!(said(&o), "0 ended badly\n");
 }
 
 /// `binx fmt` and `binx check --fix` emptied the file first and then wrote it: with a

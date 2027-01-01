@@ -103,6 +103,8 @@ extern fn bx_os_sig_listen(mask: Int) -> Int
 extern fn bx_os_sig_next(fd: Int) -> Int
 extern fn bx_os_sig_unheard(fd: Int, signal: Int)
 extern fn bx_chan_alone(ch: Channel[String]) -> Bool
+extern fn bx_proc_self() -> Process
+extern fn bx_proc_ended(p: Process) -> Bool
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
 
@@ -112,7 +114,7 @@ extern fn bx_park()
 // signals no longer end the program: you decide what to do. A second TERM
 // or INT always stops the program at once. The channel closes when the
 // process that asked for it is stopped or crashes; when nobody listens any
-// more, a signal ends the program again.
+// more, a signal ends the program again. `let _ = os.signals()` ignores them.
 //
 //   let stop = os.signals()
 //   match stop.receive() {
@@ -130,11 +132,11 @@ fn listen_signals(mask: Int) -> Channel[String] {
   if fd < 0 {
     panic("os.signals(): too many listeners (at most 32)")
   }
-  spawn forward_signals(fd, ch)
+  spawn forward_signals(fd, ch, bx_proc_self())
   ch
 }
 
-private fn forward_signals(fd: Int, ch: Channel[String]) {
+private fn forward_signals(fd: Int, ch: Channel[String], asker: Process) {
   while true {
     let n = bx_os_sig_next(fd)
     if n < 0 {
@@ -146,12 +148,15 @@ private fn forward_signals(fd: Int, ch: Channel[String]) {
       ch.close()
       return
     }
-    if bx_chan_alone(ch) {
-      // Who asked for them ended, or let go of the channel.
+    if not bx_chan_alone(ch) {
+      ch.send(signal_name(n))
+    } else if bx_proc_ended(asker) {
+      // Who asked for them ended, and gave the channel to nobody.
       bx_os_sig_unheard(fd, n)
       return
     }
-    ch.send(signal_name(n))
+
+    // (A process that goes on without its channel doesn't want to hear of them.)
   }
 }
 

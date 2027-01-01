@@ -1567,7 +1567,7 @@ fn main() {
 }
 ```
 
-A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal. The channel closes when the process that asked for it is stopped or crashes. When nobody listens any more, since that process ended or nobody holds the channel, a signal ends the program again.
+A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal. The channel closes when the process that asked for it is stopped or crashes. When nobody listens any more, since that process ended and gave the channel to nobody, a signal ends the program again. To ignore the first ones, as long as a process lives, let go of the channel: `let _ = os.signals()`.
 
 A web server listens for them by itself (see [stopping](#stopping-graceful-shutdown)). To stop one server and go on with the program, stop the process that runs it:
 
