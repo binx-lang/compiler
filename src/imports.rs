@@ -29,7 +29,8 @@ use crate::lexer::Tok;
 use crate::stdlib::STD;
 
 /// Checks one `import` line against the ones above it in the same file.
-pub fn once(import: &Import, so_far: &[String]) -> Result<(), Diag> {
+/// (`so_far`: what each is called here, and its path.)
+pub fn once(import: &Import, so_far: &[(String, String)]) -> Result<(), Diag> {
     let m = &import.module;
     if let Some((a, span)) = &import.alias {
         if a == m {
@@ -57,7 +58,7 @@ pub fn once(import: &Import, so_far: &[String]) -> Result<(), Diag> {
         );
     }
     let written = import.written();
-    if so_far.iter().any(|w| w == written) {
+    if let Some((_, other)) = so_far.iter().find(|(w, _)| w == written) {
         let span = import.alias.as_ref().map_or(import.span, |(_, s)| *s);
         if import.exported {
             return Err(Diag::new(format!("`{written}` is brought twice"), span).help(format!(
@@ -67,7 +68,14 @@ pub fn once(import: &Import, so_far: &[String]) -> Result<(), Diag> {
         }
         return Err(Diag::new(format!("`{written}` is imported twice"), span)
             .help(if import.folders.is_empty() {
-                "each module is imported once per file: remove one of the two lines".to_string()
+                match other.rsplit_once('.') {
+                    Some((folders, m)) if m == import.module => format!(
+                        "they're two files, {}.bx and {m}.bx: give one of them another name, `import {other} as {}_{m}`",
+                        other.replace('.', "/"),
+                        folders.replace('.', "_")
+                    ),
+                    _ => "each module is imported once per file: remove one of the two lines".to_string(),
+                }
             } else {
                 format!(
                     "remove one of the two; if they're two files, give this one another name: `import {} as {}_{written}`",
@@ -125,13 +133,22 @@ pub fn quiet(imports: &mut [Import]) -> Vec<(String, String)> {
         };
         STD.iter().any(|(n, _)| n == m) || imports.iter().any(other)
     };
+    // `import util.{BASE}` after `import app.util`: the file beside this one is the
+    // one whose name isn't needed.
+    let beside = |i: &Import| {
+        let takes = |o: &Import| !o.folders.is_empty() && !hidden(o) && o.written() == i.module;
+        i.folders.is_empty()
+            && i.alias.is_none()
+            && !i.names.is_empty()
+            && imports.iter().any(takes)
+    };
     let which: Vec<usize> = (0..imports.len())
-        .filter(|&i| hidden(&imports[i]) && clash(&imports[i]))
+        .filter(|&i| hidden(&imports[i]) && clash(&imports[i]) || beside(&imports[i]))
         .collect();
     let mut out = Vec::new();
     for i in which {
         let (module, path) = (imports[i].module.clone(), imports[i].path());
-        let last = imports[i].folders.last().expect("it's in a folder");
+        let last = imports[i].folders.last().map_or("own", String::as_str);
         let mut name = format!("{last}_{module}");
         let taken = |n: &str| {
             let has = |o: &Import| o.written() == n || o.names.iter().any(|(x, _)| x == n);
@@ -198,8 +215,9 @@ pub fn find(
                 {
                     let folders = places.iter().map(|p| below(p).join(&import.module));
                     let mut folders = folders.filter(|d| d.is_dir() && has_code(d));
-                    if let Some(each) = folders.find_map(|d| from_folder(import, &d, is_file).ok())
-                    {
+                    if let Some(each) = folders.find_map(|d| {
+                        from_folder(import, &d, std::slice::from_ref(&d), is_file).ok()
+                    }) {
                         return Ok(each);
                     }
                 }
@@ -209,7 +227,13 @@ pub fn find(
         }
         let inside = folder.join(&import.module);
         if inside.is_dir() && has_code(&inside) {
-            return from_folder(import, &inside, is_file);
+            // Each name is an import of its own: beside this file, or else in
+            // the project's folder.
+            let all: Vec<PathBuf> = places
+                .iter()
+                .map(|p| below(p).join(&import.module))
+                .collect();
+            return from_folder(import, &inside, &all, is_file);
         }
     }
     if let Some(file) = itself {
@@ -312,6 +336,7 @@ pub fn written_in(toks: &[crate::lexer::Token]) -> Vec<Import> {
 fn from_folder(
     import: &Import,
     folder: &Path,
+    all: &[PathBuf],
     is_file: &dyn Fn(&Path) -> bool,
 ) -> Result<Found, Diag> {
     let path = import.path();
@@ -331,7 +356,8 @@ fn from_folder(
     for (name, span) in &import.names {
         let is_type = name.starts_with(|c: char| c.is_uppercase());
         let module = if is_type { snake(name) } else { name.clone() };
-        if !is_file(&folder.join(format!("{module}.bx"))) {
+        let file = format!("{module}.bx");
+        if !all.iter().any(|d| is_file(&d.join(&file))) {
             let d = Diag::new(format!("there is no {path}.{module}, for `{name}`"), *span);
             if let Some(there) = has.iter().find(|f| is_type && declares(folder, f, name)) {
                 return Err(d.help(format!(
@@ -469,6 +495,17 @@ fn list(names: &[String]) -> String {
     let some: Vec<&str> = names.iter().take(12).map(String::as_str).collect();
     let more = if names.len() > 12 { ", ..." } else { "" };
     format!("{}{more}", some.join(", "))
+}
+
+/// Another file imports the one with `main`.
+pub fn the_start(module: &str, span: Span) -> Diag {
+    Diag::new(
+        format!("{module}.bx is the file the program starts in, so no file can import it"),
+        span,
+    )
+    .help(format!(
+        "move what both files use from {module}.bx to a file of its own, and import that one in both"
+    ))
 }
 
 /// `module` is already in the file, as `other`.

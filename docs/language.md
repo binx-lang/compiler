@@ -26,9 +26,10 @@
 A BinX file ends in `.bx` and is UTF-8 text. At the top level a file holds only:
 
 - `import name` lines
-- `type` and `enum` declarations
+- `type`, `enum` and [`interface`](generics-and-interfaces.md) declarations, and `extend`, which adds functions to a type
 - `fn` declarations, each optionally preceded by settings like `@unchecked`
 - [constants](#constants-let-outside-functions): `let MAX_LINES = 50`
+- `export` lines, in the main file of a [package](packages.md)
 
 A program starts at `fn main()`, which takes no parameters and returns nothing, or at `fn main() -> !` if it can fail. Functions and types can be used before they're declared.
 
@@ -715,7 +716,7 @@ var marks = List.filled(20_000_000, true)    // 20 million `true`s
 var grid = List.filled(9, ".")               // [".", ".", ".", ...]
 ```
 
-`List.filled(count, value)` allocates the whole list at once and fills it, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/compute/sieve_tuned.bx`). A count below 0 stops the program with an error.
+`List.filled(count, value)` allocates the whole list at once and fills it, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/sieve/sieve_tuned.bx`). A count below 0 stops the program with an error.
 
 ### Many bytes: `List[Byte]`
 
@@ -913,7 +914,7 @@ print("total: {subtotal + gst + qst}")         // total: 68.65
 
 `%` doesn't work on Decimals: use `x - (x / y).trunc(0) * y`.
 
-**Speed.** A loop that computes with Decimals is compiled by LLVM like any number-crunching loop: each Decimal stays in registers as a 128-bit whole number and its scale, and `+`, `-`, `*`, comparisons and rounding are a few instructions each, with every overflow check kept. Only rare cases call into the runtime (a division, a product too big for 64-bit operands). On 5 million invoice lines (`bench/compute/money.bx`), that's 2.6 times faster than Rust with its most popular decimal library and 18 times faster than Go with its own: see [money_lib](../bench/compute/money_lib/README.md).
+**Speed.** A loop that computes with Decimals is compiled by LLVM like any number-crunching loop: each Decimal stays in registers as a 128-bit whole number and its scale, and `+`, `-`, `*`, comparisons and rounding are a few instructions each, with every overflow check kept. Only rare cases call into the runtime (a division, a product too big for 64-bit operands). On 5 million invoice lines (`bench/invoices/money.bx`), that's 2.6 times faster than Rust with its most popular decimal library and 18 times faster than Go with its own: see [money_lib](../bench/invoices/README.md).
 
 ## Strings
 
@@ -1115,7 +1116,7 @@ Each `rec` is one record's bytes, so a field's position is counted from the star
 
 **It copies nothing.** The compiler reads each record where it is in the buffer: `rec.byte(i)`, the fixed-width reads and `rec.len()` become direct reads, with one check against the record's size instead of the buffer's (and none when the compiler can prove it, like `rec.int32_be(18)` in 100-byte records). A function you pass `rec` to, like `cobol.packed(rec, 10, 8)`, gets a version that also reads it in place. If you use `rec` another way (print it, keep it, slice it, pass it to a function that does), that loop copies each record instead, with the same result. Either way the program behaves exactly as if each `rec` were a copy: the same values, and a mistake stops with the same error, at the same line.
 
-On the COBOL benchmark (2 GB of 100-byte records), `records` made the default build 15% faster than the same loop written with `while at + size <= b.len()` and tied Rust with the tuned settings ([bench/cobol](../bench/cobol/README.md)). The `while` form still works and is still checked once per loop; it's what you write when records aren't all the same size.
+On the COBOL benchmark (2 GB of 100-byte records), `records` made the default build 15% faster than the same loop written with `while at + size <= b.len()` and tied Rust with the tuned settings ([bench/mainframe-records](../bench/mainframe-records/README.md)). The `while` form still works and is still checked once per loop; it's what you write when records aren't all the same size.
 
 **Speed.** A fixed-width read is one load and, for big-endian, one byte swap: what C and Rust compile to. Bytes are the same object as a String inside, so `b.byte(i)` compiles to a single load in a loop, and `s.to_bytes()` and slicing all of it copy nothing. A file of fixed-size records is read with `file.read_block(size)` (see [`fs`](stdlib.md#fs-files-and-folders)).
 
@@ -1396,7 +1397,7 @@ It's nearly always a mistake: values are copied in BinX, so a function that "cha
 These need nothing:
 
 - **A call that can fail** (`T!`): it's there for what it does (`db.run("commit")`), and its failure still passes up or is handled.
-- **`map.remove(key)`**, **`list.pop()`**, **`list.remove_at(i)`** and **`channel.receive()`**: removing and waiting are the point.
+- **`map.remove(key)`**, **`list.pop()`**, **`list.remove_at(i)`** and **`channel.receive()`**: removing and waiting are the point. Unless what comes may be a failure, as from a `Channel[Int!]`: then look at it, or ignore it on purpose with `let _ = jobs.receive()`.
 - **Functions marked `@ignorable`**, such as writing to a connection (`c.write`, and an event stream's `s.data`), whose answer only says whether the other side is still there, and `p.wait()`. Put the mark on your own functions when the answer is a detail:
 
 ```
@@ -1780,7 +1781,7 @@ fn main() {
 - Functions, types and constants can be listed. Methods aren't: they're called on a value, `r.area()`.
 - The module's name still works too: `shapes.square(3)` and `square(3)` are the same call.
 - **One name, one meaning.** A listed name can't also be a function, type, constant or variable of the file, two `import` lines can't bring the same name, and built-in names like `print` can't be listed. Each of these is an error on the `import` line, saying what to write instead.
-- **With braces, only the names in them count**: `import x.settings.{one}` and `import y.settings.{two}` can stand together, and so can a file called like a standard module, `import net.websocket.{frame}`. To write `settings.one()`, give the file a name of its own: `import x.settings as x_settings`.
+- **With braces, only the names in them count**: `import x.settings.{one}` and `import y.settings.{two}` can stand together, and so can `import app.util` and `import util.{BASE}`, and a file called like a standard module, `import net.websocket.{frame}`. To write `settings.one()`, give the file a name of its own: `import x.settings as x_settings`.
 - **A function may have its file's name**: after `import providers.mailgun.{mailgun}`, `mailgun(key)` is the function, and `mailgun.LIMIT` is what the file `mailgun.bx` has. A constant can't, because `prices.len()` could mean either.
 - **A listed name you don't use is an error**, like an unused import: `` `median` is imported but never used``.
 - A long list can span lines:

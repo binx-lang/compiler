@@ -1004,35 +1004,33 @@ private fn without_dot(t: String) -> String {
 
 // protoc's JSON name: `order_id` is `orderId`.
 private fn camel_name(name: String) -> String {
-  var out: List[String] = []
+  var out: List[Byte] = []
   var up = false
   for i in 0..name.len() {
-    let c = name.slice(i, i + 1)
-    if c == "_" {
+    let c = name.byte(i)
+    if c == 95 {
       up = true
-    } else if up {
-      out.push(c.upper())
-      up = false
     } else {
-      out.push(c)
+      out.push(up and c >= 97 and c <= 122 ? c - 32 : c)
+      up = false
     }
   }
-  out.join("")
+  out.to_bytes().to_string() ?? name
 }
 
 // FieldMask's path back: `orderId` is `order_id`.
 private fn snake_name(name: String) -> String {
-  var out: List[String] = []
+  var out: List[Byte] = []
   for i in 0..name.len() {
     let c = name.byte(i)
     if c >= 65 and c <= 90 {
-      out.push("_")
-      out.push(name.slice(i, i + 1).lower())
+      out.push(95)
+      out.push(c + 32)
     } else {
-      out.push(name.slice(i, i + 1))
+      out.push(c)
     }
   }
-  out.join("")
+  out.to_bytes().to_string() ?? name
 }
 
 // ================================================================ JSON: writing

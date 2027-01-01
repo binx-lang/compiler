@@ -2071,3 +2071,65 @@ fn a_commit_by_its_first_digits() {
     env.fails(&["check", "main.bx"], "is incomplete or damaged");
     let _ = fs::remove_dir_all(&root);
 }
+
+/// Every standard module that reaches something asks for its permission: `websocket` taken
+/// off the list went unnoticed.
+#[test]
+fn each_module_asks_for_its_permission() {
+    let root = std::env::temp_dir().join(format!("binx-modules-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let app = root.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(root.join("p")).unwrap();
+    fs::write(root.join("p/binx.json"), r#"{"name": "p"}"#).unwrap();
+    fs::write(
+        app.join("binx.json"),
+        r#"{"name": "app", "dependencies": {"p": "../p"}, "permissions": {}}"#,
+    )
+    .unwrap();
+    fs::write(
+        app.join("main.bx"),
+        "import p\n\nfn main() {\n  p.touch()\n}\n",
+    )
+    .unwrap();
+    let env = Env {
+        home: root.join("home"),
+        app: app.clone(),
+    };
+    for (module, line, what) in [
+        ("net", "let _ = net.listen(0)", "the network"),
+        ("tls", "let _ = tls.client()", "the network"),
+        (
+            "http",
+            "let _ = http.get(\"http://127.0.0.1:1/\") catch _ { http.text(\"\") }",
+            "the network",
+        ),
+        ("websocket", "let _ = websocket.Options()", "the network"),
+        ("fs", "let _ = fs.exists(\"a\")", "files"),
+        (
+            "sqlite",
+            "let _ = sqlite.open(\"a.db\") catch _ { return }",
+            "files",
+        ),
+        (
+            "env",
+            "let _ = env.get(\"HOME\")",
+            "environment variables and .env files",
+        ),
+        ("command", "let _ = command.new(\"true\")", "other programs"),
+    ] {
+        fs::write(
+            root.join("p/p.bx"),
+            format!("import {module}\n\nfn touch() {{\n  {line}\n}}\n"),
+        )
+        .unwrap();
+        let o = env.binx(&["check", "main.bx"]);
+        let said = String::from_utf8_lossy(&o.stderr).into_owned();
+        assert!(
+            !o.status.success()
+                && said.contains(&format!("the package p uses {what} (`import {module}`)")),
+            "{module}: {said}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}

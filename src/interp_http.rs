@@ -109,18 +109,49 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 let ver = &line[sp2 + 1..];
                 if ver.len() != 8
                     || &ver[..7] != b"HTTP/1."
+                    || !ver[7].is_ascii_digit()
                     || !line[..sp1].iter().all(|&c| is_token(c))
                 {
                     return None;
                 }
-                let target = &line[t..sp2];
+                let mut target = &line[t..sp2];
+                // See bx_http_parse_head in runtime/http.c: an address in full.
+                let low = target.to_ascii_lowercase();
+                let scheme = [(&b"http://"[..], ":80"), (&b"https://"[..], ":443")]
+                    .into_iter()
+                    .find(|(s, _)| low.starts_with(s));
+                let mut rooted = true;
+                if let Some((s, port)) = scheme {
+                    let rest = &target[s.len()..];
+                    let n = rest
+                        .iter()
+                        .position(|c| b"/?".contains(c))
+                        .unwrap_or(rest.len());
+                    let plain = |h: &[u8]| {
+                        let h = h.to_ascii_lowercase();
+                        h.strip_suffix(port.as_bytes())
+                            .map_or(h.clone(), <[u8]>::to_vec)
+                    };
+                    let host = headers(b, end)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|(n, _)| eq_nocase(n, "host"));
+                    if n == 0
+                        || rest[..n].contains(&b'@')
+                        || host.is_some_and(|(_, h)| plain(h) != plain(&rest[..n]))
+                    {
+                        return None;
+                    }
+                    target = &rest[n..];
+                    rooted = target.first() == Some(&b'/');
+                }
                 let (path, query) = match target.iter().position(|&c| c == b'?') {
                     Some(q) => (&target[..q], &target[q + 1..]),
                     None => (target, &b""[..]),
                 };
                 Some(V::List(shared(vec![
                     string(&line[..sp1]),
-                    string(path),
+                    string(if rooted { path } else { b"/" }),
                     string(query),
                     string(ver),
                 ])))
@@ -149,6 +180,10 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 || (encodings.len() == 1
                     && (old || !lens.is_empty() || !eq_nocase(encodings[0], "chunked")))
             {
+                return Some(V::Int(-1));
+            }
+            let hosts = all("host").len();
+            if hosts > 1 || (hosts == 0 && !old) {
                 return Some(V::Int(-1));
             }
             let len = lens.first().copied();
@@ -233,21 +268,27 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
         }
         "bx_http_response" | "bx_http_response_head" => {
             let body = bytes(&args[3]);
-            let keep = matches!(args[5], V::Bool(true));
-            let mut s = format!(
-                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
-                int(&args[0]),
-                String::from_utf8_lossy(bytes(&args[1])),
-                String::from_utf8_lossy(bytes(&args[2])),
-                body.len()
-            )
-            .into_bytes();
+            // See the flags in runtime/http.c. (There is no network here, so
+            // no Date and no old client.)
+            let keep = int(&args[5]) & 1 != 0;
+            let code = int(&args[0]);
+            // These end with their head (bx_http_no_body).
+            let bare = code < 200 || code == 204 || code == 304;
+            let reason = String::from_utf8_lossy(bytes(&args[1]));
+            let mut s = format!("HTTP/1.1 {code} {reason}\r\n").into_bytes();
+            if !bare {
+                let kind = String::from_utf8_lossy(bytes(&args[2]));
+                s.extend_from_slice(format!("Content-Type: {kind}\r\n").as_bytes());
+            }
+            if !bare && int(&args[5]) & 8 == 0 {
+                s.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
+            }
             s.extend_from_slice(bytes(&args[4]));
             if !keep {
                 s.extend_from_slice(b"Connection: close\r\n");
             }
             s.extend_from_slice(b"\r\n");
-            if name == "bx_http_response" {
+            if name == "bx_http_response" && !bare {
                 s.extend_from_slice(body);
             }
             string(&s)

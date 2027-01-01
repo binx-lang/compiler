@@ -372,3 +372,80 @@ fn main() {
   q.add(outside())
   run(q.sql())
 }
+
+// case: this has text that the program didn't write, and `ask` reads it as SQL
+// (The message of a failure that carries it.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn failing(text: String) -> Int! {
+  return Invalid("no {text}")
+}
+
+fn page(req: http.Request) -> Int {
+  failing(req.body) catch e { ask(e.message) }
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/")))
+}
+
+// case: this has text that the program didn't write, and `ask` reads it as SQL
+// (Kept in a list of bytes.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  var b: List[Byte] = [65]
+  b[0] = req.body.byte(0)
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}
+
+// case: this has text that the program didn't write, and `ask` reads it as SQL
+// (Pushed into one.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  var b: List[Byte] = []
+  b.push(req.body.byte(0))
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}
+
+// case: this has text that the program didn't write, and `ask` reads it as SQL
+// (And a list filled with it.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  let b: List[Byte] = List.filled(3, req.body.byte(0))
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}

@@ -37,7 +37,8 @@ static int depth_wanted(void) {
     if (!e || !*e) return DEPTH;
     char *end;
     long n = strtol(e, &end, 10);
-    return *end || n < 1 || n > MAX_DEPTH ? DEPTH : (int)n;
+    if (*end || n < 1 || n > MAX_DEPTH) bx_fatal("BINX_DUMP_DEPTH must be a whole number from 1 to 1000, like BINX_DUMP_DEPTH=5");
+    return (int)n;
 }
 
 static void dput(DBuf *b, const char *s, size_t n) {

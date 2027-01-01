@@ -565,7 +565,7 @@ mail.send(Email("ana@example.com", "Bienvenue"))
 | `process.named("mailer") -> Process?` | The running process with that name. |
 | `process.unregister("mailer")` | Takes the name away. |
 
-A process's name goes when it ends, so a restarted process registers again, usually first thing: `process.register(process.current(), "mailer")`.
+A process's name goes when it ends, so a restarted process registers again, usually first thing: `let _ = process.register(process.current(), "mailer")`.
 
 ## A table that every process reads
 
@@ -687,7 +687,7 @@ The opposite can't be your program's fault: processes are ready to run, and none
 
 ## Performance
 
-The same programs on the same M1 Mac (details in `bench/compare/README.md`):
+The same programs on the same M1 Mac (details in `bench/million-processes` and `bench/json-server`):
 
 | 1,000,000 processes alive at once | Total time | Peak memory |
 |---|---|---|

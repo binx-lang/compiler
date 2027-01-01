@@ -294,6 +294,36 @@ static int64_t nfds; // size of the socket table (sched.c, "sockets")
 // finds nothing due and sets it again.
 #define LONGEST_TIMER_NS ((int64_t)86400 * 1000000000)
 
+/*
+  The system wouldn't watch `fd`. Another process closed it between the caller's
+  try and this, and then the number is nobody's (EBADF), or somebody else's by now: of
+  a file, say, which can't be watched at all. The caller tries again and finds
+  its own closed. What is open and can't be watched would be tried for ever, though:
+  after a thousand times in a row it's a mistake, and the program says so.
+*/
+static _Thread_local int lost_fd = -1, lost_times;
+static void watch_lost(int fd, const char *call) {
+    int why = errno;
+    lost_times = lost_fd == fd ? lost_times + 1 : 1;
+    lost_fd = fd;
+    if (lost_times < 1000) return;
+    char text[160];
+    snprintf(text, sizeof text, "cannot wait for I/O (%s: %s)", call, strerror(why));
+    bx_fatal(text);
+}
+
+// tests/stop_sockets.rs builds the runtime with this: one of three waits is refused.
+#ifdef BX_REFUSE_WAITS
+static int watch_refused(void) {
+    static _Atomic int n;
+    if (atomic_fetch_add(&n, 1) % 3) return 0;
+    errno = EPERM;
+    return 1;
+}
+#else
+#define watch_refused() 0
+#endif
+
 #if defined(__APPLE__)
 
 #define WAKE_IDENT 1 // EVFILT_USER event that wakes a worker sleeping in kevent()
@@ -340,9 +370,12 @@ static int q_watch(int q, int fd, int dir, int bits) {
     (void)bits;
     struct kevent ev;
     EV_SET(&ev, fd, dir ? EVFILT_WRITE : EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
-    if (kevent(q, &ev, 1, NULL, 0, NULL) == 0) return 0;
-    if (errno == EBADF) return -1;
-    bx_fatal("cannot wait for I/O (kevent failed)");
+    if (!watch_refused() && kevent(q, &ev, 1, NULL, 0, NULL) == 0) {
+        lost_fd = -1;
+        return 0;
+    }
+    watch_lost(fd, "kevent");
+    return -1;
 }
 
 static void q_once(int q, int fd, int dir, BxProc *p) {
@@ -503,14 +536,17 @@ static int q_watch(int q, int fd, int dir, int bits) {
             .events = EPOLLET | (bits & 1 ? EPOLLIN | EPOLLRDHUP : 0) | (bits & 2 ? EPOLLOUT : 0),
             .data.u64 = (uint64_t)fd,
         };
-        if (epoll_ctl(q, op, fd, &ev) == 0) return 0;
-        if (errno == EBADF) return -1;
+        if (!watch_refused() && epoll_ctl(q, op, fd, &ev) == 0) {
+            lost_fd = -1;
+            return 0;
+        }
         if (errno == ENOENT) op = EPOLL_CTL_ADD;
         else if (errno == EEXIST) op = EPOLL_CTL_MOD;
         else break;
         bits = fd_bits(q, fd); // the other process may have added its direction
     }
-    bx_fatal("cannot wait for I/O (epoll_ctl failed)");
+    watch_lost(fd, "epoll_ctl");
+    return -1;
 }
 
 static void q_once(int q, int fd, int dir, BxProc *p) {
@@ -924,7 +960,7 @@ typedef struct {
     // connection of net.serve; 0 for ever. And the server it's inside, with
     // its visitor there (doors.c).
     _Atomic int64_t patience;
-    void *visitor;
+    void *visitor, *network; // who it is (doors.c), and the IPv6 site around it
     void *_Atomic door;
     // Moving a little now and then isn't enough there. The fewest bytes a
     // second that the client may take while something waits to be sent, by
@@ -942,6 +978,8 @@ typedef struct {
     // was at the last look (pace_look). And whether it must give its room to another.
     _Atomic int64_t pace, came, seen, seen_at;
     _Atomic int gives;
+    _Atomic int still; // new, and took nothing of its answer for a quarter of a second
+    _Atomic int64_t had, had_at; // how much of it the client had when it last took some, and when
     // A connection of http.serve that waits for a request: 1, between two; 2, for
     // its first one, or with a part of one here. Nobody's answer is lost with it.
     _Atomic int rests;
@@ -1084,6 +1122,10 @@ static __attribute__((noinline)) void conns_given(void *v, uint64_t to, int dept
     if (h->desc->kind == K_LIST && h->desc->refmask == LIST_REFS) {
         BxList *l = v;
         for (int64_t i = 0; i < l->len; i++) conns_given(l->items[i], to, depth + 1);
+    }
+    if (h->desc->kind == K_MAP && h->desc->refmask & 2) {
+        int64_t pos = 0, key, val;
+        while (bx_map_next(h, &pos, &key, &val)) conns_given((void *)val, to, depth + 1);
     }
     if (h->desc->kind != K_STRUCT) return;
     BxStruct *s = v;
@@ -1339,9 +1381,10 @@ int bx_fd_late(int64_t fd) { return fd >= 0 && fd < nfds && RELAXED(fds[fd].unti
 
 // The connections of net.serve and tls.serve (doors.c) have the same limit on
 // every wait, without a call around each: bx_fd_wait sets it.
-int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience, int64_t slowest) {
+int bx_fd_inside(int64_t fd, void *door, void *visitor, void *network, int64_t patience, int64_t slowest) {
     if (fd < 0 || fd >= nfds) return 0;
     fds[fd].visitor = visitor;
+    fds[fd].network = network;
     fds[fd].slowest = slowest;
     atomic_store(&fds[fd].patience, patience);
     atomic_store(&fds[fd].door, door);
@@ -1407,9 +1450,13 @@ static void patience_begin(FdSlot *s, BxProc *p, int64_t dir) {
     }
 }
 
+static void pace_look(FdSlot *s, int64_t now);
+
 // The system took `n` bytes for the client...
 void bx_fd_took(int64_t fd, int64_t n) {
-    if (fd >= 0 && fd < nfds) atomic_fetch_add_explicit(&fds[fd].given, n, memory_order_relaxed);
+    if (fd < 0 || fd >= nfds) return;
+    atomic_fetch_add_explicit(&fds[fd].given, n, memory_order_relaxed);
+    if (RELAXED(fds[fd].kept[1]) && !RELAXED(fds[fd].pace)) pace_look(&fds[fd], bx_time_now_ms());
 }
 
 // ...and all there was: the next thing to send has a time of its own.
@@ -1477,7 +1524,6 @@ int bx_fd_given_up(int64_t fd) { return bx_fd_late(fd) && RELAXED(fds[fd].patien
 // look, in case one was just about to wait. While one is LATE_NOW its owner
 // can't go on to close it, so the number can't be another connection's by then.
 static int socket_ready(int64_t fd, int dir);
-static void pace_look(FdSlot *s, int64_t now);
 void bx_http_enforce(void) {
     int64_t now = bx_time_now_ms(), hi = atomic_load(&fd_hi);
     atomic_store(&http_clock, now);
@@ -1526,6 +1572,7 @@ extern _Atomic int bx_ws_any; // websocket.c
 void bx_door_left(void *door, void *visitor); // doors.c
 int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n);
 void bx_door_drop(void *visitor, void *door, int64_t which, int64_t n);
+void *bx_door_greedy(void *door, void *visitor, int which, int64_t need, int64_t times);
 void bx_ws_forget(int64_t fd);
 
 // Who gives way when there's no room (http.Limits.kept and unread).
@@ -1540,11 +1587,33 @@ void bx_ws_forget(int64_t fd);
 static void pace_look(FdSlot *s, int64_t now) {
     int64_t body = RELAXED(s->kept[0]), answer = RELAXED(s->kept[1]), at = RELAXED(s->seen_at);
     if (!body && !answer) return;
-    if (at && now - at < 500) return;
+    // An answer that nobody takes shows at once. The client's own system takes the first
+    // part of it, often hundreds of kilobytes, whether anybody reads it or not: so what
+    // counts is how long ago it last took some, and a speed is measured from there on.
+    if (answer && at && !RELAXED(s->pace)) {
+        int64_t has = client_has(s - fds);
+        if (has > RELAXED(s->had)) {
+            atomic_store(&s->had, has);
+            atomic_store(&s->had_at, now);
+            atomic_store(&s->still, 0);
+        } else if (!RELAXED(s->still) && now - RELAXED(s->had_at) >= 250) {
+            atomic_store(&s->still, 1);
+            atomic_store(&s->seen, has);
+            atomic_store(&s->seen_at, now);
+            return;
+        }
+    }
+    if (at && now - at < 500) {
+        return; // too early for a speed
+    }
     int64_t total = answer ? client_has(s - fds) : RELAXED(s->came), moved = total - RELAXED(s->seen);
     atomic_store(&s->seen, total);
     atomic_store(&s->seen_at, now);
-    if (!at) return; // the first look
+    if (!at) { // the first look
+        atomic_store(&s->had, total);
+        atomic_store(&s->had_at, now);
+        return;
+    }
     moved = moved > 0 ? moved * 1000 / (now - at) : 0;
     int64_t before = RELAXED(s->pace) - 1;
     atomic_store(&s->pace, 1 + (before < 0 ? moved : (before * 3 + moved) / 4)); // a line may pause for a second
@@ -1554,6 +1623,7 @@ static void pace_forget(FdSlot *s) {
     if (!RELAXED(s->seen_at)) return;
     atomic_store(&s->seen_at, 0);
     atomic_store(&s->pace, 0);
+    atomic_store(&s->still, 0);
 }
 
 // How long its client would need, in milliseconds, for what it holds. A body
@@ -1591,16 +1661,27 @@ static int may_give(FdSlot *s, int64_t kept, int64_t whole) {
 //
 // Who came a moment ago has no speed yet (pace_look). It gives way when none of the
 // others does, and like a fast one: only to somebody who needs a quarter of what it
-// holds. Else whoever hangs up and comes back all the time would keep the room.
+// holds, or as much as it holds when it took nothing of its answer so far. Else
+// whoever hangs up and comes back all the time would keep the room.
+// Somebody who doesn't say how much will come (`whole` below 0: so much so far)
+// doesn't end those: each looks small while it begins.
+//
+// And when there's none of those either, the visitor who holds most of all gives some
+// back, when that's over four times what this one would have: many connections that
+// each hold a little are still one visitor's. What only just began goes when it's more
+// at all. Nobody who holds one thing loses it so.
 // false: nobody gives way.
 static int give_way(int64_t mine, int which, int64_t whole) {
-    int64_t hi = atomic_load(&fd_hi), longest = 10000, until = 0, who = -1;
+    int64_t hi = atomic_load(&fd_hi), longest = 10000, until = 0, who = -1, now = bx_time_now_ms();
+    int says = whole >= 0;
+    if (!says) whole = -whole;
     int64_t newest = -1, most = 0, its = 0;
     for (int64_t fd = 0; fd <= hi; fd++) {
         FdSlot *s = &fds[fd];
         int64_t kept = RELAXED(s->kept[which]), v = RELAXED(s->until), ms;
         if (!kept || v <= 0 || fd == mine) continue;
-        if (!RELAXED(s->pace) && kept > most && kept / 4 >= whole) {
+        if (which) pace_look(s, now); // the last look may be a second old
+        if (says && !RELAXED(s->pace) && kept > most && (RELAXED(s->still) ? kept : kept / 4) >= whole) {
             newest = fd;
             most = kept;
             its = v;
@@ -1612,10 +1693,23 @@ static int give_way(int64_t mine, int which, int64_t whole) {
         who = fd;
     }
     if (who < 0 || to_move_again(&fds[mine], which) > longest) {
-        if (newest < 0) return 0;
         who = newest;
         until = its;
     }
+    for (int times = 4; who < 0 && times > 0; times -= 3) {
+        FdSlot *m = &fds[mine];
+        void *greedy = bx_door_greedy(atomic_load(&m->door), m->visitor, which, whole, times);
+        for (int64_t fd = 0; greedy && fd <= hi; fd++) {
+            FdSlot *s = &fds[fd];
+            int64_t kept = RELAXED(s->kept[which]), v = RELAXED(s->until);
+            if (kept <= most || v <= 0 || fd == mine || (s->visitor != greedy && s->network != greedy)) continue;
+            if (times == 1 && RELAXED(s->pace)) continue;
+            who = fd;
+            most = kept;
+            until = v;
+        }
+    }
+    if (who < 0) return 0;
     FdSlot *s = &fds[who];
     // As in bx_http_enforce: while it's LATE_NOW, it can't be closed.
     if (!atomic_compare_exchange_strong(&s->until, &until, LATE_NOW)) return 1; // it just went on: look again
@@ -1636,7 +1730,8 @@ int64_t bx_http_gives(int64_t h) {
 }
 
 // `n` more bytes of a request's body came in on socket `h` (`which` 0), or an
-// answer of `n` bytes waits for it (1); `whole` is what it will need in all.
+// answer of `n` bytes waits for it (1); `whole` is what it will need in all, or
+// below 0 what it needs so far, when nobody knows.
 // false when there's no room for them (http.Limits.kept and unread, doors.c).
 int64_t bx_http_hold(int64_t h, int64_t which, int64_t n, int64_t whole) {
     int64_t fd = bx_fd_of(h);
@@ -1647,9 +1742,32 @@ int64_t bx_http_hold(int64_t h, int64_t which, int64_t n, int64_t whole) {
     int ok = bx_door_keep(s->visitor, door, which, n);
     for (int i = 0; ok < 0 && i < 16 && give_way(fd, (int)which, whole); i++) ok = bx_door_keep(s->visitor, door, which, n);
     if (ok <= 0) return 0;
-    atomic_fetch_add(&s->kept[which], n);
+    if (!atomic_fetch_add(&s->kept[which], n) && which) pace_look(s, bx_time_now_ms()); // its time begins now
     if (!which) atomic_fetch_add_explicit(&s->came, n / 2, memory_order_relaxed);
     return 1;
+}
+
+// `n` of those bytes are used up, and the rest waits on.
+void bx_http_hold_less(int64_t h, int64_t which, int64_t n) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0 || fd >= nfds) return;
+    FdSlot *s = &fds[fd];
+    int64_t has = atomic_load(&s->kept[which]), part;
+    do part = n < has ? n : has; // it may just have given its room away
+    while (part && !atomic_compare_exchange_weak(&s->kept[which], &has, has - part));
+    if (part) bx_door_drop(s->visitor, atomic_load(&s->door), which, part);
+}
+
+// Does `h` take `n` more bytes at once, without waiting for its client? (Linux counts
+// what it needs around them as well, so only half of its room is sure.)
+int64_t bx_net_takes(int64_t h, int64_t n) {
+    int64_t fd = bx_fd_hold(h);
+    int room = 0;
+    socklen_t size = sizeof room;
+    int64_t yes = fd < 0 || bx_simnet_is(fd) // closed: the write says so. In a seeded test nobody is slow
+                  || (!getsockopt((int)fd, SOL_SOCKET, SO_SNDBUF, &room, &size) && unsent(fd) + n + n / 16 + 64 <= room / 2);
+    bx_fd_let();
+    return yes;
 }
 
 // The same for the body of an answer. One that the program keeps anyway, such
@@ -6550,11 +6668,12 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         pc = crash_pc;
         crash_pc = 0;
     }
-    // The newest frame the table knows (stack growth runs before a frame exists).
+    // The newest frame the table knows (stack growth runs before a frame exists), of a
+    // function that somebody wrote.
     const FrameInfo *top = NULL;
     if (p)
         for (uint64_t *g = f, *pg = (uint64_t *)pc; g && on_stack(p, g) && !top; pg = (uint64_t *)g[1], g = (uint64_t *)g[0])
-            top = frame_info((uintptr_t)pg);
+            if ((top = frame_info((uintptr_t)pg)) && !top->name[0]) top = NULL; // the compiler's own: a `filter`
     // Asked to stop (process.stop): not a bug, so no panic report.
     // Acquire: the reason was written before the flag (stop_locked).
     int stopping = p && p->crefs && atomic_load_explicit(&p->crefs->stop, memory_order_acquire);
@@ -7792,7 +7911,14 @@ int main(int argc, char **argv) {
 
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     const char *env = getenv("BINX_WORKERS");
-    nworkers = env ? atoi(env) : (int)cpus;
+    if (env && !*env) env = NULL;
+    nworkers = (int)cpus;
+    if (env) {
+        char *end;
+        long n = strtol(env, &end, 10);
+        if (*end || n < 1 || n > 256) bx_fatal("BINX_WORKERS must be a whole number from 1 to 256, like BINX_WORKERS=4");
+        nworkers = (int)n;
+    }
     // binx.json's "processes": {"cores": 4}: for the whole program.
     if (!env && bx_opt_proc_cores && bx_opt_proc_cores < nworkers) nworkers = (int)bx_opt_proc_cores;
     const char *seed = getenv("BINX_SEED");

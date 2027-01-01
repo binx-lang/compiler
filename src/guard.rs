@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::{fail, watch};
+use crate::{fail, mistyped, watch};
 
 /// How often the guard looks at everything that isn't news from the pipe:
 /// whether the program ended, and whether it was asked to stop itself.
@@ -47,10 +47,10 @@ fn parse(args: &[String]) -> Options {
             "--within" => {
                 let s = it
                     .next()
-                    .unwrap_or_else(|| fail("--within needs a number of seconds"));
+                    .unwrap_or_else(|| mistyped("--within needs a number of seconds"));
                 match s.parse::<u64>() {
                     Ok(n) if n >= 2 => o.within = Duration::from_secs(n),
-                    _ => fail(format!(
+                    _ => mistyped(format!(
                         "--within {s}: expected a whole number of seconds, 2 or more \
                          (the program gives a sign of life every second)"
                     )),
@@ -58,12 +58,12 @@ fn parse(args: &[String]) -> Options {
             }
             "--tell" => {
                 let t = it.next().unwrap_or_else(|| {
-                    fail("--tell needs a program to run, like --tell ./alert.sh")
+                    mistyped("--tell needs a program to run, like --tell ./alert.sh")
                 });
                 o.tell = Some(t.clone());
             }
             "--restart" => o.restart = true,
-            x if x.starts_with('-') && x != "--" => fail(format!(
+            x if x.starts_with('-') && x != "--" => mistyped(format!(
                 "binx guard: unknown option `{x}` (the program's own options go after its name)"
             )),
             x => {
@@ -79,10 +79,10 @@ fn parse(args: &[String]) -> Options {
         }
     }
     if o.program.is_empty() {
-        fail("binx guard needs a program to watch, like `binx guard ./app`");
+        mistyped("binx guard needs a program to watch, like `binx guard ./app`");
     }
     if o.program.ends_with(".bx") {
-        fail(format!(
+        mistyped(format!(
             "binx guard watches a built program: `binx build {} -o app`, then `binx guard ./app`",
             o.program
         ));

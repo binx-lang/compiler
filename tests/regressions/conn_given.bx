@@ -21,6 +21,15 @@ fn crash_visit(_v: Visit) {
   panic("before the first read")
 }
 
+fn crash_map(_m: Map[String, net.Conn]) {
+  panic("before the first read")
+}
+
+fn from_maps(inbox: Channel[Map[String, net.Conn]]) {
+  let _ = inbox.receive()
+  panic("before the first read")
+}
+
 fn pass_on(c: net.Conn) {
   spawn crash(c)
 }
@@ -43,6 +52,16 @@ fn visit(l: net.Listener, port: Int, how: String) -> ! {
     "spawn" -> { spawn crash(c) }
     "inside a value" -> { spawn crash_visit(Visit("Montreal", [c])) }
     "passed on" -> { spawn pass_on(c) }
+    "in a Map" -> { spawn crash_map({"Laval": c}) }
+    "in a function" -> {
+      let f = fn() { crash(c) }
+      spawn f()
+    }
+    "in a Map, received" -> {
+      let maps: Channel[Map[String, net.Conn]] = channel()
+      spawn from_maps(maps)
+      maps.send({"Laval": c})
+    }
     _ -> {
       let inbox: Channel[net.Conn] = channel()
       spawn worker(inbox, how)
@@ -60,7 +79,7 @@ fn visit(l: net.Listener, port: Int, how: String) -> ! {
 fn main() -> ! {
   let port = 28461
   let l = net.listen(port) ?? panic("port taken")
-  for how in ["spawn", "inside a value", "passed on", "receive", "receive_within", "for"] {
+  for how in ["spawn", "inside a value", "passed on", "receive", "receive_within", "for", "in a Map", "in a function", "in a Map, received"] {
     visit(l, port, how)
   }
 

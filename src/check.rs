@@ -1373,7 +1373,9 @@ impl Checked {
                         }
                     }
                 }
-                Type::List(x) | Type::Opt(x) => todo.push(x),
+                Type::List(x) | Type::Opt(x) | Type::Map(_, x) => todo.push(x),
+                // Among what it copied.
+                Type::Func(..) => return true,
                 _ => {}
             }
         }
@@ -4070,6 +4072,34 @@ impl Checker {
         }
     }
 
+    /// `let all: List[Int!] = [check(1), check(2)]`: the list asks for results,
+    /// so a failure stays in it, where elsewhere it would pass up.
+    fn keep_failures(&mut self, e: &Expr, want: &Type) {
+        // `high ? [check(1)] : [check(2)]`: each branch gives the list.
+        let mut branches = HashSet::new();
+        branch_tails(e, &mut branches);
+        if !branches.is_empty() {
+            return each_tail(e, &mut |x| self.keep_failures(x, want));
+        }
+        let want = self.result_of(want).unwrap_or(want);
+        let want = if let Type::Opt(x) = want { x } else { want };
+        let (items, of): (Vec<&Expr>, Type) = match (&e.kind, want) {
+            (ExprKind::List(items), Type::List(of)) => (items.iter().collect(), (**of).clone()),
+            (ExprKind::Map(items), Type::Map(_, of)) => {
+                (items.iter().map(|(_, x)| x).collect(), (**of).clone())
+            }
+            _ => return,
+        };
+        let results = self.result_of(&of).is_some();
+        for x in items {
+            if results {
+                self.fn_tails.insert(x.id);
+                branch_tails(x, &mut self.fn_tails);
+            }
+            self.keep_failures(x, &of);
+        }
+    }
+
     /// The type `t` as a declaration would write it, in any module and in
     /// any later check.
     fn as_written(&self, t: &Type, span: Span) -> TypeExpr {
@@ -5905,7 +5935,8 @@ impl Checker {
             } => {
                 // A closure's copy of a `Json` parameter (closures.rs).
                 let is_json = matches!(&value.kind, ExprKind::Field { base, .. }
-                    if matches!(&base.kind, ExprKind::Var(n) if n == "$env") && ty.is_some());
+                    if matches!(&base.kind, ExprKind::Var(n) if n == "$env"))
+                    && matches!(ty, Some(TypeExpr::Named(n, _)) if n == "Json");
                 let declared = match ty.as_ref().filter(|_| !is_json) {
                     Some(t) => {
                         let d = self.resolve(t)?;
@@ -6331,6 +6362,21 @@ impl Checker {
         {
             return;
         }
+        // `jobs.receive()` of a `Channel[Int!]`, `m.pop()`: what comes may be
+        // a failure, which nobody would hear of.
+        if matches!(t, Type::Opt(x) if self.result_of(x).is_some()) {
+            let call = call_text(e);
+            self.nowhere.push(
+                Diag::new(
+                    format!("`{call}` may give a failure ({}), and nothing looks at it", self.tn(t)),
+                    e.span,
+                )
+                .help(format!(
+                    "keep it and look at it: `match {call} {{` with `some(r) -> ...` and `none -> ...`; to ignore it on purpose, write `let _ = {call}`"
+                )),
+            );
+            return;
+        }
         let fine = match &self.callees[e.id] {
             // Removing, or waiting for a message, is something done.
             Some(Callee::MapRemove | Callee::ChanRecv) => true,
@@ -6405,10 +6451,33 @@ impl Checker {
     /// The current function's first line declared so it can fail:
     /// `fn main() -> ! {`, `fn total(xs: List[Int]) -> Int! {`.
     fn with_failure_head(&self) -> String {
-        match &self.ret {
+        let head = match &self.ret {
             Type::Unit => format!("{} -> ! {{", self.fn_head),
+            // `fn(Int) -> Int!` is a function that can fail.
+            t @ Type::Func(..) => format!("{} -> ({})! {{", self.fn_head, self.tn(t)),
             t => format!("{} -> {}! {{", self.fn_head, self.tn(t)),
+        };
+        self.as_written_here(head)
+    }
+
+    /// `text` with this file's own types by their name alone, as the file
+    /// writes them: `News` in words.bx, not `words.News`.
+    fn as_written_here(&self, text: String) -> String {
+        let own = format!("{}.", bare(&self.module));
+        if self.module.is_empty() || !text.contains(&own) {
+            return text;
         }
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(&own) {
+            out.push_str(&rest[..at]);
+            let inside_a_name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+            if out.ends_with(inside_a_name) {
+                out.push_str(&own);
+            }
+            rest = &rest[at + own.len()..];
+        }
+        out + rest
     }
 
     /// Checks `e` and requires it to fit `want`, marking an optional-wrap if needed.
@@ -6449,6 +6518,7 @@ impl Checker {
             return self.fits(e, t, want, what);
         }
         self.want_copy(e, want);
+        self.keep_failures(e, want);
         self.into_interface(e, want, false);
         if matches!(e.kind, ExprKind::Closure { .. }) {
             self.closure_want = self.function_in(want);
@@ -11349,6 +11419,22 @@ pub fn branch_tails(e: &Expr, out: &mut HashSet<usize>) {
             }
         }
         ExprKind::Match { arms, .. } => arms.iter().for_each(|a| tails(&a.body, out)),
+        _ => {}
+    }
+}
+
+/// The expression each branch of an `if` or a `match` ends with.
+fn each_tail<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
+    match &e.kind {
+        ExprKind::If {
+            then,
+            els: Some(els),
+            ..
+        } => [then, els]
+            .into_iter()
+            .filter_map(|b| tail_of(b))
+            .for_each(f),
+        ExprKind::Match { arms, .. } => arms.iter().filter_map(|a| tail_of(&a.body)).for_each(f),
         _ => {}
     }
 }

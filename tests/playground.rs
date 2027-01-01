@@ -21,12 +21,17 @@ fn modules(lib: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The modules `src` names as `crate::name`, outside its tests.
+/// The modules `src` names as `crate::name`, outside its tests and outside the statements
+/// that a web page's build leaves out.
 fn uses(src: &str) -> HashSet<String> {
-    src.split("#[cfg(test)]")
-        .next()
-        .unwrap()
-        .split("crate::")
+    const NOT_THERE: &str = "#[cfg(not(target_family = \"wasm\"))]";
+    let src = src.split("#[cfg(test)]").next().unwrap();
+    let mut parts = src.split(NOT_THERE);
+    let mut kept = parts.next().unwrap().to_string();
+    for part in parts {
+        kept += part.split_once(';').map_or("", |(_, rest)| rest);
+    }
+    kept.split("crate::")
         .skip(1)
         .filter_map(|rest| {
             let name: String = rest
@@ -61,5 +66,9 @@ fn a_missing_module_is_found() {
     assert_eq!(
         uses("let a = crate::codegen::f(); crate::MAX; crate::check::g()"),
         HashSet::from(["codegen".to_string(), "check".to_string()])
+    );
+    assert_eq!(
+        uses("#[cfg(not(target_family = \"wasm\"))]\nlet has = crate::memory::f();\ncrate::check::g()"),
+        HashSet::from(["check".to_string()])
     );
 }

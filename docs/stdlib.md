@@ -31,7 +31,7 @@ fn main() {
 | `env.get(name) -> String?` | The variable's value, or `none` if it isn't set |
 | `env.set(name, value) -> !` | Sets a variable, for this program and the programs it starts |
 | `env.load() -> !` | Reads `.env` in the current folder if it exists (no file is not an error) |
-| `env.load_file(path) -> !` | Reads a `.env`-style file that must exist |
+| `env.load_file(path) -> !` | Reads a `.env`-style file that must exist. A name that comes twice has its last value |
 | `env.settings(Type) -> Type!` | Fills a type from environment variables, or fails listing every missing or unreadable one (below) |
 | `env.settings(Type, prefix) -> Type!` | The same, with every variable's name starting with `prefix` (`"APP_"`) |
 
@@ -333,7 +333,7 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `http.escape(text)` | The text made safe inside HTML: `<`, `>`, `&` and both quotes become `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&#39;` |
 | `http.bytes(data, content_type)` | 200 with binary data as the body (`Bytes`): an image, a download, gzipped or protobuf data. `http.bytes(gzip.compress(page.to_bytes()), "text/html").with_header("Content-Encoding", "gzip")` |
 | `res.status(code)` | The same response with another status code |
-| `res.with_header(name, value)` | The same response with an extra header |
+| `res.with_header(name, value)` | The same response with an extra header. `Content-Type` replaces the one it had. `Content-Length`, `Transfer-Encoding` and `Keep-Alive` are the server's to write, so they're left out: a length that isn't the body's makes the next answer unreadable. Two have a use: `Connection: close` ends the connection after this answer, and `Content-Length` on an answer to `HEAD` says how long the page would be when you know it without making it |
 | `res.with_cookie(name, value)`, `res.set_cookie(http.Cookie(...))`, `res.without_cookie(name)` | The same response, setting or removing [a cookie](web.md#cookies) |
 | `http.redirect(path)`, `http.redirect_away(address)` | 303, to [another page of this site](web.md#redirects), or to another site |
 
@@ -408,7 +408,7 @@ trucks.onmessage = (e) => console.log(e.data);   // events without a name
 
 Every write returns `false` when it couldn't get through (the client has gone). `http.Event(data, name: "", id: "", retry: 0)` holds one event: `data` may have several lines (each becomes a `data:` line, as the standard wants); `name` is its type (none: `message`); `id` comes back in `Last-Event-ID` when the browser reconnects; `retry` tells the browser how many milliseconds to wait before reconnecting. A line break in `name` or `id` becomes a space, so text from outside can't add fields of its own. `event.encode()` gives the event as the stream carries it.
 
-How it travels: HTTP/1.1 chunks (`Transfer-Encoding: chunked`), each write one chunk. When `run` returns, the answer ends and the connection serves the client's next request (keep-alive). An HTTP/1.0 client can't read chunks: it gets the bytes as they are, and the end of the connection ends the answer. `alive()` turns false when the client closes the connection (a closed tab, a dropped network), over TLS too, and when the server begins a [graceful shutdown](#stopping-graceful-shutdown), so a stream that loops on `alive()` ends by itself and the server can stop. Each stream holds its connection's process, which is cheap: thousands of open streams are fine.
+How it travels: HTTP/1.1 chunks (`Transfer-Encoding: chunked`), each write one chunk. When `run` returns, the answer ends and the connection serves the client's next request (keep-alive). An HTTP/1.0 client can't read chunks: it gets the bytes as they are, and the end of the connection ends the answer. `alive()` turns false when the client closes the connection (a closed tab, a dropped network), over TLS too, and when the server begins a [graceful shutdown](#stopping-graceful-shutdown), so a stream that loops on `alive()` ends by itself and the server can stop. With status 204 or 304 only the head goes out, since no client reads a body after those, and `run` isn't called. Each stream holds its connection's process, which is cheap: thousands of open streams are fine.
 
 ### Failures: the right status by itself
 
@@ -465,7 +465,7 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory |
 | `kept` | `none` | Bytes that the bodies of all requests may take in memory together; without room, the client gets a `503` with `Retry-After`. One visitor gets a quarter of it. `none` is a quarter of the machine's memory, or the container's; 0 any number |
 | `unread` | `none` | The same for answers of more than 16 KB that their clients haven't taken yet. What you stream doesn't count, nor a page that the program keeps anyway |
-| `max_fields` | 1,000 | Fields and files read from one form |
+| `max_fields` | 1,000 | Fields and files read from one form: what comes after them isn't looked at, and `validated()` refuses the form |
 | `connections` | 0 | Connections at once, WebSockets included; the next client waits. 0 is as many as the system allows, with a quarter of its open files kept free |
 | `per_visitor` | `none` | Connections at once from one address; more are closed at once. `none` is a quarter of all the places, 0 any number |
 | `private_addresses` | `false` | Whether `per_visitor` counts private addresses too. A proxy in front has one, and brings everybody's connections |
@@ -474,7 +474,7 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 
 ### Testing a handler without a network
 
-`http.respond_to(raw, handler)` gives the full response text your handler produces for one raw request, exactly as the server would send it. Malformed requests get the same error response the server sends. It needs no sockets, so it also works in the browser playground.
+`http.respond_to(raw, handler)` gives the full response text your handler produces for one raw request, as the server would send it (without the `Date`, so a test can compare it). Malformed requests get the same error response the server sends. It needs no sockets, so it also works in the browser playground.
 
 `http.incoming(method, address)` makes a request by itself, for a function that takes one or for [routes](web.md#testing): `app.answer(http.incoming("GET", "/orders/2"))`.
 
@@ -491,10 +491,15 @@ The server answers bad input itself, before your handler runs:
 |---|---|
 | Malformed request line or headers | `400 Bad Request`, then closes |
 | Invalid `Content-Length` | `400 Bad Request`, then closes |
+| HTTP/1.1 without a `Host` header, two of them, or an address in full (`GET http://shop.test/menu`) for another host than `Host` says | `400 Bad Request`, then closes: a proxy in front could believe one and your program the other |
 | Two answers to where the body ends: different `Content-Length`s, one together with `Transfer-Encoding`, an encoding other than `chunked` | `400 Bad Request`, then closes |
 | Request head larger than 64 KB | `431 Request Header Fields Too Large`, then closes |
 | Body larger than 16 MB ([`max_body`](#limits)) | `413 Content Too Large`, then closes |
 | A client that asks before sending its body (`Expect: 100-continue`, as curl does with a big one) | `100 Continue`, then the body is read; one larger than 16 MB gets its `413` without being sent |
+
+What other programs send is understood as they mean it: an address in full in the first line, as proxies write it, is the same as its path; one empty line before a request is passed over; and an HTTP/1.0 client that asks to keep the connection (`ab -k`) is told that it stays. Every answer has its `Date`, unless yours has one.
+
+An answer that you got from another server can be returned as it is: `http.get(address)?` in a handler. Its own headers go along, without those about the other connection.
 
 If your handler crashes (a panic), only that connection's process stops. Its memory and socket are released, and every other connection keeps being served.
 
@@ -598,7 +603,8 @@ Pings, and the other side's goodbye, are handled while a process is in `receive(
 |---|---|---|
 | `max_message` | 1 MB | The largest message taken, in bytes, also once unpacked: a longer one ends the connection. One that is still coming in counts as an upload, and must keep moving: [why, and how to change it](server-limits.md#web-servers) |
 | `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. `0`: never |
-| `write_within` | 10,000 ms | How long the other side may take to accept a message. In a room, make it short: one slow visitor holds up the others that long |
+| `write_within` | 10,000 ms | How long the other side may take to accept a message, and to answer when the connection closes |
+| `behind` | 256 KB | In a room, how many bytes a slow listener may be behind before it's closed. `send_to_all` never waits for it: what it didn't take yet waits in order, and the others go on. Without a limit, a listener that reads nothing would fill your memory with messages it never takes. Raise it when one burst of your messages is larger than that and your listeners are on slow lines |
 | `compress` | `false` | Packs messages of 32 bytes and more, when the other side can too: less traffic, more work |
 | `together` | `true` | The answers to messages that arrived at once leave in one network call (see above). With TLS, each always leaves by itself |
 | `protocols` | `[]` | The protocols spoken on top, best first: `["graphql-transport-ws"]` |
@@ -726,7 +732,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. In a seeded test they come from the seed, so it replays; nowhere else. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
 | `crypto.aes256_gcm_seal(key, nonce, plain, aad) -> Bytes` | `plain` encrypted with AES-256-GCM, followed by its 16-byte tag. `key` is 32 bytes, `nonce` 12 (never reuse a nonce with the same key: make each with `crypto.random_bytes(12)`). `aad` is extra data that isn't encrypted but must match when opening (an id, a version; `"".to_bytes()` for none). Another key or nonce length panics. |
-| `crypto.aes256_gcm_open(key, nonce, sealed, aad) -> Bytes?` | The plain bytes back, or `none` when anything was changed: the data, the tag, the `aad`, the nonce, or the key. Never a panic for bad input from outside. |
+| `crypto.aes256_gcm_open(key, nonce, sealed, aad) -> Bytes?` | The plain bytes back, or `none` when anything was changed: the data, the tag, the `aad`, the nonce (also one of another length), or the key. Never a panic for what comes from outside; a key that isn't 32 bytes is the program's mistake, and panics. |
 | `crypto.aes128_gcm_seal(key, nonce, plain, aad)`, `crypto.aes128_gcm_open(…)` | The same with a key of 16 bytes, for protocols that ask for AES-128-GCM. |
 | `crypto.chacha20_poly1305_seal(key, nonce, plain, aad)`, `crypto.chacha20_poly1305_open(…)` | The same with ChaCha20-Poly1305 (RFC 8439), HTTPS's other way to encrypt: a key of 32 bytes, a nonce of 12. |
 | `crypto.xchacha20_poly1305_seal(key, nonce, plain, aad)`, `crypto.xchacha20_poly1305_open(…)` | The same with a nonce of 24 bytes, so long that random ones never meet, however many messages a key seals. The easy choice when nobody else decides the format. |
@@ -1525,7 +1531,7 @@ fn main() {
 |---|---|
 | `os.args() -> List[String]` | The arguments the program was started with, without its own name. Bytes that aren't UTF-8 become `�`, as in `env.get` and `fs.list` |
 | `os.cores() -> Int` | How many processes can run at the same time: one per CPU core, or fewer with `process.share_cores`, `binx.json`'s `"processes": {"cores": 4}` or the `BINX_WORKERS` environment variable. Split a big job into this many parts. |
-| `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
+| `os.exit(code)` | Stops the whole program now with exit status `code`: 0 is success, 1 to 255 a failure. The system keeps only those, so of a larger number the last 8 bits remain (300 is 44), but a failure never becomes a 0. Output already printed is kept. |
 | `os.listen_signals(which) -> Channel[String]` | The same for some of them, added together: 1 for `HUP`, 2 for `INT`, 4 for `TERM`. `os.listen_signals(6)` leaves `SIGHUP` alone. |
 | `os.signals() -> Channel[String]` | From now on, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGHUP` no longer stop the program: each arrives as a message, `"TERM"`, `"INT"` or `"HUP"`. |
 | `os.descriptor(fd) -> os.Descriptor!` | For a package with C: a process waits for a file descriptor that the C has, without asking again and again ([how](c-libraries.md#waiting-for-something-that-c-has)) |
@@ -1621,9 +1627,9 @@ The program gets its three standard files and nothing else that's open here: no 
 | `command.new(program)` | The program, looked up in PATH unless it has a `/` |
 | `.args(list)`, `.arg(a)` | Its arguments, added in order |
 | `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
-| `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
+| `.within(ms)` | A time limit (0 or less: no time is left, and it isn't started): past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
 | `.output_limit(bytes)` | The most it may write, on its output and on its errors each: 64 MB (`command.OUTPUT_LIMIT`) when this isn't called. A program that writes more is stopped and the run fails with `Failed`, so it can't fill this one's memory |
-| `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name) |
+| `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name). Panics with an empty name or one with a `=` |
 | `.clean_env()` | Only the variables given with `env`, none of this program's own |
 | `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |
 | `.run() -> Output!` | Runs it to the end |
@@ -2000,7 +2006,7 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 | Function or method | Gives |
 |---|---|
 | `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Capitals don't matter (`"america/sao_paulo"` works, as in PHP), and `zone_name()` gives the official spelling, `America/Sao_Paulo`, on every system. Editors complete the names inside the quotes and warn about one your computer doesn't have. Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
-| `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset |
+| `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset of less than a day (more is a panic) |
 | `z.now_in()`, `z.today_in()` | Now, or midnight today, in a zone |
 | `z.date_in(y, m, d)`, `z.date_time_in(y, m, d, h, min, s)` | The first moment of a day, or a local date and time, in a zone: `montreal.date_time_in(2026, 12, 17, 9, 30, 0)` |
 | `t.zone_name()`, `t.zone_abbr()`, `t.is_dst()` | `"America/Montreal"`, `"EST"` or `"EDT"`, and whether daylight saving time is in effect |
@@ -2145,7 +2151,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | Edges | `t.start_of_hour()`, `end_of_hour()`, `end_of_day()`, `start_of_week()` (Monday), `end_of_week()` (Sunday), `end_of_month()`, `start_of_year()`, `end_of_year()`; an end is the last nanosecond (23:59:59.999999999) |
 | Moving | `t.add_weeks(n)`, `t.add_weekdays(n)` (Monday to Friday only), `next_day()`, `previous_day()`, `next_week()`, `previous_week()`, `next_month()`, `previous_month()`, `next_year()`, `previous_year()` |
 | A weekday | `t.next(time.Monday)` and `t.previous(time.Friday)`: that day after or before `t`'s day, at midnight (a week away when `t` is already one). `time.Weekday` is an enum, `Monday` to `Sunday` |
-| Differences | `t.diff_in_seconds(u)`, `diff_in_minutes`, `diff_in_hours`, `diff_in_days`, `diff_in_weeks`, `diff_in_months`, `diff_in_years`: whole units from `t` to `u`, negative when `u` is earlier. Months count the calendar: from January 31 to February 28 is 0 months |
+| Differences | `t.diff_in_seconds(u)`, `diff_in_minutes`, `diff_in_hours`, `diff_in_days`, `diff_in_weeks`, `diff_in_months`, `diff_in_years`: whole units from `t` to `u`, negative when `u` is earlier. Days, weeks, months and years count the calendar where `t` is seen from: noon to noon is a day, also when the clocks changed in between, and from January 31 to February 28 is 0 months |
 | For people | `t.ago()`: `"3 hours ago"`, `"2 days from now"`, `"0 seconds ago"`; `t.relative_to(u)` measures from `u` instead of now |
 | Month lengths | `t.days_in_its_month()`, and `time.days_in_month(year, month)`, `time.is_leap_year(year)` |
 
@@ -2157,7 +2163,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 |---|---|
 | `time.nanoseconds(n)`, `microseconds`, `milliseconds`, `seconds`, `minutes`, `hours`, `days` | A Duration (`time.days(1)` is exactly 24 hours; `t.add_days(1)` is a calendar day) |
 | `t.since()`, `t.until()` | From `t` to now, from now to `t` |
-| `a.between(b)` | From `a` to `b`: positive when `b` is later |
+| `a.between(b)` | From `a` to `b`: positive when `b` is later. A Duration holds up to 292 years: for dates further apart it's that, and `diff_in_days` or `diff_in_years` say how far |
 | `d.in_ms()`, `in_seconds()`, `in_minutes()`, `in_hours()`, `in_days()` | Whole units, toward zero |
 | `d.exact_seconds()` | A Float with the fraction: `1.5` |
 | `d.plus(e)`, `d.times(n)` | Sums and multiples |
@@ -2168,7 +2174,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | Token | Gives | Token | Gives |
 |---|---|---|---|
 | `YYYY` | 2026 | `HH` / `H` | 09 / 9 (24-hour) |
-| `YY` | 26 | `hh` / `h` | 09 / 9 (12-hour) |
+| `YY` | 26 (read: 00 to 69 are 2000 to 2069, 70 to 99 are 1970 to 1999) | `hh` / `h` | 09 / 9 (12-hour) |
 | `MMMM` / `MMM` | December / Dec | `A` / `a` | PM / pm |
 | `MM` / `M` | 12 / 12 (no zero) | `mm` | 05 |
 | `DD` / `D` | 07 / 7 | `ss` | 03 |

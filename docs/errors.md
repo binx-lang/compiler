@@ -495,27 +495,6 @@ error: the SQL has a `?`, but `exec` got no list of values
   = help: put the value where it goes, `where city = {city}`, or give the list after the SQL
 ```
 
-### `Conn.execute` takes its values in a list, not inside the text
-
-```binx
-import sqlite
-
-fn main() -> ! {
-  let db = sqlite.open("shop.db")
-  let id = 5
-  let _ = db.execute("delete from orders where id = {id}")
-}
-```
-
-```text
-error: `Conn.execute` takes its values in a list, not inside the text
- --> app.bx:6:11
-  |
-6 |   let _ = db.execute("delete from orders where id = {id}")
-  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  = help: these take them inside the text, and send them apart: `exec`, `insert`, `one`, `query`
-```
-
 ### SQL can't have a zero byte in it
 
 ```binx
@@ -6563,6 +6542,58 @@ error: `env.load()` can fail, and nothing here handles that
 4 |   env.load()
   |   ^^^^^^^^^^
   = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `env.load()?`; or handle it here: `env.load() catch e { print(e.message) }`
+```
+
+### `c.receive()` may give a failure (Int!?), and nothing looks at it
+
+```binx
+// (Of a list and a Map too: `xs.pop()`, `m.remove(k)`.)
+fn load(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("no")
+  }
+  n
+}
+
+fn main() {
+  let c: Channel[Int!] = channel(1)
+  c.send(load(-1))
+  c.receive()
+}
+```
+
+```text
+error: `c.receive()` may give a failure (Int!?), and nothing looks at it
+  --> app.bx:12:3
+   |
+12 |   c.receive()
+   |   ^^^^^^^^^^^
+   = help: keep it and look at it: `match c.receive() {` with `some(r) -> ...` and `none -> ...`; to ignore it on purpose, write `let _ = c.receive()`
+```
+
+### `m.pop()` may give a failure (Int!?), and nothing looks at it
+
+```binx
+fn load(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("no")
+  }
+  n
+}
+
+fn main() {
+  var m = [load(1)]
+  m.pop()
+}
+```
+
+```text
+error: `m.pop()` may give a failure (Int!?), and nothing looks at it
+  --> app.bx:10:3
+   |
+10 |   m.pop()
+   |   ^^^^^^^
+   = help: keep it and look at it: `match m.pop() {` with `some(r) -> ...` and `none -> ...`; to ignore it on purpose, write `let _ = m.pop()`
 ```
 
 ## generics
@@ -12911,6 +12942,131 @@ error: this has text that the program didn't write, and `run` reads it as SQL
    |
 25 |   run(q.sql())
    |       ^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `ask` reads it as SQL
+
+```binx
+// (The message of a failure that carries it.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn failing(text: String) -> Int! {
+  return Invalid("no {text}")
+}
+
+fn page(req: http.Request) -> Int {
+  failing(req.body) catch e { ask(e.message) }
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `ask` reads it as SQL
+  --> app.bx:14:35
+   |
+14 |   failing(req.body) catch e { ask(e.message) }
+   |                                   ^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `ask` reads it as SQL
+
+```binx
+// (Kept in a list of bytes.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  var b: List[Byte] = [65]
+  b[0] = req.body.byte(0)
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `ask` reads it as SQL
+  --> app.bx:12:7
+   |
+12 |   ask(b.to_bytes().to_string() ?? "")
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `ask` reads it as SQL
+
+```binx
+// (Pushed into one.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  var b: List[Byte] = []
+  b.push(req.body.byte(0))
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `ask` reads it as SQL
+  --> app.bx:12:7
+   |
+12 |   ask(b.to_bytes().to_string() ?? "")
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `ask` reads it as SQL
+
+```binx
+// (And a list filled with it.)
+import http
+
+@sql(text)
+fn ask(text: String) -> Int {
+  text.len()
+}
+
+fn page(req: http.Request) -> Int {
+  let b: List[Byte] = List.filled(3, req.body.byte(0))
+  ask(b.to_bytes().to_string() ?? "")
+}
+
+fn main() {
+  print(page(http.incoming("GET", "/").with_body("a", "text/plain")))
+}
+```
+
+```text
+error: this has text that the program didn't write, and `ask` reads it as SQL
+  --> app.bx:11:7
+   |
+11 |   ask(b.to_bytes().to_string() ?? "")
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
 ```
 

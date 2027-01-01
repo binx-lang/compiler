@@ -473,7 +473,7 @@ Tagged sql: 3 places
 | `binx tags sql` | Each place tagged `sql`: the file and line of the code it marks, that line, the function it's in, its title and description, and its other tags. |
 | `binx tags sql payments` | Places with **all** of those tags. |
 | `--json` | The same as JSON (`tags`, `title`, `description`, `file`, `line`, `tag_line`, `marks`, `in`), for editors, scripts and AI tools. |
-| `--all` | Also look in downloaded packages (`.binx/`). By default only your project's own files are read. |
+| `--all` | Also look in downloaded packages (`~/.binx/packages`). By default only your project's own files are read. |
 | `--in <folder>` | Look in another folder than the current one. |
 
 It reads every `.bx` file under the folder (skipping hidden folders, `target` and `node_modules`), so it finds tags in files the program doesn't import yet too.

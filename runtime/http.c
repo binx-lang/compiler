@@ -106,6 +106,36 @@ static inline __attribute__((always_inline)) int each_header(const char *p, cons
     return 0;
 }
 
+static int begins(const char *s, const char *word) {
+    for (; *word; s++, word++)
+        if (lower((unsigned char)*s) != (unsigned char)*word) return 0;
+    return 1;
+}
+
+typedef struct {
+    const char *name;
+    int64_t len;
+    const char *val;
+    int64_t vlen;
+} Find;
+
+static int find_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx);
+
+// Whether `a` is the host that the head p..e says in its Host line. When they aren't the
+// same, a proxy may believe one and the program the other, so nothing is guessed.
+static int same_host(const char *p, const char *e, const char *a, int64_t n, const char *port) {
+    Find f = {"host", 4, NULL, 0};
+    if (n == 0 || memchr(a, '@', (size_t)n)) return 0;
+    if (each_header(p, e, find_fn, &f) != 1) return 1; // without one: bx_http_meta decides
+    int64_t pl = (int64_t)strlen(port), m = f.vlen;
+    if (n > pl && begins(a + n - pl, port)) n -= pl;
+    if (m > pl && begins(f.val + m - pl, port)) m -= pl;
+    if (m != n) return 0;
+    for (int64_t i = 0; i < n; i++)
+        if (lower((unsigned char)a[i]) != lower((unsigned char)f.val[i])) return 0;
+    return 1;
+}
+
 // Parses the request line of the head buf[0..end] into
 //   [method, path, query, version]
 // NULL (none) if malformed. The header lines are checked by bx_http_meta.
@@ -121,34 +151,38 @@ void *bx_http_parse_head(const BxStr *buf, int64_t end) {
     const char *sp2 = memchr(t, ' ', (size_t)(line_end - t));
     if (!sp2 || sp2 == t) return NULL;
     const char *ver = sp2 + 1;
-    if (line_end - ver != 8 || memcmp(ver, "HTTP/1.", 7) != 0) return NULL;
+    if (line_end - ver != 8 || memcmp(ver, "HTTP/1.", 7) != 0 || ver[7] < '0' || ver[7] > '9')
+        return NULL;
     for (const char *c = p; c < sp1; c++)
         if (!is_token((unsigned char)*c)) return NULL;
     // They'd reach the program's logs and terminals as they are.
     for (const char *c = t; c < sp2; c++)
         if ((unsigned char)*c < 0x20 || *c == 0x7f) return NULL;
-    (void)e;
+    // "GET http://shop.test/menu HTTP/1.1", as proxies write it: the same as
+    // "GET /menu" with that Host (RFC 9112, 3.2.2).
+    int64_t scheme = sp2 - t >= 7 && begins(t, "http://") ? 7 : sp2 - t >= 8 && begins(t, "https://") ? 8 : 0;
+    int whole = scheme > 0, rooted = 1;
+    if (whole) {
+        const char *a = t + scheme, *ae = a;
+        while (ae < sp2 && *ae != '/' && *ae != '?') ae++;
+        if (!same_host(p, e, a, ae - a, scheme == 7 ? ":80" : ":443")) return NULL;
+        t = ae;
+        rooted = t < sp2 && *t == '/';
+    }
 
     BxList *l = bx_list_new(1, 4);
     l->items[0] = intern(p, sp1 - p);
     const char *q = memchr(t, '?', (size_t)(sp2 - t));
     if (q) {
-        l->items[1] = bx_text_from(t, q - t);
+        l->items[1] = rooted ? bx_text_from(t, q - t) : bx_str_from("/", 1);
         l->items[2] = bx_text_from(q + 1, sp2 - q - 1);
     } else {
-        l->items[1] = bx_text_from(t, sp2 - t);
+        l->items[1] = rooted ? bx_text_from(t, sp2 - t) : bx_str_from("/", 1);
         l->items[2] = bx_str_from("", 0);
     }
     l->items[3] = intern(ver, 8);
     return l;
 }
-
-typedef struct {
-    const char *name;
-    int64_t len;
-    const char *val;
-    int64_t vlen;
-} Find;
 
 static int find_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {
     Find *f = ctx;
@@ -226,6 +260,7 @@ typedef struct {
     int has_len, has_te;
     int close, stay; // what `Connection` says
     int bad; // two answers to how long the body is
+    int hosts;
     const char *len, *te;
     int64_t lenn, ten;
 } Meta;
@@ -234,6 +269,10 @@ static int eq_nocase(const char *a, int64_t n, const char *b);
 
 static int meta_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {
     Meta *m = ctx;
+    if (nl == 4 && eq_nocase(n, nl, "host")) {
+        m->hosts++;
+        return 0;
+    }
     if (nl == 14) {
         static const char cl[] = "content-length";
         int same = 1;
@@ -289,6 +328,8 @@ int64_t bx_http_meta(const BxStr *buf, int64_t end, const BxStr *version) {
     }
     int old = version->len == 8 && memcmp(version->data, "HTTP/1.0", 8) == 0;
     if (m.has_te && (m.has_len || old || !eq_nocase(m.te, m.ten, "chunked"))) return -1;
+    // Which site it's for is said once (RFC 9112, 3.2); HTTP/1.0 may leave it out.
+    if (m.hosts > 1 || (m.hosts == 0 && !old)) return -1;
     int keep;
     keep = !m.close && (!old || m.stay);
     return m.has_te ? -2 - keep : n * 2 + keep;
@@ -323,6 +364,11 @@ static int eq_nocase(const char *a, int64_t n, const char *b) {
     return 1;
 }
 
+static int nothing_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {
+    (void)n, (void)nl, (void)v, (void)vl, (void)ctx;
+    return 0;
+}
+
 static int collect_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {
     BxStr *name = bx_str_alloc(nl);
     for (int64_t i = 0; i < nl; i++) name->data[i] = (char)lower((unsigned char)n[i]);
@@ -345,9 +391,47 @@ BxStr *bx_http_raw(const BxStr *data) { return bx_retain((void *)data); }
 // 1xx, 204 and 304 end with their head.
 int64_t bx_http_no_body(int64_t code) { return code < 200 || code == 204 || code == 304; }
 
-static BxStr *bare(int64_t code, const BxStr *reason, const BxStr *extra, int64_t keep_alive) {
-    const char *close = keep_alive ? "" : "Connection: close\r\n";
-    int64_t cap = 64 + reason->len + extra->len;
+// Whether every line of an answer's head can be read. The client asked for one header
+// after the other, and a broken line hid all that came behind it: the length, say.
+int64_t bx_http_head_ok(const BxStr *head) {
+    return each_header(head->data, head_end_of(head), nothing_fn, NULL) >= 0;
+}
+
+// What `flags` of an answer says.
+enum {
+    STAYS = 1,  // the connection stays open
+    DATED = 2,  // with its Date (RFC 9110, 6.6.1)
+    OLD = 4,    // an HTTP/1.0 client, which has to be told that it stays open
+    LENGTH = 8, // `extra` has its Content-Length: for HEAD
+};
+
+// "Date: Fri, 01 Jan 2027 07:15:00 GMT\r\n", made once a second by each thread.
+static const char *date_line(void) {
+    static _Thread_local char line[40];
+    static _Thread_local time_t at = -1;
+    time_t now = time(NULL);
+    if (now != at) {
+        static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+        struct tm t;
+        gmtime_r(&now, &t);
+        snprintf(line, sizeof line, "Date: %.3s, %02d %.3s %04d %02d:%02d:%02d GMT\r\n", days + 3 * t.tm_wday, t.tm_mday,
+                 months + 3 * t.tm_mon, (t.tm_year + 1900) % 10000, t.tm_hour, t.tm_min, t.tm_sec);
+        at = now;
+    }
+    return line;
+}
+
+#define DATE_LEN 37
+
+BxStr *bx_http_date_line(void) { return bx_str_from(date_line(), DATE_LEN); }
+
+static const char *stay_line(int64_t flags) {
+    return !(flags & STAYS) ? "Connection: close\r\n" : flags & OLD ? "Connection: keep-alive\r\n" : "";
+}
+
+static BxStr *bare(int64_t code, const BxStr *reason, const BxStr *extra, int64_t flags) {
+    const char *close = stay_line(flags);
+    int64_t cap = 64 + DATE_LEN + reason->len + extra->len;
     char *b = malloc((size_t)cap);
     if (!b) bx_fatal("out of memory");
     int n = snprintf(b, (size_t)cap, "HTTP/1.1 %lld ", (long long)code);
@@ -357,7 +441,7 @@ static BxStr *bare(int64_t code, const BxStr *reason, const BxStr *extra, int64_
     n += 2;
     memcpy(b + n, extra->data, (size_t)extra->len);
     n += (int)extra->len;
-    n += snprintf(b + n, (size_t)(cap - n), "%s\r\n", close);
+    n += snprintf(b + n, (size_t)(cap - n), "%s%s\r\n", flags & DATED ? date_line() : "", close);
     BxStr *s = bx_str_from(b, n);
     free(b);
     return s;
@@ -365,15 +449,16 @@ static BxStr *bare(int64_t code, const BxStr *reason, const BxStr *extra, int64_
 
 // The whole response in one allocation, or (`with_body` 0) only its head.
 static BxStr *response(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
-                       const BxStr *extra, int64_t keep_alive, int with_body) {
+                       const BxStr *extra, int64_t flags, int with_body) {
     // A client doesn't read a body after these: it would take one for the next
     // answer on the connection (RFC 9112, 6.3). Nor is there a length to tell.
-    if (bx_http_no_body(code)) return bare(code, reason, extra, keep_alive);
+    if (bx_http_no_body(code)) return bare(code, reason, extra, flags);
     char codes[24], lens[24];
     int cn = bx_fmt_int(codes, code), ln = bx_fmt_int(lens, body->len);
-    static const char close_hdr[] = "Connection: close\r\n";
-    int64_t closen = keep_alive ? 0 : (int64_t)sizeof close_hdr - 1;
-    int64_t total = 9 + cn + 1 + reason->len + 16 + ctype->len + 18 + ln + 2 + extra->len + closen + 2 + (with_body ? body->len : 0);
+    const char *stay = stay_line(flags);
+    int64_t stayn = (int64_t)strlen(stay), daten = flags & DATED ? DATE_LEN : 0;
+    int64_t lengthn = flags & LENGTH ? 0 : 16 + ln + 2;
+    int64_t total = 9 + cn + 1 + reason->len + 16 + ctype->len + 2 + lengthn + daten + extra->len + stayn + 2 + (with_body ? body->len : 0);
     BxStr *s = bx_str_alloc(total);
     char *o = s->data;
 #define PUT(p, n)                                                                                 \
@@ -387,11 +472,15 @@ static BxStr *response(int64_t code, const BxStr *reason, const BxStr *ctype, co
     PUT(reason->data, reason->len);
     PUT("\r\nContent-Type: ", 16);
     PUT(ctype->data, ctype->len);
-    PUT("\r\nContent-Length: ", 18);
-    PUT(lens, ln);
     PUT("\r\n", 2);
+    if (lengthn) {
+        PUT("Content-Length: ", 16);
+        PUT(lens, ln);
+        PUT("\r\n", 2);
+    }
+    if (daten) PUT(date_line(), DATE_LEN);
     PUT(extra->data, extra->len);
-    PUT(close_hdr, closen);
+    PUT(stay, stayn);
     PUT("\r\n", 2);
     if (with_body) PUT(body->data, body->len);
 #undef PUT
@@ -399,15 +488,15 @@ static BxStr *response(int64_t code, const BxStr *reason, const BxStr *ctype, co
 }
 
 BxStr *bx_http_response(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
-                        const BxStr *extra, int64_t keep_alive) {
-    return response(code, reason, ctype, body, extra, keep_alive, 1);
+                        const BxStr *extra, int64_t flags) {
+    return response(code, reason, ctype, body, extra, flags, 1);
 }
 
 // The head alone, that says how long `body` is: for HEAD, and for a big body,
 // which is sent from where it is instead of being copied behind its head.
 BxStr *bx_http_response_head(int64_t code, const BxStr *reason, const BxStr *ctype, const BxStr *body,
-                             const BxStr *extra, int64_t keep_alive) {
-    return response(code, reason, ctype, body, extra, keep_alive, 0);
+                             const BxStr *extra, int64_t flags) {
+    return response(code, reason, ctype, body, extra, flags, 0);
 }
 
 // Where `what` begins in `data`, from `from` on; -1 when it isn't there.

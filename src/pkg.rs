@@ -531,6 +531,9 @@ fn known_names(json: &J, path: &Path) -> Result<(), String> {
             ));
         }
     }
+    // Used by one command each, and wrong long before somebody types it.
+    crate::trust::wait_days(json)?;
+    crate::task::tasks(json)?;
     Ok(())
 }
 

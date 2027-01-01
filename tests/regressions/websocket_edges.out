@@ -1,0 +1,48 @@
+code 0: closed 1002
+code 999: closed 1002
+code 1000: closed 1000
+code 1003: closed 1003
+code 1004: closed 1002
+code 1005: closed 1002
+code 1006: closed 1002
+code 1007: closed 1007
+code 1014: closed 1014
+code 1015: closed 1002
+code 1016: closed 1002
+code 2999: closed 1002
+code 3000: closed 3000
+code 4999: closed 4999
+code 5000: closed 1002
+code 65535: closed 1002
+a message of 0: [bytes 0] closed 1000
+a message of 1: [bytes 1] closed 1000
+a message of 125: [bytes 125] closed 1000
+a message of 126: [bytes 126] closed 1000
+a message of 127: [bytes 127] closed 1000
+a message of 999: [bytes 999] closed 1000
+a message of 1000: [bytes 1000] closed 1000
+a message of 1001: closed 1009
+a message of 65535: closed 1009
+a message of 65536: closed 1009
+600 and 0: [bytes 600] closed 1000
+600 and 399: [bytes 999] closed 1000
+600 and 400: [bytes 1000] closed 1000
+600 and 401: closed 1009
+three pieces of 334: closed 1009
+1000 twice: [bytes 1000] [bytes 1000] closed 1000
+a ping of 0: pong 0 closed 1000
+a ping of 125: pong 125 closed 1000
+a ping of 126: closed 1002
+half a letter in each piece: [text 2] closed 1000
+half a letter: closed 1007
+a letter of a pair: closed 1007
+packed, never agreed: closed 1002
+a size of 2^63: closed 1002
+a size of 2^63 - 1: closed 1009
+after the goodbye: closed 1000
+a goodbye in pieces: closed 1002
+packed: [text 1] closed 1000
+packed, in two: [text 1] closed 1000
+the second piece says packed: closed 1002
+unpacks to 1000: [text 1000] closed 1000
+unpacks to 1001: closed 1009

@@ -37,7 +37,12 @@ typedef struct {
     int year, month, day, hour, minute, second, nano;
 } Clock;
 
+// Less than a day east or west, as every real one is: what's written below has room
+// for two digits of hours, and a file of zones may say anything.
+static int64_t near_utc(int64_t off) { return off > 86399 ? 86399 : off < -86399 ? -86399 : off; }
+
 static Clock clock_at(int64_t ns, int64_t off) {
+    off = near_utc(off);
     // Seconds first, then the offset: the very last moments don't overflow.
     int64_t secs = fdiv(ns, 1000000000);
     int nano = (int)(ns - secs * 1000000000);
@@ -106,6 +111,7 @@ static char *copy(char *p, const char *s, size_t n) {
 // +05:30, or +0530 without the colon; with the seconds too when it has any,
 // as zones had before 1900.
 static char *offset(char *p, int64_t off, int colon) {
+    off = near_utc(off);
     int a = (int)(off < 0 ? -off : off);
     *p++ = off < 0 ? '-' : '+';
     p = two(p, a / 3600);

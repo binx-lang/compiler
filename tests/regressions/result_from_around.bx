@@ -1,0 +1,56 @@
+// A function inside a function that can fail, and that uses a result from around it: it
+// has that result, whatever it holds.
+
+fn check(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("{n} is negative")
+  }
+  n
+}
+
+fn said(r: Int!) -> String {
+  match r {
+    ok(n) -> "{n}"
+    err(e) -> e.message
+  }
+}
+
+fn load(n: Int) -> List[String]?! {
+  if n < 0 {
+    return NotFound("no file {n}")
+  }
+  if n == 0 {
+    return none
+  }
+  ["a", "b"]
+}
+
+fn shown(all: List[String]?!) -> String! {
+  match all {
+    ok(some(xs)) -> xs.join("+")
+    ok(none) -> "nothing"
+    err(e) -> e.message
+  }
+}
+
+fn wrap[T](x: T) -> fn() -> T {
+  fn() => x
+}
+
+fn main() {
+  let good = check(3)
+  let bad = check(-3)
+  let first = fn(n: Int) -> Int! { good }
+  let second = fn(n: Int) -> Int! { bad }
+  print("{said(first(1))}, {said(second(1))}")
+
+  for n in [-1, 0, 1] {
+    let all = load(n)
+    let show = fn(x: Int) -> String! { shown(all)? }
+    print(show(1) ?? "failed")
+  }
+
+  let f = wrap(check(3))
+  let g = wrap(check(-4))
+  print("{said(f())}, {said(g())}")
+}

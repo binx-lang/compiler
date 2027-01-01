@@ -3,6 +3,7 @@ fn base64.decode(text: String) -> Bytes?
 fn base64.url_encode(data: Bytes) -> String
 fn base64.url_decode(text: String) -> Bytes?
 let command.OUTPUT_LIMIT
+let command.NO_TIME
 let command.LEFT_BEHIND
 type command.Command
   command.Command.program: String
@@ -379,6 +380,10 @@ fn http.reason(code: Int) -> String
 fn http.status_of(kind: Failure) -> Int
 fn http.failure(e: Error) -> Response
 fn http.answer(result: Response!) -> Response
+let http.STAYS
+let http.DATED
+let http.OLD
+let http.LENGTH
 enum http.SameSite
   http.SameSite.Lax
   http.SameSite.Strict
@@ -453,6 +458,7 @@ type http.Upgraded
 fn http.Upgraded.read(self, ms: Int) -> Bytes?!
 fn http.Upgraded.write(self, data: Bytes, ms: Int) -> Bool!
 fn http.Upgraded.close(self)
+fn http.Upgraded.finish(self)
 fn http.upgrade(protocol: String, run: fn(Upgraded)) -> Response
 type http.Stream
   http.Stream.conn: Int
@@ -593,10 +599,12 @@ type http.Link
   http.Link.key: String
   http.Link.idle_since: Int = 0
 fn http.Link.link_write(self, data: Bytes, ms: Int) -> Bool!
+fn http.Link.send_request(self, data: Bytes, deadline: Int, most: Int) -> WentOut!
 fn http.Link.link_read(self, ms: Int) -> Bytes?!
 fn http.Link.link_close(self)
 fn http.Link.keep(self)
 fn http.Link.read_answer(self, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer!
+fn http.Link.answer_after(self, early: Bytes, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer!
 fn http.Link.more(self, deadline: Int) -> Bytes?!
 type http.Reading
   http.Reading.to: Target
@@ -613,11 +621,16 @@ enum http.Tried
   http.Tried.Done(result: Response!)
   http.Tried.Stale
 fn http.clean(value: String) -> String
+type http.WentOut
+  http.WentOut.whole: Bool
+  http.WentOut.closed: Bool
+  http.WentOut.early: Bytes
 type http.Answer
   http.Answer.code: Int
   http.Answer.head: String
   http.Answer.body: Bytes
   http.Answer.reusable: Bool
+  http.Answer.unpacked: Bool = false
 fn http.Answer.response(self) -> Response
 fn http.url_encode(text: String) -> String
 fn http.set_header(headers: Map[String, String], name: String, value: String) -> Map[String, String]
@@ -707,6 +720,7 @@ fn net.Conn.read_bytes_up_to(self, max: Int) -> Bytes?
 fn net.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
 @ignorable fn net.Conn.write_bytes(self, data: Bytes) -> Bool
 fn net.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
+fn net.Conn.write_some(self, data: Bytes, from: Int, ms: Int) -> Int
 fn net.Conn.keep(self) -> Bool
 @ignorable fn net.Conn.allow_silence(self, seconds: Int) -> Bool
 fn net.Conn.address(self) -> String
@@ -963,6 +977,7 @@ type sqlite.Config
   sqlite.Config.flags: Int
   sqlite.Config.memory: Bool
   sqlite.Config.busy_timeout: Int
+  sqlite.Config.pool_timeout: Int
   sqlite.Config.foreign_keys: Bool
   sqlite.Config.journal_mode: String
   sqlite.Config.synchronous: String
@@ -1069,13 +1084,15 @@ fn sqlite.Block.columns_of(self) -> List[String]
 fn sqlite.time_text(t: time.Time) -> String
 fn sqlite.pool(path: String, size: Int) -> Conn!
 enum sqlite.Ask
-  sqlite.Ask.Take(reply: Channel[Conn!], who: Process)
+  sqlite.Ask.Take(reply: Channel[Conn!], who: Process, ticket: Int)
+  sqlite.Ask.Leave(ticket: Int)
   sqlite.Ask.Give(id: Int, healthy: Bool)
   sqlite.Ask.Lost(id: Int)
   sqlite.Ask.Shut
 type sqlite.Waiter
   sqlite.Waiter.reply: Channel[Conn!]
   sqlite.Waiter.who: Process
+  sqlite.Waiter.ticket: Int
 fn testing.selected() -> Int
 fn testing.no_test()
 fn testing.failed(e: Error)
@@ -1213,6 +1230,9 @@ fn time.RuleDay.rule_local(self, year: Int) -> Int
 fn time.now() -> Time
 fn time.now_ms() -> Int
 fn time.now_ns() -> Int
+let time.LONGEST
+fn time.end_of(ms: Int) -> Int
+fn time.ms_of(seconds: Int) -> Int
 fn time.sleep(ms: Int)
 fn time.moment(ns: Int, like: Time) -> Time
 fn time.utc_moment(ns: Int) -> Time
@@ -1285,6 +1305,7 @@ fn tls.Conn.read_bytes(self) -> Bytes?
 fn tls.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
 @ignorable fn tls.Conn.write_bytes(self, data: Bytes) -> Bool
 fn tls.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
+fn tls.Conn.write_some(self, data: Bytes, from: Int, ms: Int) -> Int
 fn tls.Conn.keep(self) -> Bool
 fn tls.Conn.close(self)
 fn tls.listen(port: Int, cert: String, key: String) -> Listener!
@@ -1366,6 +1387,7 @@ type websocket.Options
   websocket.Options.max_message: Int = 1_048_576
   websocket.Options.ping_every: Int = 30_000
   websocket.Options.write_within: Int = 10_000
+  websocket.Options.behind: Int = 262_144
   websocket.Options.compress: Bool = false
   websocket.Options.together: Bool = true
   websocket.Options.protocols: List[String] = []

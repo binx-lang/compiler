@@ -80,6 +80,14 @@ fn main() {
     jobs.send("{i % 10}".repeat(5_000_000))
     let _ = out.receive()
   }
-  time.sleep(300)
-  print("{all.len()} idle: {(process.stats().memory - before) / 1_048_576 < 20}")
+  // Each lets go of its job when it waits for the next: soon, but on a busy machine not at once.
+  var small = false
+  for _ in 0..100 {
+    small = (process.stats().memory - before) / 1_048_576 < 20
+    if small {
+      break
+    }
+    time.sleep(100)
+  }
+  print("{all.len()} idle: {small}")
 }

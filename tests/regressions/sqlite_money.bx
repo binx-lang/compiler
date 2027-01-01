@@ -1,0 +1,84 @@
+// native
+// SQLite keeps an exact number as text. Beside a calculation it was less than nothing,
+// and a list of them missed it.
+import fs
+import sqlite
+import time
+
+type Client {
+  id: Int
+  name: String
+}
+
+fn shop(db: sqlite.Conn, out: Channel[String]) {
+  let r: Int! = db.transaction(fn(tx) -> Int! {
+    tx.exec("insert into t values (1)")
+    db.one("select count(*) from t")
+  })
+  match r {
+    ok(n) -> out.send("fine: {n}")
+    err(e) -> out.send("{e.fields["timeout"] ?? "no"}: {e.message.slice(0, 64)}")
+  }
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table lines (id integer primary key, item text, price numeric, qty integer)")
+  db.run("insert into lines (item, price, qty) values ('latte', 5, 1), ('grinder', 300, 2)")
+  let least: Decimal = 100.00
+  let most: Decimal = 700.00
+  let more: List[String] = db.query("select item from lines where price * qty > {least}")
+  let less: List[String] = db.query("select item from lines l where {least} >= l.price * l.qty")
+  let sums: List[String] = db.query("select item from lines group by item having sum(price) >= {least}")
+  let within: List[String] = db.query("select item from lines where price * qty between {least} and {most}")
+  let outside: List[String] = db.query("select item from lines where price * qty not between {least} and {most}")
+  let plain: List[String] = db.query("select item from lines where price > {least} and qty = 2")
+  print("{more.join("+")} {less.join("+")} {sums.join("+")} {within.join("+")} {outside.join("+")} {plain.join("+")}")
+
+  // Kept as text: every digit, and found by it.
+  db.run("create table items (name text, price text)")
+  let price: Decimal = 12_345_678_901_234_567.50
+  db.exec("insert into items (name, price) values ('mug', {price})")
+  let prices: List[Decimal] = [12_345_678_901_234_567.50, 3.00]
+  let one: Int = db.one("select count(*) from items where price = {price}")
+  let many: Int = db.one("select count(*) from items where price in ({prices})")
+  let others: Int = db.one("select count(*) from items where price not in ({prices})")
+  let costs: List[Decimal] = [5.00, 7.25]
+  let numbers: Int = db.one("select count(*) from lines where price in ({costs})")
+  let kept: Decimal = db.one("select price from items")
+  print("{one} {many} {others} {numbers} {kept}")
+
+  let names: List[String?] = ["mug", none]
+  let found: Int = db.one("select count(*) from items where name in ({names})")
+  print("{found}")
+
+  // ---- the id of a row that wasn't added
+  db.run("create table users (id integer primary key, email text unique)")
+  let ana = "ana@example.com"
+  let id = db.insert("insert into users (email) values ({ana})")
+  db.run("insert into lines (item) values ('a'), ('b'), ('c')")
+  let again = db.insert("insert or ignore into users (email) values ({ana})")
+  let third = db.insert("insert into users (email) values ({ana}) on conflict (email) do update set email = excluded.email")
+  let bob = "bob@example.com"
+  let next = db.insert("insert or ignore into users (email) values ({bob})")
+  print("{id} {again} {third} {next}")
+
+  // ---- a column written in capitals
+  db.run("create table Clients (ID integer primary key, Name text not null); insert into Clients values (1, 'Ana')")
+  let clients: List[Client] = db.query("select id, name from clients")
+  print("{clients.len()} {clients[0].name}")
+
+  // ---- a pool whose connections are all in use
+  let pool = sqlite.pool("{fs.temp_dir()}/shop.db?pool_timeout=300&busy_timeout=300", 1)
+  pool.run("create table if not exists t (v integer)")
+  let out: Channel[String] = channel(4)
+  let began = time.now_ms()
+  spawn shop(pool, out)
+  print(out.receive() ?? "nothing")
+  let took = time.now_ms() - began
+  print("{took >= 300 and took < 3_000}")
+  // Who gave up doesn't keep a connection.
+  let n: Int = pool.one("select count(*) from t")
+  print("{n}")
+  pool.close()
+}

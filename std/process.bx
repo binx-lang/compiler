@@ -445,7 +445,7 @@ private fn keep_going(children: List[Process], max_restarts: Int, seconds: Int, 
       none -> running -= 1
       some(message) -> {
         let now = time.now_ms()
-        restarts = since(restarts, now - seconds * 1000)
+        restarts = since(restarts, now - time.ms_of(seconds))
         if restarts.len() >= max_restarts {
           stop_all(kids, "its supervisor gave up")
           return Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}")

@@ -89,13 +89,21 @@ pub fn lower(
     Some((l.proven, l.guards))
 }
 
-/// The name to show for function `name` in messages: a copy that takes a
-/// view (`packed$r3`) is shown as the function it was made from.
-pub fn shown_name(name: &str) -> &str {
-    match name.rsplit_once("$r") {
+/// The name to show for function `name` in messages, as its author would say it: a copy
+/// that takes a view (`packed$r3`) is the function it was made from, a function without a
+/// name (`main$closure1`) the one it's written in, and a method (`Order$total`) is
+/// `Order.total`. Empty for what the compiler wrote itself (`$list0`, a `filter`): then
+/// whoever called it is named.
+pub fn shown_name(name: &str) -> String {
+    let name = match name.rsplit_once("$r") {
         Some((base, k)) if !k.is_empty() && k.bytes().all(|c| c.is_ascii_digit()) => base,
         _ => name,
+    };
+    let name = name.split("$closure").next().unwrap_or(name);
+    if name.starts_with('$') {
+        return String::new();
     }
+    name.replace('$', ".")
 }
 
 /// A record seen in place: the names of its buffer, start and size.
@@ -692,7 +700,10 @@ impl Lower<'_> {
             return ok;
         }
         let f = &self.orig[fi];
+        // The view's three parameters take the place of one, and a function has
+        // at most eight.
         let shape = !f.is_extern
+            && f.params.len() + 2 <= 8
             && matches!(f.params.get(pi), Some(p) if p.ty.plain() == Some(Type::Bytes));
         if !shape {
             self.can.insert((fi, pi), false);

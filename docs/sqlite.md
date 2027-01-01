@@ -58,6 +58,7 @@ sqlite.open(":memory:")
 |---|---|---|---|
 | `mode` | `ro`, `rw`, `rwc` | `rwc` | Read only, read and write, or read, write and create the file. |
 | `busy_timeout` | milliseconds | `5000` | How long to wait for a lock another connection holds before failing with `Unavailable`. Only the process that asked waits: the others go on. |
+| `pool_timeout` | milliseconds | `30000` | In a [pool](#pools-many-processes-one-database): how long to wait for a free connection before failing with `Unavailable`. Without a limit, a few slow queries would leave every later request waiting for ever. A shorter `timeout` counts here too; `0` waits without end. |
 | `timeout` | milliseconds, `0` for none | `0` | Stops any statement that runs longer (see [time limits](#time-limits-and-cancelling)). |
 | `statement_cache` | `0` to `10000` | `100` | How many queries a connection remembers, so that running one again doesn't prepare it again. `0`: none. |
 | `foreign_keys` | `true`, `false` | `true` | Checks `references`. SQLite's own default is off: BinX turns it on. |
@@ -78,7 +79,7 @@ Values go as a `{value}` in the SQL, or as `?` with a list, and are passed separ
 | `db.query(sql, values) -> List[Row]!` | Every row. |
 | `db.one(sql, values) -> Row!` | The only row: `NotFound` when there's none, `Conflict` when there are more. |
 | `db.exec(sql, values) -> Int!` | How many rows an UPDATE, DELETE or INSERT changed; 0 for a statement that changes none, like `create index`. |
-| `db.insert(sql, values) -> Int!` | The rowid (the `integer primary key`) an INSERT made. |
+| `db.insert(sql, values) -> Int!` | The rowid (the `integer primary key`) an INSERT made; 0 when it added no row, as `insert or ignore` may. |
 | `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. Gives how many rows the last one changed. |
 | `db.execute(sql, values) -> Outcome!` | All three at once: `.rows`, `.affected`, `.insert_id`. |
 

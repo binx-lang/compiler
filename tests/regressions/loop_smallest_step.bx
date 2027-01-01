@@ -1,0 +1,24 @@
+// A loop that takes away the smallest number there is: the sum doesn't fit.
+// Its size was measured with the absolute value, which that number doesn't
+// have, so the loop ran without its check and gave a wrong number.
+
+fn add(n: Int) -> Int {
+  var x = 0
+  for _ in 0..n {
+    x += -9223372036854775808
+  }
+  x
+}
+
+fn take(n: Int) -> Int {
+  var x = 0
+  for _ in 0..n {
+    x -= -9223372036854775808
+  }
+  x
+}
+
+fn main() {
+  print(add(1))
+  print(take(1))
+}

@@ -596,6 +596,51 @@ fn a_file_with_its_folders_name() {
     assert!(!ok && said.contains("alone.bx:1"), "{said}");
 }
 
+/// The file with `main` would be in the program twice, each with its own types:
+/// "must be main.Order, but this is Order", or a channel that carried "another
+/// type of message" when it ran.
+#[test]
+fn the_file_with_main_is_not_imported() {
+    let d = Dir::new(&[
+        ("main.bx", "import helper\n\ntype Order {\n  id: Int\n}\n\nfn main() {\n  print(helper.id_of(Order(3)))\n}\n"),
+        ("helper.bx", "import main.{Order}\n\nfn id_of(o: Order) -> Int {\n  o.id\n}\n"),
+    ]);
+    let (ok, said) = d.binx_in(".", &["check", "main.bx"]);
+    assert!(
+        !ok && said.contains("main.bx is the file the program starts in, so no file can import it")
+            && said.contains("helper.bx:1")
+            && said.contains("to a file of its own"),
+        "{said}"
+    );
+    // One without a `main`, as a package's door, can be: its parts import it.
+    d.write(
+        "shop.bx",
+        "import part\n\nfn name() -> String {\n  part.low()\n}\n",
+    );
+    d.write("part.bx", "import shop\n\nfn low() -> String {\n  \"shop\"\n}\n\nfn again() -> String {\n  shop.name()\n}\n");
+    d.ok(&["check", "shop.bx"]);
+}
+
+/// The first line that a message suggests is one that can be pasted.
+#[test]
+fn a_suggested_first_line_is_right() {
+    let d = Dir::new(&[
+        ("main.bx", "import words\n\nfn main() {\n  words.room(channel())\n}\n"),
+        ("words.bx", "import fs\n\nenum News {\n  Said(text: String)\n}\n\nfn room(news: Channel[News]) {\n  let text = fs.read(\"a.txt\")\n  print(text.len())\n  news.close()\n}\n"),
+        ("adder.bx", "type Box {\n  n: Int\n}\n\nfn read(path: String) -> Box! {\n  Box(path.len())\n}\n\nfn adder(path: String) -> fn(Int) -> Int {\n  let b = read(path)\n  let n = b.n\n  fn(x) => x + n\n}\n\nfn main() {\n  print(adder(\"abc\")(1))\n}\n"),
+    ]);
+    let (_, said) = d.binx_in(".", &["check", "main.bx"]);
+    assert!(
+        said.contains("`fn room(news: Channel[News]) -> ! {`"),
+        "{said}"
+    );
+    let (_, said) = d.binx_in(".", &["check", "adder.bx"]);
+    assert!(
+        said.contains("`fn adder(path: String) -> (fn(Int) -> Int)! {`"),
+        "{said}"
+    );
+}
+
 #[test]
 fn an_upgrade_follows_folders() {
     let d = Dir::new(&[
@@ -605,6 +650,54 @@ fn an_upgrade_follows_folders() {
     ]);
     assert_eq!(d.ok(&["run", "main.bx"]), "2 1\n");
     d.ok(&["upgrade", "main.bx"]);
+}
+
+/// `import models.{kinds, rates}` is an import for each: one may be beside the file,
+/// and another in the project's folder.
+#[test]
+fn each_name_in_braces_is_looked_for() {
+    let d = Dir::new(&[
+        ("binx.json", "{\"name\": \"shop\"}"),
+        ("main.bx", "import app.shop\n\nfn main() {\n  print(\"{shop.all()}\")\n}\n"),
+        ("app/shop.bx", "import models.{kinds, rates, Order}\n\nfn all() -> Int {\n  kinds.one() + rates.two() + Order(4).id\n}\n"),
+        ("app/models/rates.bx", "fn two() -> Int {\n  2\n}\n"),
+        ("models/rates.bx", "fn two() -> Int {\n  900\n}\n"),
+        ("models/kinds.bx", "fn one() -> Int {\n  1\n}\n"),
+        ("models/order.bx", "type Order {\n  id: Int\n}\n"),
+    ]);
+    assert_eq!(d.ok(&["run", "main.bx"]), "7\n");
+}
+
+/// Two files called `util`: with braces only the names count, in any order, and
+/// without them the advice is a name, not to remove a line that is needed.
+#[test]
+fn a_file_here_and_one_in_a_folder() {
+    let d = Dir::new(&[
+        (
+            "main.bx",
+            "import app.util\nimport util.{BASE}\n\nfn main() {\n  print(util.TOP + BASE)\n}\n",
+        ),
+        (
+            "other.bx",
+            "import util.{BASE}\nimport app.util\n\nfn main() {\n  print(util.TOP + BASE)\n}\n",
+        ),
+        ("app/util.bx", "let TOP = 5\n"),
+        ("util.bx", "let BASE = 4\n"),
+    ]);
+    assert_eq!(d.ok(&["run", "main.bx"]), "9\n");
+    assert_eq!(d.ok(&["run", "other.bx"]), "9\n");
+    d.refuses(
+        "import app.util\nimport util",
+        &[
+            "`util` is imported twice",
+            "they're two files, app/util.bx and util.bx",
+            "`import app.util as app_util`",
+        ],
+    );
+    d.refuses(
+        "import util\nimport util",
+        &["`util` is imported twice", "remove one of the two lines"],
+    );
 }
 
 #[test]

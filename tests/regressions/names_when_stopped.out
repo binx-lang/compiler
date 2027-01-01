@@ -1,0 +1,5 @@
+string slice would cut a character in half (in `Code.bump`)
+string slice would cut a character in half (in `Named.short`)
+string slice would cut a character in half (in `main`)
+string slice would cut a character in half (in `letters`)
+send on a closed channel (in `open_only`)

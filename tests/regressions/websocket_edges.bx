@@ -1,0 +1,139 @@
+// native
+// WebSocket frames at the edges of each rule, written byte by byte.
+import http
+import net
+import process
+import time
+import websocket
+
+fn echo(ws: websocket.Socket) -> ! {
+  while true {
+    match ws.receive()? {
+      some(m) -> match m {
+        Text(t) -> { ws.send("text {t.len()}")? }
+        Binary(b) -> { ws.send("bytes {b.len()}")? }
+      }
+      none -> return
+    }
+  }
+}
+
+fn route(req: http.Request) -> http.Response {
+  websocket.accept_with(req, websocket.Options(max_message: 1_000, compress: req.path == "/zip"), echo)
+}
+
+fn server() { let _ = http.serve_at("127.0.0.1", 24516, route, http.Immediate) }
+
+// One frame of a client; `mask` 0, 0, 0, 0 leaves the bytes as they are.
+fn frame(first: Int, data: List[Byte]) -> List[Byte] { sized(first, data.len(), data) }
+
+fn sized(first: Int, size: Int, data: List[Byte]) -> List[Byte] {
+  var f: List[Byte] = []
+  f.push(first)
+  if size < 126 {
+    f.push(128 + size)
+  } else if size < 65_536 {
+    f.push(254)
+    f.push(size / 256)
+    f.push(size % 256)
+  } else {
+    f.push(255)
+    for i in 0..8 { f.push((size >> (56 - 8 * i)) & 255) }
+  }
+  for _ in 0..4 { f.push(0) }
+  f.append(data)
+  f
+}
+
+fn letters(n: Int) -> List[Byte] { List.filled(n, 97) }
+
+fn code(n: Int) -> List[Byte] { [n / 256, n % 256] }
+
+fn shown(b: List[Byte]) -> String {
+  // the server's frames, one after the other
+  var at = 0
+  var s: List[String] = []
+  while at + 1 < b.len() {
+    let kind = b[at] & 15
+    let size = b[at + 1]
+    if size > 125 or at + 2 + size > b.len() { return "{s.join(" ")} ?" }
+    let inside = b.slice(at + 2, at + 2 + size)
+    if kind == 8 {
+      s.push("closed {if size >= 2 { inside[0] * 256 + inside[1] } else { 0 }}")
+    } else if kind == 10 {
+      s.push("pong {size}")
+    } else {
+      s.push("[{inside.to_bytes().to_string() ?? "?"}]")
+    }
+    at += 2 + size
+  }
+  s.join(" ")
+}
+
+fn asked(path: String, all: List[List[Byte]]) -> String {
+  let c = net.connect_within("127.0.0.1", 24516, 2_000) ?? panic("no server")
+  c.write("GET {path} HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n")
+  var got: List[Byte] = []
+  var head = true
+  let until = time.now_ms() + 3_000
+  var sent = false
+  while time.now_ms() < until {
+    match c.read_bytes_within(1_000) {
+      ok(some(b)) -> {
+        got.append(b.to_list())
+        if head {
+          match got.to_bytes().find("\r\n\r\n".to_bytes()) {
+            some(at) -> {
+              if not got.to_bytes().slice(0, at).to_string_lossy().starts_with("HTTP/1.1 101") { return "no" }
+              got = got.slice(at + 4, got.len())
+              head = false
+            }
+            none -> {}
+          }
+        }
+      }
+      ok(none) -> break
+      err(_) -> {
+        c.close()
+        return "{shown(got)} and still open"
+      }
+    }
+    if not head and not sent {
+      sent = true
+      for f in all { c.write_bytes(f.to_bytes()) }
+    }
+  }
+  c.close()
+  shown(got)
+}
+
+fn say(name: String, all: List[List[Byte]]) { print("{name}: {asked("/", all)}") }
+
+fn main() {
+  let s = spawn server()
+  time.sleep(300)
+  let bye = frame(136, code(1000))
+  for n in [0, 999, 1000, 1003, 1004, 1005, 1006, 1007, 1014, 1015, 1016, 2999, 3000, 4999, 5000, 65_535] {
+    say("code {n}", [frame(136, code(n))])
+  }
+  for n in [0, 1, 125, 126, 127, 999, 1000, 1001, 65_535, 65_536] { say("a message of {n}", [frame(130, letters(n)), bye]) }
+  for n in [0, 399, 400, 401] { say("600 and {n}", [frame(2, letters(600)), frame(128, letters(n)), bye]) }
+  say("three pieces of 334", [frame(2, letters(334)), frame(0, letters(334)), frame(128, letters(334)), bye])
+  say("1000 twice", [frame(130, letters(1000)), frame(130, letters(1000)), bye])
+  for n in [0, 125, 126] { say("a ping of {n}", [frame(137, letters(n)), bye]) }
+  say("half a letter in each piece", [frame(1, [195]), frame(128, [169]), bye])
+  say("half a letter", [frame(129, [195]), bye])
+  say("a letter of a pair", [frame(129, [237, 160, 128]), bye])
+  say("packed, never agreed", [frame(193, [74, 4, 0]), bye])
+  say("a size of 2^63", [[130, 255, 128, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bye])
+  say("a size of 2^63 - 1", [[130, 255, 127, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0], bye])
+  say("after the goodbye", [bye, frame(129, letters(3))])
+  say("a goodbye in pieces", [frame(8, code(1000))])
+  print("packed: {asked("/zip", [frame(193, [74, 4, 0]), bye])}")
+  print("packed, in two: {asked("/zip", [frame(65, [74]), frame(128, [4, 0]), bye])}")
+  print("the second piece says packed: {asked("/zip", [frame(65, [74]), frame(192, [4, 0]), bye])}")
+  // 1,000 and 1,001 letters, packed
+  print("unpacks to 1000: {asked("/zip", [frame(193, [74, 76, 28, 5, 163, 96, 20, 12, 119, 0, 0]), bye])}")
+  print("unpacks to 1001: {asked("/zip", [frame(193, [74, 76, 28, 5, 163, 96, 20, 12, 123, 0, 0]), bye])}")
+  process.stop(s)
+}

@@ -580,6 +580,9 @@ fn build(
             // `let` says so, and check.rs reads it.
             let is_json = *t == Type::Json;
             let t = if is_json { &Type::Str } else { t };
+            // A result stays one: without its type, a closure that can fail
+            // would pass the failure up here.
+            let is_result = matches!(t, Type::Enum(id) if chk.result_inner.contains_key(id));
             fields.push(FieldDecl {
                 name: v.clone(),
                 span,
@@ -605,7 +608,11 @@ fn build(
                     name: v.clone(),
                     name_span: span,
                     mutable: false,
-                    ty: is_json.then(|| TypeExpr::Named("Json".into(), span)),
+                    ty: if is_json {
+                        Some(TypeExpr::Named("Json".into(), span))
+                    } else {
+                        is_result.then(|| known(t))
+                    },
                     value: read,
                 },
                 span,

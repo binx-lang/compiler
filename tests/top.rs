@@ -680,10 +680,6 @@ fn main() -> ! {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
-    // Every place of the web server; and three of one visitor at the other,
-    // which lets each in twice.
-    let inside: Vec<_> = (0..4).map(|_| connect(web)).collect();
-    let visitor: Vec<_> = (0..3).map(|_| connect(other)).collect();
     let wait_for = |line: &str| {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -695,6 +691,14 @@ fn main() -> ! {
             std::thread::sleep(Duration::from_millis(100));
         }
     };
+    // Before anybody came, both already say their port: it was 0 until the first visitor.
+    wait_for(&format!("web server, port {web} 0 4 0 0"));
+    wait_for(&format!("server, port {other} 0 100 0 0"));
+
+    // Every place of the web server; and three of one visitor at the other,
+    // which lets each in twice.
+    let inside: Vec<_> = (0..4).map(|_| connect(web)).collect();
+    let visitor: Vec<_> = (0..3).map(|_| connect(other)).collect();
     wait_for(&format!("web server, port {web} 4 4 4 0 FULL"));
     let t = wait_for(&format!("server, port {other} 2 100 2 1"));
     assert!(t.contains("uploads in memory"), "{t}");

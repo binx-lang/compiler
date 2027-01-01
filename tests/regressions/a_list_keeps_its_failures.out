@@ -1,0 +1,16 @@
+let: -1 is negative, 2
+argument: 3, -4 is negative
+field: -5 is negative
+var: -6 is negative, 6
+map: -7 is negative
+if: -8 is negative
+nested: -9 is negative
+end: -10 is negative
+let: -1 is negative, 2
+argument: 3, -4 is negative
+field: -5 is negative
+var: -6 is negative, 6
+map: -7 is negative
+if: 8
+nested: -9 is negative
+end: -10 is negative

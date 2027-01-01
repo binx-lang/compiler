@@ -133,6 +133,15 @@ private fn whole(number: String) -> Bool {
   }
 }
 
+// A name that is a Map's number: written in one way only, as JSON writes numbers. "01"
+// beside "1" would be the same key twice.
+private fn whole_name(name: String) -> Bool {
+  match name.to_int() {
+    some(n) -> "{n}" == name
+    none -> false
+  }
+}
+
 private fn fits_float(number: String) -> Bool {
   match number.to_float() {
     some(_) -> true
@@ -380,7 +389,7 @@ private type JsonCheck {
     while self.next() != 125 and not self.enough() {
       self.at = past_spaces(self.text, self.at)
       let end = past_value(self.text, self.at)
-      let name = piece(self.text, self.at + 1, end - 1)
+      let name = name_read(piece(self.text, self.at + 1, end - 1))
       let quoted = self.next() == 34
       self.at = end
       if not quoted or self.next() != 58 {  // can't happen: only for text that isn't JSON
@@ -395,7 +404,7 @@ private type JsonCheck {
           self.wrong[before + shown(before, name)] = not_expected(name, names_of(self.shape, start))
         }
         self.at = past_value(self.text, past_spaces(self.text, self.at))
-      } else if kind == 110 and not whole(name) {
+      } else if kind == 110 and not whole_name(name) {
         self.wrong[before + shown(before, name)] = "must have a whole number for its name"
         self.at = past_value(self.text, past_spaces(self.text, self.at))
       } else {
@@ -486,6 +495,22 @@ private fn place_of(shape: Bytes, from: Int, name: String) -> Int {
     at = past_type(shape, space + 1)
   }
   -1
+}
+
+// A field's name as it is, `caf\u00e9` read. One that would break a line or a
+// terminal stays as it was written: it goes into messages and logs.
+private fn name_read(written: String) -> String {
+  if not written.contains("\\") {
+    return written
+  }
+  let name = bx_json_unquote("\"{written}\"")
+  let bytes = name.to_bytes()
+  for i in 0..bytes.len() {
+    if bytes.byte(i) < 32 or bytes.byte(i) == 127 {
+      return written
+    }
+  }
+  name
 }
 
 // A name can be empty, and "" is the whole text's own place. (Further in, the

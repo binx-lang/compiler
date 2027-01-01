@@ -1,0 +1,28 @@
+from 0: gave 10
+from -1: stopped
+from -1 to -1: gave 0
+to 5: stopped
+from the end: gave 0
+times 1: gave 10
+times 2^62: stopped
+times -1: gave 10
+times -1, one more: stopped
+far back: gave 0
+far back from the other end: stopped
+long range: stopped
+long range, from 0: gave 6
+wide steps: stopped
+wide steps, from 0: gave 42949672960
+masked: gave 21
+masked by -1: stopped
+masked by 4: stopped
+masked by 4, never on: gave 4
+first 3: gave 12
+first 4: stopped
+first -1: stopped
+set to 5: gave 7
+set to the largest: stopped
+set to the largest, written: stopped
+records: gave 14
+records, far past the end: stopped
+records, just past the end: gave 0

@@ -165,7 +165,10 @@ fn aes256_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes 
 }
 
 fn aes256_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
-  check_aes("aes256_gcm_open", 32, key, nonce)
+  check_aes_key("aes256_gcm_open", 32, key)
+  if nonce.len() != 12 {
+    return none
+  }
   bx_crypto_aead_open(0, key, nonce, sealed, aad)
 }
 
@@ -176,14 +179,23 @@ fn aes128_gcm_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -> Bytes 
 }
 
 fn aes128_gcm_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
-  check_aes("aes128_gcm_open", 16, key, nonce)
+  check_aes_key("aes128_gcm_open", 16, key)
+  if nonce.len() != 12 {
+    return none
+  }
   bx_crypto_aead_open(0, key, nonce, sealed, aad)
 }
 
-private fn check_aes(name: String, size: Int, key: Bytes, nonce: Bytes) {
+// The nonce comes with the message, so from outside: one of another length opens
+// nothing, as a wrong one does. (The key is the program's own.)
+private fn check_aes_key(name: String, size: Int, key: Bytes) {
   if key.len() != size {
     panic("crypto.{name}: an AES-{size * 8} key is {size} bytes, got {key.len()}")
   }
+}
+
+private fn check_aes(name: String, size: Int, key: Bytes, nonce: Bytes) {
+  check_aes_key(name, size, key)
   if nonce.len() != 12 {
     panic("crypto.{name}: a GCM nonce is 12 bytes, got {nonce.len()}")
   }
@@ -208,7 +220,10 @@ fn chacha20_poly1305_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) ->
 }
 
 fn chacha20_poly1305_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
-  check_chacha("chacha20_poly1305_open", 12, key, nonce)
+  check_chacha_key("chacha20_poly1305_open", key)
+  if nonce.len() != 12 {
+    return none
+  }
   bx_crypto_aead_open(1, key, nonce, sealed, aad)
 }
 
@@ -218,14 +233,21 @@ fn xchacha20_poly1305_seal(key: Bytes, nonce: Bytes, plain: Bytes, aad: Bytes) -
 }
 
 fn xchacha20_poly1305_open(key: Bytes, nonce: Bytes, sealed: Bytes, aad: Bytes) -> Bytes? {
-  check_chacha("xchacha20_poly1305_open", 24, key, nonce)
+  check_chacha_key("xchacha20_poly1305_open", key)
+  if nonce.len() != 24 {
+    return none
+  }
   bx_crypto_aead_open(2, key, nonce, sealed, aad)
 }
 
-private fn check_chacha(name: String, size: Int, key: Bytes, nonce: Bytes) {
+private fn check_chacha_key(name: String, key: Bytes) {
   if key.len() != 32 {
     panic("crypto.{name}: the key is 32 bytes, got {key.len()}")
   }
+}
+
+private fn check_chacha(name: String, size: Int, key: Bytes, nonce: Bytes) {
+  check_chacha_key(name, key)
   if nonce.len() != size {
     panic("crypto.{name}: the nonce is {size} bytes, got {nonce.len()}")
   }

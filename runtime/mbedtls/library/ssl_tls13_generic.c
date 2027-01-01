@@ -706,7 +706,7 @@ static int ssl_tls13_validate_certificate(mbedtls_ssl_context *ssl)
                 return 0;
             } else {
                 MBEDTLS_SSL_PEND_FATAL_ALERT(
-                    MBEDTLS_SSL_ALERT_MSG_NO_CERT,
+                    116, /* BinX: certificate_required (RFC 8446, 4.4.2.4) */
                     MBEDTLS_ERR_SSL_NO_CLIENT_CERTIFICATE);
                 return MBEDTLS_ERR_SSL_NO_CLIENT_CERTIFICATE;
             }

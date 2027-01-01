@@ -23,6 +23,8 @@ BxStr *bx_inflate_raw(const unsigned char *src, size_t n, int64_t max, int *too_
 void *bx_crypto_random(int64_t n);                                                                   // crypto.c
 extern int64_t (*bx_tls_socket)(int64_t session);                                                   // tls.c
 int64_t bx_fd_of(int64_t h);                                                                        // sched.c
+int64_t bx_http_hold(int64_t h, int64_t which, int64_t n, int64_t whole);
+void bx_http_hold_less(int64_t h, int64_t which, int64_t n);
 int bx_simnet_is(int64_t fd);                                                                       // simnet.c
 
 enum { TEXT = 1, BINARY = 2, CLOSE = 8, PING = 9, PONG = 10 };
@@ -58,6 +60,10 @@ typedef struct Ws {
     unsigned char *kept;
     size_t klen, kcap;
     BxStr *going; // what was kept, for its sender to write
+    // What a slow listener of a room is behind: see bx_ws_later.
+    int behind; // a process writes it
+    unsigned char *late;
+    size_t llen, lcap;
 } Ws;
 
 enum { BUCKETS = 4096 };
@@ -73,6 +79,7 @@ static void destroy(Ws *w) {
     free(w->in);
     free(w->msg);
     free(w->kept);
+    free(w->late);
     if (w->ready) bx_release(w->ready);
     if (w->going) bx_release(w->going);
     free(w);
@@ -349,6 +356,18 @@ int64_t bx_ws_held(int64_t id) {
     return n;
 }
 
+// And how many it will have, as far as the other side says: below 0 when more frames
+// follow this one.
+int64_t bx_ws_whole(int64_t id) {
+    Ws *w = get(id);
+    if (!w) return 0;
+    int64_t held = (int64_t)(w->mlen + w->len - w->at), n = (int64_t)(w->mlen + w->left);
+    if (n < held) n = held;
+    if (!w->last || !w->left) n = -n;
+    put(w);
+    return n;
+}
+
 int64_t bx_ws_code(int64_t id) {
     Ws *w = get(id);
     if (!w) return 1006;
@@ -516,6 +535,78 @@ BxStr *bx_ws_kept(int64_t id) {
         put(w);
     }
     return s ? s : bx_str_from("", 0);
+}
+
+/*
+  A room doesn't wait for one slow listener (websocket.send_to_all). What that one
+  is behind waits here, in order, and a process of its own writes it. Both are
+  limited: how long a write may take, and how much may wait (`most`). It counts as
+  an answer that waits for its client (http.Limits.unread), so that many listeners
+  that read nothing can't fill the memory either.
+
+  bx_ws_later: a frame for the listener `id`.
+    0: nobody is writing. The connection is marked as being written: write it
+    1: it waits, behind what waits already
+    2: it waits, and the caller starts the process that writes it (bx_ws_late)
+   -1: the connection is gone, or is too far behind: close it
+*/
+static int wait_behind(Ws *w, const BxStr *frame, int64_t most) { // with its lock
+    size_t n = (size_t)frame->len;
+    if (w->llen && (int64_t)(w->llen + n) > most) return 0; // one message may be longer than that
+    if (!bx_http_hold(w->id, 1, frame->len, frame->len)) return 0;
+    room(&w->late, &w->lcap, w->llen + n);
+    memcpy(w->late + w->llen, frame->data, n);
+    w->llen += n;
+    return 1;
+}
+
+int64_t bx_ws_later(int64_t id, const BxStr *frame, int64_t most) {
+    Ws *w = get(id);
+    if (!w) return -1;
+    int64_t r = 0;
+    bx_lock(&w->kept_lock);
+    if (w->behind || atomic_exchange(&w->writing, 1)) {
+        r = !wait_behind(w, frame, most) ? -1 : w->behind ? 1 : 2;
+        if (r == 2) w->behind = 1;
+    }
+    bx_unlock(&w->kept_lock);
+    put(w);
+    return r;
+}
+
+// The same by who marked it as being written, and finds that it would have to wait.
+int64_t bx_ws_slow(int64_t id, const BxStr *frame) {
+    Ws *w = get(id);
+    if (!w) return 0;
+    bx_lock(&w->kept_lock);
+    int64_t ok = wait_behind(w, frame, 0);
+    if (ok) w->behind = 1;
+    bx_unlock(&w->kept_lock);
+    put(w);
+    return ok;
+}
+
+// All that waits for `id`, for the process that writes it; `wrote` is how much the last
+// piece was. "": nothing more, and anybody may write again.
+BxStr *bx_ws_late(int64_t id, int64_t wrote) {
+    if (wrote) bx_http_hold_less(id, 1, wrote);
+    Ws *w = get(id);
+    if (!w) return bx_str_from("", 0);
+    bx_lock(&w->kept_lock);
+    BxStr *s = bx_str_from(w->llen ? (const char *)w->late : "", (int64_t)w->llen);
+    w->llen = 0;
+    if (w->lcap > 65536) { // it may be quiet for hours now
+        free(w->late);
+        w->late = NULL;
+        w->lcap = 0;
+    }
+    if (!s->len) {
+        w->behind = 0;
+        atomic_store(&w->writing, 0);
+    }
+    bx_unlock(&w->kept_lock);
+    put(w);
+    return s;
 }
 
 int64_t bx_ws_is_open(int64_t id) {

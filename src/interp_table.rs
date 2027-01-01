@@ -199,7 +199,7 @@ impl Table {
             "bx_table_version" => V::Int(self.live(&args[1], now).map_or(0, |x| x.version)),
             "bx_table_ends" => V::Int(self.live(&args[1], now).map_or(-2, |x| {
                 let until = (x.until != 0).then(|| x.until - now);
-                let quiet = (x.idle != 0).then(|| x.last + x.idle - now);
+                let quiet = (x.idle != 0).then(|| x.last.saturating_add(x.idle) - now);
                 until.into_iter().chain(quiet).min().unwrap_or(-1)
             })),
             "bx_table_touch" => {
@@ -207,9 +207,13 @@ impl Table {
                 let there = self.live(&args[1], now).is_some();
                 let timed = self.timed();
                 if let Some(x) = self.live(&args[1], now) {
-                    x.until = if ms == 0 { 0 } else { now + ms };
+                    x.until = if ms == 0 { 0 } else { now.saturating_add(ms) };
                     x.idle = idle;
-                    x.fresh = if fresh == 0 { 0 } else { now + fresh };
+                    x.fresh = if fresh == 0 {
+                        0
+                    } else {
+                        now.saturating_add(fresh)
+                    };
                     x.last = now;
                 }
                 self.news |= !timed && self.timed();
@@ -261,9 +265,13 @@ impl Table {
                 let (until, idle, fresh) = match old {
                     Some(x) if ms < 0 => (x.until, x.idle, x.fresh),
                     _ => (
-                        if ms > 0 { now + ms } else { 0 },
+                        if ms > 0 { now.saturating_add(ms) } else { 0 },
                         int(4),
-                        if int(5) == 0 { 0 } else { now + int(5) },
+                        if int(5) == 0 {
+                            0
+                        } else {
+                            now.saturating_add(int(5))
+                        },
                     ),
                 };
                 let why = if old.is_some() {
@@ -319,7 +327,7 @@ impl Table {
                 let claim = Item {
                     value: slot[0].clone(),
                     version: self.version,
-                    until: now + int(3),
+                    until: now.saturating_add(int(3)),
                     idle: 0,
                     fresh: 0,
                     last: now,

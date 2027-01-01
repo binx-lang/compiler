@@ -3287,6 +3287,11 @@ static int ssl_tls13_write_server_finished(mbedtls_ssl_context *ssl)
         return ret;
     }
 
+    /* BinX: what a server sends after its Finished has the application keys
+     * (RFC 8446, A.2), also the alert that refuses a client's certificate: with
+     * the handshake's, the client couldn't read why. */
+    mbedtls_ssl_set_outbound_transform(ssl, ssl->transform_application);
+
 #if defined(MBEDTLS_SSL_EARLY_DATA)
     if (ssl->handshake->early_data_accepted) {
         /* See RFC 8446 section A.2 for more information */

@@ -1,0 +1,171 @@
+// native
+// Answers a server shouldn't send, and each limit of `max_size` to the byte.
+import base64
+import http
+import net
+
+// Gives `answer` to each request, in `parts` pieces, and counts the connections.
+fn serve(l: net.Listener, answers: Map[String, Bytes]) {
+  var n = 0
+  while true {
+    match l.accept() {
+      some(c) -> {
+        n += 1
+        spawn one(c, answers, n)
+      }
+      none -> return
+    }
+  }
+}
+
+fn one(c: net.Conn, answers: Map[String, Bytes], n: Int) {
+  while true {
+    var head = ""
+    while not head.contains("\r\n\r\n") {
+      match c.read() {
+        some(s) -> head = head + s
+        none -> return
+      }
+    }
+    let path = head.split(" ")[1]
+    if path == "/which" {
+      c.write("HTTP/1.1 200 OK\r\nContent-Length: {"{n}".len()}\r\n\r\n{n}")
+      continue
+    }
+    let _ = c.write_bytes(answers[path] ?? "?".to_bytes())
+    if path.starts_with("/end") {
+      c.close()
+      return
+    }
+  }
+}
+
+fn ask(port: Int, name: String, path: String, max: Int) {
+  let url = "http://127.0.0.1:{port}"
+  let said = match http.request().timeout(3_000).max_size(max).get(url + path) {
+    ok(r) -> "{r.code} {r.body.len()} {r.body.replace("xxxxxxxxxx", "X")}"
+    err(e) -> e.message.replace("{port}", "PORT")
+  }
+  print("{name}, {max}: {said}")
+}
+
+// Which connection the next request goes on, after `path`: the same one, or a new one?
+fn after(port: Int, name: String, path: String) -> ! {
+  let url = "http://127.0.0.1:{port}"
+  let before = http.get(url + "/which").or_fail()?.body
+  let _ = http.request().timeout(3_000).get(url + path) catch _ { http.text("") }
+  let now = http.get(url + "/which") catch e { http.text(e.message) }
+  print("after {name}: {now.body == before ? "the same connection" : "a new one"}")
+}
+
+fn main() -> ! {
+  var a: Map[String, Bytes] = {}
+  a["/length"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMTANCg0KMDEyMzQ1Njc4OQ==") ?? "".to_bytes()
+  a["/none"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMA0KDQo=") ?? "".to_bytes()
+  a["/chunks"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQo0DQowMTIzDQo2O2E9Yg0KNDU2Nzg5DQowDQoNCg==") ?? "".to_bytes()
+  a["/trailers"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQo0DQowMTIzDQowDQpBOiBiDQoNCg==") ?? "".to_bytes()
+  a["/end"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQoNCjAxMjM0NTY3ODk=") ?? "".to_bytes()
+  a["/gzip"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUVuY29kaW5nOiBnemlwDQpDb250ZW50LUxlbmd0aDogMjQNCg0KH4sIAAAAAAAA/6uooD0AAI9dDl5kAAAA") ?? "".to_bytes()
+  a["/notgzip"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUVuY29kaW5nOiBnemlwDQpDb250ZW50LUxlbmd0aDogMw0KDQphYmM=") ?? "".to_bytes()
+  a["/two"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMw0KQ29udGVudC1MZW5ndGg6IDQNCg0KYWJjZA==") ?? "".to_bytes()
+  a["/twice"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMw0KQ29udGVudC1MZW5ndGg6IDMNCg0KYWJj") ?? "".to_bytes()
+  a["/minus"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogLTENCg0KYWJj") ?? "".to_bytes()
+  a["/plus"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogKzMNCg0KYWJj") ?? "".to_bytes()
+  a["/long"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwDQoNCmFiYw==") ?? "".to_bytes()
+  a["/badline"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LVR5cGUgdGV4dC9wbGFpbg0KQ29udGVudC1MZW5ndGg6IDMNCg0KYWJj") ?? "".to_bytes()
+  a["/spaced"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aCA6IDMNCg0KYWJj") ?? "".to_bytes()
+  a["/extra"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMw0KDQphYmNIVFRQLzEuMSAyMDAgT0sNCkNvbnRlbnQtTGVuZ3RoOiAyDQoNCm5v") ?? "".to_bytes()
+  a["/extrachunks"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQoxDQphDQowDQoNCkhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1MZW5ndGg6IDINCg0Kbm8=") ?? "".to_bytes()
+  a["/204"] = base64.decode("SFRUUC8xLjEgMjA0IE5vIENvbnRlbnQNCkNvbnRlbnQtTGVuZ3RoOiAzDQoNCmFiYw==") ?? "".to_bytes()
+  a["/204b"] = base64.decode("SFRUUC8xLjEgMjA0IE5vIENvbnRlbnQNCg0K") ?? "".to_bytes()
+  a["/204c"] = base64.decode("SFRUUC8xLjEgMjA0IE5vIENvbnRlbnQNCkNvbnRlbnQtTGVuZ3RoOiAzDQoNCg==") ?? "".to_bytes()
+  a["/close"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb25uZWN0aW9uOiBjbG9zZQ0KQ29udGVudC1MZW5ndGg6IDENCg0KYQ==") ?? "".to_bytes()
+  a["/old"] = base64.decode("SFRUUC8xLjAgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMQ0KDQph") ?? "".to_bytes()
+  a["/hex"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQp4eXoNCmFiYw==") ?? "".to_bytes()
+  a["/hexminus"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQotMQ0KYWJjDQowDQoNCg==") ?? "".to_bytes()
+  a["/hex15"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQpmZmZmZmZmZmZmZmZmZmYNCmFiYw0KMA0KDQo=") ?? "".to_bytes()
+  a["/hex16"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQpmZmZmZmZmZmZmZmZmZmZmDQphYmMNCjANCg0K") ?? "".to_bytes()
+  a["/hex17"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQoxMDAwMDAwMDAwMDAwMDAwMw0KYWJjDQowDQoNCg==") ?? "".to_bytes()
+  a["/longchunk"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQozDQphYmNkDQowDQoNCg==") ?? "".to_bytes()
+  a["/endshort"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxlbmd0aDogMTANCg0KYWJj") ?? "".to_bytes()
+  a["/endchunks"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpUcmFuc2Zlci1FbmNvZGluZzogY2h1bmtlZA0KDQozDQphYmMNCg==") ?? "".to_bytes()
+  a["/endhead"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpDb250ZW50LUxl") ?? "".to_bytes()
+  a["/endnothing"] = base64.decode("") ?? "".to_bytes()
+  a["/nothttp"] = base64.decode("U1NILTIuMC1PcGVuU1NIDQoNCg==") ?? "".to_bytes()
+  a["/early"] = base64.decode("SFRUUC8xLjEgMTAwIENvbnRpbnVlDQoNCkhUVFAvMS4xIDIwMCBPSw0KQ29udGVudC1MZW5ndGg6IDENCg0KYQ==") ?? "".to_bytes()
+  a["/folded"] = base64.decode("SFRUUC8xLjEgMjAwIE9LDQpBOiBiDQogYw0KQ29udGVudC1MZW5ndGg6IDENCg0KYQ==") ?? "".to_bytes()
+  a["/t65536"] = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nA: " + "b".repeat(65536) + "\r\n").to_bytes()
+  a["/t70000"] = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nA: " + "b".repeat(70000) + "\r\n").to_bytes()
+  a["/size"] = ("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;" + "b".repeat(70000)).to_bytes()
+  a["/head"] = ("HTTP/1.1 200 OK\r\nA: " + "b".repeat(70000)).to_bytes()
+
+  let l = net.listen_at(24510)?
+  spawn serve(l, a)
+  ask(l.port, "a length", "/length", 11)
+  ask(l.port, "a length", "/length", 10)
+  ask(l.port, "a length", "/length", 9)
+  ask(l.port, "a length", "/length", 0)
+  ask(l.port, "nothing", "/none", 0)
+  ask(l.port, "chunks", "/chunks", 11)
+  ask(l.port, "chunks", "/chunks", 10)
+  ask(l.port, "chunks", "/chunks", 9)
+  ask(l.port, "chunks", "/chunks", 4)
+  ask(l.port, "chunks", "/chunks", 3)
+  ask(l.port, "chunks", "/chunks", 0)
+  ask(l.port, "chunks with trailers", "/trailers", 4)
+  ask(l.port, "until it closes", "/end", 11)
+  ask(l.port, "until it closes", "/end", 10)
+  ask(l.port, "until it closes", "/end", 9)
+  ask(l.port, "packed", "/gzip", 101)
+  ask(l.port, "packed", "/gzip", 100)
+  ask(l.port, "packed", "/gzip", 99)
+  ask(l.port, "packed", "/gzip", 24)
+  ask(l.port, "packed", "/gzip", 23)
+  ask(l.port, "says gzip", "/notgzip", 1000)
+  ask(l.port, "two lengths", "/two", 1000)
+  ask(l.port, "the same length twice", "/twice", 1000)
+  ask(l.port, "a length below 0", "/minus", 1000)
+  ask(l.port, "+3", "/plus", 1000)
+  ask(l.port, "a length of 30 digits", "/long", 1000)
+  ask(l.port, "a line that can't be read", "/badline", 1000)
+  ask(l.port, "a space before the colon", "/spaced", 1000)
+  ask(l.port, "more than its length", "/extra", 1000)
+  ask(l.port, "more after its chunks", "/extrachunks", 1000)
+  ask(l.port, "a 204 with a body", "/204", 1000)
+  ask(l.port, "a 204", "/204b", 1000)
+  ask(l.port, "a 204 that says it has a body", "/204c", 1000)
+  ask(l.port, "a close", "/close", 1000)
+  ask(l.port, "HTTP/1.0", "/old", 1000)
+  ask(l.port, "a size that isn't hexadecimal", "/hex", 1000)
+  ask(l.port, "a size below 0", "/hexminus", 1000)
+  ask(l.port, "a size of 15 digits", "/hex15", 1000)
+  ask(l.port, "a size of 16 digits", "/hex16", 1000)
+  ask(l.port, "a size of 17 digits", "/hex17", 1000)
+  ask(l.port, "a chunk longer than it says", "/longchunk", 1000)
+  ask(l.port, "closes too early", "/endshort", 1000)
+  ask(l.port, "closes in its chunks", "/endchunks", 1000)
+  ask(l.port, "closes in its head", "/endhead", 1000)
+  ask(l.port, "closes at once", "/endnothing", 1000)
+  ask(l.port, "isn't HTTP", "/nothttp", 1000)
+  ask(l.port, "a 100 first", "/early", 1000)
+  ask(l.port, "a folded header", "/folded", 1000)
+  ask(l.port, "a trailer that never ends", "/t70000", 1000)
+  ask(l.port, "a size line that never ends", "/size", 1000)
+  ask(l.port, "a head that never ends", "/head", 1000)
+  after(l.port, "a length", "/length")?
+  after(l.port, "nothing", "/none")?
+  after(l.port, "chunks", "/chunks")?
+  after(l.port, "chunks with trailers", "/trailers")?
+  after(l.port, "two lengths", "/two")?
+  after(l.port, "the same length twice", "/twice")?
+  after(l.port, "a line that can't be read", "/badline")?
+  after(l.port, "a space before the colon", "/spaced")?
+  after(l.port, "more than its length", "/extra")?
+  after(l.port, "more after its chunks", "/extrachunks")?
+  after(l.port, "a 204 with a body", "/204")?
+  after(l.port, "a 204", "/204b")?
+  after(l.port, "a 204 that says it has a body", "/204c")?
+  after(l.port, "a close", "/close")?
+  after(l.port, "HTTP/1.0", "/old")?
+  after(l.port, "a 100 first", "/early")?
+}

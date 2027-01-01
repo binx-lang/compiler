@@ -606,6 +606,108 @@ fn files_that_dont_compile_yet() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// While a line isn't finished, the editor answers for the text on the screen: what was
+/// under the pointer used to be looked up where it stood before the change.
+#[test]
+fn places_move_with_what_is_typed() {
+    let d = temp("moved");
+    let uri = format!("file://{}", d.join("app/a.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    let good = "// tiny\nfn price(city: String) -> Int {\n  city.len()\n}\n\nfn weight(boxes: Int) -> Int {\n  boxes * 2\n}\n\nfn main() {\n  let a = price(\"x\")\n  let b = weight(3)\n  print(\"{a} {b}\")\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(good)
+        ),
+    );
+    lsp.diagnostics(&uri);
+    let mut ask = |text: &str, line: usize, character: usize| {
+        lsp.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+                json(text)
+            ),
+        );
+        assert!(lsp.diagnostics(&uri).contains("\"severity\": 1"));
+        ["hover", "definition"].map(|what| {
+            lsp.request(
+                &format!("textDocument/{what}"),
+                &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}"#),
+            )
+        })
+    };
+    // A line above it that isn't finished.
+    let typed = good.replace("  let b", "  let z = \n  let b");
+    let [hover, place] = ask(&typed, 12, 12);
+    assert!(hover.contains("fn weight(boxes: Int) -> Int"), "{hover}");
+    assert!(hover.contains("\"line\": 12,"), "{hover}");
+    assert!(place.contains("\"line\": 5,"), "{place}");
+    // At the top of the file: every declaration moved too.
+    let typed = good.replace("// tiny\n", "// tiny\nfn new(\n");
+    let [hover, place] = ask(&typed, 12, 12);
+    assert!(hover.contains("fn weight(boxes: Int) -> Int"), "{hover}");
+    assert!(place.contains("\"line\": 6,"), "{place}");
+    // A word that wasn't there when it compiled.
+    let typed = good.replace("weight(3)", "weight(3) + price(");
+    let [hover, place] = ask(&typed, 11, 24);
+    assert!(hover.contains("\"result\": null"), "{hover}");
+    assert!(place.contains("\"result\": null"), "{place}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A list's `map`, `filter` and `sort_by` become functions of the compiler's, and so does a
+/// closure: their names stay inside.
+#[test]
+fn the_editor_shows_only_names_that_were_written() {
+    let d = temp("made");
+    let uri = format!("file://{}", d.join("app/a.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    let text = "type City {\n  name: String\n  pop: Int\n}\n\nfn main() -> ! {\n  var cities = [City(\"Laval\", 4), City(\"Montreal\", 5)]\n  cities.sort_by(fn(c) => c.name)\n  cities.sort_with(fn(a: City, b: City) -> Bool { a.pop < b.pop })\n  let names = cities.map(fn(c) => c.name)\n  let keep = fn(c: City) => c.pop > 1\n  let big = cities.filter(keep)\n  print(\"{names.join(\" \")} {big.len()}\")\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(text)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "{m}");
+    let mut ask = |what: &str, line: usize, character: usize| {
+        lsp.request(
+            &format!("textDocument/{what}"),
+            &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}"#),
+        )
+    };
+    for (line, l) in text.lines().enumerate() {
+        for character in 0..=l.len() {
+            let h = ask("hover", line, character);
+            let inner = h.contains("$list") || h.contains("$closure") || h.contains("main$");
+            assert!(!inner, "{}:{}: {h}", line + 1, character + 1);
+        }
+    }
+    for (line, word, shown, decl) in [
+        (7, "cities.sort_by", "cities: List[City]", 6),
+        (9, "cities.map", "cities: List[City]", 6),
+        (8, "City, b", "type City", 0),
+        (10, "City)", "type City", 0),
+        (11, "cities.filter", "cities: List[City]", 6),
+    ] {
+        let at = text.lines().nth(line).unwrap().find(word).unwrap() + 1;
+        let h = ask("hover", line, at);
+        assert!(h.contains(shown), "{word}: {h}");
+        let place = ask("definition", line, at);
+        assert!(
+            place.contains(&format!("\"line\": {decl},")),
+            "{word}: {place}"
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// Every kind of code, and every position in it: hover, definition and
 /// completion answer everywhere (or say nothing), never crash, and get the
 /// constructs right that a simple program doesn't have.
@@ -2422,4 +2524,201 @@ fn an_error_stays_until_it_is_repaired() {
         }
         o.end();
     }
+}
+
+/// Every name of a file can be asked about: what it is, and where it's declared.
+/// (Found with 100 generated projects: about 530 of 4,837 had no answer, or a wrong
+/// one.)
+#[test]
+fn every_name_has_an_answer() {
+    const SHOP: &str = "type Room {
+  id: Int
+
+  fn of(n: Int) -> Room {
+    Room(n)
+  }
+}
+
+enum Light {
+  Red
+  Blue(n: Int)
+}
+
+let MOST = 9
+
+fn run(n: Int) -> Int {
+  n
+}
+
+interface Sized {
+  fn area(self) -> Int
+}
+";
+    const SRC: &str = r#"import shop.{Room, Light, MOST, run}
+import models.{Order, kinds}
+
+let CITIES = ["Montréal", "Laval"]
+
+extend Room {
+  fn twice(self) -> Int {
+    run(self.id) * 2
+  }
+}
+
+interface Scored {
+  fn score(self) -> Int
+
+  fn more(self) -> Int {
+    let held = self.score() * 2
+    held + run(1)
+  }
+}
+
+type Part implements Scored {
+  id: Int
+
+  fn score(self) -> Int {
+    self.id
+  }
+}
+
+fn lit(l: Light) -> Int {
+  match l {
+    Red -> 1
+    Blue(n) -> n
+  }
+}
+
+fn first(outer: Int) -> Int {
+  [1, 2].map(fn(each) => run(outer) + each)[0]
+}
+
+fn main() {
+  let r = Room.of(3)
+  print("{r.twice() + Room(id: 4).id + Part(1).more()} {Room.of(5).id}")
+  print("{lit(shop.Red)} {first(2)} {CITIES.len()} {MOST} {Order(7).id} {kinds.one()} {boxes()}")
+  print("as a text: {Paid}")
+}
+
+enum State {
+  Paid = "paid"
+}
+
+type Box implements shop.Sized {
+  size: Int
+
+  fn area(self) -> Int {
+    self.size
+  }
+}
+
+fn boxes() -> Int {
+  [Box(size: 1), Box(lit(shop.Red))].map(fn(b) => b.area())[0]
+}
+"#;
+    let d = temp("names");
+    let app = d.join("app");
+    fs::create_dir_all(app.join("models")).unwrap();
+    fs::write(app.join("shop.bx"), SHOP).unwrap();
+    fs::write(app.join("models/order.bx"), "type Order {\n  id: Int\n}\n").unwrap();
+    fs::write(app.join("models/kinds.bx"), "fn one() -> Int {\n  1\n}\n").unwrap();
+    fs::write(app.join("main.bx"), SRC).unwrap();
+    let uri = format!("file://{}", app.join("main.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(SRC)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "the program compiles: {m}");
+
+    // The line with this text, the word in it; the file and the line (from 1) where
+    // it's declared; what hovering it shows.
+    for (line, word, file, declared, shown) in [
+        ("import shop", "Room", "shop.bx", 1, "type Room {"),
+        ("import shop", "Light", "shop.bx", 9, "enum Light {"),
+        ("import shop", "MOST", "shop.bx", 14, "MOST: Int"),
+        (
+            "import shop",
+            "run",
+            "shop.bx",
+            16,
+            "fn shop.run(n: Int) -> Int",
+        ),
+        ("import models", "Order", "order.bx", 1, "type Order {"),
+        ("import models", "kinds", "kinds.bx", 1, ""),
+        ("extend Room", "Room", "shop.bx", 1, "type Room {"),
+        // A body in an interface.
+        ("let held", "held", "main.bx", 16, "let held: Int"),
+        ("let held", "score", "main.bx", 13, "Scored.score"),
+        ("held + run", "held", "main.bx", 16, "Int"),
+        (
+            "held + run",
+            "run",
+            "shop.bx",
+            16,
+            "fn shop.run(n: Int) -> Int",
+        ),
+        // The cases of a match.
+        ("Red -> 1", "Red", "shop.bx", 10, "Light.Red"),
+        ("Blue(n) -> n", "Blue", "shop.bx", 11, "Light.Blue(n: Int)"),
+        ("as a text", "Paid", "main.bx", 48, "State.Paid = "),
+        // An interface of another file, and what stands in a list's `map`.
+        ("type Box", "Sized", "shop.bx", 20, "interface Sized {"),
+        ("Box(size: 1)", "Box(", "main.bx", 51, "Box"),
+        (
+            "Box(size: 1)",
+            "lit",
+            "main.bx",
+            29,
+            "fn lit(l: Light) -> Int",
+        ),
+        // A closure, and the names it takes from around it.
+        ("[1, 2].map", "each", "main.bx", 37, "each: Int"),
+        (
+            "[1, 2].map",
+            "run",
+            "shop.bx",
+            16,
+            "fn shop.run(n: Int) -> Int",
+        ),
+        ("[1, 2].map", "outer", "main.bx", 36, "outer: Int"),
+        ("+ each", "each)[", "main.bx", 37, "each: Int"),
+        // A type before a dot, a field's name, and both inside a text.
+        ("let r = Room.of", "Room", "shop.bx", 1, "type Room {"),
+        ("Room(id: 4)", "id: 4", "shop.bx", 2, "Room.id: Int"),
+        ("Room(id: 4)", "Room.of(5)", "shop.bx", 1, "type Room {"),
+    ] {
+        let at = format!(
+            r#"{{"textDocument":{{"uri":"{uri}"}},"position":{}}}"#,
+            pos(SRC, line, word)
+        );
+        let found = lsp.request("textDocument/definition", &at);
+        let start = format!("\"line\": {}", declared - 1);
+        assert!(
+            found.contains(&format!("/{file}\"")) && found.contains(&start),
+            "{word} in `{line}` is in {file}, line {declared}: {found}"
+        );
+        let hover = lsp.request("textDocument/hover", &at);
+        assert!(
+            hover.contains(shown) && !hover.contains("$env"),
+            "{word} in `{line}`, {shown}: {hover}"
+        );
+    }
+
+    // After a letter of two bytes: the whole program ended here.
+    let accents = SRC.lines().position(|l| l.contains("Montréal")).unwrap();
+    for column in 0..34 {
+        let _ = lsp.request(
+            "textDocument/hover",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{accents},"character":{column}}}}}"#
+            ),
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
 }

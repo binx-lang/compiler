@@ -1,0 +1,60 @@
+plain: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+version X: HTTP/1.1 400 Bad Request :: Bad Request
+version 7: HTTP/1.1 200 OK :: GET|/||v=485454502f312e37|b=0
+version esc: HTTP/1.1 400 Bad Request :: Bad Request
+version nl: HTTP/1.1 400 Bad Request :: Bad Request
+no host 1.1: HTTP/1.1 400 Bad Request :: Bad Request
+no host 1.0: HTTP/1.1 200 OK :: GET|/||v=485454502f312e30|b=0
+two hosts: HTTP/1.1 400 Bad Request :: Bad Request
+target no slash: HTTP/1.1 200 OK :: GET|menu||v=485454502f312e31|b=0
+star: HTTP/1.1 200 OK :: OPTIONS|*||v=485454502f312e31|b=0
+fragment: HTTP/1.1 200 OK :: GET|/a#b||v=485454502f312e31|b=0
+CL +5: HTTP/1.1 400 Bad Request :: Bad Request
+CL empty: HTTP/1.1 400 Bad Request :: Bad Request
+CL 5,5: HTTP/1.1 400 Bad Request :: Bad Request
+CL twice same: HTTP/1.1 200 OK :: POST|/||v=485454502f312e31|b=5
+CL 05: HTTP/1.1 200 OK :: POST|/||v=485454502f312e31|b=5
+CL huge: HTTP/1.1 400 Bad Request :: Bad Request
+CL 2^62: HTTP/1.1 400 Bad Request :: Bad Request
+CL 2^62-1: HTTP/1.1 400 Bad Request :: Bad Request
+CL 2^64+5: HTTP/1.1 400 Bad Request :: Bad Request
+TE xchunked: HTTP/1.1 400 Bad Request :: Bad Request
+TE chunked,gzip: HTTP/1.1 400 Bad Request :: Bad Request
+TE twice: HTTP/1.1 400 Bad Request :: Bad Request
+TE 1.0: HTTP/1.1 400 Bad Request :: Bad Request
+TE+CL: HTTP/1.1 400 Bad Request :: Bad Request
+chunk 16 hex: HTTP/1.1 400 Bad Request :: Bad Request
+chunk 17 hex: HTTP/1.1 400 Bad Request :: Bad Request
+chunk wrap: HTTP/1.1 400 Bad Request :: Bad Request
+chunk neg: HTTP/1.1 400 Bad Request :: Bad Request
+chunk ffff: HTTP/1.1 400 Bad Request :: Bad Request
+chunk 7fff: HTTP/1.1 400 Bad Request :: Bad Request
+chunk two: HTTP/1.1 400 Bad Request :: Bad Request
+space before colon: HTTP/1.1 400 Bad Request :: Bad Request
+fold: HTTP/1.1 400 Bad Request :: Bad Request
+bare lf: HTTP/1.1 400 Bad Request :: Bad Request
+nul value: HTTP/1.1 400 Bad Request :: Bad Request
+whole: HTTP/1.1 200 OK :: GET|/x|y|v=485454502f312e31|b=0
+whole other: HTTP/1.1 400 Bad Request :: Bad Request
+whole port: HTTP/1.1 200 OK :: GET|/x||v=485454502f312e31|b=0
+whole port 443: HTTP/1.1 400 Bad Request :: Bad Request
+whole none: HTTP/1.1 400 Bad Request :: Bad Request
+head 65535: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+head 65536: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+head 65537: HTTP/1.1 431 Request Header Fields Too Large :: Request Header Fields Too Large
+head 65538: HTTP/1.1 431 Request Header Fields Too Large :: Request Header Fields Too Large
+99 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+100 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+101 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+127 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+128 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+129 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+199 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+200 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+201 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+255 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+256 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+257 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+999 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+1000 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0
+1001 headers: HTTP/1.1 200 OK :: GET|/||v=485454502f312e31|b=0

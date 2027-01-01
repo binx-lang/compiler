@@ -1,0 +1,52 @@
+// native
+// Damaged data, one rule broken each time: nothing is unpacked from it.
+import base64
+import gzip
+
+fn tell(name: String, r: Bytes!) {
+  match r {
+    ok(b) -> print("{name}: {b.to_string() ?? "?"}")
+    err(e) -> print("{name}: {e.message}")
+  }
+}
+
+fn raw(name: String, data: String) {
+  tell(name, gzip.inflate(base64.decode(data) ?? panic("base64"), 1000))
+}
+
+fn whole(name: String, data: String) {
+  tell(name, gzip.decompress(base64.decode(data) ?? panic("base64")))
+}
+
+fn main() {
+  raw("right", "DeG3DQAADMMw3Mb/n5JICw==")
+  raw("287 codes", "9eG3DQAADMMw3Mb/n5IuIS0=")
+  raw("31 distances", "Df63DQAADMMw3Mb/n5LISyw=")
+  raw("repeats nothing", "DeG3DQAADMMwlM/4/1MSaQE=")
+  raw("repeats past the end", "DeG3DQAADMMw3Mb/n5JYLA==")
+  raw("repeats far past the end", "DeG3DQAADMMw3Mb/n5L4vwU=")
+  raw("no end", "DeG3DQAADMMw3Mb/rxIp")
+  raw("too many codes", "DeG3DQAADMMw3Eby/58k0gI=")
+  raw("length 286", "cxwDAA==")
+  raw("length 287", "cxwHAA==")
+  raw("distance 30", "cwQ+AA==")
+  raw("one before the start", "cwRCAA==")
+  raw("far before the start", "cwReAAAA")
+  raw("at the start", "AwIA")
+  raw("stored, lengths differ", "AQIA/P9hYg==")
+  raw("stored", "AQIA/f9hYg==")
+  raw("a type that isn't", "BwAAAA==")
+  raw("ends too early", "AQIA/f9h")
+  raw("empty", "")
+  whole("right", "H4sIAAAAAAAAAwECAP3/YWJtSIOeAgAAAA==")
+  whole("another checksum", "H4sIAAAAAAAAAwECAP3/YWJsSIOeAgAAAA==")
+  whole("another size", "H4sIAAAAAAAAAwECAP3/YWJtSIOeAwAAAA==")
+  whole("another method", "H4sHAAAAAAAAAwECAP3/YWJtSIOeAgAAAA==")
+  whole("a name without an end", "H4sICAAAAAAAA2FiYw==")
+  whole("a header that stops", "H4sIBAAA")
+  whole("no checksum", "H4sIAAAAAAAAAwECAP3/YWI=")
+  whole("half a checksum", "H4sIAAAAAAAAAwECAP3/YWJtSIOeAg==")
+  whole("two parts", "H4sIAAAAAAAAAwECAP3/YWJtSIOeAgAAAB+LCAAAAAAAAAMBAgD9/2FibUiDngIAAAA=")
+  whole("the second reaches into the first", "H4sIAAAAAAAAAwECAP3/YWJtSIOeAgAAAB+LCAAAAAAAAAMDAgANz2VAAwAAAA==")
+  whole("something after", "H4sIAAAAAAAAAwECAP3/YWJtSIOeAgAAAHg=")
+}

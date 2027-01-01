@@ -28,6 +28,27 @@ use crate::check::{
 use crate::decimal::{Dec, DivError};
 use crate::diag::SourceMap;
 
+/// A size that the program was asked for, before the memory is: as
+/// `bx_size_fits` in runtime/runtime.c. Without it the whole interpreter
+/// ended, where a built program loses the one process.
+fn fits(bytes: i64, what: &str) -> Result<(), String> {
+    if bytes < 1 << 26 {
+        return Ok(());
+    }
+    #[cfg(target_family = "wasm")]
+    let has = Some(1u64 << 30); // the page's own memory is small
+    #[cfg(not(target_family = "wasm"))]
+    let has = crate::memory::machine();
+    match has {
+        Some(has) if bytes as u64 > has => Err(format!(
+            "{what} would take {} MB, more than all the memory of this computer ({} MB)",
+            bytes >> 20,
+            has >> 20
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum V {
     Unit,
@@ -2295,13 +2316,11 @@ impl Vm {
 
     fn in_fn(&self, pid: usize) -> String {
         let p = self.procs[pid].as_ref().unwrap();
-        match p.frames.last() {
-            Some(fr) => format!(
-                " (in `{}`)",
-                crate::records::shown_name(&self.p.funcs[fr.f as usize].name)
-            ),
-            None => String::new(),
-        }
+        let names = p.frames.iter().rev();
+        names
+            .map(|fr| crate::records::shown_name(&self.p.funcs[fr.f as usize].name))
+            .find(|name| !name.is_empty())
+            .map_or(String::new(), |name| format!(" (in `{name}`)"))
     }
 
     /// Runs process `pid` for one time slice.
@@ -2647,6 +2666,7 @@ impl Vm {
                         "List.filled can't make a list of {n} items: no computer has that much memory"
                     ));
                 }
+                fits(n.saturating_mul(size_of::<V>() as i64), "this list")?;
                 st.push(V::List(shared(vec![v; n as usize])));
             }
             Op::Len => {
@@ -3681,6 +3701,7 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             if (s.len() as i64).checked_mul(n).is_none() {
                 return Err("this text would be too long".into());
             }
+            fits(s.len() as i64 * n, "this text")?;
             V::Str(s.repeat(n as usize).into())
         }
         "pad_left" | "pad_right" => {
@@ -3689,6 +3710,7 @@ fn str_method(name: &str, s: &str, a: &[V]) -> Result<V, String> {
             if missing > isize::MAX as i64 / fill.len().max(1) as i64 {
                 return Err("this text would be too long".into());
             }
+            fits(missing.saturating_mul(fill.len() as i64), "this text")?;
             let fill: String = fill.chars().cycle().take(missing as usize).collect();
             V::Str(
                 if name == "pad_left" {
@@ -3804,11 +3826,19 @@ struct Tables<'a> {
 /// `BINX_DUMP_DEPTH`, 1 to 1000: how many values inside one another `dump`
 /// shows, 100 unless it's set. As runtime/dump.c.
 fn dump_depth() -> usize {
-    std::env::var("BINX_DUMP_DEPTH")
+    let Some(v) = std::env::var("BINX_DUMP_DEPTH")
         .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|n| (1..=1000).contains(n))
-        .unwrap_or(100)
+        .filter(|v| !v.is_empty())
+    else {
+        return 100;
+    };
+    match v.parse() {
+        Ok(n @ 1..=1000) => n,
+        _ => {
+            eprintln!("panic: BINX_DUMP_DEPTH must be a whole number from 1 to 1000, like BINX_DUMP_DEPTH=5");
+            std::process::exit(101)
+        }
+    }
 }
 
 /// `dd`/`dump` text of a value: the same as runtime/dump.c. A struct, list
@@ -4755,7 +4785,10 @@ fn time_parse(s: &str) -> Option<(i64, i64)> {
         }
     }
     let secs = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
-    Some((secs.checked_mul(1_000_000_000)?.checked_add(frac)?, off))
+    // (In 128 bits: the first moment an Int can hold is under 0 whole seconds and over it
+    // with its nanoseconds.)
+    let ns = secs as i128 * 1_000_000_000 + frac as i128;
+    Some((i64::try_from(ns).ok()?, off))
 }
 
 /// Where `b` stops being JSON (or goes over 200 levels), -1 when it's fine.

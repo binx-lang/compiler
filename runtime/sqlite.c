@@ -49,6 +49,7 @@ typedef struct Obj {
     // a connection's, under its mutex, that of the call it's in now.
     _Atomic int64_t deadline;
     _Atomic int timed_out;
+    int inserted; // a connection's, under its mutex: the statement added a row
     int asked; // a connection's, under its mutex: SQLite would have waited for a lock
     int64_t tail; // a statement's: bytes of the SQL it used
     int64_t total; // a statement's: the connection's total changes when it began
@@ -424,6 +425,12 @@ static int only_reads(void *arg, int what, const char *a, const char *b, const c
     return what == SQLITE_ATTACH ? SQLITE_DENY : SQLITE_OK;
 }
 
+// SQLite calls it for each row that changes.
+static void row_changed(void *o, int what, const char *base, const char *table, sqlite3_int64 row) {
+    (void)base, (void)table, (void)row;
+    if (what == SQLITE_INSERT) ((Obj *)o)->inserted = 1;
+}
+
 // A handle even when opening failed: read its error, then close it.
 int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -444,6 +451,7 @@ int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     if (!o) bx_fatal("out of memory");
     o->kind = 1;
     o->db = db;
+    sqlite3_update_hook(db, row_changed, o);
     o->refs = 1;
     sqlite3_progress_handler(db, 1000, past_deadline, o);
     sqlite3_busy_handler(db, would_wait, o);
@@ -532,6 +540,12 @@ int64_t bx_sqlite_exec(int64_t h, const BxStr *sql, int64_t from, int64_t tx, in
 }
 
 // The moment `ms` from now, as a time limit (0: none).
+// A number for each that waits for a connection of a pool.
+int64_t bx_sqlite_ticket(void) {
+    static _Atomic int64_t last;
+    return atomic_fetch_add(&last, 1) + 1;
+}
+
 int64_t bx_sqlite_until(int64_t ms) { return ms > 0 ? now_ms() + ms : 0; }
 
 // When a statement stops. Its own: it was the connection's, and another process that
@@ -926,7 +940,10 @@ void *bx_sqlite_fetch(int64_t h) {
         put64(own1, no);
         return bx_str_from(own1, HEAD);
     }
-    if (fresh) s->total = sqlite3_total_changes64(db);
+    if (fresh) {
+        s->total = sqlite3_total_changes64(db);
+        s->owner->inserted = 0;
+    }
     s->owner->timed_out = 0;
     s->owner->deadline = s->deadline;
 
@@ -993,7 +1010,9 @@ void *bx_sqlite_fetch(int64_t h) {
         if (s->owner->timed_out) wait |= LATE;
     }
     s->owner->deadline = 0;
-    int64_t nums[7] = {rc | wait, count, rows, head.len + cells.len, head.len, changed, sqlite3_last_insert_rowid(db)};
+    // No new row, no id: the connection still has the one of some insert before.
+    int64_t id = s->owner->inserted ? sqlite3_last_insert_rowid(db) : 0;
+    int64_t nums[7] = {rc | wait, count, rows, head.len + cells.len, head.len, changed, id};
     for (int i = 0; i < 7; i++) put64(head.data + i * 8, nums[i]);
     if (rc == SQLITE_DONE) {
         sqlite3_reset(st);
@@ -1026,6 +1045,14 @@ int64_t bx_sqlite_place(const BxStr *block, const BxStr *name) {
         if (n == name->len && p + n < end && !p[n]) return i;
         for (p += n; p < end && *p;) p++;
         p++;
+    }
+    // `select id` from a table whose column is `ID`: to SQLite it's the same name, and the
+    // table's spelling comes back.
+    p = block->data + 56 + count;
+    for (int64_t i = 0; i < count && p < end; i++) {
+        size_t n = strnlen(p, (size_t)(end - p));
+        if ((int64_t)n == name->len && !sqlite3_strnicmp(p, name->data, (int)n)) return i;
+        p += n + 1;
     }
     return -1;
 }

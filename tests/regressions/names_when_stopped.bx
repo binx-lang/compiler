@@ -1,0 +1,63 @@
+// A stop names the function as its author would: names of the compiler's own were shown,
+// `Code$bump`, `main$closure3`, and `$list0` for the function given to a `filter`.
+
+import process
+
+interface Named {
+  fn name(self) -> String
+
+  fn short(self) -> String {
+    self.name().slice(0, 1)
+  }
+}
+
+type Code implements Named {
+  n: Int
+
+  fn name(self) -> String {
+    "é"
+  }
+
+  var fn bump(self) -> String {
+    self.n += 1
+    "é".slice(0, self.n)
+  }
+}
+
+fn bumped() -> String {
+  var c = Code(0)
+  let s = c.bump()
+  s
+}
+
+fn letters(words: List[String]) -> String {
+  words.map(fn(w) => w.slice(0, 1)).join("")
+}
+
+fn open_only(all: List[Channel[Int]]) -> Int {
+  all.filter(fn(c) => c.send_within(1, 0)).len()
+}
+
+fn tell(f: fn() -> String) {
+  print(f())
+}
+
+fn tried(f: fn() -> String) {
+  let p = spawn tell(f)
+  match p.wait() {
+    Crashed(why) -> print(why)
+    _ -> print("no crash")
+  }
+}
+
+fn main() {
+  tried(fn() => bumped())
+  tried(fn() => Code(1).short())
+  tried(fn() => "é".slice(0, 1))
+  tried(fn() => letters(["été"]))
+  tried(fn() {
+    let c: Channel[Int] = channel(1)
+    c.close()
+    "{open_only([c])}"
+  })
+}

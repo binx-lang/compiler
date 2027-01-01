@@ -1,0 +1,35 @@
+// A size that no computer has stops the process that asked for it, and not the
+// program. The interpreter ended, all of it.
+import process
+
+fn line(n: Int) {
+  print("-".repeat(n).len())
+}
+
+fn left(n: Int) {
+  print("a".pad_left(n, "-").len())
+}
+
+fn right(n: Int) {
+  print("a".pad_right(n, "é").len())
+}
+
+fn list(n: Int) {
+  print(List.filled(n, 1).len())
+}
+
+fn said(end: process.Exit) -> String {
+  match end {
+    Crashed(why) -> why.contains("more than all the memory of this computer") ? "too large" : why
+    _ -> "ended well"
+  }
+}
+
+fn main() {
+  for n in [40, 4_000_000_000_000_000] {
+    print(said((spawn line(n)).wait()))
+    print(said((spawn left(n)).wait()))
+    print(said((spawn right(n)).wait()))
+    print(said((spawn list(n)).wait()))
+  }
+}

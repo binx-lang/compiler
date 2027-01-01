@@ -44,7 +44,7 @@ They generate their data so they run anywhere without downloads, but BinX reads 
 
 **The `bio` package** ([github.com/binx-packages/bio](https://github.com/binx-packages/bio)) has the DNA-specific tools, outside the language, as a package you `import`: FASTQ and FASTA readers (plain or gzip, one read at a time so memory stays flat), reverse complement, GC content, Phred qualities and 2-bit k-mer codes. It's plain BinX, tested to 100% coverage, and only the functions you call end up in your program.
 
-How fast: statistics over one million FASTQ reads (318 MB: GC content, mean quality and every 11-base k-mer) take about 1.01 s in a normal, checked BinX build. Measured in CPU cycles, that's 2% faster than Rust's noodles library, 7% faster than Rust's standard library and 2% above C, all in about the same 34 MB of memory, and BinX still checks overflow and bounds where they don't. With `--unchecked` BinX is 1% above C. See [bench/bio](../bench/bio/README.md).
+How fast: statistics over one million FASTQ reads (318 MB: GC content, mean quality and every 11-base k-mer) take about 1.01 s in a normal, checked BinX build. Measured in CPU cycles, that's 2% faster than Rust's noodles library, 7% faster than Rust's standard library and 2% above C, all in about the same 34 MB of memory, and BinX still checks overflow and bounds where they don't. With `--unchecked` BinX is 1% above C. See [bench/dna-reads](../bench/dna-reads/README.md).
 
 Still missing (on the roadmap): one-line parallel loops, vector (SIMD) instructions, and alignment and BAM/VCF formats in `bio`. What BinX can't match soon is the ecosystem: Biopython, NumPy, rust-bio, noodles, and decades of established tools.
 

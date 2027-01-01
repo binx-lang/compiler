@@ -313,6 +313,10 @@ fn changes(files: &[PathBuf]) -> BTreeMap<PathBuf, FileChanges> {
             }
             let mut ends = at + 1;
             if is(at + 1, &Tok::Dot) && is(at + 2, &Tok::LBrace) {
+                // `import util.{where}`: `util.where` can be written too.
+                if let Some(m) = word(at) {
+                    imported.insert(m.clone(), m);
+                }
                 at += 3;
                 let close = (at..toks.len()).find(|&k| is(k, &Tok::RBrace));
                 ends = close.unwrap_or(at);

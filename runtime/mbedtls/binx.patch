@@ -190,6 +190,15 @@ diff --git a/runtime/mbedtls/library/ssl_tls13_generic.c b/runtime/mbedtls/libra
 index 9ffea6d..c12f749 100644
 --- a/runtime/mbedtls/library/ssl_tls13_generic.c
 +++ b/runtime/mbedtls/library/ssl_tls13_generic.c
+@@ -706,7 +706,7 @@ static int ssl_tls13_validate_certificate(mbedtls_ssl_context *ssl)
+                 return 0;
+             } else {
+                 MBEDTLS_SSL_PEND_FATAL_ALERT(
+-                    MBEDTLS_SSL_ALERT_MSG_NO_CERT,
++                    116, /* BinX: certificate_required (RFC 8446, 4.4.2.4) */
+                     MBEDTLS_ERR_SSL_NO_CLIENT_CERTIFICATE);
+                 return MBEDTLS_ERR_SSL_NO_CLIENT_CERTIFICATE;
+             }
 @@ -1591,6 +1591,10 @@ int mbedtls_ssl_tls13_generate_and_write_xxdh_key_exchange(
      psa_algorithm_t alg = PSA_ALG_NONE;
      size_t buf_size = (size_t) (end - buf);
@@ -246,6 +255,18 @@ index e7dfc67..af1e17c 100644
                  ssl, key_exchange - 2, key_exchange_len + 2);
              if (ret != 0) {
                  return ret;
+@@ -3287,6 +3287,11 @@ static int ssl_tls13_write_server_finished(mbedtls_ssl_context *ssl)
+         return ret;
+     }
+ 
++    /* BinX: what a server sends after its Finished has the application keys
++     * (RFC 8446, A.2), also the alert that refuses a client's certificate: with
++     * the handshake's, the client couldn't read why. */
++    mbedtls_ssl_set_outbound_transform(ssl, ssl->transform_application);
++
+ #if defined(MBEDTLS_SSL_EARLY_DATA)
+     if (ssl->handshake->early_data_accepted) {
+         /* See RFC 8446 section A.2 for more information */
 diff --git a/runtime/mbedtls/library/rsa.c b/runtime/mbedtls/library/rsa.c
 index e2b8fdd..a5ca4b7 100644
 --- a/runtime/mbedtls/library/rsa.c
@@ -433,3 +454,19 @@ index a262196..e027de2 100644
      /* Save PX and read from P before writing to R, in case P == R */
      MPI_ECP_MOV(&PX, &P->X);
      MBEDTLS_MPI_CHK(mbedtls_ecp_copy(&RP, P));
+diff --git a/runtime/mbedtls/library/ssl_client.c b/runtime/mbedtls/library/ssl_client.c
+index fb5fe57..6ebd26f 100644
+--- a/runtime/mbedtls/library/ssl_client.c
++++ b/runtime/mbedtls/library/ssl_client.c
+@@ -37,6 +37,11 @@ static int ssl_write_hostname_ext(mbedtls_ssl_context *ssl,
+     if (hostname == NULL) {
+         return 0;
+     }
++    /* BinX: an IP address isn't a server's name (RFC 6066, 3). */
++    if (strchr(hostname, ':') != NULL ||
++        strspn(hostname, "0123456789.") == strlen(hostname)) {
++        return 0;
++    }
+ 
+     MBEDTLS_SSL_DEBUG_MSG(3,
+                           ("client hello, adding server name extension: %s",

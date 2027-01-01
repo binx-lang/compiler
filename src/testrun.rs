@@ -124,23 +124,24 @@ pub fn test_cmd(args: &[String]) {
                 filter = Some(
                     it.next()
                         .cloned()
-                        .unwrap_or_else(|| fail("--filter needs some text")),
+                        .unwrap_or_else(|| crate::mistyped("--filter needs some text")),
                 )
             }
             "--timeout" => {
-                let s = it
-                    .next()
-                    .unwrap_or_else(|| fail("--timeout needs a time, like --timeout 30s or 2m"));
-                timeout = time_limit(s).unwrap_or_else(|why| fail(format!("--timeout {s}: {why}")));
+                let s = it.next().unwrap_or_else(|| {
+                    crate::mistyped("--timeout needs a time, like --timeout 30s or 2m")
+                });
+                timeout = time_limit(s)
+                    .unwrap_or_else(|why| crate::mistyped(format!("--timeout {s}: {why}")));
             }
             "--memory" => {
                 let s = it.next().unwrap_or_else(|| {
-                    fail("--memory needs a size, like --memory \"4 GB\", or none")
+                    crate::mistyped("--memory needs a size, like --memory \"4 GB\", or none")
                 });
                 memory = match crate::pkg::memory_size(s) {
                     _ if s == "none" => Budget::none(),
                     Some(each) => Budget::of_each(each as u64, memory::machine()),
-                    None => fail(format!(
+                    None => crate::mistyped(format!(
                         "--memory {s}: expected a size, like \"4 GB\" or 500MB, or none"
                     )),
                 };
@@ -151,26 +152,28 @@ pub fn test_cmd(args: &[String]) {
             "--seed" | "--seeds" => {
                 let many = a == "--seeds";
                 let s = it.next().unwrap_or_else(|| {
-                    fail(if many {
+                    crate::mistyped(if many {
                         "--seeds needs how many seeds to try, like --seeds 1000"
                     } else {
                         "--seed needs a whole number, like --seed 42"
                     })
                 });
-                let n: u64 = s
-                    .parse()
-                    .unwrap_or_else(|_| fail(format!("{a} {s}: expected a whole number")));
+                let n: u64 = s.parse().unwrap_or_else(|_| {
+                    crate::mistyped(format!("{a} {s}: expected a whole number"))
+                });
                 if seeds.is_some() {
-                    fail("give --seed or --seeds once");
+                    crate::mistyped("give --seed or --seeds once");
                 }
                 if many && n == 0 {
-                    fail("--seeds 0 tries nothing: give how many seeds to try");
+                    crate::mistyped("--seeds 0 tries nothing: give how many seeds to try");
                 }
                 seeds = Some(if many { (1, n) } else { (n, 1) });
             }
             "--faults" => {
                 let f = it.next().unwrap_or_else(|| {
-                    fail("--faults needs which faults, like --faults all or --faults reset,split")
+                    crate::mistyped(
+                        "--faults needs which faults, like --faults all or --faults reset,split",
+                    )
                 });
                 check_faults(f);
                 faults = Some(f.clone());
@@ -178,20 +181,22 @@ pub fn test_cmd(args: &[String]) {
             "--net" => {
                 let n = it
                     .next()
-                    .unwrap_or_else(|| fail("--net needs sim or real, like --net real"));
+                    .unwrap_or_else(|| crate::mistyped("--net needs sim or real, like --net real"));
                 if n != "sim" && n != "real" {
-                    fail(format!("--net {n}: expected sim or real"));
+                    crate::mistyped(format!("--net {n}: expected sim or real"));
                 }
                 net = Some(n.clone());
             }
             "--min" => {
                 let s = it
                     .next()
-                    .unwrap_or_else(|| fail("--min needs a percentage, like --min 80"));
-                let v: f64 = s
-                    .trim_end_matches('%')
-                    .parse()
-                    .unwrap_or_else(|_| fail(format!("--min {s}: expected a percentage")));
+                    .unwrap_or_else(|| crate::mistyped("--min needs a percentage, like --min 80"));
+                let v: f64 = s.trim_end_matches('%').parse().unwrap_or_else(|_| {
+                    crate::mistyped(format!("--min {s}: expected a percentage"))
+                });
+                if !(0.0..=100.0).contains(&v) {
+                    crate::mistyped(format!("--min {s}: a percentage goes from 0 to 100"));
+                }
                 min_cov = Some(v);
                 opts.coverage = true;
             }
@@ -208,13 +213,13 @@ pub fn test_cmd(args: &[String]) {
         } else {
             "--net"
         };
-        fail(format!(
+        crate::mistyped(format!(
             "{which} works in seeded runs: add --seeds, like `binx test --seeds 1000 {which} {}`",
             if faults.is_some() { "all" } else { "real" }
         ));
     }
     if faults.is_some() && net.as_deref() == Some("real") {
-        fail("--faults needs the simulated network: leave out --net real");
+        crate::mistyped("--faults needs the simulated network: leave out --net real");
     }
     let _ = SIM_NET.set((faults, net));
     if roots.is_empty() {
@@ -578,7 +583,11 @@ pub fn test_cmd(args: &[String]) {
         risk_box(&flags, red, reset);
     }
     if cases.is_empty() {
+        // A filter with a typing mistake isn't a success: in a script nobody would see it.
         println!("no tests matched");
+        if filter.is_some() {
+            std::process::exit(1);
+        }
     } else if failed == 0 {
         println!("{green}{passed} passed{reset} {dim}({total:.0} ms){reset}");
         if record || known.is_some() {
@@ -828,13 +837,13 @@ fn check_faults(list: &str) {
             None => (part, None),
         };
         if !NAMES.contains(&name) {
-            fail(format!(
+            crate::mistyped(format!(
                 "--faults: unknown fault \"{name}\": the faults are delay, split, reset, refuse, stall, crash, partition, skew, disk, lose and twice (or all)"
             ));
         }
         if let Some(p) = pct {
             if !matches!(p.parse::<u32>(), Ok(0..=100)) {
-                fail(format!(
+                crate::mistyped(format!(
                     "--faults {part}: a fault's percentage is a whole number from 0 to 100, like reset:10"
                 ));
             }

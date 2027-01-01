@@ -27,6 +27,7 @@ extern fn bx_sqlite_errcode(h: Int) -> Int
 extern fn bx_sqlite_errmsg(h: Int) -> String
 extern fn bx_sqlite_exec(h: Int, sql: String, from: Int, tx: Int, until: Int) -> Int
 extern fn bx_sqlite_until(ms: Int) -> Int
+extern fn bx_sqlite_ticket() -> Int
 extern fn bx_sqlite_limit(st: Int, until: Int)
 extern fn bx_sqlite_interrupt(h: Int)
 extern fn bx_sqlite_info(h: Int, what: Int) -> Int
@@ -126,6 +127,7 @@ type Config {
   flags: Int
   memory: Bool
   busy_timeout: Int
+  pool_timeout: Int
   foreign_keys: Bool
   journal_mode: String
   synchronous: String
@@ -141,7 +143,7 @@ type Config {
   ("file:shop.db?mode=ro", read by SQLite itself), then settings after `?`.
 */
 private fn parse_path(path: String) -> Config! {
-  var cfg = Config(path, 6, false, 5_000, true, "wal", "normal", 0)
+  var cfg = Config(path, 6, false, 5_000, 30_000, true, "wal", "normal", 0)
   if path == "" {
     return Invalid("sqlite: no database path (use \":memory:\" for one in memory)")
   }
@@ -184,6 +186,7 @@ private fn parse_path(path: String) -> Config! {
         _ -> return Invalid("sqlite: mode is ro, rw or rwc, got {value}")
       }
       "busy_timeout" -> cfg.busy_timeout = number(name, value)?
+      "pool_timeout" -> cfg.pool_timeout = number(name, value)?
       "timeout" -> cfg.timeout = number(name, value)?
       "statement_cache" -> {
         let most = value.to_int() ?? -1
@@ -209,7 +212,7 @@ private fn parse_path(path: String) -> Config! {
         }
         cfg.synchronous = value
       }
-      _ -> return Invalid("sqlite: no setting named {name} (mode, busy_timeout, timeout, statement_cache, foreign_keys, journal_mode, synchronous)")
+      _ -> return Invalid("sqlite: no setting named {name} (mode, busy_timeout, pool_timeout, timeout, statement_cache, foreign_keys, journal_mode, synchronous)")
     }
   }
   cfg
@@ -377,6 +380,7 @@ type Conn {
   // One statement with its values: its rows, what it changed, the rowid
   // it inserted.
   @sql(sql)
+  @values(values, sqlite, execute)
   fn execute(self, sql: String, values: List[Value]) -> Outcome! {
     let ran = self.ran(sql, values)?
     Outcome(ran.rows(), ran.affected, ran.insert_id)
@@ -569,7 +573,7 @@ type Conn {
   // A connection of the pool, with this copy's own time limit
   // (`with_timeout`) in place of the pool's.
   private fn lend(self, box: Channel[Ask]) -> Conn! {
-    var c = borrow(box)?
+    var c = borrow(box, self.cfg)?
     c.cfg.timeout = self.cfg.timeout
     c
   }
@@ -1419,7 +1423,9 @@ fn pool(path: String, size: Int) -> Conn! {
 }
 
 enum Ask {
-  Take(reply: Channel[Conn!], who: Process)
+  Take(reply: Channel[Conn!], who: Process, ticket: Int)
+  // Whoever took that ticket has waited long enough.
+  Leave(ticket: Int)
   Give(id: Int, healthy: Bool)
   Lost(id: Int)
   Shut
@@ -1428,6 +1434,7 @@ enum Ask {
 type Waiter {
   reply: Channel[Conn!]
   who: Process
+  ticket: Int
 }
 
 // The pool's process: owns every connection, and lends them one at a time.
@@ -1444,12 +1451,22 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
 
   for ask in box {
     match ask {
-      Take(reply, who) -> {
+      Take(reply, who, ticket) -> {
         if closed {
           reply.send(Unavailable("sqlite: the pool is closed"))
         } else {
           serial += 1
-          waiting[serial] = Waiter(reply, who)
+          waiting[serial] = Waiter(reply, who, ticket)
+        }
+      }
+
+      Leave(ticket) -> {
+        // Not there any more: it has its connection, which is on its way.
+        for id, w in waiting {
+          if w.ticket == ticket {
+            waiting.remove(id)
+            w.reply.send(Unavailable("sqlite: no connection of the pool was free in time"))
+          }
         }
       }
 
@@ -1510,7 +1527,7 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
 
     // Serve whoever waits, oldest first.
     for wid in waiting.keys() {
-      let w = waiting[wid] ?? Waiter(channel(), process.current())
+      let w = waiting[wid] ?? Waiter(channel(), process.current(), 0)
       if w.who.ended() {
         waiting.remove(wid)
         continue
@@ -1565,13 +1582,29 @@ private fn guard(who: Process, id: Int, box: Channel[Ask]) {
   box.send(Lost(id))
 }
 
-private fn borrow(box: Channel[Ask]) -> Conn! {
+private fn borrow(box: Channel[Ask], cfg: Config) -> Conn! {
   let reply: Channel[Conn!] = channel()
-  box.send(Take(reply, process.current()))
+  let ticket = bx_sqlite_ticket()
+  box.send(Take(reply, process.current(), ticket))
   if bx_chan_over(box) {
     return Unavailable("sqlite: the pool is closed")
   }
-  reply.receive() ?? Unavailable("sqlite: the pool is closed")
+  let ms = patience(cfg.pool_timeout, cfg.timeout)
+  if ms <= 0 {
+    return reply.receive() ?? Unavailable("sqlite: the pool is closed")
+  }
+  match reply.receive_within(ms) {
+    Message(got) -> return got
+    Closed -> return Unavailable("sqlite: the pool is closed")
+    TimedOut -> {}
+  }
+  // The pool answers this one too: with a connection, if it was just giving one.
+  box.send(Leave(ticket))
+  let late: Conn! = reply.receive() ?? Unavailable("sqlite: the pool is closed")
+  match late {
+    ok(c) -> c
+    err(_) -> Unavailable("sqlite: every connection of the pool was in use for {ms} ms (pool_timeout). In a transaction, use `tx`: `db` asks for another connection", {"timeout": "yes"})
+  }
 }
 
 // Gives a borrowed connection back, rolling back a transaction left open. Its handle is

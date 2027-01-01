@@ -1,0 +1,9 @@
+after clean: 50 of 50, 0 left before it was full
+after writes: 50 of 50, 0 left before it was full
+after claims: 50 of 50, 0 left before it was full
+forgotten: 50
+for ever: 1 2 3 3 0
+old: false
+left: true true
+idle: true false false
+ended first: false true true true

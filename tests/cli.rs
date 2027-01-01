@@ -3,6 +3,7 @@
 //! messages for wrong arguments.
 
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -373,7 +374,7 @@ fn fmt_command() {
     fails_with(&binx(&d, &["fmt", "--check"]), 1, "1 file not formatted");
     assert!(binx(&d, &["fmt"]).status.success());
     assert!(binx(&d, &["fmt", "--check"]).status.success());
-    fails_with(&binx(&d, &["fmt", "--chekc"]), 1, "no option `--chekc`");
+    fails_with(&binx(&d, &["fmt", "--chekc"]), 2, "no option `--chekc`");
     // Code that doesn't parse isn't touched.
     fs::write(d.join("bad.bx"), "fn main() {\n  let = 1\n}\n").unwrap();
     fails_with(&binx(&d, &["fmt", "bad.bx"]), 1, "expected a name");
@@ -504,6 +505,20 @@ fn check_fix_outcomes() {
         fs::read_to_string(d.join("alias.bx")).unwrap(),
         "import time\n\nfn main() {\n  print(time.now_ms() > 0)\n}\n"
     );
+    // A name alone on its line goes with the comment beside it.
+    fs::write(
+        d.join("shapes.bx"),
+        "let LIMIT = 5\n\nfn area(n: Int) -> Int {\n  n * n\n}\n",
+    )
+    .unwrap();
+    let src = "import shapes.{\n  area, // in square metres\n  // the most\n  LIMIT,\n}\n\nfn main() {\n  print(\"{LIMIT}\")\n}\n";
+    fs::write(d.join("listed.bx"), src).unwrap();
+    let o = binx(&d, &["check", "--fix", "--yes", "listed.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        fs::read_to_string(d.join("listed.bx")).unwrap(),
+        src.replace("  area, // in square metres\n", "")
+    );
     // Without --yes and no one to answer: nothing is written.
     let src = "fn make() -> Int {\n  print(\"made\")\n  1\n}\n\nfn main() {\n  let x = make()\n  print(2)\n}\n";
     fs::write(d.join("app.bx"), src).unwrap();
@@ -551,7 +566,7 @@ fn main() {
 ",
     )
     .unwrap();
-    for (depth, brackets) in [("2", 2), ("", 100), ("0", 100), ("1000", 1000)] {
+    for (depth, brackets) in [("2", 2), ("", 100), ("1000", 1000)] {
         for (command, llvm) in [("run", "1"), ("run", "0"), ("interp", "1")] {
             let o = Command::new(env!("CARGO_BIN_EXE_binx"))
                 .args([command, "app.bx"])
@@ -741,7 +756,7 @@ fn check_fix_names_in_braces() {
         assert_eq!(now, want, "{imports}");
     }
     // Whose comment is it? That one is left to the person.
-    let list = "import models.{\n  Order, // the old one\n  Line,\n  City\n}\n";
+    let list = "import models.{\n  Order, Line, // the old ones\n  City\n}\n";
     let (ok, now, said) = fixed(list, two);
     assert!(!ok && said.contains("remove `Order`"), "{said}");
     assert_eq!(now, format!("{list}\n"));
@@ -1774,7 +1789,7 @@ fn check_failures_reports_where_failures_go() {
     );
     fails_with(
         &binx(&d, &["check", "--strict", "main.bx"]),
-        1,
+        2,
         "go with `--failures`",
     );
 
@@ -1989,7 +2004,7 @@ fn explain_errors() {
         e.contains("no error matches \"flux capacitor\"") && e.contains("--list"),
         "{e}"
     );
-    fails_with(&binx(&dir, &["explain"]), 1, "needs an error message");
+    fails_with(&binx(&dir, &["explain"]), 2, "needs an error message");
     // Errors in a pipe or a file don't get the hint (it's for people).
     fs::write(dir.join("c.bx"), "fn main() {\n  print \"a\"\n}\n").unwrap();
     assert!(!err(&binx(&dir, &["check", "c.bx"])).contains("binx explain"));
@@ -2042,7 +2057,33 @@ fn repl_session() {
     // The loop's output isn't shown again on later lines.
     assert_eq!(out.matches("MONTREAL").count(), 1, "{out}");
     assert!(!out.contains("never"), "{out}");
-    fails_with(&binx(&dir, &["repl", "extra"]), 1, "takes nothing");
+    fails_with(&binx(&dir, &["repl", "extra"]), 2, "takes nothing");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Ctrl+C while it builds: it spoke of an error to fix, and there was none.
+#[test]
+fn ctrl_c_while_a_watch_builds() {
+    let dir = temp("watchstop");
+    fs::write(dir.join("app.bx"), "fn main() {\n  print(\"hi\")\n}\n").unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "--watch", "app.bx"])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    // As a terminal does: to the whole group, the build included.
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    assert_eq!(unsafe { kill(-(child.id() as i32), 2) }, 0);
+    let o = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(!said.contains("fix the error"), "{said}");
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -2621,7 +2662,9 @@ fn test_and_upgrade_mistakes() {
             "no binx.json here or in a folder above: give the file to upgrade, like `binx upgrade app.bx`",
         ),
     ] {
-        fails_with(&binx(&d, args), 1, want);
+        // A command written wrong is 2, as everywhere; a file that isn't there, 1.
+        let code = if want.starts_with("--") { 2 } else { 1 };
+        fails_with(&binx(&d, args), code, want);
     }
     // A project that doesn't name its edition is on the newest, and stays
     // as it is.

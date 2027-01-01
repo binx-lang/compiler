@@ -2665,7 +2665,7 @@ impl<'a> Gen<'a> {
         let _ = writeln!(
             self.frame_data,
             "{fn_name}:\n    .asciz \"{}\"",
-            escape(crate::records::shown_name(&f.name))
+            escape(&crate::records::shown_name(&f.name))
         );
         self.nframes += 1;
         if (need > 4095 || self.big_types) && !crate::target::x86_64() {

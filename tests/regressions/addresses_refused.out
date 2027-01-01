@@ -1,0 +1,80 @@
+redirect 2f6f7264657273: 303
+redirect 2f: 303
+redirect : stopped
+redirect 2f2f78: stopped
+redirect 2f5c78: stopped
+redirect 2f092f78: stopped
+redirect 2f0a2f78: stopped
+redirect 2f0d0a413a2062: stopped
+redirect 6f7264657273: stopped
+redirect 68747470733a2f2f78: stopped
+redirect 2f612f2f62: 303
+redirect 2f615c62: 303
+redirect 2f7f78: stopped
+offset 86399: 1970-01-01T23:59:59+23:59:59
+offset 86400: stopped
+offset -86399: 1969-12-31T00:00:01-23:59:59
+offset -86400: stopped
+offset 9223372036854775807: stopped
+offset 0: 1970-01-01T00:00:00Z
+part 0 17: 17
+part 17 17: 0
+part 0 18: stopped
+part -1 3: stopped
+part 5 4: stopped
+part 3 17: could not decompress: a compressed block points before the start of the data
+part 0 0: 0
+variable 41: ran
+variable : stopped
+variable 413d42: stopped
+variable 410042: stopped
+variable c3a9: ran
+value 610062: command: a variable given with env has a zero byte, which no program can be given
+value 613d62: as it was
+value : as it was
+argument with a 0: command: argument 1 has a zero byte, which no program can be given
+group 223.255.255.255: "223.255.255.255" isn't a group's address: they go from 224.0.0.0 to 239.255.255.255, and begin with ff in IPv6
+group 240.0.0.0: "240.0.0.0" isn't a group's address: they go from 224.0.0.0 to 239.255.255.255, and begin with ff in IPv6
+group 127.0.0.1: "127.0.0.1" isn't a group's address: they go from 224.0.0.0 to 239.255.255.255, and begin with ff in IPv6
+group : "" isn't a group's address: they go from 224.0.0.0 to 239.255.255.255, and begin with ff in IPv6
+group fe80::1: "fe80::1" isn't a group's address: they go from 224.0.0.0 to 239.255.255.255, and begin with ff in IPv6
+group no.such: "no.such" isn't a group's address: they go from 224.0.0.0 to 239.255.255.255, and begin with ff in IPv6
+address 687474703a2f2f612f http://a/: http|a|80|/
+address 687474703a2f2f613a302f http://a:0/: the port of an address is a number from 1 to 65535
+address 687474703a2f2f613a312f http://a:1/: http|a|1|/
+address 687474703a2f2f613a36353533352f http://a:65535/: http|a|65535|/
+address 687474703a2f2f613a36353533362f http://a:65536/: the port of an address is a number from 1 to 65535
+address 687474703a2f2f613a2f http://a:/: http|a|80|/
+address 687474703a2f2f613a39393939393939393939393939393939393939392f http://a:99999999999999999999/: the port of an address is a number from 1 to 65535
+address 687474703a2f2f5b3a3a315d3a38302f http://[::1]:80/: http|::1|80|/
+address 687474703a2f2f5b3a3a315d2f http://[::1]/: http|::1|80|/
+address 687474703a2f2f5b3a3a31 http://[::1: the address has a [ in its host without the ] that ends it
+address 687474703a2f2f5b3a3a315d782f http://[::1]x/: the address has a [ in its host without the ] that ends it
+address 687474703a2f2f5b615d2f http://[a]/: only an IPv6 address goes between [ and ] in an address
+address 687474703a2f2f5b312e322e332e345d2f http://[1.2.3.4]/: only an IPv6 address goes between [ and ] in an address
+address 687474703a2f2f615c40622f http://a\@b/: an address can't have a \ in it: write %5C
+address 687474703a2f2f6120622f http://a b/: an address can't have spaces or line breaks in it: write a space as %20
+address 687474703a2f2f612f7f http://a/D: an address can't have spaces or line breaks in it: write a space as %20
+address 687474703a2f2f612f09 http://a/T: an address can't have spaces or line breaks in it: write a space as %20
+address 687474703a2f2f2f78 http:///x: the address has no host, or one with characters a host can't have
+address 687474703a2f2f402f http://@/: the address has no host, or one with characters a host can't have
+address 687474703a2f2f7540612f http://u@a/: http|a|80|/
+address 687474703a2f2f61406240632f http://a@b@c/: http|c|80|/
+address  : an address can't be empty
+address 2f783f79237a /x?y#z: ||0|/x
+address 687474703a2f2f2536312f http://%61/: the address has no host, or one with characters a host can't have
+address 687474703a2f2f61253030622f http://a%00b/: the address has no host, or one with characters a host can't have
+address 687474703a2f2f61253266622f http://a%2fb/: the address has no host, or one with characters a host can't have
+address 687474703a2f2f612e2e622f http://a..b/: http|a..b|80|/
+address 687474703a2f2f2d612f http://-a/: http|-a|80|/
+address 485454503a2f2f412f HTTP://A/: http|a|80|/
+key of 31: crypto.x25519_shared: a public key is 32 bytes, got 31
+key of 32: 32
+key of 33: crypto.x25519_shared: a public key is 32 bytes, got 33
+key of 0: crypto.x25519_shared: a public key is 32 bytes, got 0
+rsa 2047: stopped
+rsa 2049: stopped
+rsa 8200: stopped
+rsa 0: stopped
+rsa -2048: stopped
+rsa with no key: crypto.rsa_encrypt: not an RSA public key in PEM, or the data is too long for it (1 bytes)

@@ -1,0 +1,7 @@
+a length of +3: refused, and no password shown: true
+status 20: refused, and no password shown: true
+port +80: refused, and no password shown: true
+through a proxy: 200 [abc]
+signed in: true, GET http://shop.example/ HTTP/1.1
+a proxy that isn't there: refused, and no password shown: true
+a network without a proxy: 200 [abc]

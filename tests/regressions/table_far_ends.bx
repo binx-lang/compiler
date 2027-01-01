@@ -1,10 +1,11 @@
-// native
 // An entry that should stay for ever, with the largest number, was gone at once, and
-// two processes could both get a claim.
+// two processes could both get a claim. The interpreter had it longest.
 import process
 import shared
+import time
 
 fn main() {
+  time.sleep(5) // the interpreter counts from its start, and 0 and the largest number fit
   let far = 9_223_372_036_854_775_807
   let t: shared.Table[String, Int] = shared.table()
   t.put_for("a", 1, far)

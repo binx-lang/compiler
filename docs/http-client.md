@@ -130,7 +130,7 @@ Failures without an answer are `Unavailable` (can't connect, the time ran out, t
 | `with_ca(file)` | Trust this certificate authority for the server's certificate, instead of the system's |
 | `public_only()` | Refuses private addresses, for a URL that came from a stranger ([below](#an-address-from-a-stranger)) |
 
-Every request also sends `User-Agent: binx/<version>` (replace it with `with_headers`) and `Accept-Encoding: gzip`. Gzipped answers are unpacked for you.
+Every request also sends `User-Agent: binx/<version>` (replace it with `with_headers`) and `Accept-Encoding: gzip`. Gzipped answers are unpacked for you, and then no longer have a `Content-Encoding` or `Content-Length`: both were about the packed one.
 
 ## Large downloads
 
@@ -165,7 +165,15 @@ When your function fails, the download stops and fails with that. If the connect
 
 ## Redirects
 
-301, 302, 303, 307 and 308 are followed. A 303, or a 301 or 302 after anything but a `GET` or `HEAD`, continues as a `GET` without the body. A redirect to **another host, port or scheme** drops the `Authorization` and `Cookie` headers, so a token for your API never reaches a site it redirects to. After `max_redirects`, the last redirect comes back as the answer.
+301, 302, 303, 307 and 308 are followed. After anything but a `GET` or `HEAD`, a 301, 302 or 303 continues as a `GET` without the body. Other answers with a `Location` (300, 305) come back as they are. A redirect to **another host, port or scheme** drops the `Authorization` and `Cookie` headers, so a token for your API never reaches a site it redirects to. After `max_redirects`, the last redirect comes back as the answer.
+
+## Addresses with spaces and accents
+
+`http.get("https://example.com/photos/été à Laval.jpg")` works: what an address can't hold goes out encoded (`/photos/%C3%A9t%C3%A9%20%C3%A0%20Laval.jpg`), also in a redirect. What is encoded already stays as it is. For a value that may hold `/`, `?` or `&`, use [`url.encode`](stdlib.md) or `query`: only you know that they're part of it.
+
+## Big uploads
+
+A server may answer before it has the whole body: "sign in first", or "too big". BinX hears it while it sends, stops, and gives you that answer. A server that answers as it reads (one that converts a file, say) gets all of it and is heard meanwhile.
 
 ## An address from a stranger
 
@@ -269,7 +277,7 @@ let balance = bank.get("/accounts/123/balance")?.or_fail()?
 
 ## Proxies
 
-The `HTTP_PROXY` and `HTTPS_PROXY` environment variables (or lowercase) send requests through a proxy, `https://` ones through a tunnel (`CONNECT`), so the proxy never sees what's inside. `NO_PROXY` lists hosts to reach directly: `NO_PROXY=localhost,.internal.example`.
+The `HTTP_PROXY` and `HTTPS_PROXY` environment variables (or lowercase) send requests through a proxy, `https://` ones through a tunnel (`CONNECT`), so the proxy never sees what's inside. `NO_PROXY` lists hosts to reach directly: `NO_PROXY=localhost,.internal.example`, and networks: `10.0.0.0/8`. A proxy that asks who you are has it in its address, `HTTP_PROXY=http://user:password@proxy.example:3128`: BinX signs in with it, and no message shows it.
 
 ## Tracing follows every request
 

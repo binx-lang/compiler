@@ -568,7 +568,7 @@ impl Opts {
                 "`--bare-metal` is now `--like-c` (C's rules: no checks, overflow undefined, fixed stacks); \
                  \"bare metal\" will mean running with no operating system",
             ),
-            _ if a.starts_with("--target=") => fail(
+            _ if a.starts_with("--target=") => mistyped(
                 "`--target` is for `binx build`: a program built for another system can't run here",
             ),
             _ if a.starts_with("--sanitize=") => {
@@ -577,7 +577,7 @@ impl Opts {
             _ if a.starts_with("--profile=") => {
                 let name = &a["--profile=".len()..];
                 self.profile = Some(pkg::profile_name(name).unwrap_or_else(|| {
-                    fail(format!(
+                    mistyped(format!(
                         "there is no profile `{name}`: the profiles are {}",
                         pkg::profile_list()
                     ))
@@ -1217,7 +1217,9 @@ fn compile(path: &Path, opts: Opts) -> Compiled {
 /// `compile`, with some files' text given in `edits` instead of read from disk.
 fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Compiled {
     if opts.strict && opts.unchecked {
-        fail("`--strict` turns every check on and `--unchecked` turns them off: use one of them");
+        mistyped(
+            "`--strict` turns every check on and `--unchecked` turns them off: use one of them",
+        );
     }
     let mut opts = opts;
     let counted = opts.coverage || std_coverage().is_some();
@@ -1655,6 +1657,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     )];
     // Your modules and the packages' own: file -> its name program-wide.
     let mut files: HashMap<PathBuf, String> = HashMap::new();
+    // The file the program starts in, when it has a `main`.
+    let mut starts_in: Option<PathBuf> = None;
     let is_file = |p: &Path| edits.contains_key(p) || p.is_file();
     let mut next_id = 0;
     let mut split = Vec::new();
@@ -1693,6 +1697,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             Err(d) => return Err(LoadError::Diag(sm, d)),
         };
         next_id = n;
+        if name.is_empty() && module.funcs.iter().any(|f| f.name == "main") {
+            starts_in = Some(real(path));
+        }
         split.extend(calc::split(&module, &name));
         sm.add_spans(&module.spans);
         // C functions it declares: their C is in the folder `c/` of its
@@ -1822,11 +1829,13 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         if !quiet.is_empty() {
             prog.quiet.insert(name.clone(), quiet);
         }
+        let mut so_far: Vec<(String, String)> = Vec::new();
         for (import, found) in lines.into_iter().zip(places) {
-            if let Err(d) = imports::once(&import, &imports) {
+            if let Err(d) = imports::once(&import, &so_far) {
                 return Err(LoadError::Diag(sm, d));
             }
             let written = import.written().to_string();
+            so_far.push((written.clone(), import.path()));
             let span = import.span;
             if !import.names.is_empty() {
                 prog.named.entry(name.clone()).or_default().extend(
@@ -1877,6 +1886,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 ))
             } else {
                 let file = found.unwrap_or_else(|| here.join(format!("{imp}.bx")));
+                // It would be in the program twice, each with types of its own.
+                if starts_in.as_ref() == Some(&real(&file)) {
+                    return Err(LoadError::Diag(sm, imports::the_start(&imp, span)));
+                }
                 let known = files.get(&real(&file)).cloned();
                 let own = module_name(&file, &dir, &top, ctx.is_none());
                 let global = match (known, ctx) {
@@ -2367,8 +2380,8 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
 /// `import models.{Order, Line}` without the names that start at `gone`; the
 /// whole line goes when no name is left. A name whose file is used too, as in
 /// `order.first()`, leaves that file imported: `import shop.order`, or
-/// `import models.{order}` for a folder. A list with comments is left to the
-/// person: whose comment is it?
+/// `import models.{order}` for a folder. In a list with comments, a name alone on its line
+/// goes with the comment beside it; any other is left to the person: whose comment is it?
 fn without_names(
     text: &str,
     open: usize,
@@ -2376,15 +2389,18 @@ fn without_names(
 ) -> Option<(usize, usize, String)> {
     let close = open + text[open..].find('}')?;
     let inside = &text[open + 1..close];
-    if inside.contains("//") || inside.contains("/*") {
-        return None;
-    }
     // `shop.order` of `import shop.order.{`: a file, or the folder of some.
     let path = text[..open].trim_end().trim_end_matches('.');
     let of_file = |f: &str| {
         path.strip_suffix(f)
             .is_some_and(|before| before.ends_with(['.', ' ', '\t']))
     };
+    if inside.contains("//") || inside.contains("/*") {
+        // (Another name stays, so its file stays imported too.)
+        let apart = |g: &(usize, Option<String>)| g.1.as_deref().is_none_or(of_file);
+        let all = gone.iter().all(apart);
+        return all.then(|| without_lines(text, (open + 1, close), gone))?;
+    }
     let mut at = open + 1;
     let mut kept: Vec<String> = Vec::new();
     let mut file_stays = false;
@@ -2412,6 +2428,36 @@ fn without_names(
         names.join(", ")
     };
     Some((open + 1, close, list))
+}
+
+/// The list between `open` and `close` without the lines of the names in `gone`, when each
+/// has one for itself (`area, // in square metres`) and another name stays.
+fn without_lines(
+    text: &str,
+    (open, close): (usize, usize),
+    gone: &[(usize, Option<String>)],
+) -> Option<(usize, usize, String)> {
+    let mut kept = String::new();
+    let (mut at, mut names, mut went) = (open, 0, 0);
+    for line in text[open..close].split_inclusive('\n') {
+        let code = line.split("//").next().unwrap_or("").trim();
+        let here: Vec<_> = gone
+            .iter()
+            .filter(|g| (at..at + line.len()).contains(&g.0))
+            .collect();
+        at += line.len();
+        if here.is_empty() {
+            names += usize::from(!code.is_empty());
+            kept.push_str(line);
+            continue;
+        }
+        let alone = !code.trim_end_matches(',').contains([',', '/', '*']);
+        if !alone || !line.ends_with('\n') {
+            return None;
+        }
+        went += 1;
+    }
+    (names > 0 && went == gone.len()).then_some((open, close, kept))
 }
 
 /// Parentheses around a calculation written over several lines, each on a line
@@ -2664,7 +2710,7 @@ fn fmt_cmd(args: &[String]) {
     let check = args.iter().any(|a| a == "--check");
     let mut paths: Vec<String> = args.iter().filter(|a| *a != "--check").cloned().collect();
     if let Some(odd) = paths.iter().find(|p| p.starts_with("--")) {
-        fail(format!(
+        mistyped(format!(
             "`binx fmt` has no option `{odd}`: it takes files, folders and `--check`"
         ));
     }
@@ -3064,13 +3110,13 @@ fn sanitizers(list: &str) -> String {
     for name in list.split(',').map(str::trim) {
         match NAMES.iter().position(|n| *n == name) {
             Some(i) => on[i] = true,
-            None => fail(format!(
+            None => mistyped(format!(
                 "there is no sanitizer `{name}`: the sanitizers are address (memory errors), owner (a value touched by the wrong process), thread (data races) and undefined (undefined behavior), as in `--sanitize address,undefined`"
             )),
         }
     }
     if on[0] && on[2] {
-        fail("`address` and `thread` can't be in one program (each replaces the other's memory allocator): run them one after the other, `--sanitize address` then `--sanitize thread`");
+        mistyped("`address` and `thread` can't be in one program (each replaces the other's memory allocator): run them one after the other, `--sanitize address` then `--sanitize thread`");
     }
     NAMES
         .iter()
@@ -3945,12 +3991,12 @@ fn work() {
         } else if a == "--target" {
             match raw.next() {
                 Some(t) if !t.starts_with('-') => args.push(format!("--target={t}")),
-                _ => fail("`--target` needs a system: linux-arm64 or linux-x86_64 (`binx build --target linux-x86_64 app.bx`)"),
+                _ => mistyped("`--target` needs a system: linux-arm64 or linux-x86_64 (`binx build --target linux-x86_64 app.bx`)"),
             }
         } else if a == "--sanitize" {
             match raw.next() {
                 Some(p) if !p.starts_with('-') => args.push(format!("--sanitize={p}")),
-                _ => fail("`--sanitize` needs a sanitizer: address, owner, thread or undefined (`binx test --sanitize address`)"),
+                _ => mistyped("`--sanitize` needs a sanitizer: address, owner, thread or undefined (`binx test --sanitize address`)"),
             }
         } else if a == "--profile" {
             match raw.next() {
@@ -4017,7 +4063,7 @@ fn work() {
                     "--critical" => critical::ask(),
                     "--since" => match it.next() {
                         Some(r) => since = Some(r.clone()),
-                        None => fail("`--since` needs a git revision: `binx check --failures --since v1.2 main.bx`"),
+                        None => mistyped("`--since` needs a git revision: `binx check --failures --since v1.2 main.bx`"),
                     },
                     _ if file.is_none() => file = Some(PathBuf::from(a)),
                     _ => usage(),
@@ -4025,11 +4071,11 @@ fn work() {
             }
             let file = file.unwrap_or_else(|| usage());
             if (strict || since.is_some()) && !show_failures {
-                fail("`--strict` and `--since` go with `--failures`: `binx check --failures --strict main.bx`");
+                mistyped("`--strict` and `--since` go with `--failures`: `binx check --failures --strict main.bx`");
             }
             if show_permissions {
                 if show_failures || fix {
-                    fail("`--permissions` goes alone: `binx check --permissions main.bx`");
+                    mistyped("`--permissions` goes alone: `binx check --permissions main.bx`");
                 }
                 let (entry, edits) = check_entry(&file);
                 let l = load(&entry, &edits);
@@ -4164,6 +4210,9 @@ fn work() {
                         target::choose(t);
                     }
                     _ if opts.take(a) => {}
+                    _ if a.starts_with("--") => mistyped(format!(
+                        "`binx build` has no option `{a}`: `binx --help` lists them"
+                    )),
                     _ if file.is_none() => file = Some(PathBuf::from(a)),
                     _ => usage(),
                 }

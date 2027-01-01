@@ -26,7 +26,7 @@
 int64_t bx_fd_hold(int64_t h);
 void bx_fd_let(void);
 int bx_simnet_is(int64_t fd);
-int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience, int64_t slowest); // sched.c
+int bx_fd_inside(int64_t fd, void *door, void *visitor, void *network, int64_t patience, int64_t slowest); // sched.c
 void bx_door_left(void *door, void *visitor);
 int bx_sim_on(void);
 uint64_t bx_hash_key(int refs, int64_t key); // map.c: with a seed of this run, that nobody outside can know
@@ -205,6 +205,26 @@ void bx_door_drop(void *visitor, void *door, int64_t which, int64_t n) {
     atomic_fetch_sub(&kept_now[which], n);
 }
 
+// Who holds the most of all here, when that's over `times` what `visitor` would have
+// with `need` bytes more: an address, or a whole IPv6 site. NULL when it's nobody. Only
+// to compare with: it may be gone a moment later.
+void *bx_door_greedy(void *door, void *visitor, int which, int64_t need, int64_t times) {
+    Door *d = door;
+    Visitor *me = visitor, *net = me ? me->network : NULL, *most = NULL;
+    pthread_mutex_lock(&d->lock);
+    for (size_t i = 0; i < d->buckets; i++) {
+        for (Visitor *v = d->by_who[i]; v; v = v->next) {
+            if (v == me || v == net) continue;
+            // An address before the site it's in, when it holds as much by itself.
+            if (!most || v->kept[which] > most->kept[which] || (v->kept[which] == most->kept[which] && v->network == most)) most = v;
+        }
+    }
+    int64_t has = me ? me->kept[which] : 0;
+    if (most && most->kept[which] / times <= has + need) most = NULL;
+    pthread_mutex_unlock(&d->lock);
+    return most;
+}
+
 static void let_go(Door *d) { // with the lock, which it gives back
     int last = --d->refs == 0;
     pthread_mutex_unlock(&d->lock);
@@ -340,6 +360,19 @@ static Visitor *one_more(Door *d, const uint64_t who[2]) {
     return v;
 }
 
+// The port that the server behind this door listens on, for `binx top`: known before
+// anybody comes.
+void bx_door_at(int64_t door, int64_t h) {
+    Door *d = (Door *)(uintptr_t)door;
+    int64_t fd = bx_fd_hold(h);
+    if (fd >= 0 && !bx_simnet_is(fd)) {
+        pthread_mutex_lock(&d->lock);
+        d->port = port_of(fd);
+        pthread_mutex_unlock(&d->lock);
+    }
+    bx_fd_let();
+}
+
 // Lets the connection `h` in: 0 when its visitor has as many inside as it may.
 int64_t bx_door_in(int64_t door, int64_t h) {
     Door *d = (Door *)(uintptr_t)door;
@@ -352,7 +385,6 @@ int64_t bx_door_in(int64_t door, int64_t h) {
     int counted = d->each > 0 && who_is(fd, d->own_too, who);
     Visitor *v = NULL;
     pthread_mutex_lock(&d->lock);
-    if (!d->highest) d->port = port_of(fd); // the first one
     if (counted && !(v = one_more(d, who))) {
         d->refused++;
         pthread_mutex_unlock(&d->lock);
@@ -362,7 +394,7 @@ int64_t bx_door_in(int64_t door, int64_t h) {
     if (++d->inside > d->highest) d->highest = d->inside;
     d->refs++;
     pthread_mutex_unlock(&d->lock);
-    if (!bx_fd_inside(fd, d, v, d->patience, d->slowest)) bx_door_left(d, v); // no slot for so high a number
+    if (!bx_fd_inside(fd, d, v, v ? v->network : NULL, d->patience, d->slowest)) bx_door_left(d, v); // no slot for so high a number
     bx_fd_let();
     return 1;
 }

@@ -81,6 +81,18 @@ fn offset_of(text: &str, line: usize, ch: usize) -> usize {
     end
 }
 
+/// The word that the byte `at` is in, or beside.
+fn word_at(text: &str, at: usize) -> &str {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    let from = text[..at].trim_end_matches(part).len();
+    let to = text.len() - text[at..].trim_start_matches(part).len();
+    &text[from..to]
+}
+
 /// A byte offset in `text` → an LSP position. One in the middle of a letter
 /// is where the letter starts.
 fn position(text: &str, offset: usize) -> J {
@@ -113,14 +125,44 @@ fn real_path(shown: &str) -> Option<PathBuf> {
 }
 
 /// A span → an LSP location.
-fn location(sm: &SourceMap, span: Span) -> Option<J> {
+///
+/// The span is in the text that compiled. An open file may have changed since: `docs` has
+/// what the editor shows, and the answer is a place in that.
+fn location(sm: &SourceMap, span: Span, docs: &HashMap<String, String>) -> Option<J> {
     let f = sm.file_at(span.start);
     let path = real_path(&f.path)?;
+    let uri = path_to_uri(&path);
+    let (from, to) = (span.start - f.base, span.end.max(span.start) - f.base);
+    let (now, from, to) = match docs.get(&uri).filter(|now| **now != f.text) {
+        Some(now) => {
+            let from = moved(&f.text, now, from)?;
+            (now, from, moved(&f.text, now, to).unwrap_or(from).max(from))
+        }
+        None => (&f.text, from, to),
+    };
     let range = obj(vec![
-        ("start", position(&f.text, span.start - f.base)),
-        ("end", position(&f.text, span.end.max(span.start) - f.base)),
+        ("start", position(now, from)),
+        ("end", position(now, to)),
     ]);
-    Some(obj(vec![("uri", s(path_to_uri(&path))), ("range", range)]))
+    Some(obj(vec![("uri", s(uri)), ("range", range)]))
+}
+
+/// Where the byte `at` of `old` is in `new`, when what's between them is one change. None
+/// for what the change took away.
+fn moved(old: &str, new: &str, at: usize) -> Option<usize> {
+    let same = |a: &mut dyn Iterator<Item = u8>, b: &mut dyn Iterator<Item = u8>| {
+        a.zip(b).take_while(|(x, y)| x == y).count()
+    };
+    let before = same(&mut old.bytes(), &mut new.bytes());
+    if at < before {
+        return Some(at);
+    }
+    let most = old.len().min(new.len()) - before;
+    let after = same(&mut old.bytes().rev(), &mut new.bytes().rev()).min(most);
+    if at + after >= old.len() {
+        return Some(at + new.len() - old.len());
+    }
+    (at == before).then_some(at)
 }
 
 struct Server {
@@ -453,7 +495,19 @@ impl Server {
         let (l, text) = self.good.get(&uri)?;
         let path = uri_to_path(&uri).display().to_string();
         let file = l.sm.files.iter().find(|f| f.path == path)?;
-        let local = offset_of(text, line, ch);
+        let local = match self.docs.get(&uri).filter(|now| *now != text) {
+            // Typed since then, and not finished: what's under the pointer is further
+            // down in the text that compiled, or not in it yet.
+            Some(now) => {
+                let there = offset_of(now, line, ch);
+                let here = moved(now, text, there)?;
+                if word_at(now, there) != word_at(text, here) {
+                    return None;
+                }
+                here
+            }
+            None => offset_of(text, line, ch),
+        };
         Some((l.as_ref(), file.base + local, uri))
     }
 
@@ -554,7 +608,7 @@ impl Server {
             "textDocument/hover" => {
                 let r = self.at(&params).and_then(|(l, at, _)| {
                     let (span, md) = ide::hover(&view(l), at)?;
-                    let range = location(&l.sm, span)?.get("range")?.clone();
+                    let range = location(&l.sm, span, &self.docs)?.get("range")?.clone();
                     Some(obj(vec![
                         (
                             "contents",
@@ -568,9 +622,9 @@ impl Server {
                 }
             }
             "textDocument/definition" => {
-                let r = self
-                    .at(&params)
-                    .and_then(|(l, at, _)| location(&l.sm, ide::definition(&view(l), at)?));
+                let r = self.at(&params).and_then(|(l, at, _)| {
+                    location(&l.sm, ide::definition(&view(l), at)?, &self.docs)
+                });
                 if let Some(id) = id {
                     self.reply(&id, r.unwrap_or(J::Null));
                 }

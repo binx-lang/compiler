@@ -187,6 +187,17 @@ fn main() -> ! {
       print(args[1])
       http.serve(args[1].to_int() ?? 0, fn(req) => http.text("got {req.body.len()}"))
     }
+    // Addresses of this computer count as visitors too, and one may have all the room.
+    "web_shared" -> {
+      http.set_limits(http.Limits(max_body: 8_000_000, kept: 16_000_000, body: 4, private_addresses: true))
+      print(args[1])
+      http.serve(args[1].to_int() ?? 0, fn(req) => http.text("got {req.body.len()}"))
+    }
+    "web_pages" -> {
+      http.set_limits(http.Limits(unread: 160_000_000, send: 4, private_addresses: true))
+      print(args[1])
+      http.serve(args[1].to_int() ?? 0, fn(_) => http.text("x".repeat(15_995_000) + "the end"))
+    }
     "web_attacked" -> {
       http.set_limits(http.Limits(max_body: 2_000_000, kept: 16_000_000, unread: 160_000_000, body: 4, send: 4))
       print(args[1])
@@ -271,8 +282,12 @@ impl Server {
 
     /// A connection, once the server is there.
     fn client(&self) -> TcpStream {
+        self.client_of("127.0.0.1")
+    }
+
+    fn client_of(&self, address: &str) -> TcpStream {
         for _ in 0..200 {
-            if let Ok(c) = TcpStream::connect(("127.0.0.1", self.port)) {
+            if let Ok(c) = TcpStream::connect((address, self.port)) {
                 c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
                 return c;
             }
@@ -895,7 +910,10 @@ fn a_slow_upload_gives_way_when_there_is_no_room() {
 /// Sends `size` bytes: `first` at once, and then `each` a second. The answer's first
 /// line, or "" when the server says nothing more.
 fn upload(s: &Server, size: usize, first: usize, each: usize) -> String {
-    let mut c = s.client();
+    upload_to(s.client(), size, first, each)
+}
+
+fn upload_to(mut c: TcpStream, size: usize, first: usize, each: usize) -> String {
     let head = "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n";
     write!(c, "{head}Content-Length: {size}\r\n\r\n").unwrap();
     let mut went = first;
@@ -934,6 +952,20 @@ fn download(s: &Server, path: &str, each: usize, over: &AtomicBool) -> (bool, St
         text.ends_with("the end"),
         text.lines().next().unwrap_or("").to_string(),
     )
+}
+
+/// Asks for the big page on a fast line: whether all of it came, and the first line.
+fn whole_page(s: &Server) -> (bool, String) {
+    let mut c = s.client();
+    let _ = write!(
+        c,
+        "GET /big HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
+    );
+    let mut said = Vec::new();
+    let _ = c.read_to_end(&mut said);
+    let text = String::from_utf8_lossy(&said).to_string();
+    let first = text.lines().next().unwrap_or("").to_string();
+    (text.ends_with("the end"), first)
 }
 
 /// Runs `attack` in several threads, again and again, and after three seconds `honest` in
@@ -1054,6 +1086,152 @@ fn honest_visitors_get_pages_while_somebody_keeps_asking() {
     );
 }
 
+/// The same, and the honest ones want that very page: they need as much room as whoever
+/// keeps asking, so nobody had to give way to them. All come from one address, so for a
+/// quarter of a second after a burst the newest look all the same, and some are refused.
+/// But whoever asks again gets it.
+#[test]
+fn honest_visitors_get_the_page_that_somebody_keeps_asking_for() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    let attack = |_: &AtomicBool| {
+        let mut c = s.client();
+        let _ = write!(c, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n");
+        std::thread::sleep(Duration::from_millis(900));
+    };
+    let got = under_attack(14, attack, 16, || {
+        for _ in 0..2 {
+            let got = whole_page(&s);
+            if got.0 {
+                return got;
+            }
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        whole_page(&s)
+    });
+    assert_eq!(got, vec![(true, "HTTP/1.1 200 OK".to_string()); 16]);
+}
+
+/// Uploads that don't say how big they'll be looked small while they were: each ended one
+/// that had begun just before it, and would have been over in a moment.
+#[test]
+fn chunked_uploads_do_not_end_those_that_just_began() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_kept", &port, "12860000", "all"]);
+    let begin = || {
+        let mut c = s.client();
+        let head = "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n186a00\r\n";
+        let _ = c.write_all(head.as_bytes());
+        let _ = c.write_all(&vec![b'a'; 1_599_000]);
+        c
+    };
+    let first: Vec<_> = (0..4).map(|_| begin()).collect(); // they fill the room
+    std::thread::sleep(Duration::from_millis(100));
+    let next: Vec<_> = (0..8).map(|_| begin()).collect();
+    std::thread::sleep(Duration::from_millis(50));
+    for mut c in first {
+        let _ = c.write_all(&[b'a'; 1000]);
+        let _ = c.write_all(b"\r\n0\r\n\r\n");
+        assert!(rest(&mut c).ends_with("got 1600000"));
+    }
+    drop(next);
+}
+
+/// A connection that comes from `from`, another address of this computer: all of 127.x.x.x
+/// is, on Linux.
+#[cfg(target_os = "linux")]
+fn client_from(from: [u8; 4], port: u16) -> TcpStream {
+    use std::os::fd::FromRawFd;
+    #[repr(C)]
+    struct Address {
+        family: u16,
+        port: u16,
+        ip: [u8; 4],
+        rest: [u8; 8],
+    }
+    extern "C" {
+        fn socket(family: i32, kind: i32, protocol: i32) -> i32;
+        fn bind(fd: i32, a: *const Address, len: u32) -> i32;
+        fn connect(fd: i32, a: *const Address, len: u32) -> i32;
+    }
+    let at = |ip: [u8; 4], port: u16| Address {
+        family: 2,
+        port: port.to_be(),
+        ip,
+        rest: [0; 8],
+    };
+    unsafe {
+        let fd = socket(2, 1, 0);
+        assert!(fd >= 0 && bind(fd, &at(from, 0), 16) == 0);
+        assert_eq!(connect(fd, &at([127, 0, 0, 1], port), 16), 0);
+        TcpStream::from_raw_fd(fd)
+    }
+}
+
+/// The same attack, faster, from eight addresses that each stay under what one may have.
+/// Who holds nothing yet finds room before who holds a page already.
+#[cfg(target_os = "linux")]
+#[test]
+fn honest_visitors_get_the_page_that_many_addresses_keep_asking_for() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_pages", &port]);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let attack = |_: &AtomicBool| {
+        let from = [127, 0, 0, 10 + (next.fetch_add(1, Relaxed) % 8) as u8];
+        let mut c = client_from(from, s.port);
+        let _ = write!(c, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n");
+        std::thread::sleep(Duration::from_millis(900));
+    };
+    let got = under_attack(32, attack, 16, || whole_page(&s));
+    assert_eq!(got, vec![(true, "HTTP/1.1 200 OK".to_string()); 16]);
+    assert!(
+        s.said().contains("no room for more answers"),
+        "it wasn't full"
+    );
+}
+
+/// The attack: many that hold little each, and never so much that they'd need ten seconds
+/// for it. None was asked to give way, and together they have all the room. But they're one
+/// visitor's.
+#[test]
+fn honest_phones_upload_while_many_hold_a_little() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_shared", &port]);
+    let attack = |_: &AtomicBool| {
+        upload_to(s.client_of("::1"), 400_000, 300_000, 33_000);
+    };
+    let got = under_attack(40, attack, 10, || upload(&s, 150_000, 0, 15_000));
+    assert_eq!(got, ["HTTP/1.1 200 OK"; 10]);
+    assert!(
+        s.said().contains("no room for more uploads"),
+        "it wasn't full"
+    );
+}
+
+/// The attack: one quick burst, and then next to nothing. It looked fast for as long as
+/// the burst counted in its speed.
+#[test]
+fn honest_phones_upload_while_somebody_sends_bursts() {
+    let port = free_port().to_string();
+    let s = Server::start(&["web_attacked", &port]);
+    let attack = |_: &AtomicBool| {
+        let mut c = s.client();
+        let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1900000\r\n\r\n";
+        let _ = write!(c, "{head}");
+        let _ = c.write_all(&[b'a'; 1000]);
+        std::thread::sleep(Duration::from_millis(700));
+        let _ = c.write_all(&vec![b'a'; 1_000_000]);
+        for _ in 0..60 {
+            std::thread::sleep(Duration::from_millis(100));
+            if c.write_all(&[b'a'; 60]).is_err() || !waits_now(&c) {
+                break;
+            }
+        }
+    };
+    let got = under_attack(12, attack, 16, || upload(&s, 150_000, 0, 15_000));
+    assert_eq!(got, ["HTTP/1.1 200 OK"; 16]);
+}
+
 /// No attack, only more big uploads than there's room for, and none of them fast. The next
 /// one doesn't end one that is well on its way: else, as long as new ones keep coming,
 /// none would ever arrive.
@@ -1140,8 +1318,8 @@ int64_t bx_http_most(int64_t what, int64_t set) { (void)what; return set; }
 uint64_t bx_hash_key(int refs, int64_t key) { (void)refs; return (uint64_t)key * 0x9e3779b97f4a7c15u >> 40; }
 _Noreturn void bx_fatal(const char *why) { puts(why); exit(1); }
 static void *seen[100000];
-int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience, int64_t slowest) {
-    (void)door; (void)patience; (void)slowest;
+int bx_fd_inside(int64_t fd, void *door, void *visitor, void *network, int64_t patience, int64_t slowest) {
+    (void)door; (void)network; (void)patience; (void)slowest;
     seen[fd] = visitor;
     return 1;
 }

@@ -1,0 +1,69 @@
+// native
+// What small things answer: dates when clocks go back over midnight, a command without
+// time left, durations, years of two digits, settings that come twice.
+import command
+import env
+import fs
+import http
+import json
+import time
+
+type Item {
+  sku: String
+  qty: Int = 1
+}
+
+type Order {
+  lines: List[Item]
+  tags: List[String] = []
+}
+
+fn order(form: String) -> String {
+  let req = http.incoming("POST", "/").with_body(form, "application/x-www-form-urlencoded")
+  let o: Order = req.validated() catch e {
+    return json.encode(e.fields)
+  }
+  json.encode(o)
+}
+
+fn main() -> ! {
+  // St. John's turned its clocks back at 0:01, to 23:01 of the day before.
+  let z = time.zone("America/St_Johns")
+  let a = z.date_time_in(2010, 11, 7, 0, 0, 30)
+  let later = a.add_minutes(20)
+  print("{a.diff_in_days(later)} {later.diff_in_days(a)} {a.diff_in_months(later)}")
+
+  var ran = 0
+  for _ in 0..50 {
+    match command.new("true").within(0).run() {
+      ok(_) -> ran += 1
+      err(_) -> {}
+    }
+  }
+  print("{ran} of 50 ran without time left")
+
+  print(time.nanoseconds(0 - 9_223_372_036_854_775_807 - 1).text())
+  print("{time.parse_format("31/12/99", "DD/MM/YY").year()} {time.parse_format("31/12/26", "DD/MM/YY").year()}")
+
+  let file = "{fs.temp_dir()}/.env"
+  fs.write(file, "CITY_A=Laval\nCITY_A=Montreal\n")
+  env.load_file(file)
+  print(env.get("CITY_A") ?? "none")
+
+  // A row taken out of the page in the browser leaves a gap.
+  print(order("lines[0][sku]=a&lines[2][sku]=b&lines[2][qty]=3&tags[1]=new"))
+  print(order("lines[0][sku]=a&lines[7][qty]=x"))
+
+  let m: Map[Int, String]! = json.decode("\{\"01\": \"a\"}")
+  match m {
+    ok(_) -> print("taken")
+    err(e) -> print(e.message)
+  }
+
+  let hi = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+  let last = http.respond_to(hi, fn(_) => http.text("hi").with_header("Connection", "close"))
+  print("{last.contains("Connection: close")}")
+  let app = http.routes().on("HEAD", "/a", fn(_) => http.text("head")).get("/a", fn(_) => http.text("get"))
+  let no = http.respond_to("DELETE /a HTTP/1.1\r\nHost: a\r\n\r\n", fn(r) => app.answer(r))
+  print(no.slice(no.find("Allow:") ?? 0, no.len()).split("\r\n")[0])
+}

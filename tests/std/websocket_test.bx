@@ -143,6 +143,141 @@ fn test_a_side_that_never_reads() -> ! {
   begun.send(true)
   var all = [told(heard), told(heard), told(heard)]
   all.sort()
-  assert_eq(all, ["0 open", "closed", "the message wasn't taken within 150 ms"])
+  assert_eq(all, ["1 open", "closed", "the message wasn't taken within 150 ms"])
+  c.close()
+}
+
+// Too big: it's told so. The server closed with the rest of the message unread, and the
+// system threw the goodbye away: most clients only saw a lost connection.
+fn test_a_message_too_big_is_told_so() -> ! {
+  let port = serve(websocket.Options(max_message: 100_000), fn(ws: websocket.Socket) -> ! {
+    let _ = ws.receive() catch _ { none }
+  })
+  var head: List[Byte] = [129, 255, 0, 0, 0, 0]
+  head.append(Bytes.from_list([0, 30, 132, 128]) ?? panic("bytes")) // 2,000,000
+  head.append("\0\0\0\0".to_bytes())
+  let all = head.to_bytes() + "x".repeat(2_000_000).to_bytes()
+  for _ in 0..10 {
+    let c = raw(port)
+    c.write_bytes(all)
+    let goodbye = exactly(c, 4)
+    assert_eq(goodbye.byte(0), 136)
+    assert_eq(goodbye.uint16_be(2), 1009)
+    c.close()
+  }
+}
+
+// ================================================================ a room with slow listeners
+
+// Everybody who comes in, one after the other.
+fn room(options: websocket.Options, here: Channel[websocket.Socket]) -> Int! {
+  serve(options, fn(ws: websocket.Socket) -> ! {
+    here.send(ws)
+    while true {
+      match ws.receive() {
+        ok(some(_)) -> {}
+        _ -> return
+      }
+    }
+  })
+}
+
+// What the next short or middle-sized text frame says.
+private fn next_text(c: net.Conn) -> String! {
+  let head = exactly(c, 2)
+  let short = head.byte(1)
+  let size = short < 126 ? short : exactly(c, 2).uint16_be(0)
+  exactly(c, size).to_string_lossy()
+}
+
+private fn exactly(c: net.Conn, n: Int) -> Bytes! {
+  var got = "".to_bytes()
+  while got.len() < n {
+    match c.read_bytes_up_to(n - got.len()) {
+      some(more) -> got = got + more
+      none -> return Unavailable("closed")
+    }
+  }
+  got
+}
+
+private fn come_in(here: Channel[websocket.Socket]) -> websocket.Socket {
+  match here.receive_within(5_000) {
+    Message(ws) -> ws
+    _ -> panic("nobody came")
+  }
+}
+
+// The attack: listeners that read nothing. The room waited for each of them, up to
+// `write_within`, and everybody else heard nothing meanwhile.
+fn test_a_room_goes_on_without_its_slow_listeners() -> ! {
+  let here: Channel[websocket.Socket] = channel(8)
+  let port = room(websocket.Options(write_within: 2_000, behind: 200_000), here)
+  var open: List[websocket.Socket] = []
+  var silent: List[net.Conn] = []
+  for _ in 0..3 {
+    silent.push(raw(port))
+    open.push(come_in(here))
+  }
+  let honest = raw(port)
+  open.push(come_in(here))
+  let long = "Montreal ".repeat(6_000)
+  let began = time.now_ms()
+  for i in 0..200 {
+    open = websocket.send_to_all(open, "{i} {long}")
+    assert_eq(next_text(honest)?, "{i} {long}")
+  }
+  let took = time.now_ms() - began
+  assert(took < 1_500, "the room took {took} ms")
+  // 200 KB behind, and out.
+  assert_eq(open.len(), 1)
+  for c in silent {
+    c.close()
+  }
+  honest.close()
+}
+
+private fn says(ws: websocket.Socket, text: String, said: Channel[Bool]) {
+  said.send(ws.send(text) catch _ { false })
+}
+
+// Slow isn't silent: it gets every message, in order, and a plain `send` comes after them.
+fn test_a_slow_listener_catches_up() -> ! {
+  let here: Channel[websocket.Socket] = channel(8)
+  let port = room(websocket.Options(write_within: 5_000, behind: 50_000_000), here)
+  let c = raw(port)
+  let ws = come_in(here)
+  let long = "Laval ".repeat(10_000)
+  for i in 0..100 {
+    assert_eq(websocket.send_to_all([ws], "{i} {long}").len(), 1)
+  }
+  let said: Channel[Bool] = channel(1)
+  spawn says(ws, "the end", said)
+  time.sleep(50)
+  for i in 0..100 {
+    assert_eq(next_text(c)?, "{i} {long}")
+  }
+  assert_eq(next_text(c)?, "the end")
+  assert_eq(said.receive() ?? false, true)
+  // Nobody is behind any more: straight to it.
+  assert_eq(websocket.send_to_all([ws], "again").len(), 1)
+  assert_eq(next_text(c)?, "again")
+  c.close()
+}
+
+// It takes nothing at all, and nothing more is said in the room: closed all the same.
+fn test_a_silent_listener_is_closed_in_time() -> ! {
+  let here: Channel[websocket.Socket] = channel(8)
+  let port = room(websocket.Options(write_within: 200), here)
+  let c = raw(port)
+  let ws = come_in(here)
+  assert_eq(websocket.send_to_all([ws], "Gatineau ".repeat(3_000_000)).len(), 1)
+  var waited = 0
+  while ws.is_open() and waited < 5_000 {
+    time.sleep(20)
+    waited += 20
+  }
+  assert(waited < 5_000, "it's still open")
+  assert_eq(websocket.send_to_all([ws], "late").len(), 0)
   c.close()
 }

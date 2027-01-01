@@ -1,0 +1,67 @@
+a length, 11: 200 10 0123456789
+a length, 10: 200 10 0123456789
+a length, 9: the answer is 10 bytes, more than the 9 allowed (max_size)
+a length, 0: the answer is 10 bytes, more than the 0 allowed (max_size)
+nothing, 0: 200 0 
+chunks, 11: 200 10 0123456789
+chunks, 10: 200 10 0123456789
+chunks, 9: the answer is more than the 9 bytes allowed (max_size)
+chunks, 4: the answer is more than the 4 bytes allowed (max_size)
+chunks, 3: the answer is more than the 3 bytes allowed (max_size)
+chunks, 0: the answer is more than the 0 bytes allowed (max_size)
+chunks with trailers, 4: 200 4 0123
+until it closes, 11: 200 10 0123456789
+until it closes, 10: 200 10 0123456789
+until it closes, 9: the answer is more than the 9 bytes allowed (max_size)
+packed, 101: 200 100 XXXXXXXXXX
+packed, 100: 200 100 XXXXXXXXXX
+packed, 99: the answer unpacks to more than the 99 bytes allowed (max_size)
+packed, 24: the answer unpacks to more than the 24 bytes allowed (max_size)
+packed, 23: the answer is 24 bytes, more than the 23 allowed (max_size)
+says gzip, 1000: the answer says gzip, but isn't: it is not gzip data
+two lengths, 1000: the answer gives two different lengths
+the same length twice, 1000: 200 3 abc
+a length below 0, 1000: the answer's length is a negative number: -1
++3, 1000: the answer's length isn't a number: +3
+a length of 30 digits, 1000: the answer's length isn't a number: 300000000000000000000000000000
+a line that can't be read, 1000: a header line of the server's answer can't be read
+a space before the colon, 1000: a header line of the server's answer can't be read
+more than its length, 1000: 200 3 abc
+more after its chunks, 1000: 200 1 a
+a 204 with a body, 1000: 204 0 
+a 204, 1000: 204 0 
+a 204 that says it has a body, 1000: 204 0 
+a close, 1000: 200 1 a
+HTTP/1.0, 1000: 200 1 a
+a size that isn't hexadecimal, 1000: a chunk's size isn't hexadecimal: xyz
+a size below 0, 1000: a chunk's size isn't hexadecimal: -1
+a size of 15 digits, 1000: the answer is more than the 1000 bytes allowed (max_size)
+a size of 16 digits, 1000: a chunk's size isn't hexadecimal: ffffffffffffffff
+a size of 17 digits, 1000: a chunk's size isn't hexadecimal: 10000000000000003
+a chunk longer than it says, 1000: a chunk of the answer is longer than it says
+closes too early, 1000: the server closed the connection in the middle of its answer
+closes in its chunks, 1000: the server closed the connection in the middle of its answer
+closes in its head, 1000: the server closed the connection in the middle of its answer
+closes at once, 1000: 127.0.0.1:PORT closed the connection without answering
+isn't HTTP, 1000: the server's answer isn't HTTP
+a 100 first, 1000: 200 1 a
+a folded header, 1000: 200 1 a
+a trailer that never ends, 1000: the answer's trailer is larger than 64 KB
+a size line that never ends, 1000: a chunk's size line is larger than 64 KB
+a head that never ends, 1000: the answer's head is larger than 64 KB
+after a length: the same connection
+after nothing: the same connection
+after chunks: the same connection
+after chunks with trailers: the same connection
+after two lengths: a new one
+after the same length twice: the same connection
+after a line that can't be read: a new one
+after a space before the colon: a new one
+after more than its length: a new one
+after more after its chunks: the same connection
+after a 204 with a body: a new one
+after a 204: the same connection
+after a 204 that says it has a body: a new one
+after a close: a new one
+after HTTP/1.0: a new one
+after a 100 first: the same connection

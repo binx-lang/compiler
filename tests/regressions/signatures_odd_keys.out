@@ -1,0 +1,41 @@
+signature: true
+one byte more: false
+one byte less: false
+no signature: false
+a key of 31: false
+key y = 0: 0 of 16
+key y = 1: 0 of 16
+key y = 1, sign: 0 of 16
+key y = -1: 0 of 16
+key y = -1, sign: 0 of 16
+key y = p: 0 of 16
+key y = p + 1: 0 of 16
+key y = 2^255 - 1: 0 of 16
+key order 8: 0 of 16
+key order 8, sign: 0 of 16
+key order 8, other: 0 of 16
+equal: true
+shorter: false
+longer: false
+nothing: false
+last byte: false
+sealed nothing: 16, opened 0
+15 bytes: refused
+another tag: refused
+another aad: refused
+password: true false
+salt of 8: true
+salt of 7: false
+padded: false
+cut: false
+6 parts
+: false false
+$: false false
+$argon2id$v=19$m=8,t=1,p=1$$: false false
+$argon2id$v=19$m=8,t=0,p=1$MTIzNDU2Nzg$aaaaaaaa: false false
+$argon2id$v=19$m=7,t=1,p=1$MTIzNDU2Nzg$aaaaaaaa: false false
+$argon2id$v=19$m=-8,t=1,p=1$MTIzNDU2Nzg$aaaaaaaa: false false
+$argon2id$v=19$m=8,t=1,p=9223372036854775807$MTIzNDU2Nzg$aaaaaaaa: false false
+$argon2id$v=19$m=8,t=1,p=1$MTIzNDU2Nzg$aaaa: false false
+$2y$: false false
+$2b$04$: false false

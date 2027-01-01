@@ -1,0 +1,146 @@
+// What the compiler knows about a loop lets it leave checks out. Each line here is right,
+// or stops, only because it didn't: take away one of the conditions in
+// src/codegen.rs, and it reads outside a list or gives a number that doesn't fit.
+import process
+
+type Row {
+  n: Int
+  xs: List[Int]
+}
+
+fn tell(name: String, f: fn() -> String) {
+  let c: Channel[String] = channel(1)
+  let p = spawn run(f, c)
+  let _ = process.wait(p)
+  c.close()
+  match c.receive() {
+    some(v) -> print("{name}: gave {v}")
+    none -> print("{name}: stopped")
+  }
+}
+
+fn run(f: fn() -> String, c: Channel[String]) {
+  c.send(f())
+}
+
+// the loop begins below 0
+fn from_below(names: List[String]) -> String {
+  var out = ""
+  for i in -1..names.len() { out = out + "{i}:{names[i]} " }
+  out
+}
+
+// the list is another one from the second turn on
+fn another(names: List[String]) -> String {
+  var xs = names
+  var out = ""
+  for i in 0..xs.len() {
+    out = out + xs[i]
+    xs = ["z"]
+  }
+  out
+}
+
+// changed through a method that makes it shorter
+fn shorter(names: List[String]) -> String {
+  var xs = names
+  var out = ""
+  for i in 0..xs.len() {
+    out = out + xs[i]
+    let _ = xs.pop()
+  }
+  out
+}
+
+// a copy is taken inside the loop that writes
+fn kept_copies() -> String {
+  var xs = ["a", "b", "c"]
+  var all: List[List[String]] = []
+  for i in 0..3 {
+    all.push(xs)
+    xs[i] = "{i}"
+  }
+  "{all[0].join("")} {all[1].join("")} {all[2].join("")} {xs.join("")}"
+}
+
+fn kept_rows() -> String {
+  var r = Row(0, [1, 2, 3])
+  var all: List[Row] = []
+  for i in 0..3 {
+    all.push(r)
+    r.n = r.n + 1
+    r.xs[i] = 0
+  }
+  "{all[0].n}{all[1].n}{all[2].n}{r.n} {all[0].xs[0]}{all[1].xs[1]}{all[2].xs[2]}{r.xs[2]}"
+}
+
+// a list that's read, replaced in the loop's condition or body
+fn replaced(names: List[String]) -> String {
+  var xs = names
+  var out = ""
+  var i = 0
+  while i < xs.len() {
+    out = out + xs[i] + "{xs.len()}"
+    if i == 1 { xs = ["p", "q", "r", "s", "t"] }
+    i++
+  }
+  out
+}
+
+// a product whose part changes, or is another variable
+fn products(n: Int, m: Int) -> String {
+  var k = n
+  var out = ""
+  for i in 0..3 {
+    out = out + "{k * m + i} "
+    k += 1
+  }
+  for i in 0..3 {
+    let k = i + 10
+    out = out + "{k * m} "
+  }
+  out
+}
+
+// a product that's too large, used
+fn too_large(n: Int, m: Int) -> String {
+  var out = ""
+  for i in 0..2 { out = out + "{n * m + i} " }
+  out
+}
+
+// a lower bound that no longer holds
+fn lower(n: Int) -> String {
+  var x = n
+  if x > 5 {
+    x = -9223372036854775807
+    x = x - 3
+    return "{x}"
+  }
+  ""
+}
+
+fn lower_far(n: Int) -> String {
+  if n > -9223372036854775807 { return "{n - 9}" }
+  ""
+}
+
+fn higher(n: Int) -> String {
+  if n > 5 { return "{n + 9}" }
+  ""
+}
+
+fn main() {
+  let names = ["a", "b", "c"]
+  tell("from below", fn() => from_below(names))
+  tell("another", fn() => another(names))
+  tell("shorter", fn() => shorter(names))
+  tell("kept copies", fn() => kept_copies())
+  tell("kept rows", fn() => kept_rows())
+  tell("replaced", fn() => replaced(names))
+  tell("products", fn() => products(3, 7))
+  tell("too large", fn() => too_large(4611686018427387904, 2))
+  tell("lower", fn() => lower(6))
+  tell("lower far", fn() => lower_far(-9223372036854775806))
+  tell("higher", fn() => higher(9223372036854775800))
+}

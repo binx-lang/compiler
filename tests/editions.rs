@@ -173,6 +173,26 @@ fn upgrade_renames_the_parameter_of_a_closure() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A function that an import lists can also be written with its module's name.
+#[test]
+fn upgrade_renames_a_listed_name_written_in_full() {
+    let d = temp("listed");
+    let home = d.join("home");
+    let app = d.join("app");
+    fs::create_dir_all(&app).unwrap();
+    let json = "{\n  \"name\": \"shop\",\n  \"edition\": \"2027\"\n}\n";
+    fs::write(app.join("binx.json"), json).unwrap();
+    let util = "fn where(n: Int) -> Int {\n  n + 1\n}\n\nfn as(n: Int) -> Int {\n  n * 2\n}\n";
+    fs::write(app.join("util.bx"), util).unwrap();
+    let text = "import util.{where, as}\n\nfn main() {\n  print(where(3) + util.where(4) + as(1) + util.as(2))\n}\n";
+    fs::write(app.join("main.bx"), text).unwrap();
+    ok(&binx(&app, &home, &["upgrade", "--fix", "--yes"]));
+    let run = binx(&app, &home, &["run", "main.bx"]);
+    ok(&run);
+    assert_eq!(out(&run), "15\n");
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// The calls of a method that is renamed are renamed with it, but not a field
 /// of that name. Libraries and tests, which no program uses, are changed and
 /// compiled too.

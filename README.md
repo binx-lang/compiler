@@ -31,7 +31,7 @@ fn main() -> ! {
 
 ## How it compares
 
-Measured natively on one M1 Mac, with the same programs in every language. Best of 3–5 runs (December 16, 2026); method and caveats are in [`bench/`](bench/compare/README.md).
+Measured natively on one M1 Mac, with the same programs in every language. Best of 3–5 runs (December 16, 2026); method and caveats are in [`bench/`](bench/README.md), one folder for each.
 
 | | BinX | C | Rust | Go | Erlang | Elixir |
 |---|---|---|---|---|---|---|

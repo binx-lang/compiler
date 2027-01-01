@@ -15,6 +15,8 @@
 // Operations look blocking, but only the calling process waits: while it does,
 // its thread runs other processes. Spawn one process per connection.
 
+import time
+
 extern fn bx_net_listen(address: String, port: Int) -> Int
 extern fn bx_net_port(fd: Int) -> Int
 extern fn bx_net_accept(fd: Int) -> Int
@@ -49,6 +51,7 @@ extern fn bx_udp_room(fd: Int, bytes: Int) -> Int
 extern fn bx_udp_broadcast(fd: Int) -> Bool
 extern fn bx_os_take_error() -> String
 extern fn bx_door_new(most: Int, each: Int, patience: Int, own_too: Bool, slowest: Int) -> Int
+extern fn bx_door_at(door: Int, fd: Int)
 extern fn bx_door_full(door: Int) -> Bool
 extern fn bx_door_in(door: Int, fd: Int) -> Bool
 extern fn bx_door_shut(door: Int)
@@ -164,7 +167,8 @@ type Listener {
   */
   fn serve(self, answer: fn(Conn), limits: Limits) -> ! {
     checked(limits)
-    let door = bx_door_new(limits.connections, limits.per_visitor, limits.silence * 1000, limits.private_addresses, limits.slowest)
+    let door = bx_door_new(limits.connections, limits.per_visitor, time.ms_of(limits.silence), limits.private_addresses, limits.slowest)
+    bx_door_at(door, self.fd)
     spawn watch(door, bx_proc_self())
     while true {
       // Every place is taken: who comes now waits outside.
@@ -323,6 +327,25 @@ type Conn {
     true
   }
 
+  // Sends `data` from byte `from` on, for at most `ms` milliseconds: how far it
+  // came, -1 when the connection is closed. For who also has to look at what
+  // arrives meanwhile.
+  fn write_some(self, data: Bytes, from: Int, ms: Int) -> Int {
+    bx_io_limit(ms)
+    var done = from
+    while done >= 0 and done < data.len() {
+      done = bx_net_write_bytes(self.fd, data, done)
+      if bx_io_wait_needed() {
+        bx_park()
+        if bx_io_timed_out() {
+          return done
+        }
+      }
+    }
+    bx_io_unlimit()
+    done
+  }
+
   // This process keeps the connection from now on. A connection belongs to
   // the process that read or wrote it last, and closes when that one
   // crashes or is stopped: a pool keeps each connection that comes back,
@@ -339,7 +362,7 @@ type Conn {
   // and for a number below 0, which changes nothing.
   @ignorable
   fn allow_silence(self, seconds: Int) -> Bool {
-    seconds >= 0 and bx_net_patience(self.fd, seconds * 1000)
+    seconds >= 0 and bx_net_patience(self.fd, time.ms_of(seconds))
   }
 
   // The IP address at the other end, "" when the connection is gone, and

@@ -112,7 +112,7 @@ Code that must refuse bad input with a panic (a packed decimal with a digit that
 ```
 // test-panic: bad packed decimal: a digit isn't 0-9
 fn test_packed_stops_on_a_bad_digit() {
-  print(cobol.packed(bytes([0x1A, 0x3C]), 0, 2))
+  print(cobol.packed([0x1A, 0x3C].to_bytes(), 0, 2))
 }
 ```
 

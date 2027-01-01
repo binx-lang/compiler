@@ -1,0 +1,10 @@
+0 0 0
+0 of 50 ran without time left
+-2562047h47m16.854775808s
+1999 2026
+Montreal
+{"lines":[{"sku":"a","qty":1},{"sku":"b","qty":3}],"tags":["new"]}
+{"lines.7.sku":"required","lines.7.qty":"must be a whole number"}
+item 01 must have a whole number for its name
+true
+Allow: HEAD, GET

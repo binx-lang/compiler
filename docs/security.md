@@ -61,7 +61,7 @@ TLS (`tls`, and HTTPS with `http.serve_tls`) uses [mbedTLS](https://www.trustedf
 
 The `http` server protects your handler from malformed or oversized input:
 
-- Malformed request lines, headers and `Content-Length` get `400 Bad Request`.
+- Malformed request lines, headers and `Content-Length` get `400 Bad Request`, and so does a request that says twice, or not at all, which site it is for.
 - A request whose end is ambiguous (two different lengths, a length and chunks, a line feed inside a header) gets `400` and its connection closes. Behind a proxy that reads it another way, such a request could otherwise hide a second one inside it (request smuggling).
 - A request head over 64 KB gets `431`, and a body over 16 MB gets `413`.
 - Each connection runs in its own process, so a crash while handling one request never affects the others.

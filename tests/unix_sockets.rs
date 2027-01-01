@@ -579,7 +579,7 @@ fn main() {
     );
     let here = d.0.display().to_string();
     let json = r#"{"name": "a", "behaviour": "refuse"}"#;
-    let mut listed = |listen: &str, connect: &str| {
+    let listed = |listen: &str, connect: &str| {
         d.write(
             "binx.behaviour",
             &format!(r#"{{"app": {{"listen": ["{listen}"], "connect": ["{connect}"]}}}}"#),

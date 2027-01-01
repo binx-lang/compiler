@@ -122,7 +122,7 @@ What it answers:
 
 **Paths.** `{id}` takes one part of a path, whatever it is, and `{path...}`, at the end, everything that's left. A path with either goes in **single quotes**: in double quotes, `{id}` would put a variable called `id` there. To put a value in a path on purpose, join it, `prefix + '/orders/{id}'`, keep the part with a backslash, `"{prefix}/orders/\{id}"`, or use `group(prefix, orders())`. When a path in double quotes has filled in `{id}` and the function still reads `req.param("id")`, the program doesn't compile. A `/` at the end of an address changes nothing.
 
-**Which one wins.** A fixed path wins over one with `{id}`, whatever the order they're written in: `/orders/new` works even after `/orders/{id}`. With `.in_order()`, the first one written wins. Two routes that would answer exactly the same requests stop the program when it starts, and so does a path that can't work.
+**Which one wins.** A fixed path wins over one with `{id}`, whatever the order they're written in: `/orders/new` works even after `/orders/{id}`. That is among the routes that take the method: with `/login` for a POST and `/{name}` for a GET, `GET /login` is the second one. An address that has routes, and none for the method, gets a `405` that says which it has. With `.in_order()`, the first one written wins. Two routes that would answer exactly the same requests stop the program when it starts, and so does a path that can't work.
 
 **Before and around.** `before` is for a yes or no:
 
@@ -253,7 +253,7 @@ fn add_photo(req: http.Request) -> http.Response! {
 | `f.store(folder)` | Writes it under a name nobody can guess, with the right extension, and gives the name |
 | `f.save(path)` | Writes it to exactly this path. Never one made from `f.name` |
 
-A request's body is kept in memory, up to 16 MB, and a form can have 1,000 fields and files. `http.set_limits(http.Limits(max_body: 100_000_000, max_fields: 5_000))` changes both. All bodies together have a limit as well, [`kept`](server-limits.md#web-servers).
+A request's body is kept in memory, up to 16 MB, and of a form the first 1,000 fields and files are read (`validated()` refuses one that has more). `http.set_limits(http.Limits(max_body: 100_000_000, max_fields: 5_000))` changes both. All bodies together have a limit as well, [`kept`](server-limits.md#web-servers).
 
 ## Cookies
 

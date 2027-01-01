@@ -46,6 +46,9 @@ extern fn bx_park()
 // The most that is kept of what a program writes, unless `output_limit` says another.
 let OUTPUT_LIMIT = 67_108_864
 
+// A `limit` that says there is no time left. (0: none was set.)
+let NO_TIME = -1
+
 // How long `wait` still listens, in milliseconds, to what a program left behind.
 let LEFT_BEHIND = 200
 
@@ -92,10 +95,11 @@ type Command {
   }
 
   // Stops it if it runs longer than `ms` milliseconds, and the run fails
-  // with Unavailable. No limit by default.
+  // with Unavailable. No limit by default. With 0 or less there's no time left: it
+  // isn't started.
   fn within(self, ms: Int) -> Command {
     var c = self
-    c.limit = ms
+    c.limit = ms < 1 ? NO_TIME : ms
     c
   }
 
@@ -112,8 +116,12 @@ type Command {
   }
 
   // A variable in its environment, added to this program's own (or
-  // replacing one of the same name).
+  // replacing one of the same name). Panics with a name that none can have: empty,
+  // or with a `=` in it.
   fn env(self, name: String, value: String) -> Command {
+    if name == "" or name.contains("=") or name.contains("\0") {
+      panic("command: \"{name}\" can't be the name of an environment variable")
+    }
     var c = self
     c.vars.push("{name}={value}")
     c
@@ -153,6 +161,9 @@ type Command {
       return Invalid("command: no program to run")
     }
     self.no_zero_bytes()?
+    if self.limit == NO_TIME {
+      return Unavailable("command: {self.program} wasn't started: there was no time left")
+    }
     if self.folder != "" and not fs.is_dir(self.folder) {
       return NotFound("command: there is no folder \"{self.folder}\" to run {self.program} in", {"folder": self.folder})
     }

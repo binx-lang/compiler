@@ -44,8 +44,13 @@ extern fn bx_fd_pin(sock: Int, noted: Bool)
 extern fn bx_ws_take(id: Int) -> Bytes
 extern fn bx_ws_code(id: Int) -> Int
 extern fn bx_ws_held(id: Int) -> Int
+extern fn bx_ws_whole(id: Int) -> Int
 extern fn bx_ws_mark(id: Int, which: Int, on: Int) -> Int
 extern fn bx_ws_is_open(id: Int) -> Bool
+extern fn bx_ws_later(id: Int, frame: Bytes, most: Int) -> Int
+extern fn bx_ws_slow(id: Int, frame: Bytes) -> Bool
+extern fn bx_ws_late(id: Int, wrote: Int) -> Bytes
+extern fn bx_net_takes(sock: Int, bytes: Int) -> Bool
 extern fn bx_ws_frame(op: Int, data: Bytes, server: Bool, zips: Bool) -> Bytes
 extern fn bx_ws_closing(code: Int, why: String) -> Bytes
 extern fn bx_http_raw(data: Bytes) -> String
@@ -88,6 +93,9 @@ type Options {
   // How long the other side may take to accept a message, and to answer
   // when the connection closes.
   write_within: Int = 10_000
+  // In a room (`send_to_all`): how many bytes a slow listener may be behind. The others
+  // don't wait for it, and past this it's closed.
+  behind: Int = 262_144
   // Packs messages of 32 bytes and more (permessage-deflate), when the
   // other side can too: less traffic, more work.
   compress: Bool = false
@@ -168,7 +176,7 @@ type Socket {
       }
       if kind < 0 {
         self.say_close(-kind, "")
-        self.up.close()
+        self.end()
         return Invalid(broken(-kind, self.settings.max_message), {"code": "{-kind}"})
       }
 
@@ -179,7 +187,7 @@ type Socket {
       let big = held > http.BIG  // smaller ones are too small to count
       if big {
         if held > counted {
-          if not bx_http_hold(id, http.REQUESTS, 2 * (held - counted), 2 * held) {
+          if not bx_http_hold(id, http.REQUESTS, 2 * (held - counted), 2 * bx_ws_whole(id)) {
             return self.no_more(1013)
           }
           counted = held
@@ -231,10 +239,19 @@ type Socket {
     }
   }
 
+  // Closes after a goodbye that says why. A server lets the other side read it.
+  private fn end(self) {
+    if self.server {
+      self.up.finish()
+    } else {
+      self.up.close()
+    }
+  }
+
   // Ends a connection whose message can't go on.
   private fn no_more(self, code: Int) -> Message?! {
     self.say_close(code, "")
-    self.up.close()
+    self.end()
     Invalid(broken(code, self.settings.max_message), {"code": "{code}"})
   }
 
@@ -307,7 +324,7 @@ type Socket {
     if bx_ws_mark(id, READING, 1) != 0 {
       return
     }
-    let until = time.now_ms() + self.settings.write_within
+    let until = time.end_of(self.settings.write_within)
     while true {
       let kind = bx_ws_next(id)
       if kind == CLOSE or kind < 0 {
@@ -360,20 +377,8 @@ private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
   if kept == 2 {
     out = bx_ws_kept(id) + frame
   }
-  var waited = 0
-  while kept == 0 {
-    let was = bx_ws_mark(id, WRITING, 1)
-    if was < 0 {
-      return false
-    }
-    if was == 0 {
-      break
-    }
-    if waited >= ms {
-      return Unavailable("the message wasn't taken within {ms} ms")
-    }
-    time.sleep(1)
-    waited += 1
+  if kept == 0 and not my_turn(id, ms)? {
+    return false
   }
   let sent = s.up.write(out, ms) catch _e {
     s.up.close()
@@ -383,10 +388,87 @@ private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
   sent
 }
 
+// Marks the connection as being written by this process, when nobody else does any more.
+// false when it's closed.
+private fn my_turn(id: Int, ms: Int) -> Bool! {
+  var waited = 0
+  while true {
+    let was = bx_ws_mark(id, WRITING, 1)
+    if was <= 0 {
+      return was == 0
+    }
+    if waited >= ms {
+      break
+    }
+    time.sleep(1)
+    waited += 1
+  }
+  Unavailable("the message wasn't taken within {ms} ms")
+}
+
+// A frame for one of many: it's on its way, or waits in order behind what this listener
+// didn't take yet. Never waits itself. false when it's closed, or too far behind.
+private fn write_or_leave(s: Socket, frame: Bytes) -> Bool {
+  let id = s.up.sock
+  let kept = bx_ws_keep(id, frame)
+  if kept == 1 {
+    return true
+  }
+  let out = kept == 2 ? bx_ws_kept(id) + frame : frame
+  let turn = kept == 2 ? 0 : bx_ws_later(id, frame, s.settings.behind)
+  if turn == 1 {
+    return true
+  }
+  if turn == 2 {
+    spawn catch_up(s, false)
+    return true
+  }
+  if turn == 0 and bx_net_takes(id, out.len()) {
+    let sent = s.up.write(out, s.settings.write_within) catch _e {
+      false
+    }
+    if sent {
+      let _ = bx_ws_mark(id, WRITING, 0)
+      return true
+    }
+  } else if turn == 0 and bx_ws_slow(id, out) {
+    spawn catch_up(s, true)
+    return true
+  }
+  s.up.close()
+  false
+}
+
+// Writes what a slow listener is behind, and closes it when it doesn't take that in time.
+private fn catch_up(s: Socket, mine: Bool) {
+  let id = s.up.sock
+  let ms = s.settings.write_within
+  let ready = mine or (my_turn(id, ms) catch _e {
+    false
+  })
+  var sent = ready
+  var wrote = 0
+  while sent {
+    let out = bx_ws_late(id, wrote)
+    if out.len() == 0 {
+      return
+    }
+    sent = s.up.write(out, ms) catch _e {
+      false
+    }
+    wrote = out.len()
+  }
+  s.up.close()
+}
+
 /*
   Sends one text to many connections: a chat room, a live score. It's
   prepared once, so a thousand listeners cost little more than their
   writes. Gives the connections that are still open.
+
+  It doesn't wait for a slow listener: that one gets its messages later, in
+  order, and is closed when it's too far behind (`Options.behind`) or takes
+  nothing for `write_within`.
 */
 fn send_to_all(sockets: List[Socket], text: String) -> List[Socket] {
   let data = text.to_bytes()
@@ -408,10 +490,7 @@ fn send_to_all(sockets: List[Socket], text: String) -> List[Socket] {
       frame = plain ?? bx_ws_frame(TEXT, data, true, false)
       plain = frame
     }
-    let sent = write_whole(s, frame) catch _e {
-      false
-    }
-    if sent {
+    if write_or_leave(s, frame) {
       open.push(s)
     }
   }

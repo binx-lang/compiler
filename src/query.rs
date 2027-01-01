@@ -490,6 +490,47 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Does the `where` that starts at token `from` leave out the rows where the column
+    /// `g` is NULL: `where city is not null and ...`? (With an `or` it may let them in.)
+    fn never_null(&self, from: usize, g: &Given, alone: bool) -> bool {
+        let toks = &self.toks[from..self.at];
+        let mut depth = 0;
+        let mut loose = false;
+        for t in toks {
+            depth += i32::from(t.op("(")) - i32::from(t.op(")"));
+            loose |= depth == 0 && (t.is("or") || t.is("between") || t.is("case"));
+        }
+        if loose {
+            return false;
+        }
+        let given = self.text[g.start..g.end].split_whitespace().next();
+        let whole = self.text[g.start..g.end].ends_with('*');
+        depth = 0;
+        for (i, t) in toks.iter().enumerate() {
+            depth += i32::from(t.op("(")) - i32::from(t.op(")"));
+            let asks = t.is("is")
+                && toks.get(i + 1).is_some_and(|t| t.is("not"))
+                && toks.get(i + 2).is_some_and(|t| t.is("null"))
+                && toks.get(i + 3).is_none_or(|t| t.is("and"));
+            if depth != 0 || !asks || i == 0 {
+                continue;
+            }
+            let mut first = i - 1;
+            while first >= 2 && toks[first - 1].op(".") {
+                first -= 2;
+            }
+            if first > 0 && !toks[first - 1].is("and") {
+                continue;
+            }
+            let column = &self.text[toks[first].start..toks[i - 1].end];
+            let same = |a: &str| a.eq_ignore_ascii_case(column);
+            if given.is_some_and(same) || alone && whole && g.name.as_deref().is_some_and(same) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn select_one(&mut self) -> Option<Gives> {
         if self.op("(") {
             let gives = self.statement()?;
@@ -525,7 +566,7 @@ impl<'a> Parser<'a> {
             self.list()?;
             self.need_op(")")?;
         }
-        let gives = self.given()?;
+        let mut gives = self.given()?;
         if let Some(from) = end {
             if self.at != from {
                 return None;
@@ -533,7 +574,14 @@ impl<'a> Parser<'a> {
             self.at = after;
         }
         if self.eat("where") {
+            let from = self.at;
             self.expr()?;
+            let alone = self.scopes.last()?.rels.len() == 1;
+            for g in gives.iter_mut().flatten() {
+                if self.never_null(from, g, alone) {
+                    g.null = Some(false);
+                }
+            }
         }
         if self.eat("group") {
             self.need("by")?;
@@ -2114,6 +2162,39 @@ mod tests {
             gives("select count(*), sum(age) as s from users", Dialect::Sqlite),
             "_:Int! s:-"
         );
+        // Rows without a value are left out.
+        for (sql, wanted) in [
+            (
+                "select city from users where city is not null",
+                "city:Text!",
+            ),
+            (
+                "select u.city as c from users u where u.age > 5 and u.city is not null",
+                "c:Text!",
+            ),
+            (
+                "select city from users where city is not null or age = 5",
+                "city:Text?",
+            ),
+            (
+                "select city from users where not (city is not null)",
+                "city:Text?",
+            ),
+            (
+                "select city from users where not city is not null",
+                "city:Text?",
+            ),
+            (
+                "select city from users where name is not null",
+                "city:Text?",
+            ),
+            (
+                "select city from users where age between 1 and city is not null",
+                "city:Text?",
+            ),
+        ] {
+            assert_eq!(gives(sql, pg), wanted, "{sql}");
+        }
         // The side of a join that may have no row.
         assert_eq!(
             gives(

@@ -1,0 +1,102 @@
+// native
+// Who leaves a table, who gets what left, and what a write does to an entry's life.
+import process
+import shared
+import time
+
+fn writer(t: shared.Table[Int, Int], from: Int, n: Int) {
+  for i in 0..n { t.put(from + i % 5000, from + i % 5000) }
+}
+
+fn over(t: shared.Table[Int, Int], from: Int, n: Int) {
+  for i in 0..n { t.put(from + i, from + i) }
+  for i in 0..n { t.put(from + i, from + i) }
+}
+
+// Takes what left, until `total` were taken by all.
+fn taker(t: shared.Table[Int, Int], taken: shared.Number, wrong: shared.Number, total: Int) {
+  let end = time.now_ms() + 60_000
+  while taken.get() < total and time.now_ms() < end {
+    for x in t.left() {
+      taken.add(1)
+      if x.key != x.value { wrong.add(1) }
+    }
+  }
+}
+
+fn change(t: shared.Table[Int, List[Int]], n: Int) {
+  for i in 0..n { t.put(i % 3, List.filled(300, i)) }
+}
+
+fn reader(t: shared.Table[Int, List[Int]], wrong: shared.Number, n: Int) {
+  for i in 0..n {
+    let xs = t.get(i % 3) ?? []
+    for x in xs {
+      if x != xs[0] {
+        wrong.add(1)
+        break
+      }
+    }
+  }
+}
+
+fn main() {
+  // A limit that becomes small: who came first still leaves first.
+  let a: shared.Table[Int, Int] = shared.table()
+  a.limit(5000, 0)
+  for _ in 0..50 {
+    for i in 0..200 { a.put(i, i) }
+  }
+  a.limit(100, 0)
+  for i in 1000..1100 { a.put(i, i) }
+  var kept = 0
+  for i in 1000..1100 { if a.has(i) { kept += 1 } }
+  print("new ones kept: {kept} of 100, {a.len()} in all")
+
+  // Several processes write at once: never more than the limit in the end.
+  let b: shared.Table[Int, Int] = shared.table()
+  b.limit(100, 2)
+  let ps = [spawn writer(b, 0, 40_000), spawn writer(b, 10_000, 40_000), spawn writer(b, 20_000, 40_000), spawn writer(b, 30_000, 40_000)]
+  for p in ps { let _ = process.wait(p) }
+  print("at most 100: {b.len() <= 100}, {b.len() > 90}")
+
+  // What was written over, taken by three processes: each once, and its own value.
+  let c: shared.Table[Int, Int] = shared.table()
+  c.follow()
+  let taken = shared.number(0)
+  let wrong = shared.number(0)
+  let n = 20_000
+  let qs = [
+    spawn over(c, 0, n),
+    spawn over(c, 1_000_000, n),
+    spawn taker(c, taken, wrong, 2 * n),
+    spawn taker(c, taken, wrong, 2 * n),
+    spawn taker(c, taken, wrong, 2 * n),
+  ]
+  for p in qs { let _ = process.wait(p) }
+  print("taken: {taken.get()} of {2 * n}, {wrong.get()} wrong")
+
+  // Values rewritten while others read them.
+  let d: shared.Table[Int, List[Int]] = shared.table()
+  let torn = shared.number(0)
+  let rs = [
+    spawn change(d, 60_000),
+    spawn change(d, 60_000),
+    spawn reader(d, torn, 60_000),
+    spawn reader(d, torn, 60_000),
+    spawn reader(d, torn, 60_000),
+  ]
+  for p in rs { let _ = process.wait(p) }
+  print("torn: {torn.get()}")
+
+  // A write starts an idle entry again, in each way to write.
+  let e: shared.Table[Int, Int] = shared.table()
+  for k in 0..4 { e.put_with(k, 0, shared.Life(idle: 1_500)) }
+  for i in 0..10 {
+    time.sleep(300)
+    let _ = e.update(0, fn(x) => (x ?? -100) + 1)
+    let _ = e.swap(1, i, e.version_of(1))
+    let _ = e.touch(2, shared.Life(idle: 1_500))
+  }
+  print("idle: {e.peek(0) ?? -1} {e.peek(1) ?? -1} {e.peek(2) ?? -1} {e.peek(3) ?? -1}")
+}
