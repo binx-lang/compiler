@@ -58,3 +58,5 @@ jobs:
       - run: chmod +x compiler/binx && ulimit -n "$(ulimit -Hn)" && ci/packages.sh compiler/binx ${{ matrix.part }} 14
         env:
           GH_TOKEN: ${{ github.token }}
+          # Repairs of a package that go with those of the compiler wait in its branch `wip`.
+          BRANCH: wip

@@ -4,6 +4,7 @@
 #   ci/packages.sh target/release/binx          all of them
 #   ci/packages.sh target/release/binx 3 14     the third of 14 parts, for GitHub's machines
 #   PACKAGES="ini csv" ci/packages.sh target/release/binx
+#   BRANCH=wip ci/packages.sh target/release/binx     that branch of each package that has it
 #
 # A change to the standard library or the runtime can break a package whose own tests nobody
 # ran: this is how we know before a merge (.github/workflows/packages.yml).
@@ -31,6 +32,10 @@ fi
 fetch() {
   [ -d "$work/packages/$1" ] && return 0
   for _ in 1 2 3; do
+    if [ -n "${BRANCH:-}" ] && git clone -q --depth 1 -b "$BRANCH" "$site/$1" "$work/packages/$1" 2>/dev/null; then
+      echo "        $1: its branch $BRANCH"
+      return 0
+    fi
     git clone -q --depth 1 "$site/$1" "$work/packages/$1" && return 0
     rm -rf "${work:?}/packages/$1"
     sleep 5
