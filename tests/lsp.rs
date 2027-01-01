@@ -2447,6 +2447,10 @@ let MOST = 9
 fn run(n: Int) -> Int {
   n
 }
+
+interface Sized {
+  fn area(self) -> Int
+}
 ";
     const SRC: &str = r#"import shop.{Room, Light, MOST, run}
 import models.{Order, kinds}
@@ -2490,12 +2494,24 @@ fn first(outer: Int) -> Int {
 fn main() {
   let r = Room.of(3)
   print("{r.twice() + Room(id: 4).id + Part(1).more()} {Room.of(5).id}")
-  print("{lit(shop.Red)} {first(2)} {CITIES.len()} {MOST} {Order(7).id} {kinds.one()}")
+  print("{lit(shop.Red)} {first(2)} {CITIES.len()} {MOST} {Order(7).id} {kinds.one()} {boxes()}")
   print("as a text: {Paid}")
 }
 
 enum State {
   Paid = "paid"
+}
+
+type Box implements shop.Sized {
+  size: Int
+
+  fn area(self) -> Int {
+    self.size
+  }
+}
+
+fn boxes() -> Int {
+  [Box(size: 1), Box(lit(shop.Red))].map(fn(b) => b.area())[0]
 }
 "#;
     let d = temp("names");
@@ -2549,6 +2565,16 @@ enum State {
         ("Red -> 1", "Red", "shop.bx", 10, "Light.Red"),
         ("Blue(n) -> n", "Blue", "shop.bx", 11, "Light.Blue(n: Int)"),
         ("as a text", "Paid", "main.bx", 48, "State.Paid = "),
+        // An interface of another file, and what stands in a list's `map`.
+        ("type Box", "Sized", "shop.bx", 20, "interface Sized {"),
+        ("Box(size: 1)", "Box(", "main.bx", 51, "Box"),
+        (
+            "Box(size: 1)",
+            "lit",
+            "main.bx",
+            29,
+            "fn lit(l: Light) -> Int",
+        ),
         // A closure, and the names it takes from around it.
         ("[1, 2].map", "each", "main.bx", 37, "each: Int"),
         (

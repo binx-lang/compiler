@@ -106,6 +106,13 @@ fn is_closure(f: &Func) -> bool {
     f.name.contains("$closure")
 }
 
+/// Is the function's name written where it says? One that the compiler makes, for
+/// a list's `map`, has the place of the whole calculation.
+fn is_named(l: &Loaded, f: &Func) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    l.sm.text(f.name_span).chars().all(word)
+}
+
 /// The closures that `at` is in, from the outside in.
 fn closures_at<'p>(l: &Loaded<'p>, at: usize) -> Vec<&'p Func> {
     let holds = |f: &&Func| is_closure(f) && contains(f.name_span, at);
@@ -671,6 +678,13 @@ fn struct_decl(l: &Loaded, sid: usize) -> Option<Span> {
 
 /// What to show when hovering `at`: (the span it's about, Markdown).
 pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
+    shown_at(l, at).or_else(|| {
+        let (word, decl) = named_at(l, at, true)?;
+        Some((word, shown_at(l, decl.start)?.1))
+    })
+}
+
+fn shown_at(l: &Loaded, at: usize) -> Option<(Span, String)> {
     // Declarations: a function's or type's name, a parameter.
     let written = |f: &&Func| !crate::enums::is_hidden(&f.name) && !f.name.ends_with("$default");
     for c in closures_at(l, at) {
@@ -680,7 +694,7 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
             return Some((p.span, with_doc(text, String::new())));
         }
     }
-    let written = |f: &&Func| written(f) && !is_closure(f);
+    let written = |f: &&Func| written(f) && !is_closure(f) && is_named(l, f);
     for f in funcs_written(l).chain(&l.prog.funcs).filter(written) {
         if contains(f.name_span, at) {
             return Some((
@@ -781,9 +795,9 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
             return Some((b.span, with_doc(b.detail.clone(), String::new())));
         }
     }
-    if let Some((word, decl)) = named_at(l, at) {
+    if let Some((word, decl)) = named_at(l, at, false) {
         // What its own declaration says; a case's is its type's.
-        if let Some((_, text)) = hover(l, decl.start).filter(|(s, _)| contains(*s, decl.start)) {
+        if let Some((_, text)) = shown_at(l, decl.start).filter(|(s, _)| contains(*s, decl.start)) {
             return Some((word, text));
         }
     }
@@ -900,10 +914,14 @@ pub fn case_text(c: &crate::ast::CaseDecl) -> String {
 
 /// Where the name at `at` is declared.
 pub fn definition(l: &Loaded, at: usize) -> Option<Span> {
+    declared_at(l, at).or_else(|| named_at(l, at, true).map(|(_, decl)| decl))
+}
+
+fn declared_at(l: &Loaded, at: usize) -> Option<Span> {
     // On a declaration already: itself (editors then show its uses).
     let written = |f: &&Func| !is_closure(f) && !f.name.ends_with("$default");
     for f in l.prog.funcs.iter().filter(written) {
-        if contains(f.name_span, at) {
+        if contains(f.name_span, at) && is_named(l, f) {
             return Some(f.name_span);
         }
     }
@@ -915,7 +933,9 @@ pub fn definition(l: &Loaded, at: usize) -> Option<Span> {
             return Some(f.span);
         }
         if let Some(i) = t.implements.iter().find(|i| contains(i.span(), at)) {
-            return type_named(l, &i.written(), &t.module).map(|t| t.name_span);
+            if let Some(t) = type_named(l, &i.written(), &t.module) {
+                return Some(t.name_span);
+            }
         }
     }
     if let Some(f) = func_at(l, at) {
@@ -934,7 +954,7 @@ pub fn definition(l: &Loaded, at: usize) -> Option<Span> {
     if let Some(span) = type_ref_at(l, at) {
         return Some(span);
     }
-    if let Some((_, decl)) = named_at(l, at) {
+    if let Some((_, decl)) = named_at(l, at, false) {
         return Some(decl);
     }
     let e = expr_at(l, at)?;
@@ -1021,8 +1041,9 @@ fn field_decl(l: &Loaded, sid: usize, name: &str) -> Option<Span> {
 
 /// The names that are in no expression of their own: in an import's braces, after
 /// `extend`, the type in `Room.of(3)`, a case in a `match`, a field's name in
-/// `Room(id: 4)`. The word, and where it's declared.
-fn named_at(l: &Loaded, at: usize) -> Option<(Span, Span)> {
+/// `Room(id: 4)`. The word, and where it's declared. With `any`, every other name
+/// too, for what the checked program has in another shape (a list's loop).
+fn named_at(l: &Loaded, at: usize, any: bool) -> Option<(Span, Span)> {
     let file = l.sm.file_at(at);
     let all = crate::lexer::lex(&file.text, file.base).ok()?;
     let toks = around(&all, at);
@@ -1052,21 +1073,14 @@ fn named_at(l: &Loaded, at: usize) -> Option<(Span, Span)> {
     let extends = first.and_then(word) == Some("extend");
     let capital = name.starts_with(|c: char| c.is_ascii_uppercase());
     if capital && (extends || is(Some(i + 1), &Tok::Dot)) {
-        let full = module.map_or(name.to_string(), |m| format!("{m}.{name}"));
-        let here = l
-            .prog
-            .funcs
-            .iter()
-            .find(|f| l.sm.file_at(f.name_span.start).base == file.base);
-        let found = type_named(l, &full, here.map_or("", |f| f.module.as_str()));
-        if let Some(t) = found.or_else(|| types_written(l).find(|t| t.name == name)) {
-            return Some((span, t.name_span));
+        if let Some(decl) = means(l, file.base, module, name) {
+            return Some((span, decl));
         }
     }
 
-    let f = func_at(l, at)?;
+    let f = func_at(l, at);
     let mut found = None;
-    for f in std::iter::once(f).chain(closures_at(l, at)) {
+    for f in f.into_iter().chain(closures_at(l, at)) {
         each_expr(&f.body, &mut |e| match &e.kind {
             ExprKind::Match { scrut, arms } => {
                 let its = |a: &&Arm| {
@@ -1096,7 +1110,71 @@ fn named_at(l: &Loaded, at: usize) -> Option<(Span, Span)> {
             _ => {}
         });
     }
-    Some((span, found?))
+    if let Some(found) = found {
+        return Some((span, found));
+    }
+
+    if !any || is(before(3), &Tok::Dot) {
+        return None;
+    }
+    // Any other name, `shops.room` too, unless a variable here has it.
+    let locals = f.map_or(Vec::new(), |f| scope_at(l, f, at));
+    let local = |n: &str| locals.iter().rev().find(|b| b.name == n);
+    match module.or(Some(name)).and_then(local) {
+        Some(b) if module.is_none() => Some((span, b.span)),
+        Some(_) => None,
+        None if module.is_none() && is(before(1), &Tok::Dot) => None,
+        None => Some((span, means(l, file.base, module, name)?)),
+    }
+}
+
+/// Where `module.name`, or `name` alone, is declared, as the file that begins at
+/// `base` writes it: its own, one that an import lists, or another module's.
+fn means(l: &Loaded, base: usize, module: Option<&str>, name: &str) -> Option<Span> {
+    let in_file = |s: Span| l.sm.file_at(s.start).base == base;
+    let funcs = || l.prog.funcs.iter().filter(|f| in_file(f.name_span));
+    let here = match funcs().next() {
+        Some(f) => &f.module,
+        None => &types_written(l).find(|t| in_file(t.name_span))?.module,
+    };
+    let listed = l.prog.named.get(here).into_iter().flatten();
+    let listed: Vec<&(String, String, Span)> = listed.collect();
+    let from = match module {
+        Some(m) => Some(m),
+        None => listed.iter().find(|n| n.0 == name).map(|n| n.1.as_str()),
+    };
+    let mut of = match from {
+        None => here.clone(),
+        Some(m) => match l.prog.aliases.get(here).and_then(|a| a.get(m)) {
+            Some(global) => global.clone(),
+            None => {
+                let lines = l.prog.import_spans.get(here).into_iter().flatten();
+                let imported = { lines }.any(|i| i.0 == m) || listed.iter().any(|n| n.1 == m);
+                imported.then(|| m.to_string())?
+            }
+        },
+    };
+    // What that file offers from another (`export parts.message.{Message}`).
+    for _ in 0..8 {
+        let mut offers = l.prog.exports.iter();
+        match offers.find(|e| e.module == of && e.name == name) {
+            Some(e) => of = e.home.clone(),
+            None => break,
+        }
+    }
+    let constant = format!("{name}$let");
+    let func = funcs_written(l)
+        .filter(|f| f.module == of && f.method.is_none())
+        .find(|f| f.name == name || f.name == constant || f.name == format!("{name}$"))
+        .map(|f| f.name_span);
+    let types = || types_written(l).filter(|t| t.module == of);
+    let typed = || types().find(|t| t.name == name).map(|t| t.name_span);
+    let case = || {
+        let cases = types().filter(|t| t.interface.is_none());
+        let mut cases = cases.flat_map(|t| t.cases.iter().flatten());
+        cases.find(|c| c.name == name).map(|c| c.span)
+    };
+    func.or_else(typed).or_else(case)
 }
 
 /// The tokens that `at` is among: inside `"{room.id}"`, those of the braces.
