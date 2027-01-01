@@ -6,7 +6,7 @@ What's being built, what comes next, and what comes later. Finished work moves t
 
 What the days go to, right now.
 
-- **The first release** (Tools): BinX 0.1.0 comes out in January 2027. From then on, code that compiles [keeps compiling](stability.md).
+- **Towards 1.0** (Language): what people meet while they use 0.1 decides what still changes. From 1.0 on, code that compiles [keeps compiling](stability.md).
 
 ## Next
 

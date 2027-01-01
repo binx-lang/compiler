@@ -623,9 +623,9 @@ updated binx 0.1.0 → 0.2.0 (/usr/local/bin/binx)
 what's new: https://github.com/binx-lang/compiler/blob/main/CHANGELOG.md
 ```
 
-`binx self-update --check` only says whether there's a newer one. BinX is one file (the runtime and the standard library are inside), so updating replaces one file. Before replacing it, the download must match the release's SHA-256 checksum and must run and say the version it's released as; if anything fails, the binx you have stays as it was. A new version never breaks your code: changes that would are kept for a new [edition](language.md#editions), which you move to when you choose, with [`binx upgrade`](#binx-upgrade).
+`binx self-update --check` only says whether there's a newer one. BinX is one file (the runtime and the standard library are inside), so updating replaces one file. Before replacing it, the download must match the release's SHA-256 checksum and must run and say the version it's released as; if anything fails, the binx you have stays as it was. Until 1.0, some features may change when the middle number goes up (0.1 to 0.2): [what to expect](stability.md). From 1.0 on, a new version never breaks your code: changes that would are kept for a new [edition](language.md#editions), which you move to when you choose, with [`binx upgrade`](#binx-upgrade).
 
-Releases come for macOS on Apple Silicon and Linux on ARM64 and x86-64 (glibc 2.36 or newer). A binx you built from source updates with `git pull` and `cargo build --release` instead: `self-update` says so rather than overwriting your build. If binx is in a folder you can't write to, run `sudo binx self-update`.
+Releases come for macOS on Apple Silicon and Linux on ARM64 and x86-64 (glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 and later). A binx you built from source updates with `git pull` and `cargo build --release` instead: `self-update` says so rather than overwriting your build. If binx is in a folder you can't write to, run `sudo binx self-update`.
 
 ### The "newer version" note
 

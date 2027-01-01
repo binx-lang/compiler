@@ -4,7 +4,19 @@ Updating BinX must never be a project of its own. So BinX makes one promise, and
 
 > **Code that compiles today compiles with every future BinX, and does the same thing. When a change would break code, it waits for a new edition, and only enters if `binx upgrade --fix` can change your code for you.**
 
-It starts with the first release, 0.1.0 (January 2027). Until then the language is still moving, and the [changelog](../CHANGELOG.md) says what changed.
+**The promise starts with version 1.0.** BinX is still in development: until then, some features may change.
+
+## Until 1.0
+
+Most programs won't notice an update. When a feature does have to change:
+
+- the version's **middle number** goes up: from 0.1 to 0.2. A version that only changes the last number, 0.1.1, repairs and adds, and your code stays as it is;
+- the [changelog](../CHANGELOG.md) says what changed, and what to write instead;
+- the compiler points at the line, as with any other mistake.
+
+`binx.json` can say which version a project needs ([how](packages.md)), and `BINX_VERSION=0.1.0` [installs that very one](getting-started.md#installing). So you decide when to move.
+
+The rules below are already how BinX is built. From 1.0 on, they're a promise.
 
 ## What it covers
 

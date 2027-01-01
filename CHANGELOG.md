@@ -1,8 +1,16 @@
 # Changelog
 
-What changed in BinX, newest first. BinX hasn't had a numbered release yet: everything so far is part of the first development version, **0.1.0-dev**. Every item links to what it is, in the docs.
+What changed in BinX, newest first. Every item links to what it is, in the docs.
 
-## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
+## 0.1.0 (January 2027: macOS on Apple Silicon; Linux on ARM64 and x86-64)
+
+The first release. BinX is a language that's a pleasure to write, with the power to run millions of processes in very little memory. The compiler, the standard library, the tests, the formatter and the editor's help are one file.
+
+BinX is still in development: some features may change before 1.0. When one does, this page says so, and what to write instead ([what to expect](docs/stability.md)).
+
+### Installing BinX
+
+- **One command installs it** ([docs](docs/getting-started.md#installing)): `curl -fsSL https://binx-lang.org/install.sh | sh`. It downloads one file, checks it against the release's checksum, and puts it in `~/.binx/bin`. The same files are on [GitHub](https://github.com/binx-lang/compiler/releases/latest).
 
 ### Repaired: attacks on a full server, and on a room
 
@@ -269,7 +277,7 @@ Each of these has a test that failed before.
 
 - **Errors that know what you meant** ([docs](docs/ai-assistants.md)): code written from memory, by a person or an AI assistant, often uses names of other libraries. The compiler now answers with BinX's own: for `answer.json()`, `http.get(url).header(...)`, `routes.use(...)`, several lines after `=>`, a package that isn't imported or added yet, and a function that another package of the file has.
 - **`'Hello {name}'` with a variable `name` is an error** ([docs](docs/language.md#strings)): single quotes keep the braces, so people would have read `{name}`. The error says how to put the value in, or how to keep the braces. Paths of routes, `'/orders/{id}'`, are written as before. JSON in double quotes now gets an answer that helps too.
-- **Every official package has a page for AI assistants**: [llms-packages.txt](https://binx-lang.vercel.app/llms-packages.txt) lists them with their functions, made from the packages themselves.
+- **Every official package has a page for AI assistants**: [llms-packages.txt](https://binx-lang.org/llms-packages.txt) lists them with their functions, made from the packages themselves.
 
 ### Less memory for each process
 

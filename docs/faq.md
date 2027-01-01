@@ -1,6 +1,6 @@
 # Frequently asked questions
 
-Short answers to the questions people ask most about BinX, and why it was designed this way. BinX is young (version 0.1.0), so some answers say what's planned rather than what exists.
+Short answers to the questions people ask most about BinX, and why it was designed this way. BinX is young (version 0.1), so some answers say what's planned rather than what exists.
 
 ## The language
 
@@ -87,7 +87,7 @@ No. `binx build` makes one file with everything in it. On Linux the C library is
 
 ### Is BinX ready for production?
 
-Not yet. It's version 0.1.0: the language can still change until version 1.0. It runs on macOS (Apple Silicon) and on Linux, on 64-bit ARM (Raspberry Pi, AWS Graviton) and on Intel/AMD (x86-64). Intel Macs and Windows come later: see the [roadmap](roadmap.md).
+Not yet. It's version 0.1, still in development: some features may change before 1.0 ([what to expect](stability.md)). It runs on macOS (Apple Silicon) and on Linux, on 64-bit ARM (Raspberry Pi, AWS Graviton) and on Intel/AMD (x86-64). Intel Macs and Windows come later: see the [roadmap](roadmap.md).
 
 ### When is BinX a good choice?
 
@@ -99,7 +99,7 @@ Mostly it has, in pieces, and BinX is grateful for them: cheap, isolated process
 
 ### Will updating BinX break my code?
 
-From the first release (0.1.0, planned for January 2027), no: a new BinX version never breaks code that compiled before ([what exactly is promised](stability.md)). Some day a change will need to break something (a new keyword, say): it goes into a new [edition](language.md#editions), and your project stays on its edition until you choose to move. Then `binx upgrade` lists what changes and why, and `binx upgrade --fix` makes the changes for you, showing them first. Packages keep their own edition, so you never wait for a library to catch up. This is how BinX stays open to new ideas without becoming a trap.
+From version 1.0, no: a new BinX version never breaks code that compiled before ([what exactly is promised](stability.md)). Before that, some features may still change: the middle number of the version goes up (0.1 to 0.2), and the changelog says what to write instead. After 1.0, a change that has to break something (a new keyword, say) goes into a new [edition](language.md#editions), and your project stays on its edition until you choose to move. Then `binx upgrade` lists what changes and why, and `binx upgrade --fix` makes the changes for you, showing them first. Packages keep their own edition, so you never wait for a library to catch up. This is how BinX stays open to new ideas without becoming a trap.
 
 That's also why edition 2027 already reserves words like `defer`, `yield` and `where`: features BinX may add later can use them without breaking anyone.
 
