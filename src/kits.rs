@@ -393,7 +393,7 @@ pub fn command(args: &[String]) {
                 let _ = fs::remove_dir_all(dir().join(linker_name()));
             }
         }
-        _ => fail(
+        _ => crate::mistyped(
             "usage: binx toolchain add <target>...   download what building for <target> needs\n       binx toolchain list               the targets, and which are ready\n       binx toolchain remove <target>... | --all",
         ),
     }

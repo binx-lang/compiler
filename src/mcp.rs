@@ -8,7 +8,7 @@
 //! loops forever or crashes can't take the server down, and every run has a
 //! time limit.
 
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -255,7 +255,10 @@ const TOOLS: &str = r#"[
 
 const INSTRUCTIONS: &str = "BinX is a compiled language with PHP-like syntax, no null, results instead of exceptions, and Erlang-style processes. Before writing BinX, read the `language` topic with the docs tool if you don't know the language well. After writing or changing code, call `check` and fix every error using its help line, then `format`, then `run` or `test`. Never guess a standard-library function: search the docs.";
 
-pub fn serve(_args: &[String]) {
+pub fn serve(args: &[String]) {
+    if let Some(a) = args.first() {
+        crate::mistyped(format!("unexpected `{a}`: `binx mcp` takes no arguments"));
+    }
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     let mut tmp = Scratch::new();
@@ -352,19 +355,29 @@ fn handle(msg: &J, tmp: &mut Scratch) -> Option<J> {
 /// itself was wrong (a missing argument, an unknown tool).
 fn call(name: &str, args: &J, tmp: &mut Scratch) -> Result<String, String> {
     let arg = |k: &str| args.get(k).and_then(J::str).map(str::to_string);
-    let list = |k: &str| -> Vec<String> {
+    // A number or a Bool among them is its text. What isn't a list would be left out without
+    // a word, and the answer be another program's.
+    let list = |k: &str| -> Result<Vec<String>, String> {
+        let wrong = || format!("`{k}` must be a list of texts, like [\"--port\", \"8080\"]");
         match args.get(k) {
             Some(J::Arr(xs)) => xs
                 .iter()
-                .filter_map(|x| x.str().map(str::to_string))
+                .map(|x| match x {
+                    J::Str(s) => Ok(s.clone()),
+                    J::Num(_) | J::Bool(_) => Ok(x.compact()),
+                    _ => Err(wrong()),
+                })
                 .collect(),
-            _ => Vec::new(),
+            None | Some(J::Null) => Ok(Vec::new()),
+            _ => Err(wrong()),
         }
     };
-    let seconds = |default: f64, max: f64| match args.get("timeout_seconds") {
-        Some(J::Num(n)) if *n > 0.0 => n.min(max),
-        _ => default,
+    let timeout = match args.get("timeout_seconds") {
+        None | Some(J::Null) => None,
+        Some(J::Num(n)) if *n > 0.0 => Some(*n),
+        _ => return Err("`timeout_seconds` must be a number above 0".into()),
     };
+    let seconds = |default: f64, max: f64| timeout.map_or(default, |n| n.min(max));
     match name {
         "check" => {
             let src = source(&arg("path"), &arg("code"), tmp)?;
@@ -399,7 +412,7 @@ fn call(name: &str, args: &J, tmp: &mut Scratch) -> Result<String, String> {
             let n = tmp.next();
             let exe = tmp.dir().join(format!("program-{n}"));
             let mut build = vec!["build".to_string()];
-            build.extend(list("flags"));
+            build.extend(list("flags")?);
             build.extend([src.arg.clone(), "-o".into(), exe.display().to_string()]);
             let b = binx_in(src.cwd.as_deref(), &build, 120.0);
             if !b.ok() {
@@ -407,7 +420,7 @@ fn call(name: &str, args: &J, tmp: &mut Scratch) -> Result<String, String> {
             }
             let limit = seconds(10.0, 300.0);
             let r = run(
-                Command::new(&exe).args(list("args")),
+                Command::new(&exe).args(list("args")?),
                 arg("stdin").as_deref(),
                 limit,
             );
@@ -644,16 +657,14 @@ fn binx_in(cwd: Option<&Path>, args: &[String], seconds: f64) -> Ran {
 /// Runs a command with a time limit, collecting its output.
 fn run(cmd: &mut Command, stdin: Option<&str>, seconds: f64) -> Ran {
     let start = Instant::now();
-    let child = cmd
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
+    cmd.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let (mut child, group) = match crate::child::Group::spawn(cmd) {
         Ok(c) => c,
         Err(e) => {
             return Ran {
@@ -673,18 +684,10 @@ fn run(cmd: &mut Command, stdin: Option<&str>, seconds: f64) -> Ran {
         });
     }
     // Read both pipes on threads, so a program filling one can't block.
-    let mut o = child.stdout.take().expect("piped");
-    let mut e = child.stderr.take().expect("piped");
-    let to = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = o.read_to_end(&mut b);
-        b
-    });
-    let te = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = e.read_to_end(&mut b);
-        b
-    });
+    let o = child.stdout.take().expect("piped");
+    let e = child.stderr.take().expect("piped");
+    let to = std::thread::spawn(move || crate::child::keep(o, MOST_SAID));
+    let te = std::thread::spawn(move || crate::child::keep(e, MOST_SAID));
     let limit = Duration::from_secs_f64(seconds);
     let pid = child.id() as i32;
     let mut timed_out = false;
@@ -693,21 +696,15 @@ fn run(cmd: &mut Command, stdin: Option<&str>, seconds: f64) -> Ran {
     // compiler runs included).
     let mut st = 0i32;
     let mut ru = [0i64; 18];
-    let reaped = loop {
-        let r = unsafe { wait4(pid, &mut st, WNOHANG, &mut ru) };
-        if r == pid {
-            break true;
-        }
-        if r < 0 {
-            break false;
-        }
+    while !group.program_ended() {
         if start.elapsed() > limit {
             timed_out = true;
-            let _ = child.kill();
-            break unsafe { wait4(pid, &mut st, 0, &mut ru) } == pid;
+            break;
         }
         std::thread::sleep(Duration::from_millis(5));
-    };
+    }
+    group.end(); // with all that it started
+    let reaped = unsafe { wait4(pid, &mut st, 0, &mut ru) } == pid;
     let secs = start.elapsed().as_secs_f64();
     let out = String::from_utf8_lossy(&to.join().unwrap_or_default()).into_owned();
     let err = String::from_utf8_lossy(&te.join().unwrap_or_default()).into_owned();
@@ -732,7 +729,8 @@ fn run(cmd: &mut Command, stdin: Option<&str>, seconds: f64) -> Ran {
     }
 }
 
-const WNOHANG: i32 = 1;
+/// Of what a program prints, the first bytes and the last that are kept.
+const MOST_SAID: usize = 16 << 20;
 
 extern "C" {
     fn wait4(pid: i32, status: *mut i32, options: i32, rusage: *mut [i64; 18]) -> i32;

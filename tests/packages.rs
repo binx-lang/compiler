@@ -953,7 +953,7 @@ fn audit_list_download_and_mistakes() {
         "{text}"
     );
     let (code, text) = audit(&url, &["--json"]);
-    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(code, Some(2), "{text}");
     assert!(
         text.contains("binx audit: unknown option `--json` (it takes none)"),
         "{text}"

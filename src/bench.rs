@@ -12,7 +12,6 @@
 //! the next run says how it changed.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -122,8 +121,8 @@ fn find(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in entries {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
-        if p.is_dir() {
-            if !name.starts_with('.') && name != "target" && name != "node_modules" {
+        if crate::is_folder(&e) {
+            if crate::is_yours(&name) {
                 find(&p, out);
             }
         } else if name.ends_with("_test.bx") || name.ends_with("_bench.bx") {
@@ -252,32 +251,24 @@ fn load(path: &Path) -> HashMap<String, f64> {
 fn run_one(exe: &Path, index: usize) -> Result<String, String> {
     let mut cmd = Command::new(exe);
     crate::child::ends_with_binx(&mut cmd, crate::child::End::AtOnce);
-    let mut child = cmd
-        .env("BINX_TEST", index.to_string())
+    cmd.env("BINX_TEST", index.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let (mut child, group) = crate::child::Group::spawn(&mut cmd)
         .map_err(|e| format!("cannot run the benchmark: {e}"))?;
-    let mut out_pipe = child.stdout.take().expect("piped");
-    let mut err_pipe = child.stderr.take().expect("piped");
-    let out_t = thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = out_pipe.read_to_end(&mut b);
-        b
-    });
-    let err_t = thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = err_pipe.read_to_end(&mut b);
-        b
-    });
+    let out_pipe = child.stdout.take().expect("piped");
+    let err_pipe = child.stderr.take().expect("piped");
+    let out_t = thread::spawn(move || crate::child::keep(out_pipe, 4 << 20));
+    let err_t = thread::spawn(move || crate::child::keep(err_pipe, 4 << 20));
     let start = Instant::now();
     let status = loop {
-        if let Ok(Some(s)) = child.try_wait() {
-            break Some(s);
+        if group.program_ended() {
+            group.end();
+            break child.wait().ok();
         }
         if start.elapsed() > TIMEOUT {
-            let _ = child.kill();
+            group.end();
             let _ = child.wait();
             break None;
         }

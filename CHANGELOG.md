@@ -24,9 +24,21 @@ Found by sending odd letters through everything, by letting programs run long an
 - **`process.register` takes the name of a process that has just ended.** For a moment it said `false`.
 - **A landmark that several processes share**: `reached()` stopped its process when another called `done()` at that moment. After `http.stop_faking()`, a process that was started before no longer crashes at its next request.
 - **WebSockets: two processes that send to one listener** closed it at its first pause, also when it was hardly behind.
-- **One upload that `max_body` allows always has room** when it's alone, also with a small `kept`.
 - **A process that received from several sockets and ends** leaves all of them to the others, not only the last.
 - **A zero byte in a header of a request you send** is a space, as in an answer.
+- **`binx fmt`, `test`, `bench` and `tags` leave `vendor/` alone.** The formatter changed the copies of packages there, and then every build stopped. `binx vendor` copies again what was changed, as the message says.
+- **Links to folders aren't followed** by the commands that go through a project: one to a folder above went round without end.
+- **The programs that a test started end with it** ([docs](docs/testing.md)), also after a time limit. The same for `binx bench` and the `run` of `binx mcp`.
+- **A program that prints without end no longer fills the memory** of `binx test`, `bench` and `mcp`: the first and the last megabytes are kept.
+- **`// test-panic: text` looks only at the panic's message**, not at what the test printed before.
+- **Coverage shows files that no test imports**, with 0% ([docs](docs/testing.md#coverage)). They weren't in the list, and the total could say 100%. A project with such files may now fall below its `--min`.
+- **Every command ends with status 2 for an option it doesn't have**, and `--help` after a command shows the help.
+- **`binx sbom` writes a local package's folder as binx.json has it**, not its whole path on your computer.
+- **The editor's server stays when it can't read a message**: half an emoji, sent while somebody types, ended it.
+- **`binx mcp` says what's wrong with `args`, `flags` and `timeout_seconds`**: a number among the arguments was left out without a word.
+- **`binx fmt`**: two texts over several lines in one call, and a file it can't read no longer hides the ones after it.
+- **A server that is full lets somebody in** ([docs](docs/server-limits.md#web-servers)). A few strangers could take every place with downloads at a few hundred bytes a second, and nobody else got in for days. Now, when all places are taken and somebody waits, a connection that only waits for its next request leaves, or else the slowest transfer.
+- **WebSockets and streamed answers may have three quarters of the places**, so that short requests always have some: `http.Limits(streams: 19_000)` changes it. A server that had more of them than that answers the rest with a 503 now.
 - **`max_body: 0` and `max_fields: 0` mean none.** They were taken for "not said", and the usual 16 MB and 1,000 stayed.
 - **A `Decimal` in a SQLite query is a number beside whatever is worked out** ([docs](docs/databases.md)): in a list (`price * qty in ({amounts})`), beside `round`, `sum`, a `case` or the name of a calculation. It went as text, which for SQLite is more than every number and equal to none: a `delete` with `not in` took every row.
 - **Critical programs: recursion through a function that is given on**, or that comes out of a field, is found, and so are two waits without a limit, `readable()` and `writable()`.

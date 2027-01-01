@@ -979,6 +979,9 @@ fn no_links(repo: &str, commit: &str, key: &str) -> Result<(), String> {
     }
 }
 
+/// `binx vendor` runs: a changed copy in vendor/ is no reason to stop, but what it repairs.
+static COPY_AGAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The package's files at `commit`: from the project's `vendor/` if
 /// `binx vendor` put them there, else from the shared store, downloading
 /// them into it if needed. `version` is recorded for `binx packages`.
@@ -996,7 +999,12 @@ fn fetch(
     let rel = store_path(key, commit)?;
     if let Some(l) = locked.filter(|l| l.commit == commit) {
         let v = root.join("vendor").join(&rel);
-        if v.join(MANIFEST).is_file() {
+        // `binx vendor` copies again what was changed there.
+        let whole = || {
+            !COPY_AGAIN.load(std::sync::atomic::Ordering::Relaxed)
+                || checksum(key, &v).is_ok_and(|s| s == l.sha256)
+        };
+        if v.join(MANIFEST).is_file() && whole() {
             return Ok((v, Signer::FromLock(l.signer.clone())));
         }
     }
@@ -1757,7 +1765,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
             "--exact" => exact = true,
             "--as" => alias = Some(it.next().ok_or("--as needs a name")?.clone()),
             _ if spec_text_in.is_none() => spec_text_in = Some(a.clone()),
-            _ => return Err(format!("unexpected `{a}`")),
+            _ => crate::mistyped(format!("unexpected `{a}`")),
         }
     }
     let text = spec_text_in.ok_or(
@@ -1872,7 +1880,9 @@ pub fn add(args: &[String]) -> Result<(), String> {
 /// `binx remove <name>`.
 pub fn remove(args: &[String]) -> Result<(), String> {
     let root = project_root()?;
-    let alias = args.first().ok_or("usage: binx remove <name>")?;
+    let alias = args
+        .first()
+        .unwrap_or_else(|| crate::mistyped("usage: binx remove <name>"));
     let mut m = read_manifest(&root)?;
     let removed = match &mut m.json {
         J::Obj(kv) => kv
@@ -1901,6 +1911,11 @@ pub fn remove(args: &[String]) -> Result<(), String> {
 /// `binx update [name]`: the newest version of each dependency (or of one)
 /// with the same major version, then everything they need.
 pub fn update(args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.iter().find(|a| a.starts_with('-')) {
+        crate::mistyped(format!(
+            "`binx update` has no option `{a}`: binx update, or binx update <name>"
+        ));
+    }
     let root = project_root()?;
     let only = args.first();
     let mut m = read_manifest(&root)?;
@@ -2443,10 +2458,10 @@ pub fn packages(args: &[String]) -> Result<(), String> {
         }
         Some("remove") => {
             let Some(target) = args.get(1) else {
-                return Err("binx packages remove needs a package: `binx packages remove money` or `money@1.2.0`".into());
+                crate::mistyped("binx packages remove needs a package: `binx packages remove money` or `money@1.2.0`");
             };
             if args.len() > 2 {
-                return Err(format!("unexpected `{}`: remove one package at a time", args[2]));
+                crate::mistyped(format!("unexpected `{}`: remove one package at a time", args[2]));
             }
             let (name, ver) = match target.rsplit_once('@') {
                 Some((n, v)) => (n, Some(v.trim_start_matches('v'))),
@@ -2483,7 +2498,7 @@ pub fn packages(args: &[String]) -> Result<(), String> {
         }
         Some("clean") => {
             if args.len() > 1 {
-                return Err(format!("unexpected `{}`: `binx packages clean` removes everything", args[1]));
+                crate::mistyped(format!("unexpected `{}`: `binx packages clean` removes everything", args[1]));
             }
             let all = stored();
             let total: u64 = all.iter().map(|s| s.bytes).sum();
@@ -2499,7 +2514,7 @@ pub fn packages(args: &[String]) -> Result<(), String> {
             println!("Projects download what they need again on their next build, at the exact versions in their binx.lock.");
             Ok(())
         }
-        Some(other) => Err(format!(
+        Some(other) => crate::mistyped(format!(
             "unknown `binx packages {other}`: use `binx packages` to list, `binx packages remove <name>[@<version>]`, or `binx packages clean`"
         )),
     }
@@ -2524,11 +2539,12 @@ fn prune_empty(dir: &Path) {
 /// locked version; the checksums in binx.lock still apply.
 pub fn vendor(args: &[String]) -> Result<(), String> {
     if let Some(a) = args.first() {
-        return Err(format!(
+        crate::mistyped(format!(
             "unexpected `{a}`: `binx vendor` takes no arguments"
         ));
     }
     let root = project_root()?;
+    COPY_AGAIN.store(true, std::sync::atomic::Ordering::Relaxed);
     let (_, chosen) = resolve(&root, Mode::Locked)?;
     let vdir = root.join("vendor");
     let mut keep = std::collections::BTreeSet::new();
@@ -2687,7 +2703,7 @@ impl Graph {
 /// against the project's rules.
 pub fn verify(args: &[String]) -> Result<(), String> {
     if let Some(a) = args.first() {
-        return Err(format!("binx verify: unknown option `{a}` (it takes none)"));
+        crate::mistyped(format!("binx verify: unknown option `{a}` (it takes none)"));
     }
     let root = project_root()?;
     let (manifest, chosen) = resolve(&root, Mode::Locked)?;
@@ -2721,7 +2737,7 @@ pub fn verify(args: &[String]) -> Result<(), String> {
 
 pub fn deps(args: &[String]) -> Result<(), String> {
     if let Some(a) = args.iter().find(|a| *a != "--tree") {
-        return Err(format!(
+        crate::mistyped(format!(
             "binx deps: unknown option `{a}` (try: binx deps, binx why <package>)"
         ));
     }
@@ -2762,7 +2778,7 @@ pub fn deps(args: &[String]) -> Result<(), String> {
 /// `binx why <package>`: every chain of packages that brings it in.
 pub fn why(args: &[String]) -> Result<(), String> {
     let [wanted] = args else {
-        return Err("usage: binx why <package> (its import name, like money, or its address, like github.com/acme/money)".into());
+        crate::mistyped("usage: binx why <package> (its import name, like money, or its address, like github.com/acme/money)");
     };
     let root = project_root()?;
     let g = graph(&root)?;
@@ -2877,6 +2893,21 @@ pub struct SbomPkg {
 }
 
 /// Every package the project builds with, from binx.lock: for `binx sbom`.
+/// `dir` as it's reached from `root`, like `../kit`: the same on every computer.
+fn from_folder(root: &Path, dir: &Path) -> String {
+    let whole = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (root, dir) = (whole(root), whole(dir));
+    let (a, b): (Vec<_>, Vec<_>) = (root.components().collect(), dir.components().collect());
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut out = vec!["..".to_string(); a.len() - same];
+    out.extend(
+        b[same..]
+            .iter()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned()),
+    );
+    out.join("/")
+}
+
 pub fn sbom_pkgs(root: &Path) -> Result<(String, Vec<SbomPkg>, Vec<String>), String> {
     let g = graph(root)?;
     let mut out = Vec::new();
@@ -2898,7 +2929,7 @@ pub fn sbom_pkgs(root: &Path) -> Result<(String, Vec<SbomPkg>, Vec<String>), Str
             key: if url.is_some() {
                 key.clone()
             } else {
-                c.dir.display().to_string()
+                from_folder(root, &c.dir)
             },
             url,
             version: c.lock.as_ref().map(|l| l.version.clone()),
@@ -2928,7 +2959,7 @@ pub fn sbom_pkgs(root: &Path) -> Result<(String, Vec<SbomPkg>, Vec<String>), Str
 /// `binx outdated`: packages with newer versions.
 pub fn outdated(args: &[String]) -> Result<(), String> {
     if let Some(a) = args.first() {
-        return Err(format!("binx outdated: unknown option `{a}`"));
+        crate::mistyped(format!("binx outdated: unknown option `{a}`"));
     }
     let root = project_root()?;
     let g = graph(&root)?;

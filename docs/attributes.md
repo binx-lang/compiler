@@ -476,7 +476,7 @@ Tagged sql: 3 places
 | `--all` | Also look in downloaded packages (`~/.binx/packages`). By default only your project's own files are read. |
 | `--in <folder>` | Look in another folder than the current one. |
 
-It reads every `.bx` file under the folder (skipping hidden folders, `target` and `node_modules`), so it finds tags in files the program doesn't import yet too.
+It reads every `.bx` file under the folder (skipping hidden folders, `target`, `node_modules`, `vendor` and links to folders), so it finds tags in files the program doesn't import yet too.
 
 ### Rules for tags
 

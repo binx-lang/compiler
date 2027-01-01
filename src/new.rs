@@ -152,13 +152,19 @@ fn choose() -> Result<&'static str, String> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let tty = std::io::stdin().is_terminal();
+    if let Some(a) = args.iter().find(|a| a.starts_with('-') && *a != "--list") {
+        crate::mistyped(format!(
+            "`binx new` has no option `{a}`: binx new web shop\n{}",
+            list()
+        ));
+    }
     match args {
         [a] if a == "--list" || a == "list" => {
             println!("{}", list());
             Ok(())
         }
         [t, name] if is_template(t) => create(t, name, Path::new(name)),
-        [t, _] => Err(format!("there's no template `{t}`\n{}", list())),
+        [t, _] => crate::mistyped(format!("there's no template `{t}`\n{}", list())),
         // `binx new web`: the template, without a name.
         [t] if is_template(t) => {
             let Some(name) = ask("Project name: ").filter(|n| !n.is_empty()) else {
@@ -184,11 +190,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let t = choose()?;
             create(t, &name, Path::new(&name))
         }
-        [] => Err(format!(
+        [] => crate::mistyped(format!(
             "`binx new` needs a template and a name\n{}",
             list()
         )),
-        _ => Err(format!(
+        _ => crate::mistyped(format!(
             "`binx new` takes a template and a name, like: binx new web shop\n{}",
             list()
         )),

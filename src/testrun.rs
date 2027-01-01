@@ -8,7 +8,6 @@
 //! or never ends fails on its own and can't affect the others.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,6 +41,8 @@ enum Outcome {
 struct Ran {
     outcome: Outcome,
     time: Duration,
+    /// What it said on its error output: a panic's message is there.
+    stderr: String,
 }
 
 /// The flags given, as typed, for messages: `--unchecked --no-preempt`.
@@ -436,6 +437,33 @@ pub fn test_cmd(args: &[String]) {
         }
         lines
     });
+    // Files that no test imports: none of their lines ran. Only when everything ran.
+    let mut programs = Vec::new();
+    let coverage = coverage.map(|mut lines| {
+        if filter.is_none() {
+            let loaded: BTreeSet<&str> =
+                cov_maps.iter().flatten().map(|(p, _)| p.as_str()).collect();
+            let loaded: BTreeSet<String> = loaded.iter().map(|p| shown(Path::new(p))).collect();
+            for file in roots
+                .iter()
+                .filter(|r| r.is_dir())
+                .flat_map(|r| own_files(r))
+            {
+                let name = shown(&file);
+                if loaded.contains(&name) || lines.contains_key(&name) {
+                    continue;
+                }
+                match never_imported(&file) {
+                    Left::Lines(all) if !all.is_empty() => {
+                        lines.insert(name, (all, BTreeSet::new()));
+                    }
+                    Left::Lines(_) => {}
+                    Left::Program => programs.push(name),
+                }
+            }
+        }
+        lines
+    });
     let acts = behaviour::recorded(&String::from_utf8_lossy(
         &fs::read(&acts).unwrap_or_default(),
     ));
@@ -481,12 +509,14 @@ pub fn test_cmd(args: &[String]) {
                         indent(&b)
                     )),
                     time: r.time,
+                    stderr: String::new(),
                 },
                 (Outcome::Pass(_), Outcome::Fail(out)) => Ran {
                     outcome: Outcome::Fail(format!(
                         "passes with every check on, but fails with {flags}:\n{out}"
                     )),
                     time: r.time,
+                    stderr: String::new(),
                 },
                 (Outcome::Pass(_), Outcome::Timeout) => Ran {
                     outcome: Outcome::Fail(format!(
@@ -494,6 +524,7 @@ pub fn test_cmd(args: &[String]) {
                         timeout.as_secs()
                     )),
                     time: r.time,
+                    stderr: String::new(),
                 },
                 (Outcome::Fail(out), Outcome::Pass(_)) => Ran {
                     outcome: Outcome::Fail(format!(
@@ -501,6 +532,7 @@ pub fn test_cmd(args: &[String]) {
                         out.trim_end()
                     )),
                     time: r.time,
+                    stderr: String::new(),
                 },
                 _ => r,
             },
@@ -564,6 +596,12 @@ pub fn test_cmd(args: &[String]) {
             }
             let pct = percent(hit, all);
             println!("  {:<width$}  {pct:>5.1}%", "Total");
+            if !programs.is_empty() {
+                println!(
+                    "  {dim}not counted, programs that no test can import: {}{reset}",
+                    programs.join(", ")
+                );
+            }
             if let Some(min) = min_cov {
                 let exact = 100.0 * hit as f64 / all.max(1) as f64;
                 if exact + 1e-9 < min {
@@ -643,6 +681,63 @@ fn indent(b: &[u8]) -> String {
         .join("\n")
 }
 
+/// What a file that no test imports holds.
+enum Left {
+    /// The lines of its statements.
+    Lines(BTreeSet<usize>),
+    /// A `main`: nothing can import it.
+    Program,
+}
+
+/// The project's files for coverage, without tests, benchmarks, and the folders of programs
+/// that show or measure the code (docs/testing.md, Coverage).
+fn own_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if crate::is_folder(&e) {
+            let beside = matches!(
+                name.as_str(),
+                "tests" | "examples" | "bench" | "tools" | "interop"
+            );
+            if crate::is_yours(&name) && !beside {
+                out.extend(own_files(&e.path()));
+            }
+        } else if name.ends_with(".bx")
+            && !name.ends_with("_test.bx")
+            && !name.ends_with("_bench.bx")
+        {
+            out.push(e.path());
+        }
+    }
+    out.sort();
+    out
+}
+
+fn never_imported(file: &Path) -> Left {
+    let src = fs::read_to_string(file).unwrap_or_default();
+    let parsed = lexer::lex(&src, 0).and_then(|toks| parser::parse(toks, 0, "", false));
+    let mut lines = BTreeSet::new();
+    // One that can't be read has no lines to show; `binx check` says why.
+    let Ok((mut module, _)) = parsed else {
+        return Left::Lines(lines);
+    };
+    if module.funcs.iter().any(|f| f.name == "main") {
+        return Left::Program;
+    }
+    for f in &mut module.funcs {
+        crate::ast::each_block_mut(&mut f.body, true, &mut |b| {
+            for s in b.iter().filter(|s| s.span.start != s.span.end) {
+                lines.insert(src[..s.span.start].matches('\n').count() + 1);
+            }
+        });
+    }
+    Left::Lines(lines)
+}
+
 /// Counted for coverage: your own code, not the tests, the standard library
 /// or packages downloaded into the cache (anything outside this folder).
 fn counts(path: &str) -> bool {
@@ -698,8 +793,8 @@ fn find_tests(dir: &Path, out: &mut Vec<PathBuf>) {
     for e in entries.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
-        if p.is_dir() {
-            if !name.starts_with('.') && !matches!(name.as_str(), "target" | "node_modules") {
+        if crate::is_folder(&e) {
+            if crate::is_yours(&name) {
                 find_tests(&p, out);
             }
         } else if name.ends_with("_test.bx") {
@@ -715,9 +810,7 @@ fn find_tests(dir: &Path, out: &mut Vec<PathBuf>) {
 fn expect_panic(r: Ran, want: &Option<String>) -> Ran {
     let Some(m) = want else { return r };
     let outcome = match r.outcome {
-        Outcome::Fail(out) if out.contains("panic: ") && out.contains(m.as_str()) => {
-            Outcome::Pass(Vec::new())
-        }
+        Outcome::Fail(_) if stopped_with(&r.stderr, m) => Outcome::Pass(Vec::new()),
         Outcome::Fail(out) => Outcome::Fail(format!(
             "{}\nThe test is marked `// test-panic: {m}`, but it stopped with another message.",
             out.trim_end()
@@ -730,7 +823,29 @@ fn expect_panic(r: Ran, want: &Option<String>) -> Ran {
     Ran {
         outcome,
         time: r.time,
+        stderr: r.stderr,
     }
+}
+
+/// Whether the message of a panic has `want` in it: not what was printed before.
+fn stopped_with(stderr: &str, want: &str) -> bool {
+    let mut message: Option<String> = None;
+    for line in stderr.lines() {
+        if line.starts_with("panic: ") {
+            if message.is_some_and(|m| m.contains(want)) {
+                return true;
+            }
+            message = Some(line.to_string());
+        } else if line.trim_start().starts_with("--> ") {
+            if message.take().is_some_and(|m| m.contains(want)) {
+                return true;
+            }
+        } else if let Some(m) = &mut message {
+            m.push('\n');
+            m.push_str(line);
+        }
+    }
+    message.is_some_and(|m| m.contains(want))
 }
 
 /// The tests of a file, with the panic each one expects (`# test-panic:
@@ -880,12 +995,14 @@ fn run_seeded(
                 return Ran {
                     outcome: Outcome::Fail(format!("{out}\n{}", replay("failed"))),
                     time: ran.time,
+                    stderr: ran.stderr,
                 }
             }
             Outcome::Timeout if count > 1 => {
                 return Ran {
                     outcome: Outcome::Fail(replay("ran out of time")),
                     time: ran.time,
+                    stderr: ran.stderr,
                 }
             }
             _ => return ran,
@@ -925,6 +1042,9 @@ fn say_new(acts: &[behaviour::Act], mut known: behaviour::Behaviour, record: boo
     }
 }
 
+/// Of what a test prints, the first bytes and the last that are kept.
+const MOST_SAID: usize = 4 << 20;
+
 /// Runs test `index` of a compiled test file, with a time limit.
 fn run_one(
     exe: &Path,
@@ -956,34 +1076,25 @@ fn run_one(
         }
     }
     crate::child::ends_with_binx(&mut cmd, crate::child::End::AtOnce);
-    let child = cmd
-        .env("BINX_TEST", index.to_string())
+    cmd.env("BINX_TEST", index.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match child {
+        .stderr(Stdio::piped());
+    let (mut child, group) = match crate::child::Group::spawn(&mut cmd) {
         Ok(c) => c,
         Err(e) => {
             return Ran {
                 outcome: Outcome::Fail(crate::cannot_start(exe, &e)),
                 time: start.elapsed(),
+                stderr: String::new(),
             }
         }
     };
     // Read the output on other threads, so a chatty test can't fill a pipe and stall.
-    let mut out_pipe = child.stdout.take().expect("piped");
-    let mut err_pipe = child.stderr.take().expect("piped");
-    let out_t = thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = out_pipe.read_to_end(&mut b);
-        b
-    });
-    let err_t = thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = err_pipe.read_to_end(&mut b);
-        b
-    });
+    let out_pipe = child.stdout.take().expect("piped");
+    let err_pipe = child.stderr.take().expect("piped");
+    let out_t = thread::spawn(move || crate::child::keep(out_pipe, MOST_SAID));
+    let err_t = thread::spawn(move || crate::child::keep(err_pipe, MOST_SAID));
     let (timeout, memory) = limits;
     let mut looked = Instant::now();
     let mut too_much = None;
@@ -993,16 +1104,16 @@ fn run_one(
             looked = Instant::now();
             too_much = memory.too_much(child.id());
         }
-        match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
-            Ok(None) if too_much.is_some() || start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(1)),
-            Err(_) => break None,
+        if group.program_ended() {
+            group.end(); // and the programs that it left
+            break child.wait().ok();
         }
+        if too_much.is_some() || start.elapsed() >= timeout {
+            group.end();
+            let _ = child.wait();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(1));
     };
     memory.ended(child.id());
     let time = start.elapsed();
@@ -1024,7 +1135,11 @@ fn run_one(
             Outcome::Fail(text)
         }
     };
-    Ran { outcome, time }
+    Ran {
+        outcome,
+        time,
+        stderr: String::from_utf8_lossy(&err).into_owned(),
+    }
 }
 
 #[cfg(test)]

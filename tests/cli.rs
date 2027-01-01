@@ -2263,7 +2263,7 @@ fn new_projects() {
     fails_with(&binx(&dir, &["new", "web", "my-web"]), 1, "already exists");
     fails_with(
         &binx(&dir, &["new", "rust", "x"]),
-        1,
+        2,
         "there's no template `rust`",
     );
     fails_with(&binx(&dir, &["new", "web"]), 1, "needs a name");
@@ -2595,7 +2595,7 @@ fn profile_writes_pprof() {
 
     // Mistakes.
     let o = profile(&["--pprof"]);
-    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(o.status.code(), Some(2));
     assert!(
         err(&o).contains("--pprof needs a file to write, like --pprof cpu.pb"),
         "{}",

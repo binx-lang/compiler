@@ -224,7 +224,7 @@ fn rank(severity: &str) -> u8 {
 
 pub fn command(args: &[String]) {
     if let Some(a) = args.first() {
-        fail(format!("binx audit: unknown option `{a}` (it takes none)"));
+        crate::mistyped(format!("binx audit: unknown option `{a}` (it takes none)"));
     }
     let root = pkg::project_root().unwrap_or_else(|e| fail(e));
     let packages = pkg::locked(&root).unwrap_or_else(|e| fail(e));

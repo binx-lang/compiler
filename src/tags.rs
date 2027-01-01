@@ -399,9 +399,8 @@ fn files(dir: &Path, all: bool) -> Vec<PathBuf> {
         for e in entries.flatten() {
             let p = e.path();
             let name = e.file_name().to_string_lossy().to_string();
-            if p.is_dir() {
-                let skip = name == "target"
-                    || name == "node_modules"
+            if crate::is_folder(&e) {
+                let skip = matches!(name.as_str(), "target" | "node_modules" | "vendor")
                     || (name.starts_with('.') && !(all && name == ".binx"));
                 if !skip {
                     stack.push(p);
@@ -449,7 +448,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             a if a.starts_with('-') => {
-                return Err(format!("binx tags: no option {a}\n\n{HELP}"));
+                crate::mistyped(format!("binx tags: no option {a}\n\n{HELP}"));
             }
             a => names.push(a.to_string()),
         }

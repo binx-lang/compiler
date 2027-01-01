@@ -983,6 +983,12 @@ typedef struct {
     // A connection of http.serve that waits for a request: 1, between two; 2, for
     // its first one, or with a part of one here. Nobody's answer is lost with it.
     _Atomic int rests;
+    _Atomic int64_t rests_at; // since when
+    // While the server waits for its client, to take more of an answer or to send more
+    // of a body: what moved until `spot_at`, when it last moved, and how many bytes a
+    // second in the ten seconds before, plus one (0: not known yet). See make_room.
+    _Atomic int64_t spot_at, spot, moved, moved_at, lately;
+    _Atomic int streams; // a WebSocket or a streamed answer, counted in its door
     // A connection that this program made: which server it leads to (`outside`; 0
     // for a visitor's), and since when somebody waits for it. For binx top.
     _Atomic uint32_t leads_to;
@@ -1323,7 +1329,9 @@ static int64_t limit_end(FdSlot *s) {
 // Before and after waiting for the next request on socket `h`: see `rests`.
 void bx_http_rest(int64_t h, int64_t how) {
     int64_t fd = bx_fd_of(h);
-    if (fd >= 0 && fd < nfds) atomic_store(&fds[fd].rests, (int)how);
+    if (fd < 0 || fd >= nfds) return;
+    if (how) atomic_store(&fds[fd].rests_at, RELAXED(http_clock));
+    atomic_store(&fds[fd].rests, (int)how);
 }
 
 // The server of `door` is shutting down: the connections that wait for their next
@@ -1387,6 +1395,8 @@ int bx_fd_inside(int64_t fd, void *door, void *visitor, void *network, int64_t p
     fds[fd].network = network;
     fds[fd].slowest = slowest;
     atomic_store(&fds[fd].patience, patience);
+    atomic_store(&fds[fd].spot_at, 0);
+    atomic_store(&fds[fd].streams, 0);
     atomic_store(&fds[fd].door, door);
     return 1;
 }
@@ -1524,11 +1534,13 @@ int bx_fd_given_up(int64_t fd) { return bx_fd_late(fd) && RELAXED(fds[fd].patien
 // look, in case one was just about to wait. While one is LATE_NOW its owner
 // can't go on to close it, so the number can't be another connection's by then.
 static int socket_ready(int64_t fd, int dir);
+static void place_look(FdSlot *s, int64_t now);
 void bx_http_enforce(void) {
     int64_t now = bx_time_now_ms(), hi = atomic_load(&fd_hi);
     atomic_store(&http_clock, now);
     for (int64_t fd = 0; fd <= hi; fd++) {
         pace_look(&fds[fd], now);
+        if (RELAXED(fds[fd].door)) place_look(&fds[fd], now);
         int64_t v = RELAXED(fds[fd].until);
         if (v != LATE && (v <= 0 || v > now) && !(v >= 0 && (greeted_late(&fds[fd], now) || take_over(&fds[fd], now)))) continue;
         // Nobody waits for the other side: the server itself takes this long.
@@ -1723,6 +1735,106 @@ static int give_way(int64_t mine, int which, int64_t whole) {
     return 1;
 }
 
+/*
+  Who gives way when all places are taken.
+
+  A download that goes on for days holds a place and hardly any memory, and somebody with
+  a few addresses could take every place like that. So when they're all taken, and somebody
+  waits at the door, one of these leaves:
+
+    1. A connection that waits for its next request: the one that has for longest. It
+       loses nothing. (One that hasn't asked anything yet: after five seconds.)
+    2. The slowest that the server waits for: below 16 times `slowest` (8 KB a second) in
+       ten seconds. The last ten, not all of them: else a fast beginning would pay for
+       hours of standing still.
+    3. One that began a moment ago, and moved nothing for two seconds. Else whoever hangs
+       up every nine seconds and comes back would never be slow.
+
+  Nobody leaves while there are places, or while nobody waits. A WebSocket or a live event
+  that has nothing to say isn't slow: those have a share of the places (bx_http_streams).
+*/
+enum { LATELY = 10000 };
+
+static void place_look(FdSlot *s, int64_t now) {
+    int out = atomic_load(&s->waiter[1]) != NULL;
+    if (!out && !(RELAXED(s->kept[0]) && atomic_load(&s->waiter[0]))) { // it waits for us, or for nobody
+        if (RELAXED(s->spot_at)) atomic_store(&s->spot_at, 0);
+        return;
+    }
+    int64_t at = RELAXED(s->spot_at), has = RELAXED(s->came) + client_has(s - fds);
+    if (!at || has > RELAXED(s->moved)) {
+        atomic_store(&s->moved, has);
+        atomic_store(&s->moved_at, now);
+    }
+    if (!at) {
+        atomic_store(&s->lately, 0);
+        atomic_store(&s->spot, has);
+        atomic_store(&s->spot_at, now);
+    } else if (now - at >= LATELY) {
+        int64_t moved = has - RELAXED(s->spot);
+        atomic_store(&s->lately, 1 + (moved > 0 ? moved * 1000 / (now - at) : 0));
+        atomic_store(&s->spot, has);
+        atomic_store(&s->spot_at, now);
+    }
+}
+
+// The server of `door` has no place left: somebody gives way, when one waits at `listener`.
+void bx_door_make_room(int64_t door, int64_t listener) {
+    int64_t at_door = bx_fd_hold(listener);
+    struct pollfd p = {.fd = (int)at_door, .events = POLLIN};
+    int waits = at_door >= 0 && !bx_simnet_is(at_door) && poll(&p, 1, 0) > 0;
+    bx_fd_let();
+    if (!waits) return;
+    int64_t hi = atomic_load(&fd_hi), now = bx_time_now_ms(), who = -1, until = 0, best = 0;
+    int kind = 4;
+    for (int64_t fd = 0; fd <= hi; fd++) {
+        FdSlot *s = &fds[fd];
+        int64_t v = RELAXED(s->until), key;
+        if (v <= 0 || RELAXED(s->door) != (void *)(uintptr_t)door) continue;
+        int k, rests = RELAXED(s->rests);
+        if (rests) {
+            key = now - RELAXED(s->rests_at);
+            if (rests == 2 && key < 5000) continue;
+            k = 1;
+        } else if (!RELAXED(s->spot_at)) {
+            continue;
+        } else if (RELAXED(s->lately)) {
+            int64_t each = RELAXED(s->patience) ? s->slowest : RELAXED(http_slowest);
+            if (RELAXED(s->lately) - 1 >= at_least(each, 16000)) continue;
+            key = -RELAXED(s->lately);
+            k = 2;
+        } else {
+            key = now - RELAXED(s->moved_at);
+            if (key < 2000) continue;
+            k = 3;
+        }
+        if (k > kind || (k == kind && key <= best)) continue;
+        kind = k;
+        best = key;
+        who = fd;
+        until = v;
+    }
+    if (who < 0) return;
+    // As in bx_http_enforce: while it's LATE_NOW, it can't be closed.
+    if (!atomic_compare_exchange_strong(&fds[who].until, &until, LATE_NOW)) return; // it just went on
+    if (kind > 1) atomic_store(&fds[who].gives, 1);
+    atomic_store(&fds[who].until, LATE);
+    socket_ready(who, 0);
+    socket_ready(who, 1);
+}
+
+// The connection `h` becomes a WebSocket, or begins a streamed answer (`on` 1), or that
+// answer is over (0). false: those have all the places they may (http.Limits.streams).
+int bx_door_streams(void *door, int on); // doors.c
+int64_t bx_http_streams(int64_t h, int64_t on) {
+    int64_t fd = bx_fd_hold(h);
+    void *door = fd >= 0 && fd < nfds ? atomic_load(&fds[fd].door) : NULL;
+    int ok = 1;
+    if (door && atomic_load(&fds[fd].streams) != (int)on && (ok = bx_door_streams(door, (int)on))) atomic_store(&fds[fd].streams, (int)on);
+    bx_fd_let();
+    return ok;
+}
+
 // Did it have to give its room to somebody? Then there's no room for the rest.
 int64_t bx_http_gives(int64_t h) {
     int64_t fd = bx_fd_of(h);
@@ -1794,6 +1906,7 @@ void bx_fd_forget(int64_t fd) {
     if (atomic_load(&fds[fd].gives)) atomic_store(&fds[fd].gives, 0);
     if (atomic_load(&fds[fd].rests)) atomic_store(&fds[fd].rests, 0);
     void *door = atomic_exchange(&fds[fd].door, NULL);
+    if (door && atomic_exchange(&fds[fd].streams, 0)) bx_door_streams(door, 0);
     if (door) bx_door_left(door, fds[fd].visitor);
 #ifdef __linux__
     if (PEEK(fds[fd].borrowed)) {

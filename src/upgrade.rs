@@ -460,8 +460,8 @@ fn bx_files(root: &Path) -> Vec<PathBuf> {
         for e in rd.flatten() {
             let p = e.path();
             let n = e.file_name().to_string_lossy().to_string();
-            if p.is_dir() {
-                if !n.starts_with('.') && n != "vendor" && n != "target" && n != "node_modules" {
+            if crate::is_folder(&e) {
+                if crate::is_yours(&n) {
                     dirs.push(p);
                 }
             } else if n.ends_with(".bx") {

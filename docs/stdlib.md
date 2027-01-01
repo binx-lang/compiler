@@ -466,7 +466,8 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | `kept` | `none` | Bytes that the bodies of all requests may take in memory together; without room, the client gets a `503` with `Retry-After`. One visitor gets a quarter of it. `none` is a quarter of the machine's memory, or the container's; 0 any number |
 | `unread` | `none` | The same for answers of more than 16 KB that their clients haven't taken yet. What you stream doesn't count, nor a page that the program keeps anyway |
 | `max_fields` | 1,000 | Fields and files read from one form: what comes after them isn't looked at, and `validated()` refuses the form. 0: none |
-| `connections` | 0 | Connections at once, WebSockets included; the next client waits. 0 is as many as the system allows, with a quarter of its open files kept free |
+| `connections` | 0 | Connections at once, WebSockets included; the next client waits until somebody leaves or [gives way](server-limits.md#web-servers). 0 is as many as the system allows, with a quarter of its open files kept free |
+| `streams` | none | How many of those places WebSockets and streamed answers may have; one more gets a 503. none is three quarters, 0 any number |
 | `per_visitor` | `none` | Connections at once from one address; more are closed at once. `none` is a quarter of all the places, 0 any number |
 | `private_addresses` | `false` | Whether `per_visitor` counts private addresses too. A proxy in front has one, and brings everybody's connections |
 

@@ -48,6 +48,7 @@ typedef struct Door {
     int64_t most, each, patience; // 0: any number, or for ever
     int64_t network;              // as `each`, for a whole IPv6 site (/48)
     int64_t slowest;              // bytes a second
+    int64_t streams, most_streams; // WebSockets and streamed answers
     int own_too;                  // count addresses of private networks too
     int shut;
     Visitor **by_who;
@@ -95,6 +96,7 @@ int64_t bx_door_new(int64_t most, int64_t each, int64_t patience, int64_t own_to
     d->network = d->each > d->most / 8 ? d->most / 2 : d->each * 4;
     if (d->network < d->each) d->network = d->each;
     d->slowest = slowest < 0 ? 0 : slowest;
+    d->most_streams = d->most - d->most / 4;
     d->patience = patience < 0 ? 0 : patience;
     d->own_too = own_too != 0;
     d->web = patience < 0;
@@ -108,6 +110,19 @@ int64_t bx_door_new(int64_t most, int64_t each, int64_t patience, int64_t own_to
 // What http.set_limits says of the doors of the web servers that start later.
 static _Atomic int64_t web_most, web_each = -1, web_own;
 
+static _Atomic int64_t web_streams = -1;
+void bx_http_set_streams(int64_t most) { atomic_store(&web_streams, most < 0 ? -1 : most); }
+
+// One more of them, or one less: false when there's no place for it.
+int bx_door_streams(void *door, int on) {
+    Door *d = door;
+    pthread_mutex_lock(&d->lock);
+    int ok = !on || d->streams < d->most_streams;
+    if (ok) d->streams += on ? 1 : -1;
+    pthread_mutex_unlock(&d->lock);
+    return ok;
+}
+
 void bx_http_set_door(int64_t most, int64_t each, int64_t own_too) {
     if (most >= 0) atomic_store(&web_most, most);
     atomic_store(&web_each, each >= 0 ? each : -1);
@@ -115,7 +130,11 @@ void bx_http_set_door(int64_t most, int64_t each, int64_t own_too) {
 }
 
 int64_t bx_http_door(void) {
-    return bx_door_new(atomic_load(&web_most), atomic_load(&web_each), -1, atomic_load(&web_own), 0);
+    int64_t door = bx_door_new(atomic_load(&web_most), atomic_load(&web_each), -1, atomic_load(&web_own), 0);
+    Door *d = (Door *)(uintptr_t)door;
+    int64_t n = atomic_load(&web_streams);
+    if (n >= 0) d->most_streams = n && n < d->most ? n : d->most;
+    return door;
 }
 
 // ---- requests and answers in memory
@@ -175,8 +194,6 @@ int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n) {
     int64_t one = which ? n : 2 * bx_http_most(0, -1), most = atomic_load(&kept_most[which]);
     if (most == 0) return 1;
     if (most < 0) most = bx_machine_memory() / 4 > one ? bx_machine_memory() / 4 : one;
-    // (A body that `max_body` allows always has room when it's alone.)
-    if (which == 0 && most < one) most = one;
     if (atomic_fetch_add(&kept_now[which], n) + n > most) {
         atomic_fetch_sub(&kept_now[which], n);
         no_room(which, most);

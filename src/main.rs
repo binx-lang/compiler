@@ -6,6 +6,9 @@
 //!   binx init | add | remove | update          packages (src/pkg.rs)
 //!   binx packages | vendor                     the shared store, and vendoring
 
+// `signal` takes a function, or one of two numbers (child.rs).
+#![allow(clashing_extern_declarations)]
+
 mod ast;
 mod audit;
 mod behaviour;
@@ -2678,23 +2681,32 @@ fn check_fix(path: &Path, yes: bool) {
 // ---------------------------------------------------------------- fmt
 
 /// The `.bx` files under `paths` (folders are searched recursively).
+/// A folder itself, not a link to one: a link to a folder above goes round without end, and
+/// one that leads out of the project isn't the project.
+pub(crate) fn is_folder(e: &fs::DirEntry) -> bool {
+    e.file_type().is_ok_and(|t| t.is_dir())
+}
+
+/// Whether a folder with this name can hold code of yours. Copies of packages (`vendor`)
+/// can't change: binx.lock knows them.
+pub(crate) fn is_yours(name: &str) -> bool {
+    !name.starts_with('.') && !matches!(name, "target" | "node_modules" | "vendor")
+}
+
 fn bx_files(paths: &[String]) -> Vec<PathBuf> {
     fn walk(p: &Path, out: &mut Vec<PathBuf>) {
         if p.is_dir() {
-            let mut entries: Vec<PathBuf> = fs::read_dir(p)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .collect();
-            entries.sort();
+            let mut entries: Vec<_> = fs::read_dir(p).into_iter().flatten().flatten().collect();
+            entries.sort_by_key(|e| e.path());
             for e in entries {
-                let hidden = e
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with('.') || n == "target");
-                if !hidden {
-                    walk(&e, out);
+                let name = e.file_name().to_string_lossy().into_owned();
+                let goes = if is_folder(&e) {
+                    is_yours(&name)
+                } else {
+                    !name.starts_with('.') && !e.path().is_dir()
+                };
+                if goes {
+                    walk(&e.path(), out);
                 }
             }
         } else if p.extension().is_some_and(|x| x == "bx") {
@@ -2707,6 +2719,9 @@ fn bx_files(paths: &[String]) -> Vec<PathBuf> {
         if !p.exists() {
             fail(format!("{} does not exist", p.display()));
         }
+        if p.is_file() && p.extension().is_none_or(|x| x != "bx") {
+            mistyped(format!("{} isn't a .bx file", p.display()));
+        }
         walk(p, &mut out);
     }
     out
@@ -2716,7 +2731,7 @@ fn bx_files(paths: &[String]) -> Vec<PathBuf> {
 fn fmt_cmd(args: &[String]) {
     let check = args.iter().any(|a| a == "--check");
     let mut paths: Vec<String> = args.iter().filter(|a| *a != "--check").cloned().collect();
-    if let Some(odd) = paths.iter().find(|p| p.starts_with("--")) {
+    if let Some(odd) = paths.iter().find(|p| p.starts_with('-')) {
         mistyped(format!(
             "`binx fmt` has no option `{odd}`: it takes files, folders and `--check`"
         ));
@@ -2729,8 +2744,14 @@ fn fmt_cmd(args: &[String]) {
     let mut differ = 0;
     let mut failed = false;
     for file in bx_files(&paths) {
-        let src = fs::read_to_string(&file)
-            .unwrap_or_else(|e| fail(format!("cannot read {}: {e}", file.display())));
+        let src = match fs::read_to_string(&file) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("binx: cannot read {}: {e}", file.display());
+                failed = true;
+                continue;
+            }
+        };
         let out = match fmt::format(&src) {
             Ok(o) => o,
             Err(d) => {
@@ -4008,7 +4029,7 @@ fn work() {
         } else if a == "--profile" {
             match raw.next() {
                 Some(p) if !p.starts_with('-') => args.push(format!("--profile={p}")),
-                _ => fail(format!(
+                _ => mistyped(format!(
                     "`--profile` needs a profile: {} (`binx build --profile rust app.bx`)",
                     pkg::profile_list()
                 )),
@@ -4024,6 +4045,13 @@ fn work() {
         "build" | "run" | "check" | "test" | "fmt" | "upgrade" | "init" | "add" | "update"
     ) {
         update::notice();
+    }
+    // `binx build --help`: one page tells about them all.
+    if matches!(args.get(1).map(String::as_str), Some("--help" | "-h"))
+        && !matches!(cmd.as_str(), "tags" | "top" | "guard")
+    {
+        println!("{}", help_text());
+        return;
     }
     match cmd.as_str() {
         "self-update" => update::self_update(&args[1..]),
@@ -4072,7 +4100,7 @@ fn work() {
                         Some(r) => since = Some(r.clone()),
                         None => mistyped("`--since` needs a git revision: `binx check --failures --since v1.2 main.bx`"),
                     },
-                    _ if file.is_none() => file = Some(PathBuf::from(a)),
+                    _ if file.is_none() && !a.starts_with('-') => file = Some(PathBuf::from(a)),
                     _ => usage(),
                 }
             }

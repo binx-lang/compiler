@@ -69,7 +69,7 @@ fn main() -> ! {
 |---|---|---|---|
 | `silence` | 60 | Seconds that a client may keep the server waiting, for what it sends or for taking what it's sent | Clients have good reasons to be quiet: a chat, a game, a sensor that reports every 10 minutes |
 | `slowest` | 500 | The fewest bytes a second that a client may take, while what it's sent waits for it | Clients have a connection slower than that |
-| `connections` | 10,000 | Connections at once. The next client waits until somebody leaves | You expect more people at the same time, and [the system allows it](#more-connections-than-the-system-allows) |
+| `connections` | 10,000 | Connections at once. The next client waits until somebody leaves, or [gives way](#web-servers) | You expect more people at the same time, and [the system allows it](#more-connections-than-the-system-allows) |
 | `per_visitor` | 100 | Connections at once from one address. One more is closed at once | Many people share one address: an office, a school, a mobile network, [a proxy](#behind-a-proxy) |
 | `private_addresses` | `false` | Whether `per_visitor` counts private addresses too (`127.0.0.1`, `10.x`, `192.168.x`...) | The visitors are in your own network, with no proxy between |
 
@@ -128,7 +128,29 @@ fn main() -> ! {
 
 `connections` is as many as the system allows by itself, and `per_visitor` a quarter of those: a web server often stands behind a service that brings many visitors from few addresses. WebSockets and streamed answers take a place for as long as they're open.
 
-**Uploads have a limit together, too.** The body of a request is kept in memory until your function has answered. One may have 16 MB (`max_body`), and all of them together `kept` bytes: a quarter of the memory of the machine, or of the container. (A body counts twice while it comes in, so a `kept` below twice `max_body` counts as that.) Without that, thirty connections with half an upload each would take half a gigabyte, and a few hundred the whole machine. One visitor gets a quarter of `kept`, and always room for one body, so nobody can use it up alone. Private addresses count like in `per_visitor`: only when `private_addresses` is on.
+**When every place is taken, and somebody waits at the door, one gives way.** Otherwise a stranger with a few addresses could take all the places, for days, and it would cost them almost nothing: a download at 600 bytes a second keeps to `slowest`, and holds hardly any memory. One leaves for each that waits, in this order:
+
+| Who | Why |
+|---|---|
+| A connection that waits for its next request, the longest first | It loses nothing: a browser opens another. One that hasn't asked anything yet gets five seconds |
+| The slowest download or upload, when the server waits for it and it moved less than 8 KB a second (16 times `slowest`) in ten seconds | It would hold the place for longest. Only the last ten seconds count, so a fast beginning doesn't pay for standing still |
+| A download or upload that has just begun, and moved nothing for two seconds | Otherwise somebody could hang up every nine seconds, come back, and never be slow |
+
+With places free, or nobody at the door, nothing happens: a slow phone may take as long as it needs. A download that moves keeps its place, too. `slowest: 0` turns the second and the third off. A server of your own (`net.serve`) does the same for its slow clients.
+
+**WebSockets and streamed answers have a share of the places:** three quarters. One that has nothing to say looks just like an honest visitor, so nobody can tell which should leave. With the share, there are always places for short requests. One more gets a `503` with `Retry-After`. If your server does little else, give them more with `streams` (0 is any number):
+
+```
+import http
+
+fn main() -> ! {
+  // A chat: nearly every connection is a WebSocket.
+  http.set_limits(http.Limits(connections: 20_000, streams: 19_000))
+  http.serve(8080, fn(_) => http.text("Bonjour!"))
+}
+```
+
+**Uploads have a limit together, too.** The body of a request is kept in memory until your function has answered. One may have 16 MB (`max_body`), and all of them together `kept` bytes: a quarter of the memory of the machine, or of the container. (A body counts twice while it comes in. When you set `kept` yourself, give it at least twice `max_body`: below that, the largest bodies are refused with a `503`, even one alone.) Without that, thirty connections with half an upload each would take half a gigabyte, and a few hundred the whole machine. One visitor gets a quarter of `kept`, and always room for one body, so nobody can use it up alone. Private addresses count like in `per_visitor`: only when `private_addresses` is on.
 
 Whoever finds no room gets a `503` with a `Retry-After` of 1 to 5 seconds, and can send it again. Bytes count when they arrive, not when they're announced, and twice until the body is put together, because that takes twice the memory for a moment. Raise it for a server that takes many large uploads and does little else:
 
