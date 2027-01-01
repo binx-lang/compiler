@@ -57,7 +57,7 @@ static const char *reason(int e) {
 static void set_err_text(const char *msg, int n) {
     BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
     if (!p) return;
-    bx_err_put(p, bx_str_from(msg, n));
+    bx_err_say(p, msg, n);
 }
 
 // "could not open "data.txt": no such file or folder"

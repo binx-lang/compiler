@@ -122,17 +122,29 @@ int bx_temp_has(const char *p) {
     return n && strncmp(p, dir, n) == 0 && (p[n] == '/' || !p[n]);
 }
 
+// The system's cleaners remove what nobody used for some days (10 on Linux, 3 on macOS),
+// and a server may run for months. The same name again: the sandbox and the helper know
+// that one. Somebody else may have taken it meanwhile, in a folder everybody writes to.
+static int again(void) {
+    struct stat st;
+    if (mkdir(dir, 0700) == 0) return 0;
+    if (errno != EEXIST) return errno;
+    if (lstat(dir, &st) != 0) return errno;
+    return S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & 022) ? 0 : EEXIST;
+}
+
 // fs.temp_dir: NULL with the reason as the process's error.
 BxStr *bx_fs_temp_dir(void);
 BxStr *bx_fs_temp_dir(void) {
     char msg[200];
     pthread_mutex_lock(&lock);
     int e = 0, closed = !dir_len && bx_sandbox_on();
-    if (!dir_len && !closed) e = make();
+    if (dir_len) e = again();
+    else if (!closed) e = make();
     pthread_mutex_unlock(&lock);
     if (!e && !closed) return bx_str_from(dir, (int64_t)dir_len);
     int n = closed ? snprintf(msg, sizeof msg, "no temporary folder: binx.json's \"sandbox\" doesn't allow one (add \"temp\": true)")
                    : snprintf(msg, sizeof msg, "can't make a temporary folder: %s", strerror(e));
-    bx_err_put(bx_tls_worker->current, bx_str_from(msg, n));
+    bx_err_say(bx_tls_worker->current, msg, n);
     return NULL;
 }

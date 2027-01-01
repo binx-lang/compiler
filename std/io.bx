@@ -226,8 +226,8 @@ private fn name_of(key: Bytes) -> String {
     return control_name(first)
   }
   if first == 27 {
-    if key.len() == 2 {
-      return "alt+" + name_of(key.slice(1, 2))
+    if key.len() == 2 or key.byte(1) >= 128 {
+      return "alt+" + name_of(key.slice(1, key.len()))
     }
     return sequence_name(key)
   }

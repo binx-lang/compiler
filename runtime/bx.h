@@ -490,6 +490,10 @@ enum { PRIO_NORMAL = 0, PRIO_HIGH = 1, PRIO_LOW = 2 };
 // NULL; bx_err_put replaces it (releasing the old one).
 void *bx_err_get(BxProc *p);
 void bx_err_put(BxProc *p, void *s);
+// The same with words, which may have been cut anywhere: they become text.
+void bx_err_say(BxProc *p, const char *why, int64_t n);
+int bx_utf8_valid(const unsigned char *p, int64_t n); // runtime.c
+BxStr *bx_text_from(const char *p, int64_t n); // url.c: what isn't text becomes U+FFFD
 
 // Memory per process (runtime.c). A worker thread counts the bytes it
 // allocates and frees; each turn's difference goes to the process that ran.

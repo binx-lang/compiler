@@ -359,6 +359,13 @@ impl<'a> Lexer<'a> {
             }
             return Ok((Tok::Str(out), line, col));
         }
+        if c >= 0x80 {
+            let rest = String::from_utf8_lossy(&self.src[self.at..]);
+            let letter = rest.chars().next().unwrap_or('?');
+            return Err(format!(
+                "{line}:{col}: unexpected `{letter}` (only comments and strings may have such letters)"
+            ));
+        }
         self.bump();
         Ok((Tok::Sym(c as char), line, col))
     }
@@ -1448,7 +1455,9 @@ pub fn load(paths: &[PathBuf], include: &[PathBuf], full_names: bool) -> Result<
             }
             None => find_import(&name, include)?,
         };
-        let f = parse(&name, &text)?;
+        // (Windows' Notepad begins a file with a mark.)
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let f = parse(&name, text)?;
         for i in &f.imports {
             todo.push((i.clone(), None));
         }

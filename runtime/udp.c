@@ -68,7 +68,7 @@ static int64_t open_socket(int64_t h) {
 
 static void why_is(const char *why) {
     BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
-    if (p) bx_err_put(p, bx_str_from(why, (int64_t)strlen(why)));
+    if (p) bx_err_say(p, why, (int64_t)strlen(why));
 }
 
 static int64_t failed(int e) {

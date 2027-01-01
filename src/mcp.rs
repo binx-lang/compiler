@@ -259,12 +259,17 @@ pub fn serve(_args: &[String]) {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     let mut tmp = Scratch::new();
-    for line in stdin.lock().lines() {
+    for line in stdin.lock().split(b'\n') {
         let Ok(line) = line else { break };
-        if line.trim().is_empty() {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        let reply = match jsonv::parse(&line) {
+        // A line that isn't UTF-8 is answered like any other that can't be read.
+        let msg = match std::str::from_utf8(&line) {
+            Ok(text) => jsonv::parse(text).map_err(|e| e.to_string()),
+            Err(_) => Err("the line isn't UTF-8".to_string()),
+        };
+        let reply = match msg {
             Ok(msg) => handle(&msg, &mut tmp),
             Err(e) => Some(error_reply(&J::Null, -32700, &format!("not JSON: {e}"))),
         };

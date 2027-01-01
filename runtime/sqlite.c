@@ -960,9 +960,15 @@ void *bx_sqlite_fetch(int64_t h) {
             for (int64_t i = 0; i < count; i++) {
                 const char *name = sqlite3_column_name(st, (int)i);
                 size_t n = name ? strlen(name) : 0;
+                BxStr *text = NULL; // an old program may have named it in another encoding
+                if (n && !bx_utf8_valid((const unsigned char *)name, (int64_t)n)) {
+                    text = bx_text_from(name, (int64_t)n);
+                    name = text->data, n = (size_t)text->len;
+                }
                 char *p = pile_up(&head, (int64_t)n + 1);
                 if (n) memcpy(p, name, n);
                 p[n] = 0;
+                if (text) bx_release(text);
             }
         }
         if (rc != SQLITE_ROW) break;

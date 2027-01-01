@@ -182,12 +182,19 @@ BxStr *bx_io_block(int64_t max) {
 // is the Escape key.
 static size_t key_size(const unsigned char *p, size_t n) {
     if (p[0] == 27 && n > 1) {
-        if (p[1] != '[' && p[1] != 'O') return 2; // Alt and a letter
+        if (p[1] != '[' && p[1] != 'O') { // Alt and a letter
+            size_t letter = p[1] == 27 ? 1 : key_size(p + 1, n - 1);
+            return letter ? 1 + letter : 0;
+        }
         for (size_t i = 2; i < n; i++)
             if (p[i] >= 0x40 && p[i] <= 0x7E) return i + 1;
         return n; // cut short: what there is of it
     }
     size_t size = p[0] >= 0xF0 ? 4 : p[0] >= 0xE0 ? 3 : p[0] >= 0xC0 ? 2 : 1;
+    // A byte of an old encoding looks like the first of a longer letter: it must not take
+    // the keys typed after it, Ctrl+C for one.
+    for (size_t i = 1; i < size && i < n; i++)
+        if ((p[i] & 0xC0) != 0x80) return 1;
     return size <= n ? size : 0;
 }
 

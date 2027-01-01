@@ -1269,10 +1269,10 @@ void bx_http_set_limit(int64_t which, int64_t ms) {
 }
 
 // The most a request may hold: 0, bytes in its body; 1, fields in its form.
-// `set` above 0 changes it.
+// `set` changes it, 0 too: a server that takes no bodies. Below 0 only asks.
 int64_t bx_http_most(int64_t what, int64_t set) {
     static _Atomic int64_t most[2] = {16 << 20, 1000};
-    if (set > 0) atomic_store(&most[what], set);
+    if (set >= 0) atomic_store(&most[what], set);
     return RELAXED(most[what]);
 }
 
@@ -3186,6 +3186,12 @@ void bx_err_put(BxProc *p, void *s) {
     c->err = s;
 }
 
+// What went wrong, as the process's error. Always text: a message made in a buffer that
+// was full may end in the middle of a letter, and a file's name needn't be text at all.
+void bx_err_say(BxProc *p, const char *why, int64_t n) {
+    bx_err_put(p, bx_utf8_valid((const unsigned char *)why, n) ? bx_str_from(why, n) : bx_text_from(why, n));
+}
+
 // ---------------------------------------------------------------- memory limits
 
 // "64 MB", "512 KB", "2 GB", "100 B" (the largest unit that divides it).
@@ -4134,9 +4140,12 @@ void *bx_proc_returned(void *r) {
     int64_t most = m->len;
     if (most > 600) // never in the middle of a letter
         for (most = 600; most > 596 && ((unsigned char)m->data[most] & 0xC0) == 0x80;) most--;
-    int n = snprintf(buf, sizeof buf, "a failure nothing handled: %.*s", (int)most, m->data);
+    size_t n = sizeof "a failure nothing handled: " - 1;
+    memcpy(buf, "a failure nothing handled: ", n);
+    memcpy(buf + n, m->data, (size_t)most);
+    n += (size_t)most;
     bx_crash_own(r, NULL);
-    bx_crash(buf, (size_t)n, NULL);
+    bx_crash(buf, n, NULL);
 }
 
 // `spawn f(args)`. `stack` points at the arguments pushed by compiled code
@@ -6651,6 +6660,9 @@ static void top_crash(const char *msg, size_t len, const BxStr *where, const Fra
 // The most of a panic's message that `wait()` gives: it's all printed.
 enum { LONGEST_REASON = 16 * 1024 };
 
+// All of a text to the error output. (`%.*s` would end at a zero byte in it.)
+static void err_out(const char *p, int64_t n) { fwrite(p, 1, (size_t)n, stderr); }
+
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
@@ -6682,25 +6694,25 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         if (!p->is_main) {
             BxStr *why = p->crefs->stop_reason;
             fflush(stdout);
-            fprintf(stderr, "process stopped: %.*s\n", (int)why->len, why->data);
+            fputs("process stopped: ", stderr), err_out(why->data, why->len), fputc('\n', stderr);
             top_crash("over its memory limit", 21, NULL, top);
         }
     }
     fflush(stdout);
     if (stopping && p->is_main) {
         BxStr *why = p->crefs->stop_reason;
-        if (why) fprintf(stderr, "stopped: %.*s\n", (int)why->len, why->data);
+        if (why) fputs("stopped: ", stderr), err_out(why->data, why->len), fputc('\n', stderr);
         else fprintf(stderr, "stopped\n");
         bx_exit_panic();
     }
     if (!stopping) {
-        fprintf(stderr, "panic: %.*s", (int)len, msg);
+        fputs("panic: ", stderr), err_out(msg, (int64_t)len);
         if (where) {
             // "file.bx:line", then (after a newline) the code and how to fix it.
             const char *nl = memchr(where->data, '\n', (size_t)where->len);
             int first = nl ? (int)(nl - where->data) : (int)where->len;
             fprintf(stderr, " (at %.*s)\n", first, where->data);
-            if (nl) fprintf(stderr, "%.*s", (int)(where->len - first - 1), nl + 1);
+            if (nl) err_out(nl + 1, where->len - first - 1);
         } else {
             if (top) fprintf(stderr, " (in `%s`)", top->name);
             fputc('\n', stderr);
@@ -6742,6 +6754,11 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         memcpy(buf + n, before, b), n += b;
         memcpy(buf + n, place, (size_t)place_len), n += (size_t)place_len;
         memcpy(buf + n, after, a);
+        if (!bx_utf8_valid((const unsigned char *)buf, reason->len)) { // bytes of a visitor's, say
+            BxStr *text = bx_text_from(buf, reason->len);
+            bx_release(reason);
+            reason = text;
+        }
         ((BxChan *)proc_done(p))->reason = reason;
         bx_own_give(((BxChan *)proc_done(p))->reason);
     }
@@ -7904,6 +7921,7 @@ int main(int argc, char **argv) {
     // another program's input. For the output itself: bx_out. (A program that this one
     // starts begins with the usual: command.c.)
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGXFSZ, SIG_IGN); // a file over the limit on sizes (ulimit -f): that write fails
     bx_cov_file();
     bx_cov_init();
     bx_profile_init();

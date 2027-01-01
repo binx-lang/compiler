@@ -354,7 +354,7 @@ static void conn_err(const BxStr *host, int64_t port, const char *why) {
                      host->data, (long long)port, why);
     if (n < 0) n = 0;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    bx_err_put(p, bx_str_from(buf, n));
+    bx_err_say(p, buf, n);
 }
 
 // Makes the connection from client socket `c` to `node`'s listener on

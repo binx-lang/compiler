@@ -296,3 +296,14 @@ fn test_an_answer_with_two_lengths() -> ! {
   spawn two_lengths(l, "3")
   assert_eq(http.get("http://127.0.0.1:{l.port}/")?.body, "100")
 }
+
+// A visitor's text in a header: line breaks and zero bytes don't go out (RFC 9110, 5.5).
+// With a zero byte in one, browsers refuse the whole answer.
+fn test_a_header_holds_no_zero_byte() {
+  let res = http.respond_to("GET /?name=a%00b%0d%0aX-Bad:1 HTTP/1.1\r\nHost: a\r\n\r\n", fn(req) {
+    http.text("hello").with_header("X-Name", req.query("name").text() ?? "")
+  })
+  assert_eq(res.to_bytes().find("\0".to_bytes()), none)
+  assert(res.contains("X-Name: a b"))
+  assert(not res.contains("\nX-Bad"))
+}

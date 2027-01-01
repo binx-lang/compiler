@@ -113,6 +113,8 @@ const TLS_GLUE: &[(&str, &str)] = &[
     ("tls_config.h", include_str!("../runtime/tls_config.h")),
     ("tls_hybrid.c", include_str!("../runtime/tls_hybrid.c")),
     ("quantum.c", include_str!("../runtime/quantum.c")),
+    ("cert_names.c", include_str!("../runtime/cert_names.c")),
+    ("cert_names.h", include_str!("../runtime/cert_names.h")),
     ("ja4.c", include_str!("../runtime/ja4.c")),
     ("ja4.h", include_str!("../runtime/ja4.h")),
     ("mldsa_config.h", include_str!("../runtime/mldsa_config.h")),

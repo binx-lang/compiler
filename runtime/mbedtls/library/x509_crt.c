@@ -959,6 +959,12 @@ static int x509_get_crt_ext(unsigned char **p,
                 continue;
             }
 
+            /* BinX: name constraints (2.5.29.30), which cert_names.c applies. */
+            if (MBEDTLS_OID_CMP("\x55\x1D\x1E", &extn_oid) == 0) {
+                *p = end_ext_octet;
+                continue;
+            }
+
             /* No parser found, skip extension */
             *p = end_ext_octet;
 

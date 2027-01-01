@@ -172,7 +172,7 @@ static void no_room(int64_t which, int64_t most) {
 // it, a whole IPv6 site half, and both at least one body of the largest size
 // (twice, as it's counted while it comes in), or one answer of any size.
 int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n) {
-    int64_t one = which ? n : 2 * bx_http_most(0, 0), most = atomic_load(&kept_most[which]);
+    int64_t one = which ? n : 2 * bx_http_most(0, -1), most = atomic_load(&kept_most[which]);
     if (most == 0) return 1;
     if (most < 0) most = bx_machine_memory() / 4 > one ? bx_machine_memory() / 4 : one;
     if (atomic_fetch_add(&kept_now[which], n) + n > most) {

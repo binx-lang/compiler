@@ -12,6 +12,22 @@ BinX is still in development: some features may change before 1.0. When one does
 
 - **One command installs it** ([docs](docs/getting-started.md#installing)): `curl -fsSL https://binx-lang.org/install.sh | sh`. It downloads one file, checks it against the release's checksum, and puts it in `~/.binx/bin`. The same files are on [GitHub](https://github.com/binx-lang/compiler/releases/latest).
 
+### Repaired: text that isn't text, limited authorities, and programs that run for months
+
+Found by sending odd letters through everything, by letting programs run long and disks fill up, and by switching checks off one by one. Each has a test that failed before.
+
+- **A certificate authority that may sign for some names only is held to them** ([docs](docs/stdlib.md#tls)). A company's authority, limited to `good.example`, could sign for a bank and was believed, when the limit wasn't marked as critical. The tests compare 31 cases with OpenSSL, and client certificates too.
+- **`max_body: 0` and `max_fields: 0` mean none.** They were taken for "not said", and the usual 16 MB and 1,000 stayed.
+- **A long message is never cut in the middle of a letter**, and a panic's text is printed whole, also with a zero byte in it: in `assert_eq("a\0b", "c")` nobody saw what was expected.
+- **A zero byte in a header's value becomes a space**, as line breaks do. Browsers refused the whole answer, and a visitor's own text could cause it.
+- **A SQLite column that an old program named in another encoding** stopped the program.
+- **`io.read_key` takes one key at a time**: a byte of an old encoding took the next one or two with it, Ctrl+C too. Alt with é is one key.
+- **A command that is stopped** leaves nothing reading, when another program that it had started still held its outputs.
+- **The temporary folder comes back** when the system's cleaner removed it, as it does after some days.
+- **A file over the system's limit on sizes** (`ulimit -f`, `LimitFSIZE`) is a write that fails. It ended the program.
+- **The arrow under a mistake** stands in its place after Chinese, Japanese, Korean, emojis and accents of their own.
+- **`binx protoc` reads a file that begins with Windows' mark**, and `binx mcp` goes on after a line that isn't UTF-8.
+
 ### Repaired: attacks on a full server, and on a room
 
 Each attack is a test now, and succeeded before.

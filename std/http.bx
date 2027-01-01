@@ -853,11 +853,11 @@ private fn turned_away(code: Int) -> String {
 
 // `max_body` and `max_fields` of `Limits`, as they are now.
 private fn most_bytes() -> Int {
-  bx_http_most(0, 0)
+  bx_http_most(0, -1)
 }
 
 private fn most_fields() -> Int {
-  bx_http_most(1, 0)
+  bx_http_most(1, -1)
 }
 
 // ---------------------------------------------------------------- cookies
@@ -3006,9 +3006,10 @@ fn events(run: fn(Stream)) -> Response {
 }
 
 // A header's or a field's text on one line: a line break in it (from a form,
-// say) would end it and start another of the sender's choosing.
+// say) would end it and start another of the sender's choosing, and with a zero byte
+// browsers refuse the whole answer.
 private fn one_line(text: String) -> String {
-  text.replace("\r", " ").replace("\n", " ")
+  text.replace("\r", " ").replace("\n", " ").replace("\0", " ")
 }
 
 // `n` (1 or more: empty chunks aren't sent) in hexadecimal, as chunk

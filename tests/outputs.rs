@@ -410,3 +410,32 @@ fn a_c_compiler_that_is_missing_or_was_stopped() {
         "{all}"
     );
 }
+
+/// A limit on the size of files (ulimit -f, systemd's LimitFSIZE): the write fails, and the
+/// program goes on.
+#[test]
+fn a_file_over_the_limit_on_sizes() {
+    let app = built(
+        "fsize",
+        r#"import fs
+
+fn main() -> ! {
+  let notes = fs.create("notes")
+  notes.write_line("paid")
+  match fs.write("big", "0123456789".repeat(300_000)) {
+    ok -> print("?")
+    err(e) -> print(e.message)
+  }
+  notes.close()
+  print(fs.read("notes").trim())
+}
+"#,
+    );
+    let o = sh(&app, "ulimit -f 1000; ./t");
+    let said = said(&o);
+    assert!(
+        said.contains("could not write \"big\": File too large"),
+        "{said}"
+    );
+    assert!(said.ends_with("paid\n"), "{said}");
+}

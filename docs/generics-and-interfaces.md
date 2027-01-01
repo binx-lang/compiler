@@ -508,8 +508,8 @@ fn group_by[T, K: Key](items: List[T], key: fn(T) -> K) -> Map[K, List[T]] {
 
 fn main() {
   print("{sum([1, 2, 3])} {sum([1.5, 2.5])}")
-  let by = group_by(["Laval", "Levis", "Montreal"], fn(c) => c.slice(0, 1))
-  print("{(by["L"] ?? []).len()}")
+  let by = group_by(["Laval", "Levis", "Montreal"], fn(c) => c.len())
+  print("{(by[5] ?? []).len()}")
 }
 ```
 

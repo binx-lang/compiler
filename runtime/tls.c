@@ -12,6 +12,7 @@
 // bx_os_take_error(), as in fs.c.
 
 #include "bx.h"
+#include "cert_names.h"
 #include "ja4.h"
 #include <mbedtls/sha256.h>
 
@@ -63,7 +64,7 @@ static void set_err(const char *fmt, ...) {
     va_end(ap);
     if (n < 0) n = 0;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    bx_err_put(p, bx_str_from(buf, n));
+    bx_err_say(p, buf, n);
 }
 
 // mbedTLS's own description of an error code, without its prefix noise.
@@ -560,6 +561,7 @@ typedef struct {
     int client;
     Config *cfg; // holds a reference to it
     char host[256];
+    BxNames names; // what the authorities on the way may sign for
     pthread_mutex_t lock;
     _Atomic int64_t refs;
     int closed; // under `lock`: said goodbye, socket closed
@@ -733,6 +735,8 @@ int64_t bx_ssl_session(int64_t cfg, int64_t sock, const BxStr *host) {
     }
     c->refs++;
     s->cfg = c;
+    s->names.host = s->host;
+    mbedtls_ssl_set_verify(&s->ssl, bx_names_look, &s->names);
     mbedtls_ssl_set_bio(&s->ssl, s, bio_send, bio_recv, NULL);
     pthread_once(&cleanup_once, cleanup_on);
     return handle_new(s, 1);
@@ -752,6 +756,8 @@ static void verify_err(Session *s) {
         what = "it isn't signed by a trusted certificate authority";
     else if (flags & MBEDTLS_X509_BADCERT_REVOKED)
         what = "it has been revoked";
+    else if (s->names.refused)
+        what = "an authority that signed it may not sign for this name";
     set_err("the certificate of \"%s\" was refused: %s", s->host, what);
 }
 
