@@ -31,7 +31,7 @@ fn main() {
 | `env.get(name) -> String?` | The variable's value, or `none` if it isn't set |
 | `env.set(name, value) -> !` | Sets a variable, for this program and the programs it starts |
 | `env.load() -> !` | Reads `.env` in the current folder if it exists (no file is not an error) |
-| `env.load_file(path) -> !` | Reads a `.env`-style file that must exist |
+| `env.load_file(path) -> !` | Reads a `.env`-style file that must exist. A name that comes twice has its last value |
 | `env.settings(Type) -> Type!` | Fills a type from environment variables, or fails listing every missing or unreadable one (below) |
 | `env.settings(Type, prefix) -> Type!` | The same, with every variable's name starting with `prefix` (`"APP_"`) |
 
@@ -1627,7 +1627,7 @@ The program gets its three standard files and nothing else that's open here: no 
 | `command.new(program)` | The program, looked up in PATH unless it has a `/` |
 | `.args(list)`, `.arg(a)` | Its arguments, added in order |
 | `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
-| `.within(ms)` | A time limit (0 or less: no time is left, and it's stopped at once): past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
+| `.within(ms)` | A time limit (0 or less: no time is left, and it isn't started): past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
 | `.output_limit(bytes)` | The most it may write, on its output and on its errors each: 64 MB (`command.OUTPUT_LIMIT`) when this isn't called. A program that writes more is stopped and the run fails with `Failed`, so it can't fill this one's memory |
 | `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name). Panics with an empty name or one with a `=` |
 | `.clean_env()` | Only the variables given with `env`, none of this program's own |
@@ -2174,7 +2174,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | Token | Gives | Token | Gives |
 |---|---|---|---|
 | `YYYY` | 2026 | `HH` / `H` | 09 / 9 (24-hour) |
-| `YY` | 26 | `hh` / `h` | 09 / 9 (12-hour) |
+| `YY` | 26 (read: 00 to 69 are 2000 to 2069, 70 to 99 are 1970 to 1999) | `hh` / `h` | 09 / 9 (12-hour) |
 | `MMMM` / `MMM` | December / Dec | `A` / `a` | PM / pm |
 | `MM` / `M` | 12 / 12 (no zero) | `mm` | 05 |
 | `DD` / `D` | 07 / 7 | `ss` | 03 |

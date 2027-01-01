@@ -110,7 +110,8 @@ fn is_closure(f: &Func) -> bool {
 /// a list's `map`, has the place of the whole calculation.
 fn is_named(l: &Loaded, f: &Func) -> bool {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    l.sm.text(f.name_span).chars().all(word)
+    let text = l.sm.text(f.name_span);
+    !text.is_empty() && text.chars().all(word)
 }
 
 /// The closures that `at` is in, from the outside in.

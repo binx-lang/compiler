@@ -565,7 +565,7 @@ mail.send(Email("ana@example.com", "Bienvenue"))
 | `process.named("mailer") -> Process?` | The running process with that name. |
 | `process.unregister("mailer")` | Takes the name away. |
 
-A process's name goes when it ends, so a restarted process registers again, usually first thing: `process.register(process.current(), "mailer")`.
+A process's name goes when it ends, so a restarted process registers again, usually first thing: `let _ = process.register(process.current(), "mailer")`.
 
 ## A table that every process reads
 

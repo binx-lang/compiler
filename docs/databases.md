@@ -66,7 +66,7 @@ The type can also come from the function's result, as in `in_city` above.
 
 **What a field can be:** `Int`, `Float`, `Decimal`, `Bool`, `String`, `Bytes`, `time.Time`, [an enum](#enums) whose cases have no fields, any of them with `?`, and a list, a Map or a type of yours, read from JSON.
 
-Money goes in a `Decimal`, from a `numeric` or `decimal` column: it's exact.
+Money goes in a `Decimal`, from a `numeric` or `decimal` column: it's exact. SQLite has no exact numbers, and a `numeric` column there keeps about 15 digits: for more, and for sums to the cent, keep whole cents in an `integer` column, or the amount in a `text` one and add it up in BinX.
 
 ### Enums
 

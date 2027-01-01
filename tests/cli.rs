@@ -3,6 +3,7 @@
 //! messages for wrong arguments.
 
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -504,6 +505,20 @@ fn check_fix_outcomes() {
         fs::read_to_string(d.join("alias.bx")).unwrap(),
         "import time\n\nfn main() {\n  print(time.now_ms() > 0)\n}\n"
     );
+    // A name alone on its line goes with the comment beside it.
+    fs::write(
+        d.join("shapes.bx"),
+        "let LIMIT = 5\n\nfn area(n: Int) -> Int {\n  n * n\n}\n",
+    )
+    .unwrap();
+    let src = "import shapes.{\n  area, // in square metres\n  // the most\n  LIMIT,\n}\n\nfn main() {\n  print(\"{LIMIT}\")\n}\n";
+    fs::write(d.join("listed.bx"), src).unwrap();
+    let o = binx(&d, &["check", "--fix", "--yes", "listed.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        fs::read_to_string(d.join("listed.bx")).unwrap(),
+        src.replace("  area, // in square metres\n", "")
+    );
     // Without --yes and no one to answer: nothing is written.
     let src = "fn make() -> Int {\n  print(\"made\")\n  1\n}\n\nfn main() {\n  let x = make()\n  print(2)\n}\n";
     fs::write(d.join("app.bx"), src).unwrap();
@@ -741,7 +756,7 @@ fn check_fix_names_in_braces() {
         assert_eq!(now, want, "{imports}");
     }
     // Whose comment is it? That one is left to the person.
-    let list = "import models.{\n  Order, // the old one\n  Line,\n  City\n}\n";
+    let list = "import models.{\n  Order, Line, // the old ones\n  City\n}\n";
     let (ok, now, said) = fixed(list, two);
     assert!(!ok && said.contains("remove `Order`"), "{said}");
     assert_eq!(now, format!("{list}\n"));
@@ -1989,7 +2004,7 @@ fn explain_errors() {
         e.contains("no error matches \"flux capacitor\"") && e.contains("--list"),
         "{e}"
     );
-    fails_with(&binx(&dir, &["explain"]), 1, "needs an error message");
+    fails_with(&binx(&dir, &["explain"]), 2, "needs an error message");
     // Errors in a pipe or a file don't get the hint (it's for people).
     fs::write(dir.join("c.bx"), "fn main() {\n  print \"a\"\n}\n").unwrap();
     assert!(!err(&binx(&dir, &["check", "c.bx"])).contains("binx explain"));
@@ -2042,7 +2057,33 @@ fn repl_session() {
     // The loop's output isn't shown again on later lines.
     assert_eq!(out.matches("MONTREAL").count(), 1, "{out}");
     assert!(!out.contains("never"), "{out}");
-    fails_with(&binx(&dir, &["repl", "extra"]), 1, "takes nothing");
+    fails_with(&binx(&dir, &["repl", "extra"]), 2, "takes nothing");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Ctrl+C while it builds: it spoke of an error to fix, and there was none.
+#[test]
+fn ctrl_c_while_a_watch_builds() {
+    let dir = temp("watchstop");
+    fs::write(dir.join("app.bx"), "fn main() {\n  print(\"hi\")\n}\n").unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "--watch", "app.bx"])
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    // As a terminal does: to the whole group, the build included.
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    assert_eq!(unsafe { kill(-(child.id() as i32), 2) }, 0);
+    let o = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&o.stderr);
+    assert!(!said.contains("fix the error"), "{said}");
     let _ = fs::remove_dir_all(&dir);
 }
 

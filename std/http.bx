@@ -67,6 +67,7 @@ extern fn bx_http_set_limit(which: Int, ms: Int)
 extern fn bx_http_watch() -> Int
 extern fn bx_http_set_door(most: Int, each: Int, own_too: Bool)
 extern fn bx_http_door() -> Int
+extern fn bx_door_at(door: Int, fd: Int)
 extern fn bx_door_full(door: Int) -> Bool
 extern fn bx_door_in(door: Int, fd: Int) -> Bool
 extern fn bx_door_shut(door: Int)
@@ -2325,6 +2326,7 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   // copy of what it holds (its routes, its settings).
   let kept = bx_http_keep(handler)
   let door = bx_http_door()
+  bx_door_at(door, server.fd)
   let look = bx_http_watch()
   bx_door_join(door)
   spawn watch_limits(look, door, process.current())
@@ -4593,19 +4595,17 @@ type Link {
     let size = match digits(length) {
       some(n) -> n
       none -> {
+        if length.starts_with("-") {
+          return Invalid("the answer's length is a negative number: {length}")
+        }
         if length != "" {
           return Invalid("the answer's length isn't a number: {length}")
         }
         -1
       }
     }
-    if length != "" {
-      if size < 0 {
-        return Invalid("the answer's length is a negative number: {size}")
-      }
-      if size > job.max {
-        return Invalid("the answer is {size} bytes, more than the {job.max} allowed (max_size)")
-      }
+    if size > job.max {
+      return Invalid("the answer is {size} bytes, more than the {job.max} allowed (max_size)")
     }
 
     var parts: List[Bytes] = []

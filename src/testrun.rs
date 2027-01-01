@@ -194,6 +194,9 @@ pub fn test_cmd(args: &[String]) {
                 let v: f64 = s.trim_end_matches('%').parse().unwrap_or_else(|_| {
                     crate::mistyped(format!("--min {s}: expected a percentage"))
                 });
+                if !(0.0..=100.0).contains(&v) {
+                    crate::mistyped(format!("--min {s}: a percentage goes from 0 to 100"));
+                }
                 min_cov = Some(v);
                 opts.coverage = true;
             }
@@ -580,7 +583,11 @@ pub fn test_cmd(args: &[String]) {
         risk_box(&flags, red, reset);
     }
     if cases.is_empty() {
+        // A filter with a typing mistake isn't a success: in a script nobody would see it.
         println!("no tests matched");
+        if filter.is_some() {
+            std::process::exit(1);
+        }
     } else if failed == 0 {
         println!("{green}{passed} passed{reset} {dim}({total:.0} ms){reset}");
         if record || known.is_some() {
@@ -830,13 +837,13 @@ fn check_faults(list: &str) {
             None => (part, None),
         };
         if !NAMES.contains(&name) {
-            fail(format!(
+            crate::mistyped(format!(
                 "--faults: unknown fault \"{name}\": the faults are delay, split, reset, refuse, stall, crash, partition, skew, disk, lose and twice (or all)"
             ));
         }
         if let Some(p) = pct {
             if !matches!(p.parse::<u32>(), Ok(0..=100)) {
-                fail(format!(
+                crate::mistyped(format!(
                     "--faults {part}: a fault's percentage is a whole number from 0 to 100, like reset:10"
                 ));
             }

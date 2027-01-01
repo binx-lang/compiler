@@ -1,0 +1,18 @@
+// native
+// A value written inside the SQL of `execute`, as `query` takes it; and a column that
+// can be empty, in a list of plain texts, once the SQL says it isn't.
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table orders (id integer primary key, city text, note text)")
+  let city = "L'Ancienne-Lorette"
+  let note: String? = none
+  print(db.execute("insert into orders (city, note) values ({city}, {note})").affected)
+  print(db.execute("insert into orders (city, note) values ({"Laval"}, {"call first"})").affected)
+  print(db.execute("update orders set note = {"seen"} where city = {"Montreal"}").affected)
+
+  let notes: List[String] = db.query("select note from orders where note is not null")
+  let cities: List[String] = db.query("select city from orders where city is not null order by id")
+  print("{notes.join(", ")} | {cities.join(", ")}")
+}

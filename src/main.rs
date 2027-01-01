@@ -568,7 +568,7 @@ impl Opts {
                 "`--bare-metal` is now `--like-c` (C's rules: no checks, overflow undefined, fixed stacks); \
                  \"bare metal\" will mean running with no operating system",
             ),
-            _ if a.starts_with("--target=") => fail(
+            _ if a.starts_with("--target=") => mistyped(
                 "`--target` is for `binx build`: a program built for another system can't run here",
             ),
             _ if a.starts_with("--sanitize=") => {
@@ -577,7 +577,7 @@ impl Opts {
             _ if a.starts_with("--profile=") => {
                 let name = &a["--profile=".len()..];
                 self.profile = Some(pkg::profile_name(name).unwrap_or_else(|| {
-                    fail(format!(
+                    mistyped(format!(
                         "there is no profile `{name}`: the profiles are {}",
                         pkg::profile_list()
                     ))
@@ -2378,15 +2378,18 @@ fn without_names(
 ) -> Option<(usize, usize, String)> {
     let close = open + text[open..].find('}')?;
     let inside = &text[open + 1..close];
-    if inside.contains("//") || inside.contains("/*") {
-        return without_lines(text, (open + 1, close), gone);
-    }
     // `shop.order` of `import shop.order.{`: a file, or the folder of some.
     let path = text[..open].trim_end().trim_end_matches('.');
     let of_file = |f: &str| {
         path.strip_suffix(f)
             .is_some_and(|before| before.ends_with(['.', ' ', '\t']))
     };
+    if inside.contains("//") || inside.contains("/*") {
+        // (Another name stays, so its file stays imported too.)
+        let apart = |g: &(usize, Option<String>)| g.1.as_deref().is_none_or(of_file);
+        let all = gone.iter().all(apart);
+        return all.then(|| without_lines(text, (open + 1, close), gone))?;
+    }
     let mut at = open + 1;
     let mut kept: Vec<String> = Vec::new();
     let mut file_stays = false;
@@ -2438,7 +2441,7 @@ fn without_lines(
             continue;
         }
         let alone = !code.trim_end_matches(',').contains([',', '/', '*']);
-        if !alone || here[0].1.is_some() || !line.ends_with('\n') {
+        if !alone || !line.ends_with('\n') {
             return None;
         }
         went += 1;
@@ -3096,7 +3099,7 @@ fn sanitizers(list: &str) -> String {
     for name in list.split(',').map(str::trim) {
         match NAMES.iter().position(|n| *n == name) {
             Some(i) => on[i] = true,
-            None => fail(format!(
+            None => mistyped(format!(
                 "there is no sanitizer `{name}`: the sanitizers are address (memory errors), owner (a value touched by the wrong process), thread (data races) and undefined (undefined behavior), as in `--sanitize address,undefined`"
             )),
         }

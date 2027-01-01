@@ -299,6 +299,43 @@ fn the_simulated_network_behaves_as_the_real_one() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Once a write has failed the connection is gone: none after it is taken, as on a real
+/// network. (The simulated one took one more, sometimes.)
+#[test]
+fn nothing_is_taken_after_a_write_that_failed() {
+    let d = temp("late");
+    let src = r#"import net
+import time
+
+fn hang_up(l: net.Listener) {
+  match l.accept() {
+    some(c) -> c.close()
+    none -> {}
+  }
+}
+
+fn main() {
+  let l = net.listen(0) ?? panic("no port")
+  spawn hang_up(l)
+  let c = net.connect("localhost", l.port) ?? panic("no connection")
+  time.sleep(50)
+  var all = ""
+  for _ in 0..8 {
+    all += c.write("x") ? "taken " : "failed "
+    time.sleep(5)
+  }
+  print(all)
+}
+"#;
+    let exe = build(&d, "late", src);
+    for seed in 1..=40 {
+        let o = out(&exe, &[("BINX_SEED", &seed.to_string())]);
+        assert!(!o.contains("failed taken"), "seed {seed}: {o}");
+        assert!(o.contains("failed"), "seed {seed}: {o}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 const TOGETHER: &str = r#"import net
 import time
 

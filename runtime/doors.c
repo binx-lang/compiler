@@ -360,6 +360,19 @@ static Visitor *one_more(Door *d, const uint64_t who[2]) {
     return v;
 }
 
+// The port that the server behind this door listens on, for `binx top`: known before
+// anybody comes.
+void bx_door_at(int64_t door, int64_t h) {
+    Door *d = (Door *)(uintptr_t)door;
+    int64_t fd = bx_fd_hold(h);
+    if (fd >= 0 && !bx_simnet_is(fd)) {
+        pthread_mutex_lock(&d->lock);
+        d->port = port_of(fd);
+        pthread_mutex_unlock(&d->lock);
+    }
+    bx_fd_let();
+}
+
 // Lets the connection `h` in: 0 when its visitor has as many inside as it may.
 int64_t bx_door_in(int64_t door, int64_t h) {
     Door *d = (Door *)(uintptr_t)door;
@@ -372,7 +385,6 @@ int64_t bx_door_in(int64_t door, int64_t h) {
     int counted = d->each > 0 && who_is(fd, d->own_too, who);
     Visitor *v = NULL;
     pthread_mutex_lock(&d->lock);
-    if (!d->highest) d->port = port_of(fd); // the first one
     if (counted && !(v = one_more(d, who))) {
         d->refused++;
         pthread_mutex_unlock(&d->lock);

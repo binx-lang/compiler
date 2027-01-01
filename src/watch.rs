@@ -108,6 +108,15 @@ pub fn asked_to_stop() -> bool {
     STOPPING.load(Ordering::SeqCst)
 }
 
+/// Ends the watch, and the program with it.
+fn leave(child: &mut Option<Child>, out_dir: &Path) -> ! {
+    if let Some(mut c) = child.take() {
+        stop(&mut c);
+    }
+    let _ = fs::remove_dir_all(out_dir);
+    std::process::exit(0);
+}
+
 /// Asks the program to stop, and makes sure it has.
 pub fn stop(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
@@ -196,6 +205,10 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
             .arg(&exe)
             .status()
             .is_ok_and(|s| s.success());
+        // Ctrl+C while it was building: there's no mistake to fix, and nothing to start.
+        if asked_to_stop() {
+            leave(&mut child, &out_dir);
+        }
         if built {
             if let Some(mut c) = child.take() {
                 stop(&mut c);
@@ -225,11 +238,7 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
         let what = loop {
             sleep(POLL);
             if asked_to_stop() {
-                if let Some(mut c) = child.take() {
-                    stop(&mut c);
-                }
-                let _ = fs::remove_dir_all(&out_dir);
-                std::process::exit(0);
+                leave(&mut child, &out_dir);
             }
             if let Some(c) = child.as_mut() {
                 if !ended {

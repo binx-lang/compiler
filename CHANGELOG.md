@@ -12,6 +12,27 @@ Each attack is a test now, and succeeded before.
 - **Asking for a big page again and again, and taking none of it,** kept everybody else from that page while the memory for answers was full ([docs](docs/server-limits.md#web-servers)).
 - **Many connections that each hold a little** could keep all the room for uploads. The visitor who holds the most in all gives some back now.
 
+### Repaired: proxies, forms, SQLite, and the editor
+
+Found by a hunt that compared BinX with PHP, used it behind proxies, and looked at the newest repairs again. Each has a test that failed before.
+
+- **A function inside another keeps a result as it is.** One that could fail itself, and used a `T!` from around it, passed the failure up, or read memory that wasn't its own.
+- **`[check(1), check(2)]` in an `if`, a `match` or `a ? b : c`** keeps each failure in the list, as it does alone.
+- **SQLite compares exact numbers beside a calculation**: `where price * qty > {least}` found nothing, and `price in ({prices})` missed prices kept as text.
+- **`db.insert` gives 0 when no row was added** (`insert or ignore`). It gave the id of an earlier insert.
+- **A SQLite pool has a time limit** ([docs](docs/sqlite.md)): with every connection in use, a request waited for ever. Now it fails after `pool_timeout`, 30 seconds.
+- **A column is found whatever its capitals** (`select id` from a table with `ID`), and `where city is not null` is enough for a `List[String]`.
+- **A proxy with a user and password** signs in, and the password is in no message. `NO_PROXY` takes networks, like `10.0.0.0/8`.
+- **A form whose rows have a gap** (`lines[0]`, `lines[2]`, after one was removed in the page) loses none. Everything after the gap was dropped.
+- **A WebSocket told to go hears why**: "too big" (1009) and the others got lost when more was on its way.
+- **Lengths, statuses and ports are digits only**: `Content-Length: +3` was 3.
+- **A command without time left isn't started.** With `within(0)` it ran now and then.
+- **`diff_in_days` is never below 0** on the night when clocks go back over midnight, and a year `99` is 1999.
+- **The editor answers for the text on the screen** while a line isn't finished, and shows no names of the compiler's own.
+- **`binx upgrade --fix`** also renames a Map's key and a `catch` name, **`binx check --fix`** a name in an import with comments.
+- **What's typed wrong ends with status 2** in every command, and `binx test --filter` that finds no test with 1.
+- Ctrl+C while `run --watch` builds ends it, and `binx top` knows a server's port before its first visitor.
+
 ### Repaired: speaking HTTP with other programs
 
 Found by a hunt with curl, Go, Node, Python and `ab` on the other side. Each has a test that failed before.

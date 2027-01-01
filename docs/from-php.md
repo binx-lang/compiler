@@ -376,13 +376,13 @@ fn main() -> ! {
 | `$shop->price(...)`, a method given to a function | `shop.price` |
 | `sort($cities)`, `usort(...)` | `cities.sort()`, `orders.sort_by(fn(o) => o.total)`, on a `var` |
 | `in_array("Laval", $cities)` | `cities.contains("Laval")` |
-| `array_slice($xs, 0, 3)`, `array_pop($xs)` | `xs.slice(0, 3)`, `xs.pop()` |
+| `array_slice($xs, 0, 3)`, `array_pop($xs)` | `xs.slice(0, 3)` (the list must have 3: a place past its end stops the program), `xs.pop()` |
 | `array_search`, `array_merge`, `array_reverse` | `xs.find(x)` (an `Int?`), `xs.append(more)`, `xs.reverse()`; the last two change `xs`, a `var` |
 | `array_map`, `array_filter`, `$c->map(...)->filter(...)` | `orders.map(fn(o) => o.city)`, `orders.filter(fn(o) => o.cents > 800)`, one after the other too |
 | `foreach ($xs as $i => $x)` | `for i, x in xs { ... }` |
 | `foreach ($ages as $name => $age)` | `for name, age in ages { ... }` |
 | `str_repeat("-", 20)`, `str_pad($n, 6, "0", STR_PAD_LEFT)` | `"-".repeat(20)`, `"{n}".pad_left(6, "0")` |
-| `number_format($x, 2)` | `x.fixed(2)` for a `Float`, `price.round(2)` for a `Decimal` (no thousands separator) |
+| `number_format($x, 2)` | `price.round(2)` for a `Decimal`, which is what money goes in; `x.fixed(2)` for a `Float`, where 1.005 is a little less than it looks and gives 1.00 (no thousands separator) |
 | `abs($n)`, `min($a, $b)` on whole numbers | `n < 0 ? -n : n`, `a < b ? a : b` |
 | `date("Y-m-d")`, `date("Y-m-d H:i:s")` | `time.now().format("YYYY-MM-DD")`, `.format("YYYY-MM-DD HH:mm:ss")` |
 | `random_int(1, 6)` | `math.random_int(1, 6)`, both ends included; for secrets, `crypto` |

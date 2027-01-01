@@ -42,11 +42,39 @@ fn what_is_typed_wrong_ends_with_2() {
         (&["top", "--process", "x"], "--process"),
         (&["build", "--fast"], "--fast"),
         (&["build", "--fast", "x.bx"], "--fast"),
+        (&["build", "--sanitize", "bogus", "x.bx"], "bogus"),
+        (&["run", "--profile", "bogus", "x.bx"], "bogus"),
+        (&["run", "--target", "linux-arm64", "x.bx"], "--target"),
+        (&["test", "--min", "101"], "from 0 to 100"),
+        (&["test", "--seeds", "2", "--faults", "bogus"], "bogus"),
+        (
+            &["test", "--seeds", "2", "--faults", "reset:101"],
+            "reset:101",
+        ),
+        (&["explain"], "binx explain"),
+        (&["repl", "x"], "takes nothing"),
     ] {
         let o = binx(&d, args, &[]);
         assert_eq!(o.status.code(), Some(2), "{args:?}: {}", said(&o));
         assert!(said(&o).contains(word), "{args:?}: {}", said(&o));
     }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A name that no test has: a script that ran none of them went on as if all had passed.
+#[test]
+fn a_filter_without_tests_is_not_a_success() {
+    let d = temp("nofilter");
+    fs::write(
+        d.join("a_test.bx"),
+        "fn test_taxes() {\n  assert(true)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["test", "--filter", "taxs"], &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    assert!(said(&o).contains("no tests matched"), "{}", said(&o));
+    let o = binx(&d, &["test", "--filter", "taxes"], &[]);
+    assert_eq!(o.status.code(), Some(0), "{}", said(&o));
     let _ = fs::remove_dir_all(&d);
 }
 

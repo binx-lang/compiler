@@ -21,8 +21,9 @@ const LIMIT: Duration = Duration::from_secs(10);
 struct Session {
     /// Top-level declarations, as typed.
     items: Vec<String>,
-    /// The statements of `main`: as typed, and as the program has them.
-    body: Vec<(String, String)>,
+    /// The statements of `main`. (A value that was only looked at is `let _ = ...`, as
+    /// a file needs it.)
+    body: Vec<String>,
     /// What the session printed so far (stdout), to show only what's new.
     shown: String,
 }
@@ -62,7 +63,7 @@ impl Session {
         }
         s.push_str("\nfn main() -> ! {\n");
         // As typed: a text that goes on over several lines keeps its spaces.
-        let body = self.body.iter().map(|(_, code)| code.as_str());
+        let body = self.body.iter().map(String::as_str);
         for b in body.chain(extra_body) {
             s.push_str(b);
             s.push('\n');
@@ -238,7 +239,7 @@ fn eval(s: &mut Session, input: &str) -> String {
         if input.contains('(') {
             let code = format!("let _ = {input}");
             if let Outcome::Ran { out, code: 0, .. } = run_source(&s.source(None, Some(&code))) {
-                s.body.push((input.to_string(), code));
+                s.body.push(code);
                 s.shown = out;
             }
         }
@@ -253,7 +254,7 @@ fn eval(s: &mut Session, input: &str) -> String {
                 // A run-time error: the line is left out.
                 return shown + &err;
             }
-            s.body.push((input.to_string(), input.to_string()));
+            s.body.push(input.to_string());
             s.shown = out;
             shown + &err
         }
@@ -287,15 +288,15 @@ fn unwrap_probe(err: &str, probe: &str, input: &str) -> String {
     out
 }
 
-/// What the session is, as you typed it.
+/// What the session is, ready for a file.
 fn show(s: &Session) -> String {
     let mut out = String::new();
     for i in &s.items {
         out.push_str(i);
         out.push('\n');
     }
-    for (typed, _) in &s.body {
-        out.push_str(typed);
+    for line in &s.body {
+        out.push_str(line);
         out.push('\n');
     }
     if out.is_empty() {
@@ -322,7 +323,7 @@ An unfinished line (an open `{`, `(` or `[`) continues on the next one.
 
 pub fn run(args: &[String]) {
     if let Some(a) = args.first() {
-        crate::fail(format!("`binx repl` takes nothing, not `{a}`"));
+        crate::mistyped(format!("`binx repl` takes nothing, not `{a}`"));
     }
     let tty = std::io::stdin().is_terminal();
     if tty {
@@ -438,7 +439,7 @@ mod tests {
         // An error over two lines shows the line as typed.
         let e = eval(&mut s, "[1][\n5]");
         assert!(!e.contains(KEPT) && e.contains("out of bounds"), "{e}");
-        assert!(show(&s).contains("\nxs.pop()\n"), "{}", show(&s));
+        assert!(show(&s).contains("\nlet _ = xs.pop()\n"), "{}", show(&s));
     }
 
     #[test]

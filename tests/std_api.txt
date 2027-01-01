@@ -3,6 +3,7 @@ fn base64.decode(text: String) -> Bytes?
 fn base64.url_encode(data: Bytes) -> String
 fn base64.url_decode(text: String) -> Bytes?
 let command.OUTPUT_LIMIT
+let command.NO_TIME
 let command.LEFT_BEHIND
 type command.Command
   command.Command.program: String
@@ -457,6 +458,7 @@ type http.Upgraded
 fn http.Upgraded.read(self, ms: Int) -> Bytes?!
 fn http.Upgraded.write(self, data: Bytes, ms: Int) -> Bool!
 fn http.Upgraded.close(self)
+fn http.Upgraded.finish(self)
 fn http.upgrade(protocol: String, run: fn(Upgraded)) -> Response
 type http.Stream
   http.Stream.conn: Int
@@ -975,6 +977,7 @@ type sqlite.Config
   sqlite.Config.flags: Int
   sqlite.Config.memory: Bool
   sqlite.Config.busy_timeout: Int
+  sqlite.Config.pool_timeout: Int
   sqlite.Config.foreign_keys: Bool
   sqlite.Config.journal_mode: String
   sqlite.Config.synchronous: String
@@ -1081,13 +1084,15 @@ fn sqlite.Block.columns_of(self) -> List[String]
 fn sqlite.time_text(t: time.Time) -> String
 fn sqlite.pool(path: String, size: Int) -> Conn!
 enum sqlite.Ask
-  sqlite.Ask.Take(reply: Channel[Conn!], who: Process)
+  sqlite.Ask.Take(reply: Channel[Conn!], who: Process, ticket: Int)
+  sqlite.Ask.Leave(ticket: Int)
   sqlite.Ask.Give(id: Int, healthy: Bool)
   sqlite.Ask.Lost(id: Int)
   sqlite.Ask.Shut
 type sqlite.Waiter
   sqlite.Waiter.reply: Channel[Conn!]
   sqlite.Waiter.who: Process
+  sqlite.Waiter.ticket: Int
 fn testing.selected() -> Int
 fn testing.no_test()
 fn testing.failed(e: Error)
@@ -1379,6 +1384,7 @@ type websocket.Options
   websocket.Options.max_message: Int = 1_048_576
   websocket.Options.ping_every: Int = 30_000
   websocket.Options.write_within: Int = 10_000
+  websocket.Options.behind: Int = 262_144
   websocket.Options.compress: Bool = false
   websocket.Options.together: Bool = true
   websocket.Options.protocols: List[String] = []

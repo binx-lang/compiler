@@ -380,6 +380,7 @@ type Conn {
   // One statement with its values: its rows, what it changed, the rowid
   // it inserted.
   @sql(sql)
+  @values(values, sqlite, execute)
   fn execute(self, sql: String, values: List[Value]) -> Outcome! {
     let ran = self.ran(sql, values)?
     Outcome(ran.rows(), ran.affected, ran.insert_id)

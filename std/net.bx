@@ -49,6 +49,7 @@ extern fn bx_udp_room(fd: Int, bytes: Int) -> Int
 extern fn bx_udp_broadcast(fd: Int) -> Bool
 extern fn bx_os_take_error() -> String
 extern fn bx_door_new(most: Int, each: Int, patience: Int, own_too: Bool, slowest: Int) -> Int
+extern fn bx_door_at(door: Int, fd: Int)
 extern fn bx_door_full(door: Int) -> Bool
 extern fn bx_door_in(door: Int, fd: Int) -> Bool
 extern fn bx_door_shut(door: Int)
@@ -165,6 +166,7 @@ type Listener {
   fn serve(self, answer: fn(Conn), limits: Limits) -> ! {
     checked(limits)
     let door = bx_door_new(limits.connections, limits.per_visitor, limits.silence * 1000, limits.private_addresses, limits.slowest)
+    bx_door_at(door, self.fd)
     spawn watch(door, bx_proc_self())
     while true {
       // Every place is taken: who comes now waits outside.

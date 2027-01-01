@@ -157,7 +157,7 @@ fn explain(args: &[String], out: &mut String) {
     }
     let query = query.trim().trim_start_matches("error:").trim();
     if query.is_empty() {
-        fail("`binx explain` needs an error message, or part of one: binx explain \"a closure can't change\" (`binx explain --list` lists them all)");
+        crate::mistyped("`binx explain` needs an error message, or part of one: binx explain \"a closure can't change\" (`binx explain --list` lists them all)");
     }
     let mut scored: Vec<(usize, &Entry)> = all
         .iter()

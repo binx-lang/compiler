@@ -585,6 +585,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
             s->late_write = 1;
             return len;
         }
+        s->late_write = 1; // one that failed is never followed by one that's taken
         return -1;
     }
     int64_t peer = s->peer;
