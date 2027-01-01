@@ -190,11 +190,11 @@ type Limits {
 //
 // A number below 0 changes nothing: a mistake never takes a limit away.
 fn set_limits(l: Limits) {
-  bx_http_set_limit(HEAD, l.head * 1000)
-  bx_http_set_limit(BODY, l.body * 1000)
-  bx_http_set_limit(IDLE, l.idle * 1000)
-  bx_http_set_limit(SEND, l.send * 1000)
-  bx_http_set_limit(CLOSING, l.closing * 1000)
+  bx_http_set_limit(HEAD, time.ms_of(l.head))
+  bx_http_set_limit(BODY, time.ms_of(l.body))
+  bx_http_set_limit(IDLE, time.ms_of(l.idle))
+  bx_http_set_limit(SEND, time.ms_of(l.send))
+  bx_http_set_limit(CLOSING, time.ms_of(l.closing))
   bx_http_set_slowest(l.slowest)
   let _ = bx_http_most(0, l.max_body)
   let _ = bx_http_most(1, l.max_fields)
@@ -2352,7 +2352,7 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
     Graceful(s) -> s
     Immediate -> 0
   }
-  let deadline = time.now_ms() + seconds * 1000
+  let deadline = time.end_of(time.ms_of(seconds))
   while bx_http_busy_count() > 0 and time.now_ms() < deadline {
     time.sleep(10)
   }
@@ -2538,7 +2538,7 @@ private fn wants_continue(head: String, version: String) -> Bool {
 // 16 MB, so nobody keeps a connection busy this way.
 private fn hear_out(sock: Int) {
   let ms = bx_http_closing(sock)
-  let until = time.now_ms() + ms
+  let until = time.end_of(ms)
   var dropped = 0
   while dropped < 16_777_216 {
     let left = until - time.now_ms()
@@ -3471,7 +3471,7 @@ type Pending {
     if not self.may_ask(u) {
       return Forbidden("{origin_of(url)} isn't allowed: binx.json's \"strict_network\" doesn't list it")
     }
-    let deadline = time.now_ms() + self.timeout_ms
+    let deadline = time.end_of(self.timeout_ms)
     let link = self.dial(u, "", true)?
     let head = request_bytes("GET", u, set_header(with_trace(self.headers), "Upgrade", protocol), "".to_bytes(), false, "", false).to_string() ?? ""
     let asked = head.slice(0, head.len() - 2) + "Connection: Upgrade\r\n\r\n"
@@ -3517,7 +3517,7 @@ type Pending {
   private fn dial(self, u: Url, key: String, tunnel: Bool) -> Link! {
     let proxy = self.proxy(u)
     let ms = if self.connect_ms < self.timeout_ms { self.connect_ms } else { self.timeout_ms }
-    let deadline = time.now_ms() + ms
+    let deadline = time.end_of(ms)
     if self.socket != "" {
       if self.security.public_only {
         return Forbidden("public_only allows only servers of the internet, and {self.socket} is on this computer")
@@ -3588,7 +3588,7 @@ type Pending {
 
   private fn exchange(self, method: String, u: Url, headers: Map[String, String], body: Bytes) -> Response! {
     let key = u.pool_key(self.security) + (self.socket == "" ? "" : "|unix:{self.socket}|")
-    let deadline = time.now_ms() + self.timeout_ms
+    let deadline = time.end_of(self.timeout_ms)
     // A kept connection may close at the very moment the request goes out.
     // The server may have received it, and done what it asks, all the same:
     // it goes again, once and on a new connection, only when doing it twice
@@ -4657,7 +4657,7 @@ type Link {
   // The next bytes of a body. One that goes elsewhere may take any time, as
   // long as the server isn't silent for `quiet_ms`.
   private fn more_of(self, job: Reading) -> Bytes?! {
-    self.more(if job.quiet_ms > 0 { time.now_ms() + job.quiet_ms } else { job.deadline })
+    self.more(if job.quiet_ms > 0 { time.end_of(job.quiet_ms) } else { job.deadline })
   }
 
   // The same, when the answer can't be over.

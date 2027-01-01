@@ -1,0 +1,100 @@
+// native
+// The largest Int as a wait means "no limit". With the time now added it didn't fit, and
+// the process that asked stopped with "integer overflow": a request, a TLS connection, a
+// WebSocket, and a server on the day it was asked to stop, before its last work was done.
+
+import command
+import http
+import net
+import os
+import process
+import time
+import tls
+import websocket
+
+let FAR = 9_223_372_036_854_775_807
+
+fn told(r: http.Response!) -> String {
+  match r {
+    ok(a) -> a.body
+    err(e) -> e.message
+  }
+}
+
+fn tried(name: String, f: fn() -> String) {
+  let c: Channel[String] = channel(1)
+  let p = spawn run(f, c)
+  match p.wait() {
+    Crashed(why) -> print("{name}: crashed, {why}")
+    _ -> print("{name}: {c.receive() ?? "nothing"}")
+  }
+}
+
+fn run(f: fn() -> String, c: Channel[String]) {
+  c.send(f())
+}
+
+fn page(req: http.Request) -> http.Response {
+  if req.path == "/talk" {
+    return websocket.accept_with(req, websocket.Options(write_within: FAR), fn(ws) -> ! {
+      let _ = ws.send("hello")
+    })
+  }
+  http.text("hello")
+}
+
+// Lets each client be silent for as many seconds as it asks for.
+fn patient(port: Int) {
+  let l = net.listen(port) ?? panic("no port")
+  l.serve(fn(c) {
+    let asked = (c.read() ?? "").to_int() ?? 1
+    c.write("{c.allow_silence(asked)}")
+  }, net.Limits(silence: FAR)) catch e { panic(e.message) }
+}
+
+fn books(port: Int, ended: Channel[String]) {
+  http.set_limits(http.Limits(head: FAR, body: FAR, idle: FAR, send: FAR, closing: FAR))
+  http.serve_at("127.0.0.1", port, page, http.Graceful(FAR)) catch e {
+    print(e.message)
+  }
+  ended.send("the books are closed")
+}
+
+fn main() {
+  let port = 28482
+  let quiet = 28483
+  spawn patient(quiet)
+  let ended: Channel[String] = channel(1)
+  spawn books(port, ended)
+  while (net.connect("127.0.0.1", port) catch _ { net.Conn(-1) }).fd < 0 or (net.connect("127.0.0.1", quiet) catch _ { net.Conn(-1) }).fd < 0 {
+    time.sleep(20)
+  }
+  let url = "http://127.0.0.1:{port}"
+  for far in [FAR, 9_000_000_000_000_000_000, 100_000_000_000_000] {
+    print(far)
+    tried("timeout", fn() => told(http.timeout(far).get(url)))
+    tried("both", fn() => told(http.timeout(far).connect_timeout(far).get(url)))
+    tried("silence", fn() {
+      let c = net.connect("127.0.0.1", quiet) catch e { return e.message }
+      c.write("{far}")
+      let said = c.read() ?? "closed"
+      c.close()
+      said
+    })
+    tried("tls", fn() {
+      // (It's no TLS server: what counts is that the process goes on.)
+      let _ = tls.connect_using("127.0.0.1", quiet, tls.client(), far) catch _ { return "refused" }
+      "connected"
+    })
+  }
+  tried("websocket", fn() {
+    let ws = websocket.connect("ws://127.0.0.1:{port}/talk") catch e { return e.message }
+    match ws.receive_text() {
+      ok(some(t)) -> t
+      ok(none) -> "closed"
+      err(e) -> e.message
+    }
+  })
+  let _ = command.new("/bin/kill").arg("-TERM").arg("{os.pid()}").run() catch e { panic(e.message) }
+  print(ended.receive() ?? "nothing")
+}

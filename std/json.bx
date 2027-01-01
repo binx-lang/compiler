@@ -497,8 +497,6 @@ private fn place_of(shape: Bytes, from: Int, name: String) -> Int {
   -1
 }
 
-// A name can be empty, and "" is the whole text's own place. (Further in, the
-// dot before it already says that there is a name.)
 // A field's name as it is, `caf\u00e9` read. One that would break a line or a
 // terminal stays as it was written: it goes into messages and logs.
 private fn name_read(written: String) -> String {
@@ -515,6 +513,8 @@ private fn name_read(written: String) -> String {
   name
 }
 
+// A name can be empty, and "" is the whole text's own place. (Further in, the
+// dot before it already says that there is a name.)
 private fn shown(before: String, name: String) -> String {
   before == "" and name == "" ? "\"\"" : name
 }

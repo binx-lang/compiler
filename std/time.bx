@@ -966,6 +966,20 @@ fn now_ns() -> Int {
   bx_time_now_ns()
 }
 
+// The longest wait that is counted, about two hundred years: with the time now added,
+// it still fits an Int, in nanoseconds too.
+let LONGEST = 6_000_000_000_000
+
+// For the standard library: when a wait of `ms` that begins now is over, and a number of
+// seconds in milliseconds. However long, they never stop the process that waits.
+fn end_of(ms: Int) -> Int {
+  bx_time_now_ms() + (ms > LONGEST ? LONGEST : ms)
+}
+
+fn ms_of(seconds: Int) -> Int {
+  seconds > LONGEST / 1000 ? LONGEST : seconds * 1000
+}
+
 // Pauses the calling process for `ms` milliseconds.
 fn sleep(ms: Int) {
   // No further than an Int can say: a sleep that long never ends anyway.

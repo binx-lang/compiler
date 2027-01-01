@@ -6544,6 +6544,58 @@ error: `env.load()` can fail, and nothing here handles that
   = help: simplest: change `fn main() {` to `fn main() -> ! {` and write `env.load()?`; or handle it here: `env.load() catch e { print(e.message) }`
 ```
 
+### `c.receive()` may give a failure (Int!?), and nothing looks at it
+
+```binx
+// (Of a list and a Map too: `xs.pop()`, `m.remove(k)`.)
+fn load(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("no")
+  }
+  n
+}
+
+fn main() {
+  let c: Channel[Int!] = channel(1)
+  c.send(load(-1))
+  c.receive()
+}
+```
+
+```text
+error: `c.receive()` may give a failure (Int!?), and nothing looks at it
+  --> app.bx:12:3
+   |
+12 |   c.receive()
+   |   ^^^^^^^^^^^
+   = help: keep it and look at it: `match c.receive() {` with `some(r) -> ...` and `none -> ...`; to ignore it on purpose, write `let _ = c.receive()`
+```
+
+### `m.pop()` may give a failure (Int!?), and nothing looks at it
+
+```binx
+fn load(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("no")
+  }
+  n
+}
+
+fn main() {
+  var m = [load(1)]
+  m.pop()
+}
+```
+
+```text
+error: `m.pop()` may give a failure (Int!?), and nothing looks at it
+  --> app.bx:10:3
+   |
+10 |   m.pop()
+   |   ^^^^^^^
+   = help: keep it and look at it: `match m.pop() {` with `some(r) -> ...` and `none -> ...`; to ignore it on purpose, write `let _ = m.pop()`
+```
+
 ## generics
 
 ### `f` would need copies for ever longer types, without end (in `f[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[List[Int]]]]]]]]]]]]]]]]]]]]]]]`)

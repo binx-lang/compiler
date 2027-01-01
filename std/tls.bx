@@ -168,7 +168,7 @@ type Conn {
   // false for any other, and for a number below 0, which changes nothing.
   @ignorable
   fn allow_silence(self, seconds: Int) -> Bool {
-    seconds >= 0 and bx_ssl_patience(self.session, seconds * 1000)
+    seconds >= 0 and bx_ssl_patience(self.session, time.ms_of(seconds))
   }
 
   // The IP address at the other end, "" when the connection is gone.
@@ -598,7 +598,7 @@ fn client() -> Client {
   failure, not a wait forever.
 */
 fn connect_using(host: String, port: Int, c: Client, ms: Int) -> Conn! {
-  let deadline = time.now_ms() + ms
+  let deadline = time.end_of(ms)
   let config = c.configure()?
   let found: net.Conn! = if c.public_only { net.connect_public(host, port, ms) } else { net.connect_within(host, port, ms) }
   let tcp = found catch e {

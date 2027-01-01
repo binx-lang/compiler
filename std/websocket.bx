@@ -324,7 +324,7 @@ type Socket {
     if bx_ws_mark(id, READING, 1) != 0 {
       return
     }
-    let until = time.now_ms() + self.settings.write_within
+    let until = time.end_of(self.settings.write_within)
     while true {
       let kind = bx_ws_next(id)
       if kind == CLOSE or kind < 0 {

@@ -1230,6 +1230,9 @@ fn time.RuleDay.rule_local(self, year: Int) -> Int
 fn time.now() -> Time
 fn time.now_ms() -> Int
 fn time.now_ns() -> Int
+let time.LONGEST
+fn time.end_of(ms: Int) -> Int
+fn time.ms_of(seconds: Int) -> Int
 fn time.sleep(ms: Int)
 fn time.moment(ns: Int, like: Time) -> Time
 fn time.utc_moment(ns: Int) -> Time

@@ -6362,6 +6362,21 @@ impl Checker {
         {
             return;
         }
+        // `jobs.receive()` of a `Channel[Int!]`, `m.pop()`: what comes may be
+        // a failure, which nobody would hear of.
+        if matches!(t, Type::Opt(x) if self.result_of(x).is_some()) {
+            let call = call_text(e);
+            self.nowhere.push(
+                Diag::new(
+                    format!("`{call}` may give a failure ({}), and nothing looks at it", self.tn(t)),
+                    e.span,
+                )
+                .help(format!(
+                    "keep it and look at it: `match {call} {{` with `some(r) -> ...` and `none -> ...`; to ignore it on purpose, write `let _ = {call}`"
+                )),
+            );
+            return;
+        }
         let fine = match &self.callees[e.id] {
             // Removing, or waiting for a message, is something done.
             Some(Callee::MapRemove | Callee::ChanRecv) => true,
