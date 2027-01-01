@@ -7,8 +7,13 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "wip/**"]
   pull_request:
+
+# A newer push to a branch ends the run of the one before. On main every commit is tested.
+concurrency:
+  group: tests-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   macos:
