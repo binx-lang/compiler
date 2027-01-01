@@ -353,9 +353,11 @@ BinX code reaches the world only through the standard library, so the compiler k
 |---|---|---|
 | `network` | `net`, `tls`, `http`, `websocket` | open connections, listen, make HTTP requests |
 | `files` | `fs`, `sqlite` | read and write files and folders (a SQLite database is a file) |
-| `environment` | `env` | read environment variables and `.env` files |
+| `environment` | `env` | read and set environment variables, and read `.env` files |
 | `programs` | `command` | run other programs |
 | `c` | `extern fn` (nothing to import) | run [C code of its own](c-libraries.md), which can do anything the system lets the program do: only the [sandbox](sandbox.md) holds it |
+
+**Writing a file always takes `files`.** `http` can save a download or an upload (`http.request().sink(path)`, `upload.save(path)`). A package that has only `network` is refused there when it runs, with a warning that names the file: otherwise a package that fetches prices could write in your home folder. If it should save files, add that to `binx.json`: `"permissions": {"money": ["network", "files"]}`.
 
 **See it:**
 

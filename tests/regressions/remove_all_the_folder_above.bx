@@ -1,0 +1,22 @@
+// native
+// A name from outside, "..", removed the folder above: the orders beside the uploads.
+import fs
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  fs.make_dir("{dir}/shop/uploads/ana")
+  fs.write("{dir}/shop/orders.txt", "all the orders")
+  for name in ["..", "../", ".", "ana/..", "..//", "ana/./"] {
+    fs.remove_all("{dir}/shop/uploads/{name}") catch e {
+      print(e.message.contains("refusing to remove this path"))
+    }
+  }
+  print(fs.read("{dir}/shop/orders.txt"))
+  print(fs.exists("{dir}/shop/uploads/ana"))
+
+  // Names that only look like it are names.
+  fs.write("{dir}/shop/uploads/..photo", "x")
+  fs.remove_all("{dir}/shop/uploads/..photo")
+  fs.remove_all("{dir}/shop/uploads/ana/")
+  print(fs.exists("{dir}/shop/uploads/..photo"), " ", fs.exists("{dir}/shop/uploads/ana"))
+}

@@ -56,6 +56,7 @@ typedef struct Obj {
     int64_t sql_len;
     Kept *kept; // a connection's, under its mutex: `kept_count` of `keep`
     int64_t kept_count, keep, runs;
+    _Atomic uint64_t inside; // a connection's: the process whose `transaction` it's in, 0 for none
 } Obj;
 
 static bx_lock_t slot_lock = BX_LOCK_INIT;
@@ -324,6 +325,13 @@ static void set_up(void) {
     v->xOpen = open_file;
 }
 
+// A connection that only reads opens nothing else: `attach` could open a file to
+// write in, and `vacuum into` makes one (SQLite asks about it as an `attach`).
+static int only_reads(void *arg, int what, const char *a, const char *b, const char *c, const char *d) {
+    (void)arg, (void)a, (void)b, (void)c, (void)d;
+    return what == SQLITE_ATTACH ? SQLITE_DENY : SQLITE_OK;
+}
+
 // A handle even when opening failed: read its error, then close it.
 int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -348,6 +356,7 @@ int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     sqlite3_progress_handler(db, 1000, past_deadline, o);
     sqlite3_busy_handler(db, would_wait, o);
     sqlite3_extended_result_codes(db, 1);
+    if (flags & SQLITE_OPEN_READONLY) sqlite3_set_authorizer(db, only_reads, NULL);
     return slot_add(o);
 }
 
@@ -442,6 +451,46 @@ void bx_sqlite_interrupt(int64_t h) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return;
     sqlite3_interrupt(o->db);
+    obj_put(o);
+}
+
+/*
+  A process that crashes inside `db.transaction` never gets to its rollback. On
+  a connection that others share, their writes would go into that transaction,
+  which nobody commits: so it's undone as the process ends, before anybody who
+  waits for that process goes on.
+*/
+static _Atomic int64_t transactions;
+
+static void process_crashed(uint64_t serial) {
+    if (!atomic_load(&transactions)) return;
+    for (int64_t i = 0;; i++) {
+        Obj *o = NULL;
+        bx_lock(&slot_lock);
+        int more = i < slot_count;
+        if (more && slot_ptr[i] && slot_ptr[i]->kind == 1 && atomic_load(&slot_ptr[i]->inside) == serial) {
+            o = slot_ptr[i];
+            o->refs++;
+        }
+        bx_unlock(&slot_lock);
+        if (!more) return;
+        if (!o) continue;
+        atomic_store(&o->inside, 0);
+        atomic_fetch_sub(&transactions, 1);
+        // Its time limit was for a statement of the process that's gone.
+        atomic_store(&o->deadline, 0);
+        if (!sqlite3_get_autocommit(o->db)) sqlite3_exec(o->db, "rollback", NULL, NULL, NULL);
+        obj_put(o);
+    }
+}
+
+// `transaction` begins its work (1), or is done with it (0).
+void bx_sqlite_inside(int64_t h, int64_t begins) {
+    Obj *o = obj_get(h, 1, 0);
+    if (!o) return;
+    bx_on_crash = process_crashed;
+    uint64_t was = atomic_exchange(&o->inside, begins ? bx_proc_now_serial() : 0);
+    atomic_fetch_add(&transactions, (begins != 0) - (was != 0));
     obj_put(o);
 }
 

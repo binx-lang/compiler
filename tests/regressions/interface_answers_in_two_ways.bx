@@ -1,0 +1,102 @@
+// One type's `var fn` gives an `Int?`, another's an `Int?!` or an `Int!`: the answer of
+// one was read as the other's. It crashed, printed garbage, took no arm of the `match`,
+// or stopped the compiler.
+interface Reader {
+  fn name(self) -> String
+
+  var fn read(self) -> Int?! {
+    7
+  }
+
+  var fn part(self) -> Float!
+
+  var fn more(self) -> Bool?! {
+    none
+  }
+}
+
+type Plain implements Reader {
+  n: Int = 0
+
+  fn name(self) -> String {
+    "plain"
+  }
+
+  var fn part(self) -> Float! {
+    self.n += 1
+    if self.n > 1 {
+      return Unavailable("closed")
+    }
+    0.5
+  }
+}
+
+type Own implements Reader {
+  n: Int = 0
+
+  fn name(self) -> String {
+    "own"
+  }
+
+  var fn read(self) -> Int? {
+    self.n += 1
+    self.n > 1 ? none : self.n
+  }
+
+  var fn part(self) -> Float {
+    2.5
+  }
+
+  var fn more(self) -> Bool? {
+    true
+  }
+}
+
+type Third implements Reader {
+  n: Int = 0
+
+  fn name(self) -> String {
+    "third"
+  }
+
+  var fn read(self) -> Int?! {
+    self.n += 1
+    if self.n == 2 {
+      return NotFound("no more")
+    }
+    self.n
+  }
+
+  var fn part(self) -> Float! {
+    0.25
+  }
+
+  var fn more(self) -> Bool? {
+    false
+  }
+}
+
+fn show(c: Reader, got: Int?!) {
+  match got {
+    ok(some(n)) -> print("{c.name()} {n}")
+    ok(none) -> print("{c.name()} none")
+    err(e) -> print("{c.name()} {e.message}")
+  }
+}
+
+fn main() {
+  let all: List[Reader] = [Plain(), Own(), Third(), Own(), Plain()]
+  for one in all {
+    var c = one
+    for _ in 0..2 {
+      let got: Int?! = c.read()
+      show(c, got)
+      let part = c.part() catch e {
+        print(e.message)
+        -1.0
+      }
+      let more = (c.more() catch _ { none }) ?? false
+      print(part, " ", more)
+    }
+  }
+}

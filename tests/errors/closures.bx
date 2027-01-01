@@ -122,3 +122,34 @@ fn main() {
   let greet = fn(name: String) => { print(name) }
   greet("Laval")
 }
+
+// case: a closure can't change `a`: it works on its own copy, made when the closure was created
+type Count {
+  n: Int
+
+  var fn add(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  var a = Count(1)
+  let more = fn() { a.add() }
+  more()
+  a.add()
+  print(a.n)
+}
+
+// case: `rule.test` has 8 parameters: that's one too many to call it where it's kept
+type Rule {
+  test: fn(Int, Int, Int, Int, Int, Int, Int, Int) -> Int
+}
+
+fn sum(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+  a + b + c + d + e + f + g + h
+}
+
+fn main() {
+  let rule = Rule(sum)
+  print(rule.test(1, 2, 3, 4, 5, 6, 7, 8))
+}

@@ -30,6 +30,7 @@ extern fn bx_sqlite_deadline(h: Int, ms: Int)
 extern fn bx_sqlite_timed_out(h: Int) -> Bool
 extern fn bx_sqlite_interrupt(h: Int)
 extern fn bx_sqlite_info(h: Int, what: Int) -> Int
+extern fn bx_sqlite_inside(h: Int, begins: Bool)
 extern fn bx_sqlite_backup(from: Int, to: Int) -> Int
 extern fn bx_sqlite_version() -> String
 extern fn bx_sqlite_prepare(h: Int, sql: String) -> Int
@@ -486,9 +487,12 @@ type Conn {
         c.close()
         out
       }
-      Direct(_) -> {
+      Direct(h) -> {
         self.run("begin {how.text()}")
+        // From here to the end, a crash undoes it (runtime/sqlite.c).
+        bx_sqlite_inside(h, true)
         let out: T! = work(self)
+        bx_sqlite_inside(h, false)
         match out {
           err(_) -> self.rollback() catch _ {}
           // A commit can fail (a deferred foreign key, a busy database)

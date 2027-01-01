@@ -515,7 +515,7 @@ error: `+` cannot be used with T and T
   = help: `T` can be any type here: to calculate with it, write `[T: Number]` (Int, Float, Decimal)
 ```
 
-The code of a generic function is checked once, by itself, for every type it accepts. If it compiles, it works with all of them: a mistake inside is shown to the one who wrote it, not to the one who calls it.
+The code of a generic function is checked once, by itself, for every type it accepts. If it compiles, it works with all of them: a mistake inside is shown to the one who wrote it, not to the one who calls it. (One exception: with an optional for `T`, like `Int?`, a body that compares a `T` with `==` or keeps it in a Map is refused, as it is for optionals everywhere.)
 
 ### Generic interfaces
 

@@ -1,0 +1,50 @@
+// native
+// A process that crashed inside `transaction`, on a connection that others share,
+// left it open: what they wrote afterwards was never saved.
+import fs
+import process
+import sqlite
+import time
+
+fn pay(db: sqlite.Conn, at: Int) {
+  db.transaction(fn(tx) -> ! {
+    let _ = tx.insert("insert into paid values ({"half of it"})")
+    let xs = [1]
+    if xs[at] == 1 {
+      return error("no")
+    }
+  }) catch _ {}
+}
+
+fn slow(db: sqlite.Conn, ready: Channel[Bool]) {
+  db.transaction(fn(tx) -> ! {
+    let _ = tx.insert("insert into paid values ({"never"})")
+    ready.send(true)
+    time.sleep(60_000)
+  }) catch _ {}
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  let db = sqlite.open("{dir}/a.db")
+  db.run("create table paid (what text)")
+  for at in [5, 0, 7] {
+    let p = spawn pay(db, at)
+    let _ = p.wait()
+    print(db.in_transaction())
+  }
+  // Stopped from outside, too.
+  let ready: Channel[Bool] = channel()
+  let p = spawn slow(db, ready)
+  let _ = ready.receive()
+  process.stop(p)
+  let _ = p.wait()
+
+  db.exec("insert into paid values ({"a later order"})")
+  db.transaction(fn(tx) -> ! {
+    let _ = tx.insert("insert into paid values ({"another"})")
+  })
+  let again = sqlite.open("{dir}/a.db")
+  let kept: List[String] = again.query("select what from paid")
+  print(kept.join(", "))
+}

@@ -2690,12 +2690,16 @@ int64_t bx_io_broken(void) {
 // ---------------------------------------------------------------- stacks
 
 // Moves the running process to a bigger stack. Returns how far it moved.
+// `need`: how many bytes (0: a loop's back edge), and from bit 48 on, which
+// arguments the function that begins has to let go of (bit i: argument i).
 int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     BxProc *p = w->current;
-    // Asked to stop (process.stop): at a loop's back edge (need 0) every
-    // owned value is in the frame, where the crash path releases it. A
-    // function's entry still has its arguments in registers, so there it
-    // carries on, with the limit kept failing until the next back edge.
+    unsigned owned = (unsigned)((uint64_t)need >> 48);
+    need &= ((int64_t)1 << 48) - 1;
+    // Asked to stop (process.stop, a memory limit): at a loop's back edge
+    // (need 0) every owned value is in the frame, where the crash path
+    // releases it. A function that begins has its arguments in registers, and
+    // no frame yet: they're let go of here, and the newest frame is its caller's.
     int stopping = stop_asked(p);
     if (stopping && need == 0) {
 #if defined(__x86_64__)
@@ -2705,13 +2709,29 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
 #endif
         stop_now();
     }
+    if (stopping) {
+        for (int i = 0; i < 8; i++) {
+            if (!(owned >> i & 1)) continue;
+#if defined(__x86_64__)
+            bx_release((void *)(i < 6 ? w->scratch[i] : w->xregs[i - 6]));
+#else
+            bx_release((void *)w->scratch[i]);
+#endif
+        }
+#if defined(__x86_64__)
+        crash_pc = (uintptr_t)w->xregs[3]; // x10: where the function returns to
+#else
+        crash_pc = (uintptr_t)w->scratch[8];
+#endif
+        stop_now();
+    }
     // Is this a preemption (the monitor's "yield soon")? Then yield after.
     int yield = atomic_exchange_explicit(&w->preempt, 0, memory_order_relaxed) != 0;
     if (sim_tick(1)) yield = 1;
     w->scratch[11] = yield;
     if (sp - need - (yield ? YIELD_ROOM : 0) >= p->stack_lo + RED_ZONE) {
         // The stack is big enough: only the limit was moved.
-        __atomic_store_n(&w->limit, stopping || sim_on ? (int64_t)-1 : (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
+        __atomic_store_n(&w->limit, sim_on ? (int64_t)-1 : (int64_t)(p->stack_lo + RED_ZONE), __ATOMIC_RELAXED);
         return 0;
     }
     need += YIELD_ROOM;
@@ -2734,7 +2754,7 @@ int64_t bx_morestack_c(BxWorker *w, char *sp, uint64_t fp, int64_t need) {
     bx_free(p->stack_lo);
     p->stack_lo = lo;
     p->stack_hi = hi;
-    __atomic_store_n(&w->limit, stopping || sim_on ? (int64_t)-1 : (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
+    __atomic_store_n(&w->limit, sim_on ? (int64_t)-1 : (int64_t)(lo + RED_ZONE), __ATOMIC_RELAXED);
     return delta;
 }
 
@@ -4099,6 +4119,8 @@ static void *worker_loop(void *arg) {
             bx_own_enter(p->serial);
             w->ending = 1;
             group_leave(p);
+            void (*put_right)(uint64_t) = atomic_load_explicit(&bx_on_crash, memory_order_acquire);
+            if (put_right) put_right(p->serial);
             proc_ended(p);
             top_remove(p);
             if (p->cstack) bx_cstack_put(p->cstack);
@@ -5803,6 +5825,9 @@ void *bx_proc_restart(void *p) {
 // A process ended: tell whoever holds its Process handle, and why.
 static void names_forget(BxChan *h);
 static bx_lock_t names_lock; // see "names" below
+
+// What else has to be put right when a process crashes (sqlite.c), or NULL.
+void (*_Atomic bx_on_crash)(uint64_t serial);
 
 static void proc_ended(BxProc *p) {
     BxChan *c = proc_done(p);

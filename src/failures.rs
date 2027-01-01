@@ -296,6 +296,10 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
                 })
             })
             .collect();
+        // Made for a call like `rule.test(5)` (src/held.rs): nobody wrote it.
+        if crate::held::made(&f.name) {
+            continue;
+        }
         let file = sm.file_line(f.name_span.start).0;
         let _ = i;
         out.push(FnReport {
@@ -331,6 +335,9 @@ fn kind_bit(chk: &Checked, kind: usize) -> Kinds {
 
 /// `find` in its own module, `orders.find` from another.
 fn shown_name(f: &crate::ast::Func, from: &str) -> String {
+    if crate::held::made(&f.name) {
+        return "a function in a value".to_string();
+    }
     if f.module == from || f.module.is_empty() {
         f.name.clone()
     } else {

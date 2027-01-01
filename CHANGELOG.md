@@ -37,6 +37,41 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 - **`wait()` gives up to 16 KB of a panic's message**, always whole letters, and the place (`(at shop.bx:12)`) at its end ([docs](docs/concurrency.md)). It cut at 1,023 bytes, sometimes in the middle of a letter, and lost the place.
 
+### Repaired: what a hunt found with odd but valid programs
+
+Programs that are right, and that the compiler got wrong. Each has a test that failed before.
+
+- **A very small `var fn` with an answer** ([docs](docs/language.md)) could give one variable the value of another, or end the program with a memory error: `var fn peek(self) -> Int { self.n }`.
+- **An interface's `var fn` that gives an `Int?!` or an `Int!`** (or a Float or a Bool), when one of its types gives less, an `Int?` or an `Int` ([docs](docs/generics-and-interfaces.md)): the program crashed, printed a wrong number, took no arm of a `match`, or stopped the compiler.
+- **An interface's function that gives an `Int!` or an `Int?`**, when one type can't fail or takes the interface's own: the program didn't link.
+- **A generic function that puts an item of a `List[Byte]` in a generic type** was refused: `Answer[Int] and Answer[Byte]`.
+- **Numbers and texts in the branches of a calculation** are read as what they're calculated with: `price * (member ? 0.25 : 1)`, `lang == (here ? "fr" : "en")`.
+- **Two messages say what's wrong**: a closure that calls a `var fn` on a variable from around it, and a function with 8 parameters called where it's kept.
+- A function that is started as a process and also called, with its `Int?` answer kept, didn't link.
+
+### Repaired: what a hunt found between the fast build and the safe one
+
+- **A process that only calls itself can be stopped**, and is held to its memory limit. Without a loop on the way, `process.stop` and `process.limit_memory` had no effect until the recursion ended. It stops where a function begins now, and everything it held is let go of.
+- **A loop over a range longer than an `Int` holds** (more than 2^63 turns) lost the overflow check of the sums inside it, and could give a wrong number without a word.
+- **`math.pow` gives the same digits everywhere.** In a function that LLVM compiles, powers of 2, 8, 10 and the like could differ in the last digit.
+- Interpreted, `Crashed(why)` holds the whole message of a panic and its place, also when the message has several lines.
+- The docs say how deep a function that only computes can call itself (about 100,000), and that the sign of a `NaN` is left open.
+
+### Repaired: what a hunt found in the promises of the docs
+
+An agent read the docs, and tried to make BinX break what they promise. Each of these has a test that failed before.
+
+- **A package with only `network`** could write any file, through the HTTP client's `sink(path)` and an upload's `save(path)` ([docs](docs/packages.md#they-hold-while-the-program-runs-too)). Both need `files` too, now. And setting an environment variable asks for `environment`.
+- **A number from a visitor, used as a size,** could end the whole program: `pad_left`, `pad_right`, `repeat` and `List.filled` of more than the computer's memory. Only the process that asked stops.
+- **`fs.remove_all("uploads/..")`** removed the folder above ([docs](docs/stdlib.md)). A path that ends in `.` or `..` is refused.
+- **A process that crashed, or was stopped, inside `transaction`** on a connection that others share left it open, and what they wrote afterwards wasn't saved ([docs](docs/sqlite.md)). It's undone when the process ends.
+- **`attach` on a SQLite database opened only to read** fails with `Forbidden`, as the docs say.
+- **`--critical`** ([docs](docs/critical-mode.md)) didn't see a function that calls itself through a field or a list: `me.go(me)`.
+- **Queries on a table that the program also makes** with `create table if not exists` weren't checked against the migrations at all.
+- **A test with a seed** gives the keys of a shared `Table` in the same order every time.
+- **A quoted value of a `.env`** ended at the first `\"` inside it, without a word. `\"`, `\\`, `\n`, `\r` and `\t` are read now ([docs](docs/stdlib.md)).
+- **Smaller ones:** `binx upgrade --fix` renames a closure's parameters with their uses; `binx explain` says when it only found something close; `binx check --failures` lists no `call$12`; some examples of the docs.
+
 ### Repaired: what two bug hunts found in the sandbox, the network and the runtime
 
 Each of these has a test that attacks it, and failed before.

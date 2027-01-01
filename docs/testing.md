@@ -279,11 +279,11 @@ A benchmark answers "how fast is this?". Write a function named `bench_...` next
 // money_test.bx
 import money
 
-fn bench_split_bill() -> Decimal {
-  money.split(1000.00, 3)
+fn bench_split_bill() -> Int {
+  money.split(1000.00, 3).to_int()
 }
 
-fn bench_adding_to_1000() -> Int {
+fn bench_sum_to_1000() -> Int {
   var sum = 0
   for i in 0..1000 {
     sum += i

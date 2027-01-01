@@ -1,0 +1,18 @@
+// Found by a hunt: in a loop over a range longer than an Int holds, the check
+// for overflow was taken out of `t += ...`, and a wrong number came out.
+// (`left` starts near the end, so that it takes few turns.)
+fn total(a: Int, b: Int, most: Int) -> Int {
+  var t = 9223372036854775807 - 4294967296 * 10
+  var left = most
+  for i in a..b {
+    t += 4294967296
+    left -= 1
+    if left == 0 or i == b { break }
+  }
+  t
+}
+
+fn main() {
+  print(total(-9223372036854775807, 9223372036854775807, 5))
+  print(total(-9223372036854775807, 9223372036854775807, 11))
+}

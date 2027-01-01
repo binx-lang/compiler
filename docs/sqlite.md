@@ -152,7 +152,7 @@ match db.exec("insert into users (email) values (?)", [email]) {
 
 ## Transactions
 
-`transaction` runs a function in a transaction: it commits if the function succeeds, and rolls back if it fails, passing the failure on unchanged.
+`transaction` runs a function in a transaction: it commits if the function succeeds, and rolls back if it fails, passing the failure on unchanged. A process that crashes inside it has it rolled back too, also on one connection that several processes share.
 
 ```binx
 db.transaction(fn(tx: sqlite.Conn) -> ! {

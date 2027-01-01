@@ -49,13 +49,26 @@ static const BxDesc MAP_DESCS[4] = {{K_MAP, 0, 0}, {K_MAP, 0, 1}, {K_MAP, 0, 2},
 
 static uint64_t seed;
 
+// A seeded run (`binx test --seed 7`) goes the same way every time, and so
+// does what's read in the order of the hashes: `shared.Table.keys()`.
+static int from_the_run(void) {
+    const char *run = getenv("BINX_SEED");
+    if (!run || !*run) return 0;
+    seed = 0x9e3779b97f4a7c15u;
+    for (; *run; run++) seed = (seed ^ (unsigned char)*run) * 0x100000001b3u;
+    return 1;
+}
+
 #if defined(__linux__)
 #include <sys/random.h>
 __attribute__((constructor)) static void map_seed(void) {
+    if (from_the_run()) return;
     if (getrandom(&seed, sizeof seed, 0) != sizeof seed) seed = (uint64_t)(uintptr_t)&seed ^ 0x9e3779b97f4a7c15u;
 }
 #else
-__attribute__((constructor)) static void map_seed(void) { arc4random_buf(&seed, sizeof seed); }
+__attribute__((constructor)) static void map_seed(void) {
+    if (!from_the_run()) arc4random_buf(&seed, sizeof seed);
+}
 #endif
 
 static inline int key_ref(const BxMap *m) { return m->h.desc->refmask & 1; }
