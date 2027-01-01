@@ -14,6 +14,8 @@ binx allow [name]
 binx --version
 ```
 
+`--help` after any command shows this list. **How a command ends:** with 0 when it worked, 1 when it didn't (errors in the code, a test that failed, a file that isn't there), and 2 when it was typed in a way it doesn't know, like an option it doesn't have. So a script can tell a failed check from a mistyped one. `binx run` and `binx guard` end as the program did.
+
 ## `binx build`
 
 Compiles a program, and every module it imports, into a native executable.
@@ -909,7 +911,7 @@ What it changes:
 - **Spacing:** one space around operators (`a + b`, `x -> y`) and after commas and colons (`f(a, b)`, `name: String`). No space inside brackets, before the `(` of a call, around `.` and `..` (`0..10`), after a unary minus (`-x`), or before `?`, `++` and `--`.
 - **Lines:** at most one blank line in a row, none at the start or end of the file, no trailing spaces, and one newline at the end.
 
-What it keeps: your line breaks, your comments (including the gap before a trailing comment, so comments lined up in a column stay lined up), and everything inside strings. The formatter checks its own work: if the result doesn't read as exactly the same program, it changes nothing and reports an error. Folders named `target` and hidden folders are skipped.
+What it keeps: your line breaks, your comments (including the gap before a trailing comment, so comments lined up in a column stay lined up), and everything inside strings. The formatter checks its own work: if the result doesn't read as exactly the same program, it changes nothing and reports an error. Folders named `target`, `vendor` and `node_modules`, hidden folders, and links to folders are skipped.
 
 ## `binx test`
 

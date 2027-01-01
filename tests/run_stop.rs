@@ -3,6 +3,9 @@
 //! which can finish its work; nothing is left running. Nor when binx is killed
 //! outright (src/child.rs).
 
+#[cfg(target_os = "linux")]
+mod skip;
+
 use std::fs;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -390,7 +393,7 @@ fn the_first_program_of_a_container_stops() {
                 .is_ok_and(|s| s.success())
         })
     else {
-        eprintln!("skipped: no process 1 of our own here");
+        skip::skip("process-1", "no process 1 of our own here");
         return;
     };
     let script = format!(

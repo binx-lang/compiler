@@ -1,0 +1,51 @@
+600: 600
+0600: 600
+000: 000
+777: 777
+0777: 777
+644: 644
+"": "" aren't permissions: write three digits from 0 to 7, like "644"
+"6": "6" aren't permissions: write three digits from 0 to 7, like "644"
+"64": "64" aren't permissions: write three digits from 0 to 7, like "644"
+"64400": "64400" aren't permissions: write three digits from 0 to 7, like "644"
+"648": "648" aren't permissions: write three digits from 0 to 7, like "644"
+"888": "888" aren't permissions: write three digits from 0 to 7, like "644"
+"-64": "-64" aren't permissions: write three digits from 0 to 7, like "644"
+"+64": "+64" aren't permissions: write three digits from 0 to 7, like "644"
+" 644": " 644" aren't permissions: write three digits from 0 to 7, like "644"
+"rwx": "rwx" aren't permissions: write three digits from 0 to 7, like "644"
+"64:": "64:" aren't permissions: write three digits from 0 to 7, like "644"
+still: 644
+onto itself, a.txt: the same file
+a.txt: hello
+onto itself, sub/../a.txt: the same file
+sub/../a.txt: hello
+onto itself, way: the same file
+way: hello
+a folder: refused
+made: false
+plain: a=b; Path=/; Secure; HttpOnly; SameSite=Lax
+odd name and value: a%3Bb%3Dc=x%3B%20Domain%3Devil%0D%0AX%3A%20y; Path=/; Secure; HttpOnly; SameSite=Lax
+odd path: a=b; Path=/x%3B Domain=evil; Secure; HttpOnly; SameSite=Lax
+odd domain: a=b; Path=/; Domain=a.test%3B Path=/y; Secure; HttpOnly; SameSite=Lax
+a day: a=b; Path=/; Max-Age=86401; Secure; HttpOnly; SameSite=Lax
+removed: a=b; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax
+open: a=b; Path=/; SameSite=Lax
+any site: a=b; Path=/; Secure; HttpOnly; SameSite=None
+"a.png": file "a.png" of 5
+"/etc/passwd": file "passwd" of 5
+"..\..\a.png": file "a.png" of 5
+"C:\x\b.png": file "b.png" of 5
+"..": file "file" of 5
+".": file "file" of 5
+"a/..": file "file" of 5
+"...": file "..." of 5
+"a	bc.png": file "abc.png" of 5
+"été.png": file "été.png" of 5
+"": no file, no a
+boundary of 1: file "a.png" of 5
+boundary of 70: file "a.png" of 5
+boundary of 200: file "a.png" of 5
+boundary of 201: no file, no a
+a part's head of 16000: file "a.png" of 5
+a part's head of 16500: no file, no a

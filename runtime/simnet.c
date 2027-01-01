@@ -57,6 +57,7 @@ void bx_sim_park(int64_t fd, int64_t dir);
 void bx_sim_unpark(BxProc *p);
 void bx_sim_yield(void);
 int32_t bx_sim_node_current(void);
+void bx_sim_names_gone(int32_t node);
 void bx_sim_node_set(int32_t node);
 void bx_sim_check_stop(void);
 int bx_sim_node_stop(int32_t node);
@@ -354,7 +355,7 @@ static void conn_err(const BxStr *host, int64_t port, const char *why) {
                      host->data, (long long)port, why);
     if (n < 0) n = 0;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    bx_err_put(p, bx_str_from(buf, n));
+    bx_err_say(p, buf, n);
 }
 
 // Makes the connection from client socket `c` to `node`'s listener on
@@ -889,6 +890,7 @@ static void node_crash(int64_t id, int64_t restart_in) {
             wake(s, 1);
         }
     }
+    bx_sim_names_gone((int32_t)id);
     bx_sim_node_stop((int32_t)id);
 }
 
@@ -965,6 +967,7 @@ int64_t bx_simnet_node_alive(int64_t id) {
 
 void bx_simnet_node_crash(int64_t id) {
     node_crash(id, 0);
+    nodes[id].restart_at = 0; // also when the seed had taken it down for a while
     bx_sim_check_stop();
 }
 

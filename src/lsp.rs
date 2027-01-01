@@ -9,7 +9,7 @@
 //! of the program that compiled, so they keep working while you type.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -816,25 +816,34 @@ fn num(j: &J) -> Option<usize> {
     }
 }
 
-/// Reads one message: `Content-Length: n`, a blank line, then n bytes.
-fn read_message(r: &mut impl BufRead) -> Option<J> {
+/// Reads one message: `Content-Length: n`, a blank line, then n bytes. None at the end of
+/// the input; why, for one that can't be read: the editor has more to say after it.
+fn read_message(r: &mut impl BufRead) -> Option<Result<J, String>> {
     let mut len = None;
     loop {
-        let mut line = String::new();
-        if r.read_line(&mut line).ok()? == 0 {
+        let mut line = Vec::new();
+        if r.read_until(b'\n', &mut line).ok()? == 0 {
             return None;
         }
+        let line = String::from_utf8_lossy(&line);
         let line = line.trim_end();
         if line.is_empty() {
             break;
         }
-        if let Some(v) = line.strip_prefix("Content-Length:") {
-            len = v.trim().parse::<usize>().ok();
+        if let Some((name, v)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse::<u64>().ok();
+            }
         }
     }
-    let mut body = vec![0; len?];
-    r.read_exact(&mut body).ok()?;
-    jsonv::parse(&String::from_utf8_lossy(&body)).ok()
+    let Some(len) = len else {
+        return Some(Err("no Content-Length before it".into()));
+    };
+    let mut body = Vec::new();
+    if r.take(len).read_to_end(&mut body).ok()? as u64 != len {
+        return None;
+    }
+    Some(jsonv::parse_any(&String::from_utf8_lossy(&body)))
 }
 
 pub fn serve(args: &[String]) {
@@ -852,8 +861,23 @@ pub fn serve(args: &[String]) {
     let stdin = std::io::stdin();
     let mut r = BufReader::new(stdin.lock());
     while let Some(msg) = read_message(&mut r) {
-        if !server.handle(msg) {
-            break;
+        match msg {
+            Ok(msg) => {
+                if !server.handle(msg) {
+                    break;
+                }
+            }
+            Err(e) => server.send(obj(vec![
+                ("jsonrpc", J::Str("2.0".into())),
+                ("id", J::Null),
+                (
+                    "error",
+                    obj(vec![
+                        ("code", J::Num(-32700.0)),
+                        ("message", J::Str(format!("not JSON: {e}"))),
+                    ]),
+                ),
+            ])),
         }
     }
 }

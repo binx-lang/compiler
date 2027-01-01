@@ -1,0 +1,12 @@
+read: refused
+write: a path can't contain a zero byte
+remove: a path can't contain a zero byte
+exists: false
+still: secret
+value: an environment variable's value can't contain a zero byte
+name: an environment variable's name can't be empty or contain `=`
+name with =: an environment variable's name can't be empty or contain `=`
+no name: an environment variable's name can't be empty or contain `=`
+the variable: isn't there
+a good one: done
+the variable: a=b

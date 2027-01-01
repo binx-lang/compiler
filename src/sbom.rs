@@ -40,9 +40,9 @@ pub fn command(args: &[String]) {
         match a.as_str() {
             "-o" => match it.next() {
                 Some(f) => out = Some(f.clone()),
-                None => crate::fail("`-o` needs a file: `binx sbom -o sbom.json`"),
+                None => crate::mistyped("`-o` needs a file: `binx sbom -o sbom.json`"),
             },
-            _ => crate::fail(format!(
+            _ => crate::mistyped(format!(
                 "binx sbom: unknown option `{a}` (it takes `-o file`; run it in a project folder)"
             )),
         }

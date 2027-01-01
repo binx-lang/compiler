@@ -1,0 +1,28 @@
+// native
+import http
+import net
+import process
+
+// Hears one request and shows its X-Name line.
+fn hear(l: net.Listener) {
+  match l.accept() {
+    some(c) -> {
+      for line in (c.read_within(1000) ?? "").split("\r\n") {
+        if line.starts_with("X-Name") {
+          print("sent: {line.replace("\0", "<zero byte>").replace("\r", "<CR>")}")
+        }
+      }
+      c.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+      c.close()
+    }
+    none -> {}
+  }
+}
+
+fn main() -> ! {
+  let l = net.listen(26960) ?? panic("the port is taken")
+  let heard = spawn hear(l)
+  let _ = http.with_headers({"X-Name": "a\0b"}).get("http://127.0.0.1:26960/")
+  let _ = heard.wait()
+  print("an answer: {http.respond_to("GET / HTTP/1.1\r\nHost: a\r\n\r\n", fn(_) => http.text("").with_header("X-Name", "a\0b")).contains("\0")}")
+}

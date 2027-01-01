@@ -1,0 +1,28 @@
+// native
+// A server that wants no bodies at all says so with max_body 0, and one that reads
+// no forms with max_fields 0. Neither may quietly become the usual 16 MB and 1,000.
+import http
+import net
+import process
+
+fn route(req: http.Request) -> http.Response {
+  http.text("{req.body.len()} bytes, a = {req.form("a").text() ?? "nothing"}")
+}
+
+fn serve(l: net.Listener) {
+  http.serve_on(l, 0, route, http.Immediate, http.start_plain)
+}
+
+fn post(port: Int, body: String) -> String {
+  let r = http.with_body(body, "application/x-www-form-urlencoded").send("POST", "http://127.0.0.1:{port}/") catch e { return e.message }
+  "{r.code} {r.body}"
+}
+
+fn main() -> ! {
+  let l = net.listen_on("127.0.0.1", 0)?
+  http.set_limits(http.Limits(max_body: 0, max_fields: 0, closing: 1))
+  let s = spawn serve(l)
+  print("no body: {post(l.port, "")}")
+  print("3 bytes: {post(l.port, "a=1")}")
+  s.stop()
+}

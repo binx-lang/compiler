@@ -536,19 +536,22 @@ pub fn profile_cmd(args: &[String]) {
             no_open = true;
         } else if a == "--pprof" {
             let Some(path) = rest.get(1) else {
-                fail("--pprof needs a file to write, like --pprof cpu.pb")
+                crate::mistyped("--pprof needs a file to write, like --pprof cpu.pb")
             };
             pprof_out = Some(PathBuf::from(path));
             rest = &rest[1..];
         } else if let Some(path) = a.strip_prefix("--pprof=") {
             pprof_out = Some(PathBuf::from(path));
         } else if !opts.take(a) {
+            if a.starts_with('-') {
+                crate::mistyped(format!("`binx profile` has no option `{a}`"));
+            }
             break;
         }
         rest = &rest[1..];
     }
     let file = PathBuf::from(rest.first().unwrap_or_else(|| {
-        fail("usage: binx profile [--no-open] [--pprof file] [options] <file.bx> [program arguments...]")
+        crate::mistyped("usage: binx profile [--no-open] [--pprof file] [options] <file.bx> [program arguments...]")
     }));
     let prog_args = &rest[1..];
     let prog = compile(&file, opts);

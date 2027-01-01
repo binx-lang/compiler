@@ -69,6 +69,9 @@ extern fn bx_http_set_door(most: Int, each: Int, own_too: Bool)
 extern fn bx_http_door() -> Int
 extern fn bx_door_at(door: Int, fd: Int)
 extern fn bx_door_full(door: Int) -> Bool
+extern fn bx_door_make_room(door: Int, listener: Int)
+extern fn bx_http_streams(sock: Int, on: Bool) -> Bool
+extern fn bx_http_set_streams(most: Int)
 extern fn bx_door_in(door: Int, fd: Int) -> Bool
 extern fn bx_door_shut(door: Int)
 extern fn bx_door_join(door: Int)
@@ -86,6 +89,7 @@ extern fn bx_http_hold(sock: Int, which: Int, bytes: Int, whole: Int) -> Bool
 extern fn bx_http_rest(sock: Int, how: Int)
 extern fn bx_http_end_rests(door: Int, all: Bool)
 extern fn bx_http_gives(sock: Int) -> Bool
+extern fn bx_http_cut(sock: Int) -> Bool
 extern fn bx_http_hold_answer(sock: Int, body: String) -> Bool
 extern fn bx_http_drop(sock: Int, which: Int, parts: Int)
 extern fn bx_http_wait(sock: Int, until: Int)
@@ -170,9 +174,14 @@ type Limits {
   // by `validated`, and the rest of it isn't seen by `form` and `file`.
   max_fields: Int = 1000
   // Connections at once, WebSockets included. When all places are taken, new
-  // clients wait until somebody leaves. 0: as many as three quarters of the
+  // clients wait until somebody leaves: one that waits for its next request
+  // closes for them, or else the slowest download or upload. 0: as many as three quarters of the
   // files that the system lets the program have open, which is also the most.
   connections: Int = 0
+  // How many of those places WebSockets and streamed answers may have, so that
+  // there are always some for short requests: one more gets a 503. none: three
+  // quarters. 0: any number.
+  streams: Int? = none
   // Connections at once from one address: more are closed at once. none: a
   // quarter of the places. 0: any number. (An IPv6 customer has a whole
   // network of addresses: it counts as one. Some have thousands of those
@@ -200,6 +209,7 @@ fn set_limits(l: Limits) {
   let _ = bx_http_most(1, l.max_fields)
   bx_http_set_kept(REQUESTS, l.kept ?? -1)
   bx_http_set_kept(ANSWERS, l.unread ?? -1)
+  bx_http_set_streams(l.streams ?? -1)
   bx_http_set_door(l.connections, l.per_visitor ?? -1, l.private_addresses)
 }
 
@@ -853,11 +863,11 @@ private fn turned_away(code: Int) -> String {
 
 // `max_body` and `max_fields` of `Limits`, as they are now.
 private fn most_bytes() -> Int {
-  bx_http_most(0, 0)
+  bx_http_most(0, -1)
 }
 
 private fn most_fields() -> Int {
-  bx_http_most(1, 0)
+  bx_http_most(1, -1)
 }
 
 // ---------------------------------------------------------------- cookies
@@ -935,6 +945,9 @@ private fn setting(text: String) -> String {
 // send millions, and every look for one goes through them.
 private fn some_fields(body: String) -> String {
   let most = most_fields()
+  if most < 1 {
+    return ""
+  }
   if body.len() <= most {
     return body
   }
@@ -2331,8 +2344,10 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   bx_door_join(door)
   spawn watch_limits(look, door, process.current())
   while true {
-    // Every place is taken: who comes now waits outside.
+    // Every place is taken: who comes now waits outside, until somebody leaves or
+    // gives way.
     while bx_door_full(door) and bx_net_open(server.fd) {
+      bx_door_make_room(door, server.fd)
       time.sleep(10)
     }
     match server.accept() {
@@ -2719,6 +2734,15 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         let keep_alive = stays_open(meta) and not closing(sock) and not says_goodbye(res)
         let old = parts[3] == "HTTP/1.0"
         let flags = DATED | (keep_alive ? STAYS : 0) | (old ? OLD : 0)
+        let stays = match res.stream {
+          NotStreamed -> false
+          _ -> true
+        }
+        if stays and not bx_http_streams(sock, true) {
+          // All the places that such answers may have are taken (Limits.streams).
+          let _ = write(conn, out + encoded(no_room(), req.method, DATED))
+          break
+        }
         match res.stream {
           Streamed(run) -> {
             // HTTP/1.0 can't read chunks: the end of the connection ends
@@ -2734,15 +2758,19 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
             out = ""
             if empty {
               // The head only: a body would be read as the next answer.
+              let _ = bx_http_streams(sock, false)
               if not open {
                 break
               }
               continue
             }
-            run(Stream(conn, write, gone, chunked))
+            // After a part that didn't go out, nothing else may: see bx_http_cut.
+            let put = fn(c: Int, part: String) => write(c, part) or bx_http_cut(sock)
+            run(Stream(conn, put, gone, chunked))
             // The last chunk ends a chunked answer, even one whose
             // connection closes after it (Connection: close).
             let ended = not chunked or write(conn, "0\r\n\r\n")
+            let _ = bx_http_streams(sock, false)
             if not ended or not open {
               break
             }
@@ -3006,9 +3034,10 @@ fn events(run: fn(Stream)) -> Response {
 }
 
 // A header's or a field's text on one line: a line break in it (from a form,
-// say) would end it and start another of the sender's choosing.
+// say) would end it and start another of the sender's choosing, and with a zero byte
+// browsers refuse the whole answer.
 private fn one_line(text: String) -> String {
-  text.replace("\r", " ").replace("\n", " ")
+  text.replace("\r", " ").replace("\n", " ").replace("\0", " ")
 }
 
 // `n` (1 or more: empty chunks aren't sent) in hexadecimal, as chunk
@@ -3914,11 +3943,8 @@ fn fake_with(answer: fn(Sent) -> Response!) {
 // Back to real requests, in this process (and those it starts later).
 fn stop_faking() {
   match process.get("http.fake") {
-    some(name) -> {
-      let book: Channel[FakeAsk] = channel_named(name)
-      book.close()
-      process.remove("http.fake")
-    }
+    // The book stays open: processes that were started before still ask it.
+    some(_) -> process.remove("http.fake")
     none -> {}
   }
 }
@@ -4862,9 +4888,10 @@ private fn request_bytes(method: String, u: Url, headers: Map[String, String], b
   (head + "\r\n").to_bytes() + body
 }
 
-// A header value without line breaks: a value can't add headers of its own.
+// A header value without line breaks: a value can't add headers of its own. A zero byte,
+// for which servers refuse the whole request, is a space.
 fn clean(value: String) -> String {
-  value.replace("\r", "").replace("\n", "")
+  value.replace("\r", "").replace("\n", "").replace("\0", " ")
 }
 
 // A header's value that goes on in the next line, which begins with a space: an

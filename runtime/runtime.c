@@ -1675,7 +1675,7 @@ int64_t bx_socket_failed(int e) {
     if (e == EACCES || e == EPERM) return PORT_NOT_ALLOWED;
     BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
     const char *why = strerror(e);
-    if (p) bx_err_put(p, bx_str_from(why, (int64_t)strlen(why)));
+    if (p) bx_err_say(p, why, (int64_t)strlen(why));
     return PORT_FAILED;
 }
 
@@ -1796,7 +1796,7 @@ static int64_t raw_listen(const BxStr *address, int64_t port) {
 int64_t bx_net_listen(const BxStr *address, int64_t port) {
     if (!bx_act_listen(port)) { // acts.c
         BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
-        if (p) bx_err_put(p, bx_str_from(bx_act_why(), (int64_t)strlen(bx_act_why())));
+        if (p) bx_err_say(p, bx_act_why(), (int64_t)strlen(bx_act_why()));
         return PORT_REFUSED;
     }
     return bx_fd_opened(bx_fd_handle(raw_listen(address, port)));
@@ -2027,7 +2027,7 @@ static void net_err(const char *host, int64_t port, const char *why) {
     int n = snprintf(buf, sizeof buf, "could not connect to %s:%lld: %s", host, (long long)port, why);
     if (n < 0) n = 0;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
-    bx_err_put(p, bx_str_from(buf, n));
+    bx_err_say(p, buf, n);
 }
 
 static const char *connect_reason(int e) {

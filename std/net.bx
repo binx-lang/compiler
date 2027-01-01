@@ -53,6 +53,7 @@ extern fn bx_os_take_error() -> String
 extern fn bx_door_new(most: Int, each: Int, patience: Int, own_too: Bool, slowest: Int) -> Int
 extern fn bx_door_at(door: Int, fd: Int)
 extern fn bx_door_full(door: Int) -> Bool
+extern fn bx_door_make_room(door: Int, listener: Int)
 extern fn bx_door_in(door: Int, fd: Int) -> Bool
 extern fn bx_door_shut(door: Int)
 extern fn bx_door_look(door: Int, gone: Bool) -> Int
@@ -173,6 +174,7 @@ type Listener {
     while true {
       // Every place is taken: who comes now waits outside.
       while bx_door_full(door) and bx_net_open(self.fd) {
+        bx_door_make_room(door, self.fd)
         pause(10)
       }
       match self.accept() {

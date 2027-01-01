@@ -6,6 +6,9 @@
 //! seccomp, such as Intel Linux under QEMU), the program must refuse to
 //! start, never run unprotected: the tests check that instead.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -75,6 +78,7 @@ fn enforced(o: &Output) -> bool {
         );
         assert!(!o.status.success(), "{t}");
         assert!(t.contains("\"unsupported\": \"warn\""), "{t}");
+        skip("sandbox", "the sandbox can't be enforced on this system");
         return false;
     }
     true

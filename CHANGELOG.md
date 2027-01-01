@@ -12,6 +12,52 @@ BinX is still in development: some features may change before 1.0. When one does
 
 - **One command installs it** ([docs](docs/getting-started.md#installing)): `curl -fsSL https://binx-lang.org/install.sh | sh`. It downloads one file, checks it against the release's checksum, and puts it in `~/.binx/bin`. The same files are on [GitHub](https://github.com/binx-lang/compiler/releases/latest).
 
+### Repaired: text that isn't text, limited authorities, and programs that run for months
+
+Found by sending odd letters through everything, by letting programs run long and disks fill up, and by switching checks off one by one. Each has a test that failed before.
+
+- **A certificate authority that may sign for some names only is held to them** ([docs](docs/stdlib.md#tls)). A company's authority, limited to `good.example`, could sign for a bank and was believed, when the limit wasn't marked as critical. The tests compare 31 cases with OpenSSL, and client certificates too.
+- **The limits of a certificate authority hold for every server**, also for one whose certificate says that it's an authority itself. Names of organizations are compared as the rules say: two spaces are one.
+- **The keys of a shared table while others make its first write**: what the keys are was asked too early, and the program could crash.
+- **A full shared table lets go of what has ended first** ([docs](docs/stdlib.md#shared-a-table-that-every-process-reads)). It threw out good entries while there was room. `reads_of(key)` counts every read also in a table with a limit, asking it doesn't make the entry leave, and with `limit(n, 0)` a key that comes again goes to the end of the line.
+- **Simulated nodes share nothing by name** ([docs](docs/network-faults.md)): the kept connections of the HTTP client, named channels and the names of processes are each node's own, and go when it crashes. A node that your test crashed stays down, also when the seed had crashed it first.
+- **`process.register` takes the name of a process that has just ended.** For a moment it said `false`.
+- **A landmark that several processes share**: `reached()` stopped its process when another called `done()` at that moment. After `http.stop_faking()`, a process that was started before no longer crashes at its next request.
+- **WebSockets: two processes that send to one listener** closed it at its first pause, also when it was hardly behind.
+- **A process that received from several sockets and ends** leaves all of them to the others, not only the last.
+- **A zero byte in a header of a request you send** is a space, as in an answer.
+- **`binx fmt`, `test`, `bench` and `tags` leave `vendor/` alone.** The formatter changed the copies of packages there, and then every build stopped. `binx vendor` copies again what was changed, as the message says.
+- **Links to folders aren't followed** by the commands that go through a project: one to a folder above went round without end.
+- **The programs that a test started end with it** ([docs](docs/testing.md)), also after a time limit. The same for `binx bench` and the `run` of `binx mcp`.
+- **A program that prints without end no longer fills the memory** of `binx test`, `bench` and `mcp`: the first and the last megabytes are kept.
+- **`// test-panic: text` looks only at the panic's message**, not at what the test printed before.
+- **Coverage shows files that no test imports**, with 0% ([docs](docs/testing.md#coverage)). They weren't in the list, and the total could say 100%. A project with such files may now fall below its `--min`.
+- **Every command ends with status 2 for an option it doesn't have**, and `--help` after a command shows the help.
+- **`binx sbom` writes a local package's folder as binx.json has it**, not its whole path on your computer.
+- **The editor's server stays when it can't read a message**: half an emoji, sent while somebody types, ended it.
+- **`binx mcp` says what's wrong with `args`, `flags` and `timeout_seconds`**: a number among the arguments was left out without a word.
+- **`binx fmt`**: two texts over several lines in one call, and a file it can't read no longer hides the ones after it.
+- **A server that is full lets somebody in** ([docs](docs/server-limits.md#web-servers)). A few strangers could take every place with downloads at a few hundred bytes a second, and nobody else got in for days. Now, when all places are taken and somebody waits, a connection that only waits for its next request leaves, or else the slowest transfer.
+- **A streamed answer never has a hole in it** ([docs](docs/server-limits.md#web-servers)). When a part couldn't be sent, because the client was too slow or had to give way, a program that didn't look at what `write` said went on, and the next part came in its place. Now nothing comes after it: the client sees that the download broke.
+- **WebSockets and streamed answers may have three quarters of the places**, so that short requests always have some: `http.Limits(streams: 19_000)` changes it. A server that had more of them than that answers the rest with a 503 now.
+- **`max_body: 0` and `max_fields: 0` mean none.** They were taken for "not said", and the usual 16 MB and 1,000 stayed.
+- **A `Decimal` in a SQLite query is a number beside whatever is worked out** ([docs](docs/databases.md)): in a list (`price * qty in ({amounts})`), beside `round`, `sum`, a `case` or the name of a calculation. It went as text, which for SQLite is more than every number and equal to none: a `delete` with `not in` took every row.
+- **Critical programs: recursion through a function that is given on**, or that comes out of a field, is found, and so are two waits without a limit, `readable()` and `writable()`.
+- **`"channels": "sized"` refuses `channel_named` too**: one with a name can't have a size.
+- **A list or a Map of results as the last value of a function** (`[check(1), check(2)]` for a `List[Int!]!`), `none` and `[]` before a third branch, and numbers in an `else if` inside a calculation: each was refused.
+- **`self` can't be the name of an error or of a message** (`catch self { ... }`): it hid the value the method is called on.
+- **`binx check --fix`** wrote an import without names when a line between the braces held only a comment.
+- **A long message is never cut in the middle of a letter**, and a panic's text is printed whole, also with a zero byte in it: in `assert_eq("a\0b", "c")` nobody saw what was expected.
+- **A zero byte in a header's value becomes a space**, as line breaks do. Browsers refused the whole answer, and a visitor's own text could cause it.
+- **A SQLite column that an old program named in another encoding** stopped the program.
+- **`io.read_key` takes one key at a time**: a byte of an old encoding took the next one or two with it, Ctrl+C too. Alt with é is one key.
+- **A command that is stopped** leaves nothing reading, when another program that it had started still held its outputs.
+- **A process that is stopped in the middle of a SQLite query** ends at once, and gives its connection of the pool back. The query ran on to its own end.
+- **The temporary folder comes back** when the system's cleaner removed it, as it does after some days.
+- **A file over the system's limit on sizes** (`ulimit -f`, `LimitFSIZE`) is a write that fails. It ended the program.
+- **The arrow under a mistake** stands in its place after Chinese, Japanese, Korean, emojis and accents of their own.
+- **`binx protoc` reads a file that begins with Windows' mark**, and `binx mcp` goes on after a line that isn't UTF-8.
+
 ### Repaired: attacks on a full server, and on a room
 
 Each attack is a test now, and succeeded before.
@@ -32,7 +78,7 @@ Found by rewriting programs in other words that mean the same, by switching the 
 - **A file can't import the one with `main`**, and says what to do. It was in the program twice, each with its own types, and the message about them helped nobody.
 - **A record given to a function with seven or eight parameters** is accepted.
 - **A wait without end is one everywhere.** The largest Int as a time limit stopped the process in `http.timeout`, `tls.connect_using`, `allow_silence` and a WebSocket's `write_within`; with `http.Graceful` it stopped the server on the day it was asked to end, before its last work was done.
-- **`jobs.receive()`, `xs.pop()` and `m.remove(key)` alone on a line** are refused when what they give may be a failure: nobody would have heard of it.
+- **`jobs.receive()`, `xs.pop()` and `xs.remove_at(i)` alone on a line** are refused when what they give may be a failure: nobody would have heard of it.
 - **The playground and `binx repl`** refuse a size that the machine can't hold, where they ended without a word, and read the first moment that a time can hold.
 - Eleven new test programs hold what nothing tested: the loops' proofs, the edges of lists, texts and bytes, damaged gzip, odd JSON, requests, answers, WebSocket frames, addresses, and signatures that are almost right.
 - **A stop names functions as you wrote them**: `Code.bump` and not `Code$bump`, and for a function without a name the one it's written in, where it said `main$closure3` or `$list0`.

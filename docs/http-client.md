@@ -184,7 +184,7 @@ import http
 
 fn preview(url: String) -> http.Response! {
   let page = http.request().public_only().timeout(5_000).max_size(1_000_000).get(url)
-  http.text(page.body.slice(0, 200))
+  http.text("{page.code}, {page.body.len()} bytes")
 }
 ```
 

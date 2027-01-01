@@ -3,6 +3,9 @@
 //! BinX checks and checking what BinX signs, JSON Web Keys, and what wrong
 //! keys give. Compiled with LLVM and with BinX's own code generator.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -187,7 +190,7 @@ fn published_values() {
 #[test]
 fn agrees_with_openssl() {
     if !openssl_here() {
-        eprintln!("skipped: no openssl");
+        skip("openssl", "no openssl");
         return;
     }
     let dir = temp("openssl");

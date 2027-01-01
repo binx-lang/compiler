@@ -86,6 +86,8 @@ const WAITS: &[(&str, &str, &str)] = &[
     ("tls", "Conn$read", "read_within(5_000)"),
     ("tls", "Conn$read_bytes", "read_bytes_within(5_000)"),
     ("process", "wait", "process.wait_within(p, 5_000)"),
+    ("os", "Descriptor$readable", "readable_within(5_000)"),
+    ("os", "Descriptor$writable", "writable_within(5_000)"),
 ];
 
 /// A function, or a closure written in one: closures run on their own, so
@@ -208,11 +210,16 @@ impl<'a> Scan<'a> {
 
     /// `endless`: this is the turn of a loop that `@endless` allows.
     fn block(&mut self, b: &'a Block, at: usize, params: &HashSet<&'a str>, spawned: bool) {
+        // A parameter's name that means something else from here on.
+        let mut left = params.clone();
         for s in b {
+            let params = &left.clone();
             match &s.kind {
-                StmtKind::Let { value, .. } | StmtKind::Expr(value) => {
-                    self.expr(value, at, params, spawned)
+                StmtKind::Let { name, value, .. } => {
+                    self.expr(value, at, params, spawned);
+                    left.remove(name.as_str());
                 }
+                StmtKind::Expr(value) => self.expr(value, at, params, spawned),
                 StmtKind::Spawn(value) => self.expr(value, at, params, true),
                 StmtKind::Return(v) => {
                     if let Some(v) = v {
@@ -228,7 +235,9 @@ impl<'a> Scan<'a> {
                     self.expr(cond, at, params, false);
                     self.block(body, at, params, false);
                 }
-                StmtKind::For { iter, body, .. } => {
+                StmtKind::For {
+                    var, iter, body, ..
+                } => {
                     match iter {
                         ForIter::List(x) => {
                             if matches!(self.chk.types[x.id], Type::Chan(_)) {
@@ -247,7 +256,9 @@ impl<'a> Scan<'a> {
                             self.expr(b, at, params, false);
                         }
                     }
-                    self.block(body, at, params, false);
+                    let mut inner = params.clone();
+                    inner.remove(var.as_str());
+                    self.block(body, at, &inner, false);
                 }
                 StmtKind::Break | StmtKind::Continue => {}
             }
@@ -337,7 +348,11 @@ impl<'a> Scan<'a> {
             ExprKind::Match { scrut, arms } => {
                 none(self, scrut);
                 for a in arms {
-                    self.block(&a.body, at, params, false);
+                    let mut inner = params.clone();
+                    for name in a.pat.binds() {
+                        inner.remove(name.as_str());
+                    }
+                    self.block(&a.body, at, &inner, false);
                 }
             }
             ExprKind::Catch { value, body, .. } => {
@@ -384,6 +399,20 @@ impl<'a> Scan<'a> {
             ExprKind::Call { args, .. } | ExprKind::Method { args, .. } => args,
             _ => &[], // can't happen: only calls have a callee
         };
+        // `call(job.run, job)`: a function that was kept somewhere is given on, and whoever
+        // gets it may call it. (A named one and a closure are counted where they stand, and
+        // a parameter where this function got it.)
+        for a in args {
+            let named = match &a.value.kind {
+                ExprKind::Closure { .. } => true,
+                ExprKind::Var(name) => params.contains(name.as_str()),
+                _ => false,
+            };
+            let counted = named || self.chk.fnrefs.get(a.value.id).is_some_and(Option::is_some);
+            if let (false, Type::Func(takes, _)) = (counted, &self.chk.types[a.value.id]) {
+                self.through_values.push((at, takes.clone(), a.value.span));
+            }
+        }
         match c {
             Callee::Func { sym, .. } => {
                 self.nodes[at].calls.push((To::Sym(sym.clone()), e.span, spawned));

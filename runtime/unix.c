@@ -47,7 +47,7 @@ void bx_unix_closed(int64_t fd);
 
 static int64_t because(int64_t what, const char *why) {
     BxProc *p = bx_tls_worker ? bx_tls_worker->current : NULL;
-    if (p) bx_err_put(p, bx_str_from(why, (int64_t)strlen(why)));
+    if (p) bx_err_say(p, why, (int64_t)strlen(why));
     return what;
 }
 

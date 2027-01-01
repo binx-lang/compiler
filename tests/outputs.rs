@@ -2,6 +2,9 @@
 //! itself never leaves half a file of yours behind. A full disk is played by
 //! the limit on the size of a file (`ulimit -f`), with its signal ignored.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -335,7 +338,7 @@ fn closes(d: &Path) -> bool {
 fn a_file_in_a_closed_folder() {
     let d = temp("shut");
     if !closes(&d) {
-        eprintln!("skipped: this user can write anywhere");
+        skip("root", "this user can write anywhere");
         return;
     }
     fs::write(d.join("shut/t.bx"), "fn main() {\nprint(1)\n}\n").unwrap();
@@ -406,4 +409,33 @@ fn a_c_compiler_that_is_missing_or_was_stopped() {
         all.contains("the system stopped the C compiler") && !all.contains("compiler bug"),
         "{all}"
     );
+}
+
+/// A limit on the size of files (ulimit -f, systemd's LimitFSIZE): the write fails, and the
+/// program goes on.
+#[test]
+fn a_file_over_the_limit_on_sizes() {
+    let app = built(
+        "fsize",
+        r#"import fs
+
+fn main() -> ! {
+  let notes = fs.create("notes")
+  notes.write_line("paid")
+  match fs.write("big", "0123456789".repeat(300_000)) {
+    ok -> print("?")
+    err(e) -> print(e.message)
+  }
+  notes.close()
+  print(fs.read("notes").trim())
+}
+"#,
+    );
+    let o = sh(&app, "ulimit -f 1000; ./t");
+    let said = said(&o);
+    assert!(
+        said.contains("could not write \"big\": File too large"),
+        "{said}"
+    );
+    assert!(said.ends_with("paid\n"), "{said}");
 }

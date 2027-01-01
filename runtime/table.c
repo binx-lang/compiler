@@ -51,13 +51,14 @@ typedef struct Item {
     int64_t idle;         // ms without a reader after which it ends, 0 for never
     int64_t fresh;        // ms: from when it's old, 0 for never
     int64_t last;         // ms: last read or written, kept when `idle` is set
-    int64_t reads;        // since table.reads last asked, or a limit looked
+    int64_t reads;        // since table.reads last asked
     _Atomic int64_t pins; // the table's own, and one per reader copying it
     struct Item *next, *prev; // in its shard's line; or the next one put aside
     int64_t stamp;        // when it came to the end of the line
     int64_t size;         // what key and value count for (bx_turn_used)
     int claim;            // a CLAIMED one has no value yet; WANTED: somebody waits
-    int why;              // put aside: why it left
+    short why;            // put aside: why it left
+    short read;           // since a limit last looked
 } Item;
 enum { CLAIMED = 1, WANTED = 2 };
 enum { REPLACED, ENDED, EVICTED }; // Item.why
@@ -81,6 +82,8 @@ typedef struct {
     int64_t timed, claims; // so many have a time, are claims
     int64_t evicted, ended;
     int lined;       // the entries are in a line, and counted in Table.held
+    _Atomic int64_t soonest; // ms: no entry here ends before (see `ends_soon`)
+    int64_t rest;            // ms: until then nobody looks for those again
     Item *first, *last;
     _Atomic int64_t oldest; // the stamp of `first`: read without the lock
     _Atomic(Item *) spare;  // one that left, for the next to come: see `reused`
@@ -101,24 +104,31 @@ typedef struct {
     // A full table only reads the two, so writers don't fight for them.
     _Atomic int64_t limit, chances, held, stamp;
     _Atomic int news, alarm; // see bx_table_news
+    _Atomic int64_t soonest; // ms: the least of the shards' ones
     Shard shard[SHARDS];
 } Table;
 #define UNTOLD 2
-#define NOBODY INT64_MAX // Shard.oldest without entries
+#define NOBODY INT64_MAX // Shard.oldest without entries, `soonest` when none ends
 
 static Table *of(void *chan) { return *bx_chan_table(chan); }
 
 static inline int texts(const Table *t) { return atomic_load_explicit(&t->keys, memory_order_relaxed) == 1; }
+
+// Nobody has written yet. Whoever goes through all entries asks this first: what keys are
+// would be told, and the first one come, while it's on its way.
+static inline int untold(const Table *t) { return atomic_load(&t->keys) == UNTOLD; }
 
 void *bx_table_new(void) {
     void *t = aligned_alloc(128, sizeof(Table));
     if (!t) bx_fatal("out of memory");
     memset(t, 0, sizeof(Table));
     atomic_init(&((Table *)t)->keys, UNTOLD);
+    atomic_init(&((Table *)t)->soonest, NOBODY);
     ((Table *)t)->aside_lock = BX_LOCK_INIT;
     for (int i = 0; i < SHARDS; i++) {
         ((Table *)t)->shard[i].lock = BX_LOCK_INIT;
         atomic_init(&((Table *)t)->shard[i].oldest, NOBODY);
+        atomic_init(&((Table *)t)->shard[i].soonest, NOBODY);
         ((Table *)t)->shard[i].version = i;
     }
     void *chan = bx_chan_new();
@@ -229,11 +239,26 @@ static inline void times(Table *t, Shard *s, int by) {
     if (by > 0 && s->timed == by) atomic_store_explicit(&t->news, 1, memory_order_release);
 }
 
+// An entry of a locked shard ends, unless somebody reads or writes it: a full table frees
+// those that did before one that hasn't (`free_ended`). Reading only moves an end further
+// away, so the time kept is never too late.
+static void ends_soon(Table *t, Shard *s, const Item *x) {
+    int64_t end = x->until ? x->until : NOBODY;
+    if (x->idle && x->last + x->idle < end) end = x->last + x->idle;
+    if (end < s->rest) end = s->rest;
+    if (end < atomic_load_explicit(&s->soonest, memory_order_relaxed)) atomic_store(&s->soonest, end);
+    int64_t least = atomic_load(&t->soonest);
+    while (end < least && !atomic_compare_exchange_weak(&t->soonest, &least, end)) {}
+}
+
 // What a shard counts of its entries, when one comes (1) or goes (-1).
 static inline void counted(Table *t, Shard *s, const Item *x, int by) {
     weigh(s, by * weight(x));
     if (x->claim) s->claims += by;
-    else if (timed(x)) times(t, s, by);
+    else if (timed(x)) {
+        times(t, s, by);
+        if (by > 0) ends_soon(t, s, x);
+    }
 }
 
 // Takes slot i out. The entries after it move back over the hole, so a
@@ -306,6 +331,7 @@ static void *look_up(void *chan, int64_t key, int quiet, int whole) {
         if (x) {
             s->hits++;
             x->reads++;
+            x->read = 1;
             if (x->idle) x->last = now;
         } else {
             s->misses++;
@@ -396,6 +422,7 @@ int64_t bx_table_touch(void *chan, int64_t key, int64_t ms, int64_t idle, int64_
         int before = timed(x);
         lasts(x, bx_time_now_ms(), ms, idle, fresh);
         times(t, s, timed(x) - before);
+        if (timed(x)) ends_soon(t, s, x);
     }
     bx_unlock(&s->lock);
     return x != NULL;
@@ -409,7 +436,7 @@ void bx_table_follow(void *chan) { atomic_store(&of(chan)->follow, 1); }
 // it pinned): only fields that are no reader's change here. The table's own
 // pin goes with it, until bx_table_aside_take.
 static void put_aside(Table *t, Item *x, int why) {
-    x->why = why;
+    x->why = (short)why;
     x->next = NULL;
     bx_lock(&t->aside_lock);
     if (t->aside) {
@@ -583,9 +610,9 @@ static void insert(Table *t, Shard *s, Item *x, int64_t i) {
 // goes to the end instead, while there are chances left.
 static int leaves_next(Table *t, Shard *s, int64_t *chances, int64_t now) {
     Item *x = s->first;
-    if (!x->reads || *chances <= 0 || (timed(x) && ended(x, now))) return 1;
+    if (!x->read || *chances <= 0 || (timed(x) && ended(x, now))) return 1;
     --*chances;
-    x->reads = 0;
+    x->read = 0;
     line_out(s, x);
     line_end(t, s, x);
     return 0;
@@ -634,6 +661,28 @@ static int full(Table *t, int64_t more) {
     return limit && atomic_load_explicit(&t->held, memory_order_relaxed) + more > limit;
 }
 
+static int64_t sweep(Table *t, Shard *s, int all, int refs);
+
+// Is there an entry that has ended, as far as anybody knows?
+static int some_ended(Table *t) {
+    int64_t soonest = atomic_load_explicit(&t->soonest, memory_order_relaxed);
+    return soonest != NOBODY && bx_time_now_ms() >= soonest;
+}
+
+// Frees what has ended, so that nothing else has to leave. No shard is locked.
+static void free_ended(Table *t) {
+    atomic_store(&t->soonest, NOBODY); // whoever writes meanwhile says it again
+    int64_t least = NOBODY, now = bx_time_now_ms();
+    for (int k = 0; k < SHARDS; k++) {
+        Shard *s = &t->shard[k];
+        if (now >= atomic_load(&s->soonest)) sweep(t, s, 0, texts(t));
+        int64_t soonest = atomic_load(&s->soonest);
+        if (soonest < least) least = soonest;
+    }
+    int64_t there = atomic_load(&t->soonest);
+    while (least < there && !atomic_compare_exchange_weak(&t->soonest, &there, least)) {}
+}
+
 // At most `limit` entries from now on (0: any number). When room is needed, up
 // to `chances` that were read may be passed over; 0: the one that came first
 // leaves, whatever was read or written since.
@@ -661,6 +710,7 @@ void bx_table_limit(void *chan, int64_t limit, int64_t chances) {
         }
         bx_unlock(&s->lock);
     }
+    if (full(t, 0) && some_ended(t)) free_ended(t);
     while (full(t, 0) && evict(t)) {}
 }
 
@@ -704,11 +754,12 @@ static int64_t in_place(Table *t, int refs, int64_t key, const BxStruct *slot, i
     if (ms >= 0) lasts(x, start, ms, idle, fresh);
     else x->last = now;
     times(t, s, timed(x) - before);
+    if (timed(x)) ends_soon(t, s, x);
     int64_t version = s->version + SHARDS;
     __atomic_store_n(&s->version, version, __ATOMIC_RELAXED);
     x->slot->f[0] = slot->f[0];
     x->slot->f[1] = (void *)version;
-    x->reads = 0;
+    x->read = 0;
     if (s->lined && atomic_load_explicit(&t->chances, memory_order_relaxed)) {
         line_out(s, x);
         line_end(t, s, x);
@@ -749,7 +800,7 @@ int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t id
     Shard *s = shard_of(t, x->hash);
     int64_t i;
     Item *old, *there;
-    for (int room = 1;;) {
+    for (int room = 1, looked = 0;;) {
         bx_lock(&s->lock);
         old = live(t, s, key, x->hash, &i, &now);
         there = i < 0 ? NULL : s->at[i].x; // `old`, one that has ended, or a claim
@@ -759,11 +810,17 @@ int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t id
             unpin(x, refs);
             return 0;
         }
-        // A small table makes room first, in whichever shard.
-        if (!room || !s->lined || (there && !there->claim) || !small(t) || !full(t, 1)) break;
+        // What has ended makes room first. Then, in a small table, the next in line of
+        // whichever shard.
+        if (!room || !s->lined || (there && !there->claim) || !full(t, 1)) break;
+        int past = !looked && some_ended(t);
+        if (!past && !small(t)) break;
         bx_unlock(&s->lock);
-        room = evict(t);
+        looked = 1;
+        if (past) free_ended(t);
+        else room = evict(t);
     }
+    if (old) x->reads = old->reads;
     if (ms < 0 && old) {
         x->until = old->until;
         x->idle = old->idle;
@@ -782,7 +839,8 @@ int64_t bx_table_put(void *chan, int64_t key, void *slot, int64_t ms, int64_t id
     if (there) counted(t, s, there, -1); // after, or one with a time would be news again
     if (s->lined) {
         if (there && !there->claim) {
-            if (atomic_load_explicit(&t->chances, memory_order_relaxed)) {
+            // (One that had ended has lost its place: this is another entry.)
+            if (!old || atomic_load_explicit(&t->chances, memory_order_relaxed)) {
                 line_out(s, there);
                 line_end(t, s, x);
             } else {
@@ -933,61 +991,74 @@ int64_t bx_table_reads(void *chan, int64_t key) {
     return n;
 }
 
+// The same for one shard, which isn't locked.
+static int64_t sweep(Table *t, Shard *s, int all, int refs) {
+    bx_lock(&s->lock);
+    if (!all && !s->timed && !s->claims) {
+        atomic_store(&s->soonest, NOBODY);
+        bx_unlock(&s->lock);
+        return 0;
+    }
+    // The shard gets new slots: freeing happens without the lock.
+    Cell *at = s->at;
+    int64_t cap = s->cap, now = bx_time_now_ms();
+    int64_t over = 0, claims = 0, soonest = NOBODY;
+    for (int64_t i = 0; i < cap; i++) {
+        const Item *x = at[i].x;
+        if (!x) continue;
+        if (all || (timed(x) && ended(x, now))) {
+            over++;
+            claims += x->claim != 0;
+        } else if (!x->claim) {
+            if (x->until && x->until < soonest) soonest = x->until;
+            if (x->idle && x->last + x->idle < soonest) soonest = x->last + x->idle;
+        }
+    }
+    // A large shard isn't gone through at every millisecond in which something ends: that
+    // would be all it does.
+    s->rest = now + cap / 64;
+    atomic_store(&s->soonest, soonest < s->rest ? s->rest : soonest);
+    if (!over) {
+        bx_unlock(&s->lock);
+        return 0;
+    }
+    s->at = calloc((size_t)cap, sizeof *s->at);
+    if (!s->at) bx_fatal("out of memory");
+    s->len -= over;
+    int follow = !all && atomic_load_explicit(&t->follow, memory_order_acquire);
+    for (int64_t i = 0; i < cap; i++) {
+        Item *x = at[i].x;
+        if (!x) continue;
+        if (all || (timed(x) && ended(x, now))) {
+            counted(t, s, x, -1);
+            if (x->claim) continue;
+            if (s->lined) line_out(s, x);
+            s->ended += !all;
+            if (!follow) continue;
+            put_aside(t, x, ENDED);
+        } else {
+            int64_t j = home(s, x->hash);
+            while (s->at[j].x) j = (j + 1) & (cap - 1);
+            s->at[j] = at[i];
+        }
+        at[i].x = NULL;
+    }
+    if (s->lined) atomic_fetch_sub_explicit(&t->held, over - claims, memory_order_relaxed);
+    bx_unlock(&s->lock);
+    for (int64_t i = 0; i < cap; i++)
+        if (at[i].x) unpin(at[i].x, refs);
+    free(at);
+    return over - claims;
+}
+
 // Takes out the entries that have ended, or all of them: how many. Those that
 // have ended are put aside when somebody follows.
 int64_t bx_table_clean(void *chan, int64_t all) {
     bx_sim_yield();
     Table *t = of(chan);
-    int refs = texts(t);
+    if (untold(t)) return 0;
     int64_t n = 0;
-    for (int k = 0; k < SHARDS; k++) {
-        Shard *s = &t->shard[k];
-        bx_lock(&s->lock);
-        if (!all && !s->timed && !s->claims) {
-            bx_unlock(&s->lock);
-            continue;
-        }
-        // The shard gets new slots: freeing happens without the lock.
-        Cell *at = s->at;
-        int64_t cap = s->cap, now = bx_time_now_ms();
-        int64_t over = 0, claims = 0;
-        for (int64_t i = 0; i < cap; i++) {
-            if (!at[i].x || !(all || (timed(at[i].x) && ended(at[i].x, now)))) continue;
-            over++;
-            claims += at[i].x->claim != 0;
-        }
-        if (!over) {
-            bx_unlock(&s->lock);
-            continue;
-        }
-        s->at = calloc((size_t)cap, sizeof *s->at);
-        if (!s->at) bx_fatal("out of memory");
-        s->len -= over;
-        int follow = !all && atomic_load_explicit(&t->follow, memory_order_acquire);
-        for (int64_t i = 0; i < cap; i++) {
-            Item *x = at[i].x;
-            if (!x) continue;
-            if (all || (timed(x) && ended(x, now))) {
-                counted(t, s, x, -1);
-                if (x->claim) continue;
-                if (s->lined) line_out(s, x);
-                s->ended += !all;
-                if (!follow) continue;
-                put_aside(t, x, ENDED);
-            } else {
-                int64_t j = home(s, x->hash);
-                while (s->at[j].x) j = (j + 1) & (cap - 1);
-                s->at[j] = at[i];
-            }
-            at[i].x = NULL;
-        }
-        if (s->lined) atomic_fetch_sub_explicit(&t->held, over - claims, memory_order_relaxed);
-        bx_unlock(&s->lock);
-        for (int64_t i = 0; i < cap; i++)
-            if (at[i].x) unpin(at[i].x, refs);
-        free(at);
-        n += over - claims;
-    }
+    for (int k = 0; k < SHARDS; k++) n += sweep(t, &t->shard[k], all != 0, texts(t));
     return n;
 }
 
@@ -996,8 +1067,10 @@ int64_t bx_table_clean(void *chan, int64_t all) {
 void *bx_table_keys(void *chan) {
     bx_sim_yield();
     Table *t = of(chan);
+    int nothing = untold(t);
     int refs = texts(t);
     BxList *l = bx_list_new(refs, 0);
+    if (nothing) return l;
     for (int k = 0; k < SHARDS; k++) {
         Shard *s = &t->shard[k];
         bx_lock(&s->lock);
@@ -1026,6 +1099,7 @@ static int earlier(const void *a, const void *b) {
 void *bx_table_leaving(void *chan, int64_t most) {
     bx_sim_yield();
     Table *t = of(chan);
+    if (untold(t)) return bx_list_new(0, 0);
     int refs = texts(t);
     int reads = atomic_load(&t->chances) > 0;
     Place *line = NULL;
@@ -1042,7 +1116,7 @@ void *bx_table_leaving(void *chan, int64_t most) {
         for (Item *x = s->first; x; x = x->next) {
             if (timed(x) && ended(x, now)) continue;
             atomic_fetch_add_explicit(&x->pins, 1, memory_order_relaxed);
-            line[n++] = (Place){reads && x->reads, x->stamp, x};
+            line[n++] = (Place){reads && x->read, x->stamp, x};
         }
         bx_unlock(&s->lock);
     }

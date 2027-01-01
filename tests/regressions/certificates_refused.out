@@ -1,0 +1,29 @@
+a name, "localhost": hello
+a name, "LocalHost": hello
+a name, "localhos": refused, it is for a different name
+a name, "localhosts": refused, it is for a different name
+a name, "my.localhost": refused, it is for a different name
+a name, "127.0.0.1": refused, it is for a different name
+a name, "": refused, it is for a different name
+any name of a shop, "a.shop.test": hello
+any name of a shop, "shop.test": refused, it is for a different name
+any name of a shop, ".shop.test": refused, it is for a different name
+any name of a shop, "a.b.shop.test": refused, it is for a different name
+an address, "127.0.0.1": hello
+an address, "127.0.0.2": refused, it is for a different name
+an address, "::1": hello
+an address, "localhost": refused, it is for a different name
+a date that is over, "localhost": refused, it has expired
+a date to come, "localhost": refused, it isn't valid yet
+signed with SHA-1, "localhost": refused, it isn't trusted
+signed by itself, "localhost": refused, it isn't signed by a trusted certificate authority
+with the one in the middle, "localhost": hello
+without the one in the middle, "localhost": refused, it isn't signed by a trusted certificate authority
+the one in the middle is over, "localhost": refused, it has expired
+the one in the middle is no authority, "localhost": refused, it isn't signed by a trusted certificate authority
+client, good: hello CN=ana
+client, none: nothing
+client, for a server: nothing
+client, over: nothing
+client, to come: nothing
+client, signed by itself: nothing

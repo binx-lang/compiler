@@ -1,0 +1,67 @@
+// native
+// Whoever connects can write anything about where it comes from: `X-Forwarded-For`,
+// `Forwarded`, `X-Real-IP`, or the first line of the PROXY protocol. None of it is
+// believed: the address is the one that connected.
+import http
+import net
+import process
+import time
+
+fn say(port: Int, text: String) -> String {
+  let c = net.connect("127.0.0.1", port) catch _ { return "no connection" }
+  c.write(text)
+  var all = ""
+  while true {
+    match c.read_within(3000) {
+      some(part) -> all += part
+      none -> break
+    }
+  }
+  c.close()
+  let first = all.split("\r\n")[0]
+  let at = all.find("\r\n\r\n") ?? all.len() - 4
+  "{first} | {all.slice(at + 4, all.len())}"
+}
+
+fn who(req: http.Request) -> http.Response {
+  http.text("from {req.ip()}, {req.headers().len()} headers")
+}
+
+fn serve(port: Int) {
+  http.serve_at("127.0.0.1", port, who, http.Immediate) catch e { print(e.message) }
+}
+
+fn main() {
+  let l = net.listen(0) ?? panic("no port")
+  let port = l.port
+  l.close_listener()
+  let server = spawn serve(port)
+  for _ in 0..100 {
+    match net.connect("127.0.0.1", port) {
+      ok(c) -> {
+        c.close()
+        break
+      }
+      err(_) -> time.sleep(20)
+    }
+  }
+  let end = "Host: shop.test\r\nConnection: close\r\n\r\n"
+  for lie in [
+    "X-Forwarded-For: 203.0.113.9\r\n",
+    "X-Forwarded-For: 203.0.113.9\r\nX-Forwarded-For: 203.0.113.8\r\n",
+    "Forwarded: for=203.0.113.9\r\n",
+    "Forwarded: for=\"[2001:db8::1%25eth0]:1234\"\r\nX-Real-IP: ::ffff:127.0.0.9\r\n"
+  ] {
+    print(say(port, "GET / HTTP/1.1\r\n{lie}{end}"))
+  }
+
+  // The PROXY protocol isn't spoken: its line is a bad request, never an address.
+  let get = "GET / HTTP/1.1\r\n{end}"
+  for lie in ["PROXY TCP4 203.0.113.9 127.0.0.1 5000 80\r\n", "PROXY UNKNOWN\r\n", "\r\n\r\n\u{0}\r\nQUIT\n!\u{11}\u{0}\u{c}"] {
+    print(say(port, lie + get))
+  }
+  // In the middle of a connection neither: the first request is answered, and that's all.
+  let both = say(port, "GET / HTTP/1.1\r\nHost: shop.test\r\n\r\nPROXY TCP4 203.0.113.9 127.0.0.1 5000 80\r\n{get}")
+  print("{both.slice(0, 15)}, {both.split("HTTP/1.1 ").len() - 1} answers, lie believed: {both.contains("203.0.113.9")}")
+  server.stop()
+}

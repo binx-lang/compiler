@@ -1,0 +1,199 @@
+// Where the compiler leaves a check away because numbers stay small, one bit more
+// must bring it back; and a loop whose list changes on the way keeps its checks.
+import process
+
+fn tell(name: String, f: fn() -> Int) {
+  let c: Channel[Int] = channel(1)
+  let p = spawn run(f, c)
+  let _ = process.wait(p)
+  c.close()
+  match c.receive() {
+    some(v) -> print("{name}: gave {v}")
+    none -> print("{name}: stopped")
+  }
+}
+
+fn run(f: fn() -> Int, c: Channel[Int]) { c.send(f()) }
+
+// Three numbers of 62 bits don't fit, two do.
+fn three(x: Int, y: Int, z: Int) -> Int {
+  (x & 4611686018427387903) + (y & 4611686018427387903) + (z & 4611686018427387903)
+}
+
+// 31 and 31 bits fit, and with 2 more they don't.
+fn product(x: Int, y: Int, z: Int) -> Int {
+  (x & 2147483647) * (y & 2147483647) * (z & 3)
+}
+
+// A step beyond the bound takes one bit more than either.
+fn beyond(n: Int, s: Int, y: Int) -> Int {
+  let end = n & 4611686018427387903
+  let step = s & 4611686018427387903
+  var v = 2
+  while v < end { v = v + step }
+  v + (y & 4611686018427387903)
+}
+
+// Five steps in one round.
+fn five(n: Int, s: Int) -> Int {
+  let end = n & 2305843009213693951
+  let step = s & 2305843009213693951
+  var v = 1
+  while v < end {
+    v = v + step
+    v = v + step
+    v = v + step
+    v = v + step
+    v = v + step
+  }
+  v
+}
+
+// The root of a number of 63 bits takes 32.
+fn root(n: Int, s: Int, y: Int) -> Int {
+  let end = n & 9223372036854775807
+  let step = s & 2147483647
+  var v = 3037000499
+  while v * v <= end {
+    v = v + step
+    return v * (y & 2147483647)
+  }
+  v
+}
+
+// The same name for a list of zeros and for one that was given.
+fn tallies(xs: List[Int], own: Bool) -> Int {
+  if own {
+    var c = List.filled(3, 0)
+    for i in 0..9 { c[i % 3] = c[i % 3] + 1 }
+    return c[0]
+  }
+  var c = xs
+  for i in 0..3 { c[i % 3] = c[i % 3] + 1 }
+  c[0]
+}
+
+fn popped(n: Int) -> Int {
+  var xs = List.filled(n, 1)
+  var t = 0
+  for i in 0..n {
+    if i == 1 { let _ = xs.pop() }
+    t += xs[i]
+  }
+  t
+}
+
+fn cleared(n: Int) -> Int {
+  var xs = List.filled(n, 1)
+  var t = 0
+  for i in 0..n {
+    t += xs[i]
+    if i == 1 { xs.truncate(0) }
+  }
+  t
+}
+
+fn replaced(n: Int) -> Int {
+  var xs = List.filled(n, 1)
+  let short = [5, 6]
+  var t = 0
+  for i in 0..n {
+    t += xs[i]
+    if i == 1 { xs = short }
+  }
+  t
+}
+
+fn popped_inside(n: Int) -> Int {
+  var xs = List.filled(n, 1)
+  var t = 0
+  for i in 0..n {
+    for j in 0..i { if j == 1 { let _ = xs.pop() } }
+    t += xs[i]
+  }
+  t
+}
+
+fn replaced_inside(n: Int) -> Int {
+  var xs = List.filled(n, 1)
+  let short = [5, 6]
+  var t = 0
+  for i in 0..n {
+    var j = 0
+    while j < i {
+      if j == 1 { xs = short }
+      j += 1
+    }
+    t += xs[i]
+  }
+  t
+}
+
+// The list moves when it grows.
+fn grows(xs: List[Int], n: Int) -> Int {
+  var ys = xs
+  var t = 0
+  for i in 0..n {
+    t += ys[i]
+    ys.push(i * 10)
+  }
+  t
+}
+
+// One more than there is, and the one that's there by then.
+fn grows_first(n: Int) -> Int {
+  var ys: List[Int] = []
+  var t = 0
+  for i in 0..n {
+    ys.push(i)
+    t += ys[i]
+  }
+  t
+}
+
+fn grows_inside(xs: List[Int], n: Int) -> Int {
+  var ys = xs
+  var t = 0
+  for i in 0..n {
+    t += ys[i]
+    for j in 0..50 { ys.push(j) }
+  }
+  t
+}
+
+fn backwards(xs: List[Int], a: Int, z: Int) -> Int {
+  var t = 0
+  for i in a..z { t += xs[i] }
+  t
+}
+
+fn main() {
+  let max = 9223372036854775807
+  let min = -max - 1
+  tell("two", fn() => three(max, max, 0))
+  tell("two and 1", fn() => three(max, max, 1))
+  tell("two and 2", fn() => three(max, max, 2))
+  tell("three", fn() => three(max, max, max))
+  tell("product by 2", fn() => product(max, max, 2))
+  tell("product by 3", fn() => product(max, max, 3))
+  tell("beyond", fn() => beyond(max, max, 1))
+  tell("beyond, and too much", fn() => beyond(max, max, max))
+  tell("five small", fn() => five(20, 3))
+  tell("five large", fn() => five(max, max))
+  tell("root", fn() => root(max, 1, 7))
+  tell("root of the largest", fn() => root(max, 2147483647, 2147483647))
+  tell("tallies, own", fn() => tallies([max, 1, 1], true))
+  tell("tallies, given", fn() => tallies([max - 1, 1, 1], false))
+  tell("tallies, given the largest", fn() => tallies([max, 1, 1], false))
+  tell("popped", fn() => popped(4))
+  tell("cleared", fn() => cleared(4))
+  tell("replaced", fn() => replaced(4))
+  tell("popped inside", fn() => popped_inside(4))
+  tell("replaced inside", fn() => replaced_inside(4))
+  tell("grows", fn() => grows([1, 2], 2_000))
+  tell("grows from nothing", fn() => grows([], 1))
+  tell("grows first", fn() => grows_first(2_000))
+  tell("grows inside", fn() => grows_inside([1, 2], 200))
+  tell("backwards", fn() => backwards([1, 2], 2, 0))
+  tell("backwards from the end", fn() => backwards([1, 2], max, min))
+}

@@ -9,6 +9,9 @@
 //! one-line C program: where that fails too, its BinX checks are skipped,
 //! saying so. GitHub CI's Linux runners run all three.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -96,7 +99,10 @@ fn works(d: &Path, name: &str) -> bool {
         && run_for(&mut Command::new(&exe), 20)
             .is_some_and(|o| o.status.success() && o.stdout == b"ok\n");
     if !ran {
-        eprintln!("note: this system can't run C programs built with -fsanitize={name}: its BinX checks are skipped");
+        skip(
+            "sanitize",
+            &format!("this system can't run C programs built with -fsanitize={name}"),
+        );
     }
     ran
 }

@@ -1,3 +1,3 @@
-after a query that was stopped: small
-after a prepared one: small
-the pool still answers 2, and keeps no old connection
+stopped at once
+stopped at once
+the pool's only connection is free, rows: 0

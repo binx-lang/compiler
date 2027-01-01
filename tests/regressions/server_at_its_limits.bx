@@ -1,0 +1,138 @@
+// native
+// A web server at the edge of each of its limits: what just fits, one byte more, and
+// clients that send a little now and then to keep their place.
+import http
+import net
+import process
+import time
+
+fn route(req: http.Request) -> http.Response {
+  match req.path {
+    "/big" -> http.text("x".repeat(3_000_000))
+    "/stream" -> http.stream("text/plain", fn(s: http.Stream) {
+      s.write("one")
+      s.write("two")
+    })
+    _ -> http.text("got {req.body.len()}")
+  }
+}
+
+fn serve(l: net.Listener) {
+  http.serve_on(l, 0, route, http.Immediate, http.start_plain)
+}
+
+// Sends the parts with `gap` milliseconds between them, and shows the status lines of
+// what came back, the end of it, and for how many seconds it lasted.
+fn talk(port: Int, parts: List[String], gap: Int) -> String {
+  let began = time.now_ms()
+  let c = net.connect_within("127.0.0.1", port, 2_000) catch e { return e.message }
+  var got = ""
+  for p in parts {
+    if not c.write(p) { break }
+    if gap > 0 {
+      got = got + (c.read_within(gap) ?? "")
+    }
+  }
+  while true {
+    match c.read_within(15_000) {
+      some(more) -> got = got + more
+      none -> break
+    }
+  }
+  c.close()
+  var codes: List[String] = []
+  let lines = got.replace("HTTP/1.1 ", "\r\nHTTP/1.1 ").split("\r\n")
+  for line in lines {
+    if line.starts_with("HTTP/1.1 ") { codes.push(line.slice(9, 12)) }
+  }
+  let last = lines.last() ?? ""
+  let body = last.len() > 40 ? "{last.len()} bytes" : last
+  let took = (time.now_ms() - began) / 1_000
+  "{codes.join(" ")} | {body} | {took < 1 ? "at once" : took < 4 ? "in time" : "late"}"
+}
+
+let HOST = "Host: a\r\nConnection: close\r\n"
+
+fn post(n: Int) -> String { "POST / HTTP/1.1\r\n{HOST}Content-Length: {n}\r\n\r\n" + "b".repeat(n) }
+
+fn chunks(n: Int) -> String {
+  "POST / HTTP/1.1\r\n{HOST}Transfer-Encoding: chunked\r\n\r\n" + "1\r\nb\r\n".repeat(n) + "0\r\n\r\n"
+}
+
+fn head_of(size: Int) -> String {
+  let start = "GET / HTTP/1.1\r\n{HOST}X: "
+  start + "a".repeat(size - start.len() - 4) + "\r\n\r\n"
+}
+
+// One server with these limits at a time.
+fn with_limits(l: http.Limits, ask: fn(Int)) -> ! {
+  http.set_limits(l)
+  let listener = net.listen_on("127.0.0.1", 0)?
+  let s = spawn serve(listener)
+  ask(listener.port)
+  s.stop()
+}
+
+fn main() -> ! {
+  with_limits(http.Limits(max_body: 10, closing: 1), fn(port) {
+    print("10 bytes: {talk(port, [post(10)], 0)}")
+    print("11 bytes: {talk(port, [post(11)], 0)}")
+    print("10 chunks: {talk(port, [chunks(10)], 0)}")
+    print("11 chunks: {talk(port, [chunks(11)], 0)}")
+    let asks = "POST / HTTP/1.1\r\n{HOST}Expect: 100-continue\r\nContent-Length: "
+    print("asks for 3: {talk(port, [asks + "3\r\n\r\n", "abc"], 300)}")
+    print("asks for 11: {talk(port, [asks + "11\r\n\r\n"], 300)}")
+    http.set_limits(http.Limits(max_body: -1, closing: 1))
+    print("a mistake: {talk(port, [post(11)], 0)}")
+  })
+
+  with_limits(http.Limits(closing: 1), fn(port) {
+    print("a head of 64 KB: {talk(port, [head_of(65_536)], 0)}")
+    print("one more: {talk(port, [head_of(65_537)], 0)}")
+    print("a head without an end: {talk(port, [head_of(70_000).slice(0, 69_000)], 0)}")
+    print("no line after a chunk: {talk(port, ["POST / HTTP/1.1\r\n{HOST}Transfer-Encoding: chunked\r\n\r\n3\r\nabcde0\r\n\r\n"], 0)}")
+    let trailer = "0\r\n" + "A: {"b".repeat(1_000)}\r\n".repeat(70)
+    print("a trailer without an end: {talk(port, ["POST / HTTP/1.1\r\n{HOST}Transfer-Encoding: chunked\r\n\r\n" + trailer], 0)}")
+    print("streamed: {talk(port, ["GET /stream HTTP/1.1\r\n{HOST}\r\n"], 0)}")
+  })
+
+  // A piece every 300 ms: the time of a whole part doesn't begin again with each.
+  with_limits(http.Limits(head: 1, body: 1, idle: 1, closing: 1), fn(port) {
+    print("quiet: {talk(port, [], 0)}")
+    print("a head in pieces: {talk(port, ["GET", " /", " H", "TTP", "/1.1\r\n", "Host:", " a\r\n", HOST.slice(9, HOST.len()), "\r\n"], 300)}")
+    let first = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+    print("the next head in pieces: {talk(port, [first, "GET", " /", " H", "TTP", "/1.1\r\n", "Host:", " a\r\n", HOST.slice(9, HOST.len()), "\r\n"], 300)}")
+    let sized = "POST / HTTP/1.1\r\n{HOST}Content-Length: 8\r\n\r\n"
+    print("a body in pieces: {talk(port, [sized, "a", "b", "c", "d", "e", "f", "g", "h"], 300)}")
+    let chunked = "POST / HTTP/1.1\r\n{HOST}Transfer-Encoding: chunked\r\n\r\n"
+    print("chunks in pieces: {talk(port, [chunked, "1\r\n", "a\r\n", "1\r\n", "b\r\n", "1\r\n", "c\r\n", "0\r\n", "\r\n"], 300)}")
+  })
+
+  // What all of them may take together comes back when a request is over.
+  with_limits(http.Limits(kept: 5_000, unread: 7_000_000, closing: 1), fn(port) {
+    let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: "
+    print("too much: {talk(port, [head + "3000\r\n\r\n", "b".repeat(3_000)], 100)}")
+    print("too many chunks: {talk(port, ["POST / HTTP/1.1\r\n{HOST}Transfer-Encoding: chunked\r\n\r\n", "bb8\r\n" + "b".repeat(3_000)], 100)}")
+    var parts: List[String] = []
+    for _ in 0..5 {
+      parts.push(head + "1000\r\n\r\n")
+      parts.push("b".repeat(1_000))
+    }
+    parts.push("GET / HTTP/1.1\r\n{HOST}\r\n")
+    print("one after the other: {talk(port, parts, 100)}")
+    var big: List[String] = []
+    for _ in 0..4 { big.push("GET /big HTTP/1.1\r\nHost: a\r\n\r\n") }
+    big.push("GET / HTTP/1.1\r\n{HOST}\r\n")
+    print("big answers: {talk(port, big, 100)}")
+  })
+  with_limits(http.Limits(unread: 1_000_000, closing: 1), fn(port) {
+    print("a page without room: {talk(port, ["GET /big HTTP/1.1\r\n{HOST}\r\n"], 0)}")
+  })
+
+  // Somebody who was refused and goes on sending is heard out, but not for ever.
+  with_limits(http.Limits(closing: 12), fn(port) {
+    var parts = ["BAD\r\n\r\n"]
+    for _ in 0..40 { parts.push("z".repeat(1_000_000)) }
+    print("goes on after a refusal: {talk(port, parts, 0)}")
+  })
+}

@@ -7,14 +7,23 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "wip/**"]
   pull_request:
+
+# A newer push to a branch ends the run of the one before. On main every commit is tested.
+concurrency:
+  group: tests-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   macos:
     name: macOS (Apple Silicon)
     runs-on: macos-15
     timeout-minutes: 90
+    # What this machine is known not to have, so the tests that need it are left out. Any
+    # other test that can't run is a failure (tests/skip/mod.rs).
+    env:
+      BINX_MAY_SKIP: kits,4-cores,ulimit-v,openssh-mldsa,php,php-argon2
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -41,6 +50,10 @@ jobs:
     name: Linux (ARM64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
+    # What this machine is known not to have, so the tests that need it are left out. Any
+    # other test that can't run is a failure (tests/skip/mod.rs).
+    env:
+      BINX_MAY_SKIP: kits,leaks,openssl-mlkem,openssh-mldsa,php,php-argon2
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -61,6 +74,10 @@ jobs:
     name: Linux (x86-64)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    # What this machine is known not to have, so the tests that need it are left out. Any
+    # other test that can't run is a failure (tests/skip/mod.rs).
+    env:
+      BINX_MAY_SKIP: kits,leaks,arm-assembly,openssl-mlkem,openssh-mldsa,php-argon2
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

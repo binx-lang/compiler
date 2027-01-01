@@ -5,6 +5,9 @@
 //! crypto.pbkdf2_sha512; malformed hashes, and a clear panic for every
 //! wrong cost. Compiled with LLVM and with BinX's own code generator.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -227,7 +230,7 @@ fn password_hashes() {
 #[test]
 fn agrees_with_php() {
     if !php() {
-        eprintln!("skipped: no PHP with PASSWORD_ARGON2ID here");
+        skip("php-argon2", "no PHP with PASSWORD_ARGON2ID here");
         return;
     }
     let dir = temp("php");
@@ -364,7 +367,7 @@ fn wrong_costs_panic() {
 #[test]
 fn unavailable_without_memory() {
     if !cfg!(target_os = "linux") {
-        eprintln!("skipped: needs `ulimit -v`, which only Linux enforces");
+        skip("ulimit-v", "needs `ulimit -v`, which only Linux enforces");
         return;
     }
     let dir = temp("memory");

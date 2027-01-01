@@ -2722,3 +2722,36 @@ fn boxes() -> Int {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A message that can't be read ended the server, and the editor was left without it. It
+/// has an answer now, and the next message too.
+#[test]
+fn a_message_it_cannot_read_is_not_the_end() {
+    let d = temp("unreadable");
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+
+    lsp.send(r#"{"a":"#);
+    let m = lsp.recv();
+    assert!(m.contains("-32700") && m.contains("not JSON"), "{m}");
+
+    // Half an emoji, as JavaScript writes the text while it's typed.
+    let uri = format!("file://{}/half.bx", d.display());
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","languageId":"binx","version":1,"text":"// \ud83d\nfn main() {{\n  print(1)\n}}\n"}}}}"#
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(m.contains("\"diagnostics\": []"), "{m}");
+
+    // The header's name in small letters.
+    let body = r#"{"jsonrpc":"2.0","id":77,"method":"shutdown"}"#;
+    write!(lsp.input, "content-length: {}\r\n\r\n{body}", body.len()).unwrap();
+    lsp.input.flush().unwrap();
+    let m = lsp.recv();
+    assert!(m.contains("\"id\": 77"), "{m}");
+    let _ = lsp.child.kill();
+    let _ = lsp.child.wait();
+}

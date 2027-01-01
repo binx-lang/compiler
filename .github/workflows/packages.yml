@@ -1,0 +1,62 @@
+# Every official package's tests, with the compiler of this branch: a change to the standard
+# library or the runtime can break one whose own tests nobody ran. The compiler is built
+# once, and 14 machines share the packages.
+#
+# For branches called wip/..., and by hand for any other.
+name: packages
+
+on:
+  push:
+    branches: ["wip/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: packages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: the compiler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y clang
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binx
+          path: target/release/binx
+          retention-days: 3
+
+  test:
+    name: packages, part ${{ matrix.part }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: binx
+          path: compiler
+      # What the packages' tests compare with: PDF readers, an SSH server, an LDAP server
+      # (theirs, not the system's, which Ubuntu starts by itself and keeps in its folders).
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang qpdf poppler-utils fonts-dejavu-core openssh-server openssh-client slapd ldap-utils
+          sudo systemctl stop slapd
+          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.slapd || true
+      - run: chmod +x compiler/binx && ulimit -n "$(ulimit -Hn)" && ci/packages.sh compiler/binx ${{ matrix.part }} 14
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Repairs of a package that go with those of the compiler wait in its branch `wip`.
+          BRANCH: wip

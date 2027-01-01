@@ -2,6 +2,9 @@
 //! holds a value lends it (src/codegen.rs, `lookers`). `tests/sanitize.rs`
 //! runs the same program with garbage in freed memory.
 
+mod skip;
+
+use skip::skip;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -98,6 +101,10 @@ fn main() {
     assert!(asm.contains("$total$look"));
     if !asm.contains("// fn ") {
         // Intel: made from the same code, line by line, without its comments.
+        skip(
+            "arm-assembly",
+            "only the code for ARM has comments to look for",
+        );
         let _ = std::fs::remove_dir_all(&d);
         return;
     }

@@ -1,0 +1,16 @@
+import shared
+import time
+
+fn main() {
+  let t: shared.Table[String, Int] = shared.table()
+  t.limit(3, 0)
+  t.put_for("a", 1, 10)
+  t.put("b", 1)
+  t.put("c", 1)
+  time.sleep(50)
+
+  // "a" had gone: now it comes again, after b and c.
+  t.put("a", 2)
+  t.put("d", 1)
+  print("a {t.has("a")}, b {t.has("b")}, c {t.has("c")}, d {t.has("d")}")
+}

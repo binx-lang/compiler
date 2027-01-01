@@ -203,10 +203,24 @@ fn each_file_is_checked_and_tested_alone() {
     }
     let (ok, said) = d.binx_in("models", &["check", "order.bx"]);
     assert!(ok, "{said}");
+    // A folder with a binx.json of its own is another project, with its own tests.
+    fs::create_dir(d.0.join("conformance")).unwrap();
+    fs::write(d.0.join("conformance/binx.json"), "{}\n").unwrap();
+    fs::write(d.0.join("conformance/codes.bx"), "fn code() => 1\n").unwrap();
     let said = d.ok(&["test", "--coverage"]);
     assert!(said.contains("1 passed"), "{said}");
-    assert!(said.contains("controllers/orders.bx  100.0%"), "{said}");
-    assert!(said.contains("models/order.bx"), "{said}");
+    assert!(!said.contains("conformance"), "{said}");
+    let row = |file: &str| {
+        said.lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>())
+            .find(|l| l.first() == Some(&file))
+            .unwrap_or_else(|| panic!("no {file} in {said}"))[1]
+            .to_string()
+    };
+    assert_eq!(row("controllers/orders.bx"), "100.0%");
+    assert_eq!(row("models/order.bx"), "57.1%");
+    // No test imports it, and it counts all the same.
+    assert_eq!(row("controllers/clients.bx"), "0.0%");
 }
 
 #[test]

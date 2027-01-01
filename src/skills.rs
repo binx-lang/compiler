@@ -30,7 +30,7 @@ pub fn command(args: &[String]) {
             }
             return;
         }
-        _ => fail(
+        _ => crate::mistyped(
             "use `binx skills install` (for your user: ~/.claude/skills), `binx skills install --project` (this folder's .claude/skills), `binx skills install --dir <folder>`, or `binx skills list`",
         ),
     }

@@ -3,8 +3,11 @@
 //! openssl, when installed, agrees with both: as a client of a BinX
 //! server, and as a server for a BinX client.
 
+mod skip;
+
 mod ports;
 use ports::free_port;
+use skip::skip;
 
 use std::fs;
 use std::net::TcpStream;
@@ -176,6 +179,7 @@ fn main() {{
 #[test]
 fn openssl_agrees_as_client_and_as_server() {
     if !has("openssl") {
+        skip("openssl", "no openssl here");
         return;
     }
     let dir = temp("openssl");

@@ -5,6 +5,9 @@
 //! from the system's files, give what Go gives; `time.now()` is the
 //! computer's clock.
 
+mod skip;
+
+use skip::skip;
 use std::path::Path;
 use std::process::Command;
 
@@ -56,7 +59,11 @@ fn check_modes(name: &str, interp: bool) {
 /// The system's time zone files are there (they are on macOS and in the
 /// Linux test images; a minimal container may lack them).
 fn have_zone_files() -> bool {
-    Path::new("/usr/share/zoneinfo/America/Toronto").exists()
+    let there = Path::new("/usr/share/zoneinfo/America/Toronto").exists();
+    if !there {
+        skip("zoneinfo", "no time zone files in /usr/share/zoneinfo");
+    }
+    there
 }
 
 #[test]

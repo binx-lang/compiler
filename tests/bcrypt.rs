@@ -6,6 +6,9 @@
 //! PHP when it's installed. password_needs_rehash says to move them to
 //! Argon2id. Compiled with LLVM and with BinX's own code generator.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -148,7 +151,7 @@ fn agrees_with_php() {
         .output()
         .is_ok_and(|o| o.stdout == b"yes");
     if !has_php {
-        eprintln!("skipped: no PHP here");
+        skip("php", "no PHP here");
         return;
     }
     let dir = temp("live");

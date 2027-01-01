@@ -237,6 +237,22 @@ fn runs_programs_with_a_time_limit() {
         "{text}"
     );
 
+    // Numbers among them are their texts; what isn't a list, or a time below 0, is said:
+    // it was left out without a word, and the program ran without it.
+    let (text, _) = s.call(
+        "run",
+        &format!(r#"{{"code":{},"args":["--port",8080]}}"#, js(prog)),
+    );
+    assert!(text.contains("args: 2\n"), "{text}");
+    for (wrong, why) in [
+        (r#""args":"a b""#, "`args` must be a list of texts"),
+        (r#""args":[["a"]]"#, "`args` must be a list of texts"),
+        (r#""timeout_seconds":-1"#, "must be a number above 0"),
+    ] {
+        let (text, err) = s.call("run", &format!(r#"{{"code":{},{wrong}}}"#, js(prog)));
+        assert!(err && text.contains(why), "{text}");
+    }
+
     // A panic: its exit code and message.
     let (text, _) = s.call(
         "run",

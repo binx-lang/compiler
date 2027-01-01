@@ -334,6 +334,17 @@ type Running {
       }
       time.sleep(5)
     }
+
+    // Another program that it left behind may hold its outputs: nobody reads on for that
+    // one. (Said again until they heard it: they may have looked just before.)
+    for _ in 0..50 {
+      if self.from_out.ended() and self.from_errs.ended() {
+        return
+      }
+      bx_cmd_enough(self.cid, self.out_fd)
+      bx_cmd_enough(self.cid, self.err_fd)
+      time.sleep(1)
+    }
   }
 
   // All one of its outputs, within the time left.

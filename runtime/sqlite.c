@@ -195,7 +195,8 @@ static int64_t now_ms(void) {
 }
 
 // Called by SQLite every 1000 steps of a statement: nonzero stops it
-// (SQLITE_INTERRUPT) once the connection's time limit has passed.
+// (SQLITE_INTERRUPT) once the connection's time limit has passed, or when the process that
+// runs it was asked to stop: it kept its connection of a pool until the query's own end.
 static int past_deadline(void *arg) {
     Obj *o = arg;
     int64_t d = o->deadline;
@@ -203,7 +204,7 @@ static int past_deadline(void *arg) {
         o->timed_out = 1;
         return 1;
     }
-    return 0;
+    return bx_stop_asked();
 }
 
 static BxStr *text_of(const char *s) {
@@ -960,9 +961,15 @@ void *bx_sqlite_fetch(int64_t h) {
             for (int64_t i = 0; i < count; i++) {
                 const char *name = sqlite3_column_name(st, (int)i);
                 size_t n = name ? strlen(name) : 0;
+                BxStr *text = NULL; // an old program may have named it in another encoding
+                if (n && !bx_utf8_valid((const unsigned char *)name, (int64_t)n)) {
+                    text = bx_text_from(name, (int64_t)n);
+                    name = text->data, n = (size_t)text->len;
+                }
                 char *p = pile_up(&head, (int64_t)n + 1);
                 if (n) memcpy(p, name, n);
                 p[n] = 0;
+                if (text) bx_release(text);
             }
         }
         if (rc != SQLITE_ROW) break;

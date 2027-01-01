@@ -1,0 +1,36 @@
+// A channel(1) held more than one when several senders copied big messages for the same place.
+import process
+import shared
+
+fn many(c: Channel[List[String]], n: Int, sent: shared.Number) {
+  var xs: List[String] = []
+  for i in 0..2_000 { xs.push("item {i}") }
+  for _ in 0..n {
+    c.send(xs)
+    sent.add(1)
+    if xs.len() == 0 { print("gone") }
+  }
+}
+
+fn main() {
+  let c: Channel[List[String]] = channel(1)
+  let sent = shared.number(0)
+  let ps = [spawn many(c, 300, sent), spawn many(c, 300, sent), spawn many(c, 300, sent), spawn many(c, 300, sent)]
+  var most = 0
+  var n = 0
+  while n < 1_200 {
+    var t = 0
+    for i in 0..3_000 { t += i }
+    let inside = sent.get() - n
+    if inside > most { most = inside }
+    match c.receive_within(5_000) {
+      Message(m) -> {
+        n += 1
+        if m.len() != 2_000 or t == 1 { print("wrong") }
+      }
+      _ -> break
+    }
+  }
+  print("{n}, never more than one at once: {most <= 1}")
+  for p in ps { process.stop(p) }
+}

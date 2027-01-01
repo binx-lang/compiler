@@ -294,6 +294,7 @@ type http.Limits
   http.Limits.unread: Int? = none
   http.Limits.max_fields: Int = 1000
   http.Limits.connections: Int = 0
+  http.Limits.streams: Int? = none
   http.Limits.per_visitor: Int? = none
   http.Limits.private_addresses: Bool = false
 fn http.set_limits(l: Limits)

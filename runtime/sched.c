@@ -983,6 +983,12 @@ typedef struct {
     // A connection of http.serve that waits for a request: 1, between two; 2, for
     // its first one, or with a part of one here. Nobody's answer is lost with it.
     _Atomic int rests;
+    _Atomic int64_t rests_at; // since when
+    // While the server waits for its client, to take more of an answer or to send more
+    // of a body: what moved until `spot_at`, when it last moved, and how many bytes a
+    // second in the ten seconds before, plus one (0: not known yet). See make_room.
+    _Atomic int64_t spot_at, spot, moved, moved_at, lately;
+    _Atomic int streams; // a WebSocket or a streamed answer, counted in its door
     // A connection that this program made: which server it leads to (`outside`; 0
     // for a visitor's), and since when somebody waits for it. For binx top.
     _Atomic uint32_t leads_to;
@@ -1269,10 +1275,10 @@ void bx_http_set_limit(int64_t which, int64_t ms) {
 }
 
 // The most a request may hold: 0, bytes in its body; 1, fields in its form.
-// `set` above 0 changes it.
+// `set` changes it, 0 too: a server that takes no bodies. Below 0 only asks.
 int64_t bx_http_most(int64_t what, int64_t set) {
     static _Atomic int64_t most[2] = {16 << 20, 1000};
-    if (set > 0) atomic_store(&most[what], set);
+    if (set >= 0) atomic_store(&most[what], set);
     return RELAXED(most[what]);
 }
 
@@ -1323,7 +1329,9 @@ static int64_t limit_end(FdSlot *s) {
 // Before and after waiting for the next request on socket `h`: see `rests`.
 void bx_http_rest(int64_t h, int64_t how) {
     int64_t fd = bx_fd_of(h);
-    if (fd >= 0 && fd < nfds) atomic_store(&fds[fd].rests, (int)how);
+    if (fd < 0 || fd >= nfds) return;
+    if (how) atomic_store(&fds[fd].rests_at, RELAXED(http_clock));
+    atomic_store(&fds[fd].rests, (int)how);
 }
 
 // The server of `door` is shutting down: the connections that wait for their next
@@ -1387,6 +1395,8 @@ int bx_fd_inside(int64_t fd, void *door, void *visitor, void *network, int64_t p
     fds[fd].network = network;
     fds[fd].slowest = slowest;
     atomic_store(&fds[fd].patience, patience);
+    atomic_store(&fds[fd].spot_at, 0);
+    atomic_store(&fds[fd].streams, 0);
     atomic_store(&fds[fd].door, door);
     return 1;
 }
@@ -1524,11 +1534,13 @@ int bx_fd_given_up(int64_t fd) { return bx_fd_late(fd) && RELAXED(fds[fd].patien
 // look, in case one was just about to wait. While one is LATE_NOW its owner
 // can't go on to close it, so the number can't be another connection's by then.
 static int socket_ready(int64_t fd, int dir);
+static void place_look(FdSlot *s, int64_t now);
 void bx_http_enforce(void) {
     int64_t now = bx_time_now_ms(), hi = atomic_load(&fd_hi);
     atomic_store(&http_clock, now);
     for (int64_t fd = 0; fd <= hi; fd++) {
         pace_look(&fds[fd], now);
+        if (RELAXED(fds[fd].door)) place_look(&fds[fd], now);
         int64_t v = RELAXED(fds[fd].until);
         if (v != LATE && (v <= 0 || v > now) && !(v >= 0 && (greeted_late(&fds[fd], now) || take_over(&fds[fd], now)))) continue;
         // Nobody waits for the other side: the server itself takes this long.
@@ -1723,6 +1735,127 @@ static int give_way(int64_t mine, int which, int64_t whole) {
     return 1;
 }
 
+/*
+  Who gives way when all places are taken.
+
+  A download that goes on for days holds a place and hardly any memory, and somebody with
+  a few addresses could take every place like that. So when they're all taken, and somebody
+  waits at the door, one of these leaves:
+
+    1. A connection that waits for its next request: the one that has for longest. It
+       loses nothing. (One that hasn't asked anything yet: after five seconds.)
+    2. The slowest that the server waits for: below 16 times `slowest` (8 KB a second) in
+       ten seconds. The last ten, not all of them: else a fast beginning would pay for
+       hours of standing still.
+    3. One that began a moment ago, and moved less than that for five seconds. Else whoever hangs
+       up every nine seconds and comes back would never be slow. (Not less: a client's
+       system may speak of room again only after half a megabyte has left it, which is two
+       or three seconds for an honest program that reads 200 KB in each.)
+
+  Nobody leaves while there are places, or while nobody waits. A WebSocket or a live event
+  that has nothing to say isn't slow: those have a share of the places (bx_http_streams).
+*/
+enum { LATELY = 10000, STILL = 5000 };
+
+// 16 times what `slowest` asks for in a second: 8 KB. With `slowest` 0 it's nothing, so
+// nobody is ever slow.
+static int64_t place_least(FdSlot *s) { return at_least(RELAXED(s->patience) ? s->slowest : RELAXED(http_slowest), 16000); }
+
+static void place_look(FdSlot *s, int64_t now) {
+    int out = atomic_load(&s->waiter[1]) != NULL;
+    if (!out && !(RELAXED(s->kept[0]) && atomic_load(&s->waiter[0]))) { // it waits for us, or for nobody
+        if (RELAXED(s->spot_at)) atomic_store(&s->spot_at, 0);
+        return;
+    }
+    int64_t at = RELAXED(s->spot_at), has = RELAXED(s->came) + client_has(s - fds);
+    // (Some KB aren't moving: macOS takes them now and then for a client that reads nothing.)
+    if (!at || has - RELAXED(s->moved) >= place_least(s) * (STILL / 1000)) {
+        atomic_store(&s->moved, has);
+        atomic_store(&s->moved_at, now);
+    }
+    if (!at) {
+        atomic_store(&s->lately, 0);
+        atomic_store(&s->spot, has);
+        atomic_store(&s->spot_at, now);
+    } else if (now - at >= LATELY) {
+        int64_t moved = has - RELAXED(s->spot);
+        atomic_store(&s->lately, 1 + (moved > 0 ? moved * 1000 / (now - at) : 0));
+        atomic_store(&s->spot, has);
+        atomic_store(&s->spot_at, now);
+    }
+}
+
+// The server of `door` has no place left: somebody gives way, when one waits at `listener`.
+void bx_door_make_room(int64_t door, int64_t listener) {
+    int64_t at_door = bx_fd_hold(listener);
+    struct pollfd p = {.fd = (int)at_door, .events = POLLIN};
+    int waits = at_door >= 0 && !bx_simnet_is(at_door) && poll(&p, 1, 0) > 0;
+    bx_fd_let();
+    if (!waits) return;
+    int64_t hi = atomic_load(&fd_hi), now = bx_time_now_ms(), who = -1, until = 0, best = 0;
+    int kind = 4;
+    for (int64_t fd = 0; fd <= hi; fd++) {
+        FdSlot *s = &fds[fd];
+        int64_t v = RELAXED(s->until), key;
+        if (v <= 0 || RELAXED(s->door) != (void *)(uintptr_t)door) continue;
+        int k, rests = RELAXED(s->rests);
+        if (rests) {
+            key = now - RELAXED(s->rests_at);
+            if (rests == 2 && key < 5000) continue;
+            k = 1;
+        } else if (!RELAXED(s->spot_at)) {
+            continue;
+        } else if (RELAXED(s->lately)) {
+            if (RELAXED(s->lately) - 1 >= place_least(s)) continue;
+            key = -RELAXED(s->lately);
+            k = 2;
+        } else {
+            key = now - RELAXED(s->moved_at);
+            if (key < STILL) continue;
+            k = 3;
+        }
+        if (k > kind || (k == kind && key <= best)) continue;
+        kind = k;
+        best = key;
+        who = fd;
+        until = v;
+    }
+    if (who < 0) return;
+    if (kind == 3) {
+        // The looks are a second apart: it may have moved since the last one.
+        place_look(&fds[who], now);
+        if (!RELAXED(fds[who].spot_at) || now - RELAXED(fds[who].moved_at) < STILL) return;
+    }
+    // As in bx_http_enforce: while it's LATE_NOW, it can't be closed.
+    if (!atomic_compare_exchange_strong(&fds[who].until, &until, LATE_NOW)) return; // it just went on
+    if (kind > 1) atomic_store(&fds[who].gives, 1);
+    atomic_store(&fds[who].until, LATE);
+    socket_ready(who, 0);
+    socket_ready(who, 1);
+}
+
+// The connection `h` becomes a WebSocket, or begins a streamed answer (`on` 1), or that
+// answer is over (0). false: those have all the places they may (http.Limits.streams).
+int bx_door_streams(void *door, int on); // doors.c
+int64_t bx_http_streams(int64_t h, int64_t on) {
+    int64_t fd = bx_fd_hold(h);
+    void *door = fd >= 0 && fd < nfds ? atomic_load(&fds[fd].door) : NULL;
+    int ok = 1;
+    if (door && atomic_load(&fds[fd].streams) != (int)on && (ok = bx_door_streams(door, (int)on))) atomic_store(&fds[fd].streams, (int)on);
+    bx_fd_let();
+    return ok;
+}
+
+// A part of a streamed answer didn't go out, or only its beginning did. Nothing may come
+// after it: the client would put the next part in its place, and have a file with a hole
+// in it. false, for who asks whether it was sent.
+int64_t bx_http_cut(int64_t h) {
+    int64_t fd = bx_fd_hold(h);
+    if (fd >= 0 && !bx_simnet_is(fd)) shutdown((int)fd, SHUT_RDWR);
+    bx_fd_let();
+    return 0;
+}
+
 // Did it have to give its room to somebody? Then there's no room for the rest.
 int64_t bx_http_gives(int64_t h) {
     int64_t fd = bx_fd_of(h);
@@ -1794,6 +1927,7 @@ void bx_fd_forget(int64_t fd) {
     if (atomic_load(&fds[fd].gives)) atomic_store(&fds[fd].gives, 0);
     if (atomic_load(&fds[fd].rests)) atomic_store(&fds[fd].rests, 0);
     void *door = atomic_exchange(&fds[fd].door, NULL);
+    if (door && atomic_exchange(&fds[fd].streams, 0)) bx_door_streams(door, 0);
     if (door) bx_door_left(door, fds[fd].visitor);
 #ifdef __linux__
     if (PEEK(fds[fd].borrowed)) {
@@ -2615,13 +2749,19 @@ typedef struct BxCRefs {
     void *locals;
     // What it let go of that isn't freed yet (bx_free_later). NULL: never any.
     struct BxDead *dead;
-    // The last connection that is its own while it lives (bx_fd_pin), or 0.
-    int64_t pin;
+    // The connections that are its own while it lives (bx_fd_pin).
+    int64_t *pins, npins, pincap;
 } BxCRefs;
 
 static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
 static inline int stop_asked(const BxProc *p) {
     return p->crefs && atomic_load_explicit(&p->crefs->stop, memory_order_relaxed);
+}
+// Whether the process that runs here was asked to stop. For C that works for long on its
+// behalf (a SQLite query), and would otherwise hear of it only at its end.
+int bx_stop_asked(void) {
+    BxProc *p = bx_current();
+    return p && stop_asked(p);
 }
 // Stops the current process (asked by process.stop): a crash that bx_crash
 // reports quietly, as "stopped".
@@ -3172,6 +3312,7 @@ static void cref_free(BxProc *p) {
     cores_drop(c->cores);
     cores_drop(c->cores_from);
     free(c->v);
+    free(c->pins);
     if (c->dead) dead_leave(c->dead);
     free(c);
     SET(p->crefs, NULL);
@@ -3184,6 +3325,12 @@ void bx_err_put(BxProc *p, void *s) {
     if (!c) return;
     if (c->err) bx_release(c->err);
     c->err = s;
+}
+
+// What went wrong, as the process's error. Always text: a message made in a buffer that
+// was full may end in the middle of a letter, and a file's name needn't be text at all.
+void bx_err_say(BxProc *p, const char *why, int64_t n) {
+    bx_err_put(p, bx_utf8_valid((const unsigned char *)why, n) ? bx_str_from(why, n) : bx_text_from(why, n));
 }
 
 // ---------------------------------------------------------------- memory limits
@@ -4088,6 +4235,29 @@ static void close_what_it_used(BxProc *p);
   `noted`: it may end and leave the connection to others, who then have it
   (pin_ends). (http.serve's process always closes it: nothing to note.)
 */
+static int is_pinned(const BxProc *p, int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    return fd >= 0 && fd < nfds && PEEK(fds[fd].pinned) && PEEK(fds[fd].owner) == p->serial;
+}
+
+// Full: those that closed, or went to others, make room first. So a process that opens
+// one after the other keeps a few.
+static void pin_note(BxProc *p, int64_t h) {
+    BxCRefs *c = crefs_of(p);
+    if (c->npins == c->pincap) {
+        int64_t n = 0;
+        for (int64_t i = 0; i < c->npins; i++)
+            if (is_pinned(p, c->pins[i])) c->pins[n++] = c->pins[i];
+        c->npins = n;
+        if (n * 2 >= c->pincap) {
+            c->pincap = c->pincap ? c->pincap * 2 : 4;
+            c->pins = realloc(c->pins, sizeof *c->pins * (size_t)c->pincap);
+            if (!c->pins) bx_fatal("out of memory");
+        }
+    }
+    c->pins[c->npins++] = h;
+}
+
 void bx_fd_pin(int64_t h, int64_t noted) {
     BxProc *p = bx_current();
     int64_t fd = bx_fd_of(h);
@@ -4101,15 +4271,17 @@ void bx_fd_pin(int64_t h, int64_t noted) {
     if (PEEK(fds[fd].pinned) && PEEK(*owner) == p->serial) return;
     SET(*owner, p->serial);
     SET(fds[fd].pinned, 1);
-    if (noted) crefs_of(p)->pin = h;
+    if (noted) pin_note(p, h);
 }
 
-// The process that had it ends normally, and didn't close it.
+// The process that had them ends normally, and didn't close them.
 static void pin_ends(BxProc *p) {
-    int64_t fd = bx_fd_of(p->crefs->pin);
-    if (fd < 0 || fd >= nfds || !PEEK(fds[fd].pinned) || PEEK(fds[fd].owner) != p->serial) return;
-    SET(fds[fd].pinned, 0);
-    if (PEEK(fds[fd].also)) SET(fds[fd].owner, PEEK(fds[fd].also));
+    for (int64_t i = 0; i < p->crefs->npins; i++) {
+        if (!is_pinned(p, p->crefs->pins[i])) continue;
+        int64_t fd = bx_fd_of(p->crefs->pins[i]);
+        SET(fds[fd].pinned, 0);
+        if (PEEK(fds[fd].also)) SET(fds[fd].owner, PEEK(fds[fd].also));
+    }
 }
 
 // A spawned function returned (r: its value). If it returned a failure
@@ -4126,7 +4298,7 @@ void *bx_proc_returned(void *r) {
             close_what_it_used(p);
             ends_well = 0;
         }
-        if (__builtin_expect(p->crefs && p->crefs->pin, 0)) pin_ends(p);
+        if (__builtin_expect(p->crefs && p->crefs->npins, 0)) pin_ends(p);
         return r;
     }
     BxStr *m = ((BxStr **)((void **)r)[2])[2]; // err(error: Error), Error.message
@@ -4134,9 +4306,12 @@ void *bx_proc_returned(void *r) {
     int64_t most = m->len;
     if (most > 600) // never in the middle of a letter
         for (most = 600; most > 596 && ((unsigned char)m->data[most] & 0xC0) == 0x80;) most--;
-    int n = snprintf(buf, sizeof buf, "a failure nothing handled: %.*s", (int)most, m->data);
+    size_t n = sizeof "a failure nothing handled: " - 1;
+    memcpy(buf, "a failure nothing handled: ", n);
+    memcpy(buf + n, m->data, (size_t)most);
+    n += (size_t)most;
     bx_crash_own(r, NULL);
-    bx_crash(buf, (size_t)n, NULL);
+    bx_crash(buf, n, NULL);
 }
 
 // `spawn f(args)`. `stack` points at the arguments pushed by compiled code
@@ -6111,7 +6286,7 @@ void *bx_proc_restart(void *p) {
 }
 
 // A process ended: tell whoever holds its Process handle, and why.
-static void names_forget(BxChan *h);
+static void names_forget(BxChan *h, int32_t node);
 static bx_lock_t names_lock; // see "names" below
 
 // What else has to be put right when a process crashes, or ends with `undoes`
@@ -6130,7 +6305,7 @@ static void proc_ended(BxProc *p) {
     bx_lock(&names_lock);
     int named = c->named;
     bx_unlock(&names_lock);
-    if (named) names_forget(c); // after bx_crash set c->reason: whoever sees it closed reads it
+    if (named) names_forget(c, 0); // after bx_crash set c->reason: whoever sees it closed reads it
     bx_release(c);
 }
 
@@ -6145,6 +6320,7 @@ typedef struct Name {
     struct Name *next;
     BxChan *c;
     int64_t type; // a channel's item type (check::type_id); -1 for a process
+    int32_t node; // in a seeded run: each simulated machine has its own names
     size_t len;
     char name[];
 } Name;
@@ -6152,12 +6328,19 @@ typedef struct Name {
 #define NAME_BUCKETS 256
 static Name *names[NAME_BUCKETS];
 
+// The machine whose names these are. The standard library's own ("binx.") are everybody's:
+// http.fake answers on every node.
+static int32_t name_node(const BxStr *n, int64_t type) {
+    return type != -1 && n->len > 5 && memcmp(n->data, "binx.", 5) == 0 ? 0 : bx_sim_node_current();
+}
+
 static Name **name_slot(const BxStr *n, int64_t type) {
+    int32_t node = name_node(n, type);
     uint64_t h = 0xcbf29ce484222325;
     for (int64_t i = 0; i < n->len; i++) h = (h ^ (uint8_t)n->data[i]) * 0x100000001b3;
     if (type == -1) h = ~h; // processes and channels have names of their own
     Name **at = &names[h % NAME_BUCKETS];
-    while (*at && !((*at)->len == (size_t)n->len && ((*at)->type == -1) == (type == -1) &&
+    while (*at && !((*at)->len == (size_t)n->len && (*at)->node == node && ((*at)->type == -1) == (type == -1) &&
                     memcmp((*at)->name, n->data, (size_t)n->len) == 0))
         at = &(*at)->next;
     return at;
@@ -6169,6 +6352,7 @@ static Name *name_new(const BxStr *n, BxChan *c, int64_t type) {
     e->next = NULL;
     e->c = c;
     e->type = type;
+    e->node = name_node(n, type);
     e->len = (size_t)n->len;
     memcpy(e->name, n->data, (size_t)n->len);
     return e;
@@ -6209,15 +6393,22 @@ int64_t bx_proc_register(void *h, const BxStr *name) {
         return 0; // it has ended: nothing to find
     }
     Name **at = name_slot(name, -1);
+    BxChan *past = NULL;
     if (*at) {
         int mine = (*at)->c == c;
-        bx_unlock(&names_lock);
-        return mine;
+        if (mine || !atomic_load(&(*at)->c->closed)) {
+            bx_unlock(&names_lock);
+            return mine;
+        }
+        // Its process has ended, and hasn't taken its names out yet (names_forget).
+        past = (*at)->c;
+        (*at)->c = c;
     }
     atomic_fetch_add(&c->refs, 1);
     c->named = 1;
-    *at = name_new(name, c, -1);
+    if (!past) *at = name_new(name, c, -1);
     bx_unlock(&names_lock);
+    if (past) bx_release(past);
     return 1;
 }
 
@@ -6245,14 +6436,15 @@ void bx_proc_unregister(const BxStr *name) {
     }
 }
 
-// A named process ended: its names go.
-static void names_forget(BxChan *h) {
+// A named process ended: its names go. Or, with no process, all those of `node`, which
+// crashed: what waited in its channels was in its memory.
+static void names_forget(BxChan *h, int32_t node) {
     Name *gone = NULL;
     bx_lock(&names_lock);
     for (int b = 0; b < NAME_BUCKETS; b++) {
         Name **at = &names[b];
         while (*at) {
-            if ((*at)->c == h && (*at)->type == -1) {
+            if (h ? (*at)->c == h && (*at)->type == -1 : (*at)->node == node) {
                 Name *e = *at;
                 *at = e->next;
                 e->next = gone;
@@ -6270,6 +6462,8 @@ static void names_forget(BxChan *h) {
         free(e);
     }
 }
+
+void bx_sim_names_gone(int32_t node) { names_forget(NULL, node); }
 
 // Takes `p` off the socket it waits on, if it still does, and wakes it: as
 // if something had happened there. Whoever takes it out wakes it, so it's
@@ -6651,6 +6845,9 @@ static void top_crash(const char *msg, size_t len, const BxStr *where, const Fra
 // The most of a panic's message that `wait()` gives: it's all printed.
 enum { LONGEST_REASON = 16 * 1024 };
 
+// All of a text to the error output. (`%.*s` would end at a zero byte in it.)
+static void err_out(const char *p, int64_t n) { fwrite(p, 1, (size_t)n, stderr); }
+
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
@@ -6682,25 +6879,25 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         if (!p->is_main) {
             BxStr *why = p->crefs->stop_reason;
             fflush(stdout);
-            fprintf(stderr, "process stopped: %.*s\n", (int)why->len, why->data);
+            fputs("process stopped: ", stderr), err_out(why->data, why->len), fputc('\n', stderr);
             top_crash("over its memory limit", 21, NULL, top);
         }
     }
     fflush(stdout);
     if (stopping && p->is_main) {
         BxStr *why = p->crefs->stop_reason;
-        if (why) fprintf(stderr, "stopped: %.*s\n", (int)why->len, why->data);
+        if (why) fputs("stopped: ", stderr), err_out(why->data, why->len), fputc('\n', stderr);
         else fprintf(stderr, "stopped\n");
         bx_exit_panic();
     }
     if (!stopping) {
-        fprintf(stderr, "panic: %.*s", (int)len, msg);
+        fputs("panic: ", stderr), err_out(msg, (int64_t)len);
         if (where) {
             // "file.bx:line", then (after a newline) the code and how to fix it.
             const char *nl = memchr(where->data, '\n', (size_t)where->len);
             int first = nl ? (int)(nl - where->data) : (int)where->len;
             fprintf(stderr, " (at %.*s)\n", first, where->data);
-            if (nl) fprintf(stderr, "%.*s", (int)(where->len - first - 1), nl + 1);
+            if (nl) err_out(nl + 1, where->len - first - 1);
         } else {
             if (top) fprintf(stderr, " (in `%s`)", top->name);
             fputc('\n', stderr);
@@ -6742,6 +6939,11 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         memcpy(buf + n, before, b), n += b;
         memcpy(buf + n, place, (size_t)place_len), n += (size_t)place_len;
         memcpy(buf + n, after, a);
+        if (!bx_utf8_valid((const unsigned char *)buf, reason->len)) { // bytes of a visitor's, say
+            BxStr *text = bx_text_from(buf, reason->len);
+            bx_release(reason);
+            reason = text;
+        }
         ((BxChan *)proc_done(p))->reason = reason;
         bx_own_give(((BxChan *)proc_done(p))->reason);
     }
@@ -7904,6 +8106,7 @@ int main(int argc, char **argv) {
     // another program's input. For the output itself: bx_out. (A program that this one
     // starts begins with the usual: command.c.)
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGXFSZ, SIG_IGN); // a file over the limit on sizes (ulimit -f): that write fails
     bx_cov_file();
     bx_cov_init();
     bx_profile_init();

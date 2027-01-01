@@ -953,7 +953,7 @@ fn audit_list_download_and_mistakes() {
         "{text}"
     );
     let (code, text) = audit(&url, &["--json"]);
-    assert_eq!(code, Some(1), "{text}");
+    assert_eq!(code, Some(2), "{text}");
     assert!(
         text.contains("binx audit: unknown option `--json` (it takes none)"),
         "{text}"
@@ -1349,6 +1349,17 @@ fn permissions_and_sized_channels() {
     assert!(
         e.contains("this channel has no size, and binx.json asks every channel to have one")
             && e.contains("main.bx:4:25"),
+        "{e}"
+    );
+    // One with a name can't have a size, so it's refused too.
+    fs::write(
+        app.join("main.bx"),
+        "fn main() {\n  let a: Channel[Int] = channel_named(\"jobs\")\n  a.send(1)\n  print(a.receive() ?? 0)\n}\n",
+    )
+    .unwrap();
+    let e = err(&env.binx(&["check", "main.bx"]));
+    assert!(
+        e.contains("this channel has no size") && e.contains("main.bx:2:25"),
         "{e}"
     );
     fs::write(

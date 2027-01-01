@@ -1,0 +1,46 @@
+import process
+import sim
+import time
+
+// Two nodes are two programs: each has its own "jobs".
+fn test_named_channels_are_apart() {
+  let told: Channel[String] = channel()
+  let _a = sim.node("a", fn() {
+    let jobs: Channel[String] = channel_named("jobs")
+    jobs.send("job of a")
+  })
+  time.sleep(100)
+  let _b = sim.node("b", fn() {
+    let jobs: Channel[String] = channel_named("jobs")
+    told.send(jobs.receive_within(1_000).value() ?? "nothing")
+  })
+  assert_eq(told.receive(), "nothing")
+}
+
+// And its own "mailer".
+fn test_process_names_are_apart() {
+  let told: Channel[Bool] = channel()
+  let start = fn() {
+    told.send(process.register(process.current(), "mailer"))
+    time.sleep(10_000)
+  }
+  let _a = sim.node("a", start)
+  let _b = sim.node("b", start)
+  assert_eq(told.receive(), true)
+  assert_eq(told.receive(), true)
+}
+
+// "The node starts again from nothing."
+fn test_a_node_starts_again_from_nothing() {
+  let told: Channel[String] = channel()
+  let a = sim.node("a", fn() {
+    let jobs: Channel[String] = channel_named("jobs of a")
+    told.send(jobs.receive_within(0).value() ?? "nothing")
+    jobs.send("kept only in memory")
+    time.sleep(10_000)
+  })
+  assert_eq(told.receive(), "nothing")
+  time.sleep(100)
+  a.restart()
+  assert_eq(told.receive(), "nothing")
+}

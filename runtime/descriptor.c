@@ -53,7 +53,7 @@ static int can_wait(int fd) {
 }
 
 static int64_t refused(const char *why) {
-    bx_err_put(bx_tls_worker->current, bx_str_from(why, (int64_t)strlen(why)));
+    bx_err_say(bx_tls_worker->current, why, (int64_t)strlen(why));
     return -1;
 }
 

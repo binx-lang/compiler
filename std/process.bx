@@ -522,18 +522,21 @@ type Landmark {
   // The work moved on: its time starts again. Cheap enough for a busy loop
   // (it writes down the time, nothing is sent).
   fn reached(self) {
+    // (Never waits: when there's no room, its watcher has news already.)
     if bx_proc_mark_reach(self.id) {
-      self.news.send(true)
+      let _ = self.news.send_within(true, 0)
     }
   }
 
   // The work is finished: nothing is watched any more. Calling it twice, or
   // `reached` after it, does nothing.
   fn done(self) {
+    // `news` stays open: another process may be in `reached` at this moment, and sending
+    // on a closed channel would stop it.
     if bx_proc_mark_end(self.id) {
-      self.news.send(true)
+      let _ = self.news.send_within(true, 0)
     }
-    self.news.close()
+    let _ = self.news.send_within(false, 0)
   }
 }
 
@@ -576,7 +579,7 @@ private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tel
     let left = ms - (time.now_ms() - last)
     if left > 0 {
       match mark.news.receive_within(left) {
-        Closed -> break
+        Message(moved) -> if moved { continue } else { break }
         _ -> continue
       }
     }
@@ -587,14 +590,14 @@ private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tel
     match bx_proc_mark_late(mark.id, ms) {
       0 -> continue       // it moved just now
       1 -> spawn tell_it(tell, Stuck(name, time.now_ms() - last))
-      _ -> {}             // `done` was called just now: its news is coming
+      _ -> break          // `done` was called just now
     }
     // No time limit here, so BinX still notices when the whole program is
     // stuck for good (a deadlock).
     select {
       moved = mark.news.receive() -> match moved {
-        some(_) -> spawn tell_it(tell, Moving(name, bx_proc_mark_last(mark.id) - last))
-        none -> break
+        some(true) -> spawn tell_it(tell, Moving(name, bx_proc_mark_last(mark.id) - last))
+        _ -> break
       }
       bx_proc_chan(owner).receive() -> break
     }

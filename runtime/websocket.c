@@ -574,12 +574,22 @@ int64_t bx_ws_later(int64_t id, const BxStr *frame, int64_t most) {
     return r;
 }
 
-// The same by who marked it as being written, and finds that it would have to wait.
-int64_t bx_ws_slow(int64_t id, const BxStr *frame) {
+// The same by who marked it as being written, and finds that it would have to wait. Its
+// frame goes before those that came meanwhile.
+//    1: it waits, and the caller starts the process that writes it
+//    2: it waits, and such a process waits for its turn already: the caller gives it back
+//    0: too far behind: close it
+int64_t bx_ws_slow(int64_t id, const BxStr *frame, int64_t most) {
     Ws *w = get(id);
     if (!w) return 0;
     bx_lock(&w->kept_lock);
-    int64_t ok = wait_behind(w, frame, 0);
+    size_t before = w->llen, n = (size_t)frame->len;
+    int64_t ok = wait_behind(w, frame, most);
+    if (ok && before) {
+        memmove(w->late + n, w->late, before);
+        memcpy(w->late, frame->data, n);
+    }
+    if (ok && w->behind) ok = 2;
     if (ok) w->behind = 1;
     bx_unlock(&w->kept_lock);
     put(w);

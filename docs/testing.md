@@ -264,6 +264,7 @@ Coverage
 ```
 
 - **What counts:** every statement of your own code, by line. Test files, the standard library and downloaded packages don't count.
+- **A file that no test imports counts too:** none of its lines ran, so it shows 0%. Left out of the total: programs (files with a `main`, which no test can import; they're named below it), and the folders `tests`, `examples`, `bench`, `tools` and `interop`, and any folder with a `binx.json` of its own, which is another project. With `--filter`, or when you name a test file, only what those tests import is shown.
 - **`--min 80`** fails the run (exit status 1) when the total is below 80%, even if every test passed. Put it in CI to keep coverage from slipping. It turns `--coverage` on by itself.
 - **Speed:** a coverage build marks each statement as it runs and takes every function through BinX's own back end, so tests run a little slower than usual. Normal builds don't change at all.
 
@@ -321,6 +322,6 @@ Change your code and run it again, and each line says how it moved since the las
 - **Each test file is compiled once,** with a `fn main()` added at its end that runs the test it's asked for. Line numbers in messages are the ones in your file.
 - **Time limit:** a test still running after 10 seconds is stopped and reported as failed. Change it with `--timeout 30s` or `--timeout 2m`.
 - **Memory limit:** `binx test` looks at how much memory the machine has (or the container it runs in). A test that takes more than a quarter of it is stopped and reported as failed, and all the tests that run at the same time may take half. Without this, a test that fills a list without end takes the whole computer with it: a Mac with 16 GB froze that way. `--memory "8 GB"` gives each test more, `--memory none` takes the limit away. What counts is the test's own program, C code included, and not other programs that it starts.
-- **Nothing is left running:** if `binx test` itself is stopped, even by `kill -9`, the test it was running ends too. The same goes for `binx run`, `bench`, `watch` and `profile`.
+- **Nothing is left running:** the programs that a test started end with it, also when it forgot to stop them or ran out of time. And if `binx test` itself is stopped, even by `kill -9`, the test it was running ends too. The same goes for `binx run`, `bench`, `watch` and `profile`.
 
-Folders named `target` and `node_modules`, and hidden folders, are skipped when looking for test files.
+Folders named `target`, `node_modules` and `vendor` (the copies of packages), hidden folders, and links to folders are skipped when looking for test files.

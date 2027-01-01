@@ -3,8 +3,11 @@
 //! authority (`tls.listen_clients`). The certificates are tests/tls's.
 //! curl, when installed, checks a real client agrees.
 
+mod skip;
+
 mod ports;
 use ports::free_port;
+use skip::skip;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -176,6 +179,7 @@ fn mutual_tls() {
 #[test]
 fn curl_agrees() {
     if Command::new("curl").arg("--version").output().is_err() {
+        skip("curl", "no curl here");
         return;
     }
     let d = temp("curl");

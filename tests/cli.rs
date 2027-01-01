@@ -2,6 +2,9 @@
 //! in the cases the other tests don't reach, and the usage and error
 //! messages for wrong arguments.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -519,6 +522,12 @@ fn check_fix_outcomes() {
         fs::read_to_string(d.join("listed.bx")).unwrap(),
         src.replace("  area, // in square metres\n", "")
     );
+    // A line with only a comment isn't a name that stays: an import without names was written.
+    let src = "import shapes.{\n  /* areas */\n  area, // m2\n}\n\nfn main() {\n  print(1)\n}\n";
+    fs::write(d.join("only.bx"), src).unwrap();
+    binx(&d, &["check", "--fix", "--yes", "only.bx"]);
+    let now = fs::read_to_string(d.join("only.bx")).unwrap();
+    assert!(now == src || !now.contains("import"), "{now}");
     // Without --yes and no one to answer: nothing is written.
     let src = "fn make() -> Int {\n  print(\"made\")\n  1\n}\n\nfn main() {\n  let x = make()\n  print(2)\n}\n";
     fs::write(d.join("app.bx"), src).unwrap();
@@ -1409,6 +1418,7 @@ fn loops_outlined_and_guarded() {
         // No clang here (some Linux systems): everything stays on BinX's
         // own back end, which tests/examples.rs covers.
         assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        skip("clang", "no clang here: nothing went through LLVM");
         let _ = fs::remove_dir_all(&d);
         return;
     };
@@ -1448,6 +1458,7 @@ fn tally_lists_skip_only_their_overflow_check() {
     assert!(o.status.success(), "{}", err(&o));
     let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
         assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        skip("clang", "no clang here: nothing went through LLVM");
         let _ = fs::remove_dir_all(&d);
         return;
     };
@@ -1491,6 +1502,7 @@ fn decimal_loops_compile_inline() {
     assert!(o.status.success(), "{}", err(&o));
     let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
         assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        skip("clang", "no clang here: nothing went through LLVM");
         let _ = fs::remove_dir_all(&d);
         return;
     };
@@ -1575,6 +1587,7 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout), want);
     let Ok(ir) = fs::read_to_string(d.join("app.ll")) else {
         assert!(!cfg!(target_os = "macos"), "macOS always has clang");
+        skip("clang", "no clang here: nothing went through LLVM");
         let _ = fs::remove_dir_all(&d);
         return;
     };
@@ -2250,7 +2263,7 @@ fn new_projects() {
     fails_with(&binx(&dir, &["new", "web", "my-web"]), 1, "already exists");
     fails_with(
         &binx(&dir, &["new", "rust", "x"]),
-        1,
+        2,
         "there's no template `rust`",
     );
     fails_with(&binx(&dir, &["new", "web"]), 1, "needs a name");
@@ -2582,7 +2595,7 @@ fn profile_writes_pprof() {
 
     // Mistakes.
     let o = profile(&["--pprof"]);
-    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(o.status.code(), Some(2));
     assert!(
         err(&o).contains("--pprof needs a file to write, like --pprof cpu.pb"),
         "{}",

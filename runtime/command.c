@@ -496,7 +496,7 @@ void bx_cmd_enough(int64_t id, int64_t fd) {
 static int left_open(int64_t id) {
     pthread_mutex_lock(&lock);
     Child *c = find(id);
-    int enough = c && c->enough;
+    int enough = !c || c->enough; // (gone from the table: nobody can ask for the rest)
     pthread_mutex_unlock(&lock);
     return enough;
 }

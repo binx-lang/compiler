@@ -80,6 +80,35 @@ fn the_seed_crashes_cuts_and_skews_nodes() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Kept HTTP connections, named channels and process names were one for all nodes, and
+/// what waited in a channel was still there after a crash.
+#[test]
+fn nodes_share_nothing_by_name() {
+    let d = temp("apart");
+    copy(&d, "apart_test.bx", "apart_test.bx");
+    copy(&d, "names_test.bx", "names_test.bx");
+    passes(&d, &["test", "--seed", "1", "apart_test.bx"]);
+    passes(&d, &["test", "--seeds", "10", "names_test.bx"]);
+}
+
+/// The seed had crashed it first, and it came back by itself.
+#[test]
+fn a_node_the_test_crashed_stays_down() {
+    let d = temp("down");
+    copy(&d, "stays_down_test.bx", "stays_down_test.bx");
+    passes(
+        &d,
+        &[
+            "test",
+            "--seeds",
+            "20",
+            "--faults",
+            "crash:60",
+            "stays_down_test.bx",
+        ],
+    );
+}
+
 #[test]
 fn what_sim_refuses() {
     let d = temp("mistakes");

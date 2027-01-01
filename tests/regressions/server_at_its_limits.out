@@ -1,0 +1,24 @@
+10 bytes: 200 | got 10 | at once
+11 bytes: 413 | Content Too Large | at once
+10 chunks: 200 | got 10 | at once
+11 chunks: 413 | Content Too Large | at once
+asks for 3: 100 200 | got 3 | at once
+asks for 11: 413 | Content Too Large | at once
+a mistake: 413 | Content Too Large | at once
+a head of 64 KB: 200 | got 0 | at once
+one more: 431 | Request Header Fields Too Large | at once
+a head without an end: 431 | Request Header Fields Too Large | at once
+no line after a chunk: 400 | Bad Request | at once
+a trailer without an end: 400 | Bad Request | at once
+streamed: 200 |  | at once
+quiet:  |  | in time
+a head in pieces: 408 | Request Timeout | in time
+the next head in pieces: 200 408 | Request Timeout | in time
+a body in pieces: 408 | Request Timeout | in time
+chunks in pieces: 408 | Request Timeout | in time
+too much: 503 | Service Unavailable | at once
+too many chunks: 503 | Service Unavailable | at once
+one after the other: 200 200 200 200 200 200 | got 0 | at once
+big answers: 200 200 200 200 200 | got 0 | at once
+a page without room: 503 | Service Unavailable | at once
+goes on after a refusal: 400 | Bad Request | at once

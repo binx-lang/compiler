@@ -1,0 +1,23 @@
+import shared
+
+fn main() {
+  let pages: shared.Table[Int, String] = shared.table()
+  pages.limit(2, 100)
+  pages.put(1, "Montreal")
+  pages.put(2, "Quebec")
+  for _ in 0..5 {
+    let _ = pages.get(1)
+  }
+  pages.put(3, "Laval")          // 2 leaves: 1 was read
+  print("1 was read {pages.reads_of(1)} times")
+
+  // And the other way: asking how often makes a page look unread.
+  let t: shared.Table[Int, String] = shared.table()
+  t.limit(2, 100)
+  t.put(1, "Montreal")
+  t.put(2, "Quebec")
+  let _ = t.get(1)
+  let _ = t.reads_of(1)
+  t.put(3, "Laval")
+  print("{t.has(1)} {t.has(2)} {t.has(3)}")
+}

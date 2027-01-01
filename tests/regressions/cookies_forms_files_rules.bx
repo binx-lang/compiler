@@ -1,0 +1,69 @@
+// native
+// Small rules of files, cookies and forms, each where it begins and ends.
+import fs
+import http
+
+fn said(what: String, done: !) {
+  done catch e {
+    print("{what}: {e.message.replace("\n", " ")}")
+    return
+  }
+  print("{what}: done")
+}
+
+fn cookie(what: String, c: http.Cookie) {
+  for h in http.text("").set_cookie(c).headers {
+    if h.name.lower() == "set-cookie" { print("{what}: {h.value}") }
+  }
+}
+
+fn show(req: http.Request) -> http.Response {
+  match req.file("f") {
+    some(f) -> http.text("file \"{f.name}\" of {f.data.len()}")
+    none -> http.text("no file, {req.form("a").text() ?? "no a"}")
+  }
+}
+
+fn body_of(answer: String) -> String { answer.split("\r\n\r\n").last() ?? "" }
+
+fn sent(name: String, boundary: String, more: String) -> String {
+  let body = "--{boundary}\r\nContent-Disposition: form-data; name=\"f\"; filename=\"{name}\"\r\n{more}\r\nhello\r\n--{boundary}--\r\n"
+  let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary={boundary}\r\nContent-Length: {body.len()}\r\n\r\n"
+  body_of(http.respond_to(head + body, show))
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()?
+  let a = "{dir}/a.txt"
+  fs.write(a, "hello")?
+  for p in ["600", "0600", "000", "777", "0777", "644"] {
+    fs.set_permissions(a, p)?
+    print("{p}: {fs.info(a)?.permissions()}")
+  }
+  for p in ["", "6", "64", "64400", "648", "888", "-64", "+64", " 644", "rwx", "64:"] {
+    said("\"{p}\"", fs.set_permissions(a, p))
+  }
+  print("still: {fs.info(a)?.permissions()}")
+
+  fs.make_dir("{dir}/sub")?
+  fs.link("a.txt", "{dir}/way")?
+  for to in ["a.txt", "sub/../a.txt", "way"] {
+    fs.copy(a, "{dir}/{to}") catch e { print("onto itself, {to}: {e.message.contains("same file") ? "the same file" : "refused"}") }
+    print("{to}: {fs.read(a)?}")
+  }
+  fs.copy("{dir}/sub", "{dir}/b") catch _ { print("a folder: refused") }
+  print("made: {fs.exists("{dir}/b")}")
+
+  cookie("plain", http.Cookie("a", "b"))
+  cookie("odd name and value", http.Cookie("a;b=c", "x; Domain=evil\r\nX: y"))
+  cookie("odd path", http.Cookie("a", "b", path: "/x; Domain=evil"))
+  cookie("odd domain", http.Cookie("a", "b", domain: "a.test; Path=/y"))
+  cookie("a day", http.Cookie("a", "b", days: 1, seconds: 1))
+  cookie("removed", http.Cookie("a", "b", seconds: -1))
+  cookie("open", http.Cookie("a", "b", secure: false, http_only: false))
+  cookie("any site", http.Cookie("a", "b", secure: false, same_site: http.AnySite))
+
+  for n in ["a.png", "/etc/passwd", "..\\..\\a.png", "C:\\x\\b.png", "..", ".", "a/..", "...", "a\tb\u{7f}c.png", "été.png", ""] { print("\"{n}\": {sent(n, "zz", "")}") }
+  for n in [1, 70, 200, 201] { print("boundary of {n}: {sent("a.png", "z".repeat(n), "")}") }
+  for n in [16_000, 16_500] { print("a part's head of {n}: {sent("a.png", "zz", "X: {"y".repeat(n)}\r\n")}") }
+}

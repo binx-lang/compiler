@@ -159,7 +159,7 @@ fn main() {
 | `fs.sync(path) -> !` | The same as `file.sync()`, for a file by its name; for a folder, the names in it are [really on the disk](#safe-from-a-power-cut-sync) |
 | `fs.remove(path) -> !` | Removes a file or an empty folder |
 | `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched, also when another program puts a link in the way meanwhile. `/` is refused, and so is a path that ends with `.` or `..`: `uploads/{name}` with the name `..` would be the folder above. |
-| `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for. It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
+| `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for, made again if the system cleaned it away meanwhile (Linux and macOS remove what nobody used for some days). It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
 
 ### What a file is: `info`
 
@@ -462,11 +462,12 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | `send` | 60 | Seconds in which the client doesn't take enough of its answer (see `slowest`); then the connection closes, and a stream's `write` gives `false` |
 | `slowest` | 500 | Bytes a second that a client must send of a body, or take of an answer, while the server waits for it: with 500, each 60 seconds bring 30 KB, or the rest. 0 is any speed |
 | `closing` | 2 | Seconds to go on listening after refusing a request, so the client can read why |
-| `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory |
+| `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory. 0: no bodies at all |
 | `kept` | `none` | Bytes that the bodies of all requests may take in memory together; without room, the client gets a `503` with `Retry-After`. One visitor gets a quarter of it. `none` is a quarter of the machine's memory, or the container's; 0 any number |
 | `unread` | `none` | The same for answers of more than 16 KB that their clients haven't taken yet. What you stream doesn't count, nor a page that the program keeps anyway |
-| `max_fields` | 1,000 | Fields and files read from one form: what comes after them isn't looked at, and `validated()` refuses the form |
-| `connections` | 0 | Connections at once, WebSockets included; the next client waits. 0 is as many as the system allows, with a quarter of its open files kept free |
+| `max_fields` | 1,000 | Fields and files read from one form: what comes after them isn't looked at, and `validated()` refuses the form. 0: none |
+| `connections` | 0 | Connections at once, WebSockets included; the next client waits until somebody leaves or [gives way](server-limits.md#web-servers). 0 is as many as the system allows, with a quarter of its open files kept free |
+| `streams` | none | How many of those places WebSockets and streamed answers may have; one more gets a 503. none is three quarters, 0 any number |
 | `per_visitor` | `none` | Connections at once from one address; more are closed at once. `none` is a quarter of all the places, 0 any number |
 | `private_addresses` | `false` | Whether `per_visitor` counts private addresses too. A proxy in front has one, and brings everybody's connections |
 
@@ -635,7 +636,7 @@ fn main() {
 
 | Function | Meaning |
 |---|---|
-| `tls.connect(host, port) -> tls.Conn!` | Connects and checks the server's certificate against the certificate authorities this computer trusts. |
+| `tls.connect(host, port) -> tls.Conn!` | Connects and checks the server's certificate against the certificate authorities this computer trusts. One that may sign for some names only (a company's own, say) isn't believed for others. |
 | `tls.connect_with(host, port, ca_file) -> tls.Conn!` | The same, trusting the authorities in `ca_file` (PEM) instead: for a private or self-made authority. |
 | `tls.connect_alpn(host, port, protocols, ca_file) -> tls.Conn!` | `connect` that also offers `protocols` with ALPN, most wanted first: `["h2"]` for HTTP/2 and gRPC. `ca_file` is a PEM file of authorities, or `""` for the system's. |
 | `tls.serve(port, cert, key, answer: fn(tls.Conn)) -> !` | A TLS server for as long as the program runs: `answer` runs for each client, in a process of its own. With the limits of `net.Limits()`, which count from before the handshake: see [Keeping a server open for everybody](server-limits.md). |

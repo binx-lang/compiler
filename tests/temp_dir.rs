@@ -264,3 +264,63 @@ fn the_behaviour_list_leaves_it_out() {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+/// The system's cleaners remove what nobody used for some days; a server runs for months.
+#[test]
+fn it_comes_back_after_the_systems_cleaner() {
+    let d = temp("cleaner");
+    let code = r#"import fs
+
+fn main() -> ! {
+  let first = fs.temp_dir()?
+  fs.write("{first}/monday", "1")
+  fs.remove_all(first)?
+  let again = fs.temp_dir()?
+  fs.write("{again}/tuesday", "1")
+  print("{first == again} {fs.entries(again)?.len()} {fs.info(again)?.permissions()}")
+
+  // Somebody else made one with its name, and everybody may write in it.
+  fs.remove_all(first)?
+  fs.make_dir(first)?
+  fs.set_permissions(first, "777")?
+  match fs.temp_dir() {
+    ok(_) -> print("?")
+    err(e) -> print(e.message)
+  }
+  fs.remove(first)?
+  fs.write(first, "a file")
+  match fs.temp_dir() {
+    ok(_) -> print("?")
+    err(e) -> print(e.message)
+  }
+  fs.remove(first)?
+}
+"#;
+    let o = build(&d, "", code);
+    assert!(o.status.success(), "{}", text(&o));
+    let o = app(&d).output().unwrap();
+    assert_eq!(
+        text(&o),
+        "true 1 700\ncan't make a temporary folder: File exists\ncan't make a temporary folder: File exists\n"
+    );
+    all_gone(&d);
+
+    // In a sandbox that allows one.
+    let o = build(
+        &d,
+        "{\"temp\": true}",
+        r#"import fs
+
+fn main() -> ! {
+  let first = fs.temp_dir()?
+  fs.write("{first}/monday", "1")
+  fs.remove("{first}/monday")?
+  print("{fs.temp_dir()? == first}")
+}
+"#,
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    let o = app(&d).output().unwrap();
+    assert_eq!(text(&o), "true\n");
+    all_gone(&d);
+}

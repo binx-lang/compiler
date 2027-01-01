@@ -306,3 +306,48 @@ fn main() -> ! {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A program that is stopped may leave another behind that holds its outputs: nobody reads
+/// on for that one.
+#[test]
+fn a_stopped_command_leaves_nothing_reading() {
+    let d = temp("left");
+    fs::write(
+        d.join("main.bx"),
+        r#"import command
+import os
+import process
+import time
+
+fn main() {
+  // (The first one of all opens what the next ones share.)
+  let _ = command.new("true").run()
+  time.sleep(300)
+  let files = os.usage().open_files
+  let processes = process.stats().processes
+  for _ in 0..10 {
+    match command.new("sh").args(["-c", "sleep 8 & sleep 8"]).within(30).run() {
+      ok(_) -> print("?")
+      err(_) -> {}
+    }
+  }
+  let r = command.new("sh").args(["-c", "sleep 8 & sleep 8"]).start() catch _ { panic("start") }
+  r.stop()
+  time.sleep(300)
+  print("{os.usage().open_files - files} files, {process.stats().processes - processes} processes")
+}
+"#,
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "main.bx"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "0 files, 0 processes\n",
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}

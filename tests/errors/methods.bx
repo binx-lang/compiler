@@ -523,6 +523,43 @@ fn main() {
 }
 
 // case: `self` can't be the name of something else
+type Shop {
+  sold: Int
+
+  var fn sell(self, text: String) {
+    let n = count(text) catch self {
+      return
+    }
+    self.sold += n
+  }
+}
+
+fn count(text: String) -> Int! {
+  text.to_int() ?? error("no number")
+}
+
+fn main() {
+  var s = Shop(1)
+  s.sell("two")
+}
+
+// case: `self` can't be the name of something else
+type Shop {
+  sold: Int
+
+  var fn hear(self, c: Channel[Int]) {
+    select {
+      self = c.receive() -> print(self ?? 0)
+    }
+  }
+}
+
+fn main() {
+  var s = Shop(1)
+  s.hear(channel(1))
+}
+
+// case: `self` can't be the name of something else
 fn main() {
   let self = 3
   print(self)

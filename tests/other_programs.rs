@@ -3,8 +3,11 @@
 //! once went wrong although BinX understood itself. The other side is written by
 //! hand here, byte by byte; for TLS it's `openssl`, when it's installed.
 
+mod skip;
+
 mod ports;
 use ports::free_port;
+use skip::skip;
 
 use std::fs;
 use std::io::{Read, Write};
@@ -627,7 +630,7 @@ fn a_client_without_its_certificate_is_told_so() {
     );
     for version in ["-tls1_2", "-tls1_3"] {
         let Some(said) = openssl(port, &[version]) else {
-            eprintln!("skipped: no OpenSSL");
+            skip("openssl", "no OpenSSL");
             return;
         };
         let lower = said.to_lowercase();
@@ -659,7 +662,7 @@ fn old_ciphers_are_refused() {
         ("ECDHE-RSA-AES256-SHA384:@SECLEVEL=0", false),
     ] {
         let Some(said) = with(cipher) else {
-            eprintln!("skipped: no OpenSSL");
+            skip("openssl", "no OpenSSL");
             return;
         };
         assert_eq!(said.contains("secure ["), good, "{cipher}: {said}");

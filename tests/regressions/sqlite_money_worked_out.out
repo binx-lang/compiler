@@ -1,0 +1,10 @@
+price * qty in: 2 of 2
+round in: 2 of 2
+deleted 1, and should be 1
+having sum(price): 2 of 2
+having total: 2 of 2
+total of a subquery: 2 of 2
+case ... end: 1 of 1
+case ... end, below: 1 of 1
+price * qty in (a, b): 1 of 1
+max(price, a): 2 of 2

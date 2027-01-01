@@ -298,6 +298,8 @@ pub enum Hole {
     One,
     /// A list of texts, numbers...: `in ({ids})`.
     Many,
+    /// A list of Decimals.
+    ManyExact,
     /// Bytes: MySQL gets them as hex.
     Bytes,
     /// A Decimal: SQLite gets it as text, which keeps every digit.
@@ -377,55 +379,240 @@ pub enum Sent {
     Marks(usize),
 }
 
-/// `price * qty > {least}`, `sum(price) < {most}`: is what the value at `i` is compared
-/// with worked out? A column says of itself whether it holds numbers, and SQLite takes the
-/// value as one then. A calculation doesn't, and for SQLite every number is less than
-/// every text. (Beside a column it stays text: that keeps every digit, and finds the
-/// column's index.)
-fn beside_a_calculation(toks: &[Token], i: usize) -> bool {
-    let compares = |t: &Token| {
-        ["=", "==", "<", ">", "<=", ">=", "<>", "!="]
-            .iter()
-            .any(|o| t.op(o))
-    };
-    let works = |t: &Token| ["*", "/", "+", "-", "%"].iter().any(|o| t.op(o));
-    // What ends before token `at`.
-    let left = |at: usize| {
-        let Some(last) = at.checked_sub(1).map(|k| &toks[k]) else {
-            return false;
-        };
-        // `o.price`: one name.
-        let mut from = at - 1;
-        while from >= 2 && toks[from - 1].op(".") {
-            from -= 2;
+/// Which names of a statement stand for something worked out: `sum(price) as total`,
+/// `price * qty total`, `with t(total) as (...)`. A column says of itself whether it holds
+/// numbers; these don't.
+fn worked_out(toks: &[Token]) -> Vec<&str> {
+    let mut found: Vec<&str> = Vec::new();
+    // A name given to such a name is one too: as many rounds as there are new ones.
+    loop {
+        let before = found.len();
+        for (i, t) in toks.iter().enumerate().skip(1) {
+            let Some(name) = t.name() else { continue };
+            if found.contains(&name) || is_keyword(t) {
+                continue;
+            }
+            // `... as total`, and `... total`, where something has ended.
+            let last = &toks[i - 1];
+            let end = if last.is("as") { i - 1 } else { i };
+            let after_something = end < i
+                || last.is("end")
+                || is_closed(last)
+                || last.name().is_some() && !is_keyword(last);
+            // `price p`, `price as p`: only another name for the column.
+            if after_something && !is_column(toks, name_start(toks, end), end, &found) {
+                found.push(name);
+            }
         }
-        last.op(")") || from >= 1 && works(&toks[from - 1])
-    };
-    // What begins at token `at`.
-    let right = |mut at: usize| {
-        while toks.get(at + 1).is_some_and(|t| t.op(".")) {
-            at += 2;
+        for (i, t) in toks.iter().enumerate() {
+            // `with t(city, total) as (`
+            if !t.op("(") || i < 2 || toks[i - 1].name().is_none() {
+                continue;
+            }
+            let begins =
+                toks[i - 2].is("with") || toks[i - 2].is("recursive") || toks[i - 2].op(",");
+            let end = (i..toks.len()).find(|&k| toks[k].op(")"));
+            if let Some(end) =
+                end.filter(|&e| begins && toks.get(e + 1).is_some_and(|t| t.is("as")))
+            {
+                for t in &toks[i + 1..end] {
+                    if let Some(name) = t.name().filter(|n| !found.contains(n)) {
+                        found.push(name);
+                    }
+                }
+            }
         }
-        toks.get(at).is_some_and(|t| t.op("("))
-            || toks.get(at + 1).is_some_and(|t| t.op("(") || works(t))
-    };
-    let mut from = i;
-    while from >= 1 && compares(&toks[from - 1]) {
-        from -= 1;
+        if found.len() == before {
+            return found;
+        }
     }
-    let mut to = i + 1;
-    while toks.get(to).is_some_and(compares) {
-        to += 1;
+}
+
+/// Can't it be the name of a column or a calculation, as it stands? (A name in quotes can.)
+fn is_keyword(t: &Token) -> bool {
+    const WORDS: &[&str] = &[
+        "all",
+        "and",
+        "as",
+        "asc",
+        "between",
+        "by",
+        "case",
+        "collate",
+        "cross",
+        "delete",
+        "desc",
+        "distinct",
+        "else",
+        "end",
+        "escape",
+        "except",
+        "exists",
+        "filter",
+        "from",
+        "full",
+        "glob",
+        "group",
+        "having",
+        "in",
+        "inner",
+        "insert",
+        "intersect",
+        "into",
+        "is",
+        "isnull",
+        "join",
+        "left",
+        "like",
+        "limit",
+        "natural",
+        "not",
+        "notnull",
+        "nulls",
+        "offset",
+        "on",
+        "or",
+        "order",
+        "outer",
+        "over",
+        "recursive",
+        "returning",
+        "right",
+        "select",
+        "set",
+        "then",
+        "union",
+        "update",
+        "using",
+        "values",
+        "when",
+        "where",
+        "window",
+        "with",
+    ];
+    matches!(&t.kind, Kind::Word(w) if WORDS.contains(&w.as_str()))
+}
+
+/// Can something end with this that isn't a name?
+fn is_closed(t: &Token) -> bool {
+    t.op(")") || matches!(t.kind, Kind::Number | Kind::Text | Kind::Hole(_))
+}
+
+/// Where the name that ends before token `end` begins: `o.price` is one.
+fn name_start(toks: &[Token], end: usize) -> usize {
+    let mut from = end.saturating_sub(1);
+    while from >= 2 && toks[from - 1].op(".") {
+        from -= 2;
     }
-    // `price * qty between {a} and {b}`
-    let between = |at: usize| {
-        let not = at >= 1 && toks[at - 1].is("not");
-        left(at - usize::from(not))
+    from
+}
+
+/// Is `toks[from..to]`, a name or not, a column as it stands in its table?
+fn is_column(toks: &[Token], from: usize, to: usize, worked_out: &[&str]) -> bool {
+    let Some(name) = to.checked_sub(1).and_then(|k| toks[k].name()) else {
+        return false;
     };
-    from < i && left(from)
-        || to > i + 1 && right(to)
-        || i >= 1 && toks[i - 1].is("between") && between(i - 1)
-        || i >= 3 && toks[i - 1].is("and") && toks[i - 3].is("between") && between(i - 3)
+    let works = |t: &Token| {
+        [
+            "*", "/", "+", "-", "%", "||", "&", "|", "<<", ">>", "->", "->>",
+        ]
+        .iter()
+        .any(|o| t.op(o))
+    };
+    !worked_out.contains(&name)
+        && !["end", "null", "true", "false"].contains(&name)
+        && !(from >= 1 && works(&toks[from - 1]))
+        && !toks.get(to).is_some_and(|t| t.op("(") || works(t))
+}
+
+/// Does SQLite need the Decimal at token `i` as a number? It gets one as text, which keeps
+/// every digit. A column of numbers takes the text as a number by itself, but a
+/// calculation doesn't: for SQLite every number is less than every text, and equal to
+/// none. So it stays text where it's stored, where it's read back, and where a column as it
+/// stands in its table is asked for exactly this (`=`, `in`): that finds every digit of a
+/// column of texts, and the column's index.
+fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
+    let exactly = |t: &Token| ["=", "==", "<>", "!="].iter().any(|o| t.op(o));
+    let orders = |t: &Token| ["<", ">", "<=", ">="].iter().any(|o| t.op(o));
+    let column_before = |end: usize| is_column(toks, name_start(toks, end), end, worked_out);
+
+    // `case ... then {a} end`, `coalesce(price, {a})`: what is compared with the whole?
+    // Its value goes on as it is, so it's a number, unless it's what a row gets.
+    let clause = toks[..i].iter().rev().find_map(|t| {
+        [
+            "select",
+            "where",
+            "having",
+            "on",
+            "set",
+            "values",
+            "returning",
+            "by",
+        ]
+        .into_iter()
+        .find(|w| t.is(w))
+    });
+    let stored = matches!(clause, Some("set" | "values") | None);
+
+    let before = i.checked_sub(1).map(|k| &toks[k]);
+    let after = toks.get(i + 1);
+    if before.is_some_and(orders) || after.is_some_and(orders) {
+        return true;
+    }
+    if before.is_some_and(exactly) {
+        return !column_before(i - 1);
+    }
+    if before.is_some_and(|t| t.is("is")) {
+        return !column_before(i - 1);
+    }
+    if after.is_some_and(exactly) {
+        // `{total} = o.price`
+        let mut end = i + 3;
+        while toks.get(end).is_some_and(|t| t.op(".")) {
+            end += 2;
+        }
+        return end > toks.len() || !column_before(end);
+    }
+    if before.is_some_and(|t| t.is("between")) || after.is_some_and(|t| t.is("between")) {
+        return true;
+    }
+    if before.is_some_and(|t| t.is("and"))
+        && i >= 3
+        && toks[..i - 1].iter().rev().take(12).any(|t| t.is("between"))
+    {
+        return true;
+    }
+    if before.is_some_and(|t| t.is("then") || t.is("else")) {
+        return !stored;
+    }
+
+    // What the nearest open parenthesis belongs to.
+    let mut depth = 0;
+    let open = (0..i).rev().find(|&k| {
+        if toks[k].op(")") {
+            depth += 1;
+        } else if toks[k].op("(") {
+            depth -= 1;
+        }
+        depth < 0
+    });
+    let Some(open) = open else { return false };
+    let Some(owner) = open.checked_sub(1).map(|k| &toks[k]) else {
+        return false;
+    };
+    if owner.is("in") {
+        let not = open >= 2 && toks[open - 2].is("not");
+        return !column_before(open - 1 - usize::from(not));
+    }
+    match owner.name() {
+        Some("max" | "min" | "sum" | "total" | "avg" | "abs" | "round") => true,
+        // `insert into t (a) values (...)`, `select (...)`, `and (...)` aren't calls.
+        Some(
+            "values" | "select" | "and" | "or" | "not" | "where" | "having" | "on" | "set" | "by",
+        )
+        | None => false,
+        Some(_) => !stored,
+    }
 }
 
 /// The SQL with a placeholder for each value, and which value goes to each.
@@ -442,6 +629,15 @@ pub fn placeholders(
     let mut now = String::new();
     let mut order: Vec<usize> = Vec::new();
     let mut from = 0;
+    let worked_out = if dialect == Dialect::Sqlite
+        && holes
+            .iter()
+            .any(|h| matches!(h, Hole::Exact | Hole::ManyExact))
+    {
+        worked_out(&toks)
+    } else {
+        Vec::new()
+    };
     // The places in `order` of values sent as text.
     let mut as_text = Vec::new();
     for (i, t) in toks.iter().enumerate() {
@@ -451,7 +647,7 @@ pub fn placeholders(
             && toks[i - 1].op("(")
             && toks[i - 2].is("in")
             && toks.get(i + 1).is_some_and(|a| a.op(")"));
-        let list = holes[n] == Hole::Many && inside;
+        let list = matches!(holes[n], Hole::Many | Hole::ManyExact) && inside;
         let not = list && i >= 3 && toks[i - 3].is("not");
         // `in ({ids})` as a whole, when it's written another way.
         let whole = if not {
@@ -494,7 +690,13 @@ pub fn placeholders(
             Dialect::Sqlite if list => {
                 now.push_str(&text[from..t.start]);
                 let mark = mark(&mut order);
-                now.push_str(&format!("select value from json_each({mark})"));
+                let value = if holes[n] == Hole::ManyExact && needs_a_number(&toks, i, &worked_out)
+                {
+                    "cast(value as numeric)"
+                } else {
+                    "value"
+                };
+                now.push_str(&format!("select {value} from json_each({mark})"));
                 from = t.end;
             }
             Dialect::MySql if list => {
@@ -511,7 +713,7 @@ pub fn placeholders(
                     now.push_str(&format!("unhex({mark})"));
                 } else if dialect == Dialect::Sqlite
                     && holes[n] == Hole::Exact
-                    && beside_a_calculation(&toks, i)
+                    && needs_a_number(&toks, i, &worked_out)
                 {
                     now.push_str(&format!("cast({mark} as numeric)"));
                 } else {
@@ -536,6 +738,83 @@ mod tests {
 
     fn word(w: &str) -> Kind {
         Kind::Word(w.into())
+    }
+
+    /// The SQL that SQLite gets, with every `{}` a Decimal and every `{all}` a list of them.
+    fn priced(text: &str) -> String {
+        let mut holes = Vec::new();
+        let mut rest = text;
+        while let Some(at) = rest.find('{') {
+            let many = rest[at..].starts_with("{all}");
+            holes.push(if many { Hole::ManyExact } else { Hole::Exact });
+            rest = &rest[at + 1..];
+        }
+        let text = text.replace("{all}", "\0").replace("{}", "\0");
+        let same: Vec<usize> = (0..holes.len()).collect();
+        let (sent, _) = placeholders(&text, Dialect::Sqlite, &holes, &same);
+        let Sent::Text(out) = &sent[0] else {
+            panic!("{sent:?}")
+        };
+        out.replace("cast(? as numeric)", "N")
+            .replace("cast(value as numeric)", "N")
+            .replace("json_each(?)", "list")
+    }
+
+    /// SQLite gets a Decimal as a number (N) beside what is worked out, and as text (?)
+    /// where it's kept or where a column is asked for exactly this.
+    #[test]
+    fn a_decimal_is_a_number_beside_a_calculation() {
+        for number in [
+            "select 1 from t where price * qty > {}",
+            "select 1 from t where price > {}",
+            "select 1 from t where {} <= t.price",
+            "select 1 from t where price * qty = {}",
+            "select 1 from t where {} = round(price, 2)",
+            "select 1 from t where {} = price * qty",
+            "select 1 from t where round(price, 2) in ({all})",
+            "select 1 from t where price * qty not in ({all})",
+            "select 1 from t where price + 1 in (3, {})",
+            "select 1 from t where price between 1 and {}",
+            "select sum(price) as total from t group by city having total = {}",
+            "select sum(price) total from t group by city having total <> {}",
+            "select price * qty total from t where total in ({all})",
+            "select price * qty as \"the total\" from t where \"the total\" in ({all})",
+            "select 1 from (select total as t2 from (select -price as total from t)) where t2 = {}",
+            "with s(city, total) as (select city, sum(price) from t) select 1 from s where s.total = {}",
+            "select 1 from t where case when qty > 1 then price else 0 end = {}",
+            "select case when qty > 1 then {} else 0 end as least from t",
+            "select case when qty > 1 then price end least from t where least = {}",
+            "select 1 from t where max(price, {}) = price",
+            "select 1 from t where coalesce(price, {}) > 5",
+            "update t set dear = price > {}",
+            "update t set dear = 1 where price * qty = {}",
+            "select 1 from t where price * qty is {}",
+        ] {
+            assert!(!priced(number).contains('?'), "{}", priced(number));
+        }
+        for text in [
+            "insert into t (price) values ({})",
+            "insert into t (price, qty) values (1, 2), ({}, 3)",
+            "update t set price = {}",
+            "update t set qty = qty * 2, price = {}",
+            "update t set price = coalesce({}, price)",
+            "update t set price = case when qty > 1 then {} else price end",
+            "select {} from t",
+            "select {} as paid from t",
+            "select 1 from t where price = {}",
+            "select 1 from t where {} = o.price",
+            "select 1 from t where o.price <> {} and qty * 2 > 5",
+            "select price * qty from orders where price = {}",
+            "select count(*) from orders where price = {}",
+            "select price as p from orders o where p in ({all})",
+            "select 1 from t where price in ({all})",
+            "select 1 from t where price not in ({}, 3)",
+            "select sum(qty) as n from t where price = {}",
+            "select 1 from (select 1) t where price = {}",
+            "select 1 from t where price is {}",
+        ] {
+            assert!(!priced(text).contains('N'), "{}", priced(text));
+        }
     }
 
     #[test]

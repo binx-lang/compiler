@@ -307,20 +307,20 @@ pub fn sign_cmd(args: &[String]) -> Result<(), String> {
                     )?
                     .clone(),
             ),
-            a if a.starts_with('-') => {
-                return Err(format!(
-                    "binx sign: unknown option {a} (usage: binx sign 1.2.0 [--key file])"
-                ))
-            }
+            a if a.starts_with('-') => crate::mistyped(format!(
+                "binx sign: unknown option {a} (usage: binx sign 1.2.0 [--key file])"
+            )),
             v => {
                 if version.is_some() {
-                    return Err("binx sign takes one version, like binx sign 1.2.0".into());
+                    crate::mistyped("binx sign takes one version, like binx sign 1.2.0");
                 }
                 version = Some(v);
             }
         }
     }
-    let version = version.ok_or("binx sign needs the version to release, like binx sign 1.2.0")?;
+    let version = version.unwrap_or_else(|| {
+        crate::mistyped("binx sign needs the version to release, like binx sign 1.2.0")
+    });
     let v = version.strip_prefix('v').unwrap_or(version);
     let parts: Vec<&str> = v.split('.').collect();
     if parts.len() != 3

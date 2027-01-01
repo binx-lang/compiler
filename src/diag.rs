@@ -217,13 +217,17 @@ fn render_at(
     let width = src[start..end]
         .chars()
         .take_while(|c| *c != '\n')
-        .count()
+        .map(columns)
+        .sum::<usize>()
         .max(1);
     // Keep tabs so the caret lines up with the source line.
-    let pad: String = src[line_start..start]
-        .chars()
-        .map(|c| if c == '\t' { '\t' } else { ' ' })
-        .collect();
+    let mut pad = String::new();
+    for c in src[line_start..start].chars() {
+        match c {
+            '\t' => pad.push('\t'),
+            _ => pad.extend(std::iter::repeat_n(' ', columns(c))),
+        }
+    }
     let g = line.to_string().len();
 
     let mut s = String::new();
@@ -241,6 +245,22 @@ fn render_at(
         let _ = writeln!(s, "{blue}{:g$} ={reset} {bold}help{reset}: {h}", "");
     }
     s
+}
+
+/// How many columns of a terminal a letter takes: none for an accent that joins the
+/// letter before it, two for Chinese, Japanese and Korean and for emojis.
+fn columns(c: char) -> usize {
+    match c as u32 {
+        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x064B..=0x065F => 0,
+        0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F => 0,
+        0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0xFE00..=0xFE0F | 0xFEFF => 0,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF => 2,
+        0x4E00..=0x9FFF | 0xA000..=0xA4CF | 0xA960..=0xA97F | 0xAC00..=0xD7A3 => 2,
+        0xF900..=0xFAFF | 0xFE30..=0xFE6F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 => 2,
+        0x1F300..=0x1F64F | 0x1F680..=0x1F6FF | 0x1F900..=0x1F9FF | 0x1FA70..=0x1FAFF => 2,
+        0x20000..=0x3FFFD => 2,
+        _ => 1,
+    }
 }
 
 /// The message for a bad list index, with the values: what the runtime's

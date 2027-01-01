@@ -4,6 +4,9 @@
 //! message or signature gives. Compiled with LLVM and with BinX's own code
 //! generator.
 
+mod skip;
+
+use skip::skip;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -142,7 +145,10 @@ fn published_vectors() {
 #[test]
 fn agrees_with_openssl() {
     if openssl_bin().is_none() {
-        eprintln!("skipped: no OpenSSL 3 here (macOS's openssl is LibreSSL, which can't sign with Ed25519)");
+        skip(
+            "openssl-3",
+            "no OpenSSL 3 here (macOS's openssl is LibreSSL, which can't sign with Ed25519)",
+        );
         return;
     }
     let dir = temp("openssl");

@@ -148,9 +148,20 @@ fn quote(s: &str, out: &mut String) {
 
 /// Parses JSON text. Err: a message with the line number.
 pub fn parse(text: &str) -> Result<J, String> {
+    parse_with(text, false)
+}
+
+/// The same, but half a character (`\ud83d` alone) is `\u{fffd}`. Editors count text in
+/// halves, so one may send just that while somebody types.
+pub fn parse_any(text: &str) -> Result<J, String> {
+    parse_with(text, true)
+}
+
+fn parse_with(text: &str, halves: bool) -> Result<J, String> {
     let mut p = P {
         b: text.as_bytes(),
         i: 0,
+        halves,
     };
     p.ws();
     let v = p.value(0)?;
@@ -164,6 +175,7 @@ pub fn parse(text: &str) -> Result<J, String> {
 struct P<'a> {
     b: &'a [u8],
     i: usize,
+    halves: bool,
 }
 
 impl P<'_> {
@@ -334,6 +346,7 @@ impl P<'_> {
                             self.i += 4;
                             let c = self
                                 .whole_char(n)
+                                .or(self.halves.then_some('\u{fffd}'))
                                 .ok_or_else(|| self.err("half a character: \\ud83d needs its other half, as in \\ud83d\\ude80"))?;
                             out.extend_from_slice(c.to_string().as_bytes());
                         }

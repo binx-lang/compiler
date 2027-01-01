@@ -2745,7 +2745,7 @@ impl Parser {
         let body = match (self.peek().clone(), self.peek_at(1).clone()) {
             (Tok::LBrace, _) => self.braced_block("the `catch`")?,
             (Tok::Ident(n), Tok::LBrace) => {
-                let sp = self.advance().span;
+                let sp = self.new_name("for the error")?.1;
                 if upper(&n) {
                     kind = Some((n, sp));
                 } else {
@@ -2762,10 +2762,7 @@ impl Parser {
                 let sp = self.advance().span;
                 kind = Some((n, sp));
                 self.advance();
-                let b = self.advance();
-                if let Tok::Ident(b_name) = b.tok {
-                    bind = Some((b_name, b.span));
-                }
+                bind = Some(self.new_name("for the error")?);
                 self.advance();
                 self.braced_block("the `catch`")?
             }
@@ -3663,10 +3660,10 @@ impl Parser {
                     .help("write only the name: `job = jobs.receive() -> work(job)`"));
             }
             let name = match (self.peek().clone(), next) {
-                (Tok::Ident(name), Some(Tok::Assign)) => {
+                (Tok::Ident(_), Some(Tok::Assign)) => {
+                    let held = self.new_name("for the message")?;
                     self.advance();
-                    self.advance();
-                    Some((name, start))
+                    Some(held)
                 }
                 _ => None,
             };

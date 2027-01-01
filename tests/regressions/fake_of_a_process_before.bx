@@ -1,0 +1,22 @@
+// native
+import http
+import process
+import time
+
+// Started while requests were faked; it asks a little later.
+fn sync(out: Channel[String]) {
+  time.sleep(50)
+  out.send((http.get("http://api.example.com/rates") catch e { http.text("failed: {e.message}") }).body)
+}
+
+fn main() {
+  http.fake({"api.example.com/*": http.text("525")})
+  let out: Channel[String] = channel()
+  let p = spawn sync(out)
+  http.stop_faking()
+  match p.wait() {
+    Finished -> print(out.receive() ?? "")
+    Crashed(m) -> print("crashed: {m}")
+    Stopped(m) -> print("stopped: {m}")
+  }
+}

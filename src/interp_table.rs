@@ -18,6 +18,8 @@ struct Item {
     fresh: i64,
     last: i64,
     reads: i64,
+    /// Since a limit last looked.
+    read: bool,
     /// Its place in the line: a higher one leaves later.
     stamp: i64,
     /// `value` is who computes it, and nobody reads it.
@@ -120,9 +122,9 @@ impl Table {
             let stamp = self.next_stamp();
             let x = self.items.get_mut(&key).expect("it was there");
             let ended = x.ended(now);
-            if x.reads > 0 && chances > 0 && !ended {
+            if x.read && chances > 0 && !ended {
                 chances -= 1;
-                x.reads = 0;
+                x.read = false;
                 x.stamp = stamp;
                 continue;
             }
@@ -167,6 +169,7 @@ impl Table {
             "bx_table_get" => match self.live(&args[1], now) {
                 Some(x) => {
                     x.reads += 1;
+                    x.read = true;
                     x.last = now;
                     let v = x.value.clone();
                     self.hits += 1;
@@ -185,6 +188,7 @@ impl Table {
                 let found = self.live(&args[1], now).map(|x| {
                     if !quiet {
                         x.reads += 1;
+                        x.read = true;
                         x.last = now;
                     }
                     x.found(x.fresh != 0 && now >= x.fresh)
@@ -280,9 +284,15 @@ impl Table {
                     Why::Ended
                 };
                 // The first in, first out: its place stays.
-                let place = there.filter(|x| self.chances == 0 && x.claim == Claim::No);
+                // (One that had ended has lost it: this is another entry.)
+                let place = old.filter(|_| self.chances == 0);
+                let reads = old.map_or(0, |x| x.reads);
                 let place = place.map(|x| x.stamp);
                 if there.is_none_or(|x| x.claim != Claim::No) {
+                    // What has ended makes room first.
+                    if self.full(1) {
+                        self.clean(now);
+                    }
                     while self.full(1) {
                         self.evict(now);
                     }
@@ -299,7 +309,8 @@ impl Table {
                         idle,
                         fresh,
                         last: now,
-                        reads: 0,
+                        reads,
+                        read: false,
                         stamp: place.unwrap_or(stamp),
                         claim: Claim::No,
                     },
@@ -332,6 +343,7 @@ impl Table {
                     fresh: 0,
                     last: now,
                     reads: 0,
+                    read: false,
                     stamp: 0,
                     claim: Claim::Claimed,
                 };
@@ -349,6 +361,9 @@ impl Table {
             },
             "bx_table_limit" => {
                 (self.limit, self.chances) = (int(1), int(2));
+                if self.full(0) {
+                    self.clean(now);
+                }
                 while self.full(0) {
                     self.evict(now);
                 }
@@ -362,7 +377,7 @@ impl Table {
             "bx_table_leaving" => {
                 let live = self.items.iter().filter(|(_, x)| x.there(now));
                 let mut line: Vec<_> = live.collect();
-                line.sort_by_key(|(_, x)| (self.chances > 0 && x.reads > 0, x.stamp));
+                line.sort_by_key(|(_, x)| (self.chances > 0 && x.read, x.stamp));
                 let most = if int(1) == 0 {
                     line.len()
                 } else {

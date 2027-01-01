@@ -356,6 +356,11 @@ fn format_tokens(src: &str, toks: &[Token], comments: &[Span]) -> Result<String,
                 if covered[l] {
                     // After a `"""` text, on its closing line.
                     l = last_line;
+                    // And it may be such a text itself.
+                    for c in covered.iter_mut().take(end_line + 1).skip(last[l] + 1) {
+                        *c = true;
+                    }
+                    last[l] = last[l].max(end_line);
                 } else if end_line != l {
                     for c in covered.iter_mut().take(end_line + 1).skip(l + 1) {
                         *c = true;
