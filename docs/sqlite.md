@@ -157,6 +157,8 @@ match db.exec("insert into users (email) values (?)", [email]) {
 **A transaction is of the process that began it**, also on one connection that several processes share: what the others run on that connection waits until it ends, up to `busy_timeout`, and then fails with `Unavailable`. Otherwise their rows would be part of your transaction, and a rollback would take them away after they were told "saved". A process that helps with the transaction gets its `tx`:
 
 ```
+let lines = ["latte", "croissant"]
+let done: Channel[Bool] = channel()
 db.transaction(fn(tx) -> ! {
   tx.exec("insert into orders (city) values ({city})")
   spawn save_lines(tx, lines, done)    // part of it: it has `tx`

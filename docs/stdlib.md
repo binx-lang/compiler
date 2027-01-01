@@ -1629,7 +1629,7 @@ The program gets its three standard files and nothing else that's open here: no 
 | `.run() -> Output!` | Runs it to the end |
 | `.start() -> Running!` | Starts it, and gives it back while it runs |
 
-`run()` and `wait()` end when the program does, with all that it wrote. One that leaves another running behind it (`sh -c "server &"`) isn't waited for any longer than that: give the one left behind its own output, like a file, since nobody reads this one any more.
+`run()` and `wait()` end when the program does, with all that it wrote. One that leaves another running behind it (`sh -c "server &"`) isn't waited for (after `command.LEFT_BEHIND`, 200 ms, for what may still be on its way): give the one left behind its own output, like a file, since nobody reads this one any more.
 
 **Any exit code is an `Output`**, not a failure: many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now, `Invalid` when its name, an argument, a variable or its folder has a zero byte, where the system would cut it short), or runs past its time limit.
 
