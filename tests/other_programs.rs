@@ -526,7 +526,12 @@ fn a_server_can_answer_before_it_has_it_all() {
                     }
                 }
                 if !echo {
-                    answer(&mut c, "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nkept");
+                    // It says that it closes: a POST on a connection that is
+                    // closed at that very moment isn't sent again.
+                    answer(
+                        &mut c,
+                        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nkept",
+                    );
                 }
             }
         }
