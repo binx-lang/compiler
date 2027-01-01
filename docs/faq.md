@@ -1,6 +1,6 @@
 # Frequently asked questions
 
-Short answers to the questions people ask most about BinX, and why it was designed this way. BinX is young (version 0.1.0-dev), so some answers say what's planned rather than what exists.
+Short answers to the questions people ask most about BinX, and why it was designed this way. BinX is young (version 0.1.0), so some answers say what's planned rather than what exists.
 
 ## The language
 
@@ -87,7 +87,7 @@ No. `binx build` makes one file with everything in it. On Linux the C library is
 
 ### Is BinX ready for production?
 
-Not yet. It's version 0.1.0-dev: the language can still change until the first release. It runs on macOS (Apple Silicon) and on Linux, on 64-bit ARM (Raspberry Pi, AWS Graviton) and on Intel/AMD (x86-64). Intel Macs and Windows come later: see the [roadmap](roadmap.md).
+Not yet. It's version 0.1.0: the language can still change until version 1.0. It runs on macOS (Apple Silicon) and on Linux, on 64-bit ARM (Raspberry Pi, AWS Graviton) and on Intel/AMD (x86-64). Intel Macs and Windows come later: see the [roadmap](roadmap.md).
 
 ### When is BinX a good choice?
 

@@ -92,10 +92,11 @@ type Command {
   }
 
   // Stops it if it runs longer than `ms` milliseconds, and the run fails
-  // with Unavailable. No limit by default.
+  // with Unavailable. No limit by default. With 0 or less there's no time left: it's
+  // stopped at once.
   fn within(self, ms: Int) -> Command {
     var c = self
-    c.limit = ms
+    c.limit = ms < 1 ? 1 : ms
     c
   }
 
@@ -112,8 +113,12 @@ type Command {
   }
 
   // A variable in its environment, added to this program's own (or
-  // replacing one of the same name).
+  // replacing one of the same name). Panics with a name that none can have: empty,
+  // or with a `=` in it.
   fn env(self, name: String, value: String) -> Command {
+    if name == "" or name.contains("=") or name.contains("\0") {
+      panic("command: \"{name}\" can't be the name of an environment variable")
+    }
     var c = self
     c.vars.push("{name}={value}")
     c

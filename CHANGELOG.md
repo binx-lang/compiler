@@ -20,6 +20,19 @@ Found by a hunt with curl, Go, Node, Python and `ab` on the other side. Each has
 - **TLS:** a visitor without the certificate it needs is told so (TLS 1.3 sent it in a way nobody could read), the old CBC and CCM ciphers of TLS 1.2 are off, as the docs said, and an IP address isn't sent as a site's name.
 - On macOS, a connection or pipe that closed just as a process began to wait for it could end the program ("cannot wait for I/O").
 
+### Repaired: what the docs promise
+
+Found by reading the docs as a contract, about 1,000 sentences tried. Each has a test that failed before.
+
+- **An offset from UTC of a day or more** (`t.with_offset`) is refused. Writing such a time read memory that wasn't its own, and could stop the program.
+- **A sealed message with a nonce of another length opens nothing** (`aes256_gcm_open` and the others). It stopped the process, and the nonce usually comes with the message.
+- **`diff_in_days`, `diff_in_weeks`, `ago`** count days of the calendar. Across the night when the clocks change, 30 days were 29.
+- **`max_fields` counts for every form**, not only for `validated()` and forms with files, and a request's head of more than 64 KB is refused also when it comes at once.
+- **Settings are checked by every command**: `wait_days` and `tasks` were looked at only by those that use them, and `BINX_WORKERS=8x` was 8.
+- **`os.exit(256)` is a failure**, a task stopped by a signal says which (137), and what's typed wrong ends with status 2.
+- `command`'s `within(0)` is no time left, where it was no limit, and `env` refuses a name with a `=`.
+- `fs.rename` says which of the two names is a folder; `ZZ` reads back the seconds of offsets before 1900.
+
 ### Repaired: stopping, containers and a first day on Linux
 
 - **A stop sent to a whole group is one stop.** Ctrl+C, systemd and `timeout` reach the program and the `binx run` or `binx guard` that started it, which passes the stop on. The second signal counted as "stop at once" and cut off visitors who were being answered.

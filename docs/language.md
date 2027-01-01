@@ -26,9 +26,10 @@
 A BinX file ends in `.bx` and is UTF-8 text. At the top level a file holds only:
 
 - `import name` lines
-- `type` and `enum` declarations
+- `type`, `enum` and [`interface`](generics-and-interfaces.md) declarations, and `extend`, which adds functions to a type
 - `fn` declarations, each optionally preceded by settings like `@unchecked`
 - [constants](#constants-let-outside-functions): `let MAX_LINES = 50`
+- `export` lines, in the main file of a [package](packages.md)
 
 A program starts at `fn main()`, which takes no parameters and returns nothing, or at `fn main() -> !` if it can fail. Functions and types can be used before they're declared.
 

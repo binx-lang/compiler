@@ -7828,7 +7828,14 @@ int main(int argc, char **argv) {
 
     long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     const char *env = getenv("BINX_WORKERS");
-    nworkers = env ? atoi(env) : (int)cpus;
+    if (env && !*env) env = NULL;
+    nworkers = (int)cpus;
+    if (env) {
+        char *end;
+        long n = strtol(env, &end, 10);
+        if (*end || n < 1 || n > 256) bx_fatal("BINX_WORKERS must be a whole number from 1 to 256, like BINX_WORKERS=4");
+        nworkers = (int)n;
+    }
     // binx.json's "processes": {"cores": 4}: for the whole program.
     if (!env && bx_opt_proc_cores && bx_opt_proc_cores < nworkers) nworkers = (int)bx_opt_proc_cores;
     const char *seed = getenv("BINX_SEED");

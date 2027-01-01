@@ -103,8 +103,11 @@ type Time {
   }
 
   // The same moment, seen with a fixed offset in seconds east of UTC
-  // (-18000 for -05:00).
+  // (-18000 for -05:00). Panics with a whole day or more: no clock is so far away.
   fn with_offset(self, seconds: Int) -> Time {
+    if seconds <= -86400 or seconds >= 86400 {
+      panic("time: an offset from UTC is less than a day (86400 seconds), not {seconds}")
+    }
     Time(self.ns, seconds, none)
   }
 
@@ -581,12 +584,20 @@ type Time {
     self.whole(other, 3600000000000)
   }
 
-  fn diff_in_days(self, other: Time) -> Int {
-    self.whole(other, 86400000000000)
+  // Days of the calendar, where `t` is seen from: from Sunday at noon to Monday at
+  // noon is one, also when the clocks changed that night and it took 23 hours.
+  fn diff_in_days(self, other_at: Time) -> Int {
+    let other = moment(other_at.ns, self)
+    if other.ns < self.ns {
+      return 0 - other.diff_in_days(self)
+    }
+    let days = other.local_day() - self.local_day()
+    // Not a whole day yet if `other` is earlier in its day than `t` is in its.
+    days > 0 and other.in_day_ns() < self.in_day_ns() ? days - 1 : days
   }
 
   fn diff_in_weeks(self, other: Time) -> Int {
-    self.whole(other, 604800000000000)
+    self.diff_in_days(other) / 7
   }
 
   // Calendar months: from January 31 to February 28 is 0 months, to March 31 is 2.
@@ -610,11 +621,15 @@ type Time {
 
   // How far into its month `t` is, in ns.
   private fn in_month_ns(self) -> Int {
-    let today = floor_mod(self.local_secs(), 86400) * 1000000000 + floor_mod(self.ns, 1000000000)
-    (self.day() - 1) * 86400000000000 + today
+    (self.day() - 1) * 86400000000000 + self.in_day_ns()
   }
 
-  // "3 hours ago", "2 days from now", "just now": like Carbon's diffForHumans().
+  // How far into its day, by the clock on the wall.
+  private fn in_day_ns(self) -> Int {
+    floor_mod(self.local_secs(), 86400) * 1000000000 + floor_mod(self.ns, 1000000000)
+  }
+
+  // "3 hours ago", "2 days from now", "0 seconds ago": like Carbon's diffForHumans().
   fn ago(self) -> String {
     self.relative_to(now())
   }
@@ -637,13 +652,14 @@ type Time {
     if months >= 1 {
       return plural(months, "month")
     }
+    let days = self.diff_in_days(b)
+    if days >= 7 {
+      return plural(days / 7, "week")
+    }
+    if days >= 1 {
+      return plural(days, "day")
+    }
     let secs = self.diff_in_seconds(b)
-    if secs >= 604800 {
-      return plural(secs / 604800, "week")
-    }
-    if secs >= 86400 {
-      return plural(secs / 86400, "day")
-    }
     if secs >= 3600 {
       return plural(secs / 3600, "hour")
     }
@@ -1827,7 +1843,7 @@ fn parse_format(text: String, layout: String) -> Time! {
       continue
     }
     if tok == "Z" or tok == "ZZ" {
-      match read_offset(text, p, tok == "Z") {
+      match read_offset(text, p, tok == "Z", i == layout.len()) {
         some(read) -> {
           p = read[0]
           offset = read[1]
@@ -1917,7 +1933,7 @@ fn parse_format(text: String, layout: String) -> Time! {
 // The offset that `s` has at `at`, as `format` writes it: "-05:00" (`-0500`
 // without `colon`), with seconds too in old times, or the letter Z. Gives where
 // it ends and the seconds.
-private fn read_offset(s: String, at: Int, colon: Bool) -> List[Int]? {
+private fn read_offset(s: String, at: Int, colon: Bool, last: Bool) -> List[Int]? {
   if at >= s.len() {
     return none
   }
@@ -1937,7 +1953,14 @@ private fn read_offset(s: String, at: Int, colon: Bool) -> List[Int]? {
   var end = at + 5 + gap
   var total = (h * 60 + m) * 60
 
-  // (`-0500` and a year right after it would read the same: only with colons.)
+  // (`-0500` and a year right after it would read the same: at the end only.)
+  if not colon and last and end + 2 == s.len() {
+    let more = number_at(s, end, 2)
+    if more >= 0 and more <= 59 {
+      total += more
+      end += 2
+    }
+  }
   if colon and end < s.len() and s.byte(end) == 58 {
     let more = number_at(s, end + 1, 2)
     if more >= 0 and more <= 59 {

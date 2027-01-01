@@ -263,7 +263,7 @@ Each cache writes `get`, and has `get_or` for free. A type that can do better wr
 
 When two interfaces of a type bring a function with the same name, the type writes its own: BinX doesn't choose one for you.
 
-(`??` covers both ways of having no answer: the key isn't there, or the cache failed.)
+(`??` is for a key that isn't there. When the cache itself fails, `get_or` fails too, as [`??` after a `T?!`](language.md#-and-failures) always does: a cache that is down is never taken for an empty one. To use the fallback for that as well: `(self.get(key) catch _ { none }) ?? fallback`.)
 
 ### Functions that change the value
 
@@ -480,7 +480,7 @@ By default nothing is known about a `T`: it can be stored, passed on, put in lis
 
 | Written | `T` can be | So you can |
 |---|---|---|
-| `[T]` | any type | store it, pass it on, `==` |
+| `[T]` | any type | store it, pass it on, `==` (when the type it stands for can be compared: a channel can't) |
 | `[T: Number]` | `Int`, `Float`, `Decimal` | calculate and compare |
 | `[T: Ordered]` | `Int`, `Float`, `Decimal`, `String` | `<`, `>`, sort, put it in text |
 | `[T: Key]` | `Int`, `String` | use it as a `Map` key |

@@ -913,11 +913,11 @@ pub fn top_cmd(args: &[String]) {
             "--json" => as_json = true,
             "--process" => match args.next().and_then(|n| n.parse::<i64>().ok()) {
                 Some(n) if n > 0 => one = Some(n),
-                _ => fail("`--process` takes a process's ID, as `binx top` shows it: `binx top 48213 --process 347`"),
+                _ => crate::mistyped("`--process` takes a process's ID, as `binx top` shows it: `binx top 48213 --process 347`"),
             },
             _ => match a.parse::<i32>() {
                 Ok(p) if pid.is_none() => pid = Some(p),
-                _ => fail(&format!(
+                _ => crate::mistyped(format!(
                     "`binx top` takes a program's pid, `--once`, `--all`, `--json` and `--process ID`, not `{a}`"
                 )),
             },

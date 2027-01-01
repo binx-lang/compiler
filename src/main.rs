@@ -2664,7 +2664,7 @@ fn fmt_cmd(args: &[String]) {
     let check = args.iter().any(|a| a == "--check");
     let mut paths: Vec<String> = args.iter().filter(|a| *a != "--check").cloned().collect();
     if let Some(odd) = paths.iter().find(|p| p.starts_with("--")) {
-        fail(format!(
+        mistyped(format!(
             "`binx fmt` has no option `{odd}`: it takes files, folders and `--check`"
         ));
     }
@@ -4164,6 +4164,9 @@ fn work() {
                         target::choose(t);
                     }
                     _ if opts.take(a) => {}
+                    _ if a.starts_with("--") => mistyped(format!(
+                        "`binx build` has no option `{a}`: `binx --help` lists them"
+                    )),
                     _ if file.is_none() => file = Some(PathBuf::from(a)),
                     _ => usage(),
                 }

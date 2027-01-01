@@ -264,7 +264,7 @@ type Request {
   // A field of the form that was sent (POST), with files or without.
   fn form(self, name: String) -> url.Value {
     match self.content_type() {
-      "application/x-www-form-urlencoded" -> url.value_in(self.body, name)
+      "application/x-www-form-urlencoded" -> url.value_in(some_fields(self.body), name)
       "multipart/form-data" -> url.value_in(text_fields(self, name), name)
       _ -> url.value(name, none)
     }
@@ -283,7 +283,7 @@ type Request {
   // The names of the form's fields, each once; files have names of their own.
   fn form_names(self) -> List[String] {
     match self.content_type() {
-      "application/x-www-form-urlencoded" -> url.names_in(self.body)
+      "application/x-www-form-urlencoded" -> url.names_in(some_fields(self.body))
       "multipart/form-data" -> url.names_in(text_fields(self, ""))
       _ -> []
     }
@@ -928,6 +928,23 @@ type Cookie {
 // A cookie's path or domain: a `;` would end it and start another setting.
 private fn setting(text: String) -> String {
   text.replace(";", "%3B")
+}
+
+// A form's first fields, up to `max_fields`, as of one sent with files: somebody can
+// send millions, and every look for one goes through them.
+private fn some_fields(body: String) -> String {
+  let most = most_fields()
+  if body.len() <= most {
+    return body
+  }
+  var at = 0
+  for _ in 0..most {
+    match body.find("&", at) {
+      some(i) -> at = i + 1
+      none -> return body
+    }
+  }
+  body.slice(0, at - 1)
 }
 
 // ---------------------------------------------------------------- filling a type
@@ -1974,6 +1991,9 @@ fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
   if head_end < 0 {
     return error_response(400)
   }
+  if head_end > 65536 {
+    return error_response(431)
+  }
   match bx_http_parse_head(raw, head_end) {
     none -> error_response(400)
     some(parts) -> {
@@ -2553,6 +2573,12 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         some(chunk) -> buf = buf + chunk
       }
       continue
+    }
+    // All of it came at once, and it's too long all the same.
+    if head_end > 65536 {
+      let _ = write(conn, out + turned_away(431))
+      refused = true
+      break
     }
     begun = false
     passed = false

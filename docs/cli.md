@@ -282,7 +282,7 @@ binx task                     # lists the project's tasks
 binx task test --coverage     # words after the name go at the end of its command
 ```
 
-- **A task is one command, or a list** that runs in order and stops at the first command that fails, with its exit code (`binx task deploy` never copies a build whose checks failed).
+- **A task is one command, or a list** that runs in order and stops at the first command that fails, with its exit code, or 128 and the signal's number when a signal stopped it (`binx task deploy` never copies a build whose checks failed).
 - **`@name` in a list runs another task** there. Tasks that call each other in a circle are an error that names the circle.
 - **Commands run with the system shell** (`sh`) in the project's folder (where `binx.json` is), from any folder inside it, so `&&`, pipes, `$VARS` and `$(...)` work as in a terminal.
 - **`binx` in a task is the same binx** that runs it, even when it isn't on `PATH`. The variable `BINX_TASK` holds the running task's name.
@@ -343,7 +343,7 @@ Type a number or a name; Enter picks `none`. `binx new` alone asks for the name 
 
 Every project also gets a `binx.json` (what `binx init` writes, plus tasks and, for programs, the [sandbox](sandbox.md)), a `README.md` with the commands, and for programs a `.gitignore` for the built executable. The tests pass and the code is formatted from the start, so `binx test` and `binx fmt --check` are green before you change anything.
 
-- **The name** becomes the folder and the package: lowercase letters, digits, `_` or `-`, starting with a letter. In code, `-` becomes `_` (`tax-report` is `import tax_report`).
+- **The name** becomes the folder and the package: lowercase letters, digits, `_` or `-`, starting with a letter. In code, `-` becomes `_` (`tax-report` is `import tax_report`), and capital letters become small ones.
 - **An existing folder** is never touched: `binx new` stops. To add BinX to a folder you have, use `binx init` inside it.
 - **Safe from the start:** a new program runs in the [sandbox](sandbox.md), allowed only what its template needs: `web` may use the network, `none` and `cli` nothing. The day it reads a file, the build says what to add to `binx.json`: `"sandbox": {"read": ["config"]}`. A `lib` has none: the project that uses it decides.
 - `binx new --list` shows the templates.
@@ -1021,7 +1021,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 |---|---|
 | 0 | Success |
 | 1 | A compile error in your program (printed with file, line and a hint), or a file that couldn't be read or written |
-| 2 | Wrong command-line usage (the usage text is printed) |
+| 2 | Wrong command-line usage: an option or a command that doesn't exist, or a value it can't take (the message says which) |
 
 **From a compiled program:**
 
@@ -1055,7 +1055,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | Variable | Meaning |
 |---|---|
 | `BINX_SYSTEM_MALLOC=1` | Set when running a compiled program: every allocation goes to the system's `malloc` instead of BinX's small-block pools. Slower; for memory tools such as macOS's `leaks`. |
-| `BINX_WORKERS=N` | Number of worker threads running processes (1 to 256). The default is `"processes": {"cores": N}` in `binx.json`, else the number of CPU cores. `BINX_WORKERS=1` runs everything on one thread, which is handy for checking that a program doesn't depend on parallel timing. |
+| `BINX_WORKERS=N` | Number of worker threads running processes (1 to 256). Anything else stops the program and says so. The default is `"processes": {"cores": N}` in `binx.json`, else the number of CPU cores. `BINX_WORKERS=1` runs everything on one thread, which is handy for checking that a program doesn't depend on parallel timing. |
 | `BINX_SEED=N` | Runs the program the way `binx test --seed N` does: one thread, processes in an order chosen by the seed (the same every time), a virtual clock starting at 2027-01-01 00:00 UTC where sleeps take no real time, and the program's connections to itself on a simulated network. For replaying a race, not for production. See [Races](testing.md#races---seeds-and---seed). |
 | `BINX_FAULTS=list` | With `BINX_SEED`: the faults the simulated network injects, `all`, `none` or a list like `split,reset:10` (delay, split, reset, refuse, stall, each with an optional percentage). See [Network failures](network-faults.md#the-faults). |
 | `BINX_NET=sim` or `real` | With `BINX_SEED`: the simulated network (the default) or the real one. |

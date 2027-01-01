@@ -1,0 +1,154 @@
+/*
+  promises_test.bx: what the docs say, and wasn't so. Each was found by reading them as
+  a contract.
+*/
+
+import command
+import crypto
+import fs
+import http
+import time
+
+// ================================================================ days of the calendar
+
+// In March the clocks go forward in Montreal: a day of 23 hours. These are Carbon's
+// answers, on the same dates.
+fn test_a_day_is_a_day_when_the_clocks_change() -> ! {
+  let montreal = time.zone("America/Montreal")
+  let start = montreal.date_in(2026, 3, 1)
+  assert_eq(start.diff_in_days(start.add_days(30)), 30)
+  assert_eq(start.diff_in_weeks(start.add_weeks(4)), 4)
+  assert_eq(start.add_days(30).diff_in_days(start), -30)
+
+  let sunday = montreal.date_in(2026, 3, 8)
+  assert_eq(sunday.diff_in_days(sunday.next_day()), 1)
+  assert_eq(sunday.relative_to(sunday.next_day()), "1 day ago")
+  assert_eq(sunday.diff_in_hours(sunday.next_day()), 23)
+
+  // And a day of 25 hours in November is one day, not until its end.
+  let long = montreal.date_in(2026, 11, 1)
+  assert_eq(long.diff_in_days(long.add_hours(24)), 0)
+  assert_eq(long.relative_to(long.add_hours(24)), "24 hours ago")
+  assert_eq(long.diff_in_days(long.next_day()), 1)
+}
+
+fn test_days_without_a_zone_are_24_hours() {
+  let noon = time.date_time(2026, 3, 8, 12, 0, 0)
+  assert_eq(noon.diff_in_days(noon.add_hours(24)), 1)
+  assert_eq(noon.diff_in_days(noon.add_seconds(86_399)), 0)
+  assert_eq(noon.diff_in_days(noon.add_seconds(-86_399)), 0)
+  assert_eq(noon.diff_in_days(noon.add_hours(-48)), -2)
+  // Seen from where the first one is: the same moments in Tokyo.
+  assert_eq(noon.diff_in_days(noon.add_days(3).with_offset(9 * 3600)), 3)
+}
+
+// ================================================================ offsets
+
+fn test_the_largest_offsets() -> ! {
+  let t = time.date(2026, 1, 1)
+  assert_eq(t.with_offset(86_399).iso(), "2026-01-01T23:59:59+23:59:59")
+  assert_eq(time.parse(t.with_offset(-86_340).iso()).ns, t.ns)
+}
+
+// test-panic: an offset from UTC is less than a day
+fn test_an_offset_of_a_day() {
+  print(time.date(2026, 1, 1).with_offset(86_400).iso())
+}
+
+// A Time made by hand goes around `with_offset`: nothing is read from outside the
+// table of digits, whatever it says.
+fn test_an_impossible_offset_reads_nothing_else() {
+  let t = time.date(2026, 1, 1)
+  for seconds in [86_400 * 400, 100_000_000 * 3600, -100_000_000 * 3600, 9_223_372_036_854_775_807] {
+    let odd = time.Time(t.ns, seconds, none)
+    assert(odd.iso().ends_with("23:59:59"))
+    assert(odd.format("YYYY Z").ends_with("23:59:59"))
+  }
+}
+
+fn test_an_old_offset_is_read_back() -> ! {
+  let old = time.date(1850, 1, 1).in_zone(time.zone("America/Sao_Paulo"))
+  for layout in ["YYYY-MM-DD HH:mm:ss Z", "YYYY-MM-DD HH:mm:ss ZZ"] {
+    let text = old.format(layout)
+    assert_eq(time.parse_format(text, layout).ns, old.ns)
+  }
+}
+
+// ================================================================ sealed messages
+
+// The nonce comes with the message: a cut one is somebody else's doing.
+fn test_a_message_cut_short_opens_nothing() {
+  let key = crypto.random_bytes(32)
+  let small = crypto.random_bytes(16)
+  let text = "card 4111".to_bytes()
+  let about = "order-42".to_bytes()
+  for size in [0, 11, 13, 23, 25] {
+    let nonce = crypto.random_bytes(size)
+    assert_eq(crypto.aes256_gcm_open(key, nonce, text, about), none)
+    assert_eq(crypto.aes128_gcm_open(small, nonce, text, about), none)
+    assert_eq(crypto.chacha20_poly1305_open(key, nonce, text, about), none)
+    assert_eq(crypto.xchacha20_poly1305_open(key, nonce, text, about), none)
+  }
+}
+
+// test-panic: a GCM nonce is 12 bytes
+fn test_sealing_with_a_short_nonce() {
+  let _ = crypto.aes256_gcm_seal(crypto.random_bytes(32), crypto.random_bytes(11), "a".to_bytes(), "".to_bytes())
+}
+
+// test-panic: the key is 32 bytes
+fn test_opening_with_a_short_key() {
+  let _ = crypto.chacha20_poly1305_open(crypto.random_bytes(31), crypto.random_bytes(12), "a".to_bytes(), "".to_bytes())
+}
+
+// ================================================================ limits of a request
+
+fn test_a_plain_form_has_a_limit_too() {
+  http.set_limits(http.Limits(max_fields: 2))
+  let req = http.incoming("POST", "/").with_body("a=1&b=2&c=3&d=4", "application/x-www-form-urlencoded")
+  assert_eq(req.form("b").text(), "2")
+  assert_eq(req.form("c").text(), none)
+  assert_eq(req.form_names(), ["a", "b"])
+  let two = http.incoming("POST", "/").with_body("city=Laval&tax=5", "application/x-www-form-urlencoded")
+  assert_eq(two.form_names(), ["city", "tax"])
+}
+
+fn test_a_long_head_that_comes_at_once() {
+  let hello = fn(_req: http.Request) -> http.Response => http.text("hello")
+  let start = "GET / HTTP/1.1\r\nHost: a\r\nX-Long: "
+  let most = 65_536 - start.len() - 4
+  assert(http.respond_to(start + "a".repeat(most) + "\r\n\r\n", hello).starts_with("HTTP/1.1 200"))
+  assert(http.respond_to(start + "a".repeat(most + 1) + "\r\n\r\n", hello).starts_with("HTTP/1.1 431"))
+}
+
+// ================================================================ commands and files
+
+fn test_no_time_left_is_not_for_ever() -> ! {
+  for ms in [0, -1] {
+    let began = time.now_ms()
+    match command.new("sleep").args(["20"]).within(ms).run() {
+      ok(_) -> panic("it slept")
+      err(e) -> assert(e.message.contains("sleep"))
+    }
+    assert(time.now_ms() - began < 5_000)
+  }
+}
+
+// test-panic: can't be the name of an environment variable
+fn test_a_variable_with_an_equals_sign() {
+  let _ = command.new("env").env("A=B", "c")
+}
+
+fn test_a_name_that_a_folder_has() -> ! {
+  let dir = fs.temp_dir()
+  fs.write("{dir}/menu.txt", "latte")
+  fs.make_dir("{dir}/shop")
+  match fs.rename("{dir}/menu.txt", "{dir}/shop") {
+    ok -> panic("it was renamed")
+    err(e) -> assert(e.message.contains("there is a folder at") and e.message.contains("/shop"))
+  }
+  match fs.rename("{dir}/shop", "{dir}/menu.txt") {
+    ok -> panic("it was renamed")
+    err(e) -> assert(e.message.contains("there is a file at") and e.message.contains("/menu.txt"))
+  }
+}

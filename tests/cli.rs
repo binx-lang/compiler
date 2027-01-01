@@ -551,7 +551,7 @@ fn main() {
 ",
     )
     .unwrap();
-    for (depth, brackets) in [("2", 2), ("", 100), ("0", 100), ("1000", 1000)] {
+    for (depth, brackets) in [("2", 2), ("", 100), ("1000", 1000)] {
         for (command, llvm) in [("run", "1"), ("run", "0"), ("interp", "1")] {
             let o = Command::new(env!("CARGO_BIN_EXE_binx"))
                 .args([command, "app.bx"])

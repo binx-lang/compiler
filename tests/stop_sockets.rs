@@ -59,11 +59,7 @@ fn readers_end(name: &str, flag: &str) {
     let real = std::env::var("CC").ok().filter(|c| !c.trim().is_empty());
     let real = real.unwrap_or_else(|| "cc".to_string());
     let cc = d.join("cc");
-    std::fs::write(
-        &cc,
-        format!("#!/bin/sh\nexec {real} {flag} \"$@\"\n"),
-    )
-    .unwrap();
+    std::fs::write(&cc, format!("#!/bin/sh\nexec {real} {flag} \"$@\"\n")).unwrap();
     std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         d.join("main.bx"),
@@ -101,6 +97,7 @@ fn main() {
         .args(["run", "main.bx"])
         .current_dir(&d)
         .env("CC", &cc)
+        .env("BINX_STILL_AFTER", "0") // no word about the first build
         .env("BINX_HOME", d.join("home"))
         .env("BINX_WORKERS", "4")
         .output()

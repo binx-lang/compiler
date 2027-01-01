@@ -3804,11 +3804,19 @@ struct Tables<'a> {
 /// `BINX_DUMP_DEPTH`, 1 to 1000: how many values inside one another `dump`
 /// shows, 100 unless it's set. As runtime/dump.c.
 fn dump_depth() -> usize {
-    std::env::var("BINX_DUMP_DEPTH")
+    let Some(v) = std::env::var("BINX_DUMP_DEPTH")
         .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|n| (1..=1000).contains(n))
-        .unwrap_or(100)
+        .filter(|v| !v.is_empty())
+    else {
+        return 100;
+    };
+    match v.parse() {
+        Ok(n @ 1..=1000) => n,
+        _ => {
+            eprintln!("panic: BINX_DUMP_DEPTH must be a whole number from 1 to 1000, like BINX_DUMP_DEPTH=5");
+            std::process::exit(101)
+        }
+    }
 }
 
 /// `dd`/`dump` text of a value: the same as runtime/dump.c. A struct, list

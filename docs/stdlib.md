@@ -465,7 +465,7 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 | `max_body` | 16,777,216 | Bytes in a request's body (16 MB); it's kept in memory |
 | `kept` | `none` | Bytes that the bodies of all requests may take in memory together; without room, the client gets a `503` with `Retry-After`. One visitor gets a quarter of it. `none` is a quarter of the machine's memory, or the container's; 0 any number |
 | `unread` | `none` | The same for answers of more than 16 KB that their clients haven't taken yet. What you stream doesn't count, nor a page that the program keeps anyway |
-| `max_fields` | 1,000 | Fields and files read from one form |
+| `max_fields` | 1,000 | Fields and files read from one form: what comes after them isn't looked at, and `validated()` refuses the form |
 | `connections` | 0 | Connections at once, WebSockets included; the next client waits. 0 is as many as the system allows, with a quarter of its open files kept free |
 | `per_visitor` | `none` | Connections at once from one address; more are closed at once. `none` is a quarter of all the places, 0 any number |
 | `private_addresses` | `false` | Whether `per_visitor` counts private addresses too. A proxy in front has one, and brings everybody's connections |
@@ -731,7 +731,7 @@ if not crypto.equal(signature, claimed) {
 | `crypto.random_bytes(n) -> Bytes` | `n` bytes (up to 1 MB) from the operating system's secure generator: keys, tokens, salts, nonces. In a seeded test they come from the seed, so it replays; nowhere else. |
 | `crypto.equal(a, b) -> Bool` | Compares in a time that doesn't depend on where they differ: compare secrets with this, not `==`. |
 | `crypto.aes256_gcm_seal(key, nonce, plain, aad) -> Bytes` | `plain` encrypted with AES-256-GCM, followed by its 16-byte tag. `key` is 32 bytes, `nonce` 12 (never reuse a nonce with the same key: make each with `crypto.random_bytes(12)`). `aad` is extra data that isn't encrypted but must match when opening (an id, a version; `"".to_bytes()` for none). Another key or nonce length panics. |
-| `crypto.aes256_gcm_open(key, nonce, sealed, aad) -> Bytes?` | The plain bytes back, or `none` when anything was changed: the data, the tag, the `aad`, the nonce, or the key. Never a panic for bad input from outside. |
+| `crypto.aes256_gcm_open(key, nonce, sealed, aad) -> Bytes?` | The plain bytes back, or `none` when anything was changed: the data, the tag, the `aad`, the nonce (also one of another length), or the key. Never a panic for what comes from outside; a key that isn't 32 bytes is the program's mistake, and panics. |
 | `crypto.aes128_gcm_seal(key, nonce, plain, aad)`, `crypto.aes128_gcm_open(…)` | The same with a key of 16 bytes, for protocols that ask for AES-128-GCM. |
 | `crypto.chacha20_poly1305_seal(key, nonce, plain, aad)`, `crypto.chacha20_poly1305_open(…)` | The same with ChaCha20-Poly1305 (RFC 8439), HTTPS's other way to encrypt: a key of 32 bytes, a nonce of 12. |
 | `crypto.xchacha20_poly1305_seal(key, nonce, plain, aad)`, `crypto.xchacha20_poly1305_open(…)` | The same with a nonce of 24 bytes, so long that random ones never meet, however many messages a key seals. The easy choice when nobody else decides the format. |
@@ -1530,7 +1530,7 @@ fn main() {
 |---|---|
 | `os.args() -> List[String]` | The arguments the program was started with, without its own name. Bytes that aren't UTF-8 become `�`, as in `env.get` and `fs.list` |
 | `os.cores() -> Int` | How many processes can run at the same time: one per CPU core, or fewer with `process.share_cores`, `binx.json`'s `"processes": {"cores": 4}` or the `BINX_WORKERS` environment variable. Split a big job into this many parts. |
-| `os.exit(code)` | Stops the whole program now with exit status `code` (0 means success). Output already printed is kept. |
+| `os.exit(code)` | Stops the whole program now with exit status `code`: 0 is success, 1 to 255 a failure. The system keeps only those, so of a larger number the last 8 bits remain (300 is 44), but a failure never becomes a 0. Output already printed is kept. |
 | `os.listen_signals(which) -> Channel[String]` | The same for some of them, added together: 1 for `HUP`, 2 for `INT`, 4 for `TERM`. `os.listen_signals(6)` leaves `SIGHUP` alone. |
 | `os.signals() -> Channel[String]` | From now on, `SIGTERM`, `SIGINT` (Ctrl+C) and `SIGHUP` no longer stop the program: each arrives as a message, `"TERM"`, `"INT"` or `"HUP"`. |
 | `os.descriptor(fd) -> os.Descriptor!` | For a package with C: a process waits for a file descriptor that the C has, without asking again and again ([how](c-libraries.md#waiting-for-something-that-c-has)) |
@@ -1626,9 +1626,9 @@ The program gets its three standard files and nothing else that's open here: no 
 | `command.new(program)` | The program, looked up in PATH unless it has a `/` |
 | `.args(list)`, `.arg(a)` | Its arguments, added in order |
 | `.input(text)`, `.input_bytes(b)` | What it reads on its standard input; without one, it reads the end at once |
-| `.within(ms)` | A time limit: past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
+| `.within(ms)` | A time limit (0 or less: no time is left, and it's stopped at once): past it, the program is stopped (SIGTERM, then SIGKILL a second later) and the run fails with `Unavailable`. With `start()`, the limit is applied when you call `wait()` |
 | `.output_limit(bytes)` | The most it may write, on its output and on its errors each: 64 MB (`command.OUTPUT_LIMIT`) when this isn't called. A program that writes more is stopped and the run fails with `Failed`, so it can't fill this one's memory |
-| `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name) |
+| `.env(name, value)` | A variable added to this program's environment (or replacing one of the same name). Panics with an empty name or one with a `=` |
 | `.clean_env()` | Only the variables given with `env`, none of this program's own |
 | `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |
 | `.run() -> Output!` | Runs it to the end |
@@ -2005,7 +2005,7 @@ The date, the time of day, `iso()`, `format` and every calendar helper use that 
 | Function or method | Gives |
 |---|---|
 | `time.zone(name) -> Zone!` | A zone from the system's time zone files (the IANA database): `"America/Montreal"`, `"America/Sao_Paulo"`, `"Europe/Paris"`, `"UTC"`. `"Local"` is the computer's own (the `TZ` environment variable, or else `/etc/localtime`). Capitals don't matter (`"america/sao_paulo"` works, as in PHP), and `zone_name()` gives the official spelling, `America/Sao_Paulo`, on every system. Editors complete the names inside the quotes and warn about one your computer doesn't have. Fails with `NotFound` for an unknown zone and `Invalid` for a name that isn't one. Load it once and keep it: each call reads the file |
-| `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset |
+| `t.in_zone(z)`, `t.utc()`, `t.with_offset(seconds)` | The same moment, seen from a zone, from UTC, or with a fixed offset of less than a day (more is a panic) |
 | `z.now_in()`, `z.today_in()` | Now, or midnight today, in a zone |
 | `z.date_in(y, m, d)`, `z.date_time_in(y, m, d, h, min, s)` | The first moment of a day, or a local date and time, in a zone: `montreal.date_time_in(2026, 12, 17, 9, 30, 0)` |
 | `t.zone_name()`, `t.zone_abbr()`, `t.is_dst()` | `"America/Montreal"`, `"EST"` or `"EDT"`, and whether daylight saving time is in effect |
@@ -2150,7 +2150,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | Edges | `t.start_of_hour()`, `end_of_hour()`, `end_of_day()`, `start_of_week()` (Monday), `end_of_week()` (Sunday), `end_of_month()`, `start_of_year()`, `end_of_year()`; an end is the last nanosecond (23:59:59.999999999) |
 | Moving | `t.add_weeks(n)`, `t.add_weekdays(n)` (Monday to Friday only), `next_day()`, `previous_day()`, `next_week()`, `previous_week()`, `next_month()`, `previous_month()`, `next_year()`, `previous_year()` |
 | A weekday | `t.next(time.Monday)` and `t.previous(time.Friday)`: that day after or before `t`'s day, at midnight (a week away when `t` is already one). `time.Weekday` is an enum, `Monday` to `Sunday` |
-| Differences | `t.diff_in_seconds(u)`, `diff_in_minutes`, `diff_in_hours`, `diff_in_days`, `diff_in_weeks`, `diff_in_months`, `diff_in_years`: whole units from `t` to `u`, negative when `u` is earlier. Months count the calendar: from January 31 to February 28 is 0 months |
+| Differences | `t.diff_in_seconds(u)`, `diff_in_minutes`, `diff_in_hours`, `diff_in_days`, `diff_in_weeks`, `diff_in_months`, `diff_in_years`: whole units from `t` to `u`, negative when `u` is earlier. Days, weeks, months and years count the calendar where `t` is seen from: noon to noon is a day, also when the clocks changed in between, and from January 31 to February 28 is 0 months |
 | For people | `t.ago()`: `"3 hours ago"`, `"2 days from now"`, `"0 seconds ago"`; `t.relative_to(u)` measures from `u` instead of now |
 | Month lengths | `t.days_in_its_month()`, and `time.days_in_month(year, month)`, `time.is_leap_year(year)` |
 
@@ -2162,7 +2162,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 |---|---|
 | `time.nanoseconds(n)`, `microseconds`, `milliseconds`, `seconds`, `minutes`, `hours`, `days` | A Duration (`time.days(1)` is exactly 24 hours; `t.add_days(1)` is a calendar day) |
 | `t.since()`, `t.until()` | From `t` to now, from now to `t` |
-| `a.between(b)` | From `a` to `b`: positive when `b` is later |
+| `a.between(b)` | From `a` to `b`: positive when `b` is later. A Duration holds up to 292 years: for dates further apart it's that, and `diff_in_days` or `diff_in_years` say how far |
 | `d.in_ms()`, `in_seconds()`, `in_minutes()`, `in_hours()`, `in_days()` | Whole units, toward zero |
 | `d.exact_seconds()` | A Float with the fraction: `1.5` |
 | `d.plus(e)`, `d.times(n)` | Sums and multiples |

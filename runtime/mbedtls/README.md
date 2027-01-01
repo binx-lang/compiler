@@ -9,7 +9,7 @@ This folder is [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) **
 **What BinX adds** is in [`binx.patch`](binx.patch), and marked `BinX` in the files. Everything else is unchanged:
 
 - The key exchange X25519MLKEM768, which this version doesn't have: about 70 lines that only call [`../tls_hybrid.c`](../tls_hybrid.c), where the work is.
-- A server's alert after its Finished message goes out with the keys that the client reads by then (one line in `library/ssl_tls13_server.c`): a client without the certificate it needs is told so.
+- A server's alert after its Finished message goes out with the keys that the client reads by then (one line in `library/ssl_tls13_server.c`): a client without the certificate it needs is told so, with the number that TLS 1.3 has for it (`library/ssl_tls13_generic.c`).
 - A client doesn't send an IP address as the server's name (four lines in `library/ssl_client.c`).
 - `mbedtls_rsa_public` and `mbedtls_rsa_numbers` ask [`../rsa`](../rsa/README.md) first, which does the usual sizes faster: a dozen lines in `library/rsa.c`.
 

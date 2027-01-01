@@ -42,7 +42,7 @@ fn commands(name: &str, v: &J) -> Result<Vec<String>, String> {
 }
 
 /// The project's tasks, in file order.
-fn tasks(json: &J) -> Result<Vec<(String, Vec<String>)>, String> {
+pub fn tasks(json: &J) -> Result<Vec<(String, Vec<String>)>, String> {
     match json.get("tasks") {
         None => {
             if json.get("scripts").is_some() {
@@ -201,7 +201,12 @@ pub fn command(args: &[String]) {
             .status()
             .unwrap_or_else(|e| fail(format!("cannot run the shell `sh`: {e}")));
         if !status.success() {
-            let code = status.code().unwrap_or(1);
+            let code = {
+                // Stopped by a signal: 128 and its number, as a shell says it.
+                use std::os::unix::process::ExitStatusExt;
+                let signal = status.signal().map_or(1, |s| 128 + s);
+                status.code().unwrap_or(signal)
+            };
             if steps.len() > 1 {
                 eprintln!("binx: task `{name}` stopped: `{cmd}` failed (exit code {code})");
             }

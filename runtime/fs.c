@@ -1673,7 +1673,17 @@ int64_t bx_fs_rename(const BxStr *from, const BxStr *to) {
     char a[1024], b[1024];
     if (!cpath(from, a, sizeof a, "rename") || !cpath(to, b, sizeof b, "rename to")) return 0;
     if (rename(a, b) < 0) {
-        set_errno("rename", a, errno);
+        int e = errno;
+        struct stat to_what;
+        if ((e == EISDIR || e == ENOTDIR || e == ENOTEMPTY || e == EEXIST) && lstat(b, &to_what) == 0) {
+            // It's about the other one: "it is a folder" read as if `a` were.
+            char why[1200];
+            snprintf(why, sizeof why, "there is %s at \"%s\" already",
+                     !S_ISDIR(to_what.st_mode) ? "a file" : e == EISDIR ? "a folder" : "a folder with something in it", b);
+            set_err("rename", a, why);
+            return 0;
+        }
+        set_errno("rename", a, e);
         return 0;
     }
     return 1;
@@ -2070,6 +2080,8 @@ void bx_main_failed(BxStr *msg, int64_t code) {
 void bx_os_exit(int64_t code) {
     fflush(stdout);
     if (!code) code = atomic_load(&bx_out_lost);
+    // The system keeps the last 8 bits: 256 would be 0, a success.
+    else if (!(code & 255)) code = 1;
     flush_all();
     bx_io_restore();
     bx_cov_save();

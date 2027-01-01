@@ -187,20 +187,23 @@ pub struct Ages {
     changed: bool,
 }
 
+/// How many days a new version waits, as binx.json (`json`) says.
+pub fn wait_days(json: &J) -> Result<i64, String> {
+    match json.get("packages").and_then(|p| p.get("wait_days")) {
+        None => Ok(WAIT_DAYS),
+        Some(J::Num(n)) if n.fract() == 0.0 && (0.0..=365.0).contains(n) => Ok(*n as i64),
+        Some(_) => Err(format!(
+            "{}: \"packages\": \"wait_days\" is how many days a new version waits before `binx update` takes it: a whole number from 0 (none) to 365",
+            pkg::MANIFEST
+        )),
+    }
+}
+
 impl Ages {
     /// `json`: the project's binx.json.
     pub fn load(json: &J) -> Result<Ages, String> {
         let set = json.get("packages").and_then(|p| p.get("wait_days"));
-        let wait = match set {
-            None => WAIT_DAYS,
-            Some(J::Num(n)) if n.fract() == 0.0 && (0.0..=365.0).contains(n) => *n as i64,
-            Some(_) => {
-                return Err(format!(
-                    "{}: \"packages\": \"wait_days\" is how many days a new version waits before `binx update` takes it: a whole number from 0 (none) to 365",
-                    pkg::MANIFEST
-                ))
-            }
-        };
+        let wait = wait_days(json)?;
         let file = pkg::home().join("cache").join("seen.json");
         let here = read_days(&fs::read_to_string(&file).unwrap_or_default());
         let mut ages = Ages {
