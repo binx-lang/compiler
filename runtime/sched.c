@@ -1332,12 +1332,14 @@ static int64_t limit_end(FdSlot *s) {
     return 0;
 }
 
-// Before and after waiting for the next request on socket `h`: see `rests`.
+// Before and after waiting for the next request on socket `h`: see `rests`. 3: as 2, for
+// more of a head that was waited for already. Its time goes on: a letter now and then would
+// keep the place.
 void bx_http_rest(int64_t h, int64_t how) {
     int64_t fd = bx_fd_of(h);
     if (fd < 0 || fd >= nfds) return;
-    if (how) atomic_store(&fds[fd].rests_at, RELAXED(http_clock));
-    atomic_store(&fds[fd].rests, (int)how);
+    if (how == 1 || how == 2) atomic_store(&fds[fd].rests_at, RELAXED(http_clock));
+    atomic_store(&fds[fd].rests, how == 3 ? 2 : (int)how);
 }
 
 // The server of `door` is shutting down: the connections that wait for their next
@@ -1767,9 +1769,15 @@ enum { LATELY = 10000, STILL = 5000 };
 // nobody is ever slow.
 static int64_t place_least(FdSlot *s) { return at_least(RELAXED(s->patience) ? s->slowest : RELAXED(http_slowest), 16000); }
 
+// Does the server wait for a request's body? Also before its first byte: nothing counts as
+// kept by then. (Somebody who reads a WebSocket, or net.serve's own code, isn't that.)
+static int body_waits(FdSlot *s) {
+    return atomic_load(&s->waiter[0]) && (RELAXED(s->kept[0]) || !(RELAXED(s->patience) || RELAXED(s->rests) || RELAXED(s->streams)));
+}
+
 static void place_look(FdSlot *s, int64_t now) {
     int out = atomic_load(&s->waiter[1]) != NULL;
-    if (!out && !(RELAXED(s->kept[0]) && atomic_load(&s->waiter[0]))) { // it waits for us, or for nobody
+    if (!out && !body_waits(s)) { // it waits for us, or for nobody
         if (RELAXED(s->spot_at)) atomic_store(&s->spot_at, 0);
         return;
     }
@@ -1803,7 +1811,7 @@ void bx_door_make_room(int64_t door, int64_t listener) {
     for (int64_t fd = 0; fd <= hi; fd++) {
         FdSlot *s = &fds[fd];
         int64_t v = RELAXED(s->until), key;
-        if (v <= 0 || RELAXED(s->door) != (void *)(uintptr_t)door) continue;
+        if (v < 0 || RELAXED(s->door) != (void *)(uintptr_t)door) continue; // 0: its wait has no limit
         int k, rests = RELAXED(s->rests);
         if (rests) {
             key = now - RELAXED(s->rests_at);
@@ -1834,6 +1842,11 @@ void bx_door_make_room(int64_t door, int64_t listener) {
     }
     // As in bx_http_enforce: while it's LATE_NOW, it can't be closed.
     if (!atomic_compare_exchange_strong(&fds[who].until, &until, LATE_NOW)) return; // it just went on
+    // Without a limit, 0 also says that nobody waits: who went on meanwhile isn't late.
+    if (!until && !atomic_load(&fds[who].rests) && !atomic_load(&fds[who].waiter[0]) && !atomic_load(&fds[who].waiter[1])) {
+        atomic_store(&fds[who].until, 0);
+        return;
+    }
     if (kind > 1) atomic_store(&fds[who].gives, 1);
     atomic_store(&fds[who].until, LATE);
     socket_ready(who, 0);
@@ -7719,7 +7732,11 @@ static void *top_loop(void *arg) {
 #endif
         if (c < 0) {
             if (errno == EINTR || errno == ECONNABORTED) continue;
-            return NULL;
+            if (errno != EMFILE && errno != ENFILE && errno != ENOBUFS && errno != ENOMEM) return NULL;
+            // Every file the program may have is open: binx top is how somebody finds out why,
+            // so it's tried again.
+            usleep(200000);
+            continue;
         }
         // One that doesn't read what it asked for is left, after a while: the
         // look every minute goes on.

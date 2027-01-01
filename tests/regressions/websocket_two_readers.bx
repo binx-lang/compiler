@@ -1,0 +1,110 @@
+// native
+// What arrives on a WebSocket has one reader at a time. Another process that closed the
+// connection, or received too, took from the same memory at the same moment, and the
+// whole program ended.
+import http
+import net
+import process
+import shared
+import time
+import websocket
+
+type Seen {
+  got: shared.Number
+  wrong: shared.Number
+  refused: shared.Number
+}
+
+fn read_all(ws: websocket.Socket, seen: Seen) {
+  while true {
+    let r: websocket.Message?! = ws.receive()
+    match r {
+      ok(some(Text(t))) -> {
+        seen.got.add(1)
+        if t.len() != 200 or t != t.slice(0, 1).repeat(200) {
+          seen.wrong.add(1)
+        }
+      }
+      ok(some(_)) -> {
+        seen.wrong.add(1)
+      }
+      ok(none) -> return
+      err(Conflict) -> {
+        seen.refused.add(1)
+        time.sleep(1)
+      }
+      err(_) -> return
+    }
+  }
+}
+
+fn close_soon(ws: websocket.Socket) {
+  time.sleep(5)
+  ws.close_with(1008, "out")
+}
+
+fn beside(ws: websocket.Socket, seen: Seen, closes: Bool) {
+  if closes {
+    close_soon(ws)
+  } else {
+    read_all(ws, seen)
+  }
+}
+
+fn route(seen: Seen) -> fn(http.Request) -> http.Response {
+  fn(req: http.Request) -> http.Response {
+    let closes = req.path == "/closes"
+    websocket.accept(req, fn(ws: websocket.Socket) -> ! {
+      let other = spawn beside(ws, seen, closes)
+      read_all(ws, seen)
+      let _ = other.wait()
+    })
+  }
+}
+
+fn serve(port: Int, seen: Seen) {
+  http.serve_at("127.0.0.1", port, route(seen), http.Immediate) catch e {
+    print(e.message)
+  }
+}
+
+// Talks as fast as it can: `n` messages, or until it's thrown out.
+fn talks(url: String, n: Int) -> ! {
+  let ws = websocket.connect(url)?
+  for i in 0..n {
+    if not ws.send("abcdefgh".slice(i % 8, i % 8 + 1).repeat(200))? {
+      return
+    }
+  }
+  ws.close()
+}
+
+fn main() -> ! {
+  let seen = Seen(shared.number(0), shared.number(0), shared.number(0))
+  let free = net.listen_on("127.0.0.1", 0)
+  let port = free.port
+  free.close_listener()
+  spawn serve(port, seen)
+  time.sleep(200)
+
+  var all: List[Process] = []
+  for _ in 0..4 {
+    all.push(spawn talks("ws://127.0.0.1:{port}/", 4_000))
+  }
+  for p in all {
+    let _ = p.wait()
+  }
+  time.sleep(200)
+  print("{seen.got.get()} messages, {seen.wrong.get()} wrong, the second reader was told: {seen.refused.get() > 0}")
+
+  for _ in 0..10 {
+    var flood: List[Process] = []
+    for _ in 0..8 {
+      flood.push(spawn talks("ws://127.0.0.1:{port}/closes", 1_000_000))
+    }
+    for p in flood {
+      let _ = p.wait()
+    }
+  }
+  print("closed 80 times while they talked, {seen.wrong.get()} wrong")
+}

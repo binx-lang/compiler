@@ -37,7 +37,7 @@ typedef struct Ws {
     int refs; // under the bucket's lock: the table's, and each call's
     int server, zips;
     int64_t max;
-    _Atomic int writing, reading, said_close;
+    _Atomic int writing, said_close;
     // What arrived and isn't used yet.
     unsigned char *in;
     size_t at, len, cap;
@@ -62,6 +62,15 @@ typedef struct Ws {
     BxStr *going; // what was kept, for its sender to write
     // What a slow listener of a room is behind: see bx_ws_later.
     int behind; // a process writes it
+    // The process that is writing, and which one it was (under kept_lock): one that is
+    // stopped in the middle leaves half a frame, and nothing can come after that. 0 when
+    // no process is, as for answers that leave together.
+    const BxProc *writer;
+    uint64_t writes;
+    // And the one that receives: what arrived has no lock of its own (bx_ws_reads).
+    const BxProc *reader;
+    uint64_t reads;
+    int64_t stream; // the number of a streamed answer (std/http.bx), 0 for a WebSocket
     unsigned char *late;
     size_t llen, lcap;
 } Ws;
@@ -127,6 +136,13 @@ void bx_ws_forget(int64_t fd) {
         destroy(w);
     }
 }
+
+// With kept_lock. This process is the one that writes; and has the one that did ended?
+static void mine(Ws *w) {
+    w->writer = bx_tls_worker->current;
+    w->writes = w->writer->serial;
+}
+static int left_half(Ws *w) { return w->writes && atomic_load(&w->writing) && !bx_proc_is(w->writer, w->writes); }
 
 static void let_go_at_exit(void) {
     if (bx_tls_worker) bx_ws_let_go(bx_tls_worker);
@@ -380,15 +396,117 @@ int64_t bx_ws_code(int64_t id) {
   Marks, so that several processes can use one connection: `which` 0, one
   writes (a frame goes out whole); 1, one reads; 2, the close frame was
   sent. Sets it to `on` and gives what it was; -1, the connection is gone.
+  For `which` 0 also -2: whoever wrote has ended in the middle, so the connection is of
+  no use; and `on` 2 takes over from the process that started this one.
 */
 int64_t bx_ws_mark(int64_t id, int64_t which, int64_t on) {
     Ws *w = get(id);
     if (!w) return -1;
-    _Atomic int *m = which == 0 ? &w->writing : which == 1 ? &w->reading : &w->said_close;
-    int64_t was = atomic_exchange(m, (int)on);
+    int64_t was;
+    if (which) {
+        was = atomic_exchange(&w->said_close, (int)on);
+    } else {
+        bx_lock(&w->kept_lock);
+        if (!on) w->writes = 0;
+        was = atomic_exchange(&w->writing, on != 0);
+        if (on == 2 || (on && !was)) mine(w);
+        else if (on && left_half(w)) was = -2;
+        bx_unlock(&w->kept_lock);
+    }
     put(w);
     return was;
 }
+
+/*
+  One process at a time takes messages out of what arrived: whoever calls bx_ws_next,
+  bx_ws_take and bx_ws_feed has asked here first (`on` 1), and says when it's done (0).
+  1: it may; 0: another process does; -1: the connection is gone. One that ended in the
+  middle doesn't count.
+*/
+int64_t bx_ws_reads(int64_t id, int64_t on) {
+    Ws *w = get(id);
+    if (!w) return -1;
+    const BxProc *me = bx_tls_worker->current;
+    bx_lock(&w->kept_lock);
+    int my_own = w->reads && w->reader == me && w->reads == me->serial;
+    int64_t ok = my_own || !w->reads || !bx_proc_is(w->reader, w->reads);
+    if (ok) {
+        w->reader = me;
+        w->reads = on ? me->serial : 0;
+    }
+    bx_unlock(&w->kept_lock);
+    put(w);
+    return ok;
+}
+
+// Has this side said goodbye?
+int64_t bx_ws_said(int64_t id) {
+    Ws *w = get(id);
+    int64_t said = w && atomic_load(&w->said_close);
+    if (w) put(w);
+    return said;
+}
+
+/*
+  A streamed answer (http.Stream) can be given to other processes, as a WebSocket can, so
+  it's kept here too: one writes at a time, and each part goes out whole. The connection
+  serves other requests after it, so each answer has a number, and who still holds the
+  Stream of one that is over writes nothing.
+
+  bx_stream_turn: 1, this process may write; 0, another one is; -1, the answer is over;
+  -2, whoever wrote has ended in the middle: nothing may come after that.
+*/
+int64_t bx_stream_open(int64_t sock) {
+    static _Atomic int64_t numbers;
+    bx_ws_open(sock, 1, 0, 0, 0, 0);
+    Ws *w = get(sock);
+    if (!w) return 0;
+    int64_t n = w->stream = atomic_fetch_add(&numbers, 1) + 1;
+    put(w);
+    return n;
+}
+
+static Ws *stream(int64_t sock, int64_t n) {
+    Ws *w = get(sock);
+    if (w && w->stream != n) {
+        put(w);
+        w = NULL;
+    }
+    return w;
+}
+
+int64_t bx_stream_turn(int64_t sock, int64_t n) {
+    Ws *w = stream(sock, n);
+    if (!w) return -1;
+    bx_lock(&w->kept_lock);
+    int64_t r = atomic_exchange(&w->writing, 1) ? left_half(w) ? -2 : 0 : 1;
+    if (r == 1) mine(w);
+    bx_unlock(&w->kept_lock);
+    put(w);
+    return r;
+}
+
+void bx_stream_wrote(int64_t sock, int64_t n) {
+    Ws *w = stream(sock, n);
+    if (!w) return;
+    bx_lock(&w->kept_lock);
+    w->writes = 0;
+    atomic_store(&w->writing, 0);
+    bx_unlock(&w->kept_lock);
+    put(w);
+}
+
+int64_t bx_stream_is_open(int64_t sock, int64_t n) {
+    Ws *w = stream(sock, n);
+    if (!w) return 0;
+    bx_lock(&w->kept_lock);
+    int64_t open = !left_half(w);
+    bx_unlock(&w->kept_lock);
+    put(w);
+    return open;
+}
+
+void bx_stream_over(int64_t sock) { bx_ws_forget(sock & 0xffffffff); }
 
 /*
   Answers that leave together.
@@ -510,6 +628,7 @@ int64_t bx_ws_keep(int64_t id, const BxStr *frame) {
             if (atomic_exchange(&k->kept, NULL)) { // else the monitor is about to write it
                 w->going = bx_str_from((const char *)w->kept, (int64_t)w->klen);
                 w->klen = 0;
+                mine(w);
                 r = 2;
             }
         } else if (!now && more && n <= KEEP_AT_MOST && !atomic_exchange(&w->writing, 1)) {
@@ -566,8 +685,10 @@ int64_t bx_ws_later(int64_t id, const BxStr *frame, int64_t most) {
     int64_t r = 0;
     bx_lock(&w->kept_lock);
     if (w->behind || atomic_exchange(&w->writing, 1)) {
-        r = !wait_behind(w, frame, most) ? -1 : w->behind ? 1 : 2;
+        r = left_half(w) || !wait_behind(w, frame, most) ? -1 : w->behind ? 1 : 2;
         if (r == 2) w->behind = 1;
+    } else {
+        mine(w);
     }
     bx_unlock(&w->kept_lock);
     put(w);
@@ -590,6 +711,7 @@ int64_t bx_ws_slow(int64_t id, const BxStr *frame, int64_t most) {
         memcpy(w->late, frame->data, n);
     }
     if (ok && w->behind) ok = 2;
+    else if (ok) w->writes = 0; // until that process says it's the one (bx_ws_mark, 2)
     if (ok) w->behind = 1;
     bx_unlock(&w->kept_lock);
     put(w);
@@ -612,6 +734,7 @@ BxStr *bx_ws_late(int64_t id, int64_t wrote) {
     }
     if (!s->len) {
         w->behind = 0;
+        w->writes = 0;
         atomic_store(&w->writing, 0);
     }
     bx_unlock(&w->kept_lock);
@@ -623,6 +746,11 @@ int64_t bx_ws_is_open(int64_t id) {
     Ws *w = get(id);
     if (!w) return 0;
     int64_t open = !atomic_load(&w->said_close);
+    if (open && atomic_load(&w->writing)) {
+        bx_lock(&w->kept_lock);
+        open = !left_half(w);
+        bx_unlock(&w->kept_lock);
+    }
     put(w);
     return open;
 }

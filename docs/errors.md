@@ -10981,6 +10981,47 @@ error: this is a fixed value, so it can't change
   = help: change a variable: `var copy = ...`, then `copy = ...`. This is what `#[M]` adds to `P`
 ```
 
+### `f` is the field of this loop, and is named again inside it
+
+```binx
+#[Mark]
+type Model {
+}
+
+type Part {
+  name: String
+}
+
+extend #[Model] {
+  fn lines(parts: List[Part]) -> String {
+    var out: List[String] = []
+    for f in Self.fields {
+      out.push(f.name)
+      out.push(parts.map(fn(f) => f.name).join("+"))
+    }
+    out.join(" ")
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  print(Order.lines([Part("wheel")]))
+}
+```
+
+```text
+error: `f` is the field of this loop, and is named again inside it
+  --> app.bx:12:5
+   |
+12 |     for f in Self.fields {
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   = help: the loop is written out once per field when the program compiles: give the inner variable another name
+```
+
 ## methods
 
 ### `P` has a field named `timeout` already

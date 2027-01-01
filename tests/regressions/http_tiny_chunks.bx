@@ -1,0 +1,42 @@
+// native
+// An answer in chunks of one byte: each took some forty bytes of memory until the end, so
+// 64 MB of it, which `max_size` allows, would have needed over 2 GB.
+import http
+import net
+import process
+import time
+
+let COUNT = 2_000_000
+
+fn answer(c: net.Conn) {
+  let _ = c.read()
+  let _ = c.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+  let many = "1\r\na\r\n".repeat(10_000)
+  for _ in 0..COUNT / 10_000 {
+    let _ = c.write(many)
+  }
+  let _ = c.write("3\r\nend\r\n0\r\n\r\n")
+  time.sleep(200)
+}
+
+fn fetch(port: Int) {
+  process.limit_memory("45 MB")
+  let got = http.request().timeout(30_000).get("http://127.0.0.1:{port}/") catch e {
+    print("failed: {e.message}")
+    return
+  }
+  print("{got.body.len()} bytes, {got.body == "a".repeat(COUNT) + "end"}")
+}
+
+fn main() -> ! {
+  let server = net.listen_on("127.0.0.1", 0)
+  let work = spawn fetch(server.port)
+  match server.accept() {
+    some(c) -> spawn answer(c)
+    none -> {}
+  }
+  match work.wait() {
+    Crashed(why) -> print("stopped: {why}")
+    _ -> {}
+  }
+}

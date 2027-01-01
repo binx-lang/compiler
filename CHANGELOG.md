@@ -17,6 +17,27 @@ BinX is still in development: some features may change before 1.0. When one does
 Found by sending odd letters through everything, by letting programs run long and disks fill up, and by switching checks off one by one. Each has a test that failed before.
 
 - **A certificate authority that may sign for some names only is held to them** ([docs](docs/stdlib.md#tls)). A company's authority, limited to `good.example`, could sign for a bank and was believed, when the limit wasn't marked as critical. The tests compare 31 cases with OpenSSL, and client certificates too.
+- **Every read in a list is checked again** in a loop that goes through a file or a message by fixed steps (`while at + 20 <= b.len()`). That loop proves where it is in `b`; another list read at the same place lost its check too, and could give what lies behind it in memory.
+- **A loop inside `for f in Self.fields`** ran the last field's code for every field: wrong sums, and lists read as lists of another kind. A name given again to something else inside that loop is now a mistake that the compiler names ([docs](docs/attributes.md)).
+- **Two functions whose names differ only in where an underscore stands**, `cart._size` and `cart_.size`, were one, and a call of one ran the other.
+- **In `lists[i].push(f())` the index is looked at first**: with one outside the list, `f()` ran before the program stopped.
+- **A `Decimal` beside a calculation in SQLite** is a number also in parentheses, after `is not`, in `case ... when`, in front of `in (select ...)` and in pairs. `delete ... where price * qty is not {d}` took every row.
+- **A full server hears that it should stop.** It waited for a place to come free first ([docs](docs/server-limits.md#web-servers)). Three ways to keep a place on a full server are closed: a request's head letter by letter, an upload of which nothing comes, and waiting for the next request where that has no limit.
+- **A streamed answer that other processes write too** ([docs](docs/stdlib.md)): their parts are never mixed, and who still writes after its end gets `false`. Those bytes went in front of the connection's next answer, which behind a proxy can be another visitor's. A writer that is stopped in the middle of a part ends the connection.
+- **WebSockets: a process stopped in the middle of a message** closes the connection: nothing could be sent any more, and `is_open()` said true. **Who is thrown out by another process is out**: after `close_with`, what the visitor still says isn't heard, and the connection closes when no goodbye comes back within `write_within`.
+- **WebSockets: closing a connection while another process receives on it** could end the whole program, when the visitor kept talking: both took what arrived from the same memory. One process at a time does now, and a second one that calls `receive()` meanwhile gets a `Conflict`.
+- **An answer in tiny chunks** takes no more memory than one in large ones. It took forty times its size, past what `max_size` is there for.
+- **A download that is stopped just when it's whole** leaves no `.part` file.
+- **A host with a zero byte in it, or longer than a name can be**, leads nowhere. Its beginning was used: `127.0.0.1\0.example.com` connected to this computer, past a check of its ending.
+- **`binx top` answers again** after a moment in which every file that the program may have was open.
+- **A full disk**: a download or an uploaded file that doesn't fit leaves nothing behind, and a gzip whose end couldn't be written says so each time.
+- **Files**: `fs.lines` of a file that isn't text, or that can't be read to its end, leaves nothing open; a file that one process begins to write and another closes keeps none of its memory; what `fs.sync` says when it fails ends with the path, and no longer goes on with other text of the program.
+- **TLS starts again after a first failure**, as when every file that the program may have was open just then. It stayed off until the program ended. `tls.serve_with` with limits that can't be leaves the port free.
+- **A child of a supervisor that can't be started again** stops the supervisor and says why, where it was given up without a word.
+- **A form with more parts than `max_fields`** is refused also when it's read straight into a type (`validated()`).
+- **`TZ` with the path of a zone's file**, and `UTC0`, are understood.
+- **A damaged deflate or gzip with codes left over** is refused, as everywhere else.
+- **`base_url` with an address in the query** (`/check?url=https://...`): the base goes before it.
 - **The limits of a certificate authority hold for every server**, also for one whose certificate says that it's an authority itself. Names of organizations are compared as the rules say: two spaces are one.
 - **The keys of a shared table while others make its first write**: what the keys are was asked too early, and the program could crash.
 - **A full shared table lets go of what has ended first** ([docs](docs/stdlib.md#shared-a-table-that-every-process-reads)). It threw out good entries while there was room. `reads_of(key)` counts every read also in a table with a limit, asking it doesn't make the entry leave, and with `limit(n, 0)` a key that comes again goes to the end of the line.

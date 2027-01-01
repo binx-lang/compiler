@@ -90,6 +90,11 @@ extern fn bx_http_rest(sock: Int, how: Int)
 extern fn bx_http_end_rests(door: Int, all: Bool)
 extern fn bx_http_gives(sock: Int) -> Bool
 extern fn bx_http_cut(sock: Int) -> Bool
+extern fn bx_stream_open(sock: Int) -> Int
+extern fn bx_stream_turn(sock: Int, number: Int) -> Int
+extern fn bx_stream_wrote(sock: Int, number: Int)
+extern fn bx_stream_is_open(sock: Int, number: Int) -> Bool
+extern fn bx_stream_over(sock: Int)
 extern fn bx_http_hold_answer(sock: Int, body: String) -> Bool
 extern fn bx_http_drop(sock: Int, which: Int, parts: Int)
 extern fn bx_http_wait(sock: Int, until: Int)
@@ -1393,7 +1398,12 @@ type Upload {
     fs.make_dir(folder)?
     let kind = self.extension()
     let name = crypto.random_bytes(20).hex() + if kind == "" { "" } else { ".{kind}" }
-    fs.write_bytes("{folder}/{name}", self.data)?
+    let path = "{folder}/{name}"
+    fs.write_bytes(path, self.data) catch e {
+      // Half of it, under a name that nobody else knows.
+      fs.remove(path) catch _ {}
+      return e
+    }
     name
   }
 }
@@ -2354,8 +2364,8 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   spawn watch_limits(look, door, process.current())
   while true {
     // Every place is taken: who comes now waits outside, until somebody leaves or
-    // gives way.
-    while bx_door_full(door) and bx_net_open(server.fd) {
+    // gives way. A server that is asked to stop waits for nobody: accept says so.
+    while bx_door_full(door) and bx_net_open(server.fd) and not bx_http_draining() {
       bx_door_make_room(door, server.fd)
       time.sleep(10)
     }
@@ -2592,6 +2602,8 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
   // rather than from the last answer.
   var until = bx_http_limit(HEAD)
   var begun = true
+  // More of this head was waited for already.
+  var known = false
   // A body was waited for, and counts as kept.
   var holds = false
   // An empty line before this request was passed over already.
@@ -2631,7 +2643,8 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         until = bx_http_limit(if begun { HEAD } else { IDLE })
       }
       bx_http_wait(sock, until)
-      bx_http_rest(sock, begun ? 2 : 1)
+      bx_http_rest(sock, known ? 3 : begun ? 2 : 1)
+      known = begun
       if not begun and closing(sock) {
         break
       }
@@ -2658,6 +2671,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
       break
     }
     begun = false
+    known = false
     passed = false
     if not busy {
       busy = true
@@ -2773,12 +2787,22 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
               }
               continue
             }
-            // After a part that didn't go out, nothing else may: see bx_http_cut.
-            let put = fn(c: Int, part: String) => write(c, part) or bx_http_cut(sock)
-            run(Stream(conn, put, gone, chunked))
+            // Other processes may write too: one at a time, and none after its end.
+            let number = bx_stream_open(sock)
+            let put = fn(c: Int, part: String) -> Bool {
+              if not stream_turn(sock, number) {
+                return false
+              }
+              // After a part that didn't go out, nothing else may: see bx_http_cut.
+              let sent = write(c, part) or bx_http_cut(sock)
+              bx_stream_wrote(sock, number)
+              sent
+            }
+            run(Stream(conn, put, fn(c) => not bx_stream_is_open(sock, number) or gone(c), chunked))
             // The last chunk ends a chunked answer, even one whose
             // connection closes after it (Connection: close).
-            let ended = not chunked or write(conn, "0\r\n\r\n")
+            let ended = stream_turn(sock, number) and (not chunked or write(conn, "0\r\n\r\n"))
+            bx_stream_over(sock)
             let _ = bx_http_streams(sock, false)
             if not ended or not open {
               break
@@ -2930,7 +2954,23 @@ private fn upgrade_head(res: Response) -> String {
   out + "\r\n"
 }
 
-// The answer's writer, given to the function of http.stream and http.events.
+// Waits until no other process writes on this streamed answer. false when it's over: also
+// now, when one was stopped in the middle of a part. What came next would be taken for the
+// rest of it.
+private fn stream_turn(sock: Int, number: Int) -> Bool {
+  var turn = bx_stream_turn(sock, number)
+  while turn == 0 {
+    time.sleep(1)
+    turn = bx_stream_turn(sock, number)
+  }
+  turn == 1 or (turn == -2 and bx_http_cut(sock))
+}
+
+/*
+  The answer's writer, given to the function of http.stream and http.events. Other
+  processes may have it too: what each writes goes out whole, and once the answer is over
+  they get false.
+*/
 type Stream {
   conn: Int
   put: fn(Int, String) -> Bool
@@ -3481,9 +3521,10 @@ type Pending {
   // The URL with the base and the query added.
   private fn full_url(self, url: String) -> String! {
     var full = url
-    // A full URL (any scheme: parse_url refuses those that aren't HTTP), or
-    // a path to put after the base.
-    if not url.contains("://") {
+    // A full URL (any scheme: parse_url refuses those that aren't HTTP), or a path to put
+    // after the base. An address further on, as in "/check?url=https://...", is the path's.
+    let scheme = url.find("://") ?? -1
+    if scheme < 0 or (url.slice(0, scheme).find_any(["/", "?", "#"]) ?? -1) >= 0 {
       if self.base == "" {
         return Invalid("{url} isn't a full URL, and no base_url was set")
       }
@@ -4590,14 +4631,19 @@ type Link {
           return e
         }
         // The end of it may only be written now, on a disk that is full.
-        file.close() catch e {
+        file.flush() catch e {
+          file.close() catch _ {}
           fs.remove(beside) catch _ {}
           return e
         }
+        // Closed after it has its name: a process stopped in between would leave the file,
+        // which only belongs to it while it's open.
         fs.rename(beside, path) catch e {
+          file.close() catch _ {}
           fs.remove(beside) catch _ {}
           return e
         }
+        file.close()
         whole
       }
     }
@@ -4647,7 +4693,7 @@ type Link {
       return Invalid("the answer is {size} bytes, more than the {job.max} allowed (max_size)")
     }
 
-    var parts: List[Bytes] = []
+    var parts = BodyPieces()
     var count = 0
     var next = start
     while true {
@@ -4659,12 +4705,12 @@ type Link {
         return Invalid("the answer is more than the {job.max} bytes allowed (max_size)")
       }
       if job.to.keeps() {
-        parts.push(piece)
+        parts.add(piece)
       } else {
         job.hand(piece)?
       }
       if length != "" and count == size {
-        return Got(bx_list_join(parts, "".to_bytes()), not extra)
+        return Got(parts.whole(), not extra)
       }
       match self.more_of(job)? {
         some(b) -> next = b
@@ -4676,7 +4722,7 @@ type Link {
           if bx_io_broken() {
             return Unavailable("the connection to the server broke in the middle of its answer")
           }
-          return Got(bx_list_join(parts, "".to_bytes()), false)
+          return Got(parts.whole(), false)
         }
       }
     }
@@ -4712,7 +4758,7 @@ type Link {
   private fn chunked(self, start: Bytes, job: Reading) -> Got! {
     var buf = start
     var at = 0
-    var parts: List[Bytes] = []
+    var parts = BodyPieces()
     var count = 0
     while true {
       var end = line_end(buf, at)
@@ -4741,7 +4787,7 @@ type Link {
           }
           buf = buf + self.must_have(job)?
         }
-        return Got(bx_list_join(parts, "".to_bytes()), true)
+        return Got(parts.whole(), true)
       }
       if size > job.max - count {
         return Invalid("the answer is more than the {job.max} bytes allowed (max_size)")
@@ -4758,7 +4804,7 @@ type Link {
         let n = if buf.len() - at < left { buf.len() - at } else { left }
         let piece = buf.slice(at, at + n)
         if job.to.keeps() {
-          parts.push(piece)
+          parts.add(piece)
         } else {
           job.hand(piece)?
         }
@@ -4797,6 +4843,32 @@ type Reading {
         _ -> {}
       }
     }
+  }
+}
+
+/*
+  The pieces of a body so far. Small ones are joined as they pair up: each takes some
+  memory of its own, and a server that sends a byte at a time would fill far more of it
+  than the body does. Those of 64 KB or more stay apart until the end.
+*/
+private type BodyPieces {
+  list: List[Bytes] = []
+
+  var fn add(self, piece: Bytes) {
+    self.list.push(piece)
+    while self.list.len() > 1 {
+      let last = self.list.len() - 1
+      let before = self.list[last - 1].len()
+      if before > self.list[last].len() or before >= 65_536 {
+        return
+      }
+      self.list[last - 1] = self.list[last - 1] + self.list[last]
+      let _ = self.list.pop()
+    }
+  }
+
+  fn whole(self) -> Bytes {
+    bx_list_join(self.list, "".to_bytes())
   }
 }
 

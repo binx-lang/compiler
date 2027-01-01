@@ -55,8 +55,11 @@ fn main() -> ! {
   let port = free.port
   free.close_listener()
   // Downloads may have every place here, as if they were no streams.
-  let share: Int? = if (os.args().first() ?? "") == "all" { 0 } else { none }
-  http.set_limits(http.Limits(connections: 20, streams: share))
+  let how = os.args().first() ?? ""
+  let share: Int? = if how == "some" { none } else { 0 }
+  // "no end": who waits for its next request may wait for ever.
+  let idle = if how == "no end" { 0 } else { 75 }
+  http.set_limits(http.Limits(connections: 20, streams: share, idle: idle))
   print(port)
   http.serve(port, route)
 }
@@ -277,6 +280,88 @@ fn who_waits_between_two_requests_gives_way() {
         .collect();
     let waited = s.honest(secs(10)).expect("nobody gave way in 10 seconds");
     assert!(waited < secs(5), "{waited:?}");
+    drop(all);
+}
+
+/// The same where that wait has no limit (`idle: 0`): it kept every place for ever.
+#[test]
+fn who_waits_without_a_limit_gives_way_too() {
+    let s = Server::start("no end");
+    let all: Vec<_> = (0..PLACES)
+        .map(|_| {
+            let mut c = s.ask("/");
+            assert!(c.read(&mut [0; 200]).unwrap() > 0);
+            c
+        })
+        .collect();
+    let waited = s.honest(secs(10)).expect("nobody gave way in 10 seconds");
+    assert!(waited < secs(5), "{waited:?}");
+    drop(all);
+}
+
+/// A letter of a request's head every two seconds: each one began the five seconds anew.
+#[test]
+fn a_head_letter_by_letter_gives_way() {
+    let s = Server::start("all");
+    let all: Vec<_> = (0..PLACES)
+        .map(|_| {
+            let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+            write!(c, "GET / HTTP/1.1\r\nX: ").unwrap();
+            c
+        })
+        .collect();
+    let (on, t) = keep_on(all, secs(2), |c| {
+        let _ = c.write(b"a");
+    });
+    let waited = s.honest(secs(20));
+    on.store(false, Ordering::SeqCst);
+    t.join().unwrap();
+    assert!(waited.is_some(), "nobody gave way in 20 seconds");
+}
+
+/// An upload is announced, and not one byte of it comes.
+#[test]
+fn an_upload_that_never_begins_gives_way() {
+    let s = Server::start("all");
+    let all: Vec<_> = (0..PLACES)
+        .map(|_| {
+            let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+            let head = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\n\r\n";
+            c.write_all(head.as_bytes()).unwrap();
+            c
+        })
+        .collect();
+    let waited = s.honest(secs(20));
+    assert!(waited.is_some(), "nobody gave way in 20 seconds");
+    drop(all);
+}
+
+/// Asked to stop, a server whose places are all taken didn't hear it until one came free.
+#[test]
+fn a_full_server_stops_when_asked() {
+    let mut s = Server::start("all");
+    let all: Vec<_> = (0..PLACES)
+        .map(|_| {
+            let mut c = s.ask("/");
+            assert!(c.read(&mut [0; 200]).unwrap() > 0);
+            c
+        })
+        .collect();
+    thread::sleep(Duration::from_millis(300));
+    let pid = s.child.id().to_string();
+    assert!(Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap()
+        .success());
+    let end = Instant::now() + secs(10);
+    while s.child.try_wait().unwrap().is_none() {
+        assert!(
+            Instant::now() < end,
+            "still there 10 seconds after it was asked to stop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     drop(all);
 }
 
