@@ -1,0 +1,30 @@
+right: AAAA
+287 codes: could not decompress: a compressed block is corrupt
+31 distances: could not decompress: a compressed block is corrupt
+repeats nothing: could not decompress: a compressed block is corrupt
+repeats past the end: could not decompress: a compressed block is corrupt
+repeats far past the end: could not decompress: a compressed block is corrupt
+no end: could not decompress: a compressed block is corrupt
+too many codes: could not decompress: a compressed block is corrupt
+length 286: could not decompress: a compressed block is corrupt
+length 287: could not decompress: a compressed block is corrupt
+distance 30: could not decompress: the file ends too early (it is truncated)
+one before the start: could not decompress: a compressed block points before the start of the data
+far before the start: could not decompress: a compressed block points before the start of the data
+at the start: could not decompress: a compressed block points before the start of the data
+stored, lengths differ: could not decompress: a stored block is corrupt
+stored: ab
+a type that isn't: could not decompress: a block has an invalid type
+ends too early: could not decompress: the file ends too early (it is truncated)
+empty: could not decompress: the file ends too early (it is truncated)
+right: ab
+another checksum: could not decompress: its checksum doesn't match: the data is damaged
+another size: could not decompress: its checksum doesn't match: the data is damaged
+another method: could not decompress: it is not a valid gzip file
+a name without an end: could not decompress: it is not a valid gzip file
+a header that stops: could not decompress: the file ends too early (it is truncated)
+no checksum: could not decompress: the file ends too early (it is truncated)
+half a checksum: could not decompress: the file ends too early (it is truncated)
+two parts: abab
+the second reaches into the first: could not decompress: a compressed block points before the start of the data
+something after: could not decompress: it is not a valid gzip file

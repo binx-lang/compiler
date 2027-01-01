@@ -1,0 +1,278 @@
+// Loops LLVM compiles: the checks proven before a loop, and those a fact takes away.
+import process
+
+fn tell(name: String, f: fn() -> Int) {
+  let c: Channel[Int] = channel(1)
+  let p = spawn run(f, c)
+  let _ = process.wait(p)
+  c.close()
+  match c.receive() {
+    some(v) -> print("{name}: gave {v}")
+    none -> print("{name}: stopped")
+  }
+}
+
+fn run(f: fn() -> Int, c: Channel[Int]) { c.send(f()) }
+
+// 540: the list grows in the loop (right, and not "stopped")
+fn grows(n: Int) -> Int {
+  var xs = [1]
+  for i in 0..n {
+    xs.push(xs[i] + 1)
+  }
+  xs[n]
+}
+
+// 541: another list from the second turn on
+fn another(a: List[Int], b: List[Int]) -> Int {
+  var xs = a
+  var t = 0
+  for i in 0..a.len() {
+    t += xs[i]
+    xs = b
+  }
+  t
+}
+
+// 542: a loop inside, whose own variable has the index's name
+fn inside(xs: List[Int], n: Int) -> Int {
+  var t = 0
+  for i in 0..3 {
+    t += xs[i]
+    for j in 0..n { t += xs[j] }
+  }
+  t
+}
+
+// 543: a name given twice in the body
+fn two_names(xs: List[Int], k: Int) -> Int {
+  var t = 0
+  for i in 0..2 {
+    let j = i
+    if i >= 0 {
+      let j = i + k
+      t += xs[j]
+    }
+    t += xs[j]
+  }
+  t
+}
+
+// 544: a name from outside that the body declares later
+fn later(xs: List[Int], k: Int) -> Int {
+  var t = 0
+  for i in 0..2 {
+    let a = i + k
+    let k = 0
+    t += xs[a + k]
+  }
+  t
+}
+
+// 545: a square isn't a straight line: its largest value is in the middle
+fn square(xs: List[Int], n: Int) -> Int {
+  var t = 0
+  for i in 0..n { t += xs[i * (4 - i)] }
+  t
+}
+
+// 546: an index that the body moves
+fn moved(xs: List[Int], n: Int) -> Int {
+  var t = 0
+  var k = 0
+  for i in 0..n {
+    t += xs[i + k]
+    k += 1
+  }
+  t
+}
+
+// 552: a range longer than an Int holds
+fn long_range(a: Int, z: Int) -> Int {
+  var t = 0
+  for i in a..z {
+    t += 1
+    if i == a + 5 { break }
+  }
+  t
+}
+
+// 553: steps that don't fit when multiplied by the turns
+fn wide_steps(n: Int) -> Int {
+  var t = 0
+  for i in 0..n {
+    t += 4294967296
+    if i == 9 { break }
+  }
+  t
+}
+
+// 556: the mask changes in the loop
+fn mask_moves(xs: List[Int], m: Int) -> Int {
+  var t = 0
+  var k = m
+  for i in 0..4 {
+    t += xs[i & k]
+    k = k * 2 + 1
+  }
+  t
+}
+
+// 557: masked once, and set in another way too
+fn masked_or_not(xs: List[Int], n: Int) -> Int {
+  var t = 0
+  var k = 0
+  for i in 0..n {
+    t += xs[k]
+    k = (k + 1) & 3
+    if i == 2 { k = 9 }
+  }
+  t
+}
+
+// 559: a counter that's also changed in another way
+fn counter(n: Int) -> Int {
+  var t = n
+  for i in 0..3 {
+    t += 1
+    if i == 1 { t = t * 2 }
+  }
+  t
+}
+
+// 561..563: records of a file, by hand
+fn records(b: Bytes, size: Int, from: Int) -> Int {
+  var t = 0
+  var at = from
+  while at + size <= b.len() {
+    t += b.int32_be(at)
+    t += b.byte(at + 4)
+    at += size
+  }
+  t
+}
+
+// 564..568: how large a variable of a `while` may be
+fn step_of_itself(n: Int) -> Int {
+  var v = 1
+  while v < n { v = v + v }
+  (v - 9) / 2 + v % 7
+}
+
+fn bound_moves(n: Int) -> Int {
+  var v = 1
+  var t = 0
+  while v < n {
+    v = v + 3
+    t += v / 2
+  }
+  t + v / 3
+}
+
+fn stepped_twice(n: Int) -> Int {
+  var v = 0
+  var turns = 0
+  var t = 0
+  while v < n {
+    v = v + 5
+    if v > 7 { v = v - 20 }
+    t += v / 4 * 100 + v % 4
+    turns += 1
+    if turns == 9 { break }
+  }
+  t
+}
+
+fn roots(n: Int) -> Int {
+  var p = 3
+  var t = 0
+  while p * p <= n {
+    if n % p == 0 { t += p }
+    p = p + 2
+  }
+  t * 1000 + p / 2
+}
+
+// 571..574: a list that counts
+fn tally(n: Int, start: Int) -> Int {
+  var xs = List.filled(4, start)
+  for i in 0..n { xs[i % 4] += 1 }
+  xs[0]
+}
+
+fn tally_by(n: Int, by: Int) -> Int {
+  var xs = List.filled(4, 0)
+  for i in 0..n { xs[i % 4] += by }
+  xs[0]
+}
+
+fn tally_set(n: Int, top: Int) -> Int {
+  var xs = List.filled(4, 0)
+  xs[1] = top
+  for i in 0..n { xs[i % 4] += 1 }
+  xs[1]
+}
+
+// 575: may be negative
+fn negative(a: Int, b: Int) -> Int {
+  var t = 0
+  for i in 0..2 { t += (a + i) / b * 10 + (a + i) % b }
+  t
+}
+
+fn large_sums(a: Int, b: Int, m: Int) -> Int {
+  var t = 0
+  for i in 0..2 {
+    let x = (a & m) + (b & m)
+    let y = (a & m) * (b & m)
+    t += x / 3 + y / 5 + y % 7 + i
+  }
+  t
+}
+
+fn main() {
+  let xs = [1, 2, 3, 4]
+  let max = 9223372036854775807
+  let min = -max - 1
+  tell("grows", fn() => grows(50))
+  tell("another", fn() => another(xs, [7]))
+  tell("another, as long", fn() => another(xs, [7, 8, 9, 10]))
+  tell("inside", fn() => inside(xs, 4))
+  tell("inside, one more", fn() => inside(xs, 5))
+  tell("two names", fn() => two_names(xs, 2))
+  tell("two names, one more", fn() => two_names(xs, 3))
+  tell("later", fn() => later(xs, 2))
+  tell("later, one more", fn() => later(xs, 3))
+  tell("square", fn() => square(xs, 5))
+  tell("square, all inside", fn() => square([1, 2, 3, 4, 5], 5))
+  tell("moved", fn() => moved(xs, 2))
+  tell("moved, one more", fn() => moved(xs, 3))
+  tell("long range", fn() => long_range(min, max))
+  tell("wide steps", fn() => wide_steps(max))
+  tell("mask moves", fn() => mask_moves(xs, 1))
+  tell("mask moves, short list", fn() => mask_moves([1, 2], 1))
+  tell("masked or not", fn() => masked_or_not(xs, 3))
+  tell("masked or not, one more", fn() => masked_or_not(xs, 4))
+  tell("counter", fn() => counter(5))
+  tell("counter, too far", fn() => counter(max - 5))
+  let b = Bytes.from_list([0, 0, 0, 1, 5, 0, 0, 0, 2, 6, 0, 0, 0, 3]) ?? "".to_bytes()
+  tell("records", fn() => records(b, 5, 0))
+  tell("records, short", fn() => records(b, 4, 0))
+  tell("records, size 4, to the end", fn() => records(b.slice(0, 8), 4, 0))
+  tell("records, from -5", fn() => records(b, 5, -5))
+  tell("records, from the end", fn() => records(b, 5, 15))
+  tell("records, size -1", fn() => records(b, -1, 0))
+  tell("records, huge size", fn() => records(b, max, 0))
+  tell("records, huge size from 1", fn() => records(b, max, 1))
+  tell("step of itself", fn() => step_of_itself(5))
+  tell("bound", fn() => bound_moves(20))
+  tell("stepped twice", fn() => stepped_twice(10))
+  tell("roots", fn() => roots(1001))
+  tell("tally", fn() => tally(9, 0))
+  tell("tally, at the end", fn() => tally(1, max))
+  tell("tally by", fn() => tally_by(9, 4611686018427387904))
+  tell("tally set", fn() => tally_set(3, max))
+  tell("negative", fn() => negative(-7, 2))
+  tell("large sums", fn() => large_sums(max, max, 2147483647))
+  tell("large sums, past 32", fn() => large_sums(max, max, 4294967295))
+}

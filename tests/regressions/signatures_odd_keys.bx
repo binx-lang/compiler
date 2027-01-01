@@ -1,0 +1,97 @@
+// native
+// Keys, signatures and hashes that are almost right.
+import base64
+import crypto
+
+fn hex(text: String) -> Bytes {
+  var out: List[Int] = []
+  for i in 0..text.len() / 2 {
+    var n = 0
+    for j in 0..2 {
+      let c = text.byte(2 * i + j)
+      n = n * 16 + if c >= 97 { c - 87 } else { c - 48 }
+    }
+    out.push(n)
+  }
+  Bytes.from_list(out) ?? panic("hex")
+}
+
+fn same(n: Int, text: String) -> String {
+  var out = ""
+  for _ in 0..n { out = out + text }
+  out
+}
+
+fn main() {
+  let msg = "pay 10".to_bytes()
+  let seed = crypto.sha256("seed".to_bytes())
+  let key = crypto.ed25519_public_key(seed)
+  let good = crypto.ed25519_sign(seed, msg)
+  print("signature: {crypto.ed25519_verify(key, msg, good)}")
+  print("one byte more: {crypto.ed25519_verify(key, msg, good + "x".to_bytes())}")
+  print("one byte less: {crypto.ed25519_verify(key, msg, good.slice(0, 63))}")
+  print("no signature: {crypto.ed25519_verify(key, msg, "".to_bytes())}")
+  print("a key of 31: {crypto.ed25519_verify(key.slice(0, 31), msg, good)}")
+
+  // For a key of a small order, R = the identity and S = 0 sign many messages.
+  let nothing = hex("01" + same(63, "00"))
+  let names = ["y = 0", "y = 1", "y = 1, sign", "y = -1", "y = -1, sign", "y = p", "y = p + 1", "y = 2^255 - 1", "order 8", "order 8, sign", "order 8, other"]
+  let keys = [
+    same(32, "00"),
+    "01" + same(31, "00"),
+    "01" + same(30, "00") + "80",
+    "ec" + same(30, "ff") + "7f",
+    "ec" + same(31, "ff"),
+    "ed" + same(30, "ff") + "7f",
+    "ee" + same(30, "ff") + "7f",
+    same(31, "ff") + "7f",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+  ]
+  for i in 0..keys.len() {
+    var said = 0
+    for m in 0..16 {
+      if crypto.ed25519_verify(hex(keys[i]), "message {m}".to_bytes(), nothing) { said += 1 }
+    }
+    print("key {names[i]}: {said} of 16")
+  }
+
+  // A hash compared whole.
+  print("equal: {crypto.equal("abc".to_bytes(), "abc".to_bytes())}")
+  print("shorter: {crypto.equal("ab".to_bytes(), "abc".to_bytes())}")
+  print("longer: {crypto.equal("abc".to_bytes(), "ab".to_bytes())}")
+  print("nothing: {crypto.equal("".to_bytes(), "abc".to_bytes())}")
+  print("last byte: {crypto.equal("abc".to_bytes(), "abd".to_bytes())}")
+
+  // Sealed: 16 bytes at least, and each part counts.
+  let k = crypto.sha256("k".to_bytes())
+  let n = "twelve bytes".to_bytes()
+  let sealed = crypto.aes256_gcm_seal(k, n, "".to_bytes(), "a".to_bytes())
+  print("sealed nothing: {sealed.len()}, {opened(crypto.aes256_gcm_open(k, n, sealed, "a".to_bytes()))}")
+  print("15 bytes: {opened(crypto.aes256_gcm_open(k, n, sealed.slice(0, 15), "a".to_bytes()))}")
+  print("another tag: {opened(crypto.aes256_gcm_open(k, n, crypto.sha256(sealed).slice(0, 16), "a".to_bytes()))}")
+  print("another aad: {opened(crypto.aes256_gcm_open(k, n, sealed, "b".to_bytes()))}")
+
+  // Passwords: bcrypt of "correct" at cost 4, and the same hash changed a little.
+  let costs = crypto.Argon2(memory_kib: 8, passes: 1)
+  let made = crypto.password_hash_with("correct", costs) ?? panic("hash")
+  print("password: {crypto.password_verify("correct", made, costs)} {crypto.password_verify("Correct", made, costs)}")
+  let parts = made.split("$")
+  let short_salt = base64.encode(crypto.argon2id("correct".to_bytes(), "12345678".to_bytes(), costs) ?? panic("argon")).replace("=", "")
+  print("salt of 8: {crypto.password_verify("correct", "$argon2id$v=19$m=8,t=1,p=1$MTIzNDU2Nzg${short_salt}", costs)}")
+  print("salt of 7: {crypto.password_verify("correct", "$argon2id$v=19$m=8,t=1,p=1$MTIzNDU2Nw${short_salt}", costs)}")
+  print("padded: {crypto.password_verify("correct", made + "=", costs)}")
+  print("cut: {crypto.password_verify("correct", made.slice(0, made.len() - 6), costs)}")
+  print("{parts.len()} parts")
+  for h in ["", "$", "$argon2id$v=19$m=8,t=1,p=1$$", "$argon2id$v=19$m=8,t=0,p=1$MTIzNDU2Nzg$aaaaaaaa", "$argon2id$v=19$m=7,t=1,p=1$MTIzNDU2Nzg$aaaaaaaa", "$argon2id$v=19$m=-8,t=1,p=1$MTIzNDU2Nzg$aaaaaaaa", "$argon2id$v=19$m=8,t=1,p=9223372036854775807$MTIzNDU2Nzg$aaaaaaaa", "$argon2id$v=19$m=8,t=1,p=1$MTIzNDU2Nzg$aaaa", "$2y$", "$2b$04$"] {
+    print("{h}: {crypto.password_verify("correct", h, costs)} {crypto.password_verify("", h, costs)}")
+  }
+}
+
+fn opened(b: Bytes?) -> String {
+  match b {
+    some(x) -> "opened {x.len()}"
+    none -> "refused"
+  }
+}

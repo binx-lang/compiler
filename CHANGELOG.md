@@ -31,6 +31,10 @@ Found by rewriting programs in other words that mean the same, by switching the 
 - **The version in a request's first line is checked to its last byte**: a line break or a byte that isn't text there reached `req.version`, and the logs. It's a 400 now.
 - **A file can't import the one with `main`**, and says what to do. It was in the program twice, each with its own types, and the message about them helped nobody.
 - **A record given to a function with seven or eight parameters** is accepted.
+- **A wait without end is one everywhere.** The largest Int as a time limit stopped the process in `http.timeout`, `tls.connect_using`, `allow_silence` and a WebSocket's `write_within`; with `http.Graceful` it stopped the server on the day it was asked to end, before its last work was done.
+- **`jobs.receive()`, `xs.pop()` and `m.remove(key)` alone on a line** are refused when what they give may be a failure: nobody would have heard of it.
+- **The playground and `binx repl`** refuse a size that the machine can't hold, where they ended without a word, and read the first moment that a time can hold.
+- Eleven new test programs hold what nothing tested: the loops' proofs, the edges of lists, texts and bytes, damaged gzip, odd JSON, requests, answers, WebSocket frames, addresses, and signatures that are almost right.
 
 ### Repaired: proxies, forms, SQLite, and the editor
 

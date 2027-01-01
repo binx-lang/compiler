@@ -1,0 +1,609 @@
+// Every place of a list, a text and bytes: at its edges, one past them, and below 0.
+import process
+
+fn text(s: String) -> String { "{s}" }
+
+fn texts(n: Int) -> List[String] {
+  var xs: List[String] = []
+  for i in 0..n { xs.push("item {i}") }
+  xs
+}
+
+fn shown(xs: List[Int]) -> String {
+  var s = ""
+  for x in xs { s = "{s}{x}," }
+  s
+}
+
+fn one(n: Int) -> String {
+  if n == 0 {
+    var xs = texts(3)
+    return xs.slice(0, 3).join(",")
+  }
+  if n == 1 {
+    return text("abc").slice(0, 3)
+  }
+  if n == 2 {
+    return text("abc").to_bytes().slice(0, 3).hex()
+  }
+  if n == 3 {
+    var xs = texts(3)
+    return xs.slice(3, 3).join(",")
+  }
+  if n == 4 {
+    return text("abc").slice(3, 3)
+  }
+  if n == 5 {
+    return text("abc").to_bytes().slice(3, 3).hex()
+  }
+  if n == 6 {
+    var xs = texts(3)
+    return xs.slice(0, 0).join(",")
+  }
+  if n == 7 {
+    return text("abc").slice(0, 0)
+  }
+  if n == 8 {
+    return text("abc").to_bytes().slice(0, 0).hex()
+  }
+  if n == 9 {
+    var xs = texts(3)
+    return xs.slice(-1, 2).join(",")
+  }
+  if n == 10 {
+    return text("abc").slice(-1, 2)
+  }
+  if n == 11 {
+    return text("abc").to_bytes().slice(-1, 2).hex()
+  }
+  if n == 12 {
+    var xs = texts(3)
+    return xs.slice(2, 1).join(",")
+  }
+  if n == 13 {
+    return text("abc").slice(2, 1)
+  }
+  if n == 14 {
+    return text("abc").to_bytes().slice(2, 1).hex()
+  }
+  if n == 15 {
+    var xs = texts(3)
+    return xs.slice(0, 4).join(",")
+  }
+  if n == 16 {
+    return text("abc").slice(0, 4)
+  }
+  if n == 17 {
+    return text("abc").to_bytes().slice(0, 4).hex()
+  }
+  if n == 18 {
+    var xs = texts(3)
+    return xs.slice(3, 4).join(",")
+  }
+  if n == 19 {
+    return text("abc").slice(3, 4)
+  }
+  if n == 20 {
+    return text("abc").to_bytes().slice(3, 4).hex()
+  }
+  if n == 21 {
+    var xs = texts(3)
+    return xs.slice(4, 4).join(",")
+  }
+  if n == 22 {
+    return text("abc").slice(4, 4)
+  }
+  if n == 23 {
+    return text("abc").to_bytes().slice(4, 4).hex()
+  }
+  if n == 24 {
+    var xs = texts(3)
+    return xs.slice(-9223372036854775807, 0).join(",")
+  }
+  if n == 25 {
+    return text("abc").slice(-9223372036854775807, 0)
+  }
+  if n == 26 {
+    return text("abc").to_bytes().slice(-9223372036854775807, 0).hex()
+  }
+  if n == 27 {
+    var xs = texts(3)
+    return xs.slice(0, 9223372036854775807).join(",")
+  }
+  if n == 28 {
+    return text("abc").slice(0, 9223372036854775807)
+  }
+  if n == 29 {
+    return text("abc").to_bytes().slice(0, 9223372036854775807).hex()
+  }
+  if n == 30 {
+    var xs = texts(3)
+    let gone = xs.remove_at(0)
+    return "{gone} {xs.join(",")}"
+  }
+  if n == 31 {
+    var xs = texts(3)
+    xs.insert(0, text("z"))
+    return xs.join(",")
+  }
+  if n == 32 {
+    var xs = [1, 2, 3]
+    xs.insert(0, 9)
+    return shown(xs)
+  }
+  if n == 33 {
+    var xs = texts(3)
+    return xs[0]
+  }
+  if n == 34 {
+    var xs = texts(3)
+    xs[0] = text("z")
+    return xs.join(",")
+  }
+  if n == 35 {
+    var xs = texts(3)
+    let gone = xs.remove_at(2)
+    return "{gone} {xs.join(",")}"
+  }
+  if n == 36 {
+    var xs = texts(3)
+    xs.insert(2, text("z"))
+    return xs.join(",")
+  }
+  if n == 37 {
+    var xs = [1, 2, 3]
+    xs.insert(2, 9)
+    return shown(xs)
+  }
+  if n == 38 {
+    var xs = texts(3)
+    return xs[2]
+  }
+  if n == 39 {
+    var xs = texts(3)
+    xs[2] = text("z")
+    return xs.join(",")
+  }
+  if n == 40 {
+    var xs = texts(3)
+    let gone = xs.remove_at(3)
+    return "{gone} {xs.join(",")}"
+  }
+  if n == 41 {
+    var xs = texts(3)
+    xs.insert(3, text("z"))
+    return xs.join(",")
+  }
+  if n == 42 {
+    var xs = [1, 2, 3]
+    xs.insert(3, 9)
+    return shown(xs)
+  }
+  if n == 43 {
+    var xs = texts(3)
+    return xs[3]
+  }
+  if n == 44 {
+    var xs = texts(3)
+    xs[3] = text("z")
+    return xs.join(",")
+  }
+  if n == 45 {
+    var xs = texts(3)
+    let gone = xs.remove_at(-1)
+    return "{gone} {xs.join(",")}"
+  }
+  if n == 46 {
+    var xs = texts(3)
+    xs.insert(-1, text("z"))
+    return xs.join(",")
+  }
+  if n == 47 {
+    var xs = [1, 2, 3]
+    xs.insert(-1, 9)
+    return shown(xs)
+  }
+  if n == 48 {
+    var xs = texts(3)
+    return xs[-1]
+  }
+  if n == 49 {
+    var xs = texts(3)
+    xs[-1] = text("z")
+    return xs.join(",")
+  }
+  if n == 50 {
+    var xs = texts(3)
+    let gone = xs.remove_at(4)
+    return "{gone} {xs.join(",")}"
+  }
+  if n == 51 {
+    var xs = texts(3)
+    xs.insert(4, text("z"))
+    return xs.join(",")
+  }
+  if n == 52 {
+    var xs = [1, 2, 3]
+    xs.insert(4, 9)
+    return shown(xs)
+  }
+  if n == 53 {
+    var xs = texts(3)
+    return xs[4]
+  }
+  if n == 54 {
+    var xs = texts(3)
+    xs[4] = text("z")
+    return xs.join(",")
+  }
+  if n == 55 {
+    var xs = texts(3)
+    let gone = xs.remove_at(9223372036854775807)
+    return "{gone} {xs.join(",")}"
+  }
+  if n == 56 {
+    var xs = texts(3)
+    xs.insert(9223372036854775807, text("z"))
+    return xs.join(",")
+  }
+  if n == 57 {
+    var xs = [1, 2, 3]
+    xs.insert(9223372036854775807, 9)
+    return shown(xs)
+  }
+  if n == 58 {
+    var xs = texts(3)
+    return xs[9223372036854775807]
+  }
+  if n == 59 {
+    var xs = texts(3)
+    xs[9223372036854775807] = text("z")
+    return xs.join(",")
+  }
+  if n == 60 {
+    return text("aé").slice(0, 1)
+  }
+  if n == 61 {
+    return text("aé").slice(1, 2)
+  }
+  if n == 62 {
+    return text("aé").slice(1, 3)
+  }
+  if n == 63 {
+    return text("aé").slice(2, 3)
+  }
+  if n == 64 {
+    return text("aé").slice(0, 3)
+  }
+  if n == 65 {
+    match Bytes.from_list([1, 0]) {
+      some(b) -> return b.hex()
+      none -> return "none"
+    }
+  }
+  if n == 66 {
+    match Bytes.from_list([1, 255]) {
+      some(b) -> return b.hex()
+      none -> return "none"
+    }
+  }
+  if n == 67 {
+    match Bytes.from_list([1, 256]) {
+      some(b) -> return b.hex()
+      none -> return "none"
+    }
+  }
+  if n == 68 {
+    match Bytes.from_list([1, -1]) {
+      some(b) -> return b.hex()
+      none -> return "none"
+    }
+  }
+  if n == 69 {
+    match Bytes.from_list([1, -256]) {
+      some(b) -> return b.hex()
+      none -> return "none"
+    }
+  }
+  if n == 70 {
+    return "{List.filled(0, 7).len()}"
+  }
+  if n == 71 {
+    return "[{text("ab").repeat(0)}]"
+  }
+  if n == 72 {
+    return "{List.filled(1, 7).len()}"
+  }
+  if n == 73 {
+    return "[{text("ab").repeat(1)}]"
+  }
+  if n == 74 {
+    return "{List.filled(-1, 7).len()}"
+  }
+  if n == 75 {
+    return "[{text("ab").repeat(-1)}]"
+  }
+  if n == 76 {
+    return "{text("ab").repeat(4611686018427387904).len()}"
+  }
+  if n == 77 {
+    return "{List.filled(4611686018427387904, 7).len()}"
+  }
+  if n == 78 {
+    return "{text("ab").pad_left(4611686018427387904, "xy").len()}"
+  }
+  if n == 79 {
+    return "{text("ab").repeat(9223372036854775807).len()}"
+  }
+  if n == 80 {
+    return "{List.filled(9223372036854775807, 7).len()}"
+  }
+  if n == 81 {
+    return "{text("ab").pad_left(9223372036854775807, "xy").len()}"
+  }
+  if n == 82 {
+    return text("ab").pad_left(0, "xy")
+  }
+  if n == 83 {
+    return text("ab").pad_left(2, "xy")
+  }
+  if n == 84 {
+    return text("ab").pad_left(3, "xy")
+  }
+  if n == 85 {
+    return text("ab").pad_left(5, "xy")
+  }
+  if n == 86 {
+    return text("ab").pad_left(-1, "xy")
+  }
+  if n == 87 {
+    var b: List[Byte] = []
+    b.push_int16_be(-32768)
+    return b.to_bytes().hex()
+  }
+  if n == 88 {
+    var b: List[Byte] = []
+    b.push_int16_be(-32769)
+    return b.to_bytes().hex()
+  }
+  if n == 89 {
+    var b: List[Byte] = []
+    b.push_int16_be(65535)
+    return b.to_bytes().hex()
+  }
+  if n == 90 {
+    var b: List[Byte] = []
+    b.push_int16_be(65536)
+    return b.to_bytes().hex()
+  }
+  if n == 91 {
+    var b: List[Byte] = []
+    b.push_int16_be(-1)
+    return b.to_bytes().hex()
+  }
+  if n == 92 {
+    var b: List[Byte] = List.filled(3, 0)
+    b.set_int16_be(0, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 93 {
+    return "{text("abcdefgh").slice(0, 3).to_bytes().int16_be(0)}"
+  }
+  if n == 94 {
+    var b: List[Byte] = List.filled(3, 0)
+    b.set_int16_be(1, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 95 {
+    return "{text("abcdefgh").slice(0, 3).to_bytes().int16_be(1)}"
+  }
+  if n == 96 {
+    var b: List[Byte] = List.filled(3, 0)
+    b.set_int16_be(-1, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 97 {
+    return "{text("abcdefgh").slice(0, 3).to_bytes().int16_be(-1)}"
+  }
+  if n == 98 {
+    var b: List[Byte] = List.filled(3, 0)
+    b.set_int16_be(2, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 99 {
+    return "{text("abcdefgh").slice(0, 3).to_bytes().int16_be(2)}"
+  }
+  if n == 100 {
+    var b: List[Byte] = List.filled(3, 0)
+    b.set_int16_be(9223372036854775807, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 101 {
+    return "{text("abcdefgh").slice(0, 3).to_bytes().int16_be(9223372036854775807)}"
+  }
+  if n == 102 {
+    var b: List[Byte] = []
+    b.push_int32_be(-2147483648)
+    return b.to_bytes().hex()
+  }
+  if n == 103 {
+    var b: List[Byte] = []
+    b.push_int32_be(-2147483649)
+    return b.to_bytes().hex()
+  }
+  if n == 104 {
+    var b: List[Byte] = []
+    b.push_int32_be(4294967295)
+    return b.to_bytes().hex()
+  }
+  if n == 105 {
+    var b: List[Byte] = []
+    b.push_int32_be(4294967296)
+    return b.to_bytes().hex()
+  }
+  if n == 106 {
+    var b: List[Byte] = []
+    b.push_int32_be(-1)
+    return b.to_bytes().hex()
+  }
+  if n == 107 {
+    var b: List[Byte] = List.filled(5, 0)
+    b.set_int32_be(0, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 108 {
+    return "{text("abcdefgh").slice(0, 5).to_bytes().int32_be(0)}"
+  }
+  if n == 109 {
+    var b: List[Byte] = List.filled(5, 0)
+    b.set_int32_be(1, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 110 {
+    return "{text("abcdefgh").slice(0, 5).to_bytes().int32_be(1)}"
+  }
+  if n == 111 {
+    var b: List[Byte] = List.filled(5, 0)
+    b.set_int32_be(-1, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 112 {
+    return "{text("abcdefgh").slice(0, 5).to_bytes().int32_be(-1)}"
+  }
+  if n == 113 {
+    var b: List[Byte] = List.filled(5, 0)
+    b.set_int32_be(2, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 114 {
+    return "{text("abcdefgh").slice(0, 5).to_bytes().int32_be(2)}"
+  }
+  if n == 115 {
+    var b: List[Byte] = List.filled(5, 0)
+    b.set_int32_be(9223372036854775807, 258)
+    return b.to_bytes().hex()
+  }
+  if n == 116 {
+    return "{text("abcdefgh").slice(0, 5).to_bytes().int32_be(9223372036854775807)}"
+  }
+  if n == 117 {
+    match text("9223372036854775807").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 118 {
+    match text("9223372036854775808").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 119 {
+    match text("-9223372036854775808").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 120 {
+    match text("-9223372036854775809").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 121 {
+    match text("18446744073709551616").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 122 {
+    match text("18446744073709551615").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 123 {
+    match text("99999999999999999999").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 124 {
+    match text("").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 125 {
+    match text("-").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 126 {
+    match text("+1").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 127 {
+    match text(" 1").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 128 {
+    match text("1 ").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 129 {
+    match text("00001").to_int() {
+      some(n) -> return "{n}"
+      none -> return "none"
+    }
+  }
+  if n == 130 {
+    var xs = [1]
+    xs.pop()
+    xs.push(5)
+    return shown(xs)
+  }
+  if n == 131 {
+    var b: List[Byte] = []
+    for i in 0..40 { b.push(i) }
+    b.append([250, 251])
+    return b.to_bytes().hex()
+  }
+  if n == 132 {
+    var xs = texts(3)
+    let ys = xs
+    for i in 0..20 { xs.push("d{i}") }
+    xs[0] = text("z")
+    return "{ys.join(",")} {xs.len()}"
+  }
+  if n == 133 {
+    var xs = texts(0)
+    let ys = xs
+    xs.push(text("z"))
+    return "{ys.len()} {xs.len()}"
+  }
+  ""
+}
+
+fn run(n: Int, c: Channel[String]) { c.send(one(n)) }
+
+fn main() {
+  let names = ["list slice 0 3", "text slice 0 3", "bytes slice 0 3", "list slice 3 3", "text slice 3 3", "bytes slice 3 3", "list slice 0 0", "text slice 0 0", "bytes slice 0 0", "list slice -1 2", "text slice -1 2", "bytes slice -1 2", "list slice 2 1", "text slice 2 1", "bytes slice 2 1", "list slice 0 4", "text slice 0 4", "bytes slice 0 4", "list slice 3 4", "text slice 3 4", "bytes slice 3 4", "list slice 4 4", "text slice 4 4", "bytes slice 4 4", "list slice -9223372036854775807 0", "text slice -9223372036854775807 0", "bytes slice -9223372036854775807 0", "list slice 0 9223372036854775807", "text slice 0 9223372036854775807", "bytes slice 0 9223372036854775807", "remove 0", "insert 0", "insert number 0", "item 0", "set 0", "remove 2", "insert 2", "insert number 2", "item 2", "set 2", "remove 3", "insert 3", "insert number 3", "item 3", "set 3", "remove -1", "insert -1", "insert number -1", "item -1", "set -1", "remove 4", "insert 4", "insert number 4", "item 4", "set 4", "remove 9223372036854775807", "insert 9223372036854775807", "insert number 9223372036854775807", "item 9223372036854775807", "set 9223372036854775807", "inside a letter 0 1", "inside a letter 1 2", "inside a letter 1 3", "inside a letter 2 3", "inside a letter 0 3", "byte 0", "byte 255", "byte 256", "byte -1", "byte -256", "filled 0", "repeat 0", "filled 1", "repeat 1", "filled -1", "repeat -1", "repeat 4611686018427387904", "filled 4611686018427387904", "pad 4611686018427387904", "repeat 9223372036854775807", "filled 9223372036854775807", "pad 9223372036854775807", "pad 0", "pad 2", "pad 3", "pad 5", "pad -1", "push int16 -32768", "push int16 -32769", "push int16 65535", "push int16 65536", "push int16 -1", "set int16 at 0", "read int16 at 0", "set int16 at 1", "read int16 at 1", "set int16 at -1", "read int16 at -1", "set int16 at 2", "read int16 at 2", "set int16 at 9223372036854775807", "read int16 at 9223372036854775807", "push int32 -2147483648", "push int32 -2147483649", "push int32 4294967295", "push int32 4294967296", "push int32 -1", "set int32 at 0", "read int32 at 0", "set int32 at 1", "read int32 at 1", "set int32 at -1", "read int32 at -1", "set int32 at 2", "read int32 at 2", "set int32 at 9223372036854775807", "read int32 at 9223372036854775807", "to_int '9223372036854775807'", "to_int '9223372036854775808'", "to_int '-9223372036854775808'", "to_int '-9223372036854775809'", "to_int '18446744073709551616'", "to_int '18446744073709551615'", "to_int '99999999999999999999'", "to_int ''", "to_int '-'", "to_int '+1'", "to_int ' 1'", "to_int '1 '", "to_int '00001'", "empty list of numbers, then texts", "empty bytes, then more", "copied before the change", "empty and copied"]
+  for i in 0..names.len() {
+    let c: Channel[String] = channel(1)
+    let p = spawn run(i, c)
+    let _ = process.wait(p)
+    c.close()
+    match c.receive() {
+      some(v) -> print("{names[i]}: {v}")
+      none -> print("{names[i]}: stopped")
+    }
+  }
+}

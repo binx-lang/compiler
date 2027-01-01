@@ -1,0 +1,68 @@
+// What the server refuses in a request that is not well formed, and what it still takes.
+import http
+
+fn hi(req: http.Request) -> http.Response {
+  http.text("{req.method}|{req.path}|{req.query_string}|v={req.version.to_bytes().hex()}|b={req.body.len()}")
+}
+
+fn show(name: String, raw: String) {
+  let a = http.respond_to(raw, hi)
+  let lines = a.split("\r\n")
+  print("{name}: {lines[0]} :: {lines.last() ?? ""}")
+}
+
+fn main() {
+  show("plain", "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+  show("version X", "GET / HTTP/1.X\r\nHost: a\r\n\r\n")
+  show("version 7", "GET / HTTP/1.7\r\nHost: a\r\n\r\n")
+  show("version esc", "GET / HTTP/1.\u{1b}\r\nHost: a\r\n\r\n")
+  show("version nl", "GET / HTTP/1.\n\r\nHost: a\r\n\r\n")
+  show("no host 1.1", "GET / HTTP/1.1\r\n\r\n")
+  show("no host 1.0", "GET / HTTP/1.0\r\n\r\n")
+  show("two hosts", "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n")
+  show("target no slash", "GET menu HTTP/1.1\r\nHost: a\r\n\r\n")
+  show("star", "OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n")
+  show("fragment", "GET /a#b HTTP/1.1\r\nHost: a\r\n\r\n")
+  show("CL +5", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: +5\r\n\r\nabcde")
+  show("CL empty", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: \r\n\r\n")
+  show("CL 5,5", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5, 5\r\n\r\nabcde")
+  show("CL twice same", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nabcde")
+  show("CL 05", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 05\r\n\r\nabcde")
+  show("CL huge", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9223372036854775807\r\n\r\nabcde")
+  show("CL 2^62", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4611686018427387904\r\n\r\nabcde")
+  show("CL 2^62-1", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4611686018427387903\r\n\r\nabcde")
+  show("CL 2^64+5", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 18446744073709551621\r\n\r\nabcde")
+  show("TE xchunked", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: xchunked\r\n\r\n0\r\n\r\n")
+  show("TE chunked,gzip", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n")
+  show("TE twice", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+  show("TE 1.0", "POST / HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+  show("TE+CL", "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+  show("chunk 16 hex", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0000000000000003\r\nabc\r\n0\r\n\r\n")
+  show("chunk 17 hex", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n00000000000000003\r\nabc\r\n0\r\n\r\n")
+  show("chunk wrap", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000003\r\nabc\r\n0\r\n\r\n")
+  show("chunk neg", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n-3\r\nabc\r\n0\r\n\r\n")
+  show("chunk ffff", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\nabc\r\n0\r\n\r\n")
+  show("chunk 7fff", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n7fffffffffffffff\r\nabc\r\n0\r\n\r\n")
+  show("chunk two", "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n7ffffffffffffffe\r\nabc\r\n0\r\n\r\n")
+  show("space before colon", "GET / HTTP/1.1\r\nHost : a\r\n\r\n")
+  show("fold", "GET / HTTP/1.1\r\nHost: a\r\n b: c\r\n\r\n")
+  show("bare lf", "GET / HTTP/1.1\r\nHost: a\nX: b\r\n\r\n")
+  show("nul value", "GET / HTTP/1.1\r\nHost: a\r\nX: a\0b\r\n\r\n")
+  show("whole", "GET http://a/x?y HTTP/1.1\r\nHost: a\r\n\r\n")
+  show("whole other", "GET http://b/x HTTP/1.1\r\nHost: a\r\n\r\n")
+  show("whole port", "GET http://a:80/x HTTP/1.1\r\nHost: a\r\n\r\n")
+  show("whole port 443", "GET http://a:443/x HTTP/1.1\r\nHost: a\r\n\r\n")
+  show("whole none", "GET http:///x HTTP/1.1\r\nHost: a\r\n\r\n")
+  let pad = "a".repeat(200)
+  var head = "GET / HTTP/1.1\r\nHost: a\r\n"
+  while head.len() + 205 + 2 <= 65536 - 10 { head = head + "X: {pad}\r\n" }
+  for extra in [-1, 0, 1, 2] {
+    let want = 65536 + extra
+    let fill = want - head.len() - 7
+    let h = head + "Y: {"b".repeat(fill)}\r\n\r\n"
+    show("head {h.len()}", h)
+  }
+  for n in [99, 100, 101, 127, 128, 129, 199, 200, 201, 255, 256, 257, 999, 1000, 1001] {
+    show("{n} headers", "GET / HTTP/1.1\r\nHost: a\r\n" + "x: y\r\n".repeat(n - 1) + "\r\n")
+  }
+}

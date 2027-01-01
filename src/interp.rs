@@ -4787,7 +4787,10 @@ fn time_parse(s: &str) -> Option<(i64, i64)> {
         }
     }
     let secs = ((days_from_civil(y, mo, d) * 24 + h) * 60 + mi) * 60 + sec - off;
-    Some((secs.checked_mul(1_000_000_000)?.checked_add(frac)?, off))
+    // (In 128 bits: the first moment an Int can hold is under 0 whole seconds and over it
+    // with its nanoseconds.)
+    let ns = secs as i128 * 1_000_000_000 + frac as i128;
+    Some((i64::try_from(ns).ok()?, off))
 }
 
 /// Where `b` stops being JSON (or goes over 200 levels), -1 when it's fine.

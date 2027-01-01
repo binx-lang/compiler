@@ -1,0 +1,40 @@
+grows: gave 51
+another: stopped
+another, as long: gave 28
+inside: gave 36
+inside, one more: stopped
+two names: gave 10
+two names, one more: stopped
+later: gave 7
+later, one more: stopped
+square: stopped
+square, all inside: gave 15
+moved: gave 4
+moved, one more: stopped
+long range: gave 6
+wide steps: gave 42949672960
+mask moves: gave 10
+mask moves, short list: stopped
+masked or not: gave 6
+masked or not, one more: stopped
+counter: gave 15
+counter, too far: stopped
+records: gave 14
+records, short: gave 117833736
+records, size 4, to the end: stopped
+records, from -5: stopped
+records, from the end: gave 0
+records, size -1: stopped
+records, huge size: gave 0
+records, huge size from 1: stopped
+step of itself: gave 1
+bound: gave 51
+stepped twice: gave -303
+roots: gave 31016
+tally: gave 3
+tally, at the end: stopped
+tally by: stopped
+tally set: stopped
+negative: gave -61
+large sums: gave 1844674408516279773
+large sums, past 32: stopped

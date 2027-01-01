@@ -1,0 +1,108 @@
+// native
+// Refusals no test mentions, each at its edges.
+import command
+import crypto
+import gzip
+import http
+import net
+import process
+import time
+import url
+
+fn tried(name: String, f: fn() -> String) {
+  let c: Channel[String] = channel(1)
+  let p = spawn run(f, c)
+  let _ = process.wait(p)
+  c.close()
+  match c.receive() {
+    some(v) -> print("{name}: {v}")
+    none -> print("{name}: stopped")
+  }
+}
+
+fn run(f: fn() -> String, c: Channel[String]) { c.send(f()) }
+
+fn read(s: String) -> String {
+  match url.parse(s) {
+    ok(u) -> "{u.scheme}|{u.host}|{u.port}|{u.path}"
+    err(e) -> e.message
+  }
+}
+
+fn joins(group: String) -> String {
+  match net.udp_group(group, 24513) {
+    ok(s) -> {
+      s.close()
+      "opened"
+    }
+    err(e) -> e.message
+  }
+}
+
+fn part(from: Int, to: Int) -> String {
+  let d = "hello hello hello".to_bytes()
+  match gzip.inflate(gzip.deflate_part(d, from, to, 6, true), 100) {
+    ok(b) -> "{b.len()}"
+    err(e) -> e.message
+  }
+}
+
+fn main() {
+  for p in ["/orders", "/", "", "//x", "/\\x", "/\t/x", "/\n/x", "/\r\nA: b", "orders", "https://x", "/a//b", "/a\\b", "/\u{7f}x"] {
+    tried("redirect {p.to_bytes().hex()}", fn() { "{http.redirect(p).code}" })
+  }
+  for s in [86_399, 86_400, -86_399, -86_400, 9_223_372_036_854_775_807, 0] {
+    tried("offset {s}", fn() { "{time.from_unix(0).with_offset(s).iso()}" })
+  }
+  for r in [[0, 17], [17, 17], [0, 18], [-1, 3], [5, 4], [3, 17], [0, 0]] {
+    tried("part {r[0]} {r[1]}", fn() { part(r[0], r[1]) })
+  }
+  for n in ["A", "", "A=B", "A\0B", "é"] {
+    tried("variable {n.to_bytes().hex()}", fn() {
+      match command.new("/usr/bin/true").env(n, "x").run() {
+        ok(_) -> "ran"
+        err(e) -> e.message
+      }
+    })
+  }
+  for v in ["a\0b", "a=b", ""] {
+    tried("value {v.to_bytes().hex()}", fn() {
+      match command.new("/usr/bin/env").env("A", v).run() {
+        ok(o) -> if "{o.output()}".contains("A={v}") { "as it was" } else { "changed" }
+        err(e) -> e.message
+      }
+    })
+  }
+  tried("argument with a 0", fn() {
+    match command.new("/bin/echo").arg("a\0b").run() {
+      ok(o) -> "{o.output()}"
+      err(e) -> e.message
+    }
+  })
+  for g in ["223.255.255.255", "240.0.0.0", "127.0.0.1", "", "fe80::1", "no.such"] {
+    tried("group {g}", fn() { joins(g) })
+  }
+  for s in [
+    "http://a/", "http://a:0/", "http://a:1/", "http://a:65535/", "http://a:65536/", "http://a:/", "http://a:99999999999999999999/", "http://[::1]:80/", "http://[::1]/",
+    "http://[::1", "http://[::1]x/", "http://[a]/", "http://[1.2.3.4]/", "http://a\\@b/", "http://a b/", "http://a/\u{7f}", "http://a/\t", "http:///x", "http://@/", "http://u@a/", "http://a@b@c/", "", "/x?y#z", "http://%61/", "http://a%00b/", "http://a%2fb/", "http://a..b/", "http://-a/", "HTTP://A/",
+  ] {
+    tried("address {s.to_bytes().hex()} {s.replace("\t", "T").replace("\u{7f}", "D")}", fn() { read(s) })
+  }
+  for n in [31, 32, 33, 0] {
+    tried("key of {n}", fn() {
+      let mine = crypto.random_bytes(32)
+      let other: List[Byte] = List.filled(n, 9)
+      match crypto.x25519_shared(mine, other.to_bytes()) {
+        ok(b) -> "{b.len()}"
+        err(e) -> e.message
+      }
+    })
+  }
+  for b in [2047, 2049, 8200, 0, -2048] { tried("rsa {b}", fn() { "{crypto.rsa_generate(b).len()}" }) }
+  tried("rsa with no key", fn() {
+    match crypto.rsa_encrypt("", "a".to_bytes()) {
+      ok(_) -> "done"
+      err(e) -> e.message
+    }
+  })
+}

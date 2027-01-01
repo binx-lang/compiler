@@ -1,0 +1,147 @@
+// More loops LLVM compiles: the checks proven before a loop, and those a fact takes away.
+import process
+
+fn tell(name: String, f: fn() -> Int) {
+  let c: Channel[Int] = channel(1)
+  let p = spawn run(f, c)
+  let _ = process.wait(p)
+  c.close()
+  match c.receive() {
+    some(v) -> print("{name}: gave {v}")
+    none -> print("{name}: stopped")
+  }
+}
+
+fn run(f: fn() -> Int, c: Channel[Int]) { c.send(f()) }
+
+// 550: the first index below 0
+fn from(xs: List[Int], a: Int, z: Int) -> Int {
+  var t = 0
+  for i in a..z { t += xs[i] }
+  t
+}
+
+// 548: the index itself is too large for an Int, and wraps to one that's there
+fn times(xs: List[Int], a: Int, z: Int, m: Int) -> Int {
+  var t = 0
+  for i in a..z { t += xs[i * m] }
+  t
+}
+
+// 549: the same, with the number that's added
+fn far_back(xs: List[Int], a: Int, z: Int) -> Int {
+  var t = 0
+  for i in a..z { t += xs[i - 9223372036854775807] }
+  t
+}
+
+// 552: a range longer than an Int holds, and a counter at its end
+fn long_range(a: Int, z: Int, first: Int) -> Int {
+  var t = first
+  for i in a..z {
+    t += 1
+    if i == a + 5 { break }
+  }
+  t
+}
+
+// 553: the steps of all turns don't fit in an Int
+fn wide_steps(n: Int, first: Int) -> Int {
+  var t = first
+  for i in 0..n {
+    t += 4294967296
+    if i == 9 { break }
+  }
+  t
+}
+
+// 554, 555: an index that a mask keeps small, and the mask
+fn masked(xs: List[Int], n: Int, m: Int) -> Int {
+  var t = 0
+  for i in 0..n { t += xs[(i * 3) & m] }
+  t
+}
+
+fn masked_4(xs: List[Int], n: Int) -> Int {
+  var t = 0
+  for i in 0..n { t += xs[i & 4] }
+  t
+}
+
+// 558: masked from the second turn on
+fn first_not(xs: List[Int], n: Int, first: Int) -> Int {
+  var t = 0
+  var k = first
+  for i in 0..n {
+    t += xs[k]
+    k = (k + i) & 3
+  }
+  t
+}
+
+// 559: a counter that gets any number on the way
+fn set_to(n: Int, top: Int) -> Int {
+  var t = 0
+  for i in 0..n {
+    t += 1
+    if i == 1 { t = top }
+  }
+  t
+}
+
+// 560: and one that's written there
+fn set_to_max(n: Int) -> Int {
+  var t = 0
+  for i in 0..n {
+    t += 1
+    if i == 1 { t = 9223372036854775807 }
+  }
+  t
+}
+
+// 563: a place past the end, so far that place and size don't fit in an Int
+fn records(b: Bytes, size: Int, from: Int) -> Int {
+  var t = 0
+  var at = from
+  while at + size <= b.len() {
+    t += b.int32_be(at)
+    t += b.byte(at + 4)
+    at += size
+  }
+  t
+}
+
+fn main() {
+  let xs = [1, 2, 3, 4]
+  let max = 9223372036854775807
+  let min = -max - 1
+  tell("from 0", fn() => from(xs, 0, 4))
+  tell("from -1", fn() => from(xs, -1, 4))
+  tell("from -1 to -1", fn() => from(xs, -1, -1))
+  tell("to 5", fn() => from(xs, 0, 5))
+  tell("from the end", fn() => from(xs, 4, 4))
+  tell("times 1", fn() => times(xs, 0, 4, 1))
+  tell("times 2^62", fn() => times(xs, 4, 5, 4611686018427387904))
+  tell("times -1", fn() => times(xs, -3, 1, -1))
+  tell("times -1, one more", fn() => times(xs, -3, 2, -1))
+  tell("far back", fn() => far_back(xs, max, max))
+  tell("far back from the other end", fn() => far_back(xs, min, min + 1))
+  tell("long range", fn() => long_range(min, max, max))
+  tell("long range, from 0", fn() => long_range(min, max, 0))
+  tell("wide steps", fn() => wide_steps(4294967296, max - 10))
+  tell("wide steps, from 0", fn() => wide_steps(4294967296, 0))
+  tell("masked", fn() => masked(xs, 9, 3))
+  tell("masked by -1", fn() => masked(xs, 9, -1))
+  tell("masked by 4", fn() => masked_4(xs, 5))
+  tell("masked by 4, never on", fn() => masked_4(xs, 4))
+  tell("first 3", fn() => first_not(xs, 4, 3))
+  tell("first 4", fn() => first_not(xs, 4, 4))
+  tell("first -1", fn() => first_not(xs, 4, -1))
+  tell("set to 5", fn() => set_to(4, 5))
+  tell("set to the largest", fn() => set_to(4, max))
+  tell("set to the largest, written", fn() => set_to_max(4))
+  let b = Bytes.from_list([0, 0, 0, 1, 5, 0, 0, 0, 2, 6]) ?? "".to_bytes()
+  tell("records", fn() => records(b, 5, 0))
+  tell("records, far past the end", fn() => records(b, 5, max - 1))
+  tell("records, just past the end", fn() => records(b, 5, 11))
+}

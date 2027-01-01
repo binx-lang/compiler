@@ -1,0 +1,134 @@
+list slice 0 3: item 0,item 1,item 2
+text slice 0 3: abc
+bytes slice 0 3: 616263
+list slice 3 3: 
+text slice 3 3: 
+bytes slice 3 3: 
+list slice 0 0: 
+text slice 0 0: 
+bytes slice 0 0: 
+list slice -1 2: stopped
+text slice -1 2: stopped
+bytes slice -1 2: stopped
+list slice 2 1: stopped
+text slice 2 1: stopped
+bytes slice 2 1: stopped
+list slice 0 4: stopped
+text slice 0 4: stopped
+bytes slice 0 4: stopped
+list slice 3 4: stopped
+text slice 3 4: stopped
+bytes slice 3 4: stopped
+list slice 4 4: stopped
+text slice 4 4: stopped
+bytes slice 4 4: stopped
+list slice -9223372036854775807 0: stopped
+text slice -9223372036854775807 0: stopped
+bytes slice -9223372036854775807 0: stopped
+list slice 0 9223372036854775807: stopped
+text slice 0 9223372036854775807: stopped
+bytes slice 0 9223372036854775807: stopped
+remove 0: item 0 item 1,item 2
+insert 0: z,item 0,item 1,item 2
+insert number 0: 9,1,2,3,
+item 0: item 0
+set 0: z,item 1,item 2
+remove 2: item 2 item 0,item 1
+insert 2: item 0,item 1,z,item 2
+insert number 2: 1,2,9,3,
+item 2: item 2
+set 2: item 0,item 1,z
+remove 3: stopped
+insert 3: item 0,item 1,item 2,z
+insert number 3: 1,2,3,9,
+item 3: stopped
+set 3: stopped
+remove -1: stopped
+insert -1: stopped
+insert number -1: stopped
+item -1: stopped
+set -1: stopped
+remove 4: stopped
+insert 4: stopped
+insert number 4: stopped
+item 4: stopped
+set 4: stopped
+remove 9223372036854775807: stopped
+insert 9223372036854775807: stopped
+insert number 9223372036854775807: stopped
+item 9223372036854775807: stopped
+set 9223372036854775807: stopped
+inside a letter 0 1: a
+inside a letter 1 2: stopped
+inside a letter 1 3: é
+inside a letter 2 3: stopped
+inside a letter 0 3: aé
+byte 0: 0100
+byte 255: 01ff
+byte 256: none
+byte -1: none
+byte -256: none
+filled 0: 0
+repeat 0: []
+filled 1: 1
+repeat 1: [ab]
+filled -1: stopped
+repeat -1: []
+repeat 4611686018427387904: stopped
+filled 4611686018427387904: stopped
+pad 4611686018427387904: stopped
+repeat 9223372036854775807: stopped
+filled 9223372036854775807: stopped
+pad 9223372036854775807: stopped
+pad 0: ab
+pad 2: ab
+pad 3: xab
+pad 5: xyxab
+pad -1: ab
+push int16 -32768: 8000
+push int16 -32769: stopped
+push int16 65535: ffff
+push int16 65536: stopped
+push int16 -1: ffff
+set int16 at 0: 010200
+read int16 at 0: 24930
+set int16 at 1: 000102
+read int16 at 1: 25187
+set int16 at -1: stopped
+read int16 at -1: stopped
+set int16 at 2: stopped
+read int16 at 2: stopped
+set int16 at 9223372036854775807: stopped
+read int16 at 9223372036854775807: stopped
+push int32 -2147483648: 80000000
+push int32 -2147483649: stopped
+push int32 4294967295: ffffffff
+push int32 4294967296: stopped
+push int32 -1: ffffffff
+set int32 at 0: 0000010200
+read int32 at 0: 1633837924
+set int32 at 1: 0000000102
+read int32 at 1: 1650680933
+set int32 at -1: stopped
+read int32 at -1: stopped
+set int32 at 2: stopped
+read int32 at 2: stopped
+set int32 at 9223372036854775807: stopped
+read int32 at 9223372036854775807: stopped
+to_int '9223372036854775807': 9223372036854775807
+to_int '9223372036854775808': none
+to_int '-9223372036854775808': -9223372036854775808
+to_int '-9223372036854775809': none
+to_int '18446744073709551616': none
+to_int '18446744073709551615': none
+to_int '99999999999999999999': none
+to_int '': none
+to_int '-': none
+to_int '+1': 1
+to_int ' 1': 1
+to_int '1 ': 1
+to_int '00001': 1
+empty list of numbers, then texts: 5,
+empty bytes, then more: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324252627fafb
+copied before the change: item 0,item 1,item 2 23
+empty and copied: 0 1

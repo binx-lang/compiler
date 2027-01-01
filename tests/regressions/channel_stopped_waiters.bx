@@ -1,0 +1,120 @@
+// Who waits at a channel: stopped ones leave it, and a full one stays full.
+import process
+import shared
+import time
+
+fn waits(c: Channel[Int], out: Channel[Int]) {
+  out.send(c.receive() ?? -1)
+}
+
+fn sends(c: Channel[Int], n: Int) { c.send(n) }
+
+fn chooses(a: Channel[Int], b: Channel[Int], out: Channel[Int]) {
+  select {
+    x = a.receive() -> out.send(x ?? -1)
+    x = b.receive() -> out.send(x ?? -1)
+  }
+}
+
+fn many(c: Channel[Int], n: Int, sent: shared.Number) {
+  for i in 0..n {
+    c.send(i)
+    sent.add(1)
+  }
+}
+
+fn stop_all(ps: List[Process]) {
+  for p in ps { process.stop(p) }
+  for p in ps { let _ = process.wait(p) }
+}
+
+fn main() {
+  // Receivers that were stopped: the message is for the one that still waits.
+  var got = 0
+  for round in 0..200 {
+    let c: Channel[Int] = channel()
+    let out: Channel[Int] = channel(10)
+    var gone: List[Process] = []
+    for _ in 0..3 { gone.push(spawn waits(c, out)) }
+    if round % 2 == 0 { time.sleep(1) }
+    stop_all(gone)
+    let p = spawn waits(c, out)
+    if round % 3 == 0 { time.sleep(1) }
+    c.send(round)
+    match out.receive_within(3_000) {
+      Message(x) -> if x == round { got += 1 }
+      _ -> {}
+    }
+    process.stop(p)
+  }
+  print("received: {got} of 200")
+
+  // The same with a select.
+  got = 0
+  for round in 0..200 {
+    let a: Channel[Int] = channel()
+    let b: Channel[Int] = channel()
+    let out: Channel[Int] = channel(10)
+    var gone: List[Process] = []
+    for _ in 0..3 { gone.push(spawn chooses(a, b, out)) }
+    if round % 2 == 0 { time.sleep(1) }
+    stop_all(gone)
+    let p = spawn chooses(a, b, out)
+    if round % 3 == 0 { time.sleep(1) }
+    if round % 2 == 0 { a.send(round) } else { b.send(round) }
+    match out.receive_within(3_000) {
+      Message(x) -> if x == round { got += 1 }
+      _ -> {}
+    }
+    process.stop(p)
+  }
+  print("chosen: {got} of 200")
+
+  // Senders that were stopped at a full channel: the others still get in, in turn.
+  got = 0
+  for round in 0..200 {
+    let c: Channel[Int] = channel(1)
+    c.send(0)
+    var gone: List[Process] = []
+    for i in 0..3 { gone.push(spawn sends(c, 100 + i)) }
+    if round % 2 == 0 { time.sleep(1) }
+    stop_all(gone)
+    let p = spawn sends(c, 7)
+    if round % 3 == 0 { time.sleep(1) }
+    var sum = 0
+    for _ in 0..2 {
+      match c.receive_within(3_000) {
+        Message(x) -> sum += x
+        _ -> {}
+      }
+    }
+    if sum == 7 { got += 1 }
+    process.stop(p)
+  }
+  print("sent: {got} of 200")
+
+  // Never more messages than its size, however many send at once.
+  let full: Channel[Int] = channel(3)
+  let sent = shared.number(0)
+  let ps = [spawn many(full, 30_000, sent), spawn many(full, 30_000, sent), spawn many(full, 30_000, sent), spawn many(full, 30_000, sent)]
+  var most = 0
+  var n = 0
+  while n < 120_000 {
+    let inside = sent.get() - n
+    if inside > most { most = inside }
+    match full.receive_within(5_000) {
+      Message(_) -> n += 1
+      _ -> break
+    }
+  }
+  print("through a small channel: {n}, never more than 3 at once: {most <= 3}")
+  for p in ps { process.stop(p) }
+
+  // No place is free for a message that can't wait.
+  let two: Channel[Int] = channel(2)
+  let a = two.send_within(1, 0)
+  let b = two.send_within(2, 0)
+  let c = two.send_within(3, 0)
+  let d = two.send_within(4, 20)
+  print("two places: {a} {b} {c} {d}")
+}
