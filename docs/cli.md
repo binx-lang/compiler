@@ -118,11 +118,11 @@ Start with the default and change it only when a measurement says so. Each mode 
 - **`--no-preempt`**: for batch jobs that run, compute and exit: a report, a data conversion, a simulation. Still fully checked. Long loops save the time-slice test on each pass. Don't use it for servers: one slow request could hold up every other connection on its thread.
 - **`--unchecked`**: for trusted number crunching where you have tested the code well and the input can't be chosen by an attacker: matrix math, physics, image or DNA processing on your own data. It makes tight loops faster (up to about 2× on matrix multiplication), but an overflow gives a wrong number silently and a bad index can corrupt memory. Never use it on code that parses input from the network.
 - **`--unchecked --no-preempt`**: the closest to C: offline calculations on trusted data, benchmarks. You accept both risks above.
-- **`--like-c`** (experimental): the same, minus two more safety nets: an overflow may do anything (as in C, not just give a wrong number), and each process has one fixed 8 MB stack. On our benchmarks it measures the same as `--unchecked --no-preempt`, which already ties C (`bench/compute/run.sh` compares both with C, Rust, Go and hand-written assembly). It's there to build on: if a future workload shows a real gap, this is where the fix goes. Use `--unchecked --no-preempt` instead unless you're measuring.
+- **`--like-c`** (experimental): the same, minus two more safety nets: an overflow may do anything (as in C, not just give a wrong number), and each process has one fixed 8 MB stack. On our benchmarks it measures the same as `--unchecked --no-preempt`, which already ties C (`bench/compute.sh` compares both with C, Rust, Go and hand-written assembly). It's there to build on: if a future workload shows a real gap, this is where the fix goes. Use `--unchecked --no-preempt` instead unless you're measuring.
 
 ### What the flags gain, measured
 
-Seconds, best of 7 runs, on an Apple Silicon Mac with nothing else running (`bench/compute/run.sh` runs them all, so you can check on your machine). Lower is better.
+Seconds, best of 7 runs, on an Apple Silicon Mac with nothing else running (`bench/compute.sh` runs them all, so you can check on your machine). Lower is better.
 
 | Benchmark | What it does | Default | `--unchecked --no-preempt` | `--like-c` | C (`-O2`) |
 |---|---|---|---|---|---|

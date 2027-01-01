@@ -39,7 +39,7 @@ The rule: **start with the default, measure, and change one thing, in one place.
 
 ## Measured: what the flags gain
 
-Seconds on Apple Silicon (`bench/compute/run.sh` in the compiler repository runs them):
+Seconds on Apple Silicon (`bench/compute.sh` in the compiler repository runs them):
 
 | Benchmark | Default | `--unchecked --no-preempt` | C `-O2` |
 |---|---|---|---|

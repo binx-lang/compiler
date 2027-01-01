@@ -55,8 +55,7 @@ The compiler is written in Rust and has no dependencies beyond the standard libr
 | `tests/examples.rs` | Runs every example and compares the output. |
 | `tests/packages.rs`, `tests/testrun.rs` | End-to-end tests of the package manager and of `binx test`. |
 | `.github/workflows/test.yml` | Runs the whole suite on macOS and Linux for every push and pull request. |
-| `bench/compute/` | Number-crunching benchmarks in BinX, C, Rust and Go. |
-| `bench/compare/` | Concurrency benchmarks (a million processes, and the JSON server) against Go, Rust, Erlang and Elixir. |
+| `bench/` | The benchmarks against C, Rust, Go, Erlang and Elixir, one folder for each: the programs, a `run.sh`, and the results. Its `README.md` lists them. |
 | `docs/` | This documentation. The website renders it. |
 | `CHANGELOG.md`, `IDEAS.md`, `SECURITY.md` | What changed, ideas not on the roadmap yet, and how to report a vulnerability. |
 | `docs/roadmap.md` | Being built now, next and later: one line each, no numbers. What's finished leaves the lists. |
@@ -100,12 +99,12 @@ Do this after any change to reference counting, copy-on-write or crash cleanup.
 ### Benchmarks
 
 ```sh
-zsh bench/compute/run.sh                 # fib, primes, sieve, matmul: every BinX mode, C, Rust, Go
-ROUNDS=7 zsh bench/compute/run.sh sieve  # one program, more rounds
+zsh bench/compute.sh                 # fib, primes, sieve, matmul: every BinX mode, C, Rust, Go
+ROUNDS=7 zsh bench/compute.sh sieve  # one program, more rounds
 zsh bench/compare/run.sh                 # concurrency vs Go, Rust, Erlang, Elixir (needs wrk, go, erlang, elixir)
 ```
 
-`bench/compute/run.sh` refuses to report results unless every language prints the same answer. Run benchmarks on a quiet machine, close heavy apps and containers, and compare medians or best-of-N rather than single runs.
+`bench/compute.sh` refuses to report results unless every language prints the same answer. Run benchmarks on a quiet machine, close heavy apps and containers, and compare medians or best-of-N rather than single runs.
 
 ## How the generated code works
 
