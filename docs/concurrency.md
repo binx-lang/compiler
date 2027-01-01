@@ -687,7 +687,7 @@ The opposite can't be your program's fault: processes are ready to run, and none
 
 ## Performance
 
-The same programs on the same M1 Mac (details in `bench/compare/README.md`):
+The same programs on the same M1 Mac (details in `bench/million-processes` and `bench/json-server`):
 
 | 1,000,000 processes alive at once | Total time | Peak memory |
 |---|---|---|

@@ -7,6 +7,6 @@
 /wasm/target
 
 # Hand-written assembly benchmarks (the rest of *.s is generated)
-!bench/compute/*.s
+!bench/*/*.s
 # What a test run for coverage leaves behind.
 *.profraw

@@ -716,7 +716,7 @@ var marks = List.filled(20_000_000, true)    // 20 million `true`s
 var grid = List.filled(9, ".")               // [".", ".", ".", ...]
 ```
 
-`List.filled(count, value)` allocates the whole list at once and fills it, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/compute/sieve_tuned.bx`). A count below 0 stops the program with an error.
+`List.filled(count, value)` allocates the whole list at once and fills it, instead of growing it one `push` at a time. For a big list that's noticeably faster: the BinX sieve over 20 million marks takes 0.64 s built this way, against 0.67 s growing the list with `push`, and with `--unchecked` it takes 0.57 s, the same as the hand-written assembly version, which fills its marks with `malloc` and `memset` (`bench/sieve/sieve_tuned.bx`). A count below 0 stops the program with an error.
 
 ### Many bytes: `List[Byte]`
 
@@ -914,7 +914,7 @@ print("total: {subtotal + gst + qst}")         // total: 68.65
 
 `%` doesn't work on Decimals: use `x - (x / y).trunc(0) * y`.
 
-**Speed.** A loop that computes with Decimals is compiled by LLVM like any number-crunching loop: each Decimal stays in registers as a 128-bit whole number and its scale, and `+`, `-`, `*`, comparisons and rounding are a few instructions each, with every overflow check kept. Only rare cases call into the runtime (a division, a product too big for 64-bit operands). On 5 million invoice lines (`bench/compute/money.bx`), that's 2.6 times faster than Rust with its most popular decimal library and 18 times faster than Go with its own: see [money_lib](../bench/compute/money_lib/README.md).
+**Speed.** A loop that computes with Decimals is compiled by LLVM like any number-crunching loop: each Decimal stays in registers as a 128-bit whole number and its scale, and `+`, `-`, `*`, comparisons and rounding are a few instructions each, with every overflow check kept. Only rare cases call into the runtime (a division, a product too big for 64-bit operands). On 5 million invoice lines (`bench/invoices/money.bx`), that's 2.6 times faster than Rust with its most popular decimal library and 18 times faster than Go with its own: see [money_lib](../bench/invoices/README.md).
 
 ## Strings
 
@@ -1116,7 +1116,7 @@ Each `rec` is one record's bytes, so a field's position is counted from the star
 
 **It copies nothing.** The compiler reads each record where it is in the buffer: `rec.byte(i)`, the fixed-width reads and `rec.len()` become direct reads, with one check against the record's size instead of the buffer's (and none when the compiler can prove it, like `rec.int32_be(18)` in 100-byte records). A function you pass `rec` to, like `cobol.packed(rec, 10, 8)`, gets a version that also reads it in place. If you use `rec` another way (print it, keep it, slice it, pass it to a function that does), that loop copies each record instead, with the same result. Either way the program behaves exactly as if each `rec` were a copy: the same values, and a mistake stops with the same error, at the same line.
 
-On the COBOL benchmark (2 GB of 100-byte records), `records` made the default build 15% faster than the same loop written with `while at + size <= b.len()` and tied Rust with the tuned settings ([bench/cobol](../bench/cobol/README.md)). The `while` form still works and is still checked once per loop; it's what you write when records aren't all the same size.
+On the COBOL benchmark (2 GB of 100-byte records), `records` made the default build 15% faster than the same loop written with `while at + size <= b.len()` and tied Rust with the tuned settings ([bench/mainframe-records](../bench/mainframe-records/README.md)). The `while` form still works and is still checked once per loop; it's what you write when records aren't all the same size.
 
 **Speed.** A fixed-width read is one load and, for big-endian, one byte swap: what C and Rust compile to. Bytes are the same object as a String inside, so `b.byte(i)` compiles to a single load in a loop, and `s.to_bytes()` and slicing all of it copy nothing. A file of fixed-size records is read with `file.read_block(size)` (see [`fs`](stdlib.md#fs-files-and-folders)).
 
