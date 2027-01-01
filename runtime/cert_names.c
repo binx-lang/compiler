@@ -73,6 +73,24 @@ static int same_text(Part a, Part b) {
     return 1;
 }
 
+// The same for what a directory name holds: several spaces are one, and those around it
+// don't count (RFC 5280, 7.1).
+static int same_value(Part a, Part b) {
+    while (a.n && a.p[0] == ' ') a.p++, a.n--;
+    while (b.n && b.p[0] == ' ') b.p++, b.n--;
+    while (a.n && b.n) {
+        if (tolower(a.p[0]) != tolower(b.p[0])) break;
+        int space = a.p[0] == ' ';
+        do a.p++, a.n--;
+        while (space && a.n && a.p[0] == ' ');
+        do b.p++, b.n--;
+        while (space && b.n && b.p[0] == ' ');
+    }
+    while (a.n && a.p[0] == ' ') a.p++, a.n--;
+    while (b.n && b.p[0] == ' ') b.p++, b.n--;
+    return a.n == 0 && b.n == 0;
+}
+
 static int ends_with(Part a, Part end) {
     return a.n >= end.n && same_text((Part){a.p + a.n - end.n, end.n}, end);
 }
@@ -168,7 +186,7 @@ static int directory_within(Part name, Part limit, int excluded) {
             if (ta == 0 || tb == 0) return 0;
             if (ta != 0x30 || tb != 0x30 || next(&a, &ai) != 0x06 || next(&b, &bi) != 0x06) return excluded;
             if (next(&a, &av) <= 0 || next(&b, &bv) <= 0) return excluded;
-            if (ai.n != bi.n || memcmp(ai.p, bi.p, ai.n) != 0 || !same_text(av, bv)) return 0;
+            if (ai.n != bi.n || memcmp(ai.p, bi.p, ai.n) != 0 || !same_value(av, bv)) return 0;
         }
     }
     return 1;
@@ -238,8 +256,10 @@ static int common_name(Part limits, Part name, const char *host, int *work) {
     return !looks || allowed(limits, DNS, name, work);
 }
 
-// Whether all the names of `crt` are among those that `limits` lets sign.
-static int names_allowed(const mbedtls_x509_crt *crt, Part limits, const char *host, int *work) {
+// Whether all the names of `crt` are among those that `limits` lets sign. `server`: it's
+// the one that was shown, whose common name may stand for a host, also when it says of
+// itself that it's an authority.
+static int names_allowed(const mbedtls_x509_crt *crt, int server, Part limits, const char *host, int *work) {
     Part subject = {crt->subject_raw.p, crt->subject_raw.len}, sets, value, list, name;
     if (next(&subject, &sets) != 0x30) return 0;
     if (sets.n && !allowed(limits, DIRECTORY, sets, work)) return 0;
@@ -263,7 +283,7 @@ static int names_allowed(const mbedtls_x509_crt *crt, Part limits, const char *h
         int cn = n->oid.len == 3 && memcmp(n->oid.p, "\x55\x04\x03", 3) == 0;
         int mail = n->oid.len == 9 && memcmp(n->oid.p, "\x2A\x86\x48\x86\xF7\x0D\x01\x09\x01", 9) == 0;
         if (mail && !allowed(limits, EMAIL, v, work)) return 0;
-        if (cn && !others && mbedtls_x509_crt_get_ca_istrue(crt) != 1 && !common_name(limits, v, host, work)) return 0;
+        if (cn && !others && (server || mbedtls_x509_crt_get_ca_istrue(crt) != 1) && !common_name(limits, v, host, work)) return 0;
     }
     return 1;
 }
@@ -288,7 +308,7 @@ int bx_names_look(void *chain, mbedtls_x509_crt *crt, int depth, uint32_t *flags
         Part value, limits;
         int there = extension(c->chain[i], 30, &value);
         if (there == 0) continue;
-        if (there < 0 || next(&value, &limits) != 0x30 || limits.n == 0 || !names_allowed(crt, limits, c->host, &c->work)) {
+        if (there < 0 || next(&value, &limits) != 0x30 || limits.n == 0 || !names_allowed(crt, depth == 0, limits, c->host, &c->work)) {
             c->refused = 1;
             *flags |= MBEDTLS_X509_BADCERT_OTHER;
             break;

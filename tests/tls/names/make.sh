@@ -41,16 +41,25 @@ leaf() {
   name=$1 host=$2 subject=$3 san=$4 top=$5
   shift 5
   cp leaf.key "$tmp/$name.key"
-  signed "$name" "$subject" "basicConstraints=CA:FALSE\n${san:+subjectAltName=$san\n}" "$1"
+  case $name in ca-*) ca=TRUE ;; *) ca=FALSE ;; esac # a server that says it's an authority
+  signed "$name" "$subject" "basicConstraints=CA:$ca\n${san:+subjectAltName=$san\n}" "$1"
   : > "$tmp/chain"
   for a in "$@"; do [ "$a" = "$top" ] || cat "$tmp/$a.pem" >> "$tmp/chain"; done
   cat "$tmp/$name.pem" "$tmp/chain" > "$name.pem"
-  case $host in *.*.*.*[0-9]) as=-verify_ip ;; *) as=-verify_hostname ;; esac
+  case $host in *.*.*.*[0-9]) as="-verify_ip $host" ;; *) as="-verify_hostname $host" ;; esac
+  # OpenSSL 4 takes no common name for a host's, and BinX does: it's asked about the same
+  # name written as OpenSSL reads it.
+  asked=$name
+  if [ -z "$san" ]; then
+    asked=twin
+    cp leaf.key "$tmp/twin.key"
+    signed twin "$subject" "basicConstraints=CA:FALSE\nsubjectAltName=DNS:$host\n" "$1"
+  fi
   said=refused
   more=
   [ -s "$tmp/chain" ] && more="-untrusted $tmp/chain"
   # shellcheck disable=SC2086
-  openssl verify -CAfile "$tmp/$top.pem" $more $as "$host" "$tmp/$name.pem" > "$tmp/said" 2>&1 && said=accepted
+  openssl verify -CAfile "$tmp/$top.pem" $more $as "$tmp/$asked.pem" > "$tmp/said" 2>&1 && said=accepted
   echo "$name $host $top $said" >> expected.txt
 }
 
@@ -62,6 +71,8 @@ authority nobank root 'nameConstraints=excluded;DNS:bank.test\n'
 authority local root 'nameConstraints=permitted;IP:127.0.0.0/255.0.0.0\n'
 authority nolocal root 'nameConstraints=excluded;IP:127.0.0.0/255.0.0.0\n'
 authority laval root 'nameConstraints=permitted;dirName:who\n[who]\nO=Laval Bakery\n'
+authority nolaval root 'nameConstraints=excluded;dirName:who\n[who]\nO=Laval Bakery\n'
+authority uri root 'nameConstraints=permitted;URI:good.test\n'
 authority mail root 'nameConstraints=permitted;email:good.test\n'
 authority under good ''
 authority free root ''
@@ -96,6 +107,14 @@ leaf under-in shop.good.test '/CN=a' DNS:shop.good.test root under good
 leaf under-out bank.test '/CN=a' DNS:bank.test root under good
 leaf small-in shop.good.test '/CN=a' DNS:shop.good.test small small
 leaf small-out bank.test '/CN=a' DNS:bank.test small small
+leaf ca-common-name bank.test '/CN=bank.test' '' root good
+leaf ca-nobank www.bank.test '/CN=www.bank.test' '' root nobank
+leaf ca-other bank.test '/CN=a' DNS:bank.test root good
+leaf laval-spaces shop.good.test '/O=Laval  Bakery/CN=a' DNS:shop.good.test root laval
+leaf nolaval-spaces shop.good.test '/O=Laval  Bakery/CN=a' DNS:shop.good.test root nolaval
+leaf nolaval-other shop.good.test '/O=Levis Bakery/CN=a' DNS:shop.good.test root nolaval
+leaf uri-in shop.good.test '/CN=a' DNS:shop.good.test,URI:https://good.test/a root uri
+leaf uri-out shop.good.test '/CN=a' DNS:shop.good.test,URI:https://bank.test/a root uri
 leaf free-any bank.test '/CN=a' DNS:bank.test root free
 cp "$tmp/root.pem" root.pem
 cp "$tmp/small.pem" small.pem

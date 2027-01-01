@@ -1,0 +1,15 @@
+import shared
+import time
+
+fn main() {
+  let codes: shared.Table[String, Int] = shared.table()
+  codes.limit(2, 100)
+  codes.put("rate", 525)
+  codes.put_for("code", 1234, 10)
+  time.sleep(50)
+
+  // Only "rate" is left: there's room for one more.
+  print(codes.len())
+  codes.put("city", 1)
+  print("{codes.len()} {codes.has("rate")} {codes.has("city")} evicted {codes.gone().evicted}")
+}

@@ -17,6 +17,9 @@ BinX is still in development: some features may change before 1.0. When one does
 Found by sending odd letters through everything, by letting programs run long and disks fill up, and by switching checks off one by one. Each has a test that failed before.
 
 - **A certificate authority that may sign for some names only is held to them** ([docs](docs/stdlib.md#tls)). A company's authority, limited to `good.example`, could sign for a bank and was believed, when the limit wasn't marked as critical. The tests compare 31 cases with OpenSSL, and client certificates too.
+- **The limits of a certificate authority hold for every server**, also for one whose certificate says that it's an authority itself. Names of organizations are compared as the rules say: two spaces are one.
+- **The keys of a shared table while others make its first write**: what the keys are was asked too early, and the program could crash.
+- **A full shared table lets go of what has ended first** ([docs](docs/stdlib.md#shared-a-table-that-every-process-reads)). It threw out good entries while there was room. `reads_of(key)` counts every read also in a table with a limit, asking it doesn't make the entry leave, and with `limit(n, 0)` a key that comes again goes to the end of the line.
 - **`max_body: 0` and `max_fields: 0` mean none.** They were taken for "not said", and the usual 16 MB and 1,000 stayed.
 - **A `Decimal` in a SQLite query is a number beside whatever is worked out** ([docs](docs/databases.md)): in a list (`price * qty in ({amounts})`), beside `round`, `sum`, a `case` or the name of a calculation. It went as text, which for SQLite is more than every number and equal to none: a `delete` with `not in` took every row.
 - **Critical programs: recursion through a function that is given on**, or that comes out of a field, is found, and so are two waits without a limit, `readable()` and `writable()`.

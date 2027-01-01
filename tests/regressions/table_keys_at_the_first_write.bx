@@ -1,0 +1,57 @@
+// native
+// keys() while others make the first write to a table: what keys are was asked before they
+// came, and a text was taken for a number. The program crashed.
+import os
+import shared
+
+// Counts lists of keys() that have a key twice, or one nobody wrote.
+fn watch(t: shared.Table[String, Int], stop: shared.Number, twice: shared.Number, odd: shared.Number, done: Channel[Bool]) {
+  while stop.get() == 0 {
+    var seen: Map[String, Bool] = {}
+    for k in t.keys() {
+      if seen.has(k) {
+        twice.add(1)
+      }
+      if not k.starts_with("k") {
+        odd.add(1)
+      }
+      seen[k] = true
+    }
+  }
+  done.send(true)
+}
+
+fn write(t: shared.Table[String, Int], me: Int, done: Channel[Bool]) {
+  for i in 0..300 {
+    t.put("k{(i * 7 + me) % 150}", i)
+  }
+  done.send(true)
+}
+
+fn main() {
+  let first = os.args().len() > 0 // "first": one write before anybody reads
+  let twice = shared.number(0)
+  let odd = shared.number(0)
+  let done: Channel[Bool] = channel()
+  for _ in 0..1_500 {
+    let t: shared.Table[String, Int] = shared.table()
+    let stop = shared.number(0)
+    if first {
+      t.put("k0", 0)
+    }
+    for _ in 0..3 {
+      spawn watch(t, stop, twice, odd, done)
+    }
+    for me in 0..3 {
+      spawn write(t, me, done)
+    }
+    for _ in 0..3 {
+      let _ = done.receive()
+    }
+    stop.set(1)
+    for _ in 0..3 {
+      let _ = done.receive()
+    }
+  }
+  print("twice {twice.get()}, odd {odd.get()}")
+}

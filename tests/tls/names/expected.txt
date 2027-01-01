@@ -28,4 +28,12 @@ under-in shop.good.test root accepted
 under-out bank.test root refused
 small-in shop.good.test small accepted
 small-out bank.test small refused
+ca-common-name bank.test root refused
+ca-nobank www.bank.test root refused
+ca-other bank.test root refused
+laval-spaces shop.good.test root accepted
+nolaval-spaces shop.good.test root refused
+nolaval-other shop.good.test root accepted
+uri-in shop.good.test root accepted
+uri-out shop.good.test root refused
 free-any bank.test root accepted
