@@ -85,7 +85,7 @@ They stay allowed where they can't be mistaken for a keyword: as field names (`s
 
 An edition is the set of rules your code is written in. It's not the compiler's version:
 
-- **New compiler versions** (0.2, 0.3, later 1.1, 1.2) bring new functions, new syntax, better messages and faster code, and never break your code.
+- **New compiler versions** (0.2, 0.3, later 1.1, 1.2) bring new functions, new syntax, better messages and faster code. From 1.0 on, they never break your code ([until then](stability.md), some features may change).
 - **[The promise](stability.md):** a change that would break code only enters an edition if `binx upgrade --fix` can make it for you.
 - **A new edition** comes only with a change that would break existing code, such as a word becoming a keyword or an operator changing what it does. Such changes are collected and released together, every few years.
 

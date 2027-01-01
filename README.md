@@ -48,16 +48,23 @@ Hand-written C (one event loop per core, no safety checks) serves more requests 
 
 ## Getting started
 
-Requirements: macOS on Apple Silicon (with the Xcode Command Line Tools), or Linux on ARM64 or Intel/AMD x86-64 (a C compiler, and clang 15 or newer for the best speed), plus Rust to build the compiler.
+On macOS with Apple Silicon, and Linux on ARM64 or Intel/AMD x86-64:
 
 ```sh
-cargo build --release
-./target/release/binx run examples/tour.bx          # compile and run
-./target/release/binx build examples/fib.bx -o fib  # a native program
-./target/release/binx check examples/tour.bx        # type-check only
-./target/release/binx fmt examples                  # format .bx files
-./target/release/binx test                          # run the *_test.bx files
+curl -fsSL https://binx-lang.org/install.sh | sh
 ```
+
+Then, in a new terminal:
+
+```sh
+binx new cli hello           # a folder with a first program and its tests
+cd hello
+binx run main.bx Montreal    # compile and run
+binx test                    # run the *_test.bx files
+binx build main.bx -o hello  # a native program, in one file
+```
+
+BinX uses the system's C compiler to put a program together (`xcode-select --install` on a Mac, `sudo apt install build-essential` on Ubuntu), and clang 15 or newer for the best speed on Linux. Only building the compiler itself needs Rust: [how](docs/getting-started.md#building-the-compiler-yourself).
 
 Then read the [getting started guide](docs/getting-started.md), or try BinX in the browser in the playground on the website.
 
@@ -91,7 +98,7 @@ Then read the [getting started guide](docs/getting-started.md), or try BinX in t
 
 ## Status
 
-BinX is young: version **0.1.0-dev**. It runs on Apple Silicon Macs and on Linux (64-bit ARM, and Intel and AMD x86-64). Files, HTTPS, SQLite and an editor language server are built in, and PostgreSQL, MySQL and Redis are [packages](docs/packages.md). What comes next is on the [roadmap](docs/roadmap.md).
+BinX is young: version **0.1**, still in development, and some features may change before 1.0 ([what to expect](docs/stability.md)). It runs on Apple Silicon Macs and on Linux (64-bit ARM, and Intel and AMD x86-64). Files, HTTPS, SQLite and an editor language server are built in, and PostgreSQL, MySQL and Redis are [packages](docs/packages.md). What comes next is on the [roadmap](docs/roadmap.md).
 
 ## Contributing
 
