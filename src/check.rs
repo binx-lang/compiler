@@ -8041,7 +8041,14 @@ impl Checker {
                             let help = match &t {
                                 Type::Func(..) if self.uncalled(&a.value).is_some() => self.uncalled(&a.value).unwrap_or_default(),
                                 Type::List(item) if **item == Type::Str => format!("to show it: `print({what}.join(\", \"))`; to look at it while debugging: `dump({what})`"),
-                                Type::Struct(_) => format!("print one field: `print({what}.name)`, or put several in a string: `print(\"{{{what}.name}}\")`; to see it all while debugging: `dump({what})`"),
+                                Type::Struct(sid) => {
+                                    let plain = |t: &Type| matches!(t, Type::Int | Type::Float | Type::Decimal | Type::Bool | Type::Str);
+                                    let open = |n: &str| !n.contains('$') && self.private_fields.get(sid).is_none_or(|p| !p.iter().any(|x| x == n));
+                                    match self.structs[*sid].fields.iter().find(|(n, t)| plain(t) && open(n)) {
+                                        Some((field, _)) => format!("print one field: `print({what}.{field})`, or put several in a string: `print(\"{{{what}.{field}}}\")`; to see it all while debugging: `dump({what})`"),
+                                        None => format!("to look at it while debugging: `dump({what})`"),
+                                    }
+                                }
                                 Type::Enum(eid) => {
                                     let look = format!("to look at it while debugging: `dump({what})`");
                                     self.no_text_help(*eid).map_or(look.clone(), |why| format!("{why}; {look}"))
@@ -8049,7 +8056,15 @@ impl Checker {
                                 _ => format!("to look at it while debugging: `dump({what})`"),
                             };
                             return Err(Diag::new(
-                                format!("a {} can't be printed directly", self.tn(&t)),
+                                {
+                                    let name = self.tn(&t);
+                                    let an = if name.starts_with(['A', 'E', 'I', 'O']) {
+                                        "an"
+                                    } else {
+                                        "a"
+                                    };
+                                    format!("{an} {name} can't be printed directly")
+                                },
                                 a.value.span,
                             )
                             .help(help));
@@ -8930,7 +8945,7 @@ impl Checker {
                 }
                 (None, Some(close)) => format!("did you mean `{close}`?"),
                 (None, None) if mine => format!(
-                    "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`"
+                    "define it: `fn {bare}() {{ ... }}`, or, if it's in a module, call it with the module's name, like `math.sin(x)`"
                 ),
                 (None, None) => {
                     let written = shown.rsplit_once('.').map_or(module, |(m, _)| m);

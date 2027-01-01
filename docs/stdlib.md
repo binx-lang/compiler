@@ -21,7 +21,8 @@ fn main() {
     ok -> print("settings loaded")
     err(e) -> print(e.message)            // e.g. ".env line 4: expected NAME=value"
   }
-  let url = env.get("DATABASE_URL") ?? "postgres://localhost/montreal"
+  let city = env.get("CITY") ?? "Montreal"
+  print("orders for {city}")
 }
 ```
 
@@ -1651,7 +1652,7 @@ print(sorter.wait()?.output())     // Gatineau, Laval, Québec
 | `r.write(text)`, `r.write_bytes(b)` | Writes to its input: `Unavailable` once it doesn't read any more (just after it ends, the system may still take one write, which is then lost) |
 | `r.close_input()` | It reads the end of its input (most programs then finish) |
 | `r.running()` | Whether it still runs |
-| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid` |
+| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid`. If the process that waits is stopped or crashes, the program is stopped with it; `run` is the same |
 | `r.stop()` | SIGTERM, then SIGKILL a second later; waits until it ended |
 | `r.id()` | Its process id, as the system knows it |
 
@@ -1791,7 +1792,7 @@ A `Table[K, V]` has Int or String keys and any values. Give it to a `spawn` or s
 | `t.peek(key) -> V?` | The same, without counting as a read. |
 | `t.has(key) -> Bool` | Is it there? |
 | `t.put(key, value)` | Writes it, over the one that's there. |
-| `t.put_for(key, value, ms)` | The same, gone after `ms`. |
+| `t.put_for(key, value, ms)` | The same, gone after `ms`. With 0 it's gone already, and so is the one that was there. |
 | `t.put_with(key, value, life)` | The same, with a `shared.Life(ms: 60_000, idle: 5_000)`: gone after a minute, or when nobody has read it for 5 seconds. |
 | `t.add(key, value) -> Bool` | Writes it only if there's none. Of several processes that try at once, one gets `true`. |
 | `t.update(key, change) -> V?` | Writes what `change(value)` gives, and gives it. `change` gets `none` when there's no value, and takes the entry out by giving `none`. No other process's change is lost: `change` may be asked again. The entry then has no end. |

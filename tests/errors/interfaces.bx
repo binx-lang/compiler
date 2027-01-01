@@ -241,7 +241,7 @@ type Order implements Priced {
 fn main() {
 }
 
-// case: `trait` is a reserved word in edition 2027
+// case: BinX has no `trait`
 trait Priced {
   fn price(self) -> Int
 }

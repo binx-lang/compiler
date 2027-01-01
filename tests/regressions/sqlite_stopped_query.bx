@@ -1,0 +1,62 @@
+// native
+// Found by a hunt: a process that was stopped in the middle of a query left it
+// half read. SQLite then kept everything as that query saw it: the file with the
+// newest writes grew for ever, and a pool lost a connection each time.
+import fs
+import os
+import process
+import sqlite
+import time
+
+// A query without an end: whoever asks it is always in the middle.
+let ENDLESS = "with recursive c(x) as (select 1 union all select x + 1 from c) select c.x from c, t"
+
+fn once(db: sqlite.Conn) -> ! {
+  let _: List[Int] = db.query(ENDLESS, [])
+}
+
+fn prepared(q: sqlite.Statement) -> ! {
+  let _ = q.fetch([])
+}
+
+fn write(db: sqlite.Conn, path: String) -> Int! {
+  for _ in 0..1_500 {
+    db.run("insert into log with recursive c(x) as (select 1 union all select x + 1 from c where x < 1000) select x from c; delete from log")
+  }
+  (fs.size("{path}-wal") ?? 0) / 1_048_576
+}
+
+fn main() -> ! {
+  let path = "{fs.temp_dir()}/a.db"
+  let db = sqlite.open(path)
+  db.run("create table t (n integer); insert into t values (1); create table log (n integer)")
+
+  let a = spawn once(db)
+  time.sleep(30)
+  a.stop()
+  let _ = a.wait()
+  let big = write(db, path)
+  print("after a query that was stopped: {big < 12 ? "small" : "{big} MB"}")
+
+  let q = db.prepare(ENDLESS)
+  let b = spawn prepared(q)
+  time.sleep(30)
+  b.stop()
+  let _ = b.wait()
+  let more = write(db, path)
+  print("after a prepared one: {more < 12 ? "small" : "{more} MB"}")
+
+  let pool = sqlite.pool(path, 3)
+  pool.exec("update t set n = 2")
+  let files = os.usage().open_files
+  for _ in 0..30 {
+    let c = spawn once(pool)
+    time.sleep(5)
+    c.stop()
+    let _ = c.wait()
+  }
+  time.sleep(200)
+  let n: Int = pool.one("select n from t")
+  let left = os.usage().open_files - files
+  print("the pool still answers {n}, and {left < 12 ? "keeps no old connection" : "{left} files stay open"}")
+}

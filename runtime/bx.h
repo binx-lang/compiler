@@ -373,6 +373,8 @@ void bx_fd_greets(int64_t fd, int over);
 extern bx_lock_t bx_env_lock;
 char *bx_env_copy(const char *name); // its value (the caller frees it), or NULL
 void bx_fd_own(int64_t fd);
+void bx_fd_pin(int64_t h, int64_t noted);
+void bx_http_busy_lost(void); // signal.c
 int64_t bx_fd_opened(int64_t h);
 int bx_fd_forgotten(int64_t fd, uint64_t p);
 // Set in the owner of a new connection until a process reads or writes it.
@@ -410,7 +412,9 @@ typedef struct BxProc {
     uint8_t runs_on : 1;
     // The function's result, on exit: 0, nothing to do; 1, a reference to
     // release; 2, one that may be a failure (then the process crashed).
-    uint8_t ret_ref : 7;
+    uint8_t ret_ref : 6;
+    // It answers a request that http.serve counts (bx_http_busy).
+    uint8_t http_busy : 1;
     // Why its last read from a connection gave nothing: 1 when the
     // connection broke, 0 when the other side ended it (bx_io_broken).
     uint8_t io_broken : 1;

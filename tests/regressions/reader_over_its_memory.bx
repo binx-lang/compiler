@@ -1,0 +1,50 @@
+// native
+// Found by a hunt: under a memory limit, what a program wrote, or an answer of
+// `http.pool`, was too much for the process that read it. That one was stopped,
+// and the one that waited for it waited for ever.
+import command
+import http
+import process
+import time
+
+fn report() {
+  process.limit_memory("8 MB")
+  let out = command.new("sh").args(["-c", "head -c 30000000 /dev/zero"]).run() catch e {
+    print(e.message)
+    return
+  }
+  print("{out.stdout.len()} bytes")
+}
+
+fn fetch() {
+  process.limit_memory("8 MB")
+  let got = http.pool([
+    http.request().call("GET", "http://127.0.0.1:23473/small"),
+    http.request().call("GET", "http://127.0.0.1:23473/big"),
+  ])
+  for r in got {
+    match r {
+      ok(a) -> print("{a.code}, {a.body.len()} bytes")
+      err(e) -> print(e.message)
+    }
+  }
+}
+
+fn route(req: http.Request) -> http.Response {
+  http.text("0123456789".repeat(if req.path == "/big" { 2_000_000 } else { 1 }))
+}
+
+fn main() {
+  let a = spawn report()
+  a.wait_within(15_000)
+  if not a.ended() {
+    print("it still waits")
+  }
+  spawn http.serve(23_473, route)
+  time.sleep(100)
+  let b = spawn fetch()
+  b.wait_within(15_000)
+  if not b.ended() {
+    print("it still waits")
+  }
+}

@@ -36,6 +36,9 @@ extern fn bx_sqlite_version() -> String
 extern fn bx_sqlite_prepare(h: Int, sql: String) -> Int
 extern fn bx_sqlite_claim(st: Int) -> Bool
 extern fn bx_sqlite_unclaim(st: Int)
+extern fn bx_sqlite_stays(st: Int)
+extern fn bx_chan_forgives[T](c: Channel[T])
+extern fn bx_chan_over[T](c: Channel[T]) -> Bool
 extern fn bx_sqlite_finalize(h: Int)
 extern fn bx_sqlite_stmt_info(h: Int, what: Int) -> Int
 extern fn bx_sqlite_bind(h: Int, i: Int, kind: Int, n: Int, f: Float, b: Bytes) -> Int
@@ -540,7 +543,9 @@ type Conn {
     match self.link {
       Direct(h) -> {
         let limit = patience(self.cfg.busy_timeout, self.cfg.timeout)
-        Statement(h, prepare_one(h, sql, limit, self.cfg.timeout)?, sql, self.cfg.timeout, limit)
+        let st = prepare_one(h, sql, limit, self.cfg.timeout)?
+        bx_sqlite_stays(st)
+        Statement(h, st, sql, self.cfg.timeout, limit)
       }
       Pooled(_) -> Invalid("sqlite: prepare needs one connection: take one from the pool with acquire()")
     }
@@ -1359,6 +1364,7 @@ fn pool(path: String, size: Int) -> Conn! {
   let first = Conn(Direct(connect(cfg)?), cfg, -1, none)
 
   let box: Channel[Ask] = channel()
+  bx_chan_forgives(box)
   spawn keep(box, cfg, size, first)
 
   Conn(Pooled(box), cfg, -1, none)
@@ -1443,6 +1449,12 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
       }
     }
 
+    // Closed, and every connection is back: who asks from now on finds the
+    // box closed (borrow), and who asked before gets an answer above.
+    if closed and lent.len() == 0 {
+      box.close()
+    }
+
     // Serve whoever waits, oldest first.
     for wid in waiting.keys() {
       let w = waiting[wid] ?? Waiter(channel(), process.current())
@@ -1495,6 +1507,9 @@ private fn guard(who: Process, id: Int, box: Channel[Ask]) {
 private fn borrow(box: Channel[Ask]) -> Conn! {
   let reply: Channel[Conn!] = channel()
   box.send(Take(reply, process.current()))
+  if bx_chan_over(box) {
+    return Unavailable("sqlite: the pool is closed")
+  }
   reply.receive() ?? Unavailable("sqlite: the pool is closed")
 }
 

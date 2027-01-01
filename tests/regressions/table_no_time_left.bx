@@ -1,0 +1,12 @@
+// Found by a hunt: `put_for(key, value, 0)`, a session with no time left, was kept
+// for ever.
+import shared
+
+fn main() {
+  let sessions: shared.Table[String, Int] = shared.table()
+  sessions.put("ana", 1)
+  sessions.put_for("ana", 2, 0)
+  sessions.put_for("bo", 3, 0)
+  sessions.put_for("caro", 4, 60_000)
+  print("{sessions.get("ana") ?? -1} {sessions.get("bo") ?? -1} {sessions.get("caro") ?? -1}")
+}

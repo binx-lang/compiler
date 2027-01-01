@@ -1,0 +1,36 @@
+// native
+// Found by a hunt: a download to a file (`sink`) whose process was stopped left
+// its unfinished `.part` beside it, one more each time.
+import fs
+import http
+import process
+import time
+
+fn slow(s: http.Stream) {
+  while s.write("0123456789".repeat(1_000)) {
+    time.sleep(5)
+  }
+}
+
+fn download(to: String) -> ! {
+  let _ = http.sink(to).get("http://127.0.0.1:23475/")
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  spawn http.serve(23_475, fn(_r) => http.stream("text/plain", slow))
+  time.sleep(100)
+  for i in 0..3 {
+    let p = spawn download("{dir}/{i}.txt")
+    for _ in 0..200 {
+      if fs.list(dir)?.len() > 0 {
+        break
+      }
+      time.sleep(10)
+    }
+    print("it began: {fs.list(dir)?.len()}")
+    p.stop()
+    let _ = p.wait()
+  }
+  print("left behind: {fs.list(dir)?.len()}")
+}

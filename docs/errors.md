@@ -4223,7 +4223,7 @@ error: function `nope` is not defined
   |
 2 |   nope()
   |   ^^^^
-  = help: define it: `fn nope() { ... }`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`
+  = help: define it: `fn nope() { ... }`, or, if it's in a module, call it with the module's name, like `math.sin(x)`
 ```
 
 ### `f` takes 1 argument(s), but 0 were given
@@ -7914,7 +7914,7 @@ error: `price` is private, but `Priced` offers it to everyone
   = help: take `private` out
 ```
 
-### `trait` is a reserved word in edition 2027
+### BinX has no `trait`
 
 ```binx
 trait Priced {
@@ -7926,14 +7926,12 @@ fn main() {
 ```
 
 ```text
-error: `trait` is a reserved word in edition 2027
+error: BinX has no `trait`
  --> app.bx:1:1
   |
 1 | trait Priced {
   | ^^^^^
-  = help: `trait` is `interface` in BinX: `interface Priced { fn price(self) -> Int }`; as a name, call it for example `trait_` (`binx upgrade --fix` renames it everywhere)
-
-1 name uses a word reserved in edition 2027: `binx upgrade --fix` renames it
+  = help: say which functions a type must have with `interface`: `interface Priced { fn name(self) -> String }`, then `type Order implements Priced { ... }`
 ```
 
 ### `impl` is a reserved word in edition 2027
@@ -13352,6 +13350,151 @@ error: there's an extra `none` after string
   = help: each `match` arm goes on its own line; on one line, put a `,` between them: `some(n) -> n, none -> 0`
 ```
 
+### `fn main` begins inside another function
+
+```binx
+fn helper(n: Int) {
+  if n > 1 {
+    print("big")
+}
+
+fn main() {
+  helper(2)
+}
+```
+
+```text
+error: `fn main` begins inside another function
+ --> app.bx:6:1
+  |
+6 | fn main() {
+  | ^^^^^^^
+  = help: a `}` is missing above this line: a block that opens with `{` has to close before the next function
+```
+
+### this `}` closes nothing
+
+```binx
+fn main() {
+  print("x")
+  }
+}
+```
+
+```text
+error: this `}` closes nothing
+ --> app.bx:4:1
+  |
+4 | }
+  | ^
+  = help: every `{` above is closed already: take this one out, or one further up that closes too early
+```
+
+### the name of a parameter comes first, then its type
+
+```binx
+fn add(int a, int b) -> Int {
+  a + b
+}
+```
+
+```text
+error: the name of a parameter comes first, then its type
+ --> app.bx:1:12
+  |
+1 | fn add(int a, int b) -> Int {
+  |            ^
+  = help: write `a: Int`
+```
+
+### the name of a field comes first, then its type
+
+```binx
+type User {
+  String name
+}
+```
+
+```text
+error: the name of a field comes first, then its type
+ --> app.bx:2:10
+  |
+2 |   String name
+  |          ^^^^
+  = help: write `name: String`
+```
+
+### BinX has no `const`
+
+```binx
+const MOST = 5
+```
+
+```text
+error: BinX has no `const`
+ --> app.bx:1:1
+  |
+1 | const MOST = 5
+  | ^^^^^
+  = help: a fixed value is written with `let`, here too: `let MAX = 5`
+```
+
+### BinX has no `const`
+
+```binx
+fn main() {
+  const x = 3
+  print(x)
+}
+```
+
+```text
+error: BinX has no `const`
+ --> app.bx:2:9
+  |
+2 |   const x = 3
+  |         ^
+  = help: a value that doesn't change is written with `let`: `let x = ...`
+```
+
+### BinX has no `foreach`
+
+```binx
+fn main() {
+  let xs = [1, 2]
+  foreach (xs as x) {
+    print(x)
+  }
+}
+```
+
+```text
+error: BinX has no `foreach`
+ --> app.bx:3:3
+  |
+3 |   foreach (xs as x) {
+  |   ^^^^^^^
+  = help: write `for item in xs {`
+```
+
+### a no-break space (U+00A0) is in the code
+
+```binx
+fn main() {
+  let x = 3
+  print(x)
+}
+```
+
+```text
+error: a no-break space (U+00A0) is in the code
+ --> app.bx:2:6
+  |
+2 |   let x = 3
+  |      ^
+  = help: it can't be seen, and often comes with text that was copied: delete it, or write this line again (an editor saves a file without a byte order mark as "UTF-8")
+```
+
 ## results
 
 ### `?` passes the error on to the caller, but `main` doesn't return a result
@@ -14369,6 +14512,30 @@ error: this value might be a failure (Way!)
 15 |   w.count()
    |   ^
    = help: change the first line to `fn size() -> Int! {`, so a failure goes to the caller; or handle the failure where it comes from: `... catch e { ... }`
+```
+
+### an Error can't be printed directly
+
+```binx
+fn find() -> Int! {
+  NotFound("order 7")
+}
+
+fn main() {
+  let _ = find() catch e {
+    print(e)
+    0
+  }
+}
+```
+
+```text
+error: an Error can't be printed directly
+ --> app.bx:7:11
+  |
+7 |     print(e)
+  |           ^
+  = help: print one field: `print(e.message)`, or put several in a string: `print("{e.message}")`; to see it all while debugging: `dump(e)`
 ```
 
 ## sensitive
@@ -17032,7 +17199,7 @@ error: a NewOrder can't be printed directly
    |
 17 |   print(store(http.incoming("GET", "/")) catch e { return })
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = help: print one field: `print(....name)`, or put several in a string: `print("{....name}")`; to see it all while debugging: `dump(...)`
+   = help: to look at it while debugging: `dump(...)`
 ```
 
 ### this path has no `{slug}` left for `req.param("slug")`

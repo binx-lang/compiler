@@ -50,7 +50,9 @@ typedef struct Obj {
     int asked; // a connection's, under its mutex: SQLite would have waited for a lock
     int64_t tail; // a statement's: bytes of the SQL it used
     int64_t total; // a statement's: the connection's total changes when it began
-    _Atomic int claimed; // a statement's: a process is running it
+    // A statement's: the process that is running it now, and the one that
+    // made it to run it once (0: nobody). They may crash, or be stopped.
+    _Atomic uint64_t claimed, once;
     _Atomic int64_t changed; // a connection's: rows the last statement changed
     char *sql;               // a statement's own SQL, when it can be kept
     int64_t sql_len;
@@ -462,7 +464,50 @@ void bx_sqlite_interrupt(int64_t h) {
 */
 static _Atomic int64_t transactions;
 
+/*
+  One that is stopped in the middle of a query leaves a statement half read. It
+  would keep what it reads as it was: the file with the newest writes (the WAL)
+  then grows for ever, and a connection that was closed stays open. So one that
+  was made for this query goes, and one that others use too begins anew.
+*/
+static _Atomic int64_t running;
+
+static void statements_of(uint64_t serial) {
+    if (!atomic_load(&running)) return;
+    for (int64_t i = 0;; i++) {
+        Obj *o = NULL;
+        int goes = 0;
+        bx_lock(&slot_lock);
+        int more = i < slot_count;
+        Obj *s = more ? slot_ptr[i] : NULL;
+        if (s && s->kind == 2 && (s->once == serial || s->claimed == serial)) {
+            o = s;
+            o->refs++;
+            goes = s->once == serial;
+            if (goes) {
+                slot_ptr[i] = NULL;
+                slot_gen[i]++;
+                free_slots[free_count++] = i;
+            }
+        }
+        bx_unlock(&slot_lock);
+        if (!more) return;
+        if (!o) continue;
+        atomic_store(&o->owner->deadline, 0); // it was for this statement
+        atomic_fetch_sub(&running, 1);
+        if (goes) {
+            obj_put(o); // the handle's
+        } else {
+            sqlite3_reset(o->stmt);
+            sqlite3_clear_bindings(o->stmt);
+            atomic_store(&o->claimed, 0);
+        }
+        obj_put(o);
+    }
+}
+
 static void process_crashed(uint64_t serial) {
+    statements_of(serial);
     if (!atomic_load(&transactions)) return;
     for (int64_t i = 0;; i++) {
         Obj *o = NULL;
@@ -598,26 +643,38 @@ int64_t bx_sqlite_prepare(int64_t h, const BxStr *sql) {
         }
     }
     s->kind = 2;
+    s->once = bx_proc_now_serial();
+    bx_on_crash = process_crashed;
+    atomic_fetch_add(&running, 1);
     s->owner = o; // keeps the caller's reference
     s->refs = 1;
     return slot_add(s);
 }
 
+// The statement stays after this process is done with it (db.prepare).
+void bx_sqlite_stays(int64_t h) {
+    Obj *s = obj_get(h, 2, 0);
+    if (!s) return;
+    if (atomic_exchange(&s->once, 0)) atomic_fetch_sub(&running, 1);
+    obj_put(s);
+}
+
 void bx_sqlite_finalize(int64_t h) {
     Obj *s = obj_get(h, 2, 1);
     if (!s) return;
+    if (atomic_exchange(&s->once, 0)) atomic_fetch_sub(&running, 1);
     obj_put(s);
     obj_put(s);
 }
 
 // A statement runs in steps, its values first and then its rows: one process at a
 // time, or one would get another's. 1: it's this process's until bx_sqlite_unclaim.
-// (Of a process that was stopped in between it stays taken: the others go on with
-// one of their own.)
 int64_t bx_sqlite_claim(int64_t h) {
     Obj *s = obj_get(h, 2, 0);
     if (!s) return 0;
-    int64_t got = !atomic_exchange(&s->claimed, 1);
+    uint64_t nobody = 0;
+    int64_t got = atomic_compare_exchange_strong(&s->claimed, &nobody, bx_proc_now_serial());
+    if (got) atomic_fetch_add(&running, 1);
     obj_put(s);
     return got;
 }
@@ -625,7 +682,7 @@ int64_t bx_sqlite_claim(int64_t h) {
 void bx_sqlite_unclaim(int64_t h) {
     Obj *s = obj_get(h, 2, 0);
     if (!s) return;
-    atomic_store(&s->claimed, 0);
+    if (atomic_exchange(&s->claimed, 0)) atomic_fetch_sub(&running, 1);
     obj_put(s);
 }
 

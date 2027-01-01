@@ -68,3 +68,6 @@ dump at results.bx:120
       },
     ],
   }
+dump at results.bx:121
+  NotFound("order 7") = err { error: Error { message: "order 7", kind: NotFound, fields: {} } }
+  error("lost") = err { error: Error { message: "lost", kind: Failed, fields: {} } }

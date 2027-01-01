@@ -40,6 +40,7 @@ extern fn bx_ws_keep(id: Int, frame: Bytes) -> Int
 extern fn bx_ws_kept(id: Int) -> Bytes
 extern fn bx_ws_feed(id: Int, data: Bytes)
 extern fn bx_ws_next(id: Int) -> Int
+extern fn bx_fd_pin(sock: Int, noted: Bool)
 extern fn bx_ws_take(id: Int) -> Bytes
 extern fn bx_ws_code(id: Int) -> Int
 extern fn bx_ws_held(id: Int) -> Int
@@ -125,6 +126,7 @@ type Socket {
   // protocol (Invalid).
   fn receive(self) -> Message?! {
     let id = self.up.sock
+    bx_fd_pin(id, true)
     var asked = false
     // Of a big message that isn't whole yet: how much of it counts as kept,
     // how much had come when its present stretch of time began, and when

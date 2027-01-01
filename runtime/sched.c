@@ -262,6 +262,7 @@ void bx_simnet_stop(int64_t fd);
 int64_t bx_simnet_stopped(int64_t fd);
 int64_t bx_simnet_skew_ns(void);
 uint64_t *bx_simnet_owner(int64_t fd);
+void bx_simnet_pin(int64_t fd);
 uint64_t *bx_simnet_opener(int64_t fd);
 void bx_simnet_crashed(uint64_t p);
 
@@ -898,6 +899,10 @@ typedef struct {
     // Serial of the process that opened it (a file too), as long as it's
     // that one's alone: 0 once it's closed or handed on (handed_on).
     uint64_t opener;
+    // The owner serves it, or is the one that reads it (bx_fd_pin): writing
+    // doesn't make it another's. And who else used it last, meanwhile.
+    int pinned;
+    uint64_t also;
     _Atomic int stopped; // a listener told to stop accepting (bx_fd_stop)
     // The other side closed (or the connection failed). Its event may come
     // with the last data, and be used up by the read that takes that data:
@@ -968,8 +973,10 @@ static uint64_t *owner_of(int64_t fd) {
 }
 
 void bx_fd_own(int64_t fd) {
-    uint64_t *owner = owner_of(fd);
-    if (owner) SET(*owner, bx_proc_now_serial());
+    uint64_t *owner = owner_of(fd), me = bx_proc_now_serial();
+    if (!owner) return;
+    if (fd < nfds && PEEK(fds[fd].pinned) && PEEK(*owner) != me) SET(fds[fd].also, me);
+    else SET(*owner, me);
 }
 
 /*
@@ -1055,6 +1062,7 @@ int64_t bx_net_keep(int64_t h) {
     do {
         if (was == OWNER_CLOSING) return 0;
     } while (!__atomic_compare_exchange_n(owner, &was, me, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    if (fd < nfds) SET(fds[fd].pinned, 0);
     return bx_fd_of(h) == fd;
 }
 
@@ -1110,6 +1118,8 @@ int64_t bx_fd_register(int64_t fd) {
     SET(s->borrowed, 0);
     atomic_store_explicit(&s->until, 0, memory_order_relaxed);
     SET(s->owner, bx_proc_now_serial() | OWNER_UNUSED);
+    SET(s->pinned, 0);
+    SET(s->also, 0);
     int64_t hi = atomic_load(&fd_hi);
     while (fd > hi && !atomic_compare_exchange_weak(&fd_hi, &hi, fd)) {
     }
@@ -1652,6 +1662,7 @@ void bx_fd_forget(int64_t fd) {
     atomic_store(&fds[fd].reg, 0);
     atomic_store(&fds[fd].closed, 0);
     SET(fds[fd].drained, 0);
+    SET(fds[fd].pinned, 0);
     SET(fds[fd].owner, 0);
 }
 
@@ -2445,6 +2456,8 @@ typedef struct BxCRefs {
     void *locals;
     // What it let go of that isn't freed yet (bx_free_later). NULL: never any.
     struct BxDead *dead;
+    // The last connection that is its own while it lives (bx_fd_pin), or 0.
+    int64_t pin;
 } BxCRefs;
 
 static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
@@ -3143,15 +3156,18 @@ void bx_proc_limit_memory(BxStr *text) {
 // that leaks), one at a time. So the group can go over by what its running
 // processes take during one run, a few milliseconds.
 
+enum { GROUP_TOPS = 8 };
 typedef struct BxMemGroup {
     bx_lock_t lock;
     int64_t limit;
     _Atomic int64_t total;
     _Atomic int64_t refs; // members with it in crefs (binx.json's: never freed)
-    // Under lock: the member with the most memory as last measured, and the
-    // one asked to stop for the group (until it ends).
-    BxProc *top;
-    int64_t top_mem;
+    // Under lock: the members with the most memory as last measured, and the
+    // one asked to stop for the group (until it ends). Several, since the
+    // biggest may end: with that one alone, a small one that ran next counted
+    // as the biggest, and was stopped while a big one slept.
+    BxProc *tops[GROUP_TOPS]; // NULL: a free place
+    int64_t mems[GROUP_TOPS], least; // and the least that gets a place
     BxProc *victim;
 } BxMemGroup;
 
@@ -3164,6 +3180,13 @@ static BxMemGroup *group_new(int64_t limit) {
     g->limit = limit;
     g->refs = 1;
     return g;
+}
+
+// Which of the biggest `p` is (NULL: a free place among them), or -1.
+static inline int top_place(BxMemGroup *g, BxProc *p) {
+    for (int i = 0; i < GROUP_TOPS; i++)
+        if (PEEK(g->tops[i]) == p) return i;
+    return -1;
 }
 
 static inline BxMemGroup *group_of(BxProc *p) {
@@ -3340,7 +3363,8 @@ static int dead_free(BxDead *d, int64_t n) {
     if (g) {
         atomic_fetch_sub_explicit(&g->total, freed, memory_order_relaxed);
         bx_lock(&g->lock);
-        if (g->top == d->p) SET(g->top_mem, g->top_mem - freed);
+        int at = top_place(g, d->p);
+        if (at >= 0) g->mems[at] -= freed;
         bx_unlock(&g->lock);
     }
     bx_unlock(&d->lock);
@@ -3517,17 +3541,34 @@ static int dead_first_pay(BxProc *p) {
     return owes && !stop_asked(p);
 }
 
+// p holds `p->mem` now. (Under the group's lock.)
+static void top_note(BxMemGroup *g, BxProc *p) {
+    int at = top_place(g, p);
+    if (at < 0) at = top_place(g, NULL);
+    if (at < 0) {
+        at = 0;
+        for (int i = 1; i < GROUP_TOPS; i++)
+            if (g->mems[i] < g->mems[at]) at = i;
+        if (p->mem <= g->mems[at]) return;
+    }
+    SET(g->tops[at], p);
+    g->mems[at] = p->mem;
+    int64_t least = INT64_MAX;
+    for (int i = 0; i < GROUP_TOPS; i++) {
+        int64_t its = g->tops[i] ? g->mems[i] : 0;
+        if (its < least) least = its;
+    }
+    SET(g->least, least);
+}
+
 // After a run of p (not running now, and owned by this worker): count what
 // it changed, and stop the group's biggest member if the group is over.
 static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
     int64_t total = atomic_fetch_add_explicit(&g->total, delta, memory_order_relaxed) + delta;
-    if (p->mem > PEEK(g->top_mem) || PEEK(g->top) == p) {
+    if (p->mem > PEEK(g->least) || top_place(g, p) >= 0) {
         crefs_of(p); // safe here: p isn't running; a victim needs one
         bx_lock(&g->lock);
-        if (p->mem > g->top_mem || g->top == p) {
-            SET(g->top, p);
-            SET(g->top_mem, p->mem);
-        }
+        top_note(g, p);
         bx_unlock(&g->lock);
     }
     if (total <= g->limit || __atomic_load_n(&g->victim, __ATOMIC_RELAXED)) return;
@@ -3536,10 +3577,13 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
     crefs_of(p);
     bx_lock(&g->lock);
     if (!g->victim && atomic_load(&g->total) > g->limit) {
-        BxProc *v = g->top ? g->top : p;
+        int most = -1;
+        for (int i = 0; i < GROUP_TOPS; i++)
+            if (g->tops[i] && (most < 0 || g->mems[i] > g->mems[most])) most = i;
+        BxProc *v = most >= 0 ? g->tops[most] : p;
         char lim[40], held[40], m[200];
         size_text(lim, sizeof lim, g->limit);
-        approx_text(held, sizeof held, v == g->top ? g->top_mem : v->mem);
+        approx_text(held, sizeof held, most >= 0 ? g->mems[most] : v->mem);
         int n = snprintf(m, sizeof m, "its group went over %s, the memory limit its processes share, and it held the most (%s)",
                          lim, held);
         BxStr *why = bx_str_from(m, n);
@@ -3592,9 +3636,10 @@ static void group_leave(BxProc *p) {
     if (!g) return;
     atomic_fetch_sub_explicit(&g->total, p->mem, memory_order_relaxed);
     bx_lock(&g->lock);
-    if (g->top == p) {
-        SET(g->top, (BxProc *)NULL);
-        SET(g->top_mem, (int64_t)0);
+    int at = top_place(g, p);
+    if (at >= 0) {
+        SET(g->tops[at], (BxProc *)NULL);
+        SET(g->least, (int64_t)0);
     }
     if (g->victim == p) SET(g->victim, (BxProc *)NULL);
     bx_unlock(&g->lock);
@@ -3863,6 +3908,40 @@ static void proc_start(BxProc *p, const int64_t *a, int64_t n) {
 
 static void close_what_it_used(BxProc *p);
 
+/*
+  The connection `h` is this process's for as long as it lives, whoever writes
+  on it: http.serve's process for it, or the one that receives from a WebSocket.
+  In a chat, the process of the room writes to everybody: when a visitor's own
+  process crashed, the connection counted as the room's, and stayed open for ever
+  with nobody reading it.
+
+  `noted`: it may end and leave the connection to others, who then have it
+  (pin_ends). (http.serve's process always closes it: nothing to note.)
+*/
+void bx_fd_pin(int64_t h, int64_t noted) {
+    BxProc *p = bx_current();
+    int64_t fd = bx_fd_of(h);
+    uint64_t *owner = owner_of(fd);
+    if (!owner) return;
+    if (fd >= nfds) { // a seeded run's
+        bx_simnet_pin(fd);
+        SET(*owner, p->serial);
+        return;
+    }
+    if (PEEK(fds[fd].pinned) && PEEK(*owner) == p->serial) return;
+    SET(*owner, p->serial);
+    SET(fds[fd].pinned, 1);
+    if (noted) crefs_of(p)->pin = h;
+}
+
+// The process that had it ends normally, and didn't close it.
+static void pin_ends(BxProc *p) {
+    int64_t fd = bx_fd_of(p->crefs->pin);
+    if (fd < 0 || fd >= nfds || !PEEK(fds[fd].pinned) || PEEK(fds[fd].owner) != p->serial) return;
+    SET(fds[fd].pinned, 0);
+    if (PEEK(fds[fd].also)) SET(fds[fd].owner, PEEK(fds[fd].also));
+}
+
 // A spawned function returned (r: its value). If it returned a failure
 // (ret_ref 2: its type is a result) that nothing handled, the process
 // crashes with its message: a failure is never lost. Called on the
@@ -3877,6 +3956,7 @@ void *bx_proc_returned(void *r) {
             close_what_it_used(p);
             ends_well = 0;
         }
+        if (__builtin_expect(p->crefs && p->crefs->pin, 0)) pin_ends(p);
         return r;
     }
     BxStr *m = ((BxStr **)((void **)r)[2])[2]; // err(error: Error), Error.message
@@ -4119,6 +4199,7 @@ static void *worker_loop(void *arg) {
             bx_own_enter(p->serial);
             w->ending = 1;
             group_leave(p);
+            if (p->http_busy) bx_http_busy_lost();
             void (*put_right)(uint64_t) = atomic_load_explicit(&bx_on_crash, memory_order_acquire);
             if (put_right) put_right(p->serial);
             proc_ended(p);
@@ -4429,6 +4510,7 @@ typedef struct {
     int64_t later; // and its place among those to search later, plus 1, or 0
     int64_t cap, head, len; // len: written under the lock, read without it
     int item_refs;
+    int forgives; // a send that comes after it closed is lost (bx_chan_forgives)
     _Atomic int closed;
     BxProc **waiters; // a ring: nwait of them from whead
     int64_t whead, nwait, wcap;
@@ -5297,12 +5379,14 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     if (refs) bx_own_give((void *)copy);
     chan_lock(c);
     if (c->closed) {
+        int late_is_fine = c->forgives;
         bx_unlock(&c->lock);
         if (refs) {
             if (links) each_link((void *)copy, LINK_OUTSIDE, NULL, NULL);
             bx_turn_move(-size);
             if (!taken) bx_release((void *)copy); // else still the sender's
         }
+        if (late_is_fine) return 0;
         bx_panic_msg("send on a closed channel");
     }
     if (__builtin_expect(c->max != 0, 0) && c->len >= c->max) { // filled meanwhile
@@ -5339,6 +5423,22 @@ int64_t bx_chan_send(BxChan *c, int64_t v, int64_t refs) {
     message_ready(c);
     bx_unlock(&c->lock);
     return taken ? 2 : 0;
+}
+
+// From now on, what is sent on `c` once it's closed is lost in silence: the
+// standard library's own, such as a pool's, whose process ends while others
+// may still ask. They see that it's closed (bx_chan_over).
+void bx_chan_forgives(BxChan *c) {
+    chan_lock(c);
+    c->forgives = 1;
+    bx_unlock(&c->lock);
+}
+
+int64_t bx_chan_over(BxChan *c) {
+    chan_lock(c);
+    int over = c->closed;
+    bx_unlock(&c->lock);
+    return over;
 }
 
 typedef struct {

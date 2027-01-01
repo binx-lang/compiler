@@ -78,6 +78,14 @@ struct Attributes {
     marks: Vec<Mark>,
 }
 
+/// Code with a word that an edition keeps: when it's another language's way to
+/// write something (`const x = 3`), what BinX writes instead. Another name for
+/// it, which is what the edition asks for, wouldn't help.
+pub fn instead(toks: Vec<Token>, next_id: usize, module: &str, is_std: bool) -> Option<Diag> {
+    let d = parse(toks, next_id, module, is_std).err()?;
+    d.msg.starts_with("BinX has no").then_some(d)
+}
+
 /// Parses one file of `module`. Expression ids start at `first_id`; returns
 /// the module and the next free id.
 pub fn parse(
@@ -754,6 +762,16 @@ impl Parser {
                 _ => ".",
             })
             .collect();
+        // `foreach (xs as x)`: PHP's loop, read as a call so far.
+        let php_loop = first >= 2
+            && self.toks[first - 1].tok == Tok::LParen
+            && self.toks[first - 2].tok == Tok::Ident("foreach".into());
+        if php_loop {
+            return Some(
+                Diag::new("BinX has no `foreach`", self.toks[first - 2].span)
+                    .help(format!("write `for item in {name} {{`")),
+            );
+        }
         let alone = first == 0
             || matches!(
                 self.toks[first - 1].tok,
@@ -794,6 +812,14 @@ impl Parser {
                         format!("make a value by calling its type: `{arg}(...)`"),
                     );
                 }
+                "const" => {
+                    return d(
+                        "BinX has no `const`".into(),
+                        format!(
+                            "a value that doesn't change is written with `let`: `let {arg} = ...`"
+                        ),
+                    );
+                }
                 "throw" | "raise" => {
                     return d(format!("BinX has no `{name}`"), "to fail, return an error: `return error(\"what went wrong\")`, from a function declared `-> T!`".into());
                 }
@@ -830,7 +856,21 @@ impl Parser {
             return Ok(());
         }
         let example = if kind == "field" { "String" } else { "Int" };
+        // `int a`, `String name`: PHP, Java and C put the type first.
+        let first = match name {
+            "int" | "integer" | "long" | "short" | "uint" => Some("Int"),
+            "string" | "str" => Some("String"),
+            "float" | "double" => Some("Float"),
+            "bool" | "boolean" => Some("Bool"),
+            n if n.starts_with(char::is_uppercase) => Some(n),
+            _ => None,
+        };
         Err(match self.peek() {
+            Tok::Ident(t) if first.is_some() && !t.starts_with(char::is_uppercase) => Diag::new(
+                format!("the name of a {kind} comes first, then its type"),
+                self.span(),
+            )
+            .help(format!("write `{t}: {}`", first.unwrap_or_default())),
             // Go's `x Int`.
             Tok::Ident(t) => Diag::new(
                 format!("put `:` between `{name}` and its type"),
@@ -1106,6 +1146,10 @@ impl Parser {
                         "from" | "use" | "require" | "include" | "using" => (
                             format!("BinX has no `{word}`"),
                             "modules come in with `import`: `import stats`, then `stats.average(xs)`; `import stats.{average}` to write `average(xs)`; `import stats as s` to call it `s`".into(),
+                        ),
+                        _ if *other == Tok::RBrace => (
+                            "this `}` closes nothing".into(),
+                            "every `{` above is closed already: take this one out, or one further up that closes too early".into(),
                         ),
                         _ => (
                             format!(
@@ -3227,6 +3271,17 @@ impl Parser {
     /// where the function type it's given to says them (the checker decides).
     fn closure(&mut self, start: Span) -> R<Expr> {
         if let Tok::Ident(name) = self.peek().clone() {
+            // At the very start of a line, it's where functions stand: what
+            // is missing is the end of the one before.
+            let before = self.pos.checked_sub(2).map(|k| &self.toks[k]);
+            let at_the_edge = |t: &Token| t.tok == Tok::Newline && t.span.end == start.start;
+            if before.is_some_and(at_the_edge) {
+                return Err(Diag::new(
+                    format!("`fn {name}` begins inside another function"),
+                    start.to(self.span()),
+                )
+                .help("a `}` is missing above this line: a block that opens with `{` has to close before the next function"));
+            }
             return Err(Diag::new(
                 format!("`fn {name}` declares a function, which goes at the top level"),
                 start.to(self.span()),

@@ -94,6 +94,7 @@ typedef struct {
     // Which process it closes with, as a real socket's (FdSlot.owner).
     uint64_t owner;
     uint64_t opener; // as FdSlot.opener
+    int pinned;      // as FdSlot.pinned
     // The node this end belongs to, and the node of the other end.
     int32_t node, from;
     // A connect waiting for a partition to heal: the node and port it goes
@@ -572,7 +573,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     link_heals();
     if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
     SimSock *s = sock(fd);
-    s->owner = bx_proc_now_serial();
+    if (!s->pinned) s->owner = bx_proc_now_serial();
     if (s->broken || s->connecting) return -1;
     if (s->peer < 0) {
         // As in TCP, the first write after the other end closed may still
@@ -791,6 +792,8 @@ static void close_sock(int64_t fd) {
 uint64_t *bx_simnet_owner(int64_t fd) {
     return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == LISTENER || sock(fd)->kind == UDP) ? &sock(fd)->owner : NULL;
 }
+
+void bx_simnet_pin(int64_t fd) { sock(fd)->pinned = 1; }
 
 // Where its opener is written, or NULL.
 uint64_t *bx_simnet_opener(int64_t fd) { return is_sim(fd) ? &sock(fd)->opener : NULL; }

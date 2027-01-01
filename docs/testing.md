@@ -280,7 +280,7 @@ A benchmark answers "how fast is this?". Write a function named `bench_...` next
 import money
 
 fn bench_split_bill() -> Int {
-  money.split(1000.00, 3).to_int()
+  money.split(1000.00, 3).to_int() ?? 0
 }
 
 fn bench_sum_to_1000() -> Int {

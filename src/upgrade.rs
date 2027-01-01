@@ -107,7 +107,7 @@ pub fn upgrade_cmd(args: &[String]) {
         .values()
         .map(|c| c.uses.iter().filter(|(u, _)| u.manual).count())
         .sum();
-    let color = std::io::stderr().is_terminal();
+    let color = crate::in_color(&std::io::stderr());
     if n > 0 {
         let nf = changes.values().filter(|c| !c.uses.is_empty()).count();
         eprintln!(
@@ -188,7 +188,7 @@ pub fn upgrade_cmd(args: &[String]) {
     }
     OWN_EDITION.with(|e| e.set(None));
 
-    let color = std::io::stdout().is_terminal();
+    let color = crate::in_color(&std::io::stdout());
     let mut shown: Vec<(&PathBuf, &String)> = edited.iter().collect();
     shown.sort();
     println!();
@@ -242,7 +242,7 @@ fn changes(files: &[PathBuf]) -> BTreeMap<PathBuf, FileChanges> {
         let toks = lexer::lex(&text, 0).unwrap_or_else(|d| {
             let mut sm = diag::SourceMap::default();
             sm.add(f.display().to_string(), text.clone());
-            eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));
+            eprint!("{}", sm.render(&d, crate::in_color(&std::io::stderr())));
             fail(format!("{}: fix this error first", f.display()))
         });
         lexed.push((f.clone(), text, toks));

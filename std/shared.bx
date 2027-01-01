@@ -121,8 +121,13 @@ type Table[K: Key, V] {
     let _ = write(self.inner, key, Found(value, -1, false), 0, 0, 0)
   }
 
-  // Writes a value that is gone after `ms` milliseconds.
+  // Writes a value that is gone after `ms` milliseconds. With 0 it's gone
+  // already, and so is the one that was there: a session with no time left.
   fn put_for(self, key: K, value: V, ms: Int) {
+    if ms == 0 {
+      self.forget(key)
+      return
+    }
     self.put_with(key, value, Life(ms: ms))
   }
 

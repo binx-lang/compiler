@@ -888,6 +888,7 @@ typedef struct {
     // stopped, the file is flushed and closed (bx_fs_close_owned).
     uint64_t owner; // serial of the process that used it last
     char path[1024];
+    int scrap; // removed, if it isn't closed by who writes it (bx_fs_scrap)
 } File;
 
 enum { MAX_FILES = 1 << 16 };
@@ -981,6 +982,16 @@ static void file_free(File *f) {
 
 static int flush(File *f);
 
+// The file `h` is worth nothing until it's complete (http.sink's .part): it goes
+// with the process that writes it, or with the program.
+void bx_fs_scrap(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0 || fd >= MAX_FILES) return;
+    bx_lock(&file_locks[fd]);
+    if (files[fd]) files[fd]->scrap = 1;
+    bx_unlock(&file_locks[fd]);
+}
+
 // Process `p` ended: flush and close the files it used last (all of them if
 // it crashed or was stopped, else what it forgot: bx_fd_forgotten), so what
 // it wrote isn't lost and no file stays open.
@@ -991,7 +1002,8 @@ static void close_owned(uint64_t p) {
         bx_lock(&file_locks[fd]);
         File *f = files[fd];
         if (f && f->owner == p && bx_fd_forgotten(fd, p)) {
-            if (f->writing) flush(f);
+            if (f->scrap) unlink(f->path);
+            else if (f->writing) flush(f);
             __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
             bx_fd_retire(fd);
             close(f->fd);
@@ -1013,7 +1025,8 @@ static void flush_all(void) {
         int got;
         while (!(got = bx_trylock(&file_locks[fd])) && patience-- > 0) usleep(1000);
         if (!got) continue;
-        if (files[fd] && files[fd]->writing) flush(files[fd]);
+        if (files[fd] && files[fd]->scrap) unlink(files[fd]->path);
+        else if (files[fd] && files[fd]->writing) flush(files[fd]);
         bx_unlock(&file_locks[fd]);
     }
 }

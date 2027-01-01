@@ -381,7 +381,7 @@ fn main() -> ! {
 | `array_map`, `array_filter`, `$c->map(...)->filter(...)` | `orders.map(fn(o) => o.city)`, `orders.filter(fn(o) => o.cents > 800)`, one after the other too |
 | `foreach ($xs as $i => $x)` | `for i, x in xs { ... }` |
 | `foreach ($ages as $name => $age)` | `for name, age in ages { ... }` |
-| `str_repeat("-", 20)`, `str_pad($n, 6, "0", STR_PAD_LEFT)` | `"-".repeat(20)`, `n.pad_left(6, "0")` |
+| `str_repeat("-", 20)`, `str_pad($n, 6, "0", STR_PAD_LEFT)` | `"-".repeat(20)`, `"{n}".pad_left(6, "0")` |
 | `number_format($x, 2)` | `x.fixed(2)` for a `Float`, `price.round(2)` for a `Decimal` (no thousands separator) |
 | `abs($n)`, `min($a, $b)` on whole numbers | `n < 0 ? -n : n`, `a < b ? a : b` |
 | `date("Y-m-d")`, `date("Y-m-d H:i:s")` | `time.now().format("YYYY-MM-DD")`, `.format("YYYY-MM-DD HH:mm:ss")` |

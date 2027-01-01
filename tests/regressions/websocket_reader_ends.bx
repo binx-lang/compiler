@@ -1,0 +1,73 @@
+// native
+// Found by a hunt: a connection counted as the process's that wrote on it last.
+// In a chat that's the room, which writes to everybody: when a visitor's own
+// process crashed, or was stopped, the connection stayed open for ever, and
+// nobody read it any more.
+import http
+import process
+import time
+import websocket
+
+enum News {
+  Came(ws: websocket.Socket)
+  Said(text: String)
+}
+
+// Holds the connections, and sends each message to everybody.
+fn room(news: Channel[News]) {
+  var here: List[websocket.Socket] = []
+  for n in news {
+    match n {
+      Came(ws) -> here.push(ws)
+      Said(text) -> here = websocket.send_to_all(here, text)
+    }
+  }
+}
+
+fn visitor(ws: websocket.Socket, news: Channel[News], who: Channel[Process]) -> ! {
+  who.send(process.current())
+  news.send(Came(ws))
+  while true {
+    match ws.receive_text()? {
+      some(text) -> {
+        news.send(Said(text))
+        time.sleep(50)
+        if text == "bug" {
+          panic("a bug")
+        }
+      }
+      none -> return
+    }
+  }
+}
+
+fn guest(text: String, out: Channel[String]) -> ! {
+  let ws = websocket.connect("ws://127.0.0.1:23472/")
+  ws.send(text)
+  out.send("{text}: {ws.receive_text()? ?? "closed"}")
+  let after = match ws.receive_text() {
+    ok(some(t)) -> "got {t}"
+    ok(none) -> "it was closed"
+    err(_) -> "it was closed"
+  }
+  out.send("then {after}")
+}
+
+fn main() {
+  let news: Channel[News] = channel()
+  let who: Channel[Process] = channel()
+  let out: Channel[String] = channel()
+  spawn room(news)
+  spawn http.serve(23_472, fn(req) => websocket.accept(req, fn(ws) => visitor(ws, news, who)))
+  time.sleep(100)
+
+  for word in ["bug", "stop me"] {
+    spawn guest(word, out)
+    print(out.receive_within(5_000).value() ?? "no answer")
+    match who.receive() {
+      some(p) -> if word == "stop me" { p.stop() }
+      none -> {}
+    }
+    print(out.receive_within(5_000).value() ?? "then nothing: nobody reads it, and nobody closed it")
+  }
+}
