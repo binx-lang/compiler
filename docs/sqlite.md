@@ -67,6 +67,8 @@ sqlite.open(":memory:")
 
 A setting that doesn't exist, or a value it doesn't take, fails with `Invalid` and says what's allowed. SQLite's own `file:` addresses also work, as SQLite reads them (`file:shop.db?mode=ro&cache=private`).
 
+Close a connection with `db.close()` when you're done with it. One that a process opened and forgot is closed when that process ends, crashes or is stopped, as a file is ([what goes with a process](concurrency.md#crashes-stay-inside-their-process)). It stays open when others have it: a process that crashes takes it along only if it opened it and was also the last to use it, and one that ends normally only if it never gave it to another process.
+
 **`mode=ro` only reads, whatever the SQL says.** Writing fails with `Forbidden`, and so do `attach`, which could open another file to write in, and `vacuum into`, which makes one. Use it for reports, and wherever SQL comes from somebody else.
 
 
@@ -167,7 +169,9 @@ db.transaction(fn(tx) -> ! {
 })
 ```
 
-With [`sqlite.pool`](#pools-many-processes-one-database) each process has a connection of its own, and only writes wait for each other.
+**The rows of a large result are for one process at a time too.** They come in blocks of about a thousand, and until the last one the statement is still running. So what other processes run on that connection waits for it, in turns, up to `busy_timeout`; then it fails with `Unavailable`. They wait without keeping a core busy, and go on as well when the process that was reading is stopped or crashes. A process never waits for itself: a query for each row of another one is fine.
+
+With [`sqlite.pool`](#pools-many-processes-one-database) each process has a connection of its own, and only writes wait for each other. Use one when several processes read many rows.
 
 ```binx
 db.transaction(fn(tx: sqlite.Conn) -> ! {
@@ -215,7 +219,7 @@ for name in ["Laval", "Lévis", "Gatineau"] {
 add.release()
 ```
 
-A statement has `fetch` (rows) and `apply` (rows changed), each with a version taking `sqlite.Value`s: `fetch_with` and `apply_with`. `release()` frees it; using it afterwards fails with `Unavailable`. A statement belongs to one connection: on a pool, take one with `acquire()` first.
+A statement has `fetch` (rows) and `apply` (rows changed), each with a version taking `sqlite.Value`s: `fetch_with` and `apply_with`. `release()` frees it; using it afterwards fails with `Unavailable`. A statement belongs to one connection: on a pool, take one with `acquire()` first. When that connection is closed or given back, its statements go with it. One that nobody released also goes with the process that prepared it, unless others have it.
 
 
 ## Time limits and cancelling

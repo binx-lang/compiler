@@ -80,6 +80,7 @@ static _Thread_local uintptr_t crash_pc;
 void (*bx_fs_cleanup)(uint64_t serial);
 void (*bx_tls_cleanup)(uint64_t serial);
 int64_t (*bx_tls_socket)(int64_t session);
+void (*bx_db_handed_on)(BxStruct *s);
 static BxWorker *workers;
 static int nworkers;
 static _Atomic unsigned rr;
@@ -4551,8 +4552,8 @@ static void *worker_loop(void *arg) {
             w->ending = 1;
             group_leave(p);
             if (p->http_busy) bx_http_busy_lost();
-            void (*put_right)(uint64_t) = atomic_load_explicit(&bx_on_crash, memory_order_acquire);
-            if (put_right) put_right(p->serial);
+            void (*put_right)(uint64_t, int) = atomic_load_explicit(&bx_on_crash, memory_order_acquire);
+            if (put_right) put_right(p->serial, 0);
             proc_ended(p);
             top_remove(p);
             if (p->cstack) bx_cstack_put(p->cstack);
@@ -4589,7 +4590,7 @@ static void *worker_loop(void *arg) {
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
             atomic_fetch_add_explicit(&w->n_ended, 1, memory_order_relaxed);
             group_leave(p);
-            if (p->undoes) atomic_load_explicit(&bx_on_crash, memory_order_acquire)(p->serial);
+            if (p->undoes) atomic_load_explicit(&bx_on_crash, memory_order_acquire)(p->serial, 1);
             proc_ended(p);
             top_remove(p);
             cref_free(p);
@@ -5126,6 +5127,9 @@ static int open_ones(void *v, int hand) {
                 } else if (h->desc->nfields <= 2 && h->desc->refmask & CONN_TLS && bx_tls_socket) {
                     n++;
                     if (hand) not_alone(bx_fd_of(bx_tls_socket((int64_t)s->f[0])));
+                } else if (h->desc->nfields < 60 && h->desc->refmask & OPEN_DB) {
+                    // (Not counted: any number of processes may share one, also in a table.)
+                    if (bx_db_handed_on) bx_db_handed_on(s);
                 } else
                     for (int64_t i = 0; i < h->desc->nfields; i++)
                         if (bx_field_ref(h->desc, i)) pile_add(&todo, s->f[i]);
@@ -6296,8 +6300,8 @@ static void names_forget(BxChan *h, int32_t node);
 static bx_lock_t names_lock; // see "names" below
 
 // What else has to be put right when a process crashes, or ends with `undoes`
-// (sqlite.c), or NULL.
-void (*_Atomic bx_on_crash)(uint64_t serial);
+// (sqlite.c), or NULL. `well`: it ended normally.
+void (*_Atomic bx_on_crash)(uint64_t serial, int well);
 
 static void proc_ended(BxProc *p) {
     BxChan *c = proc_done(p);

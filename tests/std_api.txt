@@ -1033,6 +1033,7 @@ let sqlite.GONE
 let sqlite.LATE
 let sqlite.UNDONE
 let sqlite.AFTER_YOU
+let sqlite.HALF_READ
 type sqlite.Statement
   sqlite.Statement.conn: Int
   sqlite.Statement.h: Int

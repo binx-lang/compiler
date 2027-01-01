@@ -1,0 +1,205 @@
+// native
+/*
+  The rows of a large result come in blocks, and between two of them other processes get
+  the processor. On one connection that they share, what they ran then was one with the
+  statement: rows that were told "saved" were undone with another's transaction, or with
+  another's time limit, and a query gave values that were never saved. Now they wait for
+  the last block.
+*/
+import process
+import sqlite
+import time
+
+fn shop(busy_timeout: Int) -> sqlite.Conn! {
+  let db = sqlite.open(":memory:?busy_timeout={busy_timeout}")
+  db.run("create table big (n integer); create table small (n integer)")
+  db
+}
+
+fn count(db: sqlite.Conn, table: String) -> Int! {
+  table == "big" ? db.one("select count(*) as n from big").int("n") ?? -1 : db.one("select count(*) as n from small").int("n") ?? -1
+}
+
+// Transactions that are all undone, until `stop` is closed.
+fn undoes(db: sqlite.Conn, stop: Channel[Bool]) {
+  while true {
+    match stop.receive_within(0) {
+      TimedOut -> {}
+      _ -> return
+    }
+    let r: ! = db.transaction(fn(tx) -> ! {
+      tx.exec("insert into small (n) values (1)")
+      tx.exec("update big set n = -1")
+      time.sleep(2)
+      return Conflict("changed my mind")
+    })
+    r catch e {
+      if e.message != "changed my mind" { print("undoes: {e.message}") }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- told saved
+
+fn imports() -> ! {
+  let db = shop(20_000)
+  let stop: Channel[Bool] = channel()
+  let other = spawn undoes(db, stop)
+  var told = 0
+  var strange = 0
+  for _ in 0..8 {
+    told += db.query("with recursive c(x) as (select 1 union all select x + 1 from c where x < 20000) insert into big select x from c returning n", []).len()
+    let rows: List[Int] = db.query("select n from big")
+    for n in rows {
+      if n < 0 { strange++ }
+    }
+  }
+  stop.close()
+  let _ = other.wait()
+  print("told saved: {told}, there: {count(db, "big")}, read and never saved: {strange}")
+}
+
+// ---------------------------------------------------------------- a time limit
+
+fn inserts(db: sqlite.Conn, stop: Channel[Bool], told: Channel[Int]) {
+  var good = 0
+  while true {
+    match stop.receive_within(0) {
+      TimedOut -> {}
+      _ -> break
+    }
+    db.exec("insert into small (n) values (1)") catch e {
+      print("inserts: {e.message}")
+      break
+    }
+    good++
+  }
+  told.send(good)
+}
+
+fn limits() -> ! {
+  let db = shop(20_000)
+  db.run("with recursive c(x) as (select 1 union all select x + 1 from c where x < 100000) insert into big select x from c")
+  let stop: Channel[Bool] = channel()
+  let told: Channel[Int] = channel()
+  spawn inserts(db, stop, told)
+  for ms in 5..45 {
+    let _ = db.with_timeout(ms).query("update big set n = n + 1 returning n", []) catch _ { [] }
+  }
+  stop.close()
+  let good = told.receive() ?? -1
+  print("beside a time limit, all there: {good > 0 and good == count(db, "small")}")
+}
+
+// ---------------------------------------------------------------- who waits, and for how long
+
+// Rows without end, each of them slow to make.
+fn endless(db: sqlite.Conn) {
+  let _ = db.query("""
+    with recursive n(i) as (select 1 union all select i + 1 from n)
+    select i, (with recursive c(x) as (select i union all select x + 1 from c where x < i + 100) select count(*) from c) from n
+    """, []) catch e {
+    print("endless: {e.message}")
+    return
+  }
+}
+
+// The same, until its memory is full, which ends it.
+fn grows(db: sqlite.Conn) {
+  process.limit_memory("2 MB")
+  endless(db)
+}
+
+fn insert(db: sqlite.Conn, said: Channel[String]) {
+  match db.insert("insert into small (n) values (1)") {
+    ok(id) -> said.send("row {id}")
+    err(Unavailable) -> said.send("Unavailable")
+    err(e) -> said.send(e.message)
+  }
+}
+
+fn waits() -> ! {
+  let db = shop(20_000)
+  let said: Channel[String] = channel()
+  let reader = spawn endless(db)
+  time.sleep(100)
+  spawn insert(db, said)
+  match said.receive_within(200) {
+    TimedOut -> print("it waits")
+    _ -> print("it didn't wait")
+  }
+  reader.stop()
+  print("after the reader was stopped: {said.receive() ?? ""}")
+
+  let full = spawn grows(db)
+  time.sleep(20)
+  spawn insert(db, said)
+  let went = match full.wait() {
+    Finished -> "well"
+    _ -> "at its memory limit"
+  }
+  print("after one that ended {went}: {said.receive() ?? ""}")
+
+  // A prepared statement that is stopped halfway runs again.
+  let all = db.prepare("select x from (with recursive c(x) as (select 1 union all select x + 1 from c where x < 20000) select x from c)")
+  print("prepared: {all.fetch([]).len()}")
+
+  let tired = shop(100)
+  let again = spawn endless(tired)
+  time.sleep(50)
+  spawn insert(tired, said)
+  print("for a reader that never ends: {said.receive() ?? ""}")
+  again.stop()
+}
+
+// ---------------------------------------------------------------- nobody waits for itself
+
+// A query for each row of another one, on the same connection.
+fn looks_up(db: sqlite.Conn, done: Channel[Int]) -> ! {
+  var sum = 0
+  let all: List[Int] = db.query("select n from big order by n limit 3000")
+  for n in all {
+    let more: List[Int] = db.query("select n from big where rowid = {n}")
+    sum += more.len()
+  }
+  done.send(sum)
+}
+
+// Several that read all of it again and again, and one that writes: each gets its turn.
+fn reads(db: sqlite.Conn, done: Channel[Int]) -> ! {
+  var sum = 0
+  for _ in 0..30 {
+    sum += db.query("select n from big", []).len()
+  }
+  done.send(sum)
+}
+
+fn writes(db: sqlite.Conn, done: Channel[Int]) -> ! {
+  for _ in 0..100 {
+    db.exec("insert into small (n) values (1)")
+  }
+  done.send(100)
+}
+
+fn turns() -> ! {
+  let db = shop(20_000)
+  db.run("with recursive c(x) as (select 1 union all select x + 1 from c where x < 5000) insert into big select x from c")
+  let done: Channel[Int] = channel()
+  spawn looks_up(db, done)
+  spawn writes(db, done)
+  for _ in 0..6 {
+    spawn reads(db, done)
+  }
+  var sum = 0
+  for _ in 0..8 {
+    sum += done.receive() ?? 0
+  }
+  print("all had their turn: {sum == 3000 + 100 + 6 * 30 * 5000}, {count(db, "small")} written")
+}
+
+fn main() -> ! {
+  imports()
+  limits()
+  waits()
+  turns()
+}

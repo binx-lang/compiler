@@ -1,0 +1,14 @@
+// native
+// The handle of a connection is a number, and one that was made up finds nothing. This one
+// has no place in it: what lies before the table of connections was read.
+import sqlite
+
+fn main() {
+  let settings = sqlite.Config("", 6, true, 0, 0, true, "memory", "normal", 0)
+  let db = sqlite.Conn(sqlite.Direct(4_294_967_296), settings, -1, none)
+  match db.query("select 1", []) {
+    ok(rows) -> print("{rows.len()} rows")
+    err(e) -> print(e.message)
+  }
+  db.close()
+}

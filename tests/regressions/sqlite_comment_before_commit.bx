@@ -1,0 +1,23 @@
+// native
+/*
+  A comment may stand in front of `commit`, as in front of any SQL. The transaction was
+  saved, and what came after it in the same `transaction` was told that nothing was.
+*/
+import sqlite
+
+fn main() -> ! {
+  for end in ["commit", "/* done */ commit", "-- done\n  end", " ; /**/ commit", "/* done */ rollback"] {
+    let db = sqlite.open(":memory:")
+    db.run("create table t (n integer)")
+    let saved: ! = db.transaction(fn(tx) -> ! {
+      tx.exec("insert into t values (1)")
+      tx.run(end)
+      tx.exec("insert into t values (2)")
+    })
+    let rows: Int = db.one("select count(*) from t")
+    match saved {
+      ok -> print("saved, {rows}")
+      err(e) -> print("{e.message.starts_with("sqlite: this transaction has ended") ? "it has ended" : "nothing is saved"}, {rows}")
+    }
+  }
+}

@@ -182,3 +182,80 @@ fn test_a_second_connection_that_cant_open() -> ! {
   leave.send(true)
   db.close()
 }
+
+// ---------------------------------------------------------------- rows that are half read
+
+// Rows without end, each of them slow to make.
+private fn endless(db: sqlite.Conn) {
+  let _ = db.query("""
+    with recursive n(i) as (select 1 union all select i + 1 from n)
+    select i, (with recursive c(x) as (select i union all select x + 1 from c where x < i + 100) select count(*) from c) from n
+    """, []) catch _ { [] }
+}
+
+// Why `work` failed on a connection where another process reads for ever.
+private fn beside_a_reader(path: String, work: fn(sqlite.Conn) -> Int!) -> Error! {
+  let db = sqlite.open(path)
+  db.run("create table if not exists t (n integer)")
+  let reader = spawn endless(db)
+  time.sleep(100)
+  let got: Int! = work(db)
+  reader.stop()
+  let _ = reader.wait()
+  match got {
+    ok(n) -> Failed("it gave {n}")
+    err(e) -> e
+  }
+}
+
+fn test_who_waits_for_a_reader_is_told() -> ! {
+  let waited = beside_a_reader(":memory:?busy_timeout=50", fn(db) => db.exec("insert into t values (1)", []))
+  assert(waited.message.starts_with("sqlite: other processes were reading many rows on this connection, and its turn didn't come in 50 ms"), waited.message)
+  assert_eq(waited.fields["timeout"], none)
+  let late = beside_a_reader(":memory:", fn(db) => db.with_timeout(50).run("insert into t values (1)"))
+  assert_eq(late.message, "sqlite: the statement took longer than 50 ms, waiting for the rows that another process reads on this connection")
+  assert_eq(late.fields["timeout"], "yes")
+  let path = "{fs.temp_dir()}/copy.db"
+  let copy = beside_a_reader(":memory:?busy_timeout=50", fn(db) -> Int! {
+    db.backup_to(path)
+    0
+  })
+  assert(copy.message.contains("were reading many rows"), copy.message)
+}
+
+fn test_without_patience_a_lock_is_a_lock() -> ! {
+  let path = "{fs.temp_dir()}/now.db"
+  let one = sqlite.open(path)
+  one.run("create table t (n integer); begin immediate")
+  let other = sqlite.open("{path}?busy_timeout=0")
+  match other.exec("insert into t values (1)", []) {
+    ok(n) -> assert(false, "it changed {n}")
+    err(e) -> {
+      assert_eq(e.message, "sqlite: database is locked [5]")
+      assert_eq(e.fields["timeout"], none)
+    }
+  }
+}
+
+fn test_a_backup_that_cant_be_written() -> ! {
+  let path = "{fs.temp_dir()}/not_a_database"
+  fs.write(path, "only text, and quite a lot of it. ".repeat(50))
+  let db = sqlite.open(":memory:")
+  db.run("create table t (n integer)")
+  db.backup_to(path) catch e {
+    assert(e.message.contains("file is not a database"), e.message)
+    return
+  }
+  assert(false, "it was written")
+}
+
+fn test_a_statement_goes_with_its_connection() -> ! {
+  let db = sqlite.open(":memory:")
+  let st = db.prepare("select 1 as n")
+  assert_eq(st.fetch([])?.len(), 1)
+  db.close()
+  match st.fetch([]) {
+    ok -> assert(false, "it ran")
+    err(e) -> assert_eq(e.message, "sqlite: the statement's connection is closed")
+  }
+}

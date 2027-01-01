@@ -167,6 +167,9 @@ typedef struct {
 // Another type whose first field is an open handle: fs.File, net.Listener.
 #define OPEN_OTHER ((uint64_t)1 << 61)
 
+// A database: sqlite.Conn and sqlite.Statement (sqlite.c, handed_on).
+#define OPEN_DB ((uint64_t)1 << 60)
+
 // Is field `i` of a struct with descriptor `d` a reference?
 static inline int bx_field_ref(const BxDesc *d, int64_t i) {
     return i < 64 ? (int)(d->refmask >> i & 1) : (int)(d->more[(i - 64) >> 6] >> ((i - 64) & 63) & 1);
@@ -365,7 +368,8 @@ int bx_fd_given_up(int64_t fd);
 void bx_fd_moved(int64_t fd);
 void bx_fd_took(int64_t fd, int64_t n);
 int64_t bx_machine_memory(void);                 // doors.c
-extern void (*_Atomic bx_on_crash)(uint64_t serial); // sched.c
+extern void (*_Atomic bx_on_crash)(uint64_t serial, int well); // sched.c
+extern void (*bx_db_handed_on)(BxStruct *s);                  // sched.c
 int bx_act_may(void);                            // acts.c
 int64_t bx_http_most(int64_t what, int64_t set); // sched.c
 void bx_fd_took_all(int64_t fd);
@@ -417,7 +421,8 @@ typedef struct BxProc {
     uint8_t ret_ref : 6;
     // It answers a request that http.serve counts (bx_http_busy).
     uint8_t http_busy : 1;
-    // It began a transaction on a database (sqlite.c): bx_on_crash is for its end too.
+    // It opened a database, or began a transaction (sqlite.c): bx_on_crash is for its end
+    // too.
     uint8_t undoes : 1;
     // Why its last read from a connection gave nothing: 1 when the
     // connection broke, 0 when the other side ended it (bx_io_broken).
