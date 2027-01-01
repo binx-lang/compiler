@@ -1,0 +1,57 @@
+// native
+/*
+  On one connection that several processes share, each hears about its own statement. The
+  reason of a failure, and how many rows `run` changed, were asked a moment after the
+  statement: another process's could be the last one by then. A failure came with
+  another's message, or with text from memory that was freed, and as another kind; and a
+  query with a comment after it failed when another's failed.
+*/
+import sqlite
+
+fn again(db: sqlite.Conn, work: fn(sqlite.Conn) -> Int!, want: String, wrong: Channel[Int]) {
+  var n = 0
+  for _ in 0..8_000 {
+    let got = match work(db) {
+      ok(rows) -> "{rows} rows"
+      err(e) -> match e.kind {
+        Invalid -> "Invalid: {e.message}"
+        Conflict -> "Conflict: {e.message}"
+        _ -> "another kind: {e.message}"
+      }
+    }
+    if got != want { n++ }
+  }
+  wrong.send(n)
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("""
+    create table t (n integer primary key, b integer default 0);
+    insert into t (n) values (7);
+    create table many (n integer);
+    with recursive c(x) as (select 1 union all select x + 1 from c where x < 100) insert into many select x from c
+    """)
+  let wrong: Channel[Int] = channel()
+  spawn again(db, fn(c) => c.query("select n from t where n = 7; -- the seventh", [])?.len(), "1 rows", wrong)
+  spawn again(db, fn(c) => c.query("/* twice */ select n from t where n = 7 ; ; /* it is */", [])?.len(), "1 rows", wrong)
+  spawn again(db, fn(c) => c.exec("delete from nothing_here", []), "Invalid: sqlite: no such table: nothing_here [1]", wrong)
+  spawn again(db, fn(c) => c.run("delete from nothing_at_all"), "Invalid: sqlite: no such table: nothing_at_all [1]", wrong)
+  spawn again(db, fn(c) => c.exec("insert into t (n) values (7)", []), "Conflict: sqlite: UNIQUE constraint failed: t.n [1555]", wrong)
+  spawn again(db, fn(c) => c.run("update many set n = n + 1"), "100 rows", wrong)
+  spawn again(db, fn(c) => c.exec("update t set b = b + 1 where n = 7", []), "1 rows", wrong)
+  spawn again(db, fn(c) => c.query("-- nothing", [])?.len(), "Invalid: sqlite: no statement in the SQL", wrong)
+
+  var all = 0
+  for _ in 0..8 {
+    all += wrong.receive() ?? 1
+  }
+  print("wrong answers: {all}")
+
+  for sql in ["select 1; select 2", "select 1 -- one\n; /* two */ select 2", "select 1; nonsense"] {
+    match db.query(sql, []) {
+      ok(rows) -> print("{rows.len()} rows")
+      err(e) -> print(e.message)
+    }
+  }
+}

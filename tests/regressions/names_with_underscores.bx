@@ -1,3 +1,4 @@
+// native
 // Each function has a place of its own, whatever underscores its name and its file's have:
 // `a._b` and `a_.b` were one, and a call of one ran the other, with the other's types.
 import underscores.{_bx_shop, a, a_, a__b, shop}

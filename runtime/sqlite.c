@@ -6,7 +6,9 @@
 // freed memory. `refs` counts the handle and every call under way, so a
 // close from one process while another is inside a call frees nothing
 // until that call ends. SQLite is built serialized (SQLITE_THREADSAFE=1):
-// calls on one connection from several threads take its mutex.
+// calls on one connection from several threads take its mutex. What a call
+// has to say, also why it failed, it reads before it lets the mutex go: a
+// moment later it's about somebody else's statement.
 //
 // A connection keeps the statements it ran last (`kept`), so running the
 // same SQL again doesn't prepare it again; and the rows of a statement come
@@ -20,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "sqlite3.h"
 
@@ -35,9 +38,17 @@ typedef struct Kept {
     sqlite3_stmt *stmt;
     char *sql;
     int64_t len;
-    int64_t tail;
+    int more;
     int64_t used; // the connection's `runs` when it was last used
 } Kept;
+
+// A process that waits for a half-read statement's end (see half_read).
+typedef struct Waiter {
+    uint64_t who;  // 1 more than its serial
+    int64_t since; // the connection's `reads` when it came
+    int64_t seen;  // when it last asked, in ms
+} Waiter;
+enum { WAITERS = 64 };
 
 typedef struct Obj {
     int kind; // 1 a connection, 2 a statement
@@ -51,12 +62,20 @@ typedef struct Obj {
     _Atomic int timed_out;
     int inserted; // a connection's, under its mutex: the statement added a row
     int asked; // a connection's, under its mutex: SQLite would have waited for a lock
-    int64_t tail; // a statement's: bytes of the SQL it used
+    int more; // a statement's: the SQL it was made from goes on with another one
     int64_t total; // a statement's: the connection's total changes when it began
     // A statement's: the process that is running it now, and the one that
     // made it to run it once (0: nobody). They may crash, or be stopped.
     _Atomic uint64_t claimed, once;
-    _Atomic int64_t changed; // a connection's: rows the last statement changed
+    // Who made it (0: it doesn't end with a process) and who used it last, as serials;
+    // and whether others were given it. Under slot_lock (see belongs_to).
+    uint64_t opener, user;
+    int handed;
+    // A statement's: the handle of the connection that it was made with, and whether it
+    // stays after a run (db.prepare). A connection's: how many of these it has.
+    int64_t from;
+    int stays;
+    _Atomic int64_t prepared;
     char *sql;               // a statement's own SQL, when it can be kept
     int64_t sql_len;
     Kept *kept; // a connection's, under its mutex: `kept_count` of `keep`
@@ -72,9 +91,18 @@ typedef struct Obj {
     int refused; // 1 another transaction, 2 a statement without one
     uint64_t again;
     int64_t again_from;
+    // A connection's, under its mutex: the statement whose rows are half read, by whom (1
+    // more than its serial), how many such there were, and who waits for its end.
+    struct Obj *half;
+    _Atomic uint64_t reading;
+    int64_t reads;
+    Waiter *waiters;
+    int nwaiters;
+    _Atomic int entering; // threads that wait for the mutex (see take)
 } Obj;
 
 static _Atomic int64_t transactions; // open now, on all the connections
+static _Atomic int64_t owned;        // connections and statements that have an `opener`
 
 static bx_lock_t slot_lock = BX_LOCK_INIT;
 static Obj **slot_ptr;
@@ -105,6 +133,30 @@ static int64_t slot_add(Obj *o) {
     return h;
 }
 
+// Under slot_lock: it doesn't end with the process that made it any more.
+static void nobodys(Obj *o) {
+    if (o->opener) atomic_fetch_sub(&owned, 1);
+    o->opener = 0;
+}
+
+// Under slot_lock: takes the handle in place `i` away.
+static void slot_take(int64_t i) {
+    nobodys(slot_ptr[i]);
+    if (slot_ptr[i]->stays) atomic_fetch_sub(&slot_ptr[i]->owner->prepared, 1);
+    slot_ptr[i] = NULL;
+    slot_gen[i]++;
+    free_slots[free_count++] = i;
+}
+
+// Under the connection's mutex: nobody reads there any more, if it was `s` that was half
+// read.
+static void let_in(Obj *o, const Obj *s) {
+    if (o->half != s) return;
+    o->half = NULL;
+    o->reading = 0;
+    o->reads++;
+}
+
 // Finalizes the statements a connection keeps past its first `most`.
 static void forget_statements(Obj *o, int64_t most) {
     while (o->kept_count > most) {
@@ -118,15 +170,32 @@ static void forget_statements(Obj *o, int64_t most) {
     }
 }
 
+// Takes the connection's mutex.
+static void take(Obj *o) {
+    sqlite3_mutex *m = sqlite3_db_mutex(o->db);
+    if (sqlite3_mutex_try(m) == SQLITE_OK) return;
+    atomic_fetch_add(&o->entering, 1);
+    sqlite3_mutex_enter(m);
+    atomic_fetch_sub(&o->entering, 1);
+}
+
+static void leave(Obj *o) { sqlite3_mutex_leave(sqlite3_db_mutex(o->db)); }
+
+// Before the next block of rows: lets those go first who wait for the mutex already. They
+// only look, and then wait parked (half_read). Who lets a lock go and takes it again at
+// once nearly always gets it, and their threads stood still until the last block.
+static void let_look(Obj *o) {
+    for (int i = 0; i < 50 && atomic_load(&o->entering); i++) usleep(20);
+}
+
 // Leaves a statement nobody uses any more with its connection, in the place
 // of the one unused for longest when there's no room. 0: it isn't kept.
 static int keep_statement(Obj *s) {
     Obj *o = s->owner;
     if (!s->sql) return 0;
-    sqlite3_mutex *m = sqlite3_db_mutex(o->db);
-    sqlite3_mutex_enter(m);
+    take(o);
     if (o->keep == 0) {
-        sqlite3_mutex_leave(m);
+        leave(o);
         return 0;
     }
     if (!o->kept) {
@@ -136,6 +205,7 @@ static int keep_statement(Obj *s) {
     // One that wasn't read to its end would hold its locks.
     sqlite3_reset(s->stmt);
     sqlite3_clear_bindings(s->stmt);
+    let_in(o, s);
     int64_t at = o->kept_count;
     if (at < o->keep) {
         o->kept_count++;
@@ -147,8 +217,8 @@ static int keep_statement(Obj *s) {
         sqlite3_finalize(o->kept[at].stmt);
         free(o->kept[at].sql);
     }
-    o->kept[at] = (Kept){s->stmt, s->sql, s->sql_len, s->tail, ++o->runs};
-    sqlite3_mutex_leave(m);
+    o->kept[at] = (Kept){s->stmt, s->sql, s->sql_len, s->more, ++o->runs};
+    leave(o);
     return 1;
 }
 
@@ -156,12 +226,16 @@ static void obj_put(Obj *o) {
     if (--o->refs > 0) return;
     if (o->kind == 2) {
         if (!keep_statement(o)) {
+            take(o->owner);
             sqlite3_finalize(o->stmt);
+            let_in(o->owner, o);
+            leave(o->owner);
             free(o->sql);
         }
         obj_put(o->owner);
     } else {
         forget_statements(o, 0);
+        free(o->waiters);
         if (o->inside) atomic_fetch_sub(&transactions, 1);
         sqlite3_close_v2(o->db);
     }
@@ -169,20 +243,19 @@ static void obj_put(Obj *o) {
 }
 
 // The object behind `h` of `kind`, with a reference for the caller (give it
-// back with obj_put), or NULL. `take` also takes the handle away.
-static Obj *obj_get(int64_t h, int kind, int take) {
+// back with obj_put), or NULL. TAKE also takes the handle away; with LOOK, the process
+// doesn't count as using it.
+enum { USE, TAKE, LOOK };
+static Obj *obj_get(int64_t h, int kind, int how) {
     int64_t i = (h & 0xffffffff) - 1;
     uint32_t gen = (uint32_t)((uint64_t)h >> 32);
     Obj *o = NULL;
     bx_lock(&slot_lock);
-    if (h > 0 && i < slot_count && slot_ptr[i] && slot_gen[i] == gen && slot_ptr[i]->kind == kind) {
+    if (h > 0 && i >= 0 && i < slot_count && slot_ptr[i] && slot_gen[i] == gen && slot_ptr[i]->kind == kind) {
         o = slot_ptr[i];
         o->refs++;
-        if (take) {
-            slot_ptr[i] = NULL;
-            slot_gen[i]++;
-            free_slots[free_count++] = i;
-        }
+        if (how != LOOK) o->user = bx_proc_now_serial();
+        if (how == TAKE) slot_take(i);
     }
     bx_unlock(&slot_lock);
     return o;
@@ -220,6 +293,22 @@ static char *c_string(const BxStr *s) {
     return p;
 }
 
+// Under the connection's mutex, after a call on it failed: why, kept in the process
+// (bx_sqlite_why gives it).
+static void keep_why(Obj *o) {
+    const char *why = sqlite3_errmsg(o->db);
+    bx_err_say(bx_current(), why, (int64_t)strlen(why));
+}
+
+// Why this process's last call failed, which gave `code`.
+void *bx_sqlite_why(int64_t code) {
+    BxProc *p = bx_current();
+    BxStr *s = bx_err_get(p);
+    if (!s) return text_of(sqlite3_errstr((int)code));
+    bx_retain(s);
+    bx_err_put(p, NULL);
+    return s;
+}
 
 /*
   Waiting for a lock that another connection holds.
@@ -273,13 +362,34 @@ static int64_t wait_or_not(Obj *o, int rc, int alone) {
 #define UNDONE ((int64_t)1 << 26)
 // With WAIT: only a moment, for those who waited (see yields).
 #define AFTER_YOU ((int64_t)1 << 25)
+// With WAIT: another process has read only a part of its rows here.
+#define HALF_READ ((int64_t)1 << 24)
 
-static void process_gone(uint64_t serial);
+static void process_gone(uint64_t serial, int well);
+
+// Where the next statement of `sql` begins: after the spaces, comments and semicolons,
+// which SQLite skips too.
+static const char *statement_in(const char *sql) {
+    for (;;) {
+        if (*sql == ' ' || *sql == ';' || (*sql >= 9 && *sql <= 13)) {
+            sql++;
+        } else if (!strncmp(sql, "\xEF\xBB\xBF", 3)) {
+            sql += 3;
+        } else if (sql[0] == '-' && sql[1] == '-') {
+            while (*sql && *sql != '\n') sql++;
+        } else if (sql[0] == '/' && sql[1] == '*' && sql[2]) {
+            const char *end = strstr(sql + 2, "*/");
+            sql = end ? end + 2 : sql + strlen(sql);
+        } else {
+            return sql;
+        }
+    }
+}
 
 // Whether `sql` begins with the word `word`.
 static int first_word(const char *sql, const char *word) {
     size_t n = strlen(word);
-    while (*sql == ' ' || (*sql >= 9 && *sql <= 13)) sql++;
+    sql = statement_in(sql);
     return !sqlite3_strnicmp(sql, word, (int)n) && !((sql[n] | 32) >= 'a' && (sql[n] | 32) <= 'z');
 }
 
@@ -292,6 +402,71 @@ static int64_t not_now(Obj *o, int64_t tx, const char *sql) {
     if (!o->inside || o->inside == bx_proc_now_serial() + 1) return 0;
     o->refused |= sql && first_word(sql, "begin") ? 1 : 2;
     return WAIT | OTHERS | SQLITE_BUSY;
+}
+
+/*
+  Whose turn it is, while rows are half read.
+
+  The rows of a statement come in blocks, and between two of them the mutex is free. To
+  SQLite the statement is still running then, and all that runs on the connection
+  meanwhile is one with it: an insert with `returning` became part of the transaction
+  that another process began between two blocks, and was undone with it; and a query read
+  values that were never saved. So until its last block, or its end some other way (it
+  failed, or its process was stopped or crashed), only its process runs anything here.
+
+  The others ask again every two milliseconds at most. So that none is passed over for
+  ever, those who came while one statement was read go before those who came later, and
+  the one who was reading is one of these. One that doesn't ask any more (its time was
+  up, or it was stopped) loses its place.
+*/
+enum { GIVES_UP = 100 }; // ms
+
+// Under the connection's mutex, before a statement that not_now lets go. `free`: it's in
+// the transaction that is open, so nobody goes before it.
+static int64_t half_read(Obj *o, int free) {
+    if (!o->reading && !o->nwaiters) return 0;
+    uint64_t me = bx_proc_now_serial() + 1;
+    if (o->reading == me) return 0;
+    int64_t now = bx_time_now_ms(), since = o->reads;
+    int mine = -1, others = 0;
+    for (int i = 0; i < o->nwaiters;) {
+        Waiter *w = &o->waiters[i];
+        if (w->who != me && now - w->seen > GIVES_UP) {
+            *w = o->waiters[--o->nwaiters];
+            continue;
+        }
+        if (w->who == me) mine = i, since = w->since;
+        i++;
+    }
+    for (int i = 0; i < o->nwaiters; i++) others |= o->waiters[i].since < since;
+    if (!o->reading && (free || !others)) {
+        if (mine >= 0) o->waiters[mine] = o->waiters[--o->nwaiters];
+        return 0;
+    }
+    if (mine < 0 && o->nwaiters < WAITERS) {
+        if (!o->waiters) o->waiters = malloc(WAITERS * sizeof *o->waiters);
+        if (!o->waiters) bx_fatal("out of memory");
+        mine = o->nwaiters++;
+        o->waiters[mine] = (Waiter){me, since, now};
+    }
+    if (mine >= 0) o->waiters[mine].seen = now;
+    return WAIT | HALF_READ | SQLITE_BUSY;
+}
+
+// Takes the connection's mutex. 0: another process, whose rows are half read, is making
+// the next of them, so nothing can run yet. Waiting here would keep the thread.
+static int go_in(Obj *o) {
+    uint64_t who = atomic_load_explicit(&o->reading, memory_order_relaxed);
+    if (who == bx_proc_now_serial() + 1) let_look(o);
+    else if (who) return sqlite3_mutex_try(sqlite3_db_mutex(o->db)) == SQLITE_OK;
+    take(o);
+    return 1;
+}
+
+// Under the connection's mutex, before the statement `sql` of the transaction `tx` runs.
+static int64_t not_my_turn(Obj *o, int64_t tx, const char *sql) {
+    int64_t no = not_now(o, tx, sql);
+    return no ? no : half_read(o, o->inside != 0);
 }
 
 /*
@@ -308,14 +483,19 @@ static int64_t yields(Obj *o, const char *sql) {
     return 0;
 }
 
+// process_gone is called when this process ends.
+static void ends_with_it(void) {
+    bx_on_crash = process_gone;
+    bx_current()->undoes = 1;
+}
+
 // ...and after it, which was `sql`: a transaction may have begun, or ended.
 static void settle(Obj *o, const char *sql) {
     static _Atomic int64_t last;
     int open = !sqlite3_get_autocommit(o->db);
     if (open == (o->inside != 0)) return;
     if (open) {
-        bx_on_crash = process_gone;
-        bx_current()->undoes = 1;
+        ends_with_it();
         o->tx = atomic_fetch_add(&last, 1) + 1;
         o->refused = 0;
     } else {
@@ -407,7 +587,10 @@ static int open_file(sqlite3_vfs *v, sqlite3_filename name, sqlite3_file *f, int
     return system_open(v, name, f, flags, got);
 }
 
+static void handed_on(BxStruct *s);
+
 static void set_up(void) {
+    bx_db_handed_on = handed_on;
     static const sqlite3_mutex_methods locks = {locks_ready, locks_ready, lock_new, lock_free,
                                                 lock_take,   lock_try,    lock_leave, NULL, NULL};
     sqlite3_config(SQLITE_CONFIG_MUTEX, &locks);
@@ -432,7 +615,62 @@ static void row_changed(void *o, int what, const char *base, const char *table, 
     if (what == SQLITE_INSERT) ((Obj *)o)->inserted = 1;
 }
 
-// A handle even when opening failed: read its error, then close it.
+/*
+  Whose a connection is, or a statement from `prepare`.
+
+  As with a file, it's closed when the process that made it crashes or is stopped, if
+  that process also used it last: else another has taken it over. When that process ends
+  normally, only if no other was given it, by a `spawn` or a channel. (A pool's
+  connections are the pool's, and `main` ends with the whole program.)
+*/
+static int belongs_to(const Obj *o, uint64_t serial, int well) {
+    return o->opener == serial && o->user == serial && !(well && o->handed);
+}
+
+// It was made by this process.
+static void made_by_me(Obj *o) {
+    if (bx_current()->is_main) return;
+    bx_lock(&slot_lock);
+    o->opener = o->user = bx_proc_now_serial();
+    atomic_fetch_add(&owned, 1);
+    bx_unlock(&slot_lock);
+    ends_with_it();
+}
+
+static void hand_on(int64_t h) {
+    for (int kind = 1; kind <= 2; kind++) {
+        Obj *o = obj_get(h, kind, LOOK);
+        if (!o) continue;
+        bx_lock(&slot_lock);
+        o->handed = 1;
+        bx_unlock(&slot_lock);
+        obj_put(o);
+    }
+}
+
+// `s` goes to another process: a Conn, whose link is a handle or a pool's mailbox, or a
+// Statement, which begins with its connection's handle and its own (std/sqlite.bx).
+static void handed_on(BxStruct *s) {
+    if (!bx_field_ref(s->h.desc, 0)) {
+        hand_on((int64_t)s->f[0]);
+        hand_on((int64_t)s->f[1]);
+        return;
+    }
+    BxStruct *link = s->f[0];
+    if (!bx_field_ref(link->h.desc, 0)) hand_on((int64_t)link->f[0]);
+}
+
+// The connection `h` is a pool's: it stays when the process that opened it ends.
+void bx_sqlite_pools(int64_t h) {
+    Obj *o = obj_get(h, 1, USE);
+    if (!o) return;
+    bx_lock(&slot_lock);
+    nobodys(o);
+    bx_unlock(&slot_lock);
+    obj_put(o);
+}
+
+// A handle even when opening failed: ask bx_sqlite_opened, then close it.
 int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, set_up);
@@ -458,34 +696,41 @@ int64_t bx_sqlite_open(const BxStr *path, int64_t flags) {
     sqlite3_busy_handler(db, would_wait, o);
     sqlite3_extended_result_codes(db, 1);
     if (flags & SQLITE_OPEN_READONLY) sqlite3_set_authorizer(db, only_reads, NULL);
+    made_by_me(o);
     return slot_add(o);
 }
 
+// The handle `h` of the connection `o` was taken away: so are the statements that were
+// prepared with it and not released, which would keep the database open.
+static void statements_from(Obj *o, int64_t h) {
+    for (int64_t i = 0; atomic_load(&o->prepared) > 0; i++) {
+        bx_lock(&slot_lock);
+        int more = i < slot_count;
+        Obj *s = more ? slot_ptr[i] : NULL;
+        int goes = s && s->stays && s->owner == o && s->from == h;
+        if (goes) slot_take(i);
+        bx_unlock(&slot_lock);
+        if (!more) return;
+        if (goes) obj_put(s); // the handle's
+    }
+}
+
 void bx_sqlite_close(int64_t h) {
-    Obj *o = obj_get(h, 1, 1);
+    Obj *o = obj_get(h, 1, TAKE);
     if (!o) return;
+    statements_from(o, h);
     obj_put(o); // the caller's
     obj_put(o); // the handle's
 }
 
-int64_t bx_sqlite_errcode(int64_t h) {
-    Obj *o = obj_get(h, 1, 0);
+// How opening `h` went: 0, or why not (and bx_sqlite_why has the words).
+int64_t bx_sqlite_opened(int64_t h) {
+    Obj *o = obj_get(h, 1, USE);
     if (!o) return SQLITE_MISUSE;
     int64_t rc = sqlite3_extended_errcode(o->db);
+    if (rc) keep_why(o);
     obj_put(o);
     return rc;
-}
-
-void *bx_sqlite_errmsg(int64_t h) {
-    Obj *o = obj_get(h, 1, 0);
-    if (!o) return text_of("the connection is closed");
-    BxStr *s = text_of(sqlite3_errmsg(o->db));
-    obj_put(o);
-    return s;
-}
-
-void *bx_sqlite_errstr(int64_t code) {
-    return text_of(sqlite3_errstr((int)code));
 }
 
 // Rows a statement changed: what SQLite says after an INSERT, UPDATE or
@@ -497,23 +742,27 @@ static int64_t changed_since(sqlite3 *db, int64_t before) {
 }
 
 // Runs `sql` from the byte `from` on (any number of statements, no values),
-// up to the first that fails. With WAIT, the upper 32 bits say where that
-// one starts: those before it are done. `tx` is the number of the transaction that
+// up to the first that fails. Below 0 when all went well: -1 minus the rows that the
+// last one changed. With WAIT, the upper 32 bits say where the one that has to wait
+// starts: those before it are done. `tx` is the number of the transaction that
 // it's a part of, `until` when to stop (bx_sqlite_until).
 int64_t bx_sqlite_exec(int64_t h, const BxStr *sql, int64_t from, int64_t tx, int64_t until) {
-    Obj *o = obj_get(h, 1, 0);
+    Obj *o = obj_get(h, 1, USE);
     if (!o) return SQLITE_MISUSE;
     char *p = c_string(sql);
     int rc = SQLITE_OK;
-    int64_t wait = 0;
-    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
-    o->changed = 0;
+    int64_t wait = 0, changed = 0;
+    if (!go_in(o)) {
+        free(p);
+        obj_put(o);
+        return WAIT | HALF_READ | SQLITE_BUSY | from << 32;
+    }
     o->timed_out = 0;
     o->deadline = until;
     for (const char *at = p + from; rc == SQLITE_OK && *at;) {
         sqlite3_stmt *st = NULL;
         const char *start = at;
-        if ((wait = not_now(o, tx, at)) || (!tx && (wait = yields(o, at)))) {
+        if ((wait = not_my_turn(o, tx, at)) || (!tx && (wait = yields(o, at)))) {
             wait |= (int64_t)(start - p) << 32;
             break;
         }
@@ -524,7 +773,7 @@ int64_t bx_sqlite_exec(int64_t h, const BxStr *sql, int64_t from, int64_t tx, in
             int64_t before = sqlite3_total_changes64(o->db);
             int rows = 0;
             while (sqlite3_step(st) == SQLITE_ROW) rows = 1;
-            o->changed = changed_since(o->db, before);
+            changed = changed_since(o->db, before);
             rc = sqlite3_finalize(st);
             settle(o, start);
             if (rows) continue;
@@ -533,11 +782,12 @@ int64_t bx_sqlite_exec(int64_t h, const BxStr *sql, int64_t from, int64_t tx, in
         if (wait) wait |= (int64_t)(start - p) << 32;
     }
     o->deadline = 0;
+    if (rc && !wait) keep_why(o);
     if (rc && o->timed_out) wait |= LATE;
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     free(p);
     obj_put(o);
-    return rc | wait;
+    return rc || wait ? rc | wait : -1 - changed;
 }
 
 // The moment `ms` from now, as a time limit (0: none).
@@ -552,17 +802,26 @@ int64_t bx_sqlite_until(int64_t ms) { return ms > 0 ? now_ms() + ms : 0; }
 // When a statement stops. Its own: it was the connection's, and another process that
 // used the connection meanwhile lifted it.
 void bx_sqlite_limit(int64_t h, int64_t until) {
-    Obj *s = obj_get(h, 2, 0);
+    Obj *s = obj_get(h, 2, USE);
     if (!s) return;
     s->deadline = until;
     obj_put(s);
 }
 
 void bx_sqlite_interrupt(int64_t h) {
-    Obj *o = obj_get(h, 1, 0);
+    Obj *o = obj_get(h, 1, LOOK);
     if (!o) return;
     sqlite3_interrupt(o->db);
     obj_put(o);
+}
+
+// Ready to run from its beginning, its values cleared.
+static void start_again(Obj *s) {
+    take(s->owner);
+    sqlite3_reset(s->stmt);
+    sqlite3_clear_bindings(s->stmt);
+    let_in(s->owner, s);
+    leave(s->owner);
 }
 
 /*
@@ -573,33 +832,29 @@ void bx_sqlite_interrupt(int64_t h) {
 */
 static _Atomic int64_t running;
 
-static void statements_of(uint64_t serial) {
-    if (!atomic_load(&running)) return;
+static void statements_of(uint64_t serial, int well) {
+    if (!atomic_load(&running) && !atomic_load(&owned)) return;
     for (int64_t i = 0;; i++) {
         Obj *o = NULL;
-        int goes = 0;
+        int goes = 0, counted = 0;
         bx_lock(&slot_lock);
         int more = i < slot_count;
         Obj *s = more ? slot_ptr[i] : NULL;
-        if (s && s->kind == 2 && (s->once == serial || s->claimed == serial)) {
+        if (s && s->kind == 2 && (s->once == serial || s->claimed == serial || belongs_to(s, serial, well))) {
             o = s;
             o->refs++;
-            goes = s->once == serial;
-            if (goes) {
-                slot_ptr[i] = NULL;
-                slot_gen[i]++;
-                free_slots[free_count++] = i;
-            }
+            counted = (s->once == serial) + (s->claimed == serial);
+            goes = s->once == serial || belongs_to(s, serial, well);
+            if (goes) slot_take(i);
         }
         bx_unlock(&slot_lock);
         if (!more) return;
         if (!o) continue;
-        atomic_fetch_sub(&running, 1);
+        atomic_fetch_sub(&running, counted);
         if (goes) {
             obj_put(o); // the handle's
         } else {
-            sqlite3_reset(o->stmt);
-            sqlite3_clear_bindings(o->stmt);
+            start_again(o);
             atomic_store(&o->claimed, 0);
         }
         obj_put(o);
@@ -608,33 +863,44 @@ static void statements_of(uint64_t serial) {
 
 // Undoes what's open, whoever began it. 0: SQLite couldn't.
 static int undo(Obj *o) {
-    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+    take(o);
     int rc = sqlite3_get_autocommit(o->db) ? SQLITE_OK : sqlite3_exec(o->db, "rollback", NULL, NULL, NULL);
     settle(o, NULL);
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     return rc == SQLITE_OK;
 }
 
 /*
   A process that crashes in its transaction, or ends without ending it, never gets to
   the commit. The others would wait for it for ever: so it's undone as the process
-  ends, before anybody who waits for that process goes on.
+  ends, before anybody who waits for that process goes on. And what it forgot to close
+  is closed (see belongs_to; `well`: it ended normally).
 */
-static void process_gone(uint64_t serial) {
-    statements_of(serial);
-    if (!atomic_load(&transactions)) return;
+static void process_gone(uint64_t serial, int well) {
+    statements_of(serial, well);
+    if (!atomic_load(&transactions) && !atomic_load(&owned)) return;
     for (int64_t i = 0;; i++) {
         Obj *o = NULL;
+        int goes = 0;
+        int64_t h = 0;
         bx_lock(&slot_lock);
         int more = i < slot_count;
-        if (more && slot_ptr[i] && slot_ptr[i]->kind == 1 && atomic_load(&slot_ptr[i]->inside) == serial + 1) {
-            o = slot_ptr[i];
+        Obj *c = more ? slot_ptr[i] : NULL;
+        if (c && c->kind == 1 && (atomic_load(&c->inside) == serial + 1 || belongs_to(c, serial, well))) {
+            o = c;
             o->refs++;
+            goes = belongs_to(c, serial, well);
+            h = ((int64_t)slot_gen[i] << 32) | (i + 1);
+            if (goes) slot_take(i);
         }
         bx_unlock(&slot_lock);
         if (!more) return;
         if (!o) continue;
-        undo(o);
+        if (atomic_load(&o->inside) == serial + 1) undo(o);
+        if (goes) {
+            statements_from(o, h);
+            obj_put(o); // the handle's
+        }
         obj_put(o);
     }
 }
@@ -642,29 +908,25 @@ static void process_gone(uint64_t serial) {
 // For a pool, which lends a connection under a handle of its own: once given back,
 // the borrower's is closed, and the connection goes on. 0: `h` is closed.
 int64_t bx_sqlite_lend(int64_t h) {
-    Obj *o = obj_get(h, 1, 0);
+    Obj *o = obj_get(h, 1, USE);
     return o ? slot_add(o) : 0; // (it keeps the reference)
 }
 
 // Undoes the transaction left open there, if any. false: that failed.
 int64_t bx_sqlite_undo(int64_t h) {
-    Obj *o = obj_get(h, 1, 0);
+    Obj *o = obj_get(h, 1, USE);
     if (!o) return 1;
     int done = undo(o);
     obj_put(o);
     return done;
 }
 
-// 0 the rows the last statement changed (0 for one that changes none, like
-// `create index`), 1 last insert id, 3 inside a transaction of this process (1) or not
-// (0), 4 the number of the one that's open, whoever began it, 5 whether `h` is open.
+// 3 inside a transaction of this process (1) or not (0), 4 the number of the one that's open, whoever began it, 5 whether `h` is open.
 int64_t bx_sqlite_info(int64_t h, int64_t what) {
-    Obj *o = obj_get(h, 1, 0);
+    Obj *o = obj_get(h, 1, USE);
     if (!o) return 0;
     int64_t v = 0;
     switch (what) {
-    case 0: v = o->changed; break;
-    case 1: v = sqlite3_last_insert_rowid(o->db); break;
     case 3: v = o->inside == bx_proc_now_serial() + 1; break;
     case 4: v = o->tx; break;
     case 5: v = 1; break;
@@ -675,18 +937,18 @@ int64_t bx_sqlite_info(int64_t h, int64_t what) {
 
 // Copies the whole database of `from` into `to` (another connection).
 int64_t bx_sqlite_backup(int64_t from, int64_t to, int64_t tx) {
-    Obj *a = obj_get(from, 1, 0);
+    Obj *a = obj_get(from, 1, USE);
     if (!a) return SQLITE_MISUSE;
-    Obj *b = obj_get(to, 1, 0);
+    Obj *b = obj_get(to, 1, USE);
     if (!b) {
         obj_put(a);
         return SQLITE_MISUSE;
     }
-    int rc;
-    sqlite3_mutex_enter(sqlite3_db_mutex(a->db));
-    int64_t no = not_now(a, tx, NULL); // it would copy what isn't saved yet
-    sqlite3_mutex_leave(sqlite3_db_mutex(a->db));
+    int rc, in = go_in(a);
+    // (It would copy what isn't saved yet.)
+    int64_t no = in ? not_my_turn(a, tx, NULL) : WAIT | HALF_READ | SQLITE_BUSY;
     if (no) {
+        if (in) leave(a);
         obj_put(b);
         obj_put(a);
         return no;
@@ -701,6 +963,8 @@ int64_t bx_sqlite_backup(int64_t from, int64_t to, int64_t tx) {
         int done = sqlite3_backup_finish(bk);
         if (rc == SQLITE_OK) rc = done;
     }
+    leave(a);
+    if (rc) keep_why(b);
     obj_put(b);
     obj_put(a);
     return rc;
@@ -715,69 +979,76 @@ void *bx_sqlite_version(void) {
 
 // How many statements a connection keeps (0: none).
 void bx_sqlite_keep(int64_t h, int64_t most) {
-    Obj *o = obj_get(h, 1, 0);
+    Obj *o = obj_get(h, 1, USE);
     if (!o) return;
-    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+    take(o);
     forget_statements(o, 0);
     o->keep = most;
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     obj_put(o);
 }
 
 // Takes the statement kept for `sql`, if there's one, into `s`.
 static int take_kept(Obj *o, Obj *s, const BxStr *sql) {
     int found = 0;
-    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+    take(o);
     for (int64_t i = 0; i < o->kept_count; i++) {
         Kept *k = &o->kept[i];
         if (k->len != sql->len || !bx_same(k->sql, sql->data, sql->len)) continue;
         s->stmt = k->stmt;
         s->sql = k->sql;
         s->sql_len = k->len;
-        s->tail = k->tail;
+        s->more = k->more;
         *k = o->kept[--o->kept_count];
         found = 1;
         break;
     }
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     return found;
 }
 
-// A statement handle, or 0 when the SQL is wrong (the connection's error
-// says why) or holds no statement (then its error code is SQLITE_OK). WAIT:
-// reading what tables there are needs a lock another connection has (or, with
-// OTHERS, a transaction is open here). GONE: `tx` is over.
+// A statement handle, 0 when the SQL holds no statement, or below 0 the result code of a
+// failure. WAIT: reading what tables there are needs a lock another connection has (or,
+// with OTHERS, a transaction is open here; with HALF_READ, see go_in). GONE: `tx` is over.
 int64_t bx_sqlite_prepare(int64_t h, const BxStr *sql, int64_t tx) {
-    Obj *o = obj_get(h, 1, 0);
-    if (!o) return 0;
-    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
-    int64_t no = not_now(o, tx, NULL);
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
-    if (no) {
+    Obj *o = obj_get(h, 1, USE);
+    if (!o) return -SQLITE_MISUSE;
+    if (!go_in(o)) {
         obj_put(o);
-        return no & ~(int64_t)255;
+        return WAIT | HALF_READ;
     }
     Obj *s = calloc(1, sizeof *s);
     if (!s) bx_fatal("out of memory");
-    if (!take_kept(o, s, sql)) {
+    int64_t no = not_now(o, tx, NULL) & ~(int64_t)255;
+    if (!no && !take_kept(o, s, sql)) {
         const char *tail = NULL;
-        sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
         int alone = before_lock(o);
         int rc = sqlite3_prepare_v3(o->db, sql->data, (int)sql->len, o->keep ? SQLITE_PREPARE_PERSISTENT : 0, &s->stmt, &tail);
-        int64_t wait = wait_or_not(o, rc, alone);
-        sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
-        if (rc != SQLITE_OK || !s->stmt) {
-            free(s);
-            obj_put(o);
-            return wait;
+        no = wait_or_not(o, rc, alone);
+        if (rc != SQLITE_OK && !no) {
+            keep_why(o);
+            no = -rc;
         }
-        s->tail = tail ? (int64_t)(tail - sql->data) : sql->len;
-        if (o->keep) {
+        if (s->stmt && tail && tail < sql->data + sql->len) {
+            BxStr *rest = bx_str_from(tail, sql->data + sql->len - tail);
+            char *z = c_string(rest);
+            s->more = *statement_in(z) != 0;
+            free(z);
+            bx_release(rest);
+        }
+        if (s->stmt && o->keep) {
             s->sql = c_string(sql);
             s->sql_len = sql->len;
         }
     }
+    leave(o);
+    if (!s->stmt) {
+        free(s);
+        obj_put(o);
+        return no;
+    }
     s->kind = 2;
+    s->from = h;
     s->tx = tx;
     s->once = bx_proc_now_serial();
     bx_on_crash = process_gone;
@@ -787,16 +1058,22 @@ int64_t bx_sqlite_prepare(int64_t h, const BxStr *sql, int64_t tx) {
     return slot_add(s);
 }
 
-// The statement stays after this process is done with it (db.prepare).
+// The statement stays after its first run (db.prepare): until it's released, its
+// connection is closed, or the process that made it ends.
 void bx_sqlite_stays(int64_t h) {
-    Obj *s = obj_get(h, 2, 0);
+    Obj *s = obj_get(h, 2, USE);
     if (!s) return;
+    made_by_me(s);
+    bx_lock(&slot_lock);
+    s->stays = 1;
+    atomic_fetch_add(&s->owner->prepared, 1);
+    bx_unlock(&slot_lock);
     if (atomic_exchange(&s->once, 0)) atomic_fetch_sub(&running, 1);
     obj_put(s);
 }
 
 void bx_sqlite_finalize(int64_t h) {
-    Obj *s = obj_get(h, 2, 1);
+    Obj *s = obj_get(h, 2, TAKE);
     if (!s) return;
     if (atomic_exchange(&s->once, 0)) atomic_fetch_sub(&running, 1);
     obj_put(s);
@@ -806,7 +1083,7 @@ void bx_sqlite_finalize(int64_t h) {
 // A statement runs in steps, its values first and then its rows: one process at a
 // time, or one would get another's. 1: it's this process's until bx_sqlite_unclaim.
 int64_t bx_sqlite_claim(int64_t h) {
-    Obj *s = obj_get(h, 2, 0);
+    Obj *s = obj_get(h, 2, USE);
     if (!s) return 0;
     uint64_t nobody = 0;
     int64_t got = atomic_compare_exchange_strong(&s->claimed, &nobody, bx_proc_now_serial());
@@ -816,20 +1093,20 @@ int64_t bx_sqlite_claim(int64_t h) {
 }
 
 void bx_sqlite_unclaim(int64_t h) {
-    Obj *s = obj_get(h, 2, 0);
+    Obj *s = obj_get(h, 2, USE);
     if (!s) return;
     if (atomic_exchange(&s->claimed, 0)) atomic_fetch_sub(&running, 1);
     obj_put(s);
 }
 
-// 0 the bytes of SQL it used, 1 its parameters, 2 its columns, 4 whether
+// 0 whether another statement follows it in the SQL, 1 its parameters, 2 its columns, 4 whether
 // it's still there (1; 0 once finalized).
 int64_t bx_sqlite_stmt_info(int64_t h, int64_t what) {
-    Obj *s = obj_get(h, 2, 0);
+    Obj *s = obj_get(h, 2, USE);
     if (!s) return 0;
     int64_t v = 1;
     switch (what) {
-    case 0: v = s->tail; break;
+    case 0: v = s->more; break;
     case 1: v = sqlite3_bind_parameter_count(s->stmt); break;
     case 2: v = sqlite3_column_count(s->stmt); break;
     }
@@ -847,9 +1124,10 @@ static double float_of(int64_t bits) {
 // Binds parameter `i` (from 1): kind 0 NULL, 1 an Int, 2 a Float, 3 text,
 // 4 bytes. Gives SQLite's result code.
 int64_t bx_sqlite_bind(int64_t h, int64_t i, int64_t kind, int64_t n, int64_t f, const BxStr *b) {
-    Obj *s = obj_get(h, 2, 0);
+    Obj *s = obj_get(h, 2, USE);
     if (!s) return SQLITE_MISUSE;
     int rc;
+    take(s->owner);
     switch (kind) {
     case 1: rc = sqlite3_bind_int64(s->stmt, (int)i, n); break;
     case 2: rc = sqlite3_bind_double(s->stmt, (int)i, float_of(f)); break;
@@ -857,16 +1135,17 @@ int64_t bx_sqlite_bind(int64_t h, int64_t i, int64_t kind, int64_t n, int64_t f,
     case 4: rc = sqlite3_bind_blob64(s->stmt, (int)i, b->data, (sqlite3_uint64)b->len, SQLITE_TRANSIENT); break;
     default: rc = sqlite3_bind_null(s->stmt, (int)i); break;
     }
+    if (rc) keep_why(s->owner);
+    leave(s->owner);
     obj_put(s);
     return rc;
 }
 
 // Ready to run again, its values cleared.
 void bx_sqlite_reset(int64_t h) {
-    Obj *s = obj_get(h, 2, 0);
+    Obj *s = obj_get(h, 2, USE);
     if (!s) return;
-    sqlite3_reset(s->stmt);
-    sqlite3_clear_bindings(s->stmt);
+    start_again(s);
     obj_put(s);
 }
 
@@ -894,7 +1173,8 @@ static void put64(char *p, int64_t v) {
 
 /*
   Runs a statement and gives its next rows: up to about a thousand, or a
-  quarter of a megabyte of text, so that other processes get their turn.
+  quarter of a megabyte of text, so that the thread can run other processes too. What
+  these run on the same connection waits for the last rows (see half_read).
   All numbers have 64 bits, the lowest byte first:
 
     0  SQLITE_ROW (100) when there may be more rows, SQLITE_DONE (101)
@@ -922,7 +1202,7 @@ void *bx_sqlite_fetch(int64_t h) {
     enum { ROWS = 1024, TEXTS = 256 * 1024, HEAD = 56 };
     char own1[512], own2[512], own3[512];
     Pile head = {own1, 0, sizeof own1, own1}, cells = {own2, 0, sizeof own2, own2}, texts = {own3, 0, sizeof own3, own3};
-    Obj *s = obj_get(h, 2, 0);
+    Obj *s = obj_get(h, 2, USE);
     if (!s) {
         memset(own1, 0, HEAD);
         put64(own1, SQLITE_MISUSE);
@@ -931,11 +1211,11 @@ void *bx_sqlite_fetch(int64_t h) {
 
     sqlite3 *db = s->owner->db;
     sqlite3_stmt *st = s->stmt;
-    sqlite3_mutex_enter(sqlite3_db_mutex(db));
-    int fresh = !sqlite3_stmt_busy(st), alone = before_lock(s->owner);
-    int64_t no = fresh ? not_now(s->owner, s->tx, sqlite3_sql(st)) : 0;
+    int in = go_in(s->owner);
+    int fresh = in && !sqlite3_stmt_busy(st), alone = in && before_lock(s->owner);
+    int64_t no = !in ? WAIT | HALF_READ | SQLITE_BUSY : fresh ? not_my_turn(s->owner, s->tx, sqlite3_sql(st)) : 0;
     if (no) {
-        sqlite3_mutex_leave(sqlite3_db_mutex(db));
+        if (in) leave(s->owner);
         obj_put(s);
         memset(own1, 0, HEAD);
         put64(own1, no);
@@ -1009,11 +1289,11 @@ void *bx_sqlite_fetch(int64_t h) {
     int64_t changed = 0, wait = 0;
     if (rc == SQLITE_DONE) {
         changed = changed_since(db, s->total);
-        s->owner->changed = changed;
     } else if (rc != SQLITE_ROW) {
         rc = sqlite3_extended_errcode(db);
         if (fresh && rows == 0) wait = wait_or_not(s->owner, rc, alone);
         if (wait) sqlite3_reset(st);
+        else keep_why(s->owner);
         if (s->owner->timed_out) wait |= LATE;
     }
     s->owner->deadline = 0;
@@ -1025,8 +1305,14 @@ void *bx_sqlite_fetch(int64_t h) {
         sqlite3_reset(st);
         sqlite3_clear_bindings(st);
     }
-    if (rc != SQLITE_ROW) settle(s->owner, sqlite3_sql(st));
-    sqlite3_mutex_leave(sqlite3_db_mutex(db));
+    if (rc == SQLITE_ROW) {
+        s->owner->half = s;
+        s->owner->reading = bx_proc_now_serial() + 1;
+    } else {
+        let_in(s->owner, s);
+        settle(s->owner, sqlite3_sql(st));
+    }
+    leave(s->owner);
     obj_put(s);
 
     BxStr *out = bx_str_alloc(head.len + cells.len + texts.len);

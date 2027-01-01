@@ -75,6 +75,12 @@ Found by sending odd letters through everything, by letting programs run long an
 - **A SQLite column that an old program named in another encoding** stopped the program.
 - **`io.read_key` takes one key at a time**: a byte of an old encoding took the next one or two with it, Ctrl+C too. Alt with é is one key.
 - **A command that is stopped** leaves nothing reading, when another program that it had started still held its outputs.
+- **A SQLite connection that several processes share: a large result is read in peace** ([docs](docs/sqlite.md#transactions)). Its rows come in blocks, and what others ran between two of them was one with the statement: 20,000 rows that were told "saved" were undone with another process's transaction, rows of others were undone with a time limit, and a query gave values that were never saved. The others now wait for the last block, up to `busy_timeout`.
+- **Each process hears about its own SQLite statement.** On a shared connection, a failure could come with another process's message, or as another kind, a query with a comment after it could fail when another's failed, and `run` could give another's number of rows.
+- **A SQLite database that a process opened is closed with it** ([docs](docs/sqlite.md#opening-a-database)), when it crashes, is stopped or forgets to, also in the middle of `backup_to`. It stayed open, two files each time. The same for a statement from `prepare`: one that nobody released kept its database open, also after `close()`, and a pool went over its size. So a statement used after its connection was closed now fails with `Unavailable`.
+- **With `busy_timeout=0`**, a SQLite statement that finds the database locked says so, and not that it took longer than 0 ms.
+- **A comment in front of `commit`** in a SQLite transaction: what came after it was told that nothing was saved, when it was.
+- **A made-up number in place of a SQLite connection** is refused. One of them read memory in front of the table of connections.
 - **A process that is stopped in the middle of a SQLite query** ends at once, and gives its connection of the pool back. The query ran on to its own end.
 - **The temporary folder comes back** when the system's cleaner removed it, as it does after some days.
 - **A file over the system's limit on sizes** (`ulimit -f`, `LimitFSIZE`) is a write that fails. It ended the program.

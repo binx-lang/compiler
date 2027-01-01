@@ -1369,7 +1369,7 @@ impl Checked {
         while let Some(t) = todo.pop() {
             match t {
                 Type::Struct(sid) if seen.insert(*sid) => {
-                    if conn_bit(&self.structs[*sid].name) & !OPEN_OTHER != 0 {
+                    if conn_bit(&self.structs[*sid].name) & !(OPEN_OTHER | OPEN_DB) != 0 {
                         return true;
                     }
                     todo.extend(self.structs[*sid].fields.iter().map(|(_, t)| t));
@@ -1424,14 +1424,17 @@ impl Checked {
 
 /// The bit of a type whose first field is another open handle.
 const OPEN_OTHER: u64 = 1 << 61;
+/// The bit of a type that is an open database, or a statement of one.
+const OPEN_DB: u64 = 1 << 60;
 
-/// Is it a connection, `net.Conn` or `tls.Conn`? The bit that says so in its
-/// descriptor's mask (CONN_NET and CONN_TLS in runtime/bx.h), else 0.
+/// Is it a connection, or something else that is open? The bit that says so in
+/// its descriptor's mask (CONN_NET and those after it in runtime/bx.h), else 0.
 pub fn conn_bit(name: &str) -> u64 {
     match name {
         "net.Conn" => 1 << 63,
         "tls.Conn" => 1 << 62,
         "fs.File" | "net.Listener" | "net.Udp" | "net.UdpConn" => OPEN_OTHER,
+        "sqlite.Conn" | "sqlite.Statement" => OPEN_DB,
         _ => 0,
     }
 }

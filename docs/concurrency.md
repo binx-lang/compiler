@@ -379,6 +379,7 @@ The runtime cleans up after it, so nothing leaks, whether the process crashed or
 | Values (strings, lists, maps, ...) | released |
 | Its stack | freed |
 | Sockets, and database connections (they're sockets) | closed |
+| [SQLite](sqlite.md) databases that it opened, and statements that it prepared | closed, unless another process used them last |
 | TLS (HTTPS) connections | closed, and their encryption state freed, with the certificates that they or a server were given |
 | Files | what it wrote is flushed to disk, then the file is closed |
 | Its timers (`time.sleep`) | dropped |
