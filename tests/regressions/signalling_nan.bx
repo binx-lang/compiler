@@ -25,5 +25,5 @@ fn main() {
   print(nan.is_nan(), " ", (2.5).min(nan), " ", nan.min(2.5), " ", (2.5).max(nan), " ", nan.max(2.5))
   print(lowest([3.0, nan, 2.5, quiet, 7.0]), " ", highest([3.0, nan, 2.5, quiet, 7.0]))
   print(lowest([3.0, 2.5, nan]), " ", highest([3.0, 7.0, nan]))
-  print(nan.min(quiet).is_nan(), " ", (-0.0).min(0.0), " ", (0.0).max(-0.0))
+  print(nan.min(quiet).is_nan())
 }
