@@ -1747,13 +1747,19 @@ static int give_way(int64_t mine, int which, int64_t whole) {
     2. The slowest that the server waits for: below 16 times `slowest` (8 KB a second) in
        ten seconds. The last ten, not all of them: else a fast beginning would pay for
        hours of standing still.
-    3. One that began a moment ago, and moved nothing for two seconds. Else whoever hangs
-       up every nine seconds and comes back would never be slow.
+    3. One that began a moment ago, and moved less than that for five seconds. Else whoever hangs
+       up every nine seconds and comes back would never be slow. (Not less: a client's
+       system may speak of room again only after half a megabyte has left it, which is two
+       or three seconds for an honest program that reads 200 KB in each.)
 
   Nobody leaves while there are places, or while nobody waits. A WebSocket or a live event
   that has nothing to say isn't slow: those have a share of the places (bx_http_streams).
 */
-enum { LATELY = 10000 };
+enum { LATELY = 10000, STILL = 5000 };
+
+// 16 times what `slowest` asks for in a second: 8 KB. With `slowest` 0 it's nothing, so
+// nobody is ever slow.
+static int64_t place_least(FdSlot *s) { return at_least(RELAXED(s->patience) ? s->slowest : RELAXED(http_slowest), 16000); }
 
 static void place_look(FdSlot *s, int64_t now) {
     int out = atomic_load(&s->waiter[1]) != NULL;
@@ -1762,7 +1768,8 @@ static void place_look(FdSlot *s, int64_t now) {
         return;
     }
     int64_t at = RELAXED(s->spot_at), has = RELAXED(s->came) + client_has(s - fds);
-    if (!at || has > RELAXED(s->moved)) {
+    // (Some KB aren't moving: macOS takes them now and then for a client that reads nothing.)
+    if (!at || has - RELAXED(s->moved) >= place_least(s) * (STILL / 1000)) {
         atomic_store(&s->moved, has);
         atomic_store(&s->moved_at, now);
     }
@@ -1799,13 +1806,12 @@ void bx_door_make_room(int64_t door, int64_t listener) {
         } else if (!RELAXED(s->spot_at)) {
             continue;
         } else if (RELAXED(s->lately)) {
-            int64_t each = RELAXED(s->patience) ? s->slowest : RELAXED(http_slowest);
-            if (RELAXED(s->lately) - 1 >= at_least(each, 16000)) continue;
+            if (RELAXED(s->lately) - 1 >= place_least(s)) continue;
             key = -RELAXED(s->lately);
             k = 2;
         } else {
             key = now - RELAXED(s->moved_at);
-            if (key < 2000) continue;
+            if (key < STILL) continue;
             k = 3;
         }
         if (k > kind || (k == kind && key <= best)) continue;
@@ -1815,6 +1821,11 @@ void bx_door_make_room(int64_t door, int64_t listener) {
         until = v;
     }
     if (who < 0) return;
+    if (kind == 3) {
+        // The looks are a second apart: it may have moved since the last one.
+        place_look(&fds[who], now);
+        if (!RELAXED(fds[who].spot_at) || now - RELAXED(fds[who].moved_at) < STILL) return;
+    }
     // As in bx_http_enforce: while it's LATE_NOW, it can't be closed.
     if (!atomic_compare_exchange_strong(&fds[who].until, &until, LATE_NOW)) return; // it just went on
     if (kind > 1) atomic_store(&fds[who].gives, 1);
@@ -1833,6 +1844,16 @@ int64_t bx_http_streams(int64_t h, int64_t on) {
     if (door && atomic_load(&fds[fd].streams) != (int)on && (ok = bx_door_streams(door, (int)on))) atomic_store(&fds[fd].streams, (int)on);
     bx_fd_let();
     return ok;
+}
+
+// A part of a streamed answer didn't go out, or only its beginning did. Nothing may come
+// after it: the client would put the next part in its place, and have a file with a hole
+// in it. false, for who asks whether it was sent.
+int64_t bx_http_cut(int64_t h) {
+    int64_t fd = bx_fd_hold(h);
+    if (fd >= 0 && !bx_simnet_is(fd)) shutdown((int)fd, SHUT_RDWR);
+    bx_fd_let();
+    return 0;
 }
 
 // Did it have to give its room to somebody? Then there's no room for the rest.

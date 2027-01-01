@@ -703,7 +703,9 @@ fn own_files(dir: &Path) -> Vec<PathBuf> {
                 name.as_str(),
                 "tests" | "examples" | "bench" | "tools" | "interop"
             );
-            if crate::is_yours(&name) && !beside {
+            // With a binx.json of its own, it's another project.
+            let other = e.path().join("binx.json").exists();
+            if crate::is_yours(&name) && !beside && !other {
                 out.extend(own_files(&e.path()));
             }
         } else if name.ends_with(".bx")

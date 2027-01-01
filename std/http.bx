@@ -89,6 +89,7 @@ extern fn bx_http_hold(sock: Int, which: Int, bytes: Int, whole: Int) -> Bool
 extern fn bx_http_rest(sock: Int, how: Int)
 extern fn bx_http_end_rests(door: Int, all: Bool)
 extern fn bx_http_gives(sock: Int) -> Bool
+extern fn bx_http_cut(sock: Int) -> Bool
 extern fn bx_http_hold_answer(sock: Int, body: String) -> Bool
 extern fn bx_http_drop(sock: Int, which: Int, parts: Int)
 extern fn bx_http_wait(sock: Int, until: Int)
@@ -2763,7 +2764,9 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
               }
               continue
             }
-            run(Stream(conn, write, gone, chunked))
+            // After a part that didn't go out, nothing else may: see bx_http_cut.
+            let put = fn(c: Int, part: String) => write(c, part) or bx_http_cut(sock)
+            run(Stream(conn, put, gone, chunked))
             // The last chunk ends a chunked answer, even one whose
             // connection closes after it (Connection: close).
             let ended = not chunked or write(conn, "0\r\n\r\n")

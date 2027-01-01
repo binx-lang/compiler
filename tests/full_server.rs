@@ -8,7 +8,7 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,13 @@ fn big(s: http.Stream) {
   }
 }
 
+// 20 MB where each line says which one it is, sent without looking at what `write` says.
+fn lines(s: http.Stream) {
+  for i in 0..2_560 {
+    s.write("{1_000_000 + i}\n".repeat(1_024))
+  }
+}
+
 // Live events, and there's nothing to say.
 fn quiet(s: http.Stream) {
   while s.alive() {
@@ -37,6 +44,7 @@ fn quiet(s: http.Stream) {
 fn route(req: http.Request) -> http.Response {
   match req.path {
     "/big" -> http.stream("text/plain", big)
+    "/lines" -> http.stream("text/plain", lines)
     "/quiet" -> http.events(quiet)
     _ -> http.text("ok")
   }
@@ -76,7 +84,19 @@ struct Server {
 }
 
 impl Server {
+    /// On a port that was free a moment ago. When another test's server took it in between,
+    /// this one ends, and would leave us with the other's: then again.
     fn start(streams: &str) -> Server {
+        for _ in 0..10 {
+            let mut s = Server::once(streams);
+            if s.child.try_wait().unwrap().is_none() {
+                return s;
+            }
+        }
+        panic!("no server of our own after ten tries");
+    }
+
+    fn once(streams: &str) -> Server {
         let mut child = Command::new(program())
             .arg(streams)
             .stdout(Stdio::piped())
@@ -90,10 +110,13 @@ impl Server {
             line.push(b[0]);
         }
         let port = String::from_utf8(line).unwrap().trim().parse().unwrap();
-        let s = Server { child, port };
+        let mut s = Server { child, port };
         let end = Instant::now() + Duration::from_secs(20);
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
             assert!(Instant::now() < end, "it doesn't listen");
+            if s.child.try_wait().unwrap().is_some() {
+                break;
+            }
             thread::sleep(Duration::from_millis(20));
         }
         thread::sleep(Duration::from_millis(200)); // that one has left
@@ -229,6 +252,75 @@ fn who_waits_between_two_requests_gives_way() {
     drop(all);
 }
 
+/// A system may tell the other side that there's room again only after half a megabyte has
+/// left it. So an honest client moves in steps, seconds apart, and GitHub's Mac sent such
+/// ones away.
+#[test]
+fn downloads_in_large_steps_stay() {
+    let s = Server::start("all");
+    let all = s.full();
+    let lost = Arc::new(Mutex::new(Vec::new()));
+    let (says, start) = (lost.clone(), Instant::now());
+    let (on, t) = keep_on(all, secs(3), move |c| {
+        let (mut got, mut b) = (0, vec![0; 1 << 18]);
+        while got < 1 << 20 {
+            match c.read(&mut b) {
+                Ok(n) if n > 0 => got += n,
+                end => {
+                    says.lock()
+                        .unwrap()
+                        .push(format!("{end:?} after {:?}", start.elapsed()));
+                    return;
+                }
+            }
+        }
+    });
+    thread::sleep(secs(1));
+    let waited = s.honest(secs(14));
+    on.store(false, Ordering::SeqCst);
+    t.join().unwrap();
+    let lost = lost.lock().unwrap();
+    assert!(
+        waited.is_none() && lost.is_empty(),
+        "one was cut off: {waited:?}, {:?}",
+        lost.first()
+    );
+}
+
+/// Who gave way has the beginning of its file, and never one with a hole in it, also when
+/// the program goes on writing. (HTTP/1.0: what comes is the file, without chunks.)
+#[test]
+fn nothing_comes_after_what_was_not_sent() {
+    let s = Server::start("all");
+    let all: Vec<_> = (0..PLACES)
+        .map(|_| {
+            let mut c = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+            write!(c, "GET /lines HTTP/1.0\r\nHost: a\r\n\r\n").unwrap();
+            c.set_read_timeout(Some(secs(20))).unwrap();
+            c.read_exact(&mut [0; 12]).unwrap();
+            c
+        })
+        .collect();
+    assert!(s.honest(secs(20)).is_some(), "nobody gave way");
+    let whole: String = (0..2_560)
+        .map(|i| format!("{}\n", 1_000_000 + i).repeat(1_024))
+        .collect();
+    let mut cut = 0;
+    for mut c in all {
+        let mut got = Vec::new();
+        let _ = c.read_to_end(&mut got); // a reset is an end too
+        let at = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let file = &got[at..];
+        assert!(
+            whole.as_bytes().starts_with(file),
+            "a hole in {} bytes",
+            file.len()
+        );
+        cut += usize::from(file.len() < whole.len());
+    }
+    assert!(cut > 0, "nobody was cut off");
+}
+
 /// They look like honest visitors, so they have a share of the places: three quarters.
 #[test]
 fn live_events_leave_places_for_short_requests() {
@@ -265,19 +357,24 @@ fn honest_downloads_stay() {
     for c in &all {
         c.set_read_timeout(Some(secs(5))).unwrap();
     }
-    let lost = Arc::new(AtomicBool::new(false));
-    let says = lost.clone();
+    let lost = Arc::new(Mutex::new(Vec::new()));
+    let (says, start) = (lost.clone(), Instant::now());
     let (on, t) = keep_on(all, Duration::from_millis(50), move |c| {
-        if !matches!(c.read(&mut [0; 65_536]), Ok(n) if n > 0) {
-            says.store(true, Ordering::SeqCst);
+        let got = c.read(&mut [0; 65_536]);
+        if !matches!(got, Ok(n) if n > 0) {
+            says.lock()
+                .unwrap()
+                .push(format!("{got:?} after {:?}", start.elapsed()));
         }
     });
     thread::sleep(secs(1));
     let waited = s.honest(secs(25));
     on.store(false, Ordering::SeqCst);
     t.join().unwrap();
+    let lost = lost.lock().unwrap();
     assert!(
-        waited.is_none() && !lost.load(Ordering::SeqCst),
-        "one was cut off"
+        waited.is_none() && lost.is_empty(),
+        "one was cut off: {waited:?}, {:?}",
+        lost.first()
     );
 }

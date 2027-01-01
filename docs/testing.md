@@ -264,7 +264,7 @@ Coverage
 ```
 
 - **What counts:** every statement of your own code, by line. Test files, the standard library and downloaded packages don't count.
-- **A file that no test imports counts too:** none of its lines ran, so it shows 0%. Two things stay out of the total: programs (files with a `main`, which no test can import; they're named below it), and the folders `tests`, `examples`, `bench`, `tools` and `interop`. With `--filter`, or when you name a test file, only what those tests import is shown.
+- **A file that no test imports counts too:** none of its lines ran, so it shows 0%. Left out of the total: programs (files with a `main`, which no test can import; they're named below it), and the folders `tests`, `examples`, `bench`, `tools` and `interop`, and any folder with a `binx.json` of its own, which is another project. With `--filter`, or when you name a test file, only what those tests import is shown.
 - **`--min 80`** fails the run (exit status 1) when the total is below 80%, even if every test passed. Put it in CI to keep coverage from slipping. It turns `--coverage` on by itself.
 - **Speed:** a coverage build marks each statement as it runs and takes every function through BinX's own back end, so tests run a little slower than usual. Normal builds don't change at all.
 

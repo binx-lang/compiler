@@ -385,7 +385,14 @@ fn usage() -> ! {
 
 /// As `fail`, for a command typed wrong: status 2 (docs/cli.md).
 fn mistyped(msg: impl AsRef<str>) -> ! {
-    eprintln!("binx: {}", msg.as_ref());
+    let msg = msg.as_ref();
+    // "binx tags: ..." already says whose message it is.
+    let who = if msg.starts_with("binx ") {
+        ""
+    } else {
+        "binx: "
+    };
+    eprintln!("{who}{msg}");
     exit(2);
 }
 

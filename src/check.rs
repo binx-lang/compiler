@@ -4084,9 +4084,10 @@ impl Checker {
     /// so a failure stays in it, where elsewhere it would pass up.
     fn keep_failures(&mut self, e: &Expr, want: &Type) {
         // `high ? [check(1)] : [check(2)]`: each branch gives the list.
-        let mut branches = HashSet::new();
-        branch_tails(e, &mut branches);
-        if !branches.is_empty() {
+        if matches!(
+            &e.kind,
+            ExprKind::If { els: Some(_), .. } | ExprKind::Match { .. }
+        ) {
             return each_tail(e, &mut |x| self.keep_failures(x, want));
         }
         let want = self.result_of(want).unwrap_or(want);

@@ -634,7 +634,8 @@ fn a_web_server_has_places_too() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(ask(&mut s.client()).starts_with("HTTP/1.1 200"));
 
-    // A full one: the third waits until an idle connection ends.
+    // A full one: a connection that waits for its next request leaves for the third,
+    // or its time ends (tests/full_server.rs has the others who give way).
     let port = free_port().to_string();
     let s = Server::start(&["web_full", &port]);
     let mut held = [s.client(), s.client()];
@@ -643,7 +644,7 @@ fn a_web_server_has_places_too() {
     }
     let began = Instant::now();
     assert!(ask(&mut s.client()).starts_with("HTTP/1.1 200"));
-    between(began, 500, 8000);
+    between(began, 0, 8000);
 }
 
 /// Like a client on a slow line: its system confirms what came little by little. With a
