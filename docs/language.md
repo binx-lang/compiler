@@ -846,7 +846,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 | `x.floor()` / `x.ceil()` / `x.trunc()` | `Float`: down, up, toward zero | `(-7.5).floor()` is `-8.0` |
 | `x.abs()` | `Float` | |
 | `x.sqrt()` | `Float`; `NaN` for negative numbers | |
-| `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored | |
+| `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored. Of `0.0` and `-0.0`, which are equal, either may come | |
 | `x.multiply_add(y, z)` | `Float`: `x * y + z`, rounded once at the end instead of twice. See [below](#multiplying-and-adding-in-one-step) | `0.1.multiply_add(10, -1)` is `5.551115123125783e-17`: what 0.1 really is, times 10, less 1 |
 | `x.is_nan()` | `Bool` | |
 | `x.fixed(n)` | `String` with `n` decimals (0 to 30), rounded half to even | `0.125.fixed(2)` is `"0.12"` |
