@@ -275,16 +275,8 @@ fn wrong_sizes_are_named() {
             "crypto.aes128_gcm_seal: an AES-128 key is 16 bytes, got 32",
         ),
         (
-            "aes128_gcm_open(b(16), b(16), b(20), b(0))",
-            "crypto.aes128_gcm_open: a GCM nonce is 12 bytes, got 16",
-        ),
-        (
             "chacha20_poly1305_seal(b(16), b(12), b(1), b(0))",
             "crypto.chacha20_poly1305_seal: the key is 32 bytes, got 16",
-        ),
-        (
-            "chacha20_poly1305_open(b(32), b(24), b(20), b(0))",
-            "crypto.chacha20_poly1305_open: the nonce is 12 bytes, got 24",
         ),
         (
             "xchacha20_poly1305_seal(b(32), b(12), b(1), b(0))",

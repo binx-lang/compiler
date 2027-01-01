@@ -373,7 +373,7 @@ fn fmt_command() {
     fails_with(&binx(&d, &["fmt", "--check"]), 1, "1 file not formatted");
     assert!(binx(&d, &["fmt"]).status.success());
     assert!(binx(&d, &["fmt", "--check"]).status.success());
-    fails_with(&binx(&d, &["fmt", "--chekc"]), 1, "no option `--chekc`");
+    fails_with(&binx(&d, &["fmt", "--chekc"]), 2, "no option `--chekc`");
     // Code that doesn't parse isn't touched.
     fs::write(d.join("bad.bx"), "fn main() {\n  let = 1\n}\n").unwrap();
     fails_with(&binx(&d, &["fmt", "bad.bx"]), 1, "expected a name");
@@ -2621,7 +2621,9 @@ fn test_and_upgrade_mistakes() {
             "no binx.json here or in a folder above: give the file to upgrade, like `binx upgrade app.bx`",
         ),
     ] {
-        fails_with(&binx(&d, args), 1, want);
+        // A command written wrong is 2, as everywhere; a file that isn't there, 1.
+        let code = if want.starts_with("--") { 2 } else { 1 };
+        fails_with(&binx(&d, args), code, want);
     }
     // A project that doesn't name its edition is on the newest, and stays
     // as it is.

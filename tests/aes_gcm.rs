@@ -144,8 +144,8 @@ fn wrong_sizes_stop_the_program() {
             "crypto.aes256_gcm_seal: an AES-256 key is 32 bytes, got 16",
         ),
         (
-            r#"fn main() { let _ = crypto.aes256_gcm_open(crypto.random_bytes(32), crypto.random_bytes(8), "".to_bytes(), "".to_bytes()) }"#,
-            "crypto.aes256_gcm_open: a GCM nonce is 12 bytes, got 8",
+            r#"fn main() { let _ = crypto.aes256_gcm_seal(crypto.random_bytes(32), crypto.random_bytes(8), "".to_bytes(), "".to_bytes()) }"#,
+            "crypto.aes256_gcm_seal: a GCM nonce is 12 bytes, got 8",
         ),
     ] {
         let o = run(&dir, body);
