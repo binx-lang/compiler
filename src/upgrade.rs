@@ -107,7 +107,7 @@ pub fn upgrade_cmd(args: &[String]) {
         .values()
         .map(|c| c.uses.iter().filter(|(u, _)| u.manual).count())
         .sum();
-    let color = std::io::stderr().is_terminal();
+    let color = crate::in_color(&std::io::stderr());
     if n > 0 {
         let nf = changes.values().filter(|c| !c.uses.is_empty()).count();
         eprintln!(
@@ -188,7 +188,7 @@ pub fn upgrade_cmd(args: &[String]) {
     }
     OWN_EDITION.with(|e| e.set(None));
 
-    let color = std::io::stdout().is_terminal();
+    let color = crate::in_color(&std::io::stdout());
     let mut shown: Vec<(&PathBuf, &String)> = edited.iter().collect();
     shown.sort();
     println!();
@@ -215,7 +215,7 @@ pub fn upgrade_cmd(args: &[String]) {
         exit(1);
     }
     for (path, new) in &shown {
-        fs::write(path, new)
+        crate::replace_file(path, new)
             .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
     }
     if moving {
@@ -242,7 +242,7 @@ fn changes(files: &[PathBuf]) -> BTreeMap<PathBuf, FileChanges> {
         let toks = lexer::lex(&text, 0).unwrap_or_else(|d| {
             let mut sm = diag::SourceMap::default();
             sm.add(f.display().to_string(), text.clone());
-            eprint!("{}", sm.render(&d, std::io::stderr().is_terminal()));
+            eprint!("{}", sm.render(&d, crate::in_color(&std::io::stderr())));
             fail(format!("{}: fix this error first", f.display()))
         });
         lexed.push((f.clone(), text, toks));
@@ -299,18 +299,34 @@ fn changes(files: &[PathBuf]) -> BTreeMap<PathBuf, FileChanges> {
         // `helper.where(...)` where helper is one of the project's modules
         // that declares `where`: it's renamed there, so here too.
         // (`import helper as h`: `h` is what the file calls it.)
-        let imported: HashMap<String, String> = (0..toks.len())
-            .filter(|&i| crate::imports::brings(&toks, i))
-            .filter_map(|i| {
-                let word = |k: usize| match toks.get(i + k).map(|t| &t.tok) {
-                    Some(Tok::Ident(w)) => Some(w.clone()),
-                    _ => None,
+        // Folders too: `import parts.helper`, `import parts.{helper, other as o}`.
+        let mut imported: HashMap<String, String> = HashMap::new();
+        for i in (0..toks.len()).filter(|&i| crate::imports::brings(&toks, i)) {
+            let word = |k: usize| match toks.get(k).map(|t| &t.tok) {
+                Some(Tok::Ident(w)) => Some(w.clone()),
+                _ => None,
+            };
+            let is = |k: usize, t: &Tok| toks.get(k).is_some_and(|x| x.tok == *t);
+            let mut at = i + 1;
+            while word(at).is_some() && is(at + 1, &Tok::Dot) && word(at + 2).is_some() {
+                at += 2;
+            }
+            let mut ends = at + 1;
+            if is(at + 1, &Tok::Dot) && is(at + 2, &Tok::LBrace) {
+                at += 3;
+                let close = (at..toks.len()).find(|&k| is(k, &Tok::RBrace));
+                ends = close.unwrap_or(at);
+            }
+            while at < ends {
+                let Some(module) = word(at) else {
+                    at += 1;
+                    continue;
                 };
-                let module = word(1)?;
-                let alias = word(3).filter(|_| word(2).as_deref() == Some("as"));
-                Some((alias.unwrap_or_else(|| module.clone()), module))
-            })
-            .collect();
+                let alias = word(at + 2).filter(|_| word(at + 1).as_deref() == Some("as"));
+                at += if alias.is_some() { 3 } else { 1 };
+                imported.insert(alias.unwrap_or_else(|| module.clone()), module);
+            }
+        }
         member_uses(&toks, &mut |module, word, span| {
             let module = imported.get(module);
             if module

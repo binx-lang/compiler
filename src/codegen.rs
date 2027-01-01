@@ -144,6 +144,7 @@ pub fn generate(
         passed: HashSet::new(),
         small: small_functions(prog, chk),
         opened: 0,
+        handed: HashSet::new(),
         looks: HashMap::new(),
         started: HashSet::new(),
         frameless: false,
@@ -187,7 +188,7 @@ pub fn generate(
 
     let (started, called) = started_and_called(chk, prog);
     g.started = started;
-    g.looks = g.lookers(prog, &called);
+    (g.looks, g.handed) = g.lookers(prog, &called);
     g.bares = prog
         .funcs
         .iter()
@@ -316,6 +317,17 @@ pub fn generate(
         data,
         ".globl _bx_opt_like_c\n_bx_opt_like_c:\n    .quad {}",
         like_c as u8
+    );
+    // Some of the code doesn't check its indexes (`--unchecked`, or
+    // `@unchecked` on a function): what a crash says depends on it.
+    let no_bounds = prog.funcs.iter().any(|f| {
+        let std = g.std_modules.iter().any(|m| *m == f.module);
+        !f.keeps_check("bounds", unchecked, std)
+    });
+    let _ = writeln!(
+        data,
+        ".globl _bx_opt_no_bounds\n_bx_opt_no_bounds:\n    .quad {}",
+        no_bounds as u8
     );
     // What `binx top` connects to (runtime/sched.c, "binx top").
     let _ = writeln!(
@@ -517,6 +529,9 @@ struct Gen<'a> {
     /// Functions that only look at some of their arguments (bit i: argument
     /// i), by symbol: see `lookers`.
     looks: HashMap<String, u32>,
+    /// Those that an interface's function jumps to while another of its types
+    /// has to be called: every argument is handed over to them.
+    handed: HashSet<String>,
     /// Functions that are started as processes, by symbol.
     started: HashSet<String>,
     /// The function being generated calls nothing and needs no frame: its
@@ -1935,6 +1950,10 @@ impl<'a> Gen<'a> {
             self.looks.insert(sym.clone(), looks);
             if bare {
                 self.bares.insert(sym);
+                if looks != 0 {
+                    // For the calls that keep the answer as it is.
+                    code += &self.entrance(f, looks, Way::Boxed);
+                }
             }
             return code + &self.entrance(f, looks, Way::Body);
         }
@@ -1943,7 +1962,8 @@ impl<'a> Gen<'a> {
             // `c.count(words)` that changes `c`: `c` is handed over, and the
             // answer still comes in two registers.
             let answers = f.method.as_ref().is_some_and(|m| m.answers);
-            if answers && self.bares.contains(&sym) {
+            let handed = self.handed.contains(&sym);
+            if (answers || handed) && self.bares.contains(&sym) {
                 code += &self.entrance(f, looks, Way::PassOnBare);
             }
         }
@@ -1960,6 +1980,7 @@ impl<'a> Gen<'a> {
         self.started.contains(sym)
             && self.cov.is_none() // (numbers each line as it's written: once)
             && !f.method.as_ref().is_some_and(|m| m.answers)
+            && !self.handed.contains(sym)
             && crate::interfaces::arms(f).is_none()
     }
 
@@ -2518,6 +2539,17 @@ impl<'a> Gen<'a> {
                 need & 0xffff,
                 need >> 16
             );
+            // Which arguments are this function's to let go of, should the
+            // process have to stop here (bit i: argument i). One that passes
+            // on was handed them all.
+            let mine = |(i, p): (usize, &Param)| {
+                let its = param_is_ref(&p.ty) && (way.passes_on() || looks >> i & 1 == 0);
+                (its as u32) << i
+            };
+            let mine: u32 = f.params.iter().enumerate().map(mine).sum();
+            if mine != 0 {
+                let _ = writeln!(out, "    movk x9, #{mine}, lsl #48");
+            }
             let _ = writeln!(
                 out,
                 "    mov x10, x30\n    bl _bx_morestack\n    mov x30, x10\n    b {ok}"
@@ -2765,6 +2797,8 @@ impl<'a> Gen<'a> {
                     self.bare_answers.insert(name.clone(), (v, there));
                     return;
                 }
+                // (`$answer` is one name for all of them: this one is a box.)
+                self.bare_answers.remove(name);
                 self.expr(value, true);
                 self.giving = None;
                 // Declared after evaluating, so `let x = x + 1` reads the outer `x`.
@@ -3124,6 +3158,10 @@ impl<'a> Gen<'a> {
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
+                if item_ref {
+                    // Nobody can read it any more, and the next may be long in coming.
+                    self.clear_slot(x);
+                }
                 self.reductions();
                 self.emit(format!("b {top}"));
                 self.place(&done);
@@ -5880,8 +5918,15 @@ impl<'a> Gen<'a> {
     ///
     /// A function that's only started as a process, and never called, owns
     /// them all: nobody else could keep them for it.
-    fn lookers(&self, prog: &Program, called: &HashSet<String>) -> HashMap<String, u32> {
+    ///
+    /// And those that are handed everything all the same (`handed`).
+    fn lookers(
+        &self,
+        prog: &Program,
+        called: &HashSet<String>,
+    ) -> (HashMap<String, u32>, HashSet<String>) {
         let mut all: HashMap<String, u32> = HashMap::new();
+        let mut handed = HashSet::new();
         for f in prog.funcs.iter().filter(|f| !f.is_extern) {
             let wanted = wanted_names(self.chk, f);
             let mut looks = 0;
@@ -5907,6 +5952,7 @@ impl<'a> Gen<'a> {
             let to: Vec<_> = arms.iter().map(|a| self.jumps_to(f, of, a)).collect();
             if to.iter().any(|t| t.is_none()) {
                 all.insert(me, 0);
+                handed.extend(to.into_iter().flatten().map(|(_, sym)| sym));
                 continue;
             }
             // (Its own arms only pass the arguments on.)
@@ -5928,7 +5974,7 @@ impl<'a> Gen<'a> {
                 }
             }
             if !changed {
-                return all;
+                return (all, handed);
             }
         }
     }
@@ -6662,7 +6708,10 @@ fn small_functions<'a>(prog: &'a Program, chk: &Checked) -> HashMap<String, &'a 
     const MOST: usize = 40;
     const BY_ITSELF: usize = 12;
     let limit = |f: &Func| {
-        if f.is_extern || f.ret.is_none() {
+        // (A `var fn` with an answer leaves its changed value with the worker,
+        // where the caller takes it: that's done by the end of a real call.)
+        let answers = f.method.as_ref().is_some_and(|m| m.answers);
+        if f.is_extern || f.ret.is_none() || answers {
             0
         } else if f.attr("inline").is_some() {
             MOST

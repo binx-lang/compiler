@@ -39,6 +39,8 @@ int bx_temp_has(const char *p);                         // temp.c
 
 // The owner of `env`'s functions (src/behaviour.rs, owner).
 #define THROUGH_ENV (-4)
+// "files", in the order of permissions::KINDS (src/permissions.rs).
+#define FILES 1
 
 int bx_acts_on; // sched.c gives new processes their owner when it's set
 
@@ -324,6 +326,9 @@ static int act(int kind, const char *value, const char *by) {
     // The permission is the one its first step into the standard library
     // needs, as for an `import`: time.zone reads a file, and needs none.
     int refused = who && through < -1 && !(packages[owner].mask >> (-through - 2) & 1);
+    // A way that writes files needs that permission too, whatever module it goes
+    // through: `http.Upload.save`, or a download kept in a file.
+    if (who && kind == ACT_WRITE && through < -1 && !(packages[owner].mask >> FILES & 1)) refused = 1;
     if (!refused && !listed && record_fd < 0) return 1;
     // What the library does for itself isn't the program's doing: time.zone's
     // file, the HTTP_PROXY that http looks at.
@@ -368,6 +373,17 @@ static int act(int kind, const char *value, const char *by) {
     }
     if (!refuses) return 1;
     snprintf(why, sizeof why, "binx.behaviour doesn't list it");
+    return 0;
+}
+
+// The permission alone, for what binx.behaviour has no line for: setting a
+// variable changes what the whole program, and those it starts, will read.
+int bx_act_may(void) {
+    if (!bx_acts_on) return 1;
+    int64_t owner, through;
+    bx_acting(&owner, &through);
+    if (owner <= 0 || owner > npackages || through >= -1 || packages[owner].mask >> (-through - 2) & 1) return 1;
+    snprintf(why, sizeof why, "binx.json's \"permissions\" doesn't allow it to the package %.60s", packages[owner].name);
     return 0;
 }
 

@@ -148,6 +148,31 @@ fn upgrade_renames_reserved_words_in_a_project() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Found by a hunt: only the uses of a closure's parameter were renamed.
+#[test]
+fn upgrade_renames_the_parameter_of_a_closure() {
+    let d = temp("closure");
+    let home = d.join("home");
+    let app = d.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        app.join("binx.json"),
+        "{\n  \"name\": \"shop\",\n  \"edition\": \"2027\"\n}\n",
+    )
+    .unwrap();
+    let text = "fn main() {\n  let more = fn(yield: Int) => yield + 1\n  let sum = fn(a: Int, where: Int) -> Int {\n    a + where\n  }\n  print(more(1) + sum(2, 3))\n}\n";
+    fs::write(app.join("main.bx"), text).unwrap();
+    ok(&binx(&app, &home, &["upgrade", "--fix", "--yes"]));
+    assert_eq!(
+        fs::read_to_string(app.join("main.bx")).unwrap(),
+        text.replace("yield", "yield_").replace("where", "where_")
+    );
+    let run = binx(&app, &home, &["run", "main.bx"]);
+    ok(&run);
+    assert_eq!(out(&run), "7\n");
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// The calls of a method that is renamed are renamed with it, but not a field
 /// of that name. Libraries and tests, which no program uses, are changed and
 /// compiled too.
@@ -478,5 +503,42 @@ fn upgrade_asks_and_refuses() {
     fs::write(b.join("binx.json"), "{ nope").unwrap();
     let r = binx(&b, &home, &["upgrade"]);
     assert!(err(&r).contains("binx.json: line 1"), "{}", err(&r));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A module in a folder: only its declaration was renamed, so the program didn't
+/// compile any more, and nothing was written.
+#[test]
+fn upgrade_renames_what_is_called_in_folders() {
+    let d = temp("upgrade-folders");
+    let home = d.join("home");
+    let app = d.join("app");
+    fs::create_dir_all(app.join("parts/deep")).unwrap();
+    fs::write(
+        app.join("binx.json"),
+        "{\"name\": \"shop\", \"edition\": \"2027\"}\n",
+    )
+    .unwrap();
+    fs::write(app.join("parts/helper.bx"), "fn where() -> Int {\n  5\n}\n").unwrap();
+    fs::write(
+        app.join("parts/deep/other.bx"),
+        "fn where() -> Int {\n  6\n}\n",
+    )
+    .unwrap();
+    fs::write(app.join("parts/third.bx"), "fn where() -> Int {\n  7\n}\n").unwrap();
+    fs::write(
+        app.join("main.bx"),
+        "import parts.helper\nimport parts.deep.other as o\nimport parts.{third}\n\nfn main() {\n  print(helper.where(), o.where(), third.where())\n}\n",
+    )
+    .unwrap();
+    let r = binx(&app, &home, &["upgrade", "--fix", "--yes"]);
+    assert_eq!(r.status.code(), Some(0), "{}", err(&r));
+    let run = binx(&app, &home, &["run", "main.bx"]);
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        "567\n",
+        "{}",
+        err(&run)
+    );
     let _ = fs::remove_dir_all(&d);
 }

@@ -494,7 +494,7 @@ Methods: `n.to_float()` (exact up to 2^53, otherwise the nearest `Float`) and `n
 
 A `Float` is written as text (by `print`, in `"{x}"`, by `dump`) as the shortest decimal that reads back as the same number. It is positional when 1e-4 <= |x| < 1e16 (and for zero), always with at least one digit after the point (`2.0`, `1000000000000000.0`), and scientific otherwise (`1e16`, `1e-5`, `1.5e-7`). The special values are written `NaN`, `inf` and `-inf`; negative zero is `-0.0`.
 
-Conversions: `x.to_int()` is `Int?`, truncating toward zero, `none` for `NaN`, infinities and values outside the `Int` range. `x.to_decimal()` is `Decimal?`, from the shortest text of `x`, `none` for `NaN` and infinities. Other methods (`round`, `floor`, `ceil`, `trunc`, `abs`, `sqrt`, `min`, `max`, `is_nan`, `fixed`) are listed in the standard-library part. `round` rounds halves away from zero; `fixed(n)` rounds half to even.
+Conversions: `x.to_int()` is `Int?`, truncating toward zero, `none` for `NaN`, infinities and values outside the `Int` range. `x.to_decimal()` is `Decimal?`, from the shortest text of `x`, `none` for `NaN`, infinities and values that a `Decimal` can't hold. Other methods (`round`, `floor`, `ceil`, `trunc`, `abs`, `sqrt`, `min`, `max`, `is_nan`, `fixed`) are listed in the standard-library part. `round` rounds halves away from zero; `fixed(n)` rounds half to even.
 
 ```binx
 fn main() {
@@ -519,8 +519,8 @@ fn main() {
 A `Decimal` is an exact decimal number: a coefficient `c` with |c| < 10^38 (at most 38 digits) and a scale `s` from 0 to 38 (digits after the point). Its value is c × 10^-s. Values are immutable.
 
 - **Literals.** A number literal becomes a `Decimal` only where a `Decimal` is expected (2.1). `let x = 19.99` alone is a `Float`. The literal's scale is the number of digits written after the point: `19.90` has scale 2.
-- `+` and `-` are exact; the result's scale is the larger of the two scales. `*` is exact; the result's scale is the sum of the scales.
-- `/` gives the exact quotient when it has at most 38 significant digits, with the smallest scale that represents it exactly (`10 / 4` is `2.5`). Otherwise it keeps 38 significant digits, rounded half to even (`2 / 3` is `0.66666666666666666666666666666666666667`).
+- `+` and `-` are exact; the result's scale is the larger of the two scales. `*` is exact; the result's scale is the sum of the scales, less the zeros at its end that must go for the result to fit.
+- `/` gives the exact quotient when it has at most 38 significant digits, with the scale of the left side less the right side's (0 when that is negative), or the next larger one that represents it exactly: `10 / 4` is `2.5`, and `20.00 / 2` is `10.00`, so an amount of money keeps its cents. Otherwise it keeps as many digits as fit, at most 38 in total and at most 38 after the point, rounded half to even (`2 / 3` is `0.66666666666666666666666666666666666667`).
 - A result whose coefficient would need more than 38 digits, or whose scale would exceed 38, **panics** with `Decimal overflow`. This is never turned off by any setting.
 - Division by zero panics with `division by zero`.
 - `%` is not defined on `Decimal` (compile error).
@@ -914,7 +914,7 @@ fn main() {
 
 **Capture.** A closure captures every outer variable it reads, by copying its value **when the closure is created**. Later changes to the outer variable are not seen by the closure. A closure must not assign to, `push` to or `remove` from a captured variable (`a closure can't change `total`: ...`). A closure cannot refer to itself, so it cannot be recursive; named functions can.
 
-Calling: a variable or parameter of function type is called like a function, `f(x)`. A function stored in a record field or list item cannot be called directly yet (`rule.test(5)` is an error); copy it into a variable first. Named functions implemented in C (`extern`) and functions with a `Json` parameter cannot be used as values. Named arguments are not allowed in calls through a function value.
+Calling: a variable or parameter of function type is called like a function, `f(x)`. A function stored in a record field or a list item is called where it is: `rule.test(5)`, `checks[0](5)`. A method of the type wins over a field with its name. Named functions implemented in C (`extern`) and functions with a `Json` parameter cannot be used as values. Named arguments are not allowed in calls through a function value.
 
 Function values cannot be compared, printed or encoded. They can be stored, passed, returned, sent on channels and passed to `spawn`; sending a closure copies what it captured.
 
@@ -1046,7 +1046,7 @@ A `type`, an `enum`, an `interface` or a function may declare **type parameters*
 - **Each different use is a type, or a function, of its own.** `Page[Int]` and `Page[String]` are two types, and neither fits where the other is expected. Running a program with a generic declaration gives the same result as writing one declaration per use.
 - **In a type**, the arguments are written, one per parameter: `Page[Int]`. **In a call** they never are: each is the type that makes the arguments fit, taken from left to right, then from the type expected of the result. A parameter that nothing determines is an error.
 - **A bound** says what a parameter must be: `T: Number` (`Int`, `Float`, `Decimal`), `T: Ordered` (those and `String`), `T: Key` (`Int`, `String`), or `T: I`, any type that implements the interface `I`, and `I` itself.
-- **The declaration is checked once**, for all the types its bounds allow, used or not. Without a bound, a `T` can only be stored, passed, returned and compared with `==`.
+- **The declaration is checked once**, for all the types its bounds allow, used or not. Without a bound, a `T` can only be stored, passed, returned and compared with `==`. A body that compares a `T` with `==`, or has a `Map` of `T`s, can't be used with an optional for `T`: the rules for optionals (4.4) hold there too.
 - For a `List[Byte]`, a parameter that stands for its items is `Byte` as the item of a list and `Int` anywhere else.
 - A generic function used as a value takes its types from the function type expected there.
 - A use that would need an endless number of types (`f[T]` calling `f[List[T]]`) is an error, and so is a mark on a generic type.
@@ -1235,7 +1235,7 @@ fn main() {
 - A function with a result type must give a value on every path: its body's last expression is its value, and every `if` used as that value needs an `else` (`` `f` must return Int, but its body can finish without a value``).
 - `return v` in a function without a result type is an error; `return` without a value in a function with one is an error (except `-> !`).
 - A function body that ends in `while true { ... }` without `break` needs nothing after it.
-- A function has at most 8 parameters (`functions with more than 8 parameters are not supported yet`, reported where it is declared). A closure that uses a value from around it has at most 7: that value takes the place of one.
+- A function has at most 8 parameters (`functions with more than 8 parameters are not supported yet`, reported where it is declared). A closure that uses a value from around it has at most 7: that value takes the place of one. So has one that is called where it's kept, `rule.test(...)`; with 8, put it in a variable first.
 - Recursion, direct and mutual, is allowed. Its depth is limited only by the stack (4.12).
 - A call must give exactly as many arguments as there are parameters. Arguments are positional: named arguments are allowed only when creating a record or enum case (`named arguments are only used when creating a type's value`).
 

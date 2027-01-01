@@ -248,7 +248,7 @@ fn add_photo(req: http.Request) -> http.Response! {
 | `req.file(name)` | The file in that field, an `http.Upload?` |
 | `req.files(name)` | Every file in it (`<input type="file" name="photos[]" multiple>`) |
 | `f.data`, `f.size()` | Its `Bytes`, and how many |
-| `f.name`, `f.content_type` | What the visitor's browser says it is. They can say anything: don't decide by them. Folders are already taken off the name |
+| `f.name`, `f.content_type` | What the visitor's browser says it is. They can say anything: don't decide by them. Folders are already taken off the name, letters that aren't UTF-8 become `�`, and a name with nothing left (`..`) is `file` |
 | `f.extension()` | What it really is, by its first bytes: `"jpg"`, `"png"`, `"gif"`, `"webp"`, `"avif"`, `"pdf"`, `"zip"`, `"gz"`, `"mp4"`, `"mp3"`, or `""` |
 | `f.store(folder)` | Writes it under a name nobody can guess, with the right extension, and gives the name |
 | `f.save(path)` | Writes it to exactly this path. Never one made from `f.name` |

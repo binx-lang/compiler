@@ -309,6 +309,15 @@ impl Scope<'_> {
             ExprKind::Var(n) => {
                 if self.fixed.contains(&(module.to_string(), n.clone())) {
                     Ok(())
+                } else if n.starts_with(char::is_uppercase) {
+                    // A case or a constant, and there's none of that name.
+                    let here = self.fixed.iter().filter(|(m, _)| m == module);
+                    let close = crate::check::did_you_mean(n, here.map(|(_, x)| x.as_str()));
+                    let d = Diag::new(format!("there's no constant or case `{n}` here"), e.span);
+                    Err(match close {
+                        Some(c) => d.help(format!("did you mean `{c}`?")),
+                        None => d.help("a field's default is a literal, a constant, an enum's case, or a type built from them"),
+                    })
                 } else {
                     Err(not_fixed(format!("`{n}`")))
                 }

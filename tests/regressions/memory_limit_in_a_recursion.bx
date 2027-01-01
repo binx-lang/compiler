@@ -1,0 +1,28 @@
+// native
+// Found by a hunt: `process.limit_memory` didn't hold a process that only
+// calls itself, without a loop: under a limit of 8 MB it made 200 MB.
+import process
+
+type Tree {
+  left: Tree?
+  right: Tree?
+  n: Int
+}
+
+fn tree(depth: Int) -> Tree {
+  if depth == 0 { return Tree(none, none, 1) }
+  Tree(tree(depth - 1), tree(depth - 1), depth)
+}
+
+fn work(depth: Int) {
+  process.limit_memory("8 MB")
+  let t = tree(depth)
+  print("made a tree of {process.memory() / 1_000_000} MB, {t.n} deep")
+}
+
+fn main() {
+  match (spawn work(21)).wait() {
+    Stopped(why) -> print("stopped: {why}")
+    _ -> print("came to its end")
+  }
+}

@@ -1,0 +1,53 @@
+// native
+// Found by a hunt: three helpers of the standard library stayed when what they
+// looked at was over. One for each `process.link` of a long-lived process, one for
+// each landmark of a stopped process that was late, and one for each stopped
+// server.
+import http
+import process
+import time
+
+fn short() {
+  time.sleep(1)
+}
+
+fn stuck() {
+  let mark = process.landmark_with("job", 5, fn(_) {})
+  time.sleep(60_000)
+  mark.done()
+}
+
+fn left() -> Int {
+  for _ in 0..40 {
+    if process.stats().processes == 1 {
+      break
+    }
+    time.sleep(100)
+  }
+  process.stats().processes
+}
+
+fn main() -> ! {
+  for _ in 0..200 {
+    let p = spawn short()
+    process.link(p)
+    let _ = p.wait()
+  }
+  print("after 200 links: {left()}")
+
+  for _ in 0..20 {
+    let p = spawn stuck()
+    let _ = p.wait_within(30)
+    p.stop()
+    let _ = p.wait()
+  }
+  print("after 20 late landmarks: {left()}")
+
+  for _ in 0..10 {
+    let p = spawn http.serve_with(23_474, fn(_r) => http.text("hi"), http.Graceful(1))
+    time.sleep(20)
+    p.stop()
+    let _ = p.wait()
+  }
+  print("after 10 servers: {left()}")
+}

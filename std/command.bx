@@ -23,13 +23,17 @@
 */
 
 import fs
+import process
 import time
 
 extern fn bx_cmd_start(program: String, args: List[String], vars: List[String], inherit: Int, dir: String) -> List[Int]
 extern fn bx_cmd_write(id: Int, data: Bytes, off: Int) -> Int
 extern fn bx_cmd_close_input(id: Int)
-extern fn bx_cmd_read(fd: Int) -> Bytes?
+extern fn bx_cmd_read(id: Int, fd: Int) -> Bytes?
+extern fn bx_cmd_enough(id: Int, fd: Int)
 extern fn bx_cmd_close_output(fd: Int)
+extern fn bx_cmd_alone(id: Int) -> Bool
+extern fn bx_proc_chan(p: Process) -> Channel[String]
 extern fn bx_cmd_status(id: Int) -> Int
 extern fn bx_cmd_pid(id: Int) -> Int
 extern fn bx_cmd_claim(id: Int) -> Bool
@@ -41,6 +45,9 @@ extern fn bx_park()
 
 // The most that is kept of what a program writes, unless `output_limit` says another.
 let OUTPUT_LIMIT = 67_108_864
+
+// How long `wait` still listens, in milliseconds, to what a program left behind.
+let LEFT_BEHIND = 200
 
 // ================================================================ the command
 
@@ -159,10 +166,10 @@ type Command {
     // program that fills one while this waits on the other never blocks.
     let outs: Channel[Bytes!] = channel(1)
     let errs: Channel[Bytes!] = channel(1)
-    spawn collect(self.program, self.most, started[0], started[1], "output", outs)
-    spawn collect(self.program, self.most, started[0], started[2], "errors", errs)
+    let from_out = spawn collect(self.program, self.most, started[0], started[1], "output", outs)
+    let from_errs = spawn collect(self.program, self.most, started[0], started[2], "errors", errs)
 
-    let r = Running(self.program, started[0], outs, errs, self.limit, time.now_ms(), self.stdin.len() > 0)
+    let r = Running(self.program, started[0], outs, errs, from_out, from_errs, self.limit, time.now_ms(), self.stdin.len() > 0, started[1], started[2])
     if self.stdin.len() > 0 {
       // By a process of its own: a program that doesn't read it all can't
       // hold this one past its time limit.
@@ -220,10 +227,15 @@ type Running {
   cid: Int
   outs: Channel[Bytes!]
   errs: Channel[Bytes!]
+  private from_out: Process
+  private from_errs: Process
   limit: Int
   started: Int
   // Its input was given with `input`: `feed` writes it, then closes it.
   fed: Bool
+  // Its outputs' files.
+  private out_fd: Int
+  private err_fd: Int
 
   // Its process id, as the system knows it (-1 once it was waited for).
   fn id(self) -> Int {
@@ -261,16 +273,27 @@ type Running {
 
   // Waits for it to end (closing its input first), and gives what it wrote
   // and how it ended. Past the time limit it is stopped, and this fails
-  // with Unavailable.
+  // with Unavailable. A process that is stopped, or crashes, while it waits
+  // takes the program with it: nobody else could wait for it any more.
+  // It doesn't wait for another program that this one left behind, nor
+  // keep what that one writes later: give it outputs of its own (a file).
   fn wait(self) -> Output! {
     if not bx_cmd_claim(self.cid) {
       return Invalid("command: {self.program} was already waited for")
     }
+    let done: Channel[Bool] = channel()
+    spawn goes_with(self, process.current(), done)
+    let output: Output! = self.finish()
+    done.close()
+    output
+  }
+
+  private fn finish(self) -> Output! {
     if not self.fed {
       self.close_input()
     }
-    let output = self.take(self.outs)?
-    let errors = self.take(self.errs)?
+    let output = self.take(self.outs, self.from_out)?
+    let errors = self.take(self.errs, self.from_errs)?
 
     // Its outputs are closed: it ended, or is about to.
     var status = bx_cmd_status(self.cid)
@@ -303,19 +326,43 @@ type Running {
   }
 
   // All one of its outputs, within the time left.
-  private fn take(self, from: Channel[Bytes!]) -> Bytes! {
-    if self.limit <= 0 {
-      return match from.receive() {
-        some(got) -> self.kept(got)
-        none -> "".to_bytes()  // can't happen: `collect` always sends one answer
+  private fn take(self, from: Channel[Bytes!], reader: Process) -> Bytes! {
+    let nothing: Bytes! = "".to_bytes()  // can't happen: nobody closes `from`
+    let ended = bx_proc_chan(reader)
+    var over_at = 0
+    while true {
+      let left = self.limit > 0 ? self.limit - (time.now_ms() - self.started) : 100
+      select {
+        got = from.receive() -> return self.kept(got ?? nothing)
+        ended.receive() -> return self.unread(reader)
+        after left < 0 ? 0 : (left < 100 ? left : 100) -> {}
+      }
+      if bx_cmd_status(self.cid) != -1 {
+        // It ended, and its output is still open: somebody it left behind has it.
+        if over_at == 0 {
+          over_at = time.now_ms()
+        } else if time.now_ms() - over_at >= LEFT_BEHIND {
+          bx_cmd_enough(self.cid, self.out_fd)
+          bx_cmd_enough(self.cid, self.err_fd)
+        }
+      } else if self.limit > 0 and left <= 0 {
+        return Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
       }
     }
-    let left = self.limit - (time.now_ms() - self.started)
-    match from.receive_within(if left > 0 { left } else { 0 }) {
-      Message(got) -> self.kept(got)
-      Closed -> "".to_bytes()  // can't happen: `collect` always sends one answer
-      TimedOut -> Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
+    nothing
+  }
+
+  // The process that read one of its outputs ended before the output did: over
+  // the memory that it may use, most likely (process.limit_memory).
+  private fn unread(self, reader: Process) -> Bytes! {
+    self.stop()
+    bx_cmd_release(self.cid)
+    let why = match reader.wait() {
+      Stopped(reason) -> reason
+      Crashed(reason) -> reason
+      Finished -> "nobody read it"  // can't happen: it sends one answer first
     }
+    Failed("command: what {self.program} wrote can't be kept, and it was stopped: {why}", {"program": self.program})
   }
 
   // One of its outputs, when it stayed within the limit. (Past it, it's already killed.)
@@ -335,6 +382,17 @@ type Running {
     self.stop()
     bx_cmd_release(self.cid)
     "command: {self.program} took longer than {self.limit} ms, and was stopped"
+  }
+}
+
+// Stops `r` when `who`, which waits for it, is stopped or crashes before `done`.
+private fn goes_with(r: Running, who: Process, done: Channel[Bool]) {
+  select {
+    done.receive() -> {}
+    bx_proc_chan(who).receive() -> {
+      r.stop()
+      bx_cmd_release(r.cid)
+    }
   }
 }
 
@@ -364,7 +422,7 @@ fn collect(program: String, most: Int, cid: Int, fd: Int, name: String, to: Chan
   var all: List[Byte] = []
   var reading = true
   while reading {
-    match bx_cmd_read(fd) {
+    match bx_cmd_read(cid, fd) {
       some(chunk) -> if all.len() + chunk.len() > most {
         bx_cmd_signal(cid, 9)
         bx_cmd_close_output(fd)
@@ -383,6 +441,15 @@ fn collect(program: String, most: Int, cid: Int, fd: Int, name: String, to: Chan
   }
   bx_cmd_close_output(fd)
   to.send(all.to_bytes())
+
+  // It's about to end. If nobody waits for it, this asks how it ended, so that
+  // the system forgets it. (One that goes on without its outputs is asked by
+  // the next start.)
+  var pause = 1
+  while name == "errors" and pause < 1_000 and bx_cmd_alone(cid) {
+    time.sleep(pause)
+    pause *= 2
+  }
 }
 
 // ================================================================ the output

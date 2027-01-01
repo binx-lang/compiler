@@ -54,3 +54,17 @@ fn test_a_host_with_odd_characters_is_refused() {
     }
   }
 }
+
+// "+443" was the port 443, and a name went between the brackets of an IPv6
+// address: another program reads another server in those.
+fn test_ports_and_brackets_are_read_strictly() -> ! {
+  for odd in ["https://shop.test:+443/a", "https://shop.test:-1/", "https://shop.test: 443/", "https://[shop.test]/a", "https://[127.0.0.1]/", "https://[]/", "https://[fe80::1%25en0]/"] {
+    match url.parse(odd) {
+      ok(u) -> panic("{odd} is {u.host}, {u.port}")
+      err(_) -> {}
+    }
+  }
+  assert_eq(url.parse("https://[2001:DB8::7]:8443/a").port, 8443)
+  assert_eq(url.parse("https://[::ffff:127.0.0.1]/").host, "::ffff:127.0.0.1")
+  assert_eq(url.parse("https://shop.test:0443/").port, 443)
+}

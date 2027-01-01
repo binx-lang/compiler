@@ -267,3 +267,24 @@ fn commands_mention_a_newer_version() {
     );
     let _ = fs::remove_dir_all(&f.dir);
 }
+
+/// A binx in a folder of the administrator: said before the download, with what to do.
+/// (curl's "failure writing output" was all that came.)
+#[test]
+fn self_update_without_the_right_to_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fake::new("closed", "99.0.0");
+    let bin = f.dir.join("bin");
+    let mode = |m| fs::set_permissions(&bin, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let open = fs::write(bin.join("x"), "").is_ok(); // (an administrator can)
+    if !open {
+        let o = f.binx(&["self-update"]);
+        assert!(!o.status.success());
+        let e = err(&o);
+        assert!(e.contains("run `sudo binx self-update`"), "{e}");
+        assert!(!e.contains("downloading"), "{e}");
+    }
+    mode(0o755);
+    let _ = fs::remove_dir_all(&f.dir);
+}

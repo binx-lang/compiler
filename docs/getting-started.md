@@ -86,7 +86,7 @@ Run it:
 ```sh
 binx run hello.bx              # compile and run in one step
 binx build hello.bx -o hello   # or make a native executable...
-./hello                        # ...and run that (about 130 KB, starts instantly)
+./hello                        # ...and run that (under 1 MB, starts instantly)
 ```
 
 Every program starts at `fn main()`. Code only runs inside functions: the top level of a file holds only `import`, `type`, `enum`, `fn` and constants (`let MAX = 50`).

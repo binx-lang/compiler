@@ -888,6 +888,7 @@ typedef struct {
     // stopped, the file is flushed and closed (bx_fs_close_owned).
     uint64_t owner; // serial of the process that used it last
     char path[1024];
+    int scrap; // removed, if it isn't closed by who writes it (bx_fs_scrap)
 } File;
 
 enum { MAX_FILES = 1 << 16 };
@@ -929,10 +930,13 @@ static File *file_of(int64_t h, int writing) {
 
 static void file_done(File *f) { bx_unlock(&file_locks[f->fd]); }
 
+// macOS refuses to read or write 2 GB or more in one call: it's done in parts.
+static size_t one_call(size_t n) { return n < (1 << 30) ? n : (1 << 30); }
+
 static ssize_t fill_raw(File *f, unsigned char *dst, size_t cap) {
     if (f->gz) return gz_read(f->gz, dst, cap);
     ssize_t n;
-    do n = read(f->fd, dst, cap);
+    do n = read(f->fd, dst, one_call(cap));
     while (n < 0 && errno == EINTR);
     return n;
 }
@@ -981,6 +985,16 @@ static void file_free(File *f) {
 
 static int flush(File *f);
 
+// The file `h` is worth nothing until it's complete (http.sink's .part): it goes
+// with the process that writes it, or with the program.
+void bx_fs_scrap(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    if (fd < 0 || fd >= MAX_FILES) return;
+    bx_lock(&file_locks[fd]);
+    if (files[fd]) files[fd]->scrap = 1;
+    bx_unlock(&file_locks[fd]);
+}
+
 // Process `p` ended: flush and close the files it used last (all of them if
 // it crashed or was stopped, else what it forgot: bx_fd_forgotten), so what
 // it wrote isn't lost and no file stays open.
@@ -991,7 +1005,8 @@ static void close_owned(uint64_t p) {
         bx_lock(&file_locks[fd]);
         File *f = files[fd];
         if (f && f->owner == p && bx_fd_forgotten(fd, p)) {
-            if (f->writing) flush(f);
+            if (f->scrap) unlink(f->path);
+            else if (f->writing) flush(f);
             __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
             bx_fd_retire(fd);
             close(f->fd);
@@ -1013,7 +1028,8 @@ static void flush_all(void) {
         int got;
         while (!(got = bx_trylock(&file_locks[fd])) && patience-- > 0) usleep(1000);
         if (!got) continue;
-        if (files[fd] && files[fd]->writing) flush(files[fd]);
+        if (files[fd] && files[fd]->scrap) unlink(files[fd]->path);
+        else if (files[fd] && files[fd]->writing) flush(files[fd]);
         bx_unlock(&file_locks[fd]);
     }
 }
@@ -1026,7 +1042,7 @@ static pthread_once_t cleanup_once = PTHREAD_ONCE_INIT;
 static size_t write_some(int fd, const char *p, size_t n) {
     size_t done = 0;
     while (done < n) {
-        ssize_t w = write(fd, p + done, n - done);
+        ssize_t w = write(fd, p + done, one_call(n - done));
         if (w < 0) {
             if (errno == EINTR) continue;
             break;
@@ -1757,7 +1773,10 @@ int64_t bx_fs_remove_all(const BxStr *path) {
     if (!cpath(path, p, 1024, "remove")) return 0;
     size_t n = strlen(p);
     while (n > 1 && p[n - 1] == '/') p[--n] = 0;
-    if (!strcmp(p, "/") || !strcmp(p, ".") || !strcmp(p, "..")) {
+    // `uploads/{name}` with the name `..` is the folder above: as with `rm`, a
+    // path that ends with it is never what was meant.
+    const char *last = strrchr(p, '/') ? strrchr(p, '/') + 1 : p;
+    if (!strcmp(p, "/") || !strcmp(last, ".") || !strcmp(last, "..")) {
         set_err("remove", p, "refusing to remove this path");
         return 0;
     }
@@ -2002,6 +2021,10 @@ int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
         set_err_text("an environment variable's value can't contain a zero byte", 57);
         return 0;
     }
+    if (!bx_act_may()) {
+        set_err_text(bx_act_why(), (int64_t)strlen(bx_act_why()));
+        return 0;
+    }
     memcpy(n, name->data, (size_t)name->len);
     n[name->len] = 0;
     char *v = malloc((size_t)value->len + 1);
@@ -2046,8 +2069,10 @@ void bx_main_failed(BxStr *msg, int64_t code) {
 
 void bx_os_exit(int64_t code) {
     fflush(stdout);
+    if (!code) code = atomic_load(&bx_out_lost);
     flush_all();
     bx_io_restore();
+    bx_cov_save();
     bx_cov_flush();
     _exit((int)code);
 }

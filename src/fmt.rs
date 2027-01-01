@@ -164,6 +164,11 @@ fn signature(src: &str, toks: &[Token], low: &[usize]) -> Vec<String> {
             _ if body.commas.contains(&k) => "Newline".to_string(),
             _ if body.opens.contains(&k) => "TypeOpen".to_string(),
             Tok::Interp(_) => format!("interp {}", &src[t.span.start..t.span.end]),
+            // Without the places of what's in it, which move with the mark.
+            Tok::Attr(name, inner) => {
+                let low: Vec<usize> = Vec::new();
+                format!("mark {name} {:?}", signature(src, inner, &low))
+            }
             Tok::Newline if next == Some(&Tok::Else) => continue,
             Tok::Newline
                 if next == Some(&Tok::LBrace)
@@ -657,6 +662,16 @@ mod tests {
         assert_eq!(
             f(src),
             "fn main() {\n  let sql = \"\"\"\n    select  name\n      from cities\n    \"\"\" // the query\n  print(sql)\n  print(f(\"\"\"\n  a\n  \"\"\", 1))\n}\n"
+        );
+    }
+
+    #[test]
+    fn a_mark_with_values_moves() {
+        // The places of what's in a mark counted as its meaning: the file was
+        // refused ("the formatter would have changed what this code means").
+        assert_eq!(
+            f("type Order {\n\n\n      #[Show(label: \"ville\",kind: \"{1+1}\")]\n      city: String\n}\n"),
+            "type Order {\n\n  #[Show(label: \"ville\",kind: \"{1+1}\")]\n  city: String\n}\n"
         );
     }
 

@@ -67,7 +67,8 @@ impl Lsp {
         let mut len = 0;
         loop {
             let mut line = String::new();
-            self.output.read_line(&mut line).unwrap();
+            let read = self.output.read_line(&mut line).unwrap();
+            assert!(read > 0, "the server ended");
             let line = line.trim_end();
             if line.is_empty() {
                 break;
@@ -2214,4 +2215,211 @@ fn generic_methods_in_the_editor() {
         r.contains("fn shelf.Shelf.pick[T](self, make: fn(Item) -> T, other: T) -> T"),
         "{r}"
     );
+}
+
+/// A server with files of its own open: what an editor shows of each.
+struct Open {
+    lsp: Lsp,
+    dir: PathBuf,
+}
+
+impl Open {
+    fn start(name: &str) -> Open {
+        let dir = temp(name);
+        let mut lsp = Lsp::start(&dir.join("home"));
+        lsp.request("initialize", "{}");
+        Open { lsp, dir }
+    }
+
+    /// Writes a file and opens it, by the address given for its name.
+    fn file(&mut self, name: &str, text: &str, address: impl Fn(&str) -> String) -> String {
+        let path = self.dir.join("app").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        let uri = format!("file://{}", address(&path.display().to_string()));
+        self.lsp.notify(
+            "textDocument/didOpen",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+                json(text)
+            ),
+        );
+        uri
+    }
+
+    fn change(&mut self, uri: &str, text: &str) {
+        self.lsp.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+                json(text)
+            ),
+        );
+    }
+
+    fn ask(&mut self, what: &str, uri: &str, line: usize, character: usize) -> String {
+        self.lsp.request(
+            &format!("textDocument/{what}"),
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}"#
+            ),
+        )
+    }
+
+    /// The last diagnostics for `uri` before the answer to one more question.
+    fn errors(&mut self, uri: &str) -> String {
+        let id = self.lsp.next;
+        self.lsp.next += 1;
+        self.lsp.send(&format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"nothing/here","params":{{}}}}"#
+        ));
+        let mut last = String::new();
+        loop {
+            let m = self.lsp.recv();
+            if m.contains(&format!("\"id\": {id},")) {
+                return last;
+            }
+            if m.contains("publishDiagnostics") && m.contains(&format!("\"uri\": \"{uri}\"")) {
+                last = m;
+            }
+        }
+    }
+
+    fn end(mut self) {
+        self.lsp.request("shutdown", "null");
+        self.lsp.notify("exit", "null");
+        assert!(self.lsp.child.wait().unwrap().success());
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Suggestions right after `€`, a quote mark or an emoji ended the server.
+#[test]
+fn suggestions_after_a_sign_of_several_bytes() {
+    let mut o = Open::start("signs");
+    for (i, sign) in ["// 5 €", "// « oui »", "// 😀", "// 5 €a", "  €."]
+        .iter()
+        .enumerate()
+    {
+        let text = format!("fn main() {{\n  print(1)\n}}\n{sign}");
+        let uri = o.file(&format!("s{i}.bx"), &text, str::to_string);
+        let units = sign.encode_utf16().count();
+        let r = o.ask("completion", &uri, 3, units);
+        assert!(r.contains("\"result\""), "{sign}: {r}");
+        // And once more with a version of it that compiles.
+        o.change(&uri, &text.replace("  €.", "// €."));
+        let r = o.ask("completion", &uri, 3, units);
+        assert!(r.contains("\"result\""), "{sign}: {r}");
+    }
+    o.end();
+}
+
+/// Editors write one address in several ways: `+` and `@` as they are, `%c3`
+/// for `%C3`. Nothing was shown for a file whose address wasn't as VS Code's.
+#[test]
+fn an_address_written_in_another_way() {
+    let mut o = Open::start("address");
+    let text = "fn main() {\n  let price = 5\n  print(price + nothing)\n}\n";
+    let good = "fn main() {\n  let price = 5\n  print(price)\n}\n";
+    let plain = |p: &str| p.replace('é', "%c3%a9");
+    let uri = o.file("c++/a@b/é.bx", good, plain);
+    assert!(uri.contains("c++/a@b/%c3%a9.bx"), "{uri}");
+    let h = o.ask("hover", &uri, 2, 10);
+    assert!(h.contains("price: Int"), "{h}");
+    let d = o.ask("definition", &uri, 2, 10);
+    assert!(
+        d.contains(&format!("\"uri\": \"{uri}\"")) && d.contains("\"line\": 1"),
+        "{d}"
+    );
+    o.change(&uri, text);
+    let e = o.errors(&uri);
+    assert!(e.contains("nothing"), "{e}");
+    o.change(&uri, good);
+    let e = o.errors(&uri);
+    assert!(!e.is_empty() && !e.contains("nothing"), "{e}");
+    o.end();
+}
+
+/// Names that only the compiler knows were shown: the functions of a type's
+/// defaults, and what keeps the answer of a `var fn`.
+#[test]
+fn nothing_of_the_compilers_own_is_shown() {
+    let mut o = Open::start("hidden");
+    let text = "type Till {\n  cents: Int\n  city: String = \"Laval\"\n  note: String = \"\"\n\n  var fn rise(self, by: Int) -> Int {\n    self.cents += by\n    self.cents\n  }\n}\n\nfn main() {\n  var t = Till(1)\n  let c = t.rise(2)\n  print(\"{c} {t.city} {t.note}\")\n}\n";
+    let uri = o.file("main.bx", text, str::to_string);
+    for (line, character, shown, declared) in [
+        (12, 11, "Till(", 0),
+        (1, 3, "Till.cents: Int", 1),
+        (2, 3, "Till.city: String", 2),
+        (13, 13, "var fn Till.rise(self, by: Int) -> Int", 5),
+        (13, 10, "t: Till", 12),
+    ] {
+        let h = o.ask("hover", &uri, line, character);
+        assert!(h.contains(shown) && !h.contains('$'), "{line}: {h}");
+        let d = o.ask("definition", &uri, line, character);
+        assert!(d.contains(&format!("\"line\": {declared}")), "{line}: {d}");
+    }
+    let r = o.ask("completion", &uri, 14, 2);
+    assert!(r.contains("\"label\": \"c\"") && !r.contains('$'), "{r}");
+    o.end();
+}
+
+/// A test file being written got an error about a `fn main` that nobody wrote,
+/// below its end.
+#[test]
+fn an_unfinished_test_file_says_what_is_wrong() {
+    let mut o = Open::start("unfinished");
+    let uri = o.file(
+        "a_test.bx",
+        "fn test_a() {\n  assert(true)\n",
+        str::to_string,
+    );
+    let e = o.errors(&uri);
+    assert!(
+        e.contains("this `{` is never closed") && e.contains("\"line\": 0"),
+        "{e}"
+    );
+    assert!(!e.contains("fn main"), "{e}");
+    o.end();
+}
+
+/// A program and a package's file, both open, each checked in its own program:
+/// the one that found nothing took away the error that the other found, or not,
+/// by chance.
+#[test]
+fn an_error_stays_until_it_is_repaired() {
+    let good = "#[Mark]\ntype Model {\n  table: String = \"\"\n}\n\nextend #[Model] {\n  fn hi(self) -> String {\n    Self.type_name\n  }\n}\n";
+    let wrong = good.replace("Self.type_name", "Self.type_nam");
+    let main =
+        "import marky.{Model}\n\n#[Model]\ntype Order {\n  id: Int\n}\n\nfn main() {\n  print(Order(1).hi())\n}\n";
+    // By chance: several servers, each with its own order.
+    for round in 0..8 {
+        let mut o = Open::start(&format!("stays-{round}"));
+        let marky = o.dir.join("marky");
+        fs::create_dir_all(&marky).unwrap();
+        fs::write(marky.join("binx.json"), "{\"name\": \"marky\"}\n").unwrap();
+        fs::write(
+            o.dir.join("app/binx.json"),
+            "{\"name\": \"app\", \"dependencies\": {\"marky\": \"../marky\"}}\n",
+        )
+        .unwrap();
+        fs::write(marky.join("marky.bx"), good).unwrap();
+        let own = o.file("main.bx", main, str::to_string);
+        let kit = o.file("../marky/marky.bx", good, |p| p.replace("/app/../", "/"));
+        for step in 0..3 {
+            o.change(&kit, &wrong);
+            let e = o.errors(&kit);
+            assert!(e.contains("type_nam"), "round {round}, {step}: {e}");
+            o.change(&own, &format!("{main}{}", "\n".repeat(step + 1)));
+            let e = o.errors(&kit);
+            assert!(
+                e.is_empty() || e.contains("type_nam"),
+                "round {round}, {step}, again: {e}"
+            );
+            o.change(&kit, good);
+            let e = o.errors(&kit);
+            assert!(!e.is_empty() && !e.contains("type_nam"), "repaired: {e}");
+        }
+        o.end();
+    }
 }

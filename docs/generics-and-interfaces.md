@@ -261,6 +261,8 @@ interface Cache {
 
 Each cache writes `get`, and has `get_or` for free. A type that can do better writes its own `get_or`, which is then the one used.
 
+When two interfaces of a type bring a function with the same name, the type writes its own: BinX doesn't choose one for you.
+
 (`??` covers both ways of having no answer: the key isn't there, or the cache failed.)
 
 ### Functions that change the value
@@ -295,6 +297,8 @@ fn count(words: List[String]) -> Int {
 ```
 
 One that also [gives an answer](language.md#a-method-that-changes-and-answers), like `var fn next(self) -> Int?`, works the same way.
+
+A `var fn` *with* a body in the interface changes a variable of the interface's type: `var c: Counter = Simple()`, then `c.add_twice("tea")`. On a `var c = Simple()` it's refused for now.
 
 ### Types from other files
 
@@ -494,9 +498,10 @@ fn sum[T: Number](items: List[T]) -> T {
 fn group_by[T, K: Key](items: List[T], key: fn(T) -> K) -> Map[K, List[T]] {
   var out: Map[K, List[T]] = {}
   for i in items {
-    var held = out[key(i)] ?? []
+    let k = key(i)
+    var held = out[k] ?? []
     held.push(i)
-    out[key(i)] = held
+    out[k] = held
   }
   out
 }
@@ -515,7 +520,10 @@ error: `+` cannot be used with T and T
   = help: `T` can be any type here: to calculate with it, write `[T: Number]` (Int, Float, Decimal)
 ```
 
-The code of a generic function is checked once, by itself, for every type it accepts. If it compiles, it works with all of them: a mistake inside is shown to the one who wrote it, not to the one who calls it.
+The code of a generic function is checked once, by itself, for every type it accepts. If it compiles, it works with all of them: a mistake inside is shown to the one who wrote it, not to the one who calls it. Two things depend on the type that a call chooses, and are said there:
+
+- with an optional for `T`, like `Int?`, a body that compares a `T` with `==`, keeps it in a Map or gives a `T?` is refused, as an optional of an optional is everywhere;
+- `json.encode(x)` of a `T` needs a type that JSON can hold: a channel can't be written.
 
 ### Generic interfaces
 

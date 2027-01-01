@@ -78,7 +78,7 @@ pub fn fetch(url: &str, out: Option<&Path>, timeout: u32) -> Result<Vec<u8>, Str
         .arg(url)
         .stdin(Stdio::null())
         .output()
-        .map_err(|_| "downloading needs `curl`, which isn't installed".to_string())?;
+        .map_err(|_| "downloading needs `curl`, which isn't installed (`sudo apt install curl`, `apk add curl`)".to_string())?;
     if !o.status.success() {
         let why = String::from_utf8_lossy(&o.stderr)
             .trim()
@@ -174,6 +174,13 @@ pub fn self_update(args: &[String]) {
         let _ = fs::remove_file(&new);
         fail(msg)
     };
+    // Asked before the download: curl only says "failure writing output".
+    if let Err(e) = fs::write(&new, "") {
+        fail(format!(
+            "cannot write in {} ({e}): if it's a system folder, run `sudo binx self-update`",
+            exe.parent().unwrap_or(Path::new("/")).display()
+        ));
+    }
     eprintln!("downloading {bin_url}");
     fetch(&bin_url, Some(&new), 600).unwrap_or_else(|e| cleanup(e));
     let sum = fetch(&sum_url, None, 60).unwrap_or_else(|e| cleanup(e));

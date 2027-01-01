@@ -1,0 +1,29 @@
+// `min` and `max` ignore a NaN whatever its bits: on ARM a "signalling" one,
+// as a file may hold, made the answer NaN.
+import math
+
+fn lowest(xs: List[Float]) -> Float {
+  var low = 1.0 / 0.0
+  for x in xs {
+    low = low.min(x)
+  }
+  low
+}
+
+fn highest(xs: List[Float]) -> Float {
+  var high = -1.0 / 0.0
+  for x in xs {
+    high = x.max(high)
+  }
+  high
+}
+
+fn main() {
+  let nan = math.float_from_bits(0x7FF0000000000001)
+  let quiet = 0.0 / 0.0
+  print(math.float_bits(nan) == 0x7FF8000000000001, " ", math.float_bits(math.float_from_bits(-4503599627370496)) == -4503599627370496)
+  print(nan.is_nan(), " ", (2.5).min(nan), " ", nan.min(2.5), " ", (2.5).max(nan), " ", nan.max(2.5))
+  print(lowest([3.0, nan, 2.5, quiet, 7.0]), " ", highest([3.0, nan, 2.5, quiet, 7.0]))
+  print(lowest([3.0, 2.5, nan]), " ", highest([3.0, 7.0, nan]))
+  print(nan.min(quiet).is_nan())
+}

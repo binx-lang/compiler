@@ -117,8 +117,15 @@ const BIT_EXTERNS: &[(&str, &[&str], bool)] = &[
     ),
     ("_bx_math_float_bits", &["bitcast double %A to i64"], false),
     (
+        // A signalling NaN becomes the ordinary one (runtime/float.c).
         "_bx_math_float_from_bits",
-        &["bitcast i64 %A to double"],
+        &[
+            "bitcast i64 %A to double",
+            "fcmp uno double %0, %0",
+            "or i64 %A, 2251799813685248",
+            "select i1 %1, i64 %2, i64 %A",
+            "bitcast i64 %3 to double",
+        ],
         true,
     ),
 ];
@@ -3043,6 +3050,7 @@ fn module(globals: &Globals, funcs: &str) -> String {
          declare i64 @bx_dec_pack(i128, i64) nounwind\n\
          declare i128 @bx_dec_coef_of(i64) nounwind readonly\n\
          declare i64 @bx_dec_scale_of(i64) nounwind readonly\n\
+         declare i64 @bx_dec_sum_v(i128, i64, i128, i64, i64, ptr) nounwind\n\
          declare i64 @bx_dec_mul_v(i128, i64, i128, i64, ptr) nounwind\n\
          declare i64 @bx_dec_div_v(i128, i64, i128, i64, ptr) nounwind\n\
          declare i64 @bx_dec_cmp_v(i128, i64, i128, i64) nounwind readnone\n\
@@ -3095,7 +3103,7 @@ fn module(globals: &Globals, funcs: &str) -> String {
          declare double @log(double) nounwind\n\
          declare double @log10(double) nounwind\n\
          declare double @log2(double) nounwind\n\
-         declare double @pow(double, double) nounwind\n\n",
+         declare double @pow(double, double) nounwind nobuiltin\n\n",
     );
     if crate::target::x86_64() {
         out.push_str("@bx_has_fma = external global i8\n\n");
@@ -4392,8 +4400,9 @@ impl Fg<'_> {
         // between its first value (or a number it is set to) plus that many
         // times its smallest and largest change per pass.
         if !counters.is_empty() {
-            let passes = self.tmp();
-            self.ins(format!("{passes} = sub i64 {end}, {start}"));
+            // (A range can be longer than an Int holds.)
+            let (passes, fits) = self.quiet_op("ssub", end, start, "true", "true");
+            and(self, &mut ok, &fits);
             for c in &counters {
                 let (lo, lok) = self.quiet_op("smul", &passes, &c.lo.to_string(), "true", "true");
                 let (hi, hok) = self.quiet_op("smul", &passes, &c.hi.to_string(), "true", "true");
@@ -5156,18 +5165,42 @@ impl Fg<'_> {
         let (c2, s2) = self.dec_parts(rv);
         match op {
             BinOp::Add | BinOp::Sub => {
-                // As the runtime: no common scale within 38 digits, or a
-                // result of 38+ digits, is an overflow.
+                // Both within 38 digits at the common scale, and the result
+                // too: here. Else by the runtime, in 256 bits.
                 let (a, b, sc, fits) = self.dec_align(&c1, &s1, &c2, &s2);
                 let r = self.tmp();
                 let ins = if op == BinOp::Add { "add" } else { "sub" };
                 self.ins(format!("{r} = {ins} i128 {a}, {b}"));
                 let inr = self.dec_in_range(&r);
-                let (ok, bad) = (self.tmp(), self.tmp());
+                let (ok, wide) = (self.tmp(), self.tmp());
                 self.ins(format!("{ok} = and i1 {fits}, {inr}"));
-                self.ins(format!("{bad} = xor i1 {ok}, true"));
+                self.ins(format!("{wide} = xor i1 {ok}, true"));
+                // The scale is the larger one either way, so only the digits
+                // come from two places: the next operation still knows it.
+                let (sl, done) = (self.label("dsumslow"), self.label("dsumdone"));
+                let res = self.tmp();
+                let _ = writeln!(self.allocas, "  {res} = alloca i128");
+                self.ins(format!("store i128 {r}, ptr {res}"));
+                self.term(format!(
+                    "br i1 {wide}, label %{sl}, label %{done}, !prof !0"
+                ));
+                self.start(&sl);
+                let minus = (op == BinOp::Sub) as u8;
+                let (rc, cell) = self.dec_call(
+                    "bx_dec_sum_v",
+                    &format!("i128 {c1}, i64 {s1}, i128 {c2}, i64 {s2}, i64 {minus}"),
+                );
+                let bad = self.tmp();
+                self.ins(format!("{bad} = icmp eq i64 {rc}, 0"));
                 self.check(&bad, DEC_OVERFLOW, at);
-                self.dec_make(&r, &sc)
+                let x = self.tmp();
+                self.ins(format!("{x} = load i128, ptr {cell}"));
+                self.ins(format!("store i128 {x}, ptr {res}"));
+                self.br(&done);
+                self.start(&done);
+                let t = self.tmp();
+                self.ins(format!("{t} = load i128, ptr {res}"));
+                self.dec_make(&t, &sc)
             }
             BinOp::Mul => {
                 // Both under 2^63: the product is exact in 128 bits. Else,

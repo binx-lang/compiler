@@ -1,0 +1,28 @@
+// native
+// Found by a hunt: a handler that crashed left its request counted as being
+// answered. Every graceful shutdown after it waited its whole time (30 seconds,
+// usually) for an answer that nobody was going to give.
+import command
+import http
+import os
+import process
+import time
+
+fn route(req: http.Request) -> http.Response {
+  let words = req.path.split("/")
+  http.text(req.path == "/bug" ? words[7] : "fine")
+}
+
+fn visit() -> ! {
+  time.sleep(100)
+  let bug = http.timeout(2_000).get("http://127.0.0.1:23471/bug") catch _ { http.text("no answer") }
+  print("the bug: {bug.body}")
+  print("the others: {http.get("http://127.0.0.1:23471/").body}")
+  let _ = command.new("kill").args(["-TERM", "{os.pid()}"]).run()
+}
+
+fn main() -> ! {
+  spawn visit()
+  http.serve_with(23_471, route, http.Graceful(20))
+  print("it ended {process.stats().uptime_ms < 10_000 ? "at once" : "after its whole time"}")
+}

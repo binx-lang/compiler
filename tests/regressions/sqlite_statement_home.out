@@ -1,0 +1,8 @@
+1 row
+sqlite: the statement's connection was given back to its pool
+1 saved
+1 row
+sqlite: this transaction has ended: `tx`, and a statement prepared with it, are for inside it. Use the connection itself from here on [4]
+sqlite: this transaction is over, and nothing of it is saved: it was ended by hand, or SQLite undid it when a statement was stopped halfway [4]
+sqlite: this transaction is over, and nothing of it is saved: it was ended by hand, or SQLite undid it when a statement was stopped halfway [4]
+1 saved

@@ -183,6 +183,12 @@ pub fn prepare(prog: &mut Program) -> Result<(), Diag> {
             return Err(Diag::new(format!("`{}` is already the name of a type", c.name), c.span)
                 .help("each name means one thing in a file: rename the constant (constants are usually written in capitals, like `MAX_LINES`)"));
         }
+        let case = |t: &&TypeDecl| t.cases.iter().flatten().any(|x| x.name == c.name);
+        let mut here = prog.types.iter().filter(|t| t.module == c.module);
+        if let Some(t) = here.find(case) {
+            return Err(Diag::new(format!("`{}` is already a case of `{}`", c.name, t.name), c.span)
+                .help("each name means one thing in a file: rename the constant (constants are usually written in capitals, like `MAX_LINES`)"));
+        }
     }
 
     // Values: fixed when compiling.
@@ -465,6 +471,16 @@ fn elsewhere(t: &TypeExpr, from: &str, to: &str, prog: &Program) -> TypeExpr {
     }
 }
 
+/// `100 * 0.15` is a Float, as in a function: whole numbers written beside a
+/// Float or a Decimal are one too. Anything else is the checker's to report.
+fn wider(t: TypeExpr, beside: Option<TypeExpr>) -> TypeExpr {
+    let is = |t: &TypeExpr, names: &[&str]| matches!(t, TypeExpr::Named(n, _) if names.contains(&n.as_str()));
+    match beside {
+        Some(b) if is(&t, &["Int"]) && is(&b, &["Float", "Decimal"]) => b,
+        _ => t,
+    }
+}
+
 /// The type of a constant written without one, from its value.
 fn infer(
     e: &Expr,
@@ -570,13 +586,17 @@ fn infer(
                 named("Bool")
             } else {
                 let lt = infer(l, module, prog, known)?;
-                // Int with Float is the checker's to report; the left side decides here.
-                let _ = r;
-                lt
+                wider(lt, infer(r, module, prog, known).ok())
             }
         }
         ExprKind::List(items) => match items.first() {
-            Some(x) => TypeExpr::List(Box::new(infer(x, module, prog, known)?), e.span),
+            Some(x) => {
+                let mut item = infer(x, module, prog, known)?;
+                for x in &items[1..] {
+                    item = wider(item, infer(x, module, prog, known).ok());
+                }
+                TypeExpr::List(Box::new(item), e.span)
+            }
             None => return Err(write_it("an empty list")),
         },
         ExprKind::Map(entries) => match entries.first() {

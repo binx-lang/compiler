@@ -687,3 +687,29 @@ fn binx_top_looks_without_a_race() {
         let _ = fs::remove_dir_all(&d);
     }
 }
+
+/// A new project has a sandbox, and `binx test --sanitize` works in it. On Linux every
+/// test failed: the search for memory that's never given back reads the program as a
+/// debugger does, which the sandbox forbids.
+#[test]
+fn the_tests_of_a_new_project_run_with_a_sanitizer() {
+    for name in ["address", "thread", "undefined"] {
+        let d = dir(&format!("new-project-{name}"));
+        if works(&d, name) {
+            let o = binx(&d, &["new", "cli", "hi"]);
+            assert!(o.status.success(), "{}", err(&o));
+            let hi = d.join("hi");
+            assert!(fs::read_to_string(hi.join("binx.json"))
+                .unwrap()
+                .contains("\"sandbox\""));
+            let o = binx(&hi, &["test", "--sanitize", name]);
+            assert!(
+                o.status.success(),
+                "--sanitize {name}: {}{}",
+                out(&o),
+                err(&o)
+            );
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+}

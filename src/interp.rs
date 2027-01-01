@@ -2087,7 +2087,15 @@ impl Vm {
             Some(Native::Math(name)) if name.starts_with("bx_math_float") => {
                 let r = match (name.as_str(), args.first()) {
                     ("bx_math_float_bits", Some(V::Float(x))) => V::Int(x.to_bits() as i64),
-                    ("bx_math_float_from_bits", Some(V::Int(n))) => V::Float(f64::from_bits(*n as u64)),
+                    ("bx_math_float_from_bits", Some(V::Int(n))) => {
+                        // A signalling NaN becomes the ordinary one (float.c).
+                        let x = f64::from_bits(*n as u64);
+                        V::Float(if x.is_nan() {
+                            f64::from_bits(*n as u64 | 1 << 51)
+                        } else {
+                            x
+                        })
+                    }
                     ("bx_math_float32_bits", Some(V::Float(x))) => V::Int((*x as f32).to_bits() as i64),
                     ("bx_math_float32_from_bits", Some(V::Int(n))) => V::Float(f32::from_bits(*n as u32) as f64),
                     _ => unreachable!("math {name}"),
@@ -2260,7 +2268,7 @@ impl Vm {
                 Stop::Panic(msg) => {
                     let main = self.procs[pid].as_ref().is_some_and(|p| p.main);
                     self.err.push_str(&format!("panic: {}\n", msg.trim_end()));
-                    self.ended(pid, Some(msg.lines().next().unwrap_or("")), false);
+                    self.ended(pid, Some(reason_of(&msg)), false);
                     if main {
                         self.done = Some(101);
                         return Status::Done(101);
@@ -3823,7 +3831,10 @@ fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mu
         (Type::Enum(eid), V::Struct(vals)) => {
             // A case value holds its position in the enum first.
             let V::Int(tag) = vals[0] else { unreachable!() };
-            let sid = tb.enums[*eid][tag as usize];
+            // A failure by itself, `dump(NotFound("x"))`, is of a type with one
+            // case, and says 1, as in the results that have `ok` before it.
+            let cases = &tb.enums[*eid];
+            let sid = cases[(tag as usize).min(cases.len() - 1)];
             let (name, fields) = &tb.structs[sid];
             if tb.interfaces.contains(eid) {
                 return dump_fmt(&vals[1], &fields[0].1, tb, indent, compact, out);
@@ -5003,4 +5014,13 @@ fn received(case: i64, message: Option<V>) -> V {
     let mut fields = vec![V::Int(case)];
     fields.extend(message);
     V::Struct(shared(fields))
+}
+
+/// What `wait()` says of a panic: its message, which can be several lines, and
+/// the place, without the code that's shown below them (`\n  --> shop.bx:4:3`).
+fn reason_of(msg: &str) -> &str {
+    let shown = msg
+        .rmatch_indices('\n')
+        .find(|(i, _)| msg[i + 1..].trim_start_matches(' ').starts_with("--> "));
+    shown.map_or(msg, |(i, _)| &msg[..i]).trim_end()
 }

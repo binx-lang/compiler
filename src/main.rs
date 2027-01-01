@@ -194,8 +194,9 @@ fn switch() -> (&'static str, &'static str) {
 }
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn usage() -> ! {
-    eprintln!(
+/// Every command, as `binx --help` shows them.
+fn help_text() -> String {
+    format!(
         "BinX {VERSION}
 
 usage:
@@ -240,7 +241,7 @@ usage:
                                                               check, run, format and test code
   binx skills install [--project | --dir <folder>]            install the BinX skills for AI
                                                               assistants (default ~/.claude/skills)
-  binx fmt [--check] <files or folders...>                    format .bx files (--check: only
+  binx fmt [--check] [files or folders...]                    format .bx files (--check: only
                                                               show the changes, exit 1 if any)
   binx test [files or folders...] [--filter text] [options]  run the tests: every `fn test_...()`
                                                               in every *_test.bx file (default:
@@ -317,10 +318,69 @@ options for build, run and test:
                  runs code with `@unchecked` this way, and compares.
   --system-libc  Linux only: use the system's C library (libc) instead of
                  building a copy into the program. A smaller file (about
-                 170 KB instead of 820 KB), but it no longer runs on Alpine
+                 580 KB instead of 1.3 MB), but it no longer runs on Alpine
                  or in empty (`scratch`) containers. Without it, the
                  program runs on any Linux, with no C library installed."
+)
+}
+
+/// A command that can't be run as it was typed: what's wrong, and how this one
+/// is written. Nobody finds one wrong word above a page of commands.
+fn usage() -> ! {
+    let help = help_text();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cmd) = args.iter().find(|a| !a.starts_with('-')) else {
+        eprintln!("{help}");
+        exit(2);
+    };
+    let names: std::collections::BTreeSet<&str> = help
+        .lines()
+        .filter_map(|l| l.strip_prefix("  binx ")?.split_whitespace().next())
+        .collect();
+    if !names.contains(cmd.as_str()) {
+        let near = check::did_you_mean(cmd, names.iter().copied());
+        let hint = match near {
+            Some(n) => format!("did you mean `binx {n}`?"),
+            None if cmd.ends_with(".bx") => format!("to run a program: `binx run {cmd}`"),
+            None => "`binx --help` lists them all".into(),
+        };
+        eprintln!("error: there's no command `binx {cmd}`\n  help: {hint}");
+        exit(2);
+    }
+    // An option that isn't written anywhere in the help.
+    let known = |o: &str| {
+        let o = o.split('=').next().unwrap_or(o);
+        help.split(|c: char| c.is_whitespace() || "[]():,/`".contains(c))
+            .any(|w| w == o)
+    };
+    let odd = args
+        .iter()
+        .find(|a| a.starts_with("--") && a.len() > 2 && !known(a));
+    eprintln!(
+        "error: {}",
+        match odd {
+            Some(o) => format!("`binx {cmd}` has no option `{o}`"),
+            None => format!("`binx {cmd}` isn't used like this"),
+        }
     );
+    // The command's lines, each with those that go on below it.
+    let start = format!("  binx {cmd} ");
+    let mut shown = false;
+    for l in help.lines() {
+        if l.starts_with("  binx ") || !l.starts_with("   ") {
+            shown = format!("{l} ").starts_with(&start);
+        }
+        if shown {
+            eprintln!("{l}");
+        }
+    }
+    eprintln!("  (every command and option: `binx --help`)");
+    exit(2);
+}
+
+/// As `fail`, for a command typed wrong: status 2 (docs/cli.md).
+fn mistyped(msg: impl AsRef<str>) -> ! {
+    eprintln!("binx: {}", msg.as_ref());
     exit(2);
 }
 
@@ -329,8 +389,74 @@ fn fail(msg: impl AsRef<str>) -> ! {
     exit(1);
 }
 
+/// Writes a file of the user's over: whole, or not at all. `fs::write` empties it
+/// first, and when the disk is full that's how it stays. So the new text goes into a
+/// file beside it, which then takes its place.
+///
+/// Not when nothing may be made in its folder, or when the file has other names too (a
+/// hard link), which would keep the old text: then it's written where it is.
+fn replace_file(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    // Through a link, to the file it leads to.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Ok(was) = fs::metadata(&path) else {
+        return fs::write(&path, text);
+    };
+    if was.nlink() > 1 {
+        return write_over(&path, text.as_ref());
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
+    let done = fs::write(&part, &text)
+        .and_then(|()| fs::set_permissions(&part, was.permissions()))
+        .and_then(|()| {
+            // (Only the administrator can keep another owner.)
+            let _ = std::os::unix::fs::chown(&part, Some(was.uid()), Some(was.gid()));
+            fs::rename(&part, &path)
+        });
+    let Err(e) = done else { return Ok(()) };
+    let _ = fs::remove_file(&part);
+    if in_place(&e) {
+        return write_over(&path, text.as_ref());
+    }
+    Err(e)
+}
+
+/// Whether a file can only be written where it is: nothing may be made beside it, or
+/// take its place (one file of the computer's, shown in a container).
+fn in_place(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem, ResourceBusy};
+    matches!(
+        e.kind(),
+        PermissionDenied | ReadOnlyFilesystem | ResourceBusy
+    )
+}
+
+/// Writes over a file where it is. What is longer than before goes first: when there's
+/// no room for it, the file is as it was.
+fn write_over(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let f = fs::OpenOptions::new().write(true).open(path)?;
+    let was = f.metadata()?.len();
+    let same = text.len().min(was as usize);
+    if let Err(e) = f.write_all_at(&text[same..], was.min(same as u64)) {
+        let _ = f.set_len(was);
+        return Err(e);
+    }
+    f.write_all_at(&text[..same], 0)?;
+    f.set_len(text.len() as u64)
+}
+
 /// Standard-library modules, built into the compiler.
 use stdlib::STD;
+
+/// Whether what goes to `out` gets colors: a terminal that has them, and a
+/// person who didn't say no (https://no-color.org).
+fn in_color(out: &impl IsTerminal) -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    let dumb = std::env::var_os("TERM").is_some_and(|t| t == "dumb");
+    out.is_terminal() && !set("NO_COLOR") && !dumb
+}
 
 thread_local! {
     /// `binx upgrade --fix` checks your code in the edition it moves to,
@@ -341,7 +467,7 @@ thread_local! {
 
 /// A module of edition 2027 or later naming something with a reserved word.
 fn report_reserved(sm: &diag::SourceMap, uses: &[edition::Use], ed: &str) -> ! {
-    let color = std::io::stderr().is_terminal();
+    let color = in_color(&std::io::stderr());
     for u in uses {
         eprint!(
             "{}",
@@ -376,7 +502,7 @@ fn reserved_diag(u: &edition::Use, ed: &str, to: &str) -> diag::Diag {
 
 fn report(sm: &diag::SourceMap, d: diag::Diag) -> ! {
     let terminal = std::io::stderr().is_terminal();
-    eprint!("{}", sm.render(&d, terminal));
+    eprint!("{}", sm.render(&d, in_color(&std::io::stderr())));
     // For a person (not a script): where the long explanation is.
     if terminal && explain::has_entry(&d.msg) {
         eprintln!("  = more: binx explain \"{}\"", d.msg.replace('"', "\\\""));
@@ -568,7 +694,7 @@ struct Loaded {
 /// channel must have one. Each is an error pointing at the line; the build
 /// stops.
 fn enforce_rules(l: &Loaded) {
-    let color = std::io::stderr().is_terminal();
+    let color = in_color(&std::io::stderr());
     let mut errors = 0;
     {
         // Without "permissions" in binx.json, packages may use nothing.
@@ -869,7 +995,7 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -
     }
     for f in &l.prog.funcs {
         // A closure, or code made for a `map`: its function says it.
-        if f.name.contains('$') {
+        if f.method.is_none() && f.name.contains('$') {
             continue;
         }
         // A constant's or a default's hidden function is BinX's, not a
@@ -1145,7 +1271,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
     }
     if opts.release && !l.checked.debug_calls.is_empty() {
         // Debug dumps never reach a shipped program; there is no flag to allow them.
-        let color = std::io::stderr().is_terminal();
+        let color = in_color(&std::io::stderr());
         for &span in &l.checked.debug_calls {
             let name = l.sm.text(span).to_string();
             let d = diag::Diag::new(format!("`{name}` is for debugging and can't be in a build"), span).help(
@@ -1357,7 +1483,7 @@ fn compile_with(path: &Path, opts: Opts, edits: &HashMap<PathBuf, String>) -> Co
 /// in Go, a program with unused variables or imports doesn't compile) and
 /// calculations over several lines without parentheses.
 fn report_unused(l: &Loaded, path: &Path) -> ! {
-    let color = std::io::stderr().is_terminal();
+    let color = in_color(&std::io::stderr());
     for u in &l.unused {
         eprint!("{}", l.sm.render(&u.diag, color));
     }
@@ -1394,8 +1520,24 @@ fn load(path: &Path, edits: &HashMap<PathBuf, String>) -> Loaded {
         Ok(l) => l,
         Err(LoadError::Message(m)) => fail(m),
         Err(LoadError::Reserved(sm, uses, ed)) => report_reserved(&sm, &uses, ed),
-        Err(LoadError::Diag(sm, d)) => report(&sm, d),
+        Err(LoadError::Diag(sm, d)) => report(&sm, hidden_by_ours(path, d)),
     }
+}
+
+/// `shared.greeting` isn't defined, and there's a `shared.bx` beside the file:
+/// `import shared` brings the standard module, so yours is never read.
+fn hidden_by_ours(path: &Path, mut d: diag::Diag) -> diag::Diag {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let hidden = STD.iter().map(|(n, _)| *n).find(|n| {
+        let yours = dir.join(format!("{n}.bx"));
+        d.msg.contains(&format!("`{n}.")) && yours.is_file() && yours != path
+    });
+    if let Some(n) = hidden {
+        d.help = Some(format!(
+            "`import {n}` brings the standard module `{n}`, so your file {n}.bx isn't read: give it another name, like my_{n}.bx, and import that"
+        ));
+    }
+    d
 }
 
 /// The file itself, however it was reached.
@@ -1540,6 +1682,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         if edition::reserves(rules) {
             let uses = edition::reserved_uses(&toks);
             if !uses.is_empty() {
+                if let Some(d) = parser::instead(toks, next_id, &name, is_std) {
+                    return Err(LoadError::Diag(sm, d));
+                }
                 return Err(LoadError::Reserved(sm, uses, rules));
             }
         }
@@ -2188,7 +2333,9 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
                 .iter()
                 .map(|s| whole_lines(text, local(*s), ""))
                 .collect(),
-            check::Fix::DeleteImport(s) => whole_lines(text, local(*s), "import").map(|e| vec![e]),
+            check::Fix::DeleteImport(s) => {
+                whole_lines(text, import_as(text, local(*s)), "import").map(|e| vec![e])
+            }
             check::Fix::DeleteName(s, file) => {
                 let at = local(*s).0;
                 if let Some(open) = text[..at].rfind('{') {
@@ -2302,6 +2449,34 @@ fn wrap_edits(text: &str, base: usize, c: &ast::SplitCalc) -> Vec<(usize, usize,
     edits
 }
 
+/// An import's name with what it's called here: `json as j`, where the span is
+/// of either of the two.
+fn import_as(text: &str, (a, b): (usize, usize)) -> (usize, usize) {
+    let word = |s: &str| {
+        s.find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap_or(s.len())
+    };
+    let start = text[..a].rfind('\n').map_or(0, |p| p + 1);
+    if let Some(name) = text[start..a].trim_end().strip_suffix(" as") {
+        // The span is `j`'s.
+        let at = name.len()
+            - name
+                .trim_start()
+                .trim_start_matches("import")
+                .trim_start()
+                .len();
+        return (start + at, b);
+    }
+    let rest = text[b..].trim_start_matches([' ', '\t']);
+    match rest.strip_prefix("as ") {
+        Some(name) => {
+            let name = name.trim_start_matches([' ', '\t']);
+            (a, text.len() - name.len() + word(name))
+        }
+        None => (a, b),
+    }
+}
+
 /// The whole lines a statement occupies, if nothing else shares them (a
 /// trailing comment goes with the statement, unless it goes on for more lines
 /// or has code after it). `lead`: what may come
@@ -2380,7 +2555,7 @@ fn check_fix(path: &Path, yes: bool) {
             edited.insert(file, new);
         }
     }
-    let color = std::io::stdout().is_terminal();
+    let color = in_color(&std::io::stdout());
     let mut files: Vec<(&PathBuf, &String)> = edited.iter().collect();
     files.sort();
     let mut changed = Vec::new();
@@ -2401,6 +2576,13 @@ fn check_fix(path: &Path, yes: bool) {
         let w = w.display().to_string();
         left.unused
             .retain(|u| left.sm.file_line(u.diag.span.start).0 != w);
+    }
+    // What's left is what this command can't do: it doesn't say it can.
+    for u in &mut left.unused {
+        if let Some(h) = &mut u.diag.help {
+            *h = h.replace(" (`binx check --fix` can do this)", "");
+        }
+        u.fix = check::Fix::Manual;
     }
     if changed.is_empty() {
         if left.unused.is_empty() {
@@ -2429,7 +2611,7 @@ fn check_fix(path: &Path, yes: bool) {
         exit(1);
     }
     for (file, new) in &changed {
-        fs::write(file, new)
+        replace_file(file, new)
             .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
         eprintln!("fixed: {}", file.display());
     }
@@ -2480,11 +2662,17 @@ fn bx_files(paths: &[String]) -> Vec<PathBuf> {
 /// `binx fmt [--check] <files or folders>`.
 fn fmt_cmd(args: &[String]) {
     let check = args.iter().any(|a| a == "--check");
-    let paths: Vec<String> = args.iter().filter(|a| *a != "--check").cloned().collect();
-    if paths.is_empty() {
-        usage();
+    let mut paths: Vec<String> = args.iter().filter(|a| *a != "--check").cloned().collect();
+    if let Some(odd) = paths.iter().find(|p| p.starts_with("--")) {
+        fail(format!(
+            "`binx fmt` has no option `{odd}`: it takes files, folders and `--check`"
+        ));
     }
-    let color = std::io::stdout().is_terminal();
+    // This folder and those below it, as `binx test`.
+    if paths.is_empty() {
+        paths.push(".".into());
+    }
+    let color = in_color(&std::io::stdout());
     let mut differ = 0;
     let mut failed = false;
     for file in bx_files(&paths) {
@@ -2499,7 +2687,7 @@ fn fmt_cmd(args: &[String]) {
                         &d,
                         &file.display().to_string(),
                         &src,
-                        std::io::stderr().is_terminal()
+                        in_color(&std::io::stderr())
                     )
                 );
                 failed = true;
@@ -2516,7 +2704,7 @@ fn fmt_cmd(args: &[String]) {
                 textdiff::render(&file.display().to_string(), &src, &out, color)
             );
         } else {
-            fs::write(&file, &out)
+            replace_file(&file, &out)
                 .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
             eprintln!("formatted: {}", file.display());
         }
@@ -2643,7 +2831,59 @@ fn cannot_run_cc(cmd: &Command, e: &std::io::Error) -> String {
     } else {
         ""
     };
-    format!("cannot run the C compiler `{name}`{hint}: {e}")
+    let help = if e.kind() != std::io::ErrorKind::NotFound {
+        ""
+    } else if !hint.is_empty() {
+        "\n  help: CC is the name of a C compiler on this computer, like `clang`; without CC, binx uses `cc`"
+    } else if cfg!(target_os = "macos") {
+        "\n  help: binx needs it to put a program together. To install it: `xcode-select --install`"
+    } else {
+        "\n  help: binx needs it to put a program together. To install it: `sudo apt install build-essential` (Debian, Ubuntu), `sudo dnf install gcc` (Fedora), `apk add build-base` (Alpine)"
+    };
+    format!("cannot run the C compiler `{name}`{hint}: {e}{help}")
+}
+
+/// What to say when the C compiler stopped halfway: most often the computer ran out of
+/// memory or of disk, which is nobody's mistake. `dir` is where it was writing.
+fn cc_failed(what: &str, status: Option<std::process::ExitStatus>, dir: &Path) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    if no_room(dir) {
+        return format!(
+            "{what} failed: the disk is full: there's no room in {}",
+            dir.display()
+        );
+    }
+    // (A compiler that starts others says 128 + the signal, or ends with 1 after a note.)
+    if status.is_some_and(|s| s.signal() == Some(9) || s.code() == Some(137)) {
+        return format!("{what} failed: the system stopped the C compiler, which happens when the computer has no memory left\n  help: give the container or the virtual machine 1 GB, or build on a larger computer: `binx build --target` makes programs for other systems");
+    }
+    format!("{what} failed (if the lines above don't say that memory or disk ran out, this is a compiler bug; please report it)")
+}
+
+/// Whether the disk of `dir` has no room for a small file.
+fn no_room(dir: &Path) -> bool {
+    let p = dir.join(format!(".binx-room-{}", std::process::id()));
+    let full = fs::write(&p, vec![1u8; 256 * 1024]).is_err_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+        )
+    });
+    let _ = fs::remove_file(&p);
+    full
+}
+
+/// A program of ours that the system refused to start: in a folder like `/tmp` that lets
+/// no program run (hardened servers, `docker --tmpfs`), say which setting changes it.
+pub fn cannot_start(exe: &Path, e: &std::io::Error) -> String {
+    let dir = env::temp_dir();
+    if e.kind() == std::io::ErrorKind::PermissionDenied && exe.starts_with(&dir) {
+        return format!(
+            "cannot run the program: {} lets no program run\n  help: choose another folder for temporary files, like `export TMPDIR=$HOME/tmp` (make it first)",
+            dir.display()
+        );
+    }
+    format!("cannot run program: {e}")
 }
 
 pub fn cc() -> String {
@@ -2928,6 +3168,10 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     if objects(&cache).iter().all(|o| o.is_file()) {
         return objects(&cache);
     }
+    // (The first thing a new user sees: seconds without a word look like a hang.)
+    if env::var("BINX_STILL_AFTER").map_or(true, |v| v != "0") {
+        eprintln!("binx: compiling its runtime, once per version: the first build takes some seconds, the next ones are quick");
+    }
     let _w = waiting::on("compiling BinX's runtime (once per version)");
     // Compile into a fresh folder, then move it into place in one step, so
     // two builds at once never see a half-written cache.
@@ -2964,8 +3208,9 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
         }
     }
     for mut j in jobs {
-        if !j.wait().is_ok_and(|s| s.success()) {
-            fail("compiling the runtime failed (this is a compiler bug; please report it)");
+        let ended = j.wait().ok();
+        if !ended.is_some_and(|s| s.success()) {
+            fail(cc_failed("compiling the runtime", ended, &dir));
         }
     }
     if dir == fresh {
@@ -3374,12 +3619,58 @@ fn system_libc_note(bytes: &[u8]) -> String {
     }
 }
 
+/// Where `binx build` writes the program: never over its own code, and only
+/// where it can. Said before compiling, and not by the linker.
+fn check_output(out: &Path, file: &Path) {
+    if out.exists() && real(out) == real(file) {
+        fail(format!(
+            "the program would be written over its own code, `{}`: give it another name, like `binx build {} -o {}`",
+            file.display(),
+            file.display(),
+            out.with_extension("out").display()
+        ));
+    }
+    if out.extension().is_some_and(|x| x == "bx") {
+        fail(format!(
+            "`{}` is the name of a file with BinX code, and the program would be written over it: leave `.bx` out of the name after `-o`",
+            out.display()
+        ));
+    }
+    if !out.exists() {
+        // (`-o build/app` creates `build/` if needed.)
+        if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir)
+                .unwrap_or_else(|e| fail(format!("cannot create {}: {e}", dir.display())));
+        }
+        let made = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(out);
+        if let Err(e) = made {
+            fail(format!(
+                "cannot write the program to `{}`: {e}",
+                out.display()
+            ));
+        }
+        let _ = fs::remove_file(out);
+    }
+}
+
 fn link(prog: &Compiled, out: &Path) {
     if target::x86_64() && !target::linux() {
         fail("BinX builds for Intel and AMD processors on Linux only, so far (macOS on Intel is on the roadmap)");
     }
     let _w = waiting::on("compiling and linking the program");
     let dir = temp_dir();
+    // Apart, and then to its place: when that fails, the program that was there is
+    // still whole. (With its own name: on macOS its signature has it.)
+    let made = dir.join("made");
+    let made = match out.file_name() {
+        Some(name) => made.join(name),
+        None => made.join("program"),
+    };
+    fs::create_dir_all(made.parent().unwrap_or(&dir))
+        .unwrap_or_else(|e| fail(format!("cannot create {}: {e}", dir.display())));
     let asm_path = dir.join("program.s");
     let asm = if target::x86_64() {
         x86::translate(&prog.asm)
@@ -3414,17 +3705,14 @@ fn link(prog: &Compiled, out: &Path) {
                 asm.args(["-c", "-o"]).arg(&obj).arg(&asm_path);
                 match asm.status() {
                     Ok(st) if st.success() => {}
-                    Ok(_) => fail(format!(
-                        "cannot assemble the program (`{} -c` failed)",
-                        cc()
-                    )),
+                    Ok(st) => fail(cc_failed("assembling the program", Some(st), &dir)),
                     Err(e) => fail(cannot_run_cc(&asm, &e)),
                 }
                 c.arg("-Wl,--gc-sections");
-                c.arg("-o").arg(out).arg(&obj);
+                c.arg("-o").arg(&made).arg(&obj);
             } else {
                 c.args(["-Wno-override-module", "-Wl,-dead_strip"]);
-                c.arg("-o").arg(out).arg(&asm_path);
+                c.arg("-o").arg(&made).arg(&asm_path);
             }
             c
         }
@@ -3444,7 +3732,7 @@ fn link(prog: &Compiled, out: &Path) {
             let lib = k.sysroot.join("lib");
             let mut c = Command::new(&k.linker);
             c.args(["-static", "--gc-sections", "-o"])
-                .arg(out)
+                .arg(&made)
                 .arg(lib.join("crt1.o"))
                 .arg(lib.join("crti.o"))
                 .arg(&obj);
@@ -3545,10 +3833,16 @@ fn link(prog: &Compiled, out: &Path) {
             ))
         });
     let status = done.status;
-    let _ = fs::remove_dir_all(&dir);
     let said = String::from_utf8_lossy(&done.stderr);
-    if let Some(call) = native::needs_the_system(&said) {
-        let _ = fs::remove_file(out);
+    let system = native::needs_the_system(&said);
+    let full = !status.success() && disk_is_full(&dir);
+    let moved = if status.success() && system.is_none() {
+        put_program(&made, out)
+    } else {
+        Ok(())
+    };
+    let _ = fs::remove_dir_all(&dir);
+    if let Some(call) = system {
         let list: Vec<String> = natives.iter().map(|l| l.shown()).collect();
         fail(format!(
             "the C code of {} calls `{call}`, which loads parts of the system's C library while the program runs. BinX makes programs of one file on Linux, and there it can crash\n  help: do it another way in the C (the names of users are in /etc/passwd, for example); or build with `--system-libc`, for a program that needs the system's library where it runs",
@@ -3556,6 +3850,18 @@ fn link(prog: &Compiled, out: &Path) {
         ));
     }
     eprint!("{said}");
+    if full {
+        fail(format!(
+            "the disk is full: there's no room in {} to put the program together",
+            env::temp_dir().display()
+        ));
+    }
+    if let Err(e) = moved {
+        fail(format!(
+            "cannot write the program to `{}`: {e}",
+            out.display()
+        ));
+    }
     if !status.success() && !natives.is_empty() {
         let list: Vec<String> = natives.iter().map(|l| l.shown()).collect();
         fail(format!(
@@ -3564,10 +3870,43 @@ fn link(prog: &Compiled, out: &Path) {
         ));
     }
     if !status.success() {
-        fail(
-            "assembling/linking failed (this is a compiler bug; please report it with the program)",
-        );
+        fail(cc_failed(
+            "assembling/linking",
+            Some(status),
+            &env::temp_dir(),
+        ));
     }
+}
+
+/// The finished program goes to `out`, in the place of one that's there.
+fn put_program(made: &Path, out: &Path) -> std::io::Result<()> {
+    let out = fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
+    if fs::metadata(&out).is_ok_and(|m| !m.is_file()) {
+        // `-o /dev/null`
+        return fs::copy(made, &out).map(|_| ());
+    }
+    if fs::rename(made, &out).is_ok() {
+        return Ok(());
+    }
+    // On another disk.
+    let name = out.file_name().unwrap_or_default().to_string_lossy();
+    let part = out.with_file_name(format!(".{name}.{}.part", std::process::id()));
+    let done = fs::copy(made, &part).and_then(|_| fs::rename(&part, &out));
+    let Err(e) = done else { return Ok(()) };
+    let _ = fs::remove_file(&part);
+    if in_place(&e) && out.exists() {
+        return write_over(&out, &fs::read(made)?);
+    }
+    Err(e)
+}
+
+/// Whether nothing more fits beside `dir`: what a linker says then is not clear.
+fn disk_is_full(dir: &Path) -> bool {
+    let try_it = dir.join("room");
+    let full = fs::write(&try_it, vec![1; 4 << 20])
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::StorageFull);
+    let _ = fs::remove_file(&try_it);
+    full
 }
 
 /// The compiler follows the nesting of the code, one call inside another,
@@ -3640,7 +3979,8 @@ fn work() {
         "explain" => explain::run(&args[1..]),
         "repl" => repl::run(&args[1..]),
         "__update-check" => update::background_check(),
-        "--version" | "-V" => {
+        "--help" | "-h" | "help" => print!("{}\n", help_text()),
+        "--version" | "-V" | "version" => {
             println!(
                 "binx {VERSION} (edition{} {})",
                 if edition::EDITIONS.len() == 1 {
@@ -3812,7 +4152,7 @@ fn work() {
                     _ if a.starts_with("--target=") => {
                         let name = &a["--target=".len()..];
                         let t = target::Target::parse(name).unwrap_or_else(|| {
-                            fail(format!(
+                            mistyped(format!(
                                 "there is no target `{name}`: the targets are {}",
                                 target::ALL
                                     .iter()
@@ -3845,6 +4185,7 @@ fn work() {
                     inside.display()
                 ));
             }
+            check_output(&out, &file);
             // Settings that weaken safety are always shown, so a production
             // build made with them never goes unnoticed.
             let (unchecked, no_preempt) = (opts.unchecked, opts.no_preempt);
@@ -3869,11 +4210,6 @@ fn work() {
                 eprintln!(
                     "note: built with --no-preempt: a busy process is not paused to let others run"
                 );
-            }
-            // `-o build/app` creates `build/` if needed.
-            if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
-                fs::create_dir_all(dir)
-                    .unwrap_or_else(|e| fail(format!("cannot create {}: {e}", dir.display())));
             }
             if opts.emit_asm {
                 let p = out.with_extension("s");
@@ -3918,6 +4254,9 @@ fn work() {
                 rest = &rest[1..];
             }
             let file = PathBuf::from(rest.first().unwrap_or_else(|| usage()));
+            if file.to_string_lossy().starts_with('-') && !file.exists() {
+                usage();
+            }
             let prog_args = &rest[1..];
             if watching {
                 watch::run(&typed, &file, prog_args);
@@ -3987,13 +4326,9 @@ fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
         signal(SIGQUIT, leave_to_program);
         signal(SIGHUP, leave_to_program);
     }
-    let mut child = cmd
-        .spawn()
-        .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
+    let mut child = cmd.spawn().unwrap_or_else(|e| fail(cannot_start(exe, &e)));
     CHILD.store(child.id() as i32, std::sync::atomic::Ordering::SeqCst);
-    let status = child
-        .wait()
-        .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
+    let status = child.wait().unwrap_or_else(|e| fail(cannot_start(exe, &e)));
     match (status.code(), status.signal()) {
         (Some(c), _) => c,
         (None, Some(sig)) => 128 + sig,

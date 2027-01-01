@@ -170,3 +170,10 @@ import limit
 fn main() {
   print(limit.per_minute(5))
 }
+
+// case: this belongs to `math`, and constants never change
+import math
+
+fn main() {
+  math.pi += 1.0
+}

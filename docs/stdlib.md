@@ -21,7 +21,8 @@ fn main() {
     ok -> print("settings loaded")
     err(e) -> print(e.message)            // e.g. ".env line 4: expected NAME=value"
   }
-  let url = env.get("DATABASE_URL") ?? "postgres://localhost/montreal"
+  let city = env.get("CITY") ?? "Montreal"
+  print("orders for {city}")
 }
 ```
 
@@ -39,12 +40,13 @@ The `.env` format is the usual one:
 ```
 # comments start with #
 APP_NAME=Bixi Tracker
+API_KEY=                          # empty, until you fill it in
 export DB_HOST=localhost          # "export " is allowed; " #" starts a comment
-GREETING="bonjour\nmonde"         # double quotes: \n becomes a line break
+GREETING="bonjour\nmonde"         # double quotes: \n is a line break, \t a tab, \" a quote, \\ a backslash
 PASSWORD='p#ss word'              # single quotes: taken exactly as written
 ```
 
-A variable that is already set in the real environment keeps its value: the file only fills in what's missing. That way a server's settings always win over a `.env` committed by mistake.
+A quote that is never closed is a failure that names the line. A variable that is already set in the real environment keeps its value: the file only fills in what's missing. That way a server's settings always win over a `.env` committed by mistake.
 
 ### Settings checked at start: `env.settings(Config)`
 
@@ -156,7 +158,7 @@ fn main() {
 | `fs.rename(from, to) -> !` | Gives a file or folder another name, on the same disk. A file already at `to` is replaced in one step: write to another name, then rename, and nobody reads half a file |
 | `fs.sync(path) -> !` | The same as `file.sync()`, for a file by its name; for a folder, the names in it are [really on the disk](#safe-from-a-power-cut-sync) |
 | `fs.remove(path) -> !` | Removes a file or an empty folder |
-| `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched, also when another program puts a link in the way meanwhile. `/`, `.` and `..` are refused. |
+| `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched, also when another program puts a link in the way meanwhile. `/` is refused, and so is a path that ends with `.` or `..`: `uploads/{name}` with the name `..` would be the folder above. |
 | `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for. It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
 
 ### What a file is: `info`
@@ -282,7 +284,7 @@ They cover only waits for the client: a handler, and an answer it streams, take 
 When the server gets `SIGTERM` (from `kill`, Docker, Kubernetes or a system shutdown) or Ctrl+C, it finishes what it began before it ends:
 
 1. It stops accepting connections at once, so a load balancer sends new clients elsewhere.
-2. Requests already in progress run to the end, and their answers say `Connection: close`. Idle keep-alive connections are simply closed.
+2. Requests already in progress run to the end, and their answers say `Connection: close`. Idle keep-alive connections are simply closed, at once.
 3. When none are left, or after 30 seconds at most, `serve` returns, so code after it runs (close files, flush logs), and the program exits with status 0.
 
 ```
@@ -295,7 +297,7 @@ http.serve_with(8080, route, http.Graceful(5))?         // wait 5 seconds at mos
 http.serve_with(8080, route, http.Immediate)?           // stop everything at once (exit status 143, or 130 for Ctrl+C)
 ```
 
-A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second stop signal: stopping now`), so a shutdown that hangs never traps you. `SIGHUP` keeps its usual effect on a server. Docker and Kubernetes send `SIGTERM` and wait (10 and 30 seconds by default) before forcing a stop: keep your limit below theirs.
+A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second stop signal: stopping now`), so a shutdown that hangs never traps you. Two within a tenth of a second count as one, and so does a stop that `binx run` or `binx guard` passes on after the program got it too (Ctrl+C and systemd send it to both). `SIGHUP` keeps its usual effect on a server. Docker and Kubernetes send `SIGTERM` and wait (10 and 30 seconds by default) before forcing a stop: keep your limit below theirs.
 
 ### `http.Request`
 
@@ -1192,7 +1194,7 @@ let dist = 2.0 * 6371.0 * math.asin(math.sin(dlat * rad / 2).sqrt())
 | `math.pow(x, y)` | `x` raised to `y` |
 | `math.has_multiply_add()` | `Bool`: does this processor do [`x.multiply_add(y, z)`](language.md#multiplying-and-adding-in-one-step) in one instruction? |
 | `math.float_bits(x)` | The 64 bits of `x`, as IEEE 754 lays them out (sign, exponent, fraction), as an `Int`: what binary formats and protocols store. Exact for every Float, NaN and infinities included |
-| `math.float_from_bits(bits)` | The Float with those 64 bits: `math.float_from_bits(math.float_bits(x))` is `x` |
+| `math.float_from_bits(bits)` | The Float with those 64 bits: `math.float_from_bits(math.float_bits(x))` is `x`. A "signalling" NaN becomes the ordinary one |
 | `math.float32_bits(x)` | The 32 bits of `x` as a single-precision float, rounded to the nearest one (0 to 4294967295) |
 | `math.float32_from_bits(bits)` | The single-precision float with the low 32 of `bits`, as a Float |
 
@@ -1565,7 +1567,7 @@ fn main() {
 }
 ```
 
-A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal. The channel closes when the process that asked for it is stopped or crashes. When nobody listens any more, a signal ends the program again.
+A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal. The channel closes when the process that asked for it is stopped or crashes. When nobody listens any more, since that process ended and gave the channel to nobody, a signal ends the program again. To ignore the first ones, as long as a process lives, let go of the channel: `let _ = os.signals()`.
 
 A web server listens for them by itself (see [stopping](#stopping-graceful-shutdown)). To stop one server and go on with the program, stop the process that runs it:
 
@@ -1580,6 +1582,8 @@ fn main() {
   admin.stop()        // the rest of the program goes on
 }
 ```
+
+From then on it answers nobody: a request that is being answered still gets its answer, connections that wait for their next one are closed, and a stream's `alive()` says `false`.
 
 With `binx run`, everything after the file name goes to the program: `binx run report.bx input.csv --verbose`.
 
@@ -1625,6 +1629,8 @@ The program gets its three standard files and nothing else that's open here: no 
 | `.run() -> Output!` | Runs it to the end |
 | `.start() -> Running!` | Starts it, and gives it back while it runs |
 
+`run()` and `wait()` end when the program does, with all that it wrote. One that leaves another running behind it (`sh -c "server &"`) isn't waited for (after `command.LEFT_BEHIND`, 200 ms, for what may still be on its way): give the one left behind its own output, like a file, since nobody reads this one any more.
+
 **Any exit code is an `Output`**, not a failure: many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now, `Invalid` when its name, an argument, a variable or its folder has a zero byte, where the system would cut it short), or runs past its time limit.
 
 | `Output` | |
@@ -1651,7 +1657,7 @@ print(sorter.wait()?.output())     // Gatineau, Laval, Québec
 | `r.write(text)`, `r.write_bytes(b)` | Writes to its input: `Unavailable` once it doesn't read any more (just after it ends, the system may still take one write, which is then lost) |
 | `r.close_input()` | It reads the end of its input (most programs then finish) |
 | `r.running()` | Whether it still runs |
-| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid` |
+| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid`. If the process that waits is stopped or crashes, the program is stopped with it; `run` is the same |
 | `r.stop()` | SIGTERM, then SIGKILL a second later; waits until it ended |
 | `r.id()` | Its process id, as the system knows it |
 
@@ -1791,7 +1797,7 @@ A `Table[K, V]` has Int or String keys and any values. Give it to a `spawn` or s
 | `t.peek(key) -> V?` | The same, without counting as a read. |
 | `t.has(key) -> Bool` | Is it there? |
 | `t.put(key, value)` | Writes it, over the one that's there. |
-| `t.put_for(key, value, ms)` | The same, gone after `ms`. |
+| `t.put_for(key, value, ms)` | The same, gone after `ms`. With 0 it's gone already, and so is the one that was there. |
 | `t.put_with(key, value, life)` | The same, with a `shared.Life(ms: 60_000, idle: 5_000)`: gone after a minute, or when nobody has read it for 5 seconds. |
 | `t.add(key, value) -> Bool` | Writes it only if there's none. Of several processes that try at once, one gets `true`. |
 | `t.update(key, change) -> V?` | Writes what `change(value)` gives, and gives it. `change` gets `none` when there's no value, and takes the entry out by giving `none`. No other process's change is lost: `change` may be asked again. The entry then has no end. |
@@ -2103,7 +2109,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
 | `time.parse_unix(seconds)` / `time.parse_unix_ms(ms)` | The same for a number from outside (a request, a file, a table): fails with `Invalid` when no time can hold it, where `from_unix` stops the program |
 | `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`, `1850-01-01T00:00:00-05:17:32`. The offset is kept (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
-| `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970. Outside the range above: `Invalid` |
+| `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Read as UTC, or at the offset that `Z` or `ZZ` reads. Missing parts are the start of 1970. Outside the range above: `Invalid` |
 
 **Reading a Time**
 
@@ -2169,6 +2175,8 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `dddd` / `ddd` | Thursday / Thu | `SSS` / `SSSSSS` / `SSSSSSSSS` | milliseconds / microseconds / nanoseconds |
 | `Z` / `ZZ` | `-05:00` / `-0500` | `z` | `EST`, the zone's abbreviation |
 | `[text]` | `text`, as written | | |
+
+When reading, `Z` and `ZZ` also take the letter `Z` for UTC, `hh` and `h` go from 1 to 12, and `z` is refused: letters like `EST` name several zones.
 
 Anything else is copied. Put words in brackets so their letters aren't read as tokens: `"D MMMM [at] HH:mm"` gives `17 December at 14:30`. (The tokens are those of Moment.js and Day.js.)
 

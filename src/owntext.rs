@@ -210,7 +210,12 @@ impl Own<'_> {
         let mut b = Body::new(self, f, kind);
         b.settle(&f.body);
         let answer = b.block(&f.body) | b.given;
-        let itself = b.vars.get(&("self".to_string(), 0)).copied().unwrap_or(0);
+        let mut itself = b.vars.get(&("self".to_string(), 0)).copied().unwrap_or(0);
+        // A `var fn` without an answer gives its changed value, which an
+        // interface's writes with `return` (interfaces.rs, `choose`).
+        if f.method.as_ref().is_some_and(|m| m.var && !m.answers) {
+            itself |= b.given;
+        }
         Does { answer, itself }
     }
 }
@@ -361,7 +366,15 @@ impl<'a, 'b> Body<'a, 'b> {
                             _ => 0,
                         }
                     }
-                    ForIter::List(l) => self.expr(l),
+                    ForIter::List(l) => {
+                        let from = self.expr(l);
+                        // `for name in names`, a channel: each one is a
+                        // message from another process, as `receive()` gives.
+                        match self.own.checked.types[l.id] {
+                            Type::Chan(_) => OUTSIDE,
+                            _ => from,
+                        }
+                    }
                 };
                 self.declare(var, *var_span, from);
                 self.block(body);

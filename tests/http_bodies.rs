@@ -268,3 +268,212 @@ fn main() -> ! {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A server on a free port, built in `dir`, and the first connection to it.
+fn started(dir: &std::path::Path, source: &str) -> (Kill, u16) {
+    std::fs::create_dir_all(dir).unwrap();
+    // (Each test its own hundred: they run at the same time.)
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(26000);
+    let from = NEXT.fetch_add(100, std::sync::atomic::Ordering::Relaxed);
+    let port = (from..32000)
+        .find(|p| TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .unwrap();
+    std::fs::write(
+        dir.join("main.bx"),
+        source.replace("PORT", &port.to_string()),
+    )
+    .unwrap();
+    let st = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "main.bx", "-o", "main"])
+        .current_dir(dir)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let server = Command::new(dir.join("main"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let server = Kill(server);
+    let began = Instant::now();
+    while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(began.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (server, port)
+}
+
+/// How long the processor worked for a program so far, in seconds.
+fn worked(pid: u32) -> f64 {
+    if cfg!(target_os = "linux") {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let rest: Vec<&str> = stat.rsplit_once(") ").unwrap().1.split(' ').collect();
+        return (rest[11].parse::<f64>().unwrap() + rest[12].parse::<f64>().unwrap()) / 100.0;
+    }
+    let o = Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    text.split(':')
+        .fold(0.0, |t, part| t * 60.0 + part.parse::<f64>().unwrap())
+}
+
+/// An upload comes in small pieces, and each was added to a copy of all that was
+/// here: 8 MB took seconds of a core, and a few ordinary ones at once all of them.
+#[test]
+fn a_big_upload_in_small_pieces_costs_little() {
+    let dir = std::env::temp_dir().join(format!("binx-http-pieces-{}", std::process::id()));
+    let names = r#"  if req.path == "/file" {
+    let up = req.file("f") ?? panic("no file")
+    return http.text("[{up.name}] {up.data.len()}")
+  }
+  http.text("{req.path} [{req.body}]")"#;
+    let (server, port) = started(
+        &dir,
+        &SERVER.replace("  http.text(\"{req.path} [{req.body}]\")", names),
+    );
+
+    // `café.jpg` from a program that doesn't write UTF-8: the file was dropped.
+    let form = b"--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"caf\xe9.jpg\"\r\n\r\nlaval\r\n--B--\r\n";
+    let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        c,
+        "POST /file HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: {}\r\n\r\n",
+        form.len()
+    )
+    .unwrap();
+    c.write_all(form).unwrap();
+    let mut said = String::new();
+    c.read_to_string(&mut said).unwrap();
+    assert!(said.ends_with("[caf\u{fffd}.jpg] 5"), "{said}");
+
+    const SIZE: usize = 12_000_000;
+    let piece = vec![b'z'; 1400];
+    for chunked in [false, true] {
+        let before = worked(server.0.id());
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_nodelay(true).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        let how = match chunked {
+            true => "Transfer-Encoding: chunked".to_string(),
+            false => format!("Content-Length: {SIZE}"),
+        };
+        write!(
+            c,
+            "POST /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{how}\r\n\r\n"
+        )
+        .unwrap();
+        // One chunk of the whole size too: what came of it was copied as often.
+        if chunked {
+            write!(c, "{SIZE:x}\r\n").unwrap();
+        }
+        let mut left = SIZE;
+        while left > 0 {
+            let n = left.min(piece.len());
+            c.write_all(&piece[..n]).unwrap();
+            left -= n;
+            // As from a network: each piece by itself.
+            let now = Instant::now();
+            while now.elapsed() < Duration::from_micros(60) {
+                std::hint::spin_loop();
+            }
+        }
+        if chunked {
+            c.write_all(b"\r\n0\r\n\r\n").unwrap();
+        }
+        let mut said = String::new();
+        c.read_to_string(&mut said).unwrap();
+        assert!(said.ends_with(&format!("/up {SIZE} bytes")), "{said}");
+        let cost = worked(server.0.id()) - before;
+        assert!(
+            cost < 1.0,
+            "chunked {chunked}: {cost} seconds of work for 12 MB"
+        );
+    }
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// At a shutdown, connections between two requests close at once, and nobody's
+/// request is answered once `serve` has returned: what answers it may be closed.
+#[test]
+fn a_shutdown_closes_who_only_waits() {
+    let dir = std::env::temp_dir().join(format!("binx-http-waits-{}", std::process::id()));
+    let (mut server, port) = started(
+        &dir,
+        r#"import http
+import time
+
+fn route(req: http.Request) -> http.Response {
+  if req.path == "/slow" {
+    time.sleep(1_500)
+  }
+  http.text("answer {req.path}")
+}
+
+fn main() -> ! {
+  http.serve(PORT, route)
+  print("returned")
+  time.sleep(2_000)
+}
+"#,
+    );
+    let connect = || {
+        let c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c
+    };
+    let mut buf = [0; 999];
+    // One that has had an answer, one whose request isn't whole, and one that
+    // waits for a slow answer.
+    let mut idle = connect();
+    idle.write_all(b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    let n = idle.read(&mut buf).unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).ends_with("answer /a"));
+    let mut half = connect();
+    half.write_all(b"GET /b HTTP/1.1\r\nHo").unwrap();
+    let mut slow = connect();
+    slow.write_all(b"GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let began = Instant::now();
+    let st = Command::new("kill")
+        .arg(server.0.id().to_string())
+        .status()
+        .unwrap();
+    assert!(st.success());
+
+    assert_eq!(idle.read(&mut buf).unwrap(), 0, "the idle one stays open");
+    assert!(
+        began.elapsed() < Duration::from_millis(1_000),
+        "the idle one closed only after {:?}",
+        began.elapsed()
+    );
+    let mut said = String::new();
+    slow.read_to_string(&mut said).unwrap();
+    assert!(
+        said.ends_with("answer /slow") && said.contains("Connection: close"),
+        "{said}"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = half.write_all(b"st: x\r\n\r\n");
+    let n = half.read(&mut buf).unwrap_or(0);
+    let said = String::from_utf8_lossy(&buf[..n]);
+    assert!(
+        n == 0 || said.starts_with("HTTP/1.1 408"),
+        "answered after the end: {said}"
+    );
+    assert!(server.0.wait().unwrap().success());
+    let mut out = String::new();
+    server
+        .0
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert_eq!(out, "returned\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

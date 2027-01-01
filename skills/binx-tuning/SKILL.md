@@ -117,7 +117,7 @@ fn main() {
 
 ## Deploying
 
-- `binx build` gives one self-contained file. On Linux it includes the C library (static, about 820 KB for a web server; runs on Alpine and `scratch`). `--system-libc` makes it smaller (about 170 KB) and gets the system's security updates, but it won't start where glibc is missing.
+- `binx build` gives one self-contained file. On Linux it includes the C library (static, about 1.3 MB for a web server; runs on Alpine and `scratch`). `--system-libc` makes it smaller (about 580 KB) and gets the system's security updates, but it won't start where glibc is missing.
 - `BINX_WORKERS=n` sets the number of worker threads (default: one per core).
 
 ## How to tune, step by step

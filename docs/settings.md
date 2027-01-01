@@ -87,7 +87,9 @@ Three rules hold for all of them:
 | `behaviour` | What happens when the program does something `binx.behaviour` doesn't list (a file next to `binx.json`, written by `binx test --record`) | `"warn"`, `"refuse"` (it fails), `"off"` | `"warn"`; without the file, nothing | [The behaviour list](security-guide.md#9-hold-it-to-what-it-does) |
 | `permissions` | What each package may reach: the network, files, environment variables, other programs, C code. A package reaching more, or one the list doesn't name, is a build error at its `import` line | `{"postgres": ["network"], "money": []}`; kinds `"network"`, `"files"`, `"environment"`, `"programs"`, `"c"` | none: packages may reach nothing (`binx add` and `binx allow` write the list, `binx check --permissions` shows what each uses) | [Permissions](packages.md#permissions-what-a-package-can-reach) |
 
-Sizes are written as text: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
+Sizes are written as text with their unit: `"512 KB"`, `"256 MB"`, `"2 GB"` (also `B`, `K`, `M`, `G`, with or without a space, in any case).
+
+A name that BinX doesn't know stops the build, so that `"sanbox"` never leaves a program without its sandbox. These say something to a reader only, and BinX skips them: `"//"` (a note of your own), `$schema`, `authors`, `description`, `documentation`, `homepage`, `keywords`, `license`, `private`, `repository` and `version`.
 
 ### Profiles
 
@@ -225,6 +227,7 @@ For a compiled program, where it runs:
 
 | Variable | What it sets |
 |---|---|
+| `NO_COLOR=1` | No colors in what `binx` says (with any value but an empty one). `TERM=dumb`, a terminal that has none, does the same |
 | `BINX_WORKERS=N` | Worker threads that run processes (1 to 256; default: `"cores"` in `binx.json`, else one per CPU core) |
 | `BINX_SEED=N` | Run with processes in an order chosen by the seed, on a virtual clock and a simulated network, to replay a race ([details](testing.md#races---seeds-and---seed)) |
 | `BINX_FAULTS=list` | With `BINX_SEED`: the faults the simulated network injects (`all`, `none`, or `split,reset:10`) ([details](network-faults.md#the-faults)) |

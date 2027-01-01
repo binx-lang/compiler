@@ -1,0 +1,53 @@
+// native
+// Found by a hunt: processes that share a memory limit, and the biggest of them
+// ends. The next one over the limit should be the one that holds the most; it was
+// whichever had just run, however small.
+import process
+import time
+
+fn hold(mb: Int, ready: Channel[Bool], go: Channel[Bool]) {
+  let data: List[Int] = List.filled(mb * 131_072, 1)
+  ready.send(true)
+  let _ = go.receive()
+  if data.len() == 0 {
+    print("never")
+  }
+}
+
+fn group(said: Channel[String]) {
+  process.share_memory("64 MB")
+  let ready: Channel[Bool] = channel()
+  let go: Channel[Bool] = channel()
+  let leave: Channel[Bool] = channel()
+
+  let big = spawn hold(24, ready, go)
+  let _ = ready.receive()
+  let job = spawn hold(30, ready, leave)  // holds more for a moment, and ends
+  let _ = ready.receive()
+  leave.close()
+  let _ = job.wait()
+
+  var small: List[Process] = []
+  for _ in 0..12 {
+    small.push(spawn hold(4, ready, go))
+    let _ = ready.receive_within(300)
+  }
+  time.sleep(200)
+  said.send(big.ended() ? "the big one was stopped" : "the big one still runs")
+  var stopped = 0
+  for p in small {
+    if p.ended() {
+      stopped += 1
+    }
+  }
+  said.send("{stopped} small ones were")
+  said.close()
+}
+
+fn main() {
+  let said: Channel[String] = channel()
+  spawn group(said)
+  for s in said {
+    print(s)
+  }
+}

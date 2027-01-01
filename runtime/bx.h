@@ -337,6 +337,8 @@ void bx_panic_msg(const char *msg);
 void bx_cov_init(void);
 _Noreturn void bx_fatal(const char *msg);
 void bx_io_restore(void); // io.c: the terminal as it was, before the program ends
+void bx_out(int to, const char *p, size_t n); // runtime.c: to the output, or the error output
+extern _Atomic int bx_out_lost; // some of it was lost: the program doesn't end with 0
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where);
 // Whose words bx_crash's `msg` are, for binx top, which shows no data: the
 // runtime's, with values in them; text written in the program; or text the
@@ -363,6 +365,8 @@ int bx_fd_given_up(int64_t fd);
 void bx_fd_moved(int64_t fd);
 void bx_fd_took(int64_t fd, int64_t n);
 int64_t bx_machine_memory(void);                 // doors.c
+extern void (*_Atomic bx_on_crash)(uint64_t serial); // sched.c
+int bx_act_may(void);                            // acts.c
 int64_t bx_http_most(int64_t what, int64_t set); // sched.c
 void bx_fd_took_all(int64_t fd);
 void bx_fd_greets(int64_t fd, int over);
@@ -371,6 +375,8 @@ void bx_fd_greets(int64_t fd, int over);
 extern bx_lock_t bx_env_lock;
 char *bx_env_copy(const char *name); // its value (the caller frees it), or NULL
 void bx_fd_own(int64_t fd);
+void bx_fd_pin(int64_t h, int64_t noted);
+void bx_http_busy_lost(void); // signal.c
 int64_t bx_fd_opened(int64_t h);
 int bx_fd_forgotten(int64_t fd, uint64_t p);
 // Set in the owner of a new connection until a process reads or writes it.
@@ -408,7 +414,11 @@ typedef struct BxProc {
     uint8_t runs_on : 1;
     // The function's result, on exit: 0, nothing to do; 1, a reference to
     // release; 2, one that may be a failure (then the process crashed).
-    uint8_t ret_ref : 7;
+    uint8_t ret_ref : 6;
+    // It answers a request that http.serve counts (bx_http_busy).
+    uint8_t http_busy : 1;
+    // It began a transaction on a database (sqlite.c): bx_on_crash is for its end too.
+    uint8_t undoes : 1;
     // Why its last read from a connection gave nothing: 1 when the
     // connection broke, 0 when the other side ended it (bx_io_broken).
     uint8_t io_broken : 1;
@@ -509,6 +519,8 @@ void *bx_give(void *o, int depth, int64_t *size);
 void bx_map_give(void *o, int depth, int64_t *size);
 int64_t bx_turn_used(void);         // so far in this turn
 void bx_turn_move(int64_t n);       // n bytes stop counting for this turn (a message sent)
+void bx_turn_take(int64_t n);       // n bytes begin to (one received), and may be too many
+void bx_cov_save(void);             // what `binx test --coverage` counted, to its file
 
 // One per OS thread running processes. Compiled code keeps a pointer to the
 // current worker in x28 and reads the first fields at fixed offsets.

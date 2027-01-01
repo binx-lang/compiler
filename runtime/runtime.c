@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <signal.h>
@@ -266,6 +267,15 @@ int64_t bx_turn_used(void) {
 void bx_turn_move(int64_t n) {
     SmallCache *k = cache_get();
     if (k) k->start += n;
+}
+
+// `n` bytes that came in a message count from now on, and may be too many: only
+// new memory is looked at as it's made (grew). No lock may be held.
+void bx_turn_take(int64_t n) {
+    SmallCache *k = cache_get();
+    if (!k) return;
+    k->start -= n;
+    if (__builtin_expect(k->bytes - k->start > k->budget, 0)) over_budget(k);
 }
 
 // The slow path: set up the arena, or give this thread a new span.
@@ -1041,6 +1051,21 @@ void *bx_list_new(int64_t kind, int64_t n) {
     return l;
 }
 
+/*
+  A size that the program was asked for (`"-".repeat(n)`, `List.filled(n, 0)`),
+  before the memory is: with more than this computer has, only the process that
+  asked stops. Out of memory in the allocator ends the whole program, and one
+  number from a visitor mustn't.
+*/
+void bx_size_fits(int64_t bytes, const char *what) {
+    if (bytes < 1 << 26) return;
+    int64_t has = bx_machine_memory();
+    if (has <= 0 || bytes <= has) return;
+    char msg[200];
+    snprintf(msg, sizeof msg, "%s would take %lld MB, more than all the memory of this computer (%lld MB)", what, (long long)(bytes >> 20), (long long)(has >> 20));
+    bx_panic_msg(msg);
+}
+
 // `List.filled(n, v)`: `n` copies of `v` in one allocation, filled in one
 // go (memset for Bools and Bytes). Takes the caller's reference to `v`; a list of
 // references holds one per item.
@@ -1056,6 +1081,11 @@ void *bx_list_filled(int64_t n, int64_t v, int64_t kind) {
         char msg[160];
         snprintf(msg, sizeof msg, "List.filled can't make a list of %lld items: no computer has that much memory", (long long)n);
         bx_panic_msg(msg);
+    }
+    int64_t each = kind == LIST_BYTES ? 1 : 8;
+    if (n * each > 1 << 26 && bx_machine_memory() > 0 && n * each > bx_machine_memory()) {
+        if (kind == LIST_REFS) bx_release((void *)v);
+        bx_size_fits(n * each, "this list");
     }
     BxList *l = bx_list_new(kind, n);
     if (kind == LIST_BYTES) {
@@ -1552,6 +1582,7 @@ BxStr *bx_str_replace(const BxStr *s, const BxStr *from, const BxStr *to) {
 BxStr *bx_str_repeat(const BxStr *s, int64_t n) {
     int64_t total = 0;
     if (n > 0 && s->len && __builtin_mul_overflow(s->len, n, &total)) bx_panic_msg("this text would be too long");
+    bx_size_fits(total, "this text");
     BxStr *r = bx_str_alloc(total);
     if (s->len == 1) memset(r->data, s->data[0], (size_t)total);
     else for (int64_t at = 0; at < total; at += s->len) memcpy(r->data + at, s->data, (size_t)s->len);
@@ -1571,6 +1602,7 @@ static BxStr *pad(const BxStr *s, int64_t width, const BxStr *fill, int left) {
     }
     if (__builtin_mul_overflow(whole, fill->len, &bytes) || __builtin_add_overflow(bytes, part + s->len, &total))
         bx_panic_msg("this text would be too long");
+    bx_size_fits(total, "this text");
     BxStr *r = bx_str_alloc(total);
     char *p = r->data + (left ? 0 : s->len);
     memcpy(left ? r->data + total - s->len : r->data, s->data, (size_t)s->len);
@@ -2262,6 +2294,54 @@ void bx_net_close(int64_t h) {
 
 // ---------------------------------------------------------------- printing
 
+/*
+  Writes to the output (1) or the error output (2).
+
+  Nobody reads the output any more (`program | head -1`): the program ends, as any
+  other does. (The signal for that is off, see main: it would also end a program for
+  a file or a socket that closed.) The disk is full: it's said once, the program goes
+  on, since a server shouldn't end because of its log, and its exit status isn't 0.
+*/
+_Atomic int bx_out_lost;
+
+static void out_lost(int why) {
+    if (why == EPIPE) {
+        bx_io_restore();
+        bx_cov_flush();
+        signal(SIGPIPE, SIG_DFL);
+        sigset_t it;
+        sigemptyset(&it);
+        sigaddset(&it, SIGPIPE);
+        pthread_sigmask(SIG_UNBLOCK, &it, NULL);
+        raise(SIGPIPE);
+        _exit(128 + SIGPIPE);
+    }
+    // Started without an output, or its terminal is gone: nobody misses it.
+    if (why == EBADF || (why == EIO && isatty(1))) return;
+    if (!atomic_exchange(&bx_out_lost, 1)) fprintf(stderr, "binx: can't print: %s. What the program prints is lost\n", strerror(why));
+}
+
+void bx_out(int to, const char *p, size_t n) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; // a line stays whole
+    pthread_mutex_lock(&lock);
+    fflush(stdout); // what a package's C printed before
+    int why = 0;
+    while (n && !why) {
+        ssize_t w = write(to, p, n);
+        if (w >= 0) {
+            p += w;
+            n -= (size_t)w;
+        } else if (errno == EAGAIN) { // somebody who shares it made it not wait
+            struct pollfd room = {to, POLLOUT, 0};
+            poll(&room, 1, -1);
+        } else if (errno != EINTR) {
+            why = errno;
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    if (why && to == 1) out_lost(why);
+}
+
 // A print statement builds its line in a per-thread buffer and writes it
 // with one call at the end, so lines from different processes never mix.
 // (Compiled code evaluates every argument before printing any of them, so
@@ -2306,7 +2386,7 @@ void bx_print_str(const BxStr *s) { line_add(s->data, (size_t)s->len); }
 
 void bx_print_newline(void) {
     line_add("\n", 1);
-    fwrite(line_buf, 1, line_len, stdout);
+    bx_out(1, line_buf, line_len);
     line_len = 0;
     if (line_cap > 65536) { // don't keep a huge buffer around
         free(line_buf);
@@ -2786,6 +2866,11 @@ static void cov_share(void) {
     if (fd < 0) return;
     if (ftruncate(fd, (off_t)size) == 0) mmap(bx_cov, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0);
     close(fd);
+}
+
+// `_exit` (os.exit) runs nothing of what atexit was given.
+void bx_cov_save(void) {
+    if (cov_path && *cov_path && bx_cov_len > 0) cov_dump();
 }
 
 void bx_cov_init(void) {

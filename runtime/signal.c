@@ -30,6 +30,7 @@ void bx_fd_quiet(int64_t fd);
 void bx_fd_stop(int64_t fd);
 void bx_fd_kick(int64_t fd);
 int64_t bx_fd_hold(int64_t h);
+void bx_net_close(int64_t h);
 void bx_fd_let(void);
 
 // tests/stop_sockets.rs builds the runtime with this, to make a moment that is
@@ -61,6 +62,9 @@ typedef struct {
 static Listener listener[MAX_LISTENERS];
 static _Atomic int listeners; // places used so far; the handler looks at these
 static _Atomic int stops;     // SIGINT/SIGTERM received so far
+static _Atomic int first_by;  // who sent the first of those: 1 our parent, 2 another
+static _Atomic int64_t first_ms;
+static _Atomic int passed_on; // that one came a second time already
 static pthread_mutex_t sig_lock = PTHREAD_MUTEX_INITIALIZER;
 static int installed; // signals with our handler (bits)
 
@@ -80,9 +84,44 @@ static int tell(int fd, int signo) {
     return 0;
 }
 
-static void on_signal(int signo) {
+/*
+  A stop that goes to a whole group of programs (Ctrl+C, systemd, `timeout`) reaches this
+  one and the `binx run` or `binx guard` that started it, which passes it on: one stop,
+  that comes twice. The second counted as "at once", and visitors were cut off. So one
+  from our parent and one from somebody else, within a second, are the same; and so are
+  any two within a tenth of it (`timeout` sends two), faster than a person asks again.
+*/
+static int same_stop(const siginfo_t *from) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    int64_t ms = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+    int by = from && from->si_pid > 0 && from->si_pid == getppid() ? 1 : 2, none = 0;
+    if (atomic_compare_exchange_strong(&first_by, &none, by)) {
+        atomic_store(&first_ms, ms);
+        return 0;
+    }
+    int64_t since = ms - atomic_load(&first_ms);
+    return since < 100 || (none != by && since < 1000 && !atomic_exchange(&passed_on, 1));
+}
+
+// Ends the program as the signal does to any. The system lets process 1, a container's
+// first, ignore what it has no handler for, so that one ends by itself.
+static void end_by(int signo) {
+    bx_io_restore();
+    bx_cov_flush();
+    if (getpid() == 1) _exit(128 + signo);
+    signal(signo, SIG_DFL);
+    kill(getpid(), signo);
+}
+
+static void on_signal(int signo, siginfo_t *from, void *context) {
+    (void)context;
     int saved = errno;
     int bit = sig_bit(signo);
+    if (bit != SIG_HUP && same_stop(from)) {
+        errno = saved;
+        return;
+    }
     if (bit != SIG_HUP && atomic_fetch_add(&stops, 1) >= 1) {
         static const char msg[] = "\nbinx: second stop signal: stopping now\n";
         ssize_t w = write(2, msg, sizeof msg - 1);
@@ -97,10 +136,7 @@ static void on_signal(int signo) {
             heard |= tell(atomic_load(&listener[i].fd), signo);
     if (!heard) {
         // Everybody who listened has ended: what it does to any program.
-        bx_io_restore();
-        bx_cov_flush();
-        signal(signo, SIG_DFL);
-        raise(signo);
+        end_by(signo);
     }
     errno = saved;
 }
@@ -152,8 +188,8 @@ int64_t bx_os_sig_listen(int64_t mask) {
         if ((mask & bit) && !(installed & bit)) {
             struct sigaction sa;
             memset(&sa, 0, sizeof sa);
-            sa.sa_handler = on_signal;
-            sa.sa_flags = SA_RESTART | SA_ONSTACK; // see bx_alt_stack
+            sa.sa_sigaction = on_signal;
+            sa.sa_flags = SA_RESTART | SA_ONSTACK | SA_SIGINFO; // see bx_alt_stack
             sigemptyset(&sa.sa_mask);
             sigaddset(&sa.sa_mask, SIGPIPE); // see tell
             sigaction(SIGS[i], &sa, NULL);
@@ -162,6 +198,16 @@ int64_t bx_os_sig_listen(int64_t mask) {
     }
     pthread_mutex_unlock(&sig_lock);
     return h;
+}
+
+// A signal came to the listener `h`, and nobody holds its channel any more: it's as if
+// it had never listened. When nobody else does, the signal ends the program.
+void bx_os_sig_unheard(int64_t h, int64_t signo) {
+    int bit = sig_bit((int)signo);
+    bx_net_close(h);
+    for (int i = 0; i < atomic_load(&listeners); i++)
+        if ((atomic_load(&listener[i].mask) & bit) && bx_fd_of(atomic_load(&listener[i].reader)) >= 0) return;
+    end_by((int)signo);
 }
 
 // The next signal's number from a listener's pipe; -1 when the caller must
@@ -194,7 +240,15 @@ int64_t bx_os_sig_next(int64_t h) {
 static _Atomic int64_t http_busy;
 static _Atomic int http_draining;
 
-void bx_http_busy(int64_t delta) { atomic_fetch_add(&http_busy, delta); }
+// The process that runs begins to answer a request (1), or is done (-1).
+void bx_http_busy(int64_t delta) {
+    atomic_fetch_add(&http_busy, delta);
+    bx_current()->http_busy = delta > 0;
+}
+
+// One crashed, or was stopped, before its answer: no shutdown waits for it.
+void bx_http_busy_lost(void) { atomic_fetch_sub(&http_busy, 1); }
+
 int64_t bx_http_busy_count(void) { return atomic_load(&http_busy); }
 int64_t bx_http_draining(void) { return atomic_load(&http_draining); }
 
@@ -219,6 +273,30 @@ static void *watch_parent(void *arg) {
     return NULL;
 }
 #endif
+
+#ifdef __linux__
+static void end_first(int signo) {
+    end_by(signo);
+}
+#endif
+
+// A container's first program (process 1) is asked to stop like any other, but the
+// system lets it ignore that as long as it has no handler: `docker stop` waited ten
+// seconds, and killed it. So it has one. (os.signals puts its own in that place.)
+void bx_first_process(void) {
+#ifdef __linux__
+    if (getpid() != 1) return;
+    static const int SIGS[3] = {SIGHUP, SIGINT, SIGTERM};
+    for (int i = 0; i < 3; i++) {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof sa);
+        sa.sa_handler = end_first;
+        sa.sa_flags = SA_ONSTACK;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGS[i], &sa, NULL);
+    }
+#endif
+}
 
 // A program that `binx run` or `binx test` started ends when binx does, even
 // by `kill -9` (src/child.rs). Linux does it by itself; on macOS binx says who

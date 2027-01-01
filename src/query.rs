@@ -69,11 +69,11 @@ pub fn check(
     })
 }
 
-/// The names of the tables that some SQL creates: a program may make its own.
-pub fn creates(text: &str) -> Vec<String> {
+/// The tables that some SQL creates: a program may make its own.
+pub fn creates(text: &str) -> Vec<(String, crate::schema::Table)> {
     let files = [("".to_string(), text.to_string())];
     let made = Schema::from_files(&files, "");
-    made.tables.into_keys().collect()
+    made.tables.into_iter().collect()
 }
 
 /// The closest of `names` to what was written.
@@ -2198,10 +2198,11 @@ mod tests {
 
     #[test]
     fn tables_a_program_makes() {
+        let names = |sql: &str| -> Vec<String> { creates(sql).into_iter().map(|t| t.0).collect() };
         assert_eq!(
-            creates("create temp table t (id int); create table if not exists u (id int)"),
+            names("create temp table t (id int); create table if not exists u (id int)"),
             ["t", "u"]
         );
-        assert_eq!(creates("select 1"), [""; 0]);
+        assert_eq!(names("select 1"), [""; 0]);
     }
 }

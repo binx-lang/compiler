@@ -834,7 +834,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 
 **Float literals** have a point with digits on both sides, an exponent, or both: `1.0`, `0.5`, `2e9`, `6.02e23`, `1.5e-7`, `1_000.25`. `1.` and `.5` aren't numbers, and `x.5` is an error (a name must follow `.`).
 
-**Arithmetic** is IEEE 754, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. `%` works only on `Int`.
+**Arithmetic** is IEEE 754, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. (The one bit left open is the sign of a `NaN` that a calculation gave, which only `math.float_bits` shows.) `%` works only on `Int`.
 
 **Printing** writes the shortest text that reads back as the same number: `0.1`, `2.5`, `1.0`, `0.30000000000000004`. Very large and very small numbers switch to scientific notation (`1e16`, `1.5e-7`). For a fixed number of decimals, use `x.fixed(2)`.
 
@@ -846,7 +846,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 | `x.floor()` / `x.ceil()` / `x.trunc()` | `Float`: down, up, toward zero | `(-7.5).floor()` is `-8.0` |
 | `x.abs()` | `Float` | |
 | `x.sqrt()` | `Float`; `NaN` for negative numbers | |
-| `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored | |
+| `x.min(y)` / `x.max(y)` | `Float`; a `NaN` argument is ignored. Of `0.0` and `-0.0`, which are equal, either may come | |
 | `x.multiply_add(y, z)` | `Float`: `x * y + z`, rounded once at the end instead of twice. See [below](#multiplying-and-adding-in-one-step) | `0.1.multiply_add(10, -1)` is `5.551115123125783e-17`: what 0.1 really is, times 10, less 1 |
 | `x.is_nan()` | `Bool` | |
 | `x.fixed(n)` | `String` with `n` decimals (0 to 30), rounded half to even | `0.125.fixed(2)` is `"0.12"` |
@@ -891,7 +891,7 @@ print("total: {subtotal + gst + qst}")         // total: 68.65
 **Precision.** A Decimal has at most 38 digits in total, and at most 38 after the point.
 
 - `+`, `-` and `*` are always exact. `1.10 + 2.205` is `3.305`.
-- `/` is exact when the answer ends: `10 / 4` is `2.5`. Otherwise it keeps 38 significant digits, rounded half to even: `1 / 3` is `0.33333333333333333333333333333333333333`.
+- `/` is exact when the answer ends: `10 / 4` is `2.5`. Otherwise it keeps as many digits as fit, rounded half to even: 38 digits in total and at most 38 after the point. `1 / 3` is `0.33333333333333333333333333333333333333`, and `1 / 30`, whose first digit after the point is a 0, has 37 digits.
 - A result that doesn't fit is never shortened silently. The program stops with "Decimal overflow" at that line, in every build mode, as integer overflow does. Dividing by zero stops it too.
 
 **The scale is kept.** `19.90` prints as `19.90`, `price * 3` as `59.70`, and JSON writes `19.90`. Comparisons ignore trailing zeros: `1.50 == 1.5` is `true`.
@@ -908,7 +908,7 @@ print("total: {subtotal + gst + qst}")         // total: 68.65
 | `d.to_float()` | `Float`, the nearest one |
 | `d.to_int()` | `Int?`, toward zero; `none` if it's out of range |
 | `n.to_decimal()` | From an `Int`, exactly |
-| `x.to_decimal()` | `Decimal?` from a `Float`: the shortest text of the Float (`0.1` gives `0.1`); `none` for `NaN` or infinity |
+| `x.to_decimal()` | `Decimal?` from a `Float`: the shortest text of the Float (`0.1` gives `0.1`); `none` for `NaN`, infinity and what a Decimal can't hold (`1e300`, `1e-40`) |
 | `s.to_decimal()` | `Decimal?` from a `String`: `"1234.50"`, `"-3"`, `"1.5e3"`; `none` otherwise |
 
 `%` doesn't work on Decimals: use `x - (x / y).trunc(0) * y`.
@@ -1016,7 +1016,7 @@ To indent a text with the code around it without those spaces being part of it, 
 
 `slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
 
-**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `find_last`, `find_any`, `contains`, `split` and `replace`, on a String and on Bytes, look at each byte a few times at most, whatever the text.
+**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `find_last`, `find_any`, `contains`, `split` and `replace` of a String, and `find` of Bytes, look at each byte a few times at most, whatever the text.
 
 **Several words at once.** `find_any` compares 16 bytes at a time with all the words, so five of them take hardly longer than one: 10 MB in less than a millisecond. It's made for a handful. For dozens or thousands of words, and to know which one it was, there's the [search](https://github.com/binx-packages/search) package.
 
@@ -1752,7 +1752,7 @@ fn main() {
 - Use a module's types and functions through its name: `shapes.Rect` and `shapes.square`.
 - Each module is loaded once, however many files import it.
 - **An `import` that's never used is an error** (`module json is imported but never used`), so unused imports can't pile up. `binx check --fix` removes the line.
-- Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 130 KB in all on a Mac.
+- Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 170 KB in all on a Mac.
 
 ### Using names without the module: `import shapes.{square, Rect}`
 
@@ -2312,7 +2312,7 @@ fn main() {
 }
 ```
 
-- `spawn f(args)` starts `f` as a new lightweight process and continues at once. Any named function or method can be spawned, yours or a library's (`spawn time.sleep(200)`), but not a built-in like `print`, or a function kept in a variable.
+- `spawn f(args)` starts `f` as a new lightweight process and continues at once. Any named function or method can be spawned, yours or a library's (`spawn time.sleep(200)`), or a function kept in a variable, but not a built-in like `print`.
 - Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash or go over a memory limit. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
 - The arguments are copied into the new process, so processes never share data.
 - `ch.send(x)` doesn't wait on a plain `channel()`, which has no fixed capacity. A channel with a size, `channel(1000)`, makes a sender wait while it's full (see [channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)).

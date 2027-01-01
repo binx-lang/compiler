@@ -243,6 +243,27 @@ fn functions_kept_in_a_list() {
     p.fine("fn show(n: Int) {\n  let all: List[fn(List[Int])] = [fn(xs: List[Int]) => print(\"{xs.len()} {n}\")]\n  for f in all {\n    f([n])\n  }\n}\n\nfn main() {\n  let f = show\n  f(1)\n}\n");
 }
 
+/// Found by a hunt: called where it's kept, `me.go(...)`, it wasn't seen.
+#[test]
+fn functions_called_where_they_are_kept() {
+    let p = Place::new("held");
+    let step = "type Step {\n  go: fn(Step, Int) -> Int\n}\n\n";
+    p.one(
+        &format!("{step}fn deeper(me: Step, n: Int) -> Int {{\n  me.go(me, n + 1) + 1\n}}\n\nfn main() {{\n  let s = Step(deeper)\n  print(s.go(s, 0))\n}}\n"),
+        6,
+        "`deeper` calls itself: nothing says how deep it may go",
+        "a loop with a maximum",
+    );
+    p.one(
+        "fn deeper(all: List[fn(Int) -> Int], n: Int) -> Int {\n  all[0](n)\n}\n\nfn first(n: Int) -> Int {\n  deeper([first], n)\n}\n\nfn main() {\n  print(first(1))\n}\n",
+        2,
+        "calls itself",
+        "",
+    );
+    // Kept and called, without a way back.
+    p.fine(&format!("{step}fn double(_me: Step, n: Int) -> Int {{\n  n * 2\n}}\n\nfn main() {{\n  let s = Step(double)\n  print(s.go(s, 4))\n}}\n"));
+}
+
 /// Code that looks like it calls itself, and doesn't.
 #[test]
 fn functions_that_dont_call_themselves() {

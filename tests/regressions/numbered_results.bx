@@ -1,0 +1,38 @@
+// `for i, r in results` unwrapped each result by itself, so that `ok` and `err`
+// couldn't match it, as they do in `for r in results`.
+
+fn half(n: Int) -> Int! {
+  if n % 2 == 1 {
+    return Invalid("{n} is odd")
+  }
+  n / 2
+}
+
+fn all(upto: Int) -> List[Int!] {
+  var out: List[Int!] = []
+  for n in 0..upto {
+    let h: Int! = half(n)
+    out.push(h)
+  }
+  out
+}
+
+// The failure of one still passes up where the value is wanted.
+fn sum(upto: Int) -> Int! {
+  var total = 0
+  for _, r in all(upto) {
+    total += r?
+  }
+  total
+}
+
+fn main() {
+  for i, r in all(4) {
+    match r {
+      ok(x) -> print("{i}: {x}")
+      err(Invalid) -> print("{i}: not a whole half")
+      err(e) -> print(e.message)
+    }
+  }
+  print(sum(1) catch _ { -1 }, " ", sum(3) catch _ { -1 })
+}

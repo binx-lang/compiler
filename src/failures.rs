@@ -255,7 +255,8 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
     let mut out = Vec::new();
     for (i, fu) in funcs.iter().enumerate() {
         let f = fu.f;
-        if f.is_extern || f.name.contains('$') {
+        // (A closure, or code made for a `map`. A method has a `$` in its name too.)
+        if f.is_extern || (f.method.is_none() && f.name.contains('$')) {
             continue;
         }
         let mut found: Vec<(usize, Origin)> = Vec::new();
@@ -296,11 +297,15 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
                 })
             })
             .collect();
+        // Made for a call like `rule.test(5)` (src/held.rs): nobody wrote it.
+        if crate::held::made(&f.name) {
+            continue;
+        }
         let file = sm.file_line(f.name_span.start).0;
         let _ = i;
         out.push(FnReport {
             module: f.module.clone(),
-            name: f.name.clone(),
+            name: f.shown(),
             file,
             is_main: f.module.is_empty() && f.name == "main" && fu.can_fail,
             kinds: found,
@@ -331,13 +336,16 @@ fn kind_bit(chk: &Checked, kind: usize) -> Kinds {
 
 /// `find` in its own module, `orders.find` from another.
 fn shown_name(f: &crate::ast::Func, from: &str) -> String {
+    if crate::held::made(&f.name) {
+        return "a function in a value".to_string();
+    }
     if f.module == from || f.module.is_empty() {
-        f.name.clone()
+        f.shown()
     } else {
         format!(
             "{}.{}",
             f.module.rsplit('$').next().unwrap_or(&f.module),
-            f.name
+            f.shown()
         )
     }
 }

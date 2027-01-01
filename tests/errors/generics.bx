@@ -267,3 +267,31 @@ fn show(p: Page[Int, Int]) {
 
 fn main() {
 }
+
+// case: `f` would need copies for ever longer types, without end
+fn f[T](x: T, n: Int) -> Int {
+  n == 0 ? 0 : f(fn() => x, n - 1)
+}
+
+fn main() {
+  print(f(1, 2))
+}
+
+// case: `f` would need copies for ever longer types, without end
+fn f[T](x: T, n: Int) -> Int {
+  n == 0 ? 0 : f(fn(y: T) => y, n - 1)
+}
+
+fn main() {
+  print(f(1, 2))
+}
+
+// case: unknown type `Bax`
+type Box[T] {
+  item: T
+}
+
+fn main() {
+  let b: Bax[Int] = Box(1)
+  print(b.item)
+}

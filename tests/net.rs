@@ -545,10 +545,12 @@ const DOOR: &str = r#"import net
 fn answer(c: net.Conn, server: net.Listener) {
   match c.read() {
     some(word) -> {
+      // The answer first: once the listener is closed, `main` may end, and
+      // the program with it.
+      c.write("heard {word}")
       if word == "stop" {
         server.close_listener()
       }
-      c.write("heard {word}")
     }
     none -> {}
   }

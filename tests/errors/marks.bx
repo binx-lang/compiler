@@ -561,3 +561,22 @@ type Order {
 
 fn main() {
 }
+
+// case: this is a fixed value, so it can't change
+#[Mark]
+type M {
+  a: Int = 1
+}
+extend #[M] {
+  fn d(self) -> Int {
+    Self.a = 3
+    Self.a
+  }
+}
+#[M]
+type P {
+  n: Int
+}
+fn main() {
+  print(P(1).d())
+}

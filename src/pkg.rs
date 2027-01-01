@@ -143,7 +143,7 @@ pub fn memory_size(text: &str) -> Option<i64> {
     let n: i64 = t[..digits].parse().ok()?;
     let unit = t[digits..].trim().to_ascii_uppercase();
     let mul: i64 = match unit.as_str() {
-        "" | "B" => 1,
+        "B" => 1,
         "K" | "KB" => 1 << 10,
         "M" | "MB" => 1 << 20,
         "G" | "GB" => 1 << 30,
@@ -466,6 +466,74 @@ pub fn project_offline() -> bool {
         .unwrap_or(false)
 }
 
+/// Every name that the top of a binx.json can have: the settings, and then
+/// those that only say something to a reader.
+const NAMES: [&str; 31] = [
+    "behaviour",
+    "binx",
+    "build",
+    "c",
+    "critical",
+    "database",
+    "dependencies",
+    "edition",
+    "name",
+    "offline",
+    "packages",
+    "permissions",
+    "processes",
+    "replace",
+    "sandbox",
+    "signatures",
+    "signers",
+    "strict_network",
+    "tasks",
+    "traps",
+    "$schema",
+    "//",
+    "authors",
+    "description",
+    "documentation",
+    "homepage",
+    "keywords",
+    "license",
+    "private",
+    "repository",
+    "version",
+];
+
+/// A name that BinX doesn't know stops the build: `"sanbox": true` would
+/// leave the program without the sandbox that its author believes in. Only in
+/// the project's own binx.json: a package may be written for a newer binx,
+/// and its settings (but what it asks for) don't count here.
+fn known_names(json: &J, path: &Path) -> Result<(), String> {
+    let near = |k: &str, all: &[&str]| match crate::check::did_you_mean(k, all.iter().copied()) {
+        Some(n) => format!("did you mean \"{n}\"?"),
+        None => format!(
+            "every name it can have is in {}",
+            "docs/settings.md, https://binx-lang.org/docs/settings"
+        ),
+    };
+    for (k, _) in json.obj().unwrap_or(&[]) {
+        if !NAMES.contains(&k.as_str()) {
+            return Err(format!(
+                "{}: there is no setting \"{k}\" ({}). A note of your own goes in \"//\"",
+                path.display(),
+                near(k, &NAMES)
+            ));
+        }
+    }
+    for (k, _) in json.get("packages").and_then(J::obj).unwrap_or(&[]) {
+        if k != "wait_days" {
+            return Err(format!(
+                "{}: \"packages\" doesn't know \"{k}\" (it has \"wait_days\": how many days a new version waits before `binx update` takes it)",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let path = dir.join(MANIFEST);
     let text =
@@ -636,7 +704,8 @@ fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String>
         ("packages".into(), J::Obj(pkgs)),
     ]);
     let path = dir.join(LOCK);
-    fs::write(&path, json.pretty()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    crate::replace_file(&path, json.pretty())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------- git and the cache
@@ -1357,6 +1426,7 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
             c: c_settings(&c.manifest, &c.dir)?,
         });
     }
+    known_names(&manifest.json, &root.join(MANIFEST))?;
     let mut deps = HashMap::new();
     for (alias, s) in &manifest.deps {
         deps.insert(alias.clone(), index(root, s)?);
@@ -1592,7 +1662,8 @@ pub fn project_root() -> Result<PathBuf, String> {
 
 fn write_manifest(root: &Path, m: &Manifest) -> Result<(), String> {
     let path = root.join(MANIFEST);
-    fs::write(&path, m.json.pretty()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    crate::replace_file(&path, m.json.pretty())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 fn set_dep(m: &mut Manifest, alias: &str, text: &str) {

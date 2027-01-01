@@ -515,3 +515,32 @@ fn main() {
 fn main() {
   assert_eq(none, none)
 }
+
+// case: `A` is already a case of `E`
+enum E {
+  A
+  B
+}
+let A = 1
+fn main() {
+  let e = E.all()[0]
+  match e {
+    A -> print("case")
+    B -> print("b")
+  }
+  print(A)
+}
+
+// case: there's no constant or case `Lo` here
+enum Level {
+  Low
+  High
+}
+
+type Order {
+  level: Level = Lo
+}
+
+fn main() {
+  print(Order().level == High)
+}

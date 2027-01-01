@@ -1,0 +1,41 @@
+// Two interfaces bring `hello`, and the type says which it has, with one of its own:
+// it was refused, and there was no way to write such a type.
+interface Named {
+  fn name(self) -> String
+
+  fn hello(self) -> String {
+    "hello {self.name()}"
+  }
+}
+
+interface Priced {
+  fn cents(self) -> Int
+
+  fn hello(self) -> String {
+    "costs {self.cents()}"
+  }
+}
+
+// It says which `hello` it has, with one of its own.
+type Cup implements Named, Priced {
+  fn name(self) -> String {
+    "cup"
+  }
+
+  fn cents(self) -> Int {
+    5
+  }
+
+  fn hello(self) -> String {
+    "a cup"
+  }
+}
+
+fn greet(n: Named) -> String {
+  n.hello()
+}
+
+fn main() {
+  print(Cup().hello())
+  print(greet(Cup()))
+}

@@ -35,6 +35,7 @@ int64_t bx_fd_take(int64_t h);
 int64_t bx_fd_hold(int64_t h);
 void bx_fd_let(void);
 void bx_fd_unused(int64_t fd);
+void bx_cmd_close_input(int64_t id);
 
 // ---------------------------------------------------------------- strings
 
@@ -103,6 +104,8 @@ typedef struct {
     int64_t status; // -1 while it runs (see bx_cmd_status)
     int64_t input;  // the handle of its input's pipe
     int claimed;    // a `wait` took it: no other may
+    int found_over; // it ended before anybody waited: its input is closed already
+    int enough;     // it ended, and what it left behind isn't waited for (bx_cmd_enough)
 } Child;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -125,6 +128,43 @@ static void refresh(Child *c) {
         r = waitpid(c->pid, &st, WNOHANG);
     } while (r < 0 && errno == EINTR);
     if (r == c->pid) c->status = WIFSIGNALED(st) ? 1000 + WTERMSIG(st) : WEXITSTATUS(st);
+}
+
+// Programs that ended while nobody waited for them: the system keeps each one as
+// a zombie until it's asked, and its input takes one of this program's files. So
+// each new start asks for those before it. (How they ended stays, for `wait`.)
+static void look_after_others(void) {
+    int64_t few[32];
+    int n;
+    do {
+        n = 0;
+        pthread_mutex_lock(&lock);
+        for (int64_t i = 0; i < n_children && n < 32; i++) {
+            Child *c = &children[i];
+            if (c->claimed || c->found_over) continue;
+            refresh(c);
+            if (c->status == -1) continue;
+            c->found_over = 1;
+            few[n++] = c->id;
+        }
+        pthread_mutex_unlock(&lock);
+        for (int i = 0; i < n; i++) bx_cmd_close_input(few[i]);
+    } while (n == 32);
+}
+
+// Does it run with nobody waiting for it? (Else, once it ended, this sees to it.)
+int64_t bx_cmd_alone(int64_t id) {
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    int alone = c && !c->claimed, over = 0;
+    if (alone) {
+        refresh(c);
+        over = c->status != -1;
+        if (over) c->found_over = 1;
+    }
+    pthread_mutex_unlock(&lock);
+    if (over) bx_cmd_close_input(id);
+    return alone && !over;
 }
 
 // ---------------------------------------------------------------- pipes
@@ -276,6 +316,7 @@ void *bx_cmd_start(const BxStr *program, const BxList *args, const BxList *vars,
     // Writing to a program that ended must fail, not end this one (the
     // program itself starts with the default: see below).
     signal(SIGPIPE, SIG_IGN);
+    look_after_others();
 
     BxList *out = bx_list_new(0, 0);
     char *asked = c_string(program);
@@ -375,7 +416,7 @@ void *bx_cmd_start(const BxStr *program, const BxList *args, const BxList *vars,
         if (!children) bx_fatal("out of memory");
     }
     int64_t id = ++last_id;
-    children[n_children++] = (Child){id, pid, -1, bx_fd_handle(in[1]), 0};
+    children[n_children++] = (Child){id, pid, -1, bx_fd_handle(in[1]), 0, 0};
     pthread_mutex_unlock(&lock);
 
     bx_list_push(out, (void *)(intptr_t)id, LIST_VALS);
@@ -386,11 +427,13 @@ void *bx_cmd_start(const BxStr *program, const BxList *args, const BxList *vars,
 
 // ---------------------------------------------------------------- input
 
-// The handle of its input, or -1 when there is no such program.
-static int64_t input_of(int64_t id) {
+// The handle of its input, or -1 when there is no such program. `over`: whether
+// its input is closed because it ended.
+static int64_t input_of(int64_t id, int *over) {
     pthread_mutex_lock(&lock);
     Child *c = find(id);
     int64_t h = c ? c->input : -1;
+    if (over) *over = c && c->found_over;
     pthread_mutex_unlock(&lock);
     return h;
 }
@@ -403,11 +446,12 @@ static int64_t input_of(int64_t id) {
   caller parks, then goes on from there.
 */
 int64_t bx_cmd_write(int64_t id, const BxStr *data, int64_t off) {
-    int64_t h = input_of(id);
+    int over;
+    int64_t h = input_of(id, &over), closed = over ? -2 : -1;
     for (;;) {
-        if (off >= data->len) return bx_fd_of(h) < 0 ? -1 : off;
+        if (off >= data->len) return bx_fd_of(h) < 0 ? closed : off;
         int64_t fd = bx_fd_hold(h);
-        if (fd < 0) return -1;
+        if (fd < 0) return closed;
         ssize_t n = write((int)fd, data->data + off, (size_t)(data->len - off));
         int why = errno;
         bx_fd_let();
@@ -424,7 +468,7 @@ int64_t bx_cmd_write(int64_t id, const BxStr *data, int64_t off) {
 
 // Closes its input: it reads the end. Once only, whichever copy asks.
 void bx_cmd_close_input(int64_t id) {
-    int64_t fd = bx_fd_take(input_of(id));
+    int64_t fd = bx_fd_take(input_of(id, NULL));
     if (fd < 0) return;
     bx_fd_unused(fd);
     bx_fd_forget(fd);
@@ -435,14 +479,37 @@ void bx_cmd_close_input(int64_t id) {
 
 static _Thread_local char cmd_buf[65536]; // per worker thread, reused
 
+/*
+  A program may end and leave another behind that still has its outputs open
+  (`sh -c "server &"`). They'd never end, so after a moment `wait` says it's enough:
+  what the program itself wrote is all in the pipe by then, and the reader stops as soon
+  as that's empty. Called again until it has: it may have looked just before.
+*/
+void bx_cmd_enough(int64_t id, int64_t fd) {
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    if (c) c->enough = 1;
+    pthread_mutex_unlock(&lock);
+    bx_fd_kick(fd);
+}
+
+static int left_open(int64_t id) {
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    int enough = c && c->enough;
+    pthread_mutex_unlock(&lock);
+    return enough;
+}
+
 // The next bytes the program wrote to `fd`; NULL once it closed it (or
 // ended), and when there are none yet: bx_io_wait_needed() then says so, and
 // the caller parks and asks again. Only `collect` reads it, once, then closes it.
-void *bx_cmd_read(int64_t fd) {
+void *bx_cmd_read(int64_t id, int64_t fd) {
     for (;;) {
         ssize_t n = read((int)fd, cmd_buf, sizeof cmd_buf);
         if (n > 0) return bx_str_from(cmd_buf, (int64_t)n);
         if (n < 0 && errno == EAGAIN) {
+            if (left_open(id)) return NULL;
             if (bx_fd_wait(fd, 0)) return NULL;
         } else if (!(n < 0 && errno == EINTR)) {
             return NULL;

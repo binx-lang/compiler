@@ -2,7 +2,9 @@
 
 import fs
 import http
+import net
 import process
+import time
 
 // ================================================================ what was sent
 
@@ -199,4 +201,98 @@ fn test_the_last_of_two_fakes_answers() -> ! {
     assert_eq(http.get("http://example.qc.ca/")?.body, "new")
   }
   http.stop_faking()
+}
+
+// A file called `..` was dropped, as if nobody had sent it. (Names that aren't
+// UTF-8: tests/http_bodies.rs.)
+fn test_a_file_whose_name_is_odd() {
+  let wanted = {"..": "file", "photos/": "file", "docs/a.pdf": "a.pdf"}
+  for sent, kept in wanted {
+    let text = a_file("f", "laval").replace("a.bin", sent)
+    let up = sent_with_files(text + "--cut--").file("f") ?? panic("no file for {sent}")
+    assert_eq(up.name, kept)
+  }
+  // A field left empty has no name at all.
+  assert_eq(sent_with_files(a_file("f", "").replace("a.bin", "") + "--cut--").files("f").len(), 0)
+}
+
+// Every field was written again, one by one, to read one of them.
+fn test_one_field_of_a_big_form() {
+  let text = "a".repeat(16_000)
+  var sent: List[String] = []
+  for i in 0..900 {
+    sent.push(a_field("f{i}", text))
+  }
+  sent.push(a_field("city[]", "Laval") + a_field("city[]", "Gatineau") + "--cut--")
+  let req = sent_with_files(sent.join(""))
+  let began = time.now_ms()
+  for i in 0..5 {
+    assert_eq((req.form("f{i}").text() ?? "").len(), 16_000)
+  }
+  assert(time.now_ms() - began < 1_000, "{time.now_ms() - began} ms")
+  assert_eq(req.form("city").list(), ["Laval", "Gatineau"])
+  assert_eq(req.form("nobody").text() ?? "", "")
+}
+
+// ================================================================ a server that was stopped
+
+// Stopped with `stop`, it went on answering who was connected already, for ever.
+fn test_a_stopped_server_answers_nobody() -> ! {
+  let first = spawn http.serve_with(23181, fn(_r) => http.text("first"), http.Immediate)
+  time.sleep(200)
+  assert_eq(http.get("http://127.0.0.1:23181/")?.body, "first")
+  first.stop()
+  let _ = first.wait()
+  let second = spawn http.serve_with(23181, fn(_r) => http.text("second"), http.Immediate)
+  time.sleep(300)
+  for _ in 0..5 {
+    assert_eq(http.get("http://127.0.0.1:23181/")?.body, "second")
+  }
+  second.stop()
+}
+
+fn follow(s: http.Stream) {
+  while s.alive() {
+    s.write("tick\n")
+    time.sleep(20)
+  }
+}
+
+fn visitor(out: Channel[Bool]) {
+  let got = http.timeout(20_000).get("http://127.0.0.1:23182/") catch _ { http.text("") }
+  out.send(got.body.contains("tick"))
+}
+
+// And `alive` says so to who streams.
+fn test_a_stream_hears_that_its_server_was_stopped() {
+  let server = spawn http.serve_with(23182, fn(_r) => http.stream("text/plain", follow), http.Immediate)
+  time.sleep(200)
+  let out: Channel[Bool] = channel()
+  spawn visitor(out)
+  time.sleep(200)
+  server.stop()
+  match out.receive_within(5_000) {
+    Message(ticks) -> assert(ticks)
+    _ -> panic("the stream goes on without its server")
+  }
+}
+
+fn two_lengths(l: net.Listener, second: String) {
+  let c = l.accept() ?? panic("nobody")
+  let _ = c.read()
+  c.write("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: {second}\r\n\r\n100 dollars are in your account")
+  c.close()
+}
+
+// Each reader of such an answer would believe another length. The same twice is fine.
+fn test_an_answer_with_two_lengths() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  spawn two_lengths(l, "30")
+  let why = match http.get("http://127.0.0.1:{l.port}/") {
+    ok(r) -> r.body
+    err(e) -> e.message
+  }
+  assert(why.contains("two different lengths"), why)
+  spawn two_lengths(l, "3")
+  assert_eq(http.get("http://127.0.0.1:{l.port}/")?.body, "100")
 }

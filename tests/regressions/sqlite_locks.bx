@@ -115,29 +115,35 @@ fn never_free(path: String) -> ! {
   owner.close()
 }
 
-fn let_go(owner: sqlite.Conn) {
+// Has the lock for 30 ms: a transaction is of the process that begins it.
+fn holds(owner: sqlite.Conn, begun: Channel[Bool]) -> ! {
+  owner.run("begin immediate")
+  begun.send(true)
   time.sleep(30)
-  let _ = owner.run("commit") catch e {
-    print(e.message)
-    0
-  }
+  let _ = owner.run("commit")
+}
+
+fn in_the_way(owner: sqlite.Conn, begun: Channel[Bool]) {
+  holds(owner, begun) catch e { print(e.message) }
 }
 
 // A script that has to wait in the middle goes on there: what came before
 // isn't done twice. A prepared statement keeps its values while it waits.
 fn goes_on(path: String) -> ! {
   let owner = sqlite.open(path)
-  let _ = owner.run("create table steps (n integer); begin immediate")
+  let _ = owner.run("create table steps (n integer)")
   let other = sqlite.open(path)
-  spawn let_go(owner)
+  let begun: Channel[Bool] = channel()
+  spawn in_the_way(owner, begun)
+  let _ = begun.receive()
   let _ = other.run("create temp table seen (n integer); insert into seen values (1); insert into steps values (1); insert into steps values (2)")
   let seen: Int = other.one("select count(*) from seen")
   let steps: Int = other.one("select count(*) from steps")
   print("{seen} seen, {steps} steps")
 
-  let _ = owner.run("begin immediate")
   let add = other.prepare("insert into steps values (?)")
-  spawn let_go(owner)
+  spawn in_the_way(owner, begun)
+  let _ = begun.receive()
   let changed = add.apply(["7"])
   add.release()
   let last: Int = other.one("select max(n) from steps")

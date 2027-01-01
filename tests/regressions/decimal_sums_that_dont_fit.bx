@@ -1,0 +1,12 @@
+// native
+// A sum that needs 39 digits still stops, in a loop as anywhere.
+
+fn main() {
+  let big: Decimal = 99999999999999999999999999999999999999
+  print(big - 1)
+  var sum = big
+  for i in 0..3 {
+    sum = sum - i.to_decimal() * 0.1
+  }
+  print(sum)
+}

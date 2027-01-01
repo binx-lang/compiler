@@ -1,0 +1,14 @@
+// Found by a hunt: interpreted, `Crashed` held only the first line of a
+// message of several, and not the place.
+import process
+
+fn fail() {
+  panic("one\ntwo")
+}
+
+fn main() {
+  match (spawn fail()).wait() {
+    Crashed(why) -> print("[{why}]")
+    _ -> print("no crash")
+  }
+}

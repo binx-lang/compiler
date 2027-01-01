@@ -383,7 +383,11 @@ int64_t bx_math_pow(int64_t x, int64_t y) { return B(pow(F(x), F(y))); }
 
 // A Float already travels as its 64 bits: both ways are the same bits.
 int64_t bx_math_float_bits(int64_t x) { return x; }
-int64_t bx_math_float_from_bits(int64_t bits) { return bits; }
+// A "signalling" NaN comes in as the ordinary one: `min` and `max` ignore that
+// one on every processor, and ARM's instruction gives NaN for the other.
+int64_t bx_math_float_from_bits(int64_t bits) {
+    return isnan(F(bits)) ? bits | (int64_t)1 << 51 : bits;
+}
 
 // The bits of an Int. Compute functions have them as instructions instead
 // (src/llvm.rs, BIT_EXTERNS).

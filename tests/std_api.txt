@@ -3,6 +3,7 @@ fn base64.decode(text: String) -> Bytes?
 fn base64.url_encode(data: Bytes) -> String
 fn base64.url_decode(text: String) -> Bytes?
 let command.OUTPUT_LIMIT
+let command.LEFT_BEHIND
 type command.Command
   command.Command.program: String
   command.Command.arguments: List[String]
@@ -530,7 +531,7 @@ type http.Call
   http.Call.pending: Pending
   http.Call.method: String
   http.Call.url: String
-fn http.Call.pool_one(self, index: Int, out: Channel[Numbered])
+fn http.Call.pool_one(self, out: Channel[Response!])
 type http.Sent
   http.Sent.method: String
   http.Sent.url: String
@@ -568,9 +569,6 @@ fn http.put(url: String, data: Json) -> Response!
 fn http.patch(url: String, data: Json) -> Response!
 fn http.send(method: String, url: String) -> Response!
 fn http.pool(calls: List[Call]) -> List[Response!]
-type http.Numbered
-  http.Numbered.index: Int
-  http.Numbered.result: Response!
 fn http.fake(responses: Map[String, Response])
 fn http.fake_with(answer: fn(Sent) -> Response!)
 fn http.stop_faking()
@@ -970,6 +968,7 @@ type sqlite.Config
   sqlite.Config.synchronous: String
   sqlite.Config.timeout: Int
   sqlite.Config.statement_cache: Int = 100
+  sqlite.Config.tx: Int = 0
 enum sqlite.Link
   sqlite.Link.Direct(h: Int)
   sqlite.Link.Pooled(box: Channel[Ask])
@@ -1013,6 +1012,11 @@ type sqlite.Outcome
   sqlite.Outcome.insert_id: Int
 fn sqlite.open(path: String) -> Conn!
 let sqlite.WAIT
+let sqlite.OTHERS
+let sqlite.GONE
+let sqlite.LATE
+let sqlite.UNDONE
+let sqlite.AFTER_YOU
 type sqlite.Statement
   sqlite.Statement.conn: Int
   sqlite.Statement.h: Int

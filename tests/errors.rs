@@ -139,7 +139,7 @@ fn errors_doc_is_current() {
     fs::create_dir_all(&dir).unwrap();
     let mut doc = String::from(
         "# Error messages\n\n\
-         Every error BinX reports when it checks your code, with a small program that causes it \
+         The errors BinX reports when it checks your code, each with a small program that causes it \
          and exactly what BinX prints. Each message says where the problem is and, on the \
          `help:` line, how to fix it.\n\n\
          This page is generated from the compiler's tests (`tests/errors/`), so it always \

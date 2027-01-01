@@ -60,6 +60,9 @@ typedef struct Door {
     struct Door *next, *prev;
 } Door;
 
+// Whether a server has ended since the program began: until then nobody needs to ask.
+_Atomic int bx_doors_shut;
+
 // All doors that are open. Whoever holds this may take a door's lock, never
 // the other way round.
 static pthread_mutex_t all_doors_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -382,12 +385,30 @@ void bx_door_left(void *door, void *visitor) {
     let_go(d);
 }
 
+// The process that looks at a web server's times has a part in its door too.
+void bx_door_join(int64_t door) {
+    Door *d = (Door *)(uintptr_t)door;
+    pthread_mutex_lock(&d->lock);
+    d->refs++;
+    pthread_mutex_unlock(&d->lock);
+}
+
 // Nobody else comes in: the server's part of the door ends.
 void bx_door_shut(int64_t door) {
     Door *d = (Door *)(uintptr_t)door;
     pthread_mutex_lock(&d->lock);
     d->shut = 1;
+    atomic_store(&bx_doors_shut, 1);
     let_go(d);
+}
+
+// Whether its server has ended. (Who asks is inside, so the door is there.)
+int bx_door_over(void *door) {
+    Door *d = door;
+    pthread_mutex_lock(&d->lock);
+    int over = d->shut;
+    pthread_mutex_unlock(&d->lock);
+    return over;
 }
 
 // For the process that looks at the time: how many milliseconds until its next
@@ -398,6 +419,7 @@ int64_t bx_door_look(int64_t door, int64_t gone) {
     pthread_mutex_lock(&d->lock);
     if (gone && !d->shut) {
         d->shut = 1;
+        atomic_store(&bx_doors_shut, 1);
         d->refs--;
     }
     if ((d->shut && d->inside == 0) || bx_sim_on()) {

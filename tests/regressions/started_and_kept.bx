@@ -1,0 +1,15 @@
+// A function that is started as a process, and called too, whose answer is kept as it is.
+import process
+
+fn count(what: List[Int]) -> Int? {
+  what.len() == 0 ? none : what.len()
+}
+
+fn main() {
+  let p = spawn count([1])
+  let _ = p.wait()
+  let xs = [1, 2, 3]
+  let kept = count(xs)
+  let all = [kept, count([])]
+  print(all.len(), " ", kept ?? 0, " ", xs.len(), " ", count(xs) ?? 7)
+}

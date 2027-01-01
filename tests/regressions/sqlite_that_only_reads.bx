@@ -1,0 +1,26 @@
+// native
+// `mode=ro` still made a file, with `vacuum into`, and refused `attach` with
+// another kind of failure than the docs say.
+import fs
+import sqlite
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  let db = sqlite.open("{dir}/shop.db")
+  db.run("create table t (n integer)")
+  db.run("insert into t values (5)")
+  for how in ["{dir}/shop.db?mode=ro", "file:{dir}/shop.db?mode=ro"] {
+    let ro = sqlite.open(how)
+    ro.exec("vacuum into ?", ["{dir}/copy.db"]) catch Forbidden { print("vacuum into: Forbidden") }
+    ro.exec("attach ? as other", ["{dir}/other.db"]) catch Forbidden { print("attach: Forbidden") }
+    ro.exec("insert into t values (6)") catch Forbidden { print("insert: Forbidden") }
+    let n: Int = ro.one("select n from t")
+    print(n)
+  }
+  print(fs.exists("{dir}/copy.db"), " ", fs.exists("{dir}/other.db"))
+
+  // One that writes still does all of it.
+  db.exec("vacuum into ?", ["{dir}/copy.db"])
+  db.exec("attach ? as other", ["{dir}/other.db"])
+  print(fs.exists("{dir}/copy.db"))
+}

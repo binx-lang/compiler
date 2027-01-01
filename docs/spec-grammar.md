@@ -1057,8 +1057,9 @@ TypeName  = IDENT [ "." IDENT ] ;                  (* "shapes.Rect": a type of a
 
 - **Type arguments** are written in square brackets. `List[T]`,
   `Channel[T]`, `Received[T]` and `Map[K, V]` take them, and the types that a
-  program declares with parameters (`type Page[T]`). Any other name followed by `[` is
-  an error ("`Set` does not take a type argument"). A qualified name
+  program declares with parameters (`type Page[T]`). Any other type followed by `[` is
+  an error ("`Tag` does not take a type argument"), and a name that no type has is
+  unknown, with or without `[`. A qualified name
   (`m.List`) does not take type arguments.
 - **Optional** `T?` and **result** `T!` are suffixes. At most one `?` and one
   `!`, in that order: `T?!` is allowed, `T??` and `T!?` are errors.
@@ -1112,7 +1113,18 @@ fn f(x: Int??) {
 ```
 
 ```binx-error
-// error: `Set` does not take a type argument
+// error: `Tag` does not take a type argument
+type Tag {
+  name: String
+}
+
+type Tags {
+  names: Tag[String]
+}
+```
+
+```binx-error
+// error: unknown type `Set`
 type Tags {
   names: Set[String]
 }

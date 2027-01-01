@@ -217,16 +217,7 @@ BxStr *bx_io_key(void) {
 // Text or bytes to the output (1) or the error output (2), at once and
 // without a new line. What was printed before goes out first.
 void bx_io_write(int64_t to, const BxStr *s) {
-    fflush(stdout);
-    const char *p = s->data;
-    size_t left = (size_t)s->len;
-    while (left) {
-        ssize_t n = write((int)to, p, left);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return; // closed: as for print
-        p += n;
-        left -= (size_t)n;
-    }
+    bx_out((int)to, s->data, (size_t)s->len);
 }
 
 // ---------------------------------------------------------------- the terminal

@@ -159,3 +159,60 @@ fn settings_end_to_end() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+/// A name that BinX doesn't know was skipped: `"sanbox": true` left the program
+/// without the sandbox that its author believed in.
+#[test]
+fn a_misspelled_setting_stops_the_build() {
+    let root = std::env::temp_dir().join(format!("binx-misspelled-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("main.bx"), "fn main() {\n  print(\"ran\")\n}\n").unwrap();
+    let with = |line: &str| {
+        let text = format!("{{\"name\": \"shop\", \"edition\": \"2027\", {line}}}\n");
+        fs::write(root.join("binx.json"), text).unwrap();
+        let o = binx(&root, &["run", "main.bx"]);
+        (o.status.code(), text_of(&o))
+    };
+    fn text_of(o: &Output) -> String {
+        text(o)
+    }
+    for (line, meant) in [
+        ("\"sanbox\": true", "sandbox"),
+        ("\"critcal\": true", "critical"),
+        ("\"strict_networks\": []", "strict_network"),
+        ("\"signature\": \"required\"", "signatures"),
+        ("\"ofline\": true", "offline"),
+    ] {
+        let (code, said) = with(line);
+        assert_eq!(code, Some(1), "{line}: {said}");
+        assert!(
+            said.contains("there is no setting")
+                && said.contains(&format!("did you mean \"{meant}\"?"))
+                && !said.contains("ran"),
+            "{line}: {said}"
+        );
+    }
+    let (code, said) = with("\"frobnicate\": 1");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("docs/settings.md"), "{said}");
+    let (code, said) = with("\"packages\": {\"wait\": 3}");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("\"packages\" doesn't know \"wait\" (it has \"wait_days\""),
+        "{said}"
+    );
+    // What's only for a reader.
+    let (code, said) = with(
+        "\"//\": \"a note\", \"license\": \"MIT\", \"version\": \"1.2.0\", \"description\": \"a shop\", \"packages\": {\"wait_days\": 3}",
+    );
+    assert_eq!(code, Some(0), "{said}");
+    // A size without its unit: 256 bytes, which stopped every process but main.
+    let (code, said) = with("\"processes\": {\"memory\": \"256\"}");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("must be a size: a number and B, KB, MB or GB"),
+        "{said}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}

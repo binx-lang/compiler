@@ -885,6 +885,11 @@ fn lex_range(
                     None => true,
                     Some(t) => {
                         t.split |= t.tok.calculates();
+                        // To the start of the next line with code: what
+                        // begins right where it ends isn't indented.
+                        if t.tok == Tok::Newline {
+                            t.span.end = i;
+                        }
                         t.tok == Tok::Newline || t.tok.continues_line()
                     }
                 };
@@ -1228,11 +1233,26 @@ fn lex_range(
                             b'@' => (Tok::At, 1),
                             _ => {
                                 let ch = src[i..].chars().next().unwrap();
+                                let unseen = match ch {
+                                    '\u{feff}' => Some("a byte order mark"),
+                                    '\u{a0}' | '\u{202f}' | '\u{2007}' => Some("a no-break space"),
+                                    '\u{200b}'..='\u{200f}' | '\u{2060}' => {
+                                        Some("an invisible character")
+                                    }
+                                    _ => None,
+                                };
                                 let mut d = Diag::new(
-                                    format!("unexpected character `{ch}`"),
+                                    match unseen {
+                                        Some(what) => {
+                                            format!("{what} (U+{:04X}) is in the code", ch as u32)
+                                        }
+                                        None => format!("unexpected character `{ch}`"),
+                                    },
                                     Span::new(i, i + ch.len_utf8()),
                                 );
-                                if ch == '$' {
+                                if unseen.is_some() {
+                                    d = d.help("it can't be seen, and often comes with text that was copied: delete it, or write this line again (an editor saves a file without a byte order mark as \"UTF-8\")");
+                                } else if ch == '$' {
                                     d = d.help(
                                         "BinX variables have no `$`: write `name`, not `$name`",
                                     );

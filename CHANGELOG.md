@@ -12,6 +12,96 @@ BinX is still in development: some features may change before 1.0. When one does
 
 - **One command installs it** ([docs](docs/getting-started.md#installing)): `curl -fsSL https://binx-lang.org/install.sh | sh`. It downloads one file, checks it against the release's checksum, and puts it in `~/.binx/bin`. The same files are on [GitHub](https://github.com/binx-lang/compiler/releases/latest).
 
+### Repaired: stopping, containers and a first day on Linux
+
+- **A stop sent to a whole group is one stop.** Ctrl+C, systemd and `timeout` reach the program and the `binx run` or `binx guard` that started it, which passes the stop on. The second signal counted as "stop at once" and cut off visitors who were being answered.
+- **The first program of a container ends when it's asked to.** One that doesn't listen for signals ignored `docker stop`, which waited ten seconds and killed it.
+- `binx guard` and `binx run --watch` stop the program also where there's no program `kill`, as in small containers.
+- `binx test --sanitize address` works in a project with a sandbox on Linux, which every new project has: each test failed. The search for memory that's never given back is left out there.
+- Messages that say what to do: no C compiler, a C compiler that the system stopped for lack of memory (it was called a compiler bug), a full disk, a folder for temporary files where no program may run, and `binx self-update` in a folder of the administrator.
+- The first build says that it compiles the runtime. The docs have today's sizes of programs.
+
+### Repaired: SQLite transactions, and files with a place of their own
+
+- Statements outside a transaction get their turn between two transactions that follow each other at once. They waited five seconds and failed.
+- A statement prepared with a pool's connection is refused after the connection was given back: it wrote on somebody else's.
+- What's used after a transaction ended says whether it was saved or undone.
+- `binx fmt` and `binx build -o` write a file in a folder where nothing new may be made, and a file with two names (a hard link) keeps both.
+- A function of an interface's name in two interfaces of one type, `none` beside `[]` or `{}`, and an enum's case called `some` (the compiler stopped) are right, or say what's wrong.
+
+### Repaired: what programs that run for weeks leave behind
+
+Found by a hunt with programs that run for long. Each has a test that failed before.
+
+- **A handler that crashes doesn't hold up a shutdown** ([docs](docs/web.md)). Its request stayed counted as being answered: every graceful shutdown after it waited its whole time.
+- **A WebSocket closes with the process that receives from it** ([docs](docs/concurrency.md)). It counted as the process's that wrote on it last. In a chat that's the room: when a visitor's own process crashed, the connection stayed open for ever, and nobody read it. The same for every connection of `http.serve`.
+- **A query whose process is stopped ends** ([docs](docs/databases.md)). SQLite kept what it was reading: the file with the newest writes grew without end, and a pool lost a connection each time.
+- **A program that a process waits for is stopped with that process** ([docs](docs/stdlib.md)). It ran on, and the system kept it as a zombie after its end; so did those that nobody waited for.
+- **`command.run` and `http.pool` under a memory limit** fail, and say why, when what comes is more than they may hold. They waited for ever.
+- **`process.share_memory` stops the process that holds the most**, also right after the biggest one ended. It could stop a small one, and leave the big one.
+- **Nothing stays behind** after a `process.link` whose other process ended (one process for each), a `sqlite.pool` that was closed, a landmark that was late when its process was stopped, and a server that was stopped.
+- **`http.sink`** removes its unfinished `.part` when the process is stopped, too.
+- **`put_for(key, value, 0)`** of a shared table is a value with no time left. It was kept for ever.
+
+### Repaired: when something goes wrong, and many things at once
+
+Found by three hunts: one filled disks, closed pipes and stopped programs halfway, one ran many processes at once, one moved whole programs to BinX (their answers were all right). Each has a test that attacks it.
+
+- **A transaction is of the process that began it** ([docs](docs/sqlite.md#transactions)). On one connection shared by several, another one's insert went into it, was told "saved", and was undone with it. They wait now. A process that ends in the middle undoes it, and nothing is saved by half after a statement was stopped.
+- **A time limit for a query** holds when others use the connection, and a pool's connection that was given back can't touch who has it next.
+- **`binx fmt`, `check --fix` and `upgrade` never leave half a file**: with a full disk they emptied your source. `binx build` leaves the program that was there until the new one is whole.
+- **Printing to a full disk** is said once, and the program doesn't end with status 0. `program | head -1` always ends: after the program had started another, or opened a connection, it printed for ever. Writing to a pipe that nobody reads is a failure to handle; it ended the program without a word.
+- **A server that was stopped answers nobody** ([docs](docs/stdlib.md)): it went on for who was connected.
+- **An answer with two different lengths** is refused by the web client.
+- **`command.run` ends with its program**, also when that one leaves another behind.
+- **A memory limit counts what arrives in a message**, and the reason of a process that crashed or was stopped is counted for nobody: a process that looked after many could pass its limit, or be stopped for what wasn't its.
+- **`for job in jobs`** lets go of each job before it waits for the next.
+- **A supervisor stopped as it begins** stops its children too, and **a signal** that nobody listens for any more ends the program.
+- **Changing a list inside a Map** costs the same with a computed key, `totals["{city} {year}"]`. It copied the list each time.
+- **Methods** are in `binx check --failures` and, with `@unchecked`, in the list of settings. `binx test --coverage` counts the lines of a test that fails.
+
+### Repaired: numbers, services and the editor
+
+Found by three hunts: one compared sums and dates with another language's, one ran a busy service, one wrote a big project in an editor. Each has a test that failed before.
+
+- **A misspelled setting in `binx.json` stops the build** ([docs](docs/settings.md)), with "did you mean". It was skipped: `"sanbox": true` left a program without its sandbox. Notes of your own go in `"//"`. A size needs its unit: `"256"` meant 256 bytes.
+- **Big uploads cost little** ([docs](docs/web.md)): every piece that arrived was added to a copy of the whole. Reading one field of a big form no longer reads them all.
+- **A shutdown closes the connections that only wait** at once, and nobody is answered after `serve` has returned.
+- **An uploaded file whose name isn't UTF-8**, or is only `..`, is kept with a safe name. It was dropped.
+- **`.env` files**: `KEY=   # a note` is empty, the invisible mark that Windows puts first is skipped, and a quote that is never closed is an error that names its line.
+- **Addresses**: a port is only digits, and only an IPv6 address goes between brackets.
+- **Dates**: `add_weekdays` never ended in a place that once skipped a whole day, and could move the hour across a change of clocks. Formats read the offsets that they write.
+- **`Decimal`**: sums whose result fits no longer stop because a step on the way didn't: `1 - 1/3`.
+- **`for i, r in results`** gives each result whole, for `match`, as `for r in results` does.
+- **A crash in an `--unchecked` program** says that the unchecked code is the likely cause.
+- **The editor** no longer stops after a `€` or an emoji, knows a file by any spelling of its address, keeps an error until it's repaired, and never shows the compiler's own names.
+- **`binx upgrade`** renames what is called in folders, **`binx fmt`** takes marks with values, and a command typed wrong always ends with status 2.
+
+### Repaired: code that the compiler should refuse
+
+Found by a hunt with programs that are wrong on purpose. Each has a test that failed before.
+
+- **Text from another process is never SQL or HTML** ([docs](docs/attributes.md)). `for name in names`, with a channel, wasn't counted as text from outside, as `receive()` is; nor was text given to a `var fn` through an interface. Both could bring a visitor's text into the SQL.
+- **`self` is only the value a method is called on.** A variable, a parameter or a loop could take the name, and a `return` in a `var fn` then gave that one to the caller.
+- **Private stays private**: a constant or a field's default could give another file's private field a value, and a `match` could name a private enum's case.
+- **One name, one meaning**: a constant can't have the name of a case in the same file, nor a listed import the name of a case or of a type parameter (`type Pair[T]` after `import shapes.{T}`).
+- **Two interfaces that bring the same function** need the type to say which one it is. The answer depended on how the value was held.
+- **Plain errors where the compiler stopped or never ended**: a `var fn` called on a constant, a zero byte in SQL, and a generic function that needs ever longer function types.
+- **`let FEE = 100 * 0.15`** at the top of a file is a Float, as it is inside a function.
+
+### Repaired: a first day with BinX
+
+What a newcomer's first hours ran into.
+
+- **`binx build` never writes over your code.** `binx build app`, for a program kept in a file with that name, and `-o shop.bx` replaced it with the compiled program.
+- **`binx repl`** counts what a call changes (`xs.pop()`), shows the value of a line with a comment, and takes several lines at once.
+- **A missing `}`** is named where it's missing: "`fn main` begins inside another function". One too many: "this `}` closes nothing".
+- **Habits from other languages** get BinX's way: `const x = 3`, `foreach (xs as x)`, `int a`, `String name`.
+- **A file of yours named like a standard module** (`shared.bx`, `http.bx`) was ignored in silence: the error says so now, and `binx new lib http` is refused.
+- **`binx --help`** goes to the normal output, and a command that's wrong is told what is wrong with it, with the lines of that command only.
+- **Emoji written in two halves** (`"\ud83d\ude80"`, as Python's `json` writes them) are read in `binx.json`, by the editor and by assistants.
+- **`dump` of a failure** stopped the interpreter; **an invisible character** in the code is named; `binx fmt` without a path formats this folder; `NO_COLOR` is respected everywhere; `check --fix` removes `import json as j`.
+
 ### Repaired: what a build and a test say
 
 - **A package's `@checked` functions** aren't listed under `settings:` any more: nobody needs to act on a package that is careful. Yours still are.
@@ -44,6 +134,41 @@ BinX is still in development: some features may change before 1.0. When one does
 ### Repaired: a long message of a panic
 
 - **`wait()` gives up to 16 KB of a panic's message**, always whole letters, and the place (`(at shop.bx:12)`) at its end ([docs](docs/concurrency.md)). It cut at 1,023 bytes, sometimes in the middle of a letter, and lost the place.
+
+### Repaired: what a hunt found with odd but valid programs
+
+Programs that are right, and that the compiler got wrong. Each has a test that failed before.
+
+- **A very small `var fn` with an answer** ([docs](docs/language.md)) could give one variable the value of another, or end the program with a memory error: `var fn peek(self) -> Int { self.n }`.
+- **An interface's `var fn` that gives an `Int?!` or an `Int!`** (or a Float or a Bool), when one of its types gives less, an `Int?` or an `Int` ([docs](docs/generics-and-interfaces.md)): the program crashed, printed a wrong number, took no arm of a `match`, or stopped the compiler.
+- **An interface's function that gives an `Int!` or an `Int?`**, when one type can't fail or takes the interface's own: the program didn't link.
+- **A generic function that puts an item of a `List[Byte]` in a generic type** was refused: `Answer[Int] and Answer[Byte]`.
+- **Numbers and texts in the branches of a calculation** are read as what they're calculated with: `price * (member ? 0.25 : 1)`, `lang == (here ? "fr" : "en")`.
+- **Two messages say what's wrong**: a closure that calls a `var fn` on a variable from around it, and a function with 8 parameters called where it's kept.
+- A function that is started as a process and also called, with its `Int?` answer kept, didn't link.
+
+### Repaired: what a hunt found between the fast build and the safe one
+
+- **A process that only calls itself can be stopped**, and is held to its memory limit. Without a loop on the way, `process.stop` and `process.limit_memory` had no effect until the recursion ended. It stops where a function begins now, and everything it held is let go of.
+- **A loop over a range longer than an `Int` holds** (more than 2^63 turns) lost the overflow check of the sums inside it, and could give a wrong number without a word.
+- **`math.pow` gives the same digits everywhere.** In a function that LLVM compiles, powers of 2, 8, 10 and the like could differ in the last digit.
+- Interpreted, `Crashed(why)` holds the whole message of a panic and its place, also when the message has several lines.
+- The docs say how deep a function that only computes can call itself (about 100,000), and that the sign of a `NaN` is left open.
+
+### Repaired: what a hunt found in the promises of the docs
+
+An agent read the docs, and tried to make BinX break what they promise. Each of these has a test that failed before.
+
+- **A package with only `network`** could write any file, through the HTTP client's `sink(path)` and an upload's `save(path)` ([docs](docs/packages.md#they-hold-while-the-program-runs-too)). Both need `files` too, now. And setting an environment variable asks for `environment`.
+- **A number from a visitor, used as a size,** could end the whole program: `pad_left`, `pad_right`, `repeat` and `List.filled` of more than the computer's memory. Only the process that asked stops.
+- **`fs.remove_all("uploads/..")`** removed the folder above ([docs](docs/stdlib.md)). A path that ends in `.` or `..` is refused.
+- **A process that crashed, or was stopped, inside `transaction`** on a connection that others share left it open, and what they wrote afterwards wasn't saved ([docs](docs/sqlite.md)). It's undone when the process ends.
+- **`attach` on a SQLite database opened only to read** fails with `Forbidden`, as the docs say.
+- **`--critical`** ([docs](docs/critical-mode.md)) didn't see a function that calls itself through a field or a list: `me.go(me)`.
+- **Queries on a table that the program also makes** with `create table if not exists` weren't checked against the migrations at all.
+- **A test with a seed** gives the keys of a shared `Table` in the same order every time.
+- **A quoted value of a `.env`** ended at the first `\"` inside it, without a word. `\"`, `\\`, `\n`, `\r` and `\t` are read now ([docs](docs/stdlib.md)).
+- **Smaller ones:** `binx upgrade --fix` renames a closure's parameters with their uses; `binx explain` says when it only found something close; `binx check --failures` lists no `call$12`; some examples of the docs.
 
 ### Repaired: what two bug hunts found in the sandbox, the network and the runtime
 

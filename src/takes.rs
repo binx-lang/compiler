@@ -107,9 +107,17 @@ fn entry(chk: &Checked, name: &str, value: &Expr, after: &[Stmt]) -> Option<usiz
     if name == look.root || look.keys.contains(&name) {
         return None;
     }
+    // A computed key of the target stands in a `let` before the line (the parser's
+    // hoist_indexes).
+    let mut lets: Vec<(&str, &Expr)> = Vec::new();
     for s in after {
+        if let StmtKind::Let { name, value, .. } = &s.kind {
+            if name.starts_with("_$ix") {
+                lets.push((name, value));
+            }
+        }
         if let StmtKind::Assign { target, value } = &s.kind {
-            if same(target, read) {
+            if same(target, read, &lets) {
                 return look.quiet(value).then_some(read.id);
             }
         }
@@ -137,7 +145,7 @@ fn argument(chk: &Checked, target: &Expr, value: &Expr) -> Option<usize> {
             continue;
         };
         if matches!(read.kind, ExprKind::Index { .. })
-            && same(target, read)
+            && same(target, read, &[])
             && chk.json[a.id].is_none()
             && recv
                 .into_iter()
@@ -204,13 +212,30 @@ fn key<'e>(e: &'e Expr, vars: &mut Vec<&'e str>) -> Option<()> {
         ExprKind::Int(_) | ExprKind::Str(_) => {}
         ExprKind::Var(n) => vars.push(n),
         ExprKind::Field { base, .. } => key(base, vars)?,
+        // `out["k{i % 2}"]`, `rows[y * width + x]`: made of those, and of nothing else.
+        ExprKind::Binary(_, a, b) => {
+            key(a, vars)?;
+            key(b, vars)?;
+        }
+        ExprKind::Interp(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(x) = p {
+                    key(x, vars)?;
+                }
+            }
+        }
         _ => return None,
     }
     Some(())
 }
 
-/// The same place, written twice.
-fn same(a: &Expr, b: &Expr) -> bool {
+/// The same place, written twice. `lets`: what the names in `a` stand for.
+fn same(a: &Expr, b: &Expr, lets: &[(&str, &Expr)]) -> bool {
+    if let ExprKind::Var(n) = &a.kind {
+        if let Some((_, value)) = lets.iter().find(|(name, _)| name == n) {
+            return same(value, b, lets);
+        }
+    }
     match (&a.kind, &b.kind) {
         (ExprKind::Int(a), ExprKind::Int(b)) => a == b,
         (ExprKind::Str(a), ExprKind::Str(b)) => a == b,
@@ -222,9 +247,20 @@ fn same(a: &Expr, b: &Expr) -> bool {
             ExprKind::Field {
                 base: b, name: y, ..
             },
-        ) => x == y && same(a, b),
+        ) => x == y && same(a, b, lets),
         (ExprKind::Index { base: a, index: x }, ExprKind::Index { base: b, index: y }) => {
-            same(a, b) && same(x, y)
+            same(a, b, lets) && same(x, y, lets)
+        }
+        (ExprKind::Binary(o, a, x), ExprKind::Binary(p, b, y)) => {
+            o == p && same(a, b, lets) && same(x, y, lets)
+        }
+        (ExprKind::Interp(a), ExprKind::Interp(b)) => {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| match (a, b) {
+                    (InterpPart::Lit(a), InterpPart::Lit(b)) => a == b,
+                    (InterpPart::Expr(a), InterpPart::Expr(b)) => same(a, b, lets),
+                    _ => false,
+                })
         }
         _ => false,
     }

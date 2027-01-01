@@ -63,6 +63,8 @@ int bx_sim_node_stop(int32_t node);
 void bx_sim_node_spawn(void *fn, void *start, void *ready, int64_t id);
 void *bx_retain(void *o);
 
+void *bx_http_keep(void *o); // runtime.c
+
 typedef struct Seg {
     struct Seg *next;
     int64_t at; // virtual ms when it arrives
@@ -94,6 +96,7 @@ typedef struct {
     // Which process it closes with, as a real socket's (FdSlot.owner).
     uint64_t owner;
     uint64_t opener; // as FdSlot.opener
+    int pinned;      // as FdSlot.pinned
     // The node this end belongs to, and the node of the other end.
     int32_t node, from;
     // A connect waiting for a partition to heal: the node and port it goes
@@ -572,7 +575,7 @@ int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len) {
     link_heals();
     if (!is_sim(fd) || sock(fd)->kind != CONN) return -1;
     SimSock *s = sock(fd);
-    s->owner = bx_proc_now_serial();
+    if (!s->pinned) s->owner = bx_proc_now_serial();
     if (s->broken || s->connecting) return -1;
     if (s->peer < 0) {
         // As in TCP, the first write after the other end closed may still
@@ -792,6 +795,8 @@ uint64_t *bx_simnet_owner(int64_t fd) {
     return is_sim(fd) && (sock(fd)->kind == CONN || sock(fd)->kind == LISTENER || sock(fd)->kind == UDP) ? &sock(fd)->owner : NULL;
 }
 
+void bx_simnet_pin(int64_t fd) { sock(fd)->pinned = 1; }
+
 // Where its opener is written, or NULL.
 uint64_t *bx_simnet_opener(int64_t fd) { return is_sim(fd) ? &sock(fd)->opener : NULL; }
 
@@ -932,8 +937,9 @@ int64_t bx_simnet_node_boot(int64_t id, void *start, void *ready) {
     SimNode *n = &nodes[id];
     if (n->fn) return 0;
     n->fn = bx_sim_proc_fn();
-    n->start = bx_retain(start);
-    n->ready = bx_retain(ready);
+    // Each process of the node uses them, one after another: nobody's, and never freed.
+    n->start = bx_http_keep(start);
+    n->ready = bx_http_keep(ready);
     n->alive = 1;
     if (roll(F_SKEW)) {
         int64_t ms = 1 + (int64_t)(bx_sim_rand() % 1000);

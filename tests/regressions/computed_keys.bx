@@ -1,0 +1,45 @@
+// native
+// An entry taken out, changed and put back isn't copied, also when its key is
+// computed: 40,000 items took a second, and now a few milliseconds.
+import time
+
+fn by_text(n: Int) -> Int {
+  var out: Map[String, List[Int]] = {}
+  for i in 0..n {
+    var held = out["k{i % 2}"] ?? []
+    held.push(i)
+    out["k{i % 2}"] = held
+  }
+  (out["k1"] ?? []).len()
+}
+
+fn by_number(n: Int, by: Int) -> Int {
+  var out: Map[Int, List[Int]] = {}
+  for i in 0..n {
+    var held = out[i % by + 1] ?? []
+    held.push(i)
+    out[i % by + 1] = held
+  }
+  (out[1] ?? []).len()
+}
+
+// Another key, or one that changed in between: both lists are as they should be.
+fn others() {
+  var out: Map[Int, List[Int]] = {1: [1], 2: [2]}
+  var k = 0
+  var a = out[k + 1] ?? []
+  a.push(10)
+  out[k + 2] = a
+  var b = out[k + 1] ?? []
+  b.push(20)
+  k = 1
+  out[k + 1] = b
+  print("{(out[1] ?? []).len()} {(out[2] ?? []).len()} {out.len()}")
+}
+
+fn main() {
+  let t = time.now_ms()
+  print("{by_text(200_000)} {by_number(200_000, 2)}")
+  print("{time.now_ms() - t < 3_000}")
+  others()
+}

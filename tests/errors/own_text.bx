@@ -308,3 +308,67 @@ fn save(db: sqlite.Conn, name: String) -> ! {
 fn main() -> ! {
   save(sqlite.open(":memory:"), "Laval")
 }
+
+// case: this has text that the program didn't write, and `Conn.exec` reads it as SQL
+import sqlite
+
+fn visitors(out: Channel[String]) {
+  out.send("x' or '1'='1")
+  out.close()
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table users (name text)")
+  db.exec("insert into users (name) values (?)", ["ana"])
+  db.exec("insert into users (name) values (?)", ["luc"])
+  let names: Channel[String] = channel()
+  spawn visitors(names)
+  for name in names {
+    db.exec("delete from users where name = '{name}'", [])
+  }
+  let left: Int = db.one("select count(*) from users")
+  print(left)
+}
+
+// case: this has text that the program didn't write, and `html` reads it as HTML
+import http
+fn src(c: Channel[String]) {
+  c.send("<script>alert(1)</script>")
+  c.close()
+}
+fn main() {
+  let c: Channel[String] = channel()
+  spawn src(c)
+  for name in c {
+    print(http.html("<h1>{name}</h1>").body)
+  }
+}
+
+// case: this has text that the program didn't write, and `run` reads it as SQL
+import os
+interface Query {
+  var fn add(self, text: String)
+  fn sql(self) -> String
+}
+type Text implements Query {
+  s: String = "select 1 "
+  var fn add(self, text: String) {
+    self.s += text
+  }
+  fn sql(self) -> String {
+    self.s
+  }
+}
+@sql(q)
+fn run(q: String) {
+  print(q)
+}
+fn outside() -> String {
+  os.hostname().len() > 0 ? "; drop table users" : os.hostname()
+}
+fn main() {
+  var q: Query = Text()
+  q.add(outside())
+  run(q.sql())
+}

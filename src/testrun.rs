@@ -8,7 +8,7 @@
 //! or never ends fails on its own and can't affect the others.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -196,7 +196,9 @@ pub fn test_cmd(args: &[String]) {
                 opts.coverage = true;
             }
             _ if opts.take(a) => {}
-            _ if a.starts_with('-') => fail(format!("unknown option {a}; see `binx` for usage")),
+            _ if a.starts_with('-') => {
+                crate::mistyped(format!("unknown option {a}; see `binx` for usage"))
+            }
             _ => roots.push(PathBuf::from(a)),
         }
     }
@@ -261,7 +263,7 @@ pub fn test_cmd(args: &[String]) {
     let mut skipped_attrs = false;
     // The profile the second run used, to name it.
     let mut profile = None;
-    let color = std::io::stdout().is_terminal();
+    let color = crate::in_color(&std::io::stdout());
     if no_compare && flagged {
         let (r, z) = if color {
             ("\x1b[1;31m", "\x1b[0m")
@@ -955,7 +957,7 @@ fn run_one(
         Ok(c) => c,
         Err(e) => {
             return Ran {
-                outcome: Outcome::Fail(format!("cannot run the test: {e}")),
+                outcome: Outcome::Fail(crate::cannot_start(exe, &e)),
                 time: start.elapsed(),
             }
         }
