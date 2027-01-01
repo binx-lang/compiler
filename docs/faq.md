@@ -99,7 +99,7 @@ Mostly it has, in pieces, and BinX is grateful for them: cheap, isolated process
 
 ### Will updating BinX break my code?
 
-From version 1.0, no: a new BinX version never breaks code that compiled before ([what exactly is promised](stability.md)). Before that, some features may still change. Then the middle number of the version goes up (0.1 to 0.2), and the changelog says what to write instead. After 1.0: Some day a change will need to break something (a new keyword, say): it goes into a new [edition](language.md#editions), and your project stays on its edition until you choose to move. Then `binx upgrade` lists what changes and why, and `binx upgrade --fix` makes the changes for you, showing them first. Packages keep their own edition, so you never wait for a library to catch up. This is how BinX stays open to new ideas without becoming a trap.
+From version 1.0, no: a new BinX version never breaks code that compiled before ([what exactly is promised](stability.md)). Before that, some features may still change: the middle number of the version goes up (0.1 to 0.2), and the changelog says what to write instead. After 1.0, a change that has to break something (a new keyword, say) goes into a new [edition](language.md#editions), and your project stays on its edition until you choose to move. Then `binx upgrade` lists what changes and why, and `binx upgrade --fix` makes the changes for you, showing them first. Packages keep their own edition, so you never wait for a library to catch up. This is how BinX stays open to new ideas without becoming a trap.
 
 That's also why edition 2027 already reserves words like `defer`, `yield` and `where`: features BinX may add later can use them without breaking anyone.
 
