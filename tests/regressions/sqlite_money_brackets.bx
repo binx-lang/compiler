@@ -1,0 +1,43 @@
+// native
+// A Decimal beside something worked out, in the places that an earlier repair
+// (sqlite_money_worked_out.bx) missed: between parentheses, after `is not`, in front of `is`
+// and `in`, in `case ... when`, in a pair, and beside a name written with capitals.
+import sqlite
+
+// price * qty is 3, 10 and 7. `cost` keeps its digits as text.
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table t (id integer primary key, price numeric, qty integer, cost text); insert into t values (1, 1.5, 2, '3.0'), (2, 2.5, 4, '10'), (3, 7, 1, '7')")
+  let d: Decimal = 3.0
+  let all: List[Int] = [
+    db.one("select count(*) from t where price * qty = {d}"),
+    db.one("select count(*) from t where price * qty > ({d})"),
+    db.one("select count(*) from t where price * qty = (({d}))"),
+    db.one("select count(*) from t where price * qty is not {d}"),
+    db.one("select count(*) from t where {d} is price * qty"),
+    db.one("select count(*) from t where {d} is not price * qty"),
+    db.one("select count(*) from t where case price * qty when {d} then 1 else 0 end = 1"),
+    db.one("select count(*) from t where case {d} when price * qty then 1 else 0 end = 1"),
+    db.one("select count(*) from t where {d} in (select price * qty from t)"),
+    db.one("select count(*) from t where {d} not in (select price * qty from t)"),
+    db.one("select count(*) from t where {d} in (price * qty, 99)"),
+    db.one("select count(*) from (select price * qty as \"Total\" from t) where total = {d}"),
+    db.one("select count(*) from t where (price * qty, qty) = ({d}, 2)"),
+    db.one("select count(*) from t where ({d}, 2) = (price * qty, qty)"),
+    db.one("select count(*) from t where (qty, price * qty) > (2, {d})"),
+  ]
+  print("{all.map(fn(n) => "{n}").join(" ")}")
+
+  // A column of texts still finds every digit: 3.0 isn't '3'.
+  let exact: List[Int] = [
+    db.one("select count(*) from t where cost = ({d})"),
+    db.one("select count(*) from t where cost is {d}"),
+    db.one("select count(*) from t where {d} is cost"),
+    db.one("select count(*) from t where {d} in (select cost from t)"),
+    db.one("select count(*) from t where case cost when {d} then 1 else 0 end = 1"),
+    db.one("select count(*) from t where (cost, qty) = ({d}, 2)"),
+  ]
+  print("{exact.map(fn(n) => "{n}").join(" ")}")
+  let gone = db.exec("delete from t where price * qty is not {d}")
+  print("{gone} deleted")
+}

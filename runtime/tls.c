@@ -85,24 +85,29 @@ static const char *cstr(const BxStr *s, char *buf, size_t n) {
 
 static mbedtls_entropy_context entropy;
 static mbedtls_ctr_drbg_context drbg; // locks itself (MBEDTLS_THREADING_C)
-static pthread_once_t init_once = PTHREAD_ONCE_INIT;
-static int init_status;
+static pthread_mutex_t init_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int started;
 
-static void init(void) {
-    psa_status_t ps = psa_crypto_init();
-    if (ps != PSA_SUCCESS) {
-        init_status = -1;
-        return;
-    }
+static int start(void) {
+    if (psa_crypto_init() != PSA_SUCCESS) return 0;
     mbedtls_entropy_init(&entropy);
     mbedtls_ctr_drbg_init(&drbg);
     static const unsigned char who[] = "binx tls";
-    init_status = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, who, sizeof who - 1);
+    if (mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, who, sizeof who - 1) == 0) return 1;
+    mbedtls_ctr_drbg_free(&drbg);
+    mbedtls_entropy_free(&entropy);
+    return 0;
 }
 
+// Starts it once. After a failure the next one tries again: macOS opens a file for the
+// random numbers, and the program may have had too many open just then.
 static int ready(void) {
-    pthread_once(&init_once, init);
-    if (init_status != 0) {
+    if (!atomic_load(&started)) {
+        pthread_mutex_lock(&init_lock);
+        if (!atomic_load(&started)) atomic_store(&started, start());
+        pthread_mutex_unlock(&init_lock);
+    }
+    if (!atomic_load(&started)) {
         set_err("TLS could not start: the system gave no random numbers to make keys with");
         return 0;
     }

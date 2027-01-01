@@ -439,3 +439,137 @@ fn main() -> ! {
     );
     assert!(said.ends_with("paid\n"), "{said}");
 }
+
+/// A download whose last bytes don't fit on the disk leaves no `.part` behind: each new try
+/// left one more, on a disk that was full already.
+#[test]
+fn a_download_that_ends_on_a_full_disk() {
+    let d = built(
+        "sink",
+        r#"import fs
+import http
+import net
+import os
+
+fn answers(l: net.Listener) {
+  let c = l.accept() ?? panic("nobody came")
+  let _ = c.read_within(5_000)
+  let n = 132_000
+  c.write("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\nConnection: close\r\n\r\n" + "x".repeat(n))
+  c.close()
+}
+
+fn main() -> ! {
+  fs.make_dir("out")
+  for _ in 0..3 {
+    let l = net.listen_on("127.0.0.1", 0)
+    spawn answers(l)
+    let _ = http.sink("out/file").get("http://127.0.0.1:{l.port}/") catch e {
+      print("failed")
+      continue
+    }
+    print("saved")
+  }
+  print("{fs.list("out")?.len()} files")
+}
+"#,
+    );
+    // 128 KB: what comes after is written when the file is closed.
+    let o = sh(&d, "trap '' XFSZ; ulimit -f 256; ./t");
+    let all = said(&o);
+    assert!(all.contains("0 files"), "{all}");
+    assert_eq!(all.matches("failed").count(), 3, "{all}");
+    let o = sh(&d, "rm -r out; ./t");
+    assert!(said(&o).contains("1 files"), "{}", said(&o));
+}
+
+/// What a failed `fs.sync` says ends with the path: it went on with whatever lay behind it
+/// in the program's memory.
+#[test]
+fn a_sync_that_fails_names_the_path_alone() {
+    let d = built(
+        "sync",
+        r#"import fs
+
+fn used(n: Int) -> Int {
+  var all: List[String] = []
+  for i in 0..40 {
+    all.push("user=ana;token=SECRET-{i}-0123456789abcdef0123456789abcdef".slice(0, 12 + n))
+  }
+  all.len()
+}
+
+fn main() {
+  for n in 0..33 {
+    let _ = used(n)
+    let path = "/dev" + "/".repeat(n) + "/fd/0"
+    fs.sync(path) catch e {
+      if e.message != "could not sync \"{path}\": it isn't kept on a disk" {
+        print("more than the path: {e.message}")
+      }
+      continue
+    }
+    print("synced?")
+  }
+  print("over")
+}
+"#,
+    );
+    let o = sh(&d, "echo hello | ./t");
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "over\n");
+}
+
+/// TLS that couldn't start, as every file the program may have was open just then, starts
+/// the next time. (Only macOS opens a file for it.)
+#[test]
+fn tls_starts_after_a_first_failure() {
+    let d = built(
+        "tls",
+        r#"import fs
+import net
+import os
+import tls
+
+fn hangs_up(l: net.Listener) {
+  while true {
+    let c = l.accept() ?? panic("closed")
+    c.close()
+  }
+}
+
+fn ask(port: Int) -> String {
+  let c: tls.Conn! = tls.connect("127.0.0.1", port)
+  match c {
+    ok(_) -> "connected"
+    err(e) -> e.message
+  }
+}
+
+fn main() -> ! {
+  let l = net.listen_on("127.0.0.1", 0)
+  spawn hangs_up(l)
+  var held: List[fs.File] = []
+  while true {
+    let f: fs.File! = fs.open("/etc/hosts")
+    match f {
+      ok(file) -> held.push(file)
+      err(_) -> break
+    }
+  }
+  print("none free: {ask(l.port)}")
+  for f in held {
+    f.close()
+  }
+  print("free again: {ask(l.port)}")
+  os.exit(0)
+}
+"#,
+    );
+    let o = sh(&d, "ulimit -n 60; perl -e 'alarm 30; exec @ARGV' ./t");
+    let all = said(&o);
+    let last = all
+        .lines()
+        .find(|l| l.starts_with("free again"))
+        .unwrap_or("");
+    assert!(last.contains("handshake"), "{all}");
+}

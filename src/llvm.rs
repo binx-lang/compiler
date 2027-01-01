@@ -418,7 +418,8 @@ fn func_sym(f: &Func) -> String {
 
 /// The LLVM name of a compute function: `_bx_foo` -> `bxl_foo`.
 pub fn llvm_name(sym: &str) -> String {
-    format!("bxl_{}", sym.trim_start_matches("_bx_"))
+    // Once: a module can be named `_bx_shop`.
+    format!("bxl_{}", sym.strip_prefix("_bx_").unwrap_or(sym))
 }
 
 // ---------------------------------------------------------------- which functions
@@ -2735,6 +2736,7 @@ pub fn generate(
             mark: None,
             shadows: HashMap::new(),
             safe: HashSet::new(),
+            fits: HashSet::new(),
             record_facts: None,
             tally: &tally,
             loaded: HashMap::new(),
@@ -3309,6 +3311,8 @@ struct Fg<'a> {
     /// emitted: no bounds check, and no overflow check on their `+`. See
     /// `range_loop`.
     safe: HashSet<usize>,
+    /// Additions that can't overflow in the loop being emitted.
+    fits: HashSet<usize>,
     /// Set by `while_stmt` for the next `while_loop`: (at, buffer, size).
     record_facts: Option<(String, String, String)>,
     /// The `+ 1` of tally lists' `xs[i] += 1`: no overflow check. See
@@ -3338,6 +3342,12 @@ impl Fg<'_> {
     /// proven for the loop being emitted, or by construction (records.rs).
     fn is_safe(&self, id: &usize) -> bool {
         self.safe.contains(id) || self.chk.proven.contains(id)
+    }
+
+    /// No overflow check on this `+ - *`. As an index it's checked all the same: `at + 1`
+    /// can't overflow in a loop over the records of `b`, and says nothing of another list.
+    fn fits(&self, id: &usize) -> bool {
+        self.fits.contains(id) || self.is_safe(id)
     }
 
     fn tmp(&mut self) -> String {
@@ -4203,12 +4213,15 @@ impl Fg<'_> {
         if self.bounds {
             ids.extend(rec.reads.iter().map(|r| r.0));
         }
-        ids.extend(rec.adds.iter().map(|a| a.0));
+        let mut adds = self.fits.clone();
+        adds.extend(rec.adds.iter().map(|a| a.0));
         let outer = std::mem::replace(&mut self.safe, ids);
+        let outer_adds = std::mem::replace(&mut self.fits, adds);
         self.record_facts = Some((rec.at.clone(), rec.buf.clone(), size.clone()));
         self.while_loop(cond, body);
         self.record_facts = None;
         self.safe = outer;
+        self.fits = outer_adds;
         self.br(&join);
         self.start(&slow);
         self.while_loop(cond, body);
@@ -5067,7 +5080,7 @@ impl Fg<'_> {
         } else {
             ("sub", "ssub")
         };
-        let t = if self.is_safe(&value.id) {
+        let t = if self.fits(&value.id) {
             // A counter proven not to overflow (`range_loop`).
             let t = self.tmp();
             self.ins(format!("{t} = {plain} nsw i64 {}, {d}", old.0));
@@ -5531,7 +5544,7 @@ impl Fg<'_> {
                 self.ins(format!("{t} = add i64 {a}, {b}"));
                 int(t)
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul if self.is_safe(&e.id) => {
+            BinOp::Add | BinOp::Sub | BinOp::Mul if self.fits(&e.id) => {
                 // Part of an index proven in bounds before the loop: can't overflow.
                 let t = self.tmp();
                 let ins = match op {

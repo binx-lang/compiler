@@ -111,6 +111,12 @@ fn the_local_zone_follows_tz() {
     for (tz, want) in [
         ("America/Sao_Paulo", "2026-06-30T21:00:00-03:00"),
         (":Asia/Kolkata", "2026-07-01T05:30:00+05:30"),
+        // A file, as the system's own programs take it, and the rule of UTC.
+        (
+            ":/usr/share/zoneinfo/Asia/Kolkata",
+            "2026-07-01T05:30:00+05:30",
+        ),
+        ("UTC0", "2026-07-01T00:00:00Z"),
     ] {
         let o = Command::new(env!("CARGO_BIN_EXE_binx"))
             .args(["run", file.to_str().unwrap()])
@@ -120,6 +126,17 @@ fn the_local_zone_follows_tz() {
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), want, "TZ={tz}");
     }
+
+    // A file of another place.
+    let mine = dir.join("mine");
+    std::fs::copy("/usr/share/zoneinfo/Asia/Kolkata", &mine).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", file.to_str().unwrap()])
+        .env("TZ", format!(":{}", mine.display()))
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(said.contains("+05:30"), "{o:?}");
 
     // TZ=Local asked for itself without end. It's the computer's own zone,
     // as without TZ; a container may have none (no /etc/localtime).

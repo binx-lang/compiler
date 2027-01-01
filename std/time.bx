@@ -1257,6 +1257,16 @@ fn zone(name: String) -> Zone! {
     let tz = env.get("TZ") ?? ""
     let n = if tz.starts_with(":") { tz.slice(1, tz.len()) } else { tz }
     // TZ=Local says nothing more than no TZ at all.
+    // A file, as the system's own programs take it: TZ=:/etc/localtime is usual on servers.
+    if n.starts_with("/") {
+      return match n.find("/zoneinfo/") {
+        some(at) -> zone(n.slice(at + "/zoneinfo/".len(), n.len()))
+        none -> zone_from_file("Local", n)
+      }
+    }
+    if n.upper() == "UTC0" {
+      return utc_zone()
+    }
     if n != "" and n.lower() != "local" {
       return zone(n)
     }

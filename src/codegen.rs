@@ -599,7 +599,7 @@ struct Gen<'a> {
     /// Functions compiled by LLVM (src/llvm.rs), by symbol.
     compute: HashSet<String>,
     /// The loops LLVM compiles (src/outline.rs), by (function, where).
-    outlined: HashMap<(String, usize), crate::outline::Outline>,
+    outlined: HashMap<(String, crate::outline::LoopId), crate::outline::Outline>,
     /// The function being generated, by symbol.
     cur_sym: String,
     /// `--unchecked` was given.
@@ -2915,7 +2915,7 @@ impl<'a> Gen<'a> {
                 }
                 self.drop_settled(mark);
             }
-            StmtKind::While { .. } | StmtKind::For { .. } if self.outline_call(s.span.start) => {}
+            StmtKind::While { .. } | StmtKind::For { .. } if self.outline_call(s) => {}
             StmtKind::While { cond, body } => {
                 self.leaf_loop(body, &mut |g| g.while_loop(cond, body))
             }
@@ -2954,8 +2954,11 @@ impl<'a> Gen<'a> {
     /// variables it uses in an environment on the stack, one 16-byte cell
     /// each, and loads back the ones it changed. False if the loop at
     /// `at` isn't one.
-    fn outline_call(&mut self, at: usize) -> bool {
-        let Some(o) = self.outlined.get(&(self.cur_sym.clone(), at)).cloned() else {
+    fn outline_call(&mut self, s: &Stmt) -> bool {
+        let Some(which) = crate::outline::loop_id(s) else {
+            return false;
+        };
+        let Some(o) = self.outlined.get(&(self.cur_sym.clone(), which)).cloned() else {
             return false;
         };
         use crate::outline::CapKind;
@@ -3260,15 +3263,16 @@ impl<'a> Gen<'a> {
         if !place.steps.iter().any(|s| matches!(s, Step::Index { .. })) {
             return mark;
         }
-        let mut all = false;
+        let (mut all, mut runs) = (false, false);
         for e in then {
             all |= changes(self.chk, e);
+            runs |= !quiet(self.chk, e);
         }
         for step in &place.steps {
             let Step::Index { index, .. } = step else {
                 continue;
             };
-            if self.stays(index, all) {
+            if self.stays(index, all, runs) {
                 continue;
             }
             self.expr(index, true);
@@ -3281,9 +3285,12 @@ impl<'a> Gen<'a> {
     }
 
     /// Is this index the same whenever it's worked out? `all`: a variable can
-    /// change in between.
-    fn stays(&self, index: &Expr, all: bool) -> bool {
-        (quiet(self.chk, index) && (!all || matches!(index.kind, ExprKind::Int(_))))
+    /// change in between. `runs`: code runs in between, so an index that can stop
+    /// the program (`xs[k]`, `1 / n`) does so before it.
+    fn stays(&self, index: &Expr, all: bool, runs: bool) -> bool {
+        (quiet(self.chk, index)
+            && (!all || matches!(index.kind, ExprKind::Int(_)))
+            && (!runs || !can_stop(index)))
             || self.settled.iter().any(|(id, ..)| *id == index.id)
     }
 
@@ -3294,10 +3301,11 @@ impl<'a> Gen<'a> {
             return false;
         };
         let all = args.iter().any(|a| changes(self.chk, &a.value));
+        let runs = args.iter().any(|a| !quiet(self.chk, &a.value));
         place
             .steps
             .iter()
-            .any(|s| matches!(s, Step::Index { index, .. } if !self.stays(index, all)))
+            .any(|s| matches!(s, Step::Index { index, .. } if !self.stays(index, all, runs)))
     }
 
     /// Forgets the indexes settled since `mark`, keeping x0.
@@ -7366,6 +7374,17 @@ fn changes(chk: &Checked, e: &Expr) -> bool {
         },
     );
     found.get()
+}
+
+/// Can working out `e`, which is `quiet`, stop the program? A number, a variable, a field
+/// and a length can't; a sum may be too large, and an index outside its list.
+fn can_stop(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Var(_) => false,
+        ExprKind::Field { base, .. } => can_stop(base),
+        ExprKind::Method { recv, .. } => can_stop(recv),
+        _ => true,
+    }
 }
 
 /// Can evaluating `e` change or share any variable? Not when it only reads:

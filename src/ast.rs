@@ -923,6 +923,47 @@ pub fn each_expr_in_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
     block(b, f);
 }
 
+/// Does `b` give `name` to something new anywhere: a `let`, a loop's variable, a closure's
+/// parameter, what a pattern or a `catch` names?
+pub fn names_anew(b: &Block, name: &str) -> bool {
+    fn in_expr(e: &Expr, name: &str) -> bool {
+        let here = match &e.kind {
+            ExprKind::Match { arms, .. } => {
+                arms.iter().any(|a| a.pat.binds().iter().any(|n| n == name))
+            }
+            ExprKind::Catch {
+                bind: Some((n, _)), ..
+            } => n == name,
+            ExprKind::Closure { params, .. } => params.iter().any(|p| p.name == name),
+            _ => false,
+        };
+        let found = std::cell::Cell::new(here);
+        each_child(
+            e,
+            &mut |x| found.set(found.get() || in_expr(x, name)),
+            &mut |b| found.set(found.get() || names_anew(b, name)),
+        );
+        found.get()
+    }
+    b.iter().any(|s| match &s.kind {
+        StmtKind::Let { name: n, value, .. } => n == name || in_expr(value, name),
+        StmtKind::Assign { target, value } => in_expr(target, name) || in_expr(value, name),
+        StmtKind::While { cond, body } => in_expr(cond, name) || names_anew(body, name),
+        StmtKind::For {
+            var, iter, body, ..
+        } => {
+            var == name
+                || match iter {
+                    ForIter::List(x) => in_expr(x, name),
+                    ForIter::Range(a, b) => in_expr(a, name) || in_expr(b, name),
+                }
+                || names_anew(body, name)
+        }
+        StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => in_expr(e, name),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
+    })
+}
+
 /// Calls `f` on `b` and every block inside it, outermost first: bodies
 /// of loops, `if`, `match` and `catch`, and of closures when
 /// `into_closures` (a closure's `return` is its own, not the function's).

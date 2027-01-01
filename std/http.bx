@@ -311,6 +311,10 @@ type Request {
     }
     let kind = self.content_type()
     if kind == "multipart/form-data" {
+      let most = most_fields()
+      if parts_up_to(self, true).len() > most {
+        return Invalid("a form can have at most {most} fields")
+      }
       return fill_from(text_fields(self, ""), shape)
     }
     if kind == "application/x-www-form-urlencoded" or self.body == "" {
@@ -1453,6 +1457,11 @@ private type Part {
 // The parts of a form sent with files (RFC 7578); none when the body isn't
 // one, and those read so far when it ends in the middle.
 private fn parts(req: Request) -> List[Part] {
+  parts_up_to(req, false)
+}
+
+// `one_more` looks for one above `max_fields` too, to know that there are too many.
+private fn parts_up_to(req: Request, one_more: Bool) -> List[Part] {
   var out: List[Part] = []
   let kind = req.header("Content-Type") ?? ""
   if req.content_type() != "multipart/form-data" {
@@ -1475,7 +1484,7 @@ private fn parts(req: Request) -> List[Part] {
   // Up to a limit, so a body of nothing but separators can't keep the
   // server busy.
   let most = most_fields()
-  while out.len() < most {
+  while out.len() < most or one_more and out.len() == most {
     // "--" after the separator ends the form.
     if at + 2 > data.len() or data.byte(at) == 45 {
       return out
@@ -4580,7 +4589,11 @@ type Link {
           fs.remove(beside) catch _ {}
           return e
         }
-        file.close()?
+        // The end of it may only be written now, on a disk that is full.
+        file.close() catch e {
+          fs.remove(beside) catch _ {}
+          return e
+        }
         fs.rename(beside, path) catch e {
           fs.remove(beside) catch _ {}
           return e

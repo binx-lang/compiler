@@ -519,10 +519,41 @@ fn is_column(toks: &[Token], from: usize, to: usize, worked_out: &[&str]) -> boo
         .iter()
         .any(|o| t.op(o))
     };
-    !worked_out.contains(&name)
+    !worked_out.iter().any(|w| w.eq_ignore_ascii_case(name))
         && !["end", "null", "true", "false"].contains(&name)
         && !(from >= 1 && works(&toks[from - 1]))
         && !toks.get(to).is_some_and(|t| t.op("(") || works(t))
+}
+
+/// Does token `k` close the parenthesis at `open`?
+fn closes(toks: &[Token], open: usize, k: usize) -> bool {
+    let mut depth = 0;
+    for (n, t) in toks.iter().enumerate().take(k + 1).skip(open) {
+        if t.op("(") {
+            depth += 1;
+        } else if t.op(")") {
+            depth -= 1;
+            if depth == 0 {
+                return n == k;
+            }
+        }
+    }
+    false
+}
+
+/// How many commas of the parenthesis at `open` itself come before token `k`.
+fn commas(toks: &[Token], open: usize, k: usize) -> usize {
+    let (mut depth, mut n) = (0, 0);
+    for t in &toks[open + 1..k] {
+        if t.op("(") {
+            depth += 1;
+        } else if t.op(")") {
+            depth -= 1;
+        } else if t.op(",") && depth == 0 {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// Does SQLite need the Decimal at token `i` as a number? It gets one as text, which keeps
@@ -535,6 +566,24 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     let exactly = |t: &Token| ["=", "==", "<>", "!="].iter().any(|o| t.op(o));
     let orders = |t: &Token| ["<", ">", "<=", ">="].iter().any(|o| t.op(o));
     let column_before = |end: usize| is_column(toks, name_start(toks, end), end, worked_out);
+    let column_after = |from: usize| {
+        let mut end = from + 1;
+        while toks.get(end).is_some_and(|t| t.op(".")) {
+            end += 2;
+        }
+        end <= toks.len() && column_before(end)
+    };
+
+    // `({a})` is what's in it: not the list of an `in`, nor what a function gets.
+    let (mut lo, mut hi) = (i, i);
+    while lo >= 2
+        && toks[lo - 1].op("(")
+        && toks.get(hi + 1).is_some_and(|t| t.op(")"))
+        && !toks[lo - 2].is("in")
+        && (toks[lo - 2].name().is_none() || is_keyword(&toks[lo - 2]))
+    {
+        (lo, hi) = (lo - 1, hi + 1);
+    }
 
     // `case ... then {a} end`, `coalesce(price, {a})`: what is compared with the whole?
     // Its value goes on as it is, so it's a number, unless it's what a row gets.
@@ -554,31 +603,61 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     });
     let stored = matches!(clause, Some("set" | "values") | None);
 
-    let before = i.checked_sub(1).map(|k| &toks[k]);
-    let after = toks.get(i + 1);
+    let before = lo.checked_sub(1).map(|k| &toks[k]);
+    let after = toks.get(hi + 1);
     if before.is_some_and(orders) || after.is_some_and(orders) {
         return true;
     }
     if before.is_some_and(exactly) {
-        return !column_before(i - 1);
-    }
-    if before.is_some_and(|t| t.is("is")) {
-        return !column_before(i - 1);
+        return !column_before(lo - 1);
     }
     if after.is_some_and(exactly) {
-        // `{total} = o.price`
-        let mut end = i + 3;
-        while toks.get(end).is_some_and(|t| t.op(".")) {
-            end += 2;
-        }
-        return end > toks.len() || !column_before(end);
+        return !column_after(hi + 2);
+    }
+    // `price is {a}`, `is not`, `is distinct from`, and the other way round.
+    let passes = |t: &Token| t.is("not") || t.is("distinct") || t.is("from");
+    let is = toks[..lo].iter().rposition(|t| !passes(t));
+    if let Some(is) = is.filter(|&k| toks[k].is("is")) {
+        return !column_before(is);
+    }
+    if after.is_some_and(|t| t.is("is")) {
+        let other = toks[hi + 2..].iter().position(|t| !passes(t));
+        return !other.is_some_and(|k| column_after(hi + 2 + k));
+    }
+    // `{a} in (select price ...)` compares as `=` does; the items of a list are only values.
+    let at = hi + 1 + usize::from(after.is_some_and(|t| t.is("not")));
+    if toks.get(at).is_some_and(|t| t.is("in")) {
+        let chosen = at + 3 + usize::from(toks.get(at + 3).is_some_and(|t| t.is("distinct")));
+        return !(toks.get(at + 2).is_some_and(|t| t.is("select")) && column_after(chosen));
+    }
+    // `case price when {a}` and `case {a} when price`: compared as with `=`.
+    if before.is_some_and(|t| t.is("when")) {
+        let mut inner = 0;
+        let case = (0..lo - 1).rev().find(|&k| {
+            if toks[k].is("end") {
+                inner += 1;
+            } else if toks[k].is("case") {
+                inner -= 1;
+            }
+            inner < 0
+        });
+        let first = case.and_then(|k| Some((k, k + toks[k..].iter().position(|t| t.is("when"))?)));
+        return first.is_some_and(|(k, when)| when > k + 1 && !column_before(when));
+    }
+    if before.is_some_and(|t| t.is("case")) {
+        let when = toks[hi..].iter().position(|t| t.is("when"));
+        return !when.is_some_and(|k| column_after(hi + k + 1));
     }
     if before.is_some_and(|t| t.is("between")) || after.is_some_and(|t| t.is("between")) {
         return true;
     }
     if before.is_some_and(|t| t.is("and"))
-        && i >= 3
-        && toks[..i - 1].iter().rev().take(12).any(|t| t.is("between"))
+        && lo >= 3
+        && toks[..lo - 1]
+            .iter()
+            .rev()
+            .take(12)
+            .any(|t| t.is("between"))
     {
         return true;
     }
@@ -603,6 +682,27 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     if owner.is("in") {
         let not = open >= 2 && toks[open - 2].is("not");
         return !column_before(open - 1 - usize::from(not));
+    }
+    // `(city, price) = ({b}, {a})`: each with the one in the same place.
+    let close = (i..toks.len()).find(|&k| closes(toks, open, k));
+    let nth = commas(toks, open, i);
+    let other = if (exactly(owner) || orders(owner)) && open >= 2 && toks[open - 2].op(")") {
+        (0..open - 2)
+            .rev()
+            .find(|&k| toks[k].op("(") && closes(toks, k, open - 2))
+    } else {
+        close
+            .filter(|&k| {
+                toks.get(k + 1).is_some_and(|t| exactly(t) || orders(t))
+                    && toks.get(k + 2).is_some_and(|t| t.op("("))
+                    && (owner.name().is_none() || is_keyword(owner))
+            })
+            .map(|k| k + 2)
+    };
+    if let Some(other) = other {
+        let end = (other + 1..toks.len())
+            .find(|&k| closes(toks, other, k) || toks[k].op(",") && commas(toks, other, k) == nth);
+        return !end.is_some_and(column_before);
     }
     match owner.name() {
         Some("max" | "min" | "sum" | "total" | "avg" | "abs" | "round") => true,

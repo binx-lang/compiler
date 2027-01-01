@@ -1,0 +1,3 @@
+fn b(n: Int) -> String {
+  "a_.b {n}"
+}

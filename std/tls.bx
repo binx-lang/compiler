@@ -403,7 +403,11 @@ fn serve(port: Int, cert: String, key: String, answer: fn(Conn)) -> ! {
 
 // `serve`, with limits of your own.
 fn serve_with(port: Int, cert: String, key: String, answer: fn(Conn), limits: net.Limits) -> ! {
-  listen(port, cert, key)?.serve(answer, limits)
+  let l = listen(port, cert, key)?
+  l.serve(answer, limits) catch e {
+    l.close_listener()  // limits that can't be: the port is free again
+    return e
+  }
 }
 
 /*

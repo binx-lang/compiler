@@ -451,13 +451,28 @@ private fn keep_going(children: List[Process], max_restarts: Int, seconds: Int, 
           return Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}")
         }
         restarts.push(now)
-        let again = restart(kids[e.index])
+        // Apart: a process that can't be started again (one from process.current())
+        // stops who tries, and the others mustn't lose their supervisor.
+        let back: Channel[Process] = channel(1)
+        let tried = wait(spawn start_again(kids[e.index], back))
+        match tried {
+          Crashed(why) -> {
+            stop_all(kids, "its supervisor gave up")
+            return Crashed(why)
+          }
+          _ -> {}
+        }
+        let again = back.receive() ?? kids[e.index]
         kids[e.index] = again
         spawn report_ended(again, e.index, news)
       }
     }
   }
   Finished
+}
+
+private fn start_again(p: Process, back: Channel[Process]) {
+  back.send(restart(p))
 }
 
 private fn stop_all(kids: List[Process], reason: String) {

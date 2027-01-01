@@ -336,7 +336,10 @@ static void gz_align(Gz *z) {
     z->nbits -= drop;
 }
 
-static int huff_build(Huff *h, const uint8_t *len, int n) {
+// A table with codes left over is damaged, as for every other reader of deflate. `lone` 1:
+// except one code of one bit (a text with one distance has it); 2: the fixed distances,
+// whose last two codes stand for nothing.
+static int huff_build(Huff *h, const uint8_t *len, int n, int lone) {
     memset(h->count, 0, sizeof h->count);
     for (int s = 0; s < n; s++) h->count[len[s]]++;
     memset(h->fast, 0, sizeof h->fast);
@@ -347,6 +350,7 @@ static int huff_build(Huff *h, const uint8_t *len, int n) {
         left -= h->count[l];
         if (left < 0) return -1; // over-subscribed
     }
+    if (left > 0 && lone != 2 && !(lone && h->count[1] == 1 && h->count[0] == n - 1)) return -1;
     uint16_t offs[16];
     offs[1] = 0;
     for (int l = 1; l < 15; l++) offs[l + 1] = (uint16_t)(offs[l] + h->count[l]);
@@ -410,9 +414,9 @@ static int gz_tables(Gz *z, int dynamic) {
         for (; s < 256; s++) lens[s] = 9;
         for (; s < 280; s++) lens[s] = 7;
         for (; s < 288; s++) lens[s] = 8;
-        if (huff_build(&z->lit, lens, 288)) return -1;
+        if (huff_build(&z->lit, lens, 288, 0)) return -1;
         for (s = 0; s < 30; s++) lens[s] = 5;
-        return huff_build(&z->dist, lens, 30);
+        return huff_build(&z->dist, lens, 30, 2);
     }
     int nlen = (int)gz_bits(z, 5) + 257, ndist = (int)gz_bits(z, 5) + 1, ncode = (int)gz_bits(z, 4) + 4;
     if (nlen > 286 || ndist > 30) return -1;
@@ -420,7 +424,7 @@ static int gz_tables(Gz *z, int dynamic) {
     uint8_t cl[19] = {0};
     for (int i = 0; i < ncode; i++) cl[ORDER[i]] = (uint8_t)gz_bits(z, 3);
     Huff lc;
-    if (huff_build(&lc, cl, 19)) return -1;
+    if (huff_build(&lc, cl, 19, 0)) return -1;
     int i = 0;
     while (i < nlen + ndist) {
         int sym = huff_decode(z, &lc);
@@ -443,8 +447,8 @@ static int gz_tables(Gz *z, int dynamic) {
         while (rep--) lens[i++] = (uint8_t)val;
     }
     if (lens[256] == 0) return -1; // no end-of-block code
-    if (huff_build(&z->lit, lens, nlen)) return -1;
-    return huff_build(&z->dist, lens + nlen, ndist);
+    if (huff_build(&z->lit, lens, nlen, 1)) return -1;
+    return huff_build(&z->dist, lens + nlen, ndist, 1);
 }
 
 // A byte at a byte boundary: whole bytes left in the bit buffer first
@@ -884,6 +888,7 @@ typedef struct {
     BxStr *block;
     size_t block_cap;
     uint64_t block_owner; // serial of the process the block was read for
+    const BxProc *block_proc; // and that process, or whoever has its place now
     // The process that last used it: if that process crashes or is
     // stopped, the file is flushed and closed (bx_fs_close_owned).
     uint64_t owner; // serial of the process that used it last
@@ -974,10 +979,65 @@ static int fill(File *f) {
 
 static uint64_t proc_now(void) { return bx_proc_now_serial(); }
 
+// The last blocks of files that another process closed. Only the process a block was read
+// for can let go of it (it may still be reading it, and counts aren't atomic): it does,
+// the next time it opens or reads a file. One that has ended gave its memory back already.
+typedef struct Left {
+    struct Left *next;
+    uint64_t owner;
+    const BxProc *proc;
+    BxStr *block;
+} Left;
+static Left *left;
+static _Atomic int64_t left_count;
+static bx_lock_t left_lock;
+
+// Takes out what is `me`'s, and forgets what belonged to processes that have ended.
+static void take_left(uint64_t me) {
+    if (!atomic_load_explicit(&left_count, memory_order_relaxed)) return;
+    Left *mine = NULL;
+    bx_lock(&left_lock);
+    for (Left **at = &left; *at;) {
+        Left *l = *at;
+        int ended = !bx_proc_is(l->proc, l->owner);
+        if (l->owner != me && !ended) {
+            at = &l->next;
+            continue;
+        }
+        *at = l->next;
+        atomic_fetch_sub_explicit(&left_count, 1, memory_order_relaxed);
+        if (l->owner == me) {
+            l->next = mine;
+            mine = l;
+        } else {
+            free(l);
+        }
+    }
+    bx_unlock(&left_lock);
+    while (mine) {
+        Left *l = mine;
+        mine = l->next;
+        bx_release(l->block);
+        free(l);
+    }
+}
+
+static void leave_block(File *f) {
+    take_left(proc_now());
+    if (!bx_proc_is(f->block_proc, f->block_owner)) return;
+    Left *l = malloc(sizeof *l);
+    if (!l) bx_fatal("out of memory");
+    *l = (Left){NULL, f->block_owner, f->block_proc, f->block};
+    bx_lock(&left_lock);
+    l->next = left;
+    left = l;
+    atomic_fetch_add_explicit(&left_count, 1, memory_order_relaxed);
+    bx_unlock(&left_lock);
+}
+
 static void file_free(File *f) {
-    // Another process may still be reading the last block: only its own
-    // process lets go of it (else it stays allocated, one block at most).
     if (f->block && f->block_owner == proc_now()) bx_release(f->block);
+    else if (f->block) leave_block(f);
     free(f->gz);
     free(f->buf);
     free(f);
@@ -1060,6 +1120,7 @@ static int write_all(int fd, const char *p, size_t n) { return write_some(fd, p,
 // file's number, or -1.
 int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     clear_err();
+    take_left(proc_now());
     char p[1024];
     mode_t perms = mode >> 3 ? (mode_t)(mode >> 3) & 0777 : 0644;
     mode &= 7;
@@ -1422,8 +1483,11 @@ int64_t bx_fs_sync_end(int64_t from, int64_t h, const BxStr *path) {
         f->lost = 1;
         file_done(f);
     }
-    if (why == EINVAL || why == ENOTSUP) set_err("sync", path->data, "it isn't kept on a disk");
-    else set_errno("sync", path->data, why);
+    // BinX's text has no zero at its end, and C's words for a message need one.
+    char p[1024];
+    snprintf(p, sizeof p, "%.*s", (int)(path->len < 1023 ? path->len : 1023), path->data);
+    if (why == EINVAL || why == ENOTSUP) set_err("sync", p, "it isn't kept on a disk");
+    else set_errno("sync", p, why);
     return 0;
 }
 
@@ -1491,6 +1555,7 @@ static BxStr *read_bytes(File *f, int64_t max) {
     }
     size_t want = (size_t)max;
     uint64_t me = proc_now();
+    take_left(me);
     // The block to fill: the last one again if nothing but this file holds
     // it any more (nobody can see it change), else a new one.
     BxStr *s = NULL;
@@ -1532,6 +1597,7 @@ static BxStr *read_bytes(File *f, int64_t max) {
         f->block = bx_retain(s);
         f->block_cap = cap;
         f->block_owner = me;
+        f->block_proc = bx_current();
     }
     return s;
 }

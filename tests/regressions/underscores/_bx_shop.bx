@@ -1,0 +1,8 @@
+// Adds up: LLVM has a name of its own for it.
+fn f(n: Int) -> Int {
+  var t = 0
+  for i in 0..n {
+    t += i * 3
+  }
+  t
+}

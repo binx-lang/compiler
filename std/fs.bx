@@ -223,8 +223,12 @@ fn lines(path: String) -> List[String]! {
   let f = open(path)?
   var all: List[String] = []
   while true {
-    match f.read_line()? {
-      some(line) -> all.push(line)
+    let line = f.read_line() catch e {
+      f.close() catch _ {}
+      return e
+    }
+    match line {
+      some(text) -> all.push(text)
       none -> break
     }
   }

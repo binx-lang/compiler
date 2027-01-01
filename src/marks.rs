@@ -881,6 +881,13 @@ impl Copy<'_> {
                 );
                 return;
             }
+            if crate::ast::names_anew(&body, &var) {
+                self.wrong.get_or_insert(
+                    Diag::new(format!("`{var}` is the field of this loop, and is named again inside it"), span)
+                        .help("the loop is written out once per field when the program compiles: give the inner variable another name"),
+                );
+                return;
+            }
             for i in 0..self.fields.len() {
                 // Each round has expressions of its own: a value can be of
                 // another type in each.

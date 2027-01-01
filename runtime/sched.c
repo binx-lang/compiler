@@ -1008,6 +1008,12 @@ __attribute__((unused)) static int fd_bits(int q, int fd) {
 }
 static _Atomic int64_t fd_hi; // highest descriptor ever registered
 
+// Whether `p` is still the process with that serial. What a process leaves in memory is
+// used again for processes only, so it can be asked about one that has ended.
+int bx_proc_is(const BxProc *p, uint64_t serial) {
+    return p && serial && __atomic_load_n(&p->serial, __ATOMIC_ACQUIRE) == serial;
+}
+
 uint64_t bx_proc_now_serial(void) {
     return bx_tls_worker && bx_tls_worker->current ? bx_tls_worker->current->serial : 0;
 }

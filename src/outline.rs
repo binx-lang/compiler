@@ -50,10 +50,30 @@ pub struct Outline {
     pub caps: Vec<Cap>,
 }
 
+/// Which loop of a function: where it starts isn't enough, as the body of
+/// `for f in Self.fields` is there once per field, all from the same place.
+pub type LoopId = (usize, usize);
+
+pub fn loop_id(s: &Stmt) -> Option<LoopId> {
+    let first = match &s.kind {
+        StmtKind::While { cond, .. } => cond,
+        StmtKind::For {
+            iter: ForIter::List(e),
+            ..
+        }
+        | StmtKind::For {
+            iter: ForIter::Range(e, _),
+            ..
+        } => e,
+        _ => return None,
+    };
+    Some((s.span.start, first.id))
+}
+
 #[derive(Default)]
 pub struct Outlines {
-    /// By (the function's symbol, where the loop statement starts).
-    pub loops: HashMap<(String, usize), Outline>,
+    /// By (the function's symbol, which loop: `loop_id`).
+    pub loops: HashMap<(String, LoopId), Outline>,
     /// The functions made of them, for LLVM.
     pub funcs: Vec<Func>,
     /// The innermost loops that stay on BinX's own back end.
@@ -130,8 +150,9 @@ fn walk_block(
                 match made {
                     Ok((func, caps)) => {
                         let fsym = symbol(&func.module, &func.name, false);
+                        let which = loop_id(s).expect("it's a loop");
                         out.loops
-                            .insert((sym.to_string(), s.span.start), Outline { sym: fsym, caps });
+                            .insert((sym.to_string(), which), Outline { sym: fsym, caps });
                         out.funcs.push(func);
                         *n += 1;
                     }

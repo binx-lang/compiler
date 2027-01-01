@@ -2189,8 +2189,21 @@ pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
         // which the runtime's names never do, and a package's own module
         // `money$util` keeps its `$`, which no name in BinX code can
         // contain, so symbols never collide.
-        label(&format!("_bx_{}", qualify(module, name).replace('.', "__")))
+        label(&format!("_bx_{}", joined(&qualify(module, name))))
     }
+}
+
+/// `shop.Order.total` as `shop__Order__total`. Where a name's own underscores could be
+/// taken for the ones in between (`a._b` and `a_.b`, `a.b__c` and `a__b.c`), `$$` is in
+/// between, which no name has.
+pub fn joined(name: &str) -> String {
+    let unclear = |p: &str| p.starts_with('_') || p.ends_with('_') || p.contains("__");
+    let between = if name.split('.').any(unclear) {
+        "$$"
+    } else {
+        "__"
+    };
+    name.replace('.', between)
 }
 
 /// `name` as a label for the assembler: the brackets and commas of a copy's

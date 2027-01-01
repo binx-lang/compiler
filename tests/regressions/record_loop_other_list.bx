@@ -1,0 +1,89 @@
+// `while at + SIZE <= b.len()` proves that `b.byte(at + 1)` is inside `b`, and nothing of
+// another list: `prices[at + 1]` lost its check too, and read whatever lay behind the list
+// (for as long as the data that came in).
+import process
+
+fn biggest(b: Bytes, prices: List[Int]) -> Int {
+  var at = 0
+  var top = 0
+  while at + 3 <= b.len() {
+    let p = prices[at + 1]
+    if p > top {
+      top = p
+    }
+    at += 3
+  }
+  top
+}
+
+fn count(b: Bytes, flags: List[Bool]) -> Int {
+  var at = 0
+  var n = 0
+  while at + 4 <= b.len() {
+    if flags[at + 1] {
+      n += 1
+    }
+    at += 4
+  }
+  n
+}
+
+fn sum(b: Bytes, other: String) -> Int {
+  var at = 0
+  var t = 0
+  while at + 4 <= b.len() {
+    t += b.byte(at + 1) + other.byte(at + 1)
+    at += 4
+  }
+  t
+}
+
+fn wide(b: Bytes, other: Bytes) -> Int {
+  var at = 0
+  var t = 0
+  while at + 8 <= b.len() {
+    t += b.int32_be(at + 4) + other.int32_be(at + 4)
+    at += 8
+  }
+  t
+}
+
+fn changes(b: Bytes, kept: List[Int]) -> Int {
+  var xs = kept
+  var at = 0
+  while at + 2 <= b.len() {
+    xs[at + 1] = at
+    at += 2
+  }
+  xs[1]
+}
+
+fn tries(data: String, n: Int) {
+  let b = data.to_bytes()
+  let given = List.filled(n, 7)
+  let work: fn() -> Int = match n % 5 {
+    0 -> fn() => biggest(b, given)
+    1 -> fn() => count(b, List.filled(n, true))
+    2 -> fn() => sum(b, "a".repeat(n))
+    3 -> fn() => wide(b, "a".repeat(n).to_bytes())
+    _ -> fn() => changes(b, given)
+  }
+  let p = spawn show(work)
+  match p.wait() {
+    Crashed(why) -> print("{n}: {why}")
+    _ -> {}
+  }
+}
+
+fn show(work: fn() -> Int) {
+  print("fine: {work()}")
+}
+
+fn main() {
+  for n in 0..5 {
+    tries("12345678".repeat(4), n)
+  }
+  for n in 40..45 {
+    tries("12345678".repeat(4), n)
+  }
+}

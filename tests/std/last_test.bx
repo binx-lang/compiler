@@ -118,6 +118,35 @@ fn test_more_parts_than_allowed() {
   assert_eq(req.form("c").text(), none)
 }
 
+type Note {
+  name: String
+  note: String?
+}
+
+// A form sent with files has the limit of a plain one: what's above it isn't dropped in
+// silence (`note` was `none`, though it was sent).
+fn test_a_type_from_more_parts_than_allowed() {
+  http.set_limits(http.Limits(max_fields: 3))
+  for extra in 0..4 {
+    var body = ""
+    for i in 0..extra {
+      body += "--b\r\nContent-Disposition: form-data; name=\"x{i}\"\r\n\r\nv\r\n"
+    }
+    for name in ["name", "note"] {
+      body += "--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\nLaval\r\n"
+    }
+    let req = http.incoming("POST", "/").with_body(body + "--b--\r\n", "multipart/form-data; boundary=b")
+    let got: Note! = req.validated()
+    match got {
+      ok(n) -> assert(extra <= 1 and n.name == "Laval" and (n.note ?? "") == "Laval")
+      err(e) -> {
+        assert(extra > 1)
+        assert_eq(e.message, "a form can have at most 3 fields")
+      }
+    }
+  }
+}
+
 fn test_a_faked_address_without_its_scheme() -> ! {
   http.fake({"example.com/*": http.text("yes")})
   assert_eq(http.get("http://example.com/a").body, "yes")
