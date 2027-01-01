@@ -535,7 +535,7 @@ fn long_chains_in_little_memory() {
 /// gigabyte for these lines.
 #[test]
 fn small_functions_with_loops_build_in_seconds() {
-    let d = temp("loops");
+    let d = temp("small_loops");
     let mut src = String::from(
         "fn near(b: Bytes, at: Int) -> Int {
   var t = at

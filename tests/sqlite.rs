@@ -49,11 +49,11 @@ fn check(name: &str) {
         let got = String::from_utf8_lossy(&o.stdout);
         let err = String::from_utf8_lossy(&o.stderr);
         assert_eq!(got, want, "{name}.bx ({label}) gave something else:\n{err}");
-        // Only the c profile's note about its settings.
-        assert!(
-            err.is_empty() || err.starts_with("settings:"),
-            "{name}.bx ({label}): {err}"
-        );
+        // Only the c profile's note about its settings, and the first build's about itself.
+        let more = err.lines().find(|l| {
+            !l.is_empty() && !l.starts_with("settings:") && !l.contains("compiling its runtime")
+        });
+        assert!(more.is_none(), "{name}.bx ({label}): {err}");
         assert!(o.status.success(), "{name}.bx ({label}) failed");
         let _ = fs::remove_dir_all(&d);
     }
