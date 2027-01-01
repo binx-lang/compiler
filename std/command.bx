@@ -223,8 +223,8 @@ type Running {
   cid: Int
   outs: Channel[Bytes!]
   errs: Channel[Bytes!]
-  from_out: Process
-  from_errs: Process
+  private from_out: Process
+  private from_errs: Process
   limit: Int
   started: Int
   // Its input was given with `input`: `feed` writes it, then closes it.

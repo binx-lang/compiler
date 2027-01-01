@@ -353,15 +353,24 @@ fn current() -> Process {
 // processes that only
 // make sense together (a connection and the process that writes to it).
 fn link(p: Process) {
-  spawn follow(p, current())
+  spawn tie(p, current())
 }
 
 // Waits for the first of the two to end. One process for both: with one for
 // each, a long-lived process kept one for every short job it was ever linked to.
-fn follow(a: Process, b: Process) {
+private fn tie(a: Process, b: Process) {
   select {
     bx_proc_chan(a).receive() -> stop_too(a, b)
     bx_proc_chan(b).receive() -> stop_too(b, a)
+  }
+}
+
+// Stops `other` when `p` crashes or is stopped, and never the other way round:
+// `spawn process.follow(process.current(), helper)`. It's over when either ends.
+fn follow(p: Process, other: Process) {
+  select {
+    bx_proc_chan(p).receive() -> stop_too(p, other)
+    bx_proc_chan(other).receive() -> {}
   }
 }
 
