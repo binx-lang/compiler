@@ -1305,7 +1305,9 @@ void bx_http_end_rests(int64_t door, int64_t all) {
 
 // Whether the connection `h` was let in by a server that has ended since.
 int bx_door_over(void *door); // doors.c
+extern _Atomic int bx_doors_shut;
 int64_t bx_http_over(int64_t h) {
+    if (!atomic_load_explicit(&bx_doors_shut, memory_order_relaxed)) return 0; // at every answer
     int64_t fd = bx_fd_hold(h);
     void *door = fd >= 0 && fd < nfds ? atomic_load(&fds[fd].door) : NULL;
     int over = door && bx_door_over(door);
