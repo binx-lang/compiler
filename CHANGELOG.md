@@ -35,6 +35,7 @@ Found by rewriting programs in other words that mean the same, by switching the 
 - **`jobs.receive()`, `xs.pop()` and `m.remove(key)` alone on a line** are refused when what they give may be a failure: nobody would have heard of it.
 - **The playground and `binx repl`** refuse a size that the machine can't hold, where they ended without a word, and read the first moment that a time can hold.
 - Eleven new test programs hold what nothing tested: the loops' proofs, the edges of lists, texts and bytes, damaged gzip, odd JSON, requests, answers, WebSocket frames, addresses, and signatures that are almost right.
+- **A stop names functions as you wrote them**: `Code.bump` and not `Code$bump`, and for a function without a name the one it's written in, where it said `main$closure3` or `$list0`.
 
 ### Repaired: proxies, forms, SQLite, and the editor
 

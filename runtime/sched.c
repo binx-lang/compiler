@@ -6668,11 +6668,12 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         pc = crash_pc;
         crash_pc = 0;
     }
-    // The newest frame the table knows (stack growth runs before a frame exists).
+    // The newest frame the table knows (stack growth runs before a frame exists), of a
+    // function that somebody wrote.
     const FrameInfo *top = NULL;
     if (p)
         for (uint64_t *g = f, *pg = (uint64_t *)pc; g && on_stack(p, g) && !top; pg = (uint64_t *)g[1], g = (uint64_t *)g[0])
-            top = frame_info((uintptr_t)pg);
+            if ((top = frame_info((uintptr_t)pg)) && !top->name[0]) top = NULL; // the compiler's own: a `filter`
     // Asked to stop (process.stop): not a bug, so no panic report.
     // Acquire: the reason was written before the flag (stop_locked).
     int stopping = p && p->crefs && atomic_load_explicit(&p->crefs->stop, memory_order_acquire);

@@ -2316,13 +2316,11 @@ impl Vm {
 
     fn in_fn(&self, pid: usize) -> String {
         let p = self.procs[pid].as_ref().unwrap();
-        match p.frames.last() {
-            Some(fr) => format!(
-                " (in `{}`)",
-                crate::records::shown_name(&self.p.funcs[fr.f as usize].name)
-            ),
-            None => String::new(),
-        }
+        let names = p.frames.iter().rev();
+        names
+            .map(|fr| crate::records::shown_name(&self.p.funcs[fr.f as usize].name))
+            .find(|name| !name.is_empty())
+            .map_or(String::new(), |name| format!(" (in `{name}`)"))
     }
 
     /// Runs process `pid` for one time slice.
