@@ -979,16 +979,17 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
     return done;
 }
 
-// This process gives up on its write (its time was over), and goes on later or not. What
+// This process gives up on writing `data` (its time was over), and goes on later or not. What
 // waits inside Mbed TLS still goes out: its bytes are kept, to know them when it does go on.
-void bx_ssl_write_left(int64_t sess) {
+void bx_ssl_write_left(int64_t sess, const BxStr *data) {
     Session *s = session_use(sess);
     if (!s) return;
     struct Paid *w = &s->waits;
-    if (w->who == bx_proc_now_serial() && !w->copy && s->ssl.MBEDTLS_PRIVATE(out_left)) {
+    int is_it = w->who == bx_proc_now_serial() && w->data == data && w->from + w->len <= data->len;
+    if (is_it && s->ssl.MBEDTLS_PRIVATE(out_left)) {
         w->copy = malloc((size_t)w->len);
         if (!w->copy) bx_fatal("out of memory");
-        memcpy(w->copy, ((const BxStr *)w->data)->data + w->from, (size_t)w->len);
+        memcpy(w->copy, data->data + w->from, (size_t)w->len);
         w->data = NULL;
     }
     session_done(s);

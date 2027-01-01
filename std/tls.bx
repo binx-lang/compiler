@@ -48,7 +48,7 @@ extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
 extern fn bx_ssl_handshake(session: Int) -> Int
 extern fn bx_ssl_read(session: Int, max: Int) -> String?
 extern fn bx_ssl_write(session: Int, data: String, from: Int) -> Int
-extern fn bx_ssl_write_left(session: Int)
+extern fn bx_ssl_write_left(session: Int, data: Bytes)
 extern fn bx_ssl_close(session: Int)
 extern fn bx_ssl_read_bytes(session: Int, max: Int) -> Bytes?
 extern fn bx_ssl_write_bytes(session: Int, data: Bytes, from: Int) -> Int
@@ -326,7 +326,7 @@ type Conn {
       if bx_io_wait_needed() {
         bx_park()
         if bx_io_timed_out() {
-          bx_ssl_write_left(self.session)
+          bx_ssl_write_left(self.session, data)
           return Unavailable("the data wasn't taken within {ms} ms")
         }
       }
@@ -347,7 +347,7 @@ type Conn {
       if bx_io_wait_needed() {
         bx_park()
         if bx_io_timed_out() {
-          bx_ssl_write_left(self.session)
+          bx_ssl_write_left(self.session, data)
           return done
         }
       }
