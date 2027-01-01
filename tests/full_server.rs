@@ -125,7 +125,22 @@ impl Server {
 
     /// As many downloads as there are places. All of them began.
     fn full(&self) -> Vec<TcpStream> {
-        let all: Vec<_> = (0..PLACES).map(|_| self.ask("/big")).collect();
+        self.full_with(None)
+    }
+
+    /// The same, where the client's system holds at most `room` bytes for each. By itself
+    /// it may hold some MB, and then the server sees nothing move while half of them leave.
+    fn full_with(&self, room: Option<i32>) -> Vec<TcpStream> {
+        let all: Vec<_> = (0..PLACES)
+            .map(|_| {
+                let mut c = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+                if let Some(bytes) = room {
+                    hold_at_most(&c, bytes);
+                }
+                write!(c, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
+                c
+            })
+            .collect();
         for mut c in &all {
             c.set_read_timeout(Some(secs(10))).unwrap();
             let mut b = [0; 12];
@@ -163,6 +178,19 @@ fn ask(port: u16, path: &str) -> TcpStream {
     let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
     write!(c, "GET {path} HTTP/1.1\r\nHost: a\r\n\r\n").unwrap();
     c
+}
+
+fn hold_at_most(c: &TcpStream, bytes: i32) {
+    extern "C" {
+        fn setsockopt(fd: i32, level: i32, name: i32, value: *const i32, size: u32) -> i32;
+    }
+    let (level, name) = if cfg!(target_os = "macos") {
+        (0xffff, 0x1002)
+    } else {
+        (1, 8)
+    };
+    let fd = std::os::fd::AsRawFd::as_raw_fd(c);
+    assert_eq!(unsafe { setsockopt(fd, level, name, &bytes, 4) }, 0); // SO_RCVBUF
 }
 
 fn secs(n: u64) -> Duration {
@@ -258,7 +286,7 @@ fn who_waits_between_two_requests_gives_way() {
 #[test]
 fn downloads_in_large_steps_stay() {
     let s = Server::start("all");
-    let all = s.full();
+    let all = s.full_with(Some(1 << 20));
     let lost = Arc::new(Mutex::new(Vec::new()));
     let (says, start) = (lost.clone(), Instant::now());
     let (on, t) = keep_on(all, secs(3), move |c| {
