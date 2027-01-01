@@ -71,8 +71,13 @@ add_to_path() {
 }
 
 main() {
-  has curl || stop "this needs curl, which isn't installed"
+  has curl || stop "this needs curl, which isn't installed. To install it: sudo apt install curl (Debian, Ubuntu), sudo dnf install curl (Fedora)"
+  [ -n "${HOME:-}" ] || stop "HOME isn't set, so there's no folder to install in: try  HOME=/root  before sh, or your own folder"
   file=$(file_for "$(uname -s)" "$(uname -m)")
+  # Said before the download: "not found" is all that such a Linux says after it.
+  if [ "$(uname -s)" = Linux ] && ldd --version 2>&1 | grep -qi musl; then
+    stop "binx itself needs a Linux with glibc, like Debian, Ubuntu or Fedora, and this one (Alpine?) has musl. The programs you build with it run here too: build them there, or in a container like debian:12"
+  fi
   dir="${BINX_INSTALL:-$HOME/.binx}"
   bin="$dir/bin"
   case "$bin" in
@@ -110,7 +115,12 @@ main() {
   [ -n "$want" ] && [ "$want" = "$got" ] || stop "the download isn't the file of the release (its checksum is $got, and the release says ${want:-nothing}): nothing was installed"
 
   chmod 755 "$new/binx"
-  says=$("$new/binx" --version 2>&1) || stop "the downloaded binx doesn't run on this computer: $says"
+  if ! says=$("$new/binx" --version 2>&1); then
+    case "$says" in
+      *GLIBC_*) stop "this Linux is too old for binx, which needs glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, or later ones. The programs you build run on old ones too" ;;
+      *) stop "the downloaded binx doesn't run on this computer: $says" ;;
+    esac
+  fi
   mv -f "$new/binx" "$bin/binx"
   say "Installed $(printf '%s' "$says" | head -n 1) in $bin/binx"
 

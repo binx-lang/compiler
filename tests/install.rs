@@ -219,3 +219,52 @@ fn a_download_cut_in_the_middle_runs_nothing() {
         assert!(!f.home(".binx").exists(), "cut at {at}");
     }
 }
+
+/// A Linux that can't run binx is told why, in words: "not found" was all it said.
+#[test]
+fn a_linux_that_binx_does_not_run_on() {
+    let f = Fake::new("musl");
+    let bin = f.dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let put = |name: &str, script: &str| {
+        let p = bin.join(name);
+        fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    put(
+        "uname",
+        "case \"$1\" in -s) echo Linux;; *) echo x86_64;; esac",
+    );
+    put("ldd", "echo 'musl libc (x86_64)' >&2; exit 1");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let o = f.install(&[("PATH", &path)]);
+    assert!(!o.status.success());
+    assert!(
+        all(&o).contains("needs a Linux with glibc") && !all(&o).contains("Downloading"),
+        "{}",
+        all(&o)
+    );
+
+    // An old glibc: known once the file runs.
+    put("ldd", "echo 'ldd (GNU libc) 2.31'");
+    let file = f.dir.join("rel/binx-linux-x86_64");
+    fs::write(
+        &file,
+        "#!/bin/sh\necho \"binx: version 'GLIBC_2.35' not found\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    let sum = format!("{}  binx-linux-x86_64\n", sha256(&file));
+    fs::write(f.dir.join("rel/binx-linux-x86_64.sha256"), sum).unwrap();
+    let o = f.install(&[("PATH", &path)]);
+    assert!(!o.status.success());
+    assert!(all(&o).contains("needs glibc 2.35 or newer"), "{}", all(&o));
+    assert_eq!(f.left_in_bin(), Vec::<String>::new());
+}
+
+#[test]
+fn without_a_home_folder_it_says_so() {
+    let f = Fake::new("homeless");
+    let o = f.install(&[("HOME", "")]);
+    assert!(!o.status.success());
+    assert!(all(&o).contains("HOME isn't set"), "{}", all(&o));
+}
