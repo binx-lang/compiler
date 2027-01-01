@@ -7,6 +7,7 @@ import command
 import crypto
 import fs
 import http
+import json
 import time
 
 // ================================================================ days of the calendar
@@ -150,5 +151,88 @@ fn test_a_name_that_a_folder_has() -> ! {
   match fs.rename("{dir}/shop", "{dir}/menu.txt") {
     ok -> panic("it was renamed")
     err(e) -> assert(e.message.contains("there is a file at") and e.message.contains("/menu.txt"))
+  }
+}
+
+// ================================================================ routes
+
+// A fixed path wins over `{name}` among the routes that take the method.
+fn test_another_methods_route_hides_nothing() {
+  let say = fn(text: String) => http.text(text)
+  let app = http.routes()
+    .get('/{name}', fn(req) => say("page {req.param("name").text() ?? "-"}"))
+    .post('/login', fn(_) => say("in"))
+    .get('/{shop}/new', fn(_) => say("new"))
+    .post('/laval/new', fn(_) => say("made"))
+    .get('/files/{path...}', fn(_) => say("file"))
+    .delete('/files/{id}', fn(_) => say("gone"))
+  let asked = fn(method: String, path: String) -> String {
+    let a = app.answer(http.incoming(method, path))
+    "{a.code} {a.body}"
+  }
+  assert_eq(asked("GET", "/login"), "200 page login")
+  assert_eq(asked("HEAD", "/login").slice(0, 3), "200")
+  assert_eq(asked("POST", "/login"), "200 in")
+  assert_eq(asked("GET", "/laval/new"), "200 new")
+  assert_eq(asked("POST", "/laval/new"), "200 made")
+  assert_eq(asked("GET", "/files/5"), "200 file")
+  assert_eq(asked("DELETE", "/files/5"), "200 gone")
+  assert_eq(asked("DELETE", "/files/5/6").slice(0, 3), "405")
+
+  // What no route takes: every method that the path has.
+  let refused = app.answer(http.incoming("PUT", "/login"))
+  assert_eq(refused.code, 405)
+  let allow = refused.header_of("Allow") ?? ""
+  assert(allow.contains("GET") and allow.contains("POST"), allow)
+}
+
+fn test_a_fixed_path_still_wins() {
+  let app = http.routes()
+    .get('/{name}', fn(_) => http.text("any"))
+    .get('/login', fn(_) => http.text("fixed"))
+    .any('/all', fn(_) => http.text("all"))
+  assert_eq(app.answer(http.incoming("GET", "/login")).body, "fixed")
+  assert_eq(app.answer(http.incoming("GET", "/all")).body, "all")
+}
+
+// ================================================================ names in JSON
+
+type Shipment {
+  city: String
+  pallets: Int
+}
+
+type Counts {
+  lines: Map[String, Int]
+}
+
+private fn why(text: String) -> Map[String, String] {
+  let got: Shipment! = json.decode(text)
+  match got {
+    ok(_) -> panic("it was read")
+    err(e) -> e.fields
+  }
+}
+
+fn test_a_name_with_escapes_is_the_same_name() {
+  assert_eq(why("\{\"c\\u0069ty\":5,\"pallets\":3}"), {"city": "must be text"})
+  assert_eq(why("\{\"c\\u0069ty\":\"Laval\",\"pallets\":\"x\"}"), {"pallets": "must be a whole number"})
+
+  let counts: Counts! = json.decode("\{\"lines\":\{\"caf\\u00e9\":\"x\",\"a\\\"b\":true}}")
+  match counts {
+    ok(_) -> panic("it was read")
+    err(e) -> assert_eq(e.fields.keys(), ["lines.café", "lines.a\"b"])
+  }
+}
+
+// A name goes into messages and logs: one that breaks the line stays as written.
+fn test_a_name_that_would_break_the_line() {
+  let counts: Counts! = json.decode("\{\"lines\":\{\"a\\nERROR\\u001b[2J\":\"x\"}}")
+  match counts {
+    ok(_) -> panic("it was read")
+    err(e) -> {
+      assert(not e.message.contains("\n") and not e.message.contains("\u{1b}"), e.message)
+      assert(e.fields.keys()[0].contains("\\n"), e.fields.keys()[0])
+    }
   }
 }

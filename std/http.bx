@@ -1691,11 +1691,17 @@ type Routes {
   // The answer to one request: for a server started another way
   // (`http.serve_tls(443, cert, key, app.answer)`), and for tests.
   fn answer(self, req: Request) -> Response {
-    let at = if self.ordered { -1 } else { self.exact[req.path] ?? self.walk(0, req.path.to_bytes(), 0) }
+    let at = if self.ordered { -1 } else { self.exact[req.path] ?? self.walk(0, req.path.to_bytes(), 0, "") }
     if at < 0 and not self.ordered {
       return self.refuse(req, [], self.steps)
     }
-    let fitting = if self.ordered { self.fitting(req.path) } else { self.places[at].routes }
+    var fitting = if self.ordered { self.fitting(req.path) } else { self.places[at].routes }
+
+    // `GET /login`, with '/login' for a POST only: '/{name}' may take it.
+    if not self.ordered and not self.takes_at(at, req.method) {
+      let other = self.walk(0, req.path.to_bytes(), 0, req.method)
+      fitting = if other >= 0 { self.places[other].routes } else { self.fitting(req.path) }
+    }
 
     // The method itself, then HEAD as a GET, then `any`: or, with
     // `in_order`, the first that takes it.
@@ -1825,7 +1831,7 @@ type Routes {
 
   // The place of path[from..], after the place `here`: -1 for none. The
   // fixed parts first; when they lead nowhere, `{id}`; then `{path...}`.
-  private fn walk(self, here: Int, path: Bytes, from: Int) -> Int {
+  private fn walk(self, here: Int, path: Bytes, from: Int, method: String) -> Int {
     if here >= self.places.len() {
       return -1
     }
@@ -1834,8 +1840,7 @@ type Routes {
       at += 1
     }
     if at >= path.len() {
-      let found = self.places[here].routes.len() > 0
-      return if found { here } else { self.places[here].rest }
+      return if self.takes_at(here, method) { here } else { self.rest_of(here, method) }
     }
     var end = at
     while end < path.len() and path.byte(end) != 47 {
@@ -1845,7 +1850,7 @@ type Routes {
       let part = url.decode(piece(path, at, end))
       match self.places[here].fixed[part] {
         some(next) -> {
-          let found = self.walk(next, path, end)
+          let found = self.walk(next, path, end, method)
           if found >= 0 {
             return found
           }
@@ -1854,12 +1859,31 @@ type Routes {
       }
     }
     if self.places[here].any >= 0 {
-      let found = self.walk(self.places[here].any, path, end)
+      let found = self.walk(self.places[here].any, path, end, method)
       if found >= 0 {
         return found
       }
     }
-    self.places[here].rest
+    self.rest_of(here, method)
+  }
+
+  // Does a route end at this place, for `method`? ("" is any of them.)
+  private fn takes_at(self, place: Int, method: String) -> Bool {
+    if method == "" {
+      return self.places[place].routes.len() > 0
+    }
+    for i in self.places[place].routes {
+      if takes(self.list[i].method, method) {
+        return true
+      }
+    }
+    false
+  }
+
+  // The place of `{path...}` after this one, or -1.
+  private fn rest_of(self, here: Int, method: String) -> Int {
+    let rest = self.places[here].rest
+    rest >= 0 and self.takes_at(rest, method) ? rest : -1
   }
 }
 

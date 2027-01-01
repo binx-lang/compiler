@@ -33,6 +33,17 @@ Found by reading the docs as a contract, about 1,000 sentences tried. Each has a
 - `command`'s `within(0)` is no time left, where it was no limit, and `env` refuses a name with a `=`.
 - `fs.rename` says which of the two names is a folder; `ZZ` reads back the seconds of offsets before 1900.
 
+### Repaired: in projects of many files
+
+Found with 500 projects that a program wrote.
+
+- **The editor** no longer stops when hovering a word after an accented letter. Hover and go to definition answer for every name: in an import's braces, after `extend`, in a `match`'s cases, for a field's name in `Room(id: 4)`, inside an interface's function, and in closures, where they showed the compiler's own names.
+- **A list of results can be made in a function that fails too**: `let all: List[Int!] = [check(1), check(2)]`, and the same in a call, a field or a Map.
+- **A route isn't hidden by one of another method**: `GET /login` reaches `'/{name}'` when `'/login'` is only for a POST. It was a 405.
+- **JSON errors name a field as it is**, also when it's sent with escapes (`caf\u00e9`).
+- **`import models.{kinds}`** looks for each name beside the file, then in the project's folder, as `import models.kinds` does. `import util.{BASE}` can stand with `import app.util`, and for two files of one name the advice is a new name for one.
+- `binx upgrade --fix` renames `util.where` when the file also lists `where`.
+
 ### Repaired: stopping, containers and a first day on Linux
 
 - **A stop sent to a whole group is one stop.** Ctrl+C, systemd and `timeout` reach the program and the `binx run` or `binx guard` that started it, which passes the stop on. The second signal counted as "stop at once" and cut off visitors who were being answered.

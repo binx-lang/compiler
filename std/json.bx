@@ -380,7 +380,7 @@ private type JsonCheck {
     while self.next() != 125 and not self.enough() {
       self.at = past_spaces(self.text, self.at)
       let end = past_value(self.text, self.at)
-      let name = piece(self.text, self.at + 1, end - 1)
+      let name = name_read(piece(self.text, self.at + 1, end - 1))
       let quoted = self.next() == 34
       self.at = end
       if not quoted or self.next() != 58 {  // can't happen: only for text that isn't JSON
@@ -490,6 +490,22 @@ private fn place_of(shape: Bytes, from: Int, name: String) -> Int {
 
 // A name can be empty, and "" is the whole text's own place. (Further in, the
 // dot before it already says that there is a name.)
+// A field's name as it is, `caf\u00e9` read. One that would break a line or a
+// terminal stays as it was written: it goes into messages and logs.
+private fn name_read(written: String) -> String {
+  if not written.contains("\\") {
+    return written
+  }
+  let name = bx_json_unquote("\"{written}\"")
+  let bytes = name.to_bytes()
+  for i in 0..bytes.len() {
+    if bytes.byte(i) < 32 or bytes.byte(i) == 127 {
+      return written
+    }
+  }
+  name
+}
+
 private fn shown(before: String, name: String) -> String {
   before == "" and name == "" ? "\"\"" : name
 }

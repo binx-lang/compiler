@@ -1,0 +1,65 @@
+/*
+  A list of results keeps each one, in a function that can fail too: the first failure
+  passed up, and the list was "a List[Int]".
+*/
+
+type Report {
+  lines: List[Int!]
+}
+
+fn check(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("{n} is negative")
+  }
+  n
+}
+
+fn said(r: Int!) -> String {
+  match r {
+    ok(n) -> "{n}"
+    err(e) -> e.message
+  }
+}
+
+fn show(name: String, all: List[Int!]) {
+  var out: List[String] = []
+  for r in all {
+    out.push(said(r))
+  }
+  print("{name}: {out.join(", ")}")
+}
+
+fn all(high: Bool) -> Int! {
+  let xs: List[Int!] = [check(-1), check(2)]
+  show("let", xs)
+  show("argument", [check(3), check(-4)])
+
+  let report = Report([check(-5)])
+  show("field", report.lines)
+
+  var later: List[Int!] = []
+  later = [check(-6), check(6)]
+  show("var", later)
+
+  let by_name: Map[String, Int!] = {"a": check(-7), "b": check(7)}
+  match by_name["a"] {
+    some(r) -> print("map: {said(r)}")
+    none -> print("map: nothing")
+  }
+
+  let chosen: List[Int!] = [if high { check(-8) } else { check(8) }]
+  show("if", chosen)
+
+  let nested: List[List[Int!]] = [[check(-9)], [check(9)]]
+  show("nested", nested[0])
+
+  // A list of numbers is another thing: there, the failure passes up.
+  let plain: List[Int] = [check(1), check(-10)]
+  plain.len()
+}
+
+fn main() {
+  for high in [true, false] {
+    print("end: {said(all(high))}")
+  }
+}

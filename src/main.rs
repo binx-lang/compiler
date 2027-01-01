@@ -1822,11 +1822,13 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         if !quiet.is_empty() {
             prog.quiet.insert(name.clone(), quiet);
         }
+        let mut so_far: Vec<(String, String)> = Vec::new();
         for (import, found) in lines.into_iter().zip(places) {
-            if let Err(d) = imports::once(&import, &imports) {
+            if let Err(d) = imports::once(&import, &so_far) {
                 return Err(LoadError::Diag(sm, d));
             }
             let written = import.written().to_string();
+            so_far.push((written.clone(), import.path()));
             let span = import.span;
             if !import.names.is_empty() {
                 prog.named.entry(name.clone()).or_default().extend(

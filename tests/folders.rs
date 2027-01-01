@@ -607,6 +607,54 @@ fn an_upgrade_follows_folders() {
     d.ok(&["upgrade", "main.bx"]);
 }
 
+/// `import models.{kinds, rates}` is an import for each: one may be beside the file,
+/// and another in the project's folder.
+#[test]
+fn each_name_in_braces_is_looked_for() {
+    let d = Dir::new(&[
+        ("binx.json", "{\"name\": \"shop\"}"),
+        ("main.bx", "import app.shop\n\nfn main() {\n  print(\"{shop.all()}\")\n}\n"),
+        ("app/shop.bx", "import models.{kinds, rates, Order}\n\nfn all() -> Int {\n  kinds.one() + rates.two() + Order(4).id\n}\n"),
+        ("app/models/rates.bx", "fn two() -> Int {\n  2\n}\n"),
+        ("models/rates.bx", "fn two() -> Int {\n  900\n}\n"),
+        ("models/kinds.bx", "fn one() -> Int {\n  1\n}\n"),
+        ("models/order.bx", "type Order {\n  id: Int\n}\n"),
+    ]);
+    assert_eq!(d.ok(&["run", "main.bx"]), "7\n");
+}
+
+/// Two files called `util`: with braces only the names count, in any order, and
+/// without them the advice is a name, not to remove a line that is needed.
+#[test]
+fn a_file_here_and_one_in_a_folder() {
+    let d = Dir::new(&[
+        (
+            "main.bx",
+            "import app.util\nimport util.{BASE}\n\nfn main() {\n  print(util.TOP + BASE)\n}\n",
+        ),
+        (
+            "other.bx",
+            "import util.{BASE}\nimport app.util\n\nfn main() {\n  print(util.TOP + BASE)\n}\n",
+        ),
+        ("app/util.bx", "let TOP = 5\n"),
+        ("util.bx", "let BASE = 4\n"),
+    ]);
+    assert_eq!(d.ok(&["run", "main.bx"]), "9\n");
+    assert_eq!(d.ok(&["run", "other.bx"]), "9\n");
+    d.refuses(
+        "import app.util\nimport util",
+        &[
+            "`util` is imported twice",
+            "they're two files, app/util.bx and util.bx",
+            "`import app.util as app_util`",
+        ],
+    );
+    d.refuses(
+        "import util\nimport util",
+        &["`util` is imported twice", "remove one of the two lines"],
+    );
+}
+
 #[test]
 fn the_playground_has_no_folders() {
     let d = Dir::new(&[("a.bx", "import models.order\n\nfn main() {\n}\n")]);

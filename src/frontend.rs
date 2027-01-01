@@ -102,11 +102,13 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         let mut imports = Vec::new();
         let mut spans = Vec::new();
         let mut globals: HashMap<String, String> = HashMap::new();
+        let mut so_far: Vec<(String, String)> = Vec::new();
         for import in m.imports {
-            if let Err(d) = crate::imports::once(&import, &imports) {
+            if let Err(d) = crate::imports::once(&import, &so_far) {
                 return Err((sm, d));
             }
             let written = import.written().to_string();
+            so_far.push((written.clone(), import.path()));
             let span = import.span;
             if !import.folders.is_empty() {
                 let d = Diag::new(format!("module `{}` not found", import.path()), span)

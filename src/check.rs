@@ -4070,6 +4070,28 @@ impl Checker {
         }
     }
 
+    /// `let all: List[Int!] = [check(1), check(2)]`: the list asks for results,
+    /// so a failure stays in it, where elsewhere it would pass up.
+    fn keep_failures(&mut self, e: &Expr, want: &Type) {
+        let want = self.result_of(want).unwrap_or(want);
+        let want = if let Type::Opt(x) = want { x } else { want };
+        let (items, of): (Vec<&Expr>, Type) = match (&e.kind, want) {
+            (ExprKind::List(items), Type::List(of)) => (items.iter().collect(), (**of).clone()),
+            (ExprKind::Map(items), Type::Map(_, of)) => {
+                (items.iter().map(|(_, x)| x).collect(), (**of).clone())
+            }
+            _ => return,
+        };
+        let results = self.result_of(&of).is_some();
+        for x in items {
+            if results {
+                self.fn_tails.insert(x.id);
+                branch_tails(x, &mut self.fn_tails);
+            }
+            self.keep_failures(x, &of);
+        }
+    }
+
     /// The type `t` as a declaration would write it, in any module and in
     /// any later check.
     fn as_written(&self, t: &Type, span: Span) -> TypeExpr {
@@ -6449,6 +6471,7 @@ impl Checker {
             return self.fits(e, t, want, what);
         }
         self.want_copy(e, want);
+        self.keep_failures(e, want);
         self.into_interface(e, want, false);
         if matches!(e.kind, ExprKind::Closure { .. }) {
             self.closure_want = self.function_in(want);
