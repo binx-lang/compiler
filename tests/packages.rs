@@ -1351,6 +1351,17 @@ fn permissions_and_sized_channels() {
             && e.contains("main.bx:4:25"),
         "{e}"
     );
+    // One with a name can't have a size, so it's refused too.
+    fs::write(
+        app.join("main.bx"),
+        "fn main() {\n  let a: Channel[Int] = channel_named(\"jobs\")\n  a.send(1)\n  print(a.receive() ?? 0)\n}\n",
+    )
+    .unwrap();
+    let e = err(&env.binx(&["check", "main.bx"]));
+    assert!(
+        e.contains("this channel has no size") && e.contains("main.bx:2:25"),
+        "{e}"
+    );
     fs::write(
         app.join("main.bx"),
         "import http\n\nfn main() {\n  let a: Channel[Int] = channel(2)\n  a.send(1)\n  print(a.receive() ?? 0)\n  print(http.reason(404))\n}\n",

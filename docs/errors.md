@@ -6547,7 +6547,7 @@ error: `env.load()` can fail, and nothing here handles that
 ### `c.receive()` may give a failure (Int!?), and nothing looks at it
 
 ```binx
-// (Of a list and a Map too: `xs.pop()`, `m.remove(k)`.)
+// (Of a list too: `xs.pop()`, `xs.remove_at(i)`.)
 fn load(n: Int) -> Int! {
   if n < 0 {
     return Invalid("no")
@@ -12053,6 +12053,67 @@ error: `self` can't be the name of something else
   |
 5 |     for self in others {
   |         ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+type Shop {
+  sold: Int
+
+  var fn sell(self, text: String) {
+    let n = count(text) catch self {
+      return
+    }
+    self.sold += n
+  }
+}
+
+fn count(text: String) -> Int! {
+  text.to_int() ?? error("no number")
+}
+
+fn main() {
+  var s = Shop(1)
+  s.sell("two")
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:5:31
+  |
+5 |     let n = count(text) catch self {
+  |                               ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+type Shop {
+  sold: Int
+
+  var fn hear(self, c: Channel[Int]) {
+    select {
+      self = c.receive() -> print(self ?? 0)
+    }
+  }
+}
+
+fn main() {
+  var s = Shop(1)
+  s.hear(channel(1))
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:6:7
+  |
+6 |       self = c.receive() -> print(self ?? 0)
+  |       ^^^^
   = help: `self` is the value a method is called on: pick another name, like `other` or `item`
 ```
 

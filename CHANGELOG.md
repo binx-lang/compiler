@@ -18,6 +18,12 @@ Found by sending odd letters through everything, by letting programs run long an
 
 - **A certificate authority that may sign for some names only is held to them** ([docs](docs/stdlib.md#tls)). A company's authority, limited to `good.example`, could sign for a bank and was believed, when the limit wasn't marked as critical. The tests compare 31 cases with OpenSSL, and client certificates too.
 - **`max_body: 0` and `max_fields: 0` mean none.** They were taken for "not said", and the usual 16 MB and 1,000 stayed.
+- **A `Decimal` in a SQLite query is a number beside whatever is worked out** ([docs](docs/databases.md)): in a list (`price * qty in ({amounts})`), beside `round`, `sum`, a `case` or the name of a calculation. It went as text, which for SQLite is more than every number and equal to none: a `delete` with `not in` took every row.
+- **Critical programs: recursion through a function that is given on**, or that comes out of a field, is found, and so are two waits without a limit, `readable()` and `writable()`.
+- **`"channels": "sized"` refuses `channel_named` too**: one with a name can't have a size.
+- **A list or a Map of results as the last value of a function** (`[check(1), check(2)]` for a `List[Int!]!`), `none` and `[]` before a third branch, and numbers in an `else if` inside a calculation: each was refused.
+- **`self` can't be the name of an error or of a message** (`catch self { ... }`): it hid the value the method is called on.
+- **`binx check --fix`** wrote an import without names when a line between the braces held only a comment.
 - **A long message is never cut in the middle of a letter**, and a panic's text is printed whole, also with a zero byte in it: in `assert_eq("a\0b", "c")` nobody saw what was expected.
 - **A zero byte in a header's value becomes a space**, as line breaks do. Browsers refused the whole answer, and a visitor's own text could cause it.
 - **A SQLite column that an old program named in another encoding** stopped the program.
@@ -49,7 +55,7 @@ Found by rewriting programs in other words that mean the same, by switching the 
 - **A file can't import the one with `main`**, and says what to do. It was in the program twice, each with its own types, and the message about them helped nobody.
 - **A record given to a function with seven or eight parameters** is accepted.
 - **A wait without end is one everywhere.** The largest Int as a time limit stopped the process in `http.timeout`, `tls.connect_using`, `allow_silence` and a WebSocket's `write_within`; with `http.Graceful` it stopped the server on the day it was asked to end, before its last work was done.
-- **`jobs.receive()`, `xs.pop()` and `m.remove(key)` alone on a line** are refused when what they give may be a failure: nobody would have heard of it.
+- **`jobs.receive()`, `xs.pop()` and `xs.remove_at(i)` alone on a line** are refused when what they give may be a failure: nobody would have heard of it.
 - **The playground and `binx repl`** refuse a size that the machine can't hold, where they ended without a word, and read the first moment that a time can hold.
 - Eleven new test programs hold what nothing tested: the loops' proofs, the edges of lists, texts and bytes, damaged gzip, odd JSON, requests, answers, WebSocket frames, addresses, and signatures that are almost right.
 - **A stop names functions as you wrote them**: `Code.bump` and not `Code$bump`, and for a function without a name the one it's written in, where it said `main$closure3` or `$list0`.

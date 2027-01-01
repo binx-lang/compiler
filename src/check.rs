@@ -217,6 +217,14 @@ fn join2(a: &Type, b: &Type) -> Option<Type> {
     if *b == none && plain(a) {
         return Some(Type::Opt(Box::new(a.clone())));
     }
+    // `none`, `[]` and then `[1]`: what the first two gave is an empty list, if anything.
+    for (maybe, full) in [(a, b), (b, a)] {
+        if let (Type::Opt(x), Type::List(_) | Type::Map(..)) = (maybe, full) {
+            if compat(x, full) == Some(false) {
+                return Some(Type::Opt(Box::new(full.clone())));
+            }
+        }
+    }
     None
 }
 
@@ -4100,6 +4108,13 @@ impl Checker {
         }
     }
 
+    /// The same for the last value of a function that gives such a list.
+    fn keep_in_last(&mut self, body: &Block, want: &Type) {
+        if let Some(e) = tail_of(body) {
+            self.keep_failures(e, want);
+        }
+    }
+
     /// The type `t` as a declaration would write it, in any module and in
     /// any later check.
     fn as_written(&self, t: &Type, span: Span) -> TypeExpr {
@@ -5375,6 +5390,7 @@ impl Checker {
             scope.insert(p.name.clone(), local);
         }
         self.scopes.push(scope);
+        self.keep_in_last(&f.body, &self.ret.clone());
         let need_value = self.ret != Type::Unit;
         if need_value {
             self.tail_want = Some(self.ret.clone());
@@ -5666,6 +5682,9 @@ impl Checker {
         let saved_name = std::mem::replace(&mut self.fn_name, "the closure".into());
         let saved_infer = std::mem::replace(&mut self.closure_infer, declared.is_none());
         tails(body, &mut self.fn_tails);
+        if let Some(want) = &declared {
+            self.keep_in_last(body, want);
+        }
         self.frames.borrow_mut().push(Frame {
             floor: self.scopes.len(),
             captures: Vec::new(),
@@ -6958,9 +6977,10 @@ impl Checker {
         let (decimal, float) = (has(Type::Decimal), has(Type::Float));
         for (e, b) in each.iter().zip(branches.iter_mut()) {
             let Some(e) = e else { continue };
-            if decimal && self.lit_as_decimal(e) {
+            // (Or the branches of one more `if`.)
+            if decimal && b.0 != Type::Decimal && self.lits_as(e, &Type::Decimal) {
                 b.0 = Type::Decimal;
-            } else if !decimal && float && b.0 == Type::Int && self.lit_as_float(e) {
+            } else if !decimal && float && b.0 == Type::Int && self.lits_as(e, &Type::Float) {
                 b.0 = Type::Float;
             }
         }
@@ -8291,6 +8311,7 @@ impl Checker {
                     return Ok(Type::Chan(Box::new(Type::Never)));
                 }
                 if name == "channel_named" {
+                    self.unsized_chans.push((e.span, self.module.clone()));
                     if args.len() != 1 || args[0].name.is_some() {
                         return Err(
                             Diag::new("`channel_named` takes the channel's name", e.span).help(

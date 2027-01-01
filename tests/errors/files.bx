@@ -64,7 +64,7 @@ fn main() {
 }
 
 // case: `c.receive()` may give a failure (Int!?), and nothing looks at it
-// (Of a list and a Map too: `xs.pop()`, `m.remove(k)`.)
+// (Of a list too: `xs.pop()`, `xs.remove_at(i)`.)
 fn load(n: Int) -> Int! {
   if n < 0 {
     return Invalid("no")

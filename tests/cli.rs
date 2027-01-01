@@ -522,6 +522,12 @@ fn check_fix_outcomes() {
         fs::read_to_string(d.join("listed.bx")).unwrap(),
         src.replace("  area, // in square metres\n", "")
     );
+    // A line with only a comment isn't a name that stays: an import without names was written.
+    let src = "import shapes.{\n  /* areas */\n  area, // m2\n}\n\nfn main() {\n  print(1)\n}\n";
+    fs::write(d.join("only.bx"), src).unwrap();
+    binx(&d, &["check", "--fix", "--yes", "only.bx"]);
+    let now = fs::read_to_string(d.join("only.bx")).unwrap();
+    assert!(now == src || !now.contains("import"), "{now}");
     // Without --yes and no one to answer: nothing is written.
     let src = "fn make() -> Int {\n  print(\"made\")\n  1\n}\n\nfn main() {\n  let x = make()\n  print(2)\n}\n";
     fs::write(d.join("app.bx"), src).unwrap();

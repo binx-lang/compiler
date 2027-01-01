@@ -1,0 +1,12 @@
+// native
+// `max_fields: 0` means none, and a form with some stopped the program.
+import http
+
+fn page(req: http.Request) -> http.Response {
+  http.text("name: {req.form("name").text() ?? "none"}")
+}
+
+fn main() {
+  http.set_limits(http.Limits(max_fields: 0))
+  print(http.respond_to("POST /order HTTP/1.1\r\nHost: shop\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 8\r\n\r\nname=Ana", page))
+}

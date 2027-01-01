@@ -212,6 +212,12 @@ pub fn hole(t: &Type, chk: &Checked) -> Hole {
     match t {
         Type::Opt(x) => hole(x, chk),
         Type::Bytes => Hole::Bytes,
+        Type::List(x)
+            if matches!(&**x, Type::Decimal)
+                || matches!(&**x, Type::Opt(y) if **y == Type::Decimal) =>
+        {
+            Hole::ManyExact
+        }
         Type::List(x) if one_value(x, chk) => Hole::Many,
         Type::Decimal => Hole::Exact,
         _ => Hole::One,

@@ -195,6 +195,29 @@ fn functions_that_call_themselves() {
         "`step` calls itself",
         "",
     );
+    // The same when the function comes out of a field: given on, given to `map`, or under the
+    // name of a parameter that means something else by then.
+    let found = p.errors("type Job {\n  n: Int\n  run: fn(Job) -> Int\n}\n\nfn call(f: fn(Job) -> Int, job: Job) -> Int {\n  f(job)\n}\n\nfn again(job: Job) -> Int {\n  call(job.run, Job(job.n + 1, job.run))\n}\n\nfn main() {\n  print(again(Job(0, again)))\n}\n");
+    assert!(
+        found
+            .iter()
+            .any(|(_, m, _)| m.starts_with("`again` calls itself")),
+        "{found:?}"
+    );
+    let found = p.errors("type Job {\n  n: Int\n  run: fn(Job) -> Int\n}\n\nfn again(job: Job) -> Int {\n  let l = [Job(job.n + 1, job.run)].map(job.run)\n  l.len()\n}\n\nfn main() {\n  print(again(Job(0, again)))\n}\n");
+    assert!(
+        found
+            .iter()
+            .any(|(_, m, _)| m.starts_with("`again` calls itself")),
+        "{found:?}"
+    );
+    let found = p.errors("type Job {\n  n: Int\n  run: fn(Job) -> Int\n}\n\nfn again(job: Job) -> Int {\n  twice(fn(j) => 1, job)\n}\n\nfn twice(f: fn(Job) -> Int, job: Job) -> Int {\n  for f in [job.run] {\n    return f(Job(job.n + 1, job.run))\n  }\n  f(job)\n}\n\nfn main() {\n  print(again(Job(0, again)))\n}\n");
+    assert!(
+        found
+            .iter()
+            .any(|(_, m, _)| m.starts_with("`again` calls itself through `twice`")),
+        "{found:?}"
+    );
     // Another file's function is named with its file.
     p.write(
         "shapes.bx",

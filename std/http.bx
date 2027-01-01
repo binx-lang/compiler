@@ -935,6 +935,9 @@ private fn setting(text: String) -> String {
 // send millions, and every look for one goes through them.
 private fn some_fields(body: String) -> String {
   let most = most_fields()
+  if most < 1 {
+    return ""
+  }
   if body.len() <= most {
     return body
   }

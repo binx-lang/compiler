@@ -766,7 +766,7 @@ fn enforce_rules(l: &Loaded) {
                 continue;
             }
             let d = diag::Diag::new("this channel has no size, and binx.json asks every channel to have one", *span)
-                .help("give it the most messages it may hold: `channel(1000)` makes a sender wait while 1000 are waiting, so memory stays bounded (binx.json: \"processes\": {\"channels\": \"sized\"})");
+                .help("give it the most messages it may hold: `channel(1000)` makes a sender wait while 1000 are waiting, so memory stays bounded. One with a name (`channel_named`) can't have a size: make it with `channel(1000)`, and give it to the functions that use it (binx.json: \"processes\": {\"channels\": \"sized\"})");
             eprint!("{}", l.sm.render(&d, color));
             errors += 1;
         }
@@ -2443,6 +2443,11 @@ fn without_lines(
     let (mut at, mut names, mut went) = (open, 0, 0);
     for line in text[open..close].split_inclusive('\n') {
         let code = line.split("//").next().unwrap_or("").trim();
+        // (A line with only `/* areas */` is no name.)
+        let code = match code.strip_prefix("/*").and_then(|c| c.strip_suffix("*/")) {
+            Some(inside) if !inside.contains("*/") => "",
+            _ => code,
+        };
         let here: Vec<_> = gone
             .iter()
             .filter(|g| (at..at + line.len()).contains(&g.0))

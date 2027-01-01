@@ -1397,7 +1397,7 @@ It's nearly always a mistake: values are copied in BinX, so a function that "cha
 These need nothing:
 
 - **A call that can fail** (`T!`): it's there for what it does (`db.run("commit")`), and its failure still passes up or is handled.
-- **`map.remove(key)`**, **`list.pop()`**, **`list.remove_at(i)`** and **`channel.receive()`**: removing and waiting are the point. Unless what comes may be a failure, as from a `Channel[Int!]`: then look at it, or ignore it on purpose with `let _ = jobs.receive()`.
+- **`map.remove(key)`**, **`list.pop()`**, **`list.remove_at(i)`** and **`channel.receive()`**: removing and waiting are the point. Unless what comes may be a failure, as from a `Channel[Int!]`: then look at it, or ignore it on purpose with `let _ = jobs.receive()`. (`map.remove` says only whether the key was there: look at a failure kept in a Map before you remove it.)
 - **Functions marked `@ignorable`**, such as writing to a connection (`c.write`, and an event stream's `s.data`), whose answer only says whether the other side is still there, and `p.wait()`. Put the mark on your own functions when the answer is a detail:
 
 ```

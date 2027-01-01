@@ -1,0 +1,82 @@
+// What a repair had cured in one place and not in the next: a list of results as the last
+// value, `none` and `[]` before a full list, and numbers in an `if` inside an `if`.
+
+fn check(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("{n} is below 0")
+  }
+  n
+}
+
+fn told(r: Int!) -> String {
+  match r {
+    ok(n) -> "{n}"
+    err(e) -> e.message
+  }
+}
+
+fn listed() -> List[Int!]! {
+  [check(1), check(-2)]
+}
+
+fn mapped() -> Map[String, Int!]! {
+  { "a": check(3), "b": check(-4) }
+}
+
+fn chosen(full: Bool) -> List[Int!]! {
+  if full { [check(-5), check(6)] } else { [] }
+}
+
+fn may_be(c: Int) -> List[Int]? {
+  match c {
+    0 -> none
+    1 -> []
+    _ -> [1, 2]
+  }
+}
+
+fn may_be_too(c: Int) -> Map[String, Int]? {
+  match c {
+    0 -> ({})
+    1 -> none
+    _ -> ({"a": 1})
+  }
+}
+
+fn size(xs: List[Int]?) -> Int {
+  match xs {
+    some(all) -> all.len()
+    none -> -1
+  }
+}
+
+fn main() -> ! {
+  for r in listed() {
+    print(told(r))
+  }
+  for k, r in mapped() {
+    print("{k}: {told(r)}")
+  }
+  for r in chosen(true) {
+    print(told(r))
+  }
+  print(chosen(false).len())
+  let made = fn(n: Int) -> List[Int!]! { [check(n), check(0 - n)] }
+  for r in made(7) {
+    print(told(r))
+  }
+  print("{size(may_be(0))} {size(may_be(1))} {size(may_be(2))}")
+  for c in 0..3 {
+    print(match may_be_too(c) {
+      some(m) -> m.len()
+      none -> -1
+    })
+  }
+
+  let price = 10.0
+  let exact: Decimal = 10.00
+  for m in 1..4 {
+    print(price * if m == 1 { 0.25 } else if m == 2 { 1 } else { 2 })
+    print(exact * (m == 1 ? 0.25 : (m == 2 ? 1 : 2.5)))
+  }
+}

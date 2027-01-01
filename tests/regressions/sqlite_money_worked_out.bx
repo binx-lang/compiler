@@ -1,0 +1,53 @@
+// native
+// A Decimal beside something worked out, in each place where it was still sent as text. For
+// SQLite every number is less than every text and equal to none: `not in` was true for
+// every row, and a `delete` with it took them all.
+import sqlite
+
+type Row {
+  city: String
+  total: Float
+}
+
+fn lists() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table lines (id integer primary key, price real, qty integer)")
+  db.exec("insert into lines values (1, 19.9, 2), (2, 5.0, 3), (3, 7.5, 1)")
+
+  let totals: List[Decimal] = [39.80, 15.00]
+  let a: List[Int] = db.query("select id from lines where price * qty in ({totals})")
+  print("price * qty in: {a.len()} of 2")
+  let prices: List[Decimal] = [19.90, 5.00]
+  let b: List[Int] = db.query("select id from lines where round(price, 2) in ({prices})")
+  print("round in: {b.len()} of 2")
+  let gone = db.exec("delete from lines where price * qty not in ({totals})")
+  print("deleted {gone}, and should be 1")
+}
+
+fn names() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table orders (id integer primary key, city text, price real, qty integer)")
+  db.exec("insert into orders values (1, 'Laval', 19.9, 2), (2, 'Laval', 5.0, 3), (3, 'Gatineau', 100.25, 1)")
+
+  let limit: Decimal = 19.90
+  let a: List[String] = db.query("select city from orders group by city having sum(price) > {limit}")
+  print("having sum(price): {a.len()} of 2")
+  let b: List[Row] = db.query("select city, sum(price) as total from orders group by city having total > {limit}")
+  print("having total: {b.len()} of 2")
+  let c: List[Int] = db.query("select id from (select id, price * qty as total from orders) where total > {limit}")
+  print("total of a subquery: {c.len()} of 2")
+  let d: List[Int] = db.query("select id from orders where case when qty > 1 then price else price / 2 end > {limit}")
+  print("case ... end: {d.len()} of 1")
+  let e: List[Int] = db.query("select id from orders where case when qty > 1 then price else price / 2 end < {limit}")
+  print("case ... end, below: {e.len()} of 1")
+  let other: Decimal = 39.80
+  let f: List[Int] = db.query("select id from orders where price * qty in ({limit}, {other})")
+  print("price * qty in (a, b): {f.len()} of 1")
+  let g: List[Int] = db.query("select id from orders where max(price, {limit}) = price")
+  print("max(price, a): {g.len()} of 2")
+}
+
+fn main() -> ! {
+  lists()
+  names()
+}
