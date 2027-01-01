@@ -103,9 +103,13 @@ typedef struct {
     pid_t pid;
     int64_t status; // -1 while it runs (see bx_cmd_status)
     int64_t input;  // the handle of its input's pipe
-    int claimed;    // a `wait` took it: no other may
+    int starting;   // `start` or `run` hasn't given it to anybody yet
+    int64_t claimed; // the ticket of the `wait` that took it: no other may
     int found_over; // it ended before anybody waited: its input is closed already
     int enough;     // it ended, and what it left behind isn't waited for (bx_cmd_enough)
+    // This side of its output and its errors, and how each stands.
+    int64_t outs[2];
+    enum { UNREAD, READ, DONE } reads[2];
 } Child;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -117,6 +121,14 @@ static Child *find(int64_t id) {
     for (int64_t i = 0; i < n_children; i++)
         if (children[i].id == id) return &children[i];
     return NULL;
+}
+
+// A number that was never given before: for a program about to start, or for a `wait`.
+int64_t bx_cmd_ticket(void) {
+    pthread_mutex_lock(&lock);
+    int64_t t = ++last_id;
+    pthread_mutex_unlock(&lock);
+    return t;
 }
 
 // Under the lock: asks the system, without waiting, whether it ended.
@@ -310,8 +322,11 @@ static int too_big(char **argv, char **envp) {
 
   Gives [id, output, errors]: its id in the table, and this side of the
   pipes of its standard output and error. On failure, [-errno].
+
+  The id is `ticket`, known before the program starts: so somebody can watch over it
+  from its first moment (std/command.bx, goes_with).
 */
-void *bx_cmd_start(const BxStr *program, const BxList *args, const BxList *vars, int64_t inherit,
+void *bx_cmd_start(int64_t ticket, const BxStr *program, const BxList *args, const BxList *vars, int64_t inherit,
                    const BxStr *dir) {
     // Writing to a program that ended must fail, not end this one (the
     // program itself starts with the default: see below).
@@ -415,11 +430,10 @@ void *bx_cmd_start(const BxStr *program, const BxList *args, const BxList *vars,
         children = realloc(children, (size_t)cap_children * sizeof *children);
         if (!children) bx_fatal("out of memory");
     }
-    int64_t id = ++last_id;
-    children[n_children++] = (Child){id, pid, -1, bx_fd_handle(in[1]), 0, 0};
+    children[n_children++] = (Child){.id = ticket, .pid = pid, .status = -1, .input = bx_fd_handle(in[1]), .starting = 1, .outs = {o[0], e[0]}};
     pthread_mutex_unlock(&lock);
 
-    bx_list_push(out, (void *)(intptr_t)id, LIST_VALS);
+    bx_list_push(out, (void *)(intptr_t)ticket, LIST_VALS);
     bx_list_push(out, (void *)(intptr_t)o[0], LIST_VALS);
     bx_list_push(out, (void *)(intptr_t)e[0], LIST_VALS);
     return out;
@@ -479,18 +493,43 @@ void bx_cmd_close_input(int64_t id) {
 
 static _Thread_local char cmd_buf[65536]; // per worker thread, reused
 
+// May the caller read `fd`, an output of program `id`? 1 for the first that asks: it
+// closes it too (bx_cmd_close_output). 0 for any other, and for a number that isn't one.
+int64_t bx_cmd_take_output(int64_t id, int64_t fd) {
+    int mine = 0;
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    for (int i = 0; c && i < 2; i++)
+        if (c->outs[i] == fd && c->reads[i] == UNREAD) {
+            c->reads[i] = READ;
+            mine = 1;
+        }
+    pthread_mutex_unlock(&lock);
+    return mine;
+}
+
+// Under the lock: who reads its outputs looks again.
+static void wake_readers(const Child *c) {
+    for (int i = 0; i < 2; i++)
+        if (c->reads[i] == READ) bx_fd_kick(c->outs[i]);
+}
+
 /*
   A program may end and leave another behind that still has its outputs open
   (`sh -c "server &"`). They'd never end, so after a moment `wait` says it's enough:
   what the program itself wrote is all in the pipe by then, and the reader stops as soon
-  as that's empty. Called again until it has: it may have looked just before.
+  as that's empty. Called again until it has (1): it may have looked just before.
 */
-void bx_cmd_enough(int64_t id, int64_t fd) {
+int64_t bx_cmd_enough(int64_t id) {
     pthread_mutex_lock(&lock);
     Child *c = find(id);
-    if (c) c->enough = 1;
+    int over = !c || (c->reads[0] == DONE && c->reads[1] == DONE);
+    if (!over) {
+        c->enough = 1;
+        wake_readers(c);
+    }
     pthread_mutex_unlock(&lock);
-    bx_fd_kick(fd);
+    return over;
 }
 
 static int left_open(int64_t id) {
@@ -517,7 +556,12 @@ void *bx_cmd_read(int64_t id, int64_t fd) {
     }
 }
 
-void bx_cmd_close_output(int64_t fd) {
+void bx_cmd_close_output(int64_t id, int64_t fd) {
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    for (int i = 0; c && i < 2; i++)
+        if (c->outs[i] == fd) c->reads[i] = DONE;
+    pthread_mutex_unlock(&lock);
     bx_fd_forget(fd);
     close((int)fd);
 }
@@ -542,14 +586,32 @@ int64_t bx_cmd_status(int64_t id) {
 }
 
 // 1 for the first `wait` (it then owns the program's outputs), 0 for any
-// other, at the same time or after.
-int64_t bx_cmd_claim(int64_t id) {
+// other, at the same time or after. `ticket` is that wait's own number.
+int64_t bx_cmd_claim(int64_t id, int64_t ticket) {
     pthread_mutex_lock(&lock);
     Child *c = find(id);
     int64_t first = c && !c->claimed;
-    if (first) c->claimed = 1;
+    if (first) c->claimed = ticket;
     pthread_mutex_unlock(&lock);
     return first;
+}
+
+// `start` is done: whoever called it has the program now.
+void bx_cmd_given(int64_t id) {
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    if (c) c->starting = 0;
+    pthread_mutex_unlock(&lock);
+}
+
+// Is it lost when the process that called `start`, `run` or the `wait` with this ticket
+// ends now? Not when it was given to somebody, or when another one waits for it.
+int64_t bx_cmd_lost(int64_t id, int64_t ticket) {
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    int64_t lost = c && (c->claimed ? c->claimed == ticket : c->starting);
+    pthread_mutex_unlock(&lock);
+    return lost;
 }
 
 // Its process id as the system knows it, or -1 once it was waited for.
@@ -573,13 +635,21 @@ void bx_cmd_signal(int64_t id, int64_t sig) {
     pthread_mutex_unlock(&lock);
 }
 
-// `wait` took how it ended: it leaves the table (its input closed).
+// `wait` took how it ended: it leaves the table (its input closed, and the outputs that
+// nobody came to read).
 void bx_cmd_release(int64_t id) {
     bx_cmd_close_input(id);
+    Child gone = {.reads = {DONE, DONE}};
     pthread_mutex_lock(&lock);
     Child *c = find(id);
-    if (c) *c = children[--n_children];
+    if (c) {
+        gone = *c;
+        wake_readers(c); // they find it gone, and stop
+        *c = children[--n_children];
+    }
     pthread_mutex_unlock(&lock);
+    for (int i = 0; i < 2; i++)
+        if (gone.reads[i] == UNREAD) bx_cmd_close_output(id, gone.outs[i]);
 }
 
 // The reason a start failed, from its errno.

@@ -1993,6 +1993,13 @@ impl Vm {
                     Some(V::Int(id)) => *id as usize,
                     _ => self.marks.len(),
                 };
+                let of_one = !matches!(name.as_str(), "bx_proc_mark_new" | "bx_proc_mark_say");
+                if of_one && id >= self.marks.len() {
+                    return Err(format!(
+                        "process: there is no landmark with the number {}: process.landmark gives one",
+                        id as i64
+                    ));
+                }
                 let v = match name.trim_start_matches("bx_proc_mark_") {
                     "new" => {
                         self.marks.push(Mark::default());

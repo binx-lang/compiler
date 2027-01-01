@@ -1664,7 +1664,7 @@ print(sorter.wait()?.output())     // Gatineau, Laval, Québec
 | `r.write(text)`, `r.write_bytes(b)` | Writes to its input: `Unavailable` once it doesn't read any more (just after it ends, the system may still take one write, which is then lost) |
 | `r.close_input()` | It reads the end of its input (most programs then finish) |
 | `r.running()` | Whether it still runs |
-| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid`. If the process that waits is stopped or crashes, the program is stopped with it; `run` is the same |
+| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid`. If the process that waits is stopped or crashes, the program is stopped with it; `run` is the same, from the moment the program starts |
 | `r.stop()` | SIGTERM, then SIGKILL a second later; waits until it ended |
 | `r.id()` | Its process id, as the system knows it |
 

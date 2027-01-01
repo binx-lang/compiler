@@ -271,6 +271,17 @@ static void nodes_ready(void) {
     nnodes = 1;
 }
 
+// Is `id` the number of a node? Sets the test itself up too (0), which is there before
+// any other. A number that sim never gave stops the process, saying so.
+static void must_be_node(int64_t id) {
+    if (net_mode != 1) bx_panic_msg("sim: this needs a seeded run: `binx test --seed 1` or `--seeds 100` (nodes, crashes and partitions exist only in the simulation)");
+    nodes_ready();
+    if (id >= 0 && id < nnodes) return;
+    char msg[120];
+    snprintf(msg, sizeof msg, "sim: there is no node with the number %lld: sim.node, sim.named and sim.test give one", (long long)id);
+    bx_panic_msg(msg);
+}
+
 static int64_t node_named(const BxStr *h) {
     nodes_ready();
     for (int64_t i = 1; i < nnodes; i++)
@@ -962,16 +973,19 @@ void *bx_simnet_node_name(void) {
 }
 
 int64_t bx_simnet_node_alive(int64_t id) {
+    must_be_node(id);
     return nodes[id].alive;
 }
 
 void bx_simnet_node_crash(int64_t id) {
+    must_be_node(id);
     node_crash(id, 0);
     nodes[id].restart_at = 0; // also when the seed had taken it down for a while
     bx_sim_check_stop();
 }
 
 void bx_simnet_node_restart(int64_t id) {
+    must_be_node(id);
     node_crash(id, 0);
     node_start(id);
     bx_sim_check_stop();
@@ -979,6 +993,8 @@ void bx_simnet_node_restart(int64_t id) {
 
 // One way: from `from` to `to`, until healed.
 void bx_simnet_cut(int64_t from, int64_t to) {
+    must_be_node(from);
+    must_be_node(to);
     if (ncuts == capcuts) {
         capcuts = capcuts ? capcuts * 2 : 16;
         cuts = realloc(cuts, sizeof(Cut) * (size_t)capcuts);
@@ -989,9 +1005,14 @@ void bx_simnet_cut(int64_t from, int64_t to) {
 
 // Heals the link from `from` to `to` (-1 and -1: every link).
 void bx_simnet_heal(int64_t from, int64_t to) {
+    int every = from == -1 && to == -1;
+    if (!every) {
+        must_be_node(from);
+        must_be_node(to);
+    }
     int64_t kept = 0;
     for (int64_t i = 0; i < ncuts; i++)
-        if (!(from < 0 || (cuts[i].from == from && cuts[i].to == to))) cuts[kept++] = cuts[i];
+        if (!(every || (cuts[i].from == from && cuts[i].to == to))) cuts[kept++] = cuts[i];
     ncuts = kept;
     release_all();
     bx_sim_yield();
@@ -1000,6 +1021,7 @@ void bx_simnet_heal(int64_t from, int64_t to) {
 // Does node `id` listen on `port` now, for connections or for messages?
 // (sim's Node.wait_for)
 int64_t bx_simnet_listening(int64_t id, int64_t port) {
+    must_be_node(id);
     if (udp_at((int32_t)id, port) >= 0) return 1;
     for (int64_t i = 0; i < nsocks; i++)
         if (socks[i].kind == LISTENER && socks[i].node == id && socks[i].port == port && !socks[i].stopped) return 1;
@@ -1007,10 +1029,12 @@ int64_t bx_simnet_listening(int64_t id, int64_t port) {
 }
 
 void bx_simnet_skew(int64_t id, int64_t ms) {
+    must_be_node(id);
     nodes[id].skew_ms = ms;
 }
 
 void bx_simnet_slow_disk(int64_t id, int64_t ms) {
+    must_be_node(id);
     nodes[id].disk_ms = ms < 0 ? 0 : ms;
 }
 

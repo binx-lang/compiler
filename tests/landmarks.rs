@@ -178,6 +178,85 @@ fn main() {
     });
 }
 
+/// Also one that isn't late yet: its watcher waited for the landmark's whole time, and a
+/// thousand jobs with a landmark of an hour left a thousand processes.
+#[test]
+fn a_landmark_with_time_left_ends_with_its_process() {
+    let src = r#"import process
+import time
+
+fn job(how: Int) {
+  let mark = process.landmark("import orders", 3_600_000)
+  mark.reached()
+  if how == 1 {
+    panic("on purpose")
+  }
+  if how == 2 {
+    time.sleep(600_000)
+  }
+}
+
+fn main() {
+  for how in 0..3 {
+    for _ in 0..20 {
+      let p = spawn job(how)
+      if how == 2 {
+        time.sleep(1)
+        p.stop()
+      }
+      let _ = p.wait()
+    }
+  }
+  time.sleep(300)
+  print("{process.stats().processes} process left")
+}
+"#;
+    everywhere("timeleft", src, |back, o| {
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "1 process left\n",
+            "{back}"
+        );
+    });
+}
+
+/// A number that no landmark ever had stops the process that uses it, with a message. It
+/// was used as a place in memory.
+#[test]
+fn a_number_that_is_no_landmark() {
+    let src = r#"import process
+
+fn use_it(mark: process.Landmark, done: Bool) {
+  if done { mark.done() } else { mark.reached() }
+}
+
+fn main() {
+  let news: Channel[Bool] = channel(2)
+  let real = process.landmark("real", 60_000)
+  for id in [-1, 2000, 20_000_000, 4_294_967_295, 4_294_967_296, 9_223_372_036_854_775_807] {
+    for done in [false, true] {
+      match process.wait(spawn use_it(process.Landmark(id, news), done)) {
+        Crashed(why) -> print(why.contains("there is no landmark with the number {id}"))
+        _ -> print("{id}: nobody said anything")
+      }
+    }
+  }
+  real.reached()
+  real.done()
+  real.reached()
+  print("the real one works")
+}
+"#;
+    everywhere("madeup", src, |back, o| {
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "true\n".repeat(12) + "the real one works\n",
+            "{back}: {}",
+            err(o)
+        );
+    });
+}
+
 #[test]
 fn a_deadlock_is_still_found_and_a_time_of_zero_refused() {
     let src = r#"import process

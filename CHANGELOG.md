@@ -57,6 +57,12 @@ Found by sending odd letters through everything, by letting programs run long an
 - **A file over the system's limit on sizes** (`ulimit -f`, `LimitFSIZE`) is a write that fails. It ended the program.
 - **The arrow under a mistake** stands in its place after Chinese, Japanese, Korean, emojis and accents of their own.
 - **`binx protoc` reads a file that begins with Windows' mark**, and `binx mcp` goes on after a line that isn't UTF-8.
+- **A TLS listener can close while clients come in** ([docs](docs/stdlib.md#tls-encrypted-connections)). At an unlucky moment its certificate was used after it was freed, and the whole program crashed.
+- **The certificates of a TLS connection go with its process** ([docs](docs/concurrency.md)): a client's with authorities, a certificate or protocols of its own, and a server's. They stayed in memory when the process crashed, was stopped or forgot to close, up to half a megabyte each time.
+- **`tls.Conn.write_some` sends nothing twice** when the caller goes on with a slice of what is left.
+- **A number that BinX never gave is refused**, in `tls.Conn`, `sim.Node`, `process.Landmark` and `command.collect`: it was used as a place in memory, or as the number of a file. `sim.test()` can be asked and set before there is any other node, which crashed.
+- **A landmark's watcher ends with the process that made it** ([docs](docs/stuck-work.md)), also when the landmark still had time: a thousand jobs with a landmark of an hour left a thousand processes.
+- **A process that is stopped just as `command.run` or `start` starts a program** takes the program with it ([docs](docs/stdlib.md#command-run-other-programs)). It went on with nobody waiting for it, and its files stayed open.
 
 ### Repaired: attacks on a full server, and on a room
 

@@ -121,7 +121,7 @@ Seed 14 crashed the API after the bank had charged but before its answer arrived
 | `sim.heal(a, b)`, `sim.heal_all()` | Heals the link (or every link). What waited is delivered |
 | `node.skew(ms)` | The node's wall clock is off by `ms` (negative: behind). `time.now()` on it says so; `time.now_ms()`, a stopwatch, is unchanged |
 | `node.slow_disk(ms)` | Each `sync()` on the node takes `ms` longer, until `slow_disk(0)`. Two servers with one job each think they're alone when a disk stands still for longer than a lock lasts, and that's hard to try any other way |
-| `sim.test()`, `sim.named(name)`, `sim.here()` | The test itself as a node (to cut it off or skew it), a node by its name, and the name of the node the running process is on |
+| `sim.test()`, `sim.named(name)`, `sim.here()` | The test itself as a node (to cut it off or skew it), a node by its name, and the name of the node the running process is on. Setting or cutting a node needs a seeded run, as `sim.node` does, and says so |
 
 **Or let the seed do it.** `--faults crash,partition,skew` makes those decisions on messages between nodes, at moments nobody would think to test. Each fault is listed in [The faults](#the-faults). They change nothing in a test without nodes.
 

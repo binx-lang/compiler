@@ -36,3 +36,40 @@ fn test_waiting_for_a_port_nobody_opens() {
   let n = sim.node("quiet", fn() {})
   n.wait_for(9)
 }
+
+// Nodes with a number that sim never gave. It was used as a place in memory.
+fn test_skewing_a_number() {
+  sim.Node("nobody", 1_000_000_000).skew(7)
+}
+
+fn test_slowing_a_number() {
+  sim.Node("nobody", -1).slow_disk(7)
+}
+
+fn test_asking_a_number() {
+  let _ = sim.node("bank", fn() {})
+  print(sim.Node("nobody", 2).alive())
+}
+
+fn test_crashing_a_number() {
+  let _ = sim.node("bank", fn() {})
+  sim.Node("nobody", 2).crash()
+}
+
+fn test_restarting_a_number() {
+  let _ = sim.node("bank", fn() {})
+  sim.Node("nobody", 2).restart()
+}
+
+fn test_waiting_for_a_number() {
+  let _ = sim.node("bank", fn() {})
+  sim.Node("nobody", 2).wait_for(80)
+}
+
+fn test_cutting_a_number() {
+  sim.partition(sim.test(), sim.Node("nobody", 4_294_967_297))
+}
+
+fn test_healing_a_number() {
+  sim.heal(sim.Node("nobody", -1), sim.test())
+}

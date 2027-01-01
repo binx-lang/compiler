@@ -1104,6 +1104,14 @@ int bx_fd_claim(int64_t fd, uint64_t p) {
     return __atomic_compare_exchange_n(owner, &was, OWNER_CLOSING, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
 }
 
+// Would bx_fd_claim take `fd` from the process `p`, which ended? -1 when it's closed
+// already. (For what goes with a socket: a server's certificate, tls.c.)
+int bx_fd_goes_with(int64_t fd, uint64_t p) {
+    uint64_t *owner = owner_of(fd);
+    if (!owner) return -1;
+    return (PEEK(*owner) & ~OWNER_UNUSED) == p && bx_fd_forgotten(fd, p);
+}
+
 // conn.keep(): the connection is the calling process's from now on, though
 // another read or wrote it last. 0 if it's closed, or being closed.
 int64_t bx_net_keep(int64_t h) {
@@ -4677,15 +4685,26 @@ typedef struct {
 
 static _Atomic(BxMark *) mark_chunks[MARK_CHUNKS];
 static bx_lock_t mark_lock = BX_LOCK_INIT;
-static int64_t mark_free = -1, mark_count; // under mark_lock
+static int64_t mark_free = -1; // under mark_lock
+static _Atomic int64_t mark_count; // written under it
 
-static BxMark *mark_slot(int64_t slot) {
-    return &atomic_load_explicit(&mark_chunks[slot / MARKS_PER_CHUNK], memory_order_acquire)[slot % MARKS_PER_CHUNK];
+// The slot of the landmark `id`, also of one that ended. A number that no landmark ever
+// had stops the process, saying so.
+static BxMark *mark_slot(int64_t id) {
+    int64_t slot = id & 0xffffffff;
+    if (__builtin_expect(slot < atomic_load_explicit(&mark_count, memory_order_acquire), 1)) {
+        BxMark *m = &atomic_load_explicit(&mark_chunks[slot / MARKS_PER_CHUNK], memory_order_acquire)[slot % MARKS_PER_CHUNK];
+        if (__builtin_expect((uint32_t)(id >> 32) <= atomic_load(&m->used), 1)) return m;
+    }
+    char msg[120];
+    snprintf(msg, sizeof msg, "process: there is no landmark with the number %lld: process.landmark gives one", (long long)id);
+    bx_panic_msg(msg);
+    __builtin_unreachable();
 }
 
 // The landmark `id`, or NULL if it ended.
 static BxMark *mark_of(int64_t id) {
-    BxMark *m = mark_slot(id & 0xffffffff);
+    BxMark *m = mark_slot(id);
     return atomic_load(&m->used) == (uint32_t)(id >> 32) ? m : NULL;
 }
 
@@ -4701,7 +4720,7 @@ int64_t bx_proc_mark_new(void) {
             if (!c) bx_fatal("out of memory");
             atomic_store_explicit(&mark_chunks[slot / MARKS_PER_CHUNK], c, memory_order_release);
         }
-        mark_count++;
+        atomic_store_explicit(&mark_count, slot + 1, memory_order_release);
     }
     bx_unlock(&mark_lock);
     BxMark *m = mark_slot(slot);
@@ -4719,7 +4738,7 @@ int64_t bx_proc_mark_reach(int64_t id) {
 }
 
 int64_t bx_proc_mark_last(int64_t id) {
-    return atomic_load(&mark_slot(id & 0xffffffff)->last);
+    return atomic_load(&mark_slot(id)->last);
 }
 
 // Marks it late (1), unless it moved in the meantime (0) or `done` was called
@@ -4736,7 +4755,7 @@ int64_t bx_proc_mark_late(int64_t id, int64_t ms) {
 
 // `done`: from here on the id means nothing. 1 if it had been told as stuck.
 int64_t bx_proc_mark_end(int64_t id) {
-    BxMark *m = mark_slot(id & 0xffffffff);
+    BxMark *m = mark_slot(id);
     uint32_t used = (uint32_t)(id >> 32);
     if (!atomic_compare_exchange_strong(&m->used, &used, used + 1)) return 0;
     atomic_store(&m->last, bx_time_now_ms());
@@ -4747,7 +4766,7 @@ int64_t bx_proc_mark_end(int64_t id) {
 void bx_proc_mark_free(int64_t id) {
     bx_proc_mark_end(id); // when `done` never came
     bx_lock(&mark_lock);
-    mark_slot(id & 0xffffffff)->next = mark_free;
+    mark_slot(id)->next = mark_free;
     mark_free = id & 0xffffffff;
     bx_unlock(&mark_lock);
 }

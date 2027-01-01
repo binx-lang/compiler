@@ -593,9 +593,10 @@ private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tel
     let last = bx_proc_mark_last(mark.id)
     let left = ms - (time.now_ms() - last)
     if left > 0 {
-      match mark.news.receive_within(left) {
-        Message(moved) -> if moved { continue } else { break }
-        _ -> continue
+      select {
+        moved = mark.news.receive() -> if moved ?? false { continue } else { break }
+        bx_proc_chan(owner).receive() -> break  // it ended: nobody is left to watch
+        after left -> continue
       }
     }
     if owner.ended() {

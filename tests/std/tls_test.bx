@@ -122,3 +122,218 @@ fn test_a_listener_without_its_settings() -> ! {
   l.close_listener()
   assert_eq(process.wait(p), process.Finished)
 }
+
+// ================================================================ settings that nobody uses any more
+
+// Five hundred authorities in one file: settings with these in them weigh about 800 KB.
+private fn many_authorities() -> String! {
+  let path = "{fs.temp_dir()}/many.pem"
+  fs.write(path, fs.read(CA).repeat(500))
+  path
+}
+
+// How much memory stays after `work` was done 40 times by processes of their own, in KB.
+private fn stays(stop: Bool, work: fn()) -> Int {
+  let once = fn() {
+    let p = spawn work()
+    if stop {
+      time.sleep(30)
+      p.stop()
+    }
+    let _ = p.wait()
+  }
+  once()
+  time.sleep(100)
+  let was = process.stats().memory
+  for _ in 0..40 {
+    once()
+  }
+  time.sleep(300)
+  (process.stats().memory - was) / 1024
+}
+
+private fn echo(c: tls.Conn) {
+  while true {
+    let got = c.read() ?? ""
+    if got == "" {
+      return
+    }
+    c.write(got)
+  }
+}
+
+private fn use_it(port: Int, ca: String) -> tls.Conn! {
+  let c = tls.connect_with("localhost", port, ca)
+  c.write("hi")
+  assert_eq(c.read(), "hi")
+  c
+}
+
+// A client's own settings end with its connection, or with the process that was making
+// one. They stayed for ever when it crashed, was stopped, or forgot to close.
+fn test_a_clients_settings_go_with_its_process() -> ! {
+  let ca = many_authorities()
+  let l = tls.listen(0, CERT, KEY)
+  spawn serve_all(l)
+  let port = l.tcp.port
+  let crashed = stays(false, fn() {
+    let _ = use_it(port, ca) catch e { panic(e.message) }
+    panic("on purpose")
+  })
+  let forgot = stays(false, fn() {
+    let _ = use_it(port, ca) catch e { panic(e.message) }
+  })
+  let closed = stays(false, fn() {
+    let c = use_it(port, ca) catch e { panic(e.message) }
+    c.close()
+  })
+
+  // Given to another process, which crashes with it. (Who made it goes on.)
+  let given = stays(false, fn() {
+    let c = use_it(port, ca) catch e { panic(e.message) }
+    let _ = process.wait(spawn crash_with(c))
+  })
+  l.close_listener()
+  assert([crashed, forgot, closed, given].filter(fn(kb) => kb > 8_000) == [], "{crashed}, {forgot}, {closed}, {given} KB")
+}
+
+private fn serve_all(l: tls.Listener) {
+  l.serve(echo, net.Limits(per_visitor: 0)) catch e { panic(e.message) }
+}
+
+private fn crash_with(c: tls.Conn) {
+  c.write("mine now")
+  panic("on purpose")
+}
+
+// Stopped in the middle of the handshake: this server never says a word.
+fn test_a_handshake_that_is_stopped_leaves_nothing() -> ! {
+  let ca = many_authorities()
+  let tcp = net.listen(0) ?? panic("no port")
+  let port = tcp.port
+  let kb = stays(true, fn() {
+    let _ = tls.connect_using("127.0.0.1", port, tls.Client(ca, "", "", ["h2"]), 60_000) catch e { panic(e.message) }
+  })
+  tcp.close_listener()
+  assert(kb < 8_000, "{kb} KB")
+}
+
+// A server's settings go with its listener.
+fn test_a_servers_settings_go_with_its_process() -> ! {
+  let ca = many_authorities()
+  let kb = stays(true, fn() {
+    let l = tls.listen_clients(0, CERT, KEY, ca) catch e { panic(e.message) }
+    l.serve(echo, net.Limits()) catch e { panic(e.message) }
+  })
+  let forgot = stays(false, fn() {
+    let _ = tls.listen_clients(0, CERT, KEY, ca) catch e { panic(e.message) }
+  })
+  assert(kb < 8_000 and forgot < 8_000, "{kb} KB, {forgot} KB")
+}
+
+// A process that made the settings ends, and the others go on with them.
+fn test_settings_outlive_who_made_them() -> ! {
+  let made: Channel[tls.Listener] = channel(1)
+  let _ = process.wait(spawn listens_for(made))
+  let l = made.receive() ?? panic("no listener")
+  spawn serve_all(l)
+  let c = use_it(l.tcp.port, CA)
+  c.close()
+  l.close_listener()
+}
+
+private fn listens_for(made: Channel[tls.Listener]) {
+  made.send(tls.listen(0, CERT, KEY) catch e { panic(e.message) })
+}
+
+// ================================================================ numbers that were made up
+
+// Numbers that tls never gave are like those of a connection that is closed. They were
+// read outside the table.
+fn test_numbers_that_tls_never_gave() {
+  for n in [-4_294_967_296, -1, 0, 1, 77_000_000, 4_294_967_295, 4_294_967_296, 8_589_934_592, 9_223_372_036_854_775_807] {
+    let c = tls.Conn(n, n)
+    assert_eq(c.version(), "")
+    assert_eq(c.peer_subject(), "")
+    assert_eq(c.read(), none)
+    assert(not c.write("hello"))
+    assert(not c.keep())
+    c.close()
+  }
+}
+
+// A connection's number where the settings' belongs: it's another kind, and nothing is
+// freed. And the other way round.
+fn test_a_number_of_the_other_kind() -> ! {
+  let l = tls.listen(0, CERT, KEY)
+  spawn serve_all(l)
+  let c = use_it(l.tcp.port, CA)
+  tls.Conn(0, c.session).close()
+  c.write("still here")
+  assert_eq(c.read(), "still here")
+  assert_eq(tls.Conn(l.config, 0).version(), "")
+  c.close()
+  l.close_listener()
+}
+
+// ================================================================ writing for a while, and going on
+
+// Counts from 0 as 8-byte numbers: what arrives out of turn, and how much in all.
+private fn count_up(port: Int, go: Channel[Int], out: Channel[String]) {
+  let c = tls.connect_with("127.0.0.1", port, CA) catch e { panic(e.message) }
+  let _ = go.receive()
+  var all: List[Byte] = []
+  var reading = true
+  while reading {
+    match c.read_bytes() {
+      some(b) -> all.append(b)
+      none -> reading = false
+    }
+  }
+  c.close()
+  let got = all.to_bytes()
+  var wrong = 0
+  for i in 0..got.len() / 8 {
+    if got.int64_be(i * 8) != i {
+      wrong += 1
+    }
+  }
+  out.send("{got.len()} bytes, {wrong} out of turn")
+}
+
+// `write_some` comes out late, and the caller goes on with what is left: as it is, in one
+// slice, or in small ones. What was still on its way was sent twice.
+fn test_write_some_goes_on_in_another_value() -> ! {
+  var data: List[Byte] = []
+  for i in 0..500_000 {
+    data.push_int64_be(i)
+  }
+  let whole = data.to_bytes()
+  for most in [0, 4_000_000, 1_000] {
+    let l = tls.listen(0, CERT, KEY)
+    let go: Channel[Int] = channel(1)
+    let out: Channel[String] = channel(1)
+    spawn count_up(l.tcp.port, go, out)
+    let c = l.accept() ?? panic("nobody came")
+    var done = 0
+    var late = 0
+    while done < whole.len() {
+      let was = done
+      let end = done + most < whole.len() ? done + most : whole.len()
+      let n = if most == 0 { c.write_some(whole, done, 100) } else { c.write_some(whole.slice(done, end), 0, 100) }
+      assert(n >= 0, "it broke")
+      done = most == 0 ? n : done + n
+      if done < (most == 0 ? whole.len() : end) and late < 3 {
+        late += 1
+        if late == 3 {
+          go.send(1)
+        }
+      }
+      assert(done >= was)
+    }
+    c.close()
+    assert_eq(out.receive() ?? "", "4000000 bytes, 0 out of turn")
+    assert(late > 0, "the system took it all at once")
+    l.close_listener()
+  }
+}
