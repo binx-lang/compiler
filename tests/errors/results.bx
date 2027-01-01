@@ -505,3 +505,15 @@ fn size() -> Int {
 fn main() {
   print(size())
 }
+
+// case: an Error can't be printed directly
+fn find() -> Int! {
+  NotFound("order 7")
+}
+
+fn main() {
+  let _ = find() catch e {
+    print(e)
+    0
+  }
+}

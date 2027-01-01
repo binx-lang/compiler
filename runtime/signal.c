@@ -194,7 +194,15 @@ int64_t bx_os_sig_next(int64_t h) {
 static _Atomic int64_t http_busy;
 static _Atomic int http_draining;
 
-void bx_http_busy(int64_t delta) { atomic_fetch_add(&http_busy, delta); }
+// The process that runs begins to answer a request (1), or is done (-1).
+void bx_http_busy(int64_t delta) {
+    atomic_fetch_add(&http_busy, delta);
+    bx_current()->http_busy = delta > 0;
+}
+
+// One crashed, or was stopped, before its answer: no shutdown waits for it.
+void bx_http_busy_lost(void) { atomic_fetch_sub(&http_busy, 1); }
+
 int64_t bx_http_busy_count(void) { return atomic_load(&http_busy); }
 int64_t bx_http_draining(void) { return atomic_load(&http_draining); }
 

@@ -284,6 +284,22 @@ impl P<'_> {
             _ => Err(self.err("expected a value")),
         }
     }
+
+    /// The character of `\uXXXX`. One beyond the first 65,536, as an emoji, is
+    /// written in two halves (`\ud83d\ude80`): the second is read here.
+    fn whole_char(&mut self, n: u32) -> Option<char> {
+        if !(0xD800..0xDC00).contains(&n) {
+            return char::from_u32(n);
+        }
+        let next = self.b.get(self.i..self.i + 6)?.strip_prefix(b"\\u")?;
+        let low = u32::from_str_radix(std::str::from_utf8(next).ok()?, 16).ok()?;
+        if !(0xDC00..0xE000).contains(&low) {
+            return None;
+        }
+        self.i += 6;
+        char::from_u32(0x10000 + ((n - 0xD800) << 10) + (low - 0xDC00))
+    }
+
     fn string(&mut self) -> Result<String, String> {
         self.eat(b'"')?;
         let mut out = Vec::new();
@@ -316,8 +332,9 @@ impl P<'_> {
                                 u32::from_str_radix(std::str::from_utf8(hex).unwrap_or("x"), 16)
                                     .map_err(|_| self.err("bad \\u escape"))?;
                             self.i += 4;
-                            let c = char::from_u32(n)
-                                .ok_or_else(|| self.err("unsupported \\u escape"))?;
+                            let c = self
+                                .whole_char(n)
+                                .ok_or_else(|| self.err("half a character: \\ud83d needs its other half, as in \\ud83d\\ude80"))?;
                             out.extend_from_slice(c.to_string().as_bytes());
                         }
                         _ => return Err(self.err("unknown escape")),
@@ -379,10 +396,29 @@ mod tests {
             ("\"\\x\"", "unknown escape"),
             ("\"\\u12\"", "bad \\u escape"),
             ("\"\\uzzzz\"", "bad \\u escape"),
-            ("\"\\ud800\"", "unsupported \\u escape"),
+            ("\"\\ud800\"", "half a character"),
         ] {
             let e = parse(bad).unwrap_err();
             assert!(e.contains(why), "{bad}: {e}");
+        }
+    }
+
+    /// Python's `json.dumps` writes an emoji like this, and editors too.
+    #[test]
+    fn a_character_in_two_halves() {
+        let j = parse(r#"{"a": "caf\u00e9 \ud83d\ude80!"}"#).unwrap();
+        assert_eq!(j.get("a").unwrap().str().unwrap(), "caf\u{e9} \u{1f680}!");
+        for wrong in [
+            r#""\ud83d""#,
+            r#""\ud83dx""#,
+            r#""\ud83d\u0041""#,
+            r#""\ude80""#,
+            r#""\ud83d\ud""#,
+        ] {
+            assert!(
+                parse(wrong).unwrap_err().contains("half a character"),
+                "{wrong}"
+            );
         }
     }
 

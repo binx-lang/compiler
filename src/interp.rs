@@ -3823,7 +3823,10 @@ fn dump_fmt(v: &V, t: &Type, tb: &Tables, indent: usize, compact: bool, out: &mu
         (Type::Enum(eid), V::Struct(vals)) => {
             // A case value holds its position in the enum first.
             let V::Int(tag) = vals[0] else { unreachable!() };
-            let sid = tb.enums[*eid][tag as usize];
+            // A failure by itself, `dump(NotFound("x"))`, is of a type with one
+            // case, and says 1, as in the results that have `ok` before it.
+            let cases = &tb.enums[*eid];
+            let sid = cases[(tag as usize).min(cases.len() - 1)];
             let (name, fields) = &tb.structs[sid];
             if tb.interfaces.contains(eid) {
                 return dump_fmt(&vals[1], &fields[0].1, tb, indent, compact, out);

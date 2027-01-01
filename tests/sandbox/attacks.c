@@ -317,7 +317,9 @@ static void own_terminal(void) { // like the one a user started the program in
 }
 static int a_type(void) { return terminal >= 0 && ioctl(terminal, TIOCSTI, "x") == 0; }
 
-static int a_slow_down(void) { return setpriority(PRIO_PROCESS, (id_t)victim, 15) == 0; }
+// (The last place there is: the tests may run with a low priority themselves,
+// and nobody may give a program a higher one than it has.)
+static int a_slow_down(void) { return setpriority(PRIO_PROCESS, (id_t)victim, 19) == 0; }
 
 // ------------------------------------------------------------- one system
 

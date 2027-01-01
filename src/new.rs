@@ -206,6 +206,20 @@ fn create(template: &str, name: &str, dir: &Path) -> Result<(), String> {
             "`{name}` can't be a project name: use lowercase letters, digits, _ or -, starting with a letter (like `shop` or `tax-report`)"
         ));
     }
+    // A library is a module that others import by its name.
+    let taken = crate::stdlib::STD.iter().any(|(n, _)| *n == pkg_name);
+    let word = crate::edition::reserved(&pkg_name).is_some()
+        || matches!(crate::lexer::lex(&pkg_name, 0), Ok(t) if !matches!(t[0].tok, crate::lexer::Tok::Ident(_)));
+    if template == "lib" && (taken || word) {
+        return Err(format!(
+            "a library can't be called `{pkg_name}`: {}. Pick another name, like `my_{pkg_name}`",
+            if taken {
+                "the standard library has a module with that name"
+            } else {
+                "it's a word of the language"
+            }
+        ));
+    }
     if dir.exists() {
         return Err(format!(
             "`{name}` already exists here: pick another name, or run `binx init` inside it"

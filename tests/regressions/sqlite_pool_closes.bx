@@ -1,0 +1,34 @@
+// native
+// Found by a hunt: a pool that was closed kept its process for ever, so a program
+// with a small database for each customer grew without end. (Asking a closed pool
+// still fails; it doesn't stop who asks.)
+import fs
+import process
+import sqlite
+import time
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  for i in 0..30 {
+    let db = sqlite.pool("{dir}/{i % 5}.db", 4)
+    db.run("create table if not exists t (n integer)")
+    db.exec("insert into t values (1)")
+    db.close()
+  }
+  time.sleep(300)
+  print("{process.stats().processes} process")
+
+  let db = sqlite.pool("{dir}/1.db", 2)
+  let mine = db.acquire()
+  db.close()
+  let n: Int = mine.one("select count(*) from t")
+  print("one that was lent goes on: {n}")
+  mine.close()
+  time.sleep(50)
+  let late: Int = db.one("select 1") catch Unavailable(e) {
+    print(e.message)
+    0
+  }
+  db.close()
+  print("{late}, {process.stats().processes} process")
+}

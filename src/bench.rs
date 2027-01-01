@@ -12,7 +12,7 @@
 //! the next run says how it changed.
 
 use std::collections::HashMap;
-use std::io::{IsTerminal, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -336,7 +336,7 @@ pub fn bench_cmd(args: &[String]) {
     files.sort();
     files.dedup();
     let flags = typed.join(" ");
-    let color = std::io::stdout().is_terminal();
+    let color = crate::in_color(&std::io::stdout());
     let (dim, reset) = if color {
         ("\x1b[2m", "\x1b[0m")
     } else {

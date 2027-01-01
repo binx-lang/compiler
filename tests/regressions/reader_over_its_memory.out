@@ -1,0 +1,3 @@
+command: what sh wrote can't be kept, and it was stopped: it used more than 8 MB, its memory limit
+200, 10 bytes
+http: a request of the pool was stopped: it used more than 8 MB, its memory limit

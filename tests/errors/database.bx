@@ -75,3 +75,22 @@ fn main() -> ! {
   let id = 5
   let _ = db.execute("delete from orders where id = {id}")
 }
+
+// case: SQL can't have a zero byte in it
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table t (a text)")
+  db.exec("insert into t (a) values ('x\u{0}y')")
+}
+
+// case: SQL can't have a zero byte in it
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let a = "q"
+  db.run("create table t (a text, b text)")
+  db.exec("insert into t (a, b) values ('x\u{0}y', {a})")
+}

@@ -21,8 +21,8 @@ const LIMIT: Duration = Duration::from_secs(10);
 struct Session {
     /// Top-level declarations, as typed.
     items: Vec<String>,
-    /// The statements of `main`, as typed.
-    body: Vec<String>,
+    /// The statements of `main`: as typed, and as the program has them.
+    body: Vec<(String, String)>,
     /// What the session printed so far (stdout), to show only what's new.
     shown: String,
 }
@@ -61,12 +61,11 @@ impl Session {
             s.push('\n');
         }
         s.push_str("\nfn main() -> ! {\n");
-        for b in self.body.iter().map(String::as_str).chain(extra_body) {
-            for line in b.lines() {
-                s.push_str("  ");
-                s.push_str(line);
-                s.push('\n');
-            }
+        // As typed: a text that goes on over several lines keeps its spaces.
+        let body = self.body.iter().map(|(_, code)| code.as_str());
+        for b in body.chain(extra_body) {
+            s.push_str(b);
+            s.push('\n');
         }
         s.push_str("}\n");
         s
@@ -116,29 +115,51 @@ fn run_source(src: &str) -> Outcome {
     }
 }
 
-/// Whether braces, brackets and parentheses are all closed (outside strings).
+/// Whether braces, brackets and parentheses are all closed (outside strings
+/// and comments).
 fn complete(text: &str) -> bool {
     let mut depth = 0i32;
-    let mut in_str = false;
-    let mut esc = false;
-    for c in text.chars() {
-        if in_str {
-            match c {
-                _ if esc => esc = false,
-                '\\' => esc = true,
-                '"' => in_str = false,
-                _ => {}
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let ends = match c {
+            '/' if rest.starts_with("//") => {
+                rest = rest.find('\n').map_or("", |n| &rest[n..]);
+                continue;
             }
-            continue;
+            '/' if rest.starts_with("/*") => "*/",
+            '"' if rest.starts_with("\"\"\"") => "\"\"\"",
+            '"' => "\"",
+            '\'' => "'",
+            _ => {
+                match c {
+                    '{' | '(' | '[' => depth += 1,
+                    '}' | ')' | ']' => depth -= 1,
+                    _ => {}
+                }
+                rest = &rest[c.len_utf8()..];
+                continue;
+            }
+        };
+        let Some(after) = past(&rest[ends.len()..], ends) else {
+            return false;
+        };
+        rest = after;
+    }
+    depth <= 0
+}
+
+/// What comes after the `ends` that closes a string or a comment.
+fn past<'a>(mut rest: &'a str, ends: &str) -> Option<&'a str> {
+    loop {
+        if let Some(after) = rest.strip_prefix(ends) {
+            return Some(after);
         }
-        match c {
-            '"' => in_str = true,
-            '{' | '(' | '[' => depth += 1,
-            '}' | ')' | ']' => depth -= 1,
-            _ => {}
+        let c = rest.chars().next()?;
+        rest = &rest[c.len_utf8()..];
+        if c == '\\' && ends != "*/" {
+            rest = &rest[rest.chars().next()?.len_utf8()..];
         }
     }
-    depth <= 0 && !in_str
 }
 
 fn is_item(text: &str) -> bool {
@@ -185,20 +206,43 @@ fn eval(s: &mut Session, input: &str) -> String {
         };
     }
     // An expression: show its value.
-    let probe = format!("dump({input})");
+    let mut value = None;
     if !input.contains('\n') {
+        let probe = format!("dump({input})");
         if let Outcome::Ran { out, err, code } = run_source(&s.source(None, Some(&probe))) {
-            let mut shown = new_part(&s.shown, &out);
             if code != 0 {
-                return shown + &unwrap_probe(&err, input);
+                return new_part(&s.shown, &out) + &unwrap_probe(&err, &probe, input);
             }
             // `<value>`: a call with no result (`print(...)`), a statement.
             if let Some(v) = dumped_value(&err).filter(|v| v != "<value>") {
-                shown.push_str(&v);
-                shown.push('\n');
-                return shown;
+                value = Some(new_part(&s.shown, &out) + &v + "\n");
             }
         }
+    }
+    // One that can't stand inside a call: over several lines, with a comment
+    // after it, or a `var fn`, which changes what it's called on.
+    if value.is_none() {
+        let kept = format!("let {KEPT} = {input}");
+        let probe = format!("{kept}\ndump({KEPT})");
+        if let Outcome::Ran { out, err, code } = run_source(&s.source(None, Some(&probe))) {
+            if code != 0 {
+                return new_part(&s.shown, &out) + &unwrap_probe(&err, &kept, input);
+            }
+            if let Some(v) = dumped_value(&err).filter(|v| v != "<value>") {
+                value = Some(new_part(&s.shown, &out) + &v + "\n");
+            }
+        }
+    }
+    if let Some(shown) = value {
+        // A call can change something (`xs.pop()`): it joins the session.
+        if input.contains('(') {
+            let code = format!("let _ = {input}");
+            if let Outcome::Ran { out, code: 0, .. } = run_source(&s.source(None, Some(&code))) {
+                s.body.push((input.to_string(), code));
+                s.shown = out;
+            }
+        }
+        return shown;
     }
     // A statement: it joins the session.
     match run_source(&s.source(None, Some(input))) {
@@ -209,30 +253,35 @@ fn eval(s: &mut Session, input: &str) -> String {
                 // A run-time error: the line is left out.
                 return shown + &err;
             }
-            s.body.push(input.to_string());
+            s.body.push((input.to_string(), input.to_string()));
             s.shown = out;
             shown + &err
         }
     }
 }
 
-/// An error inside `dump(input)`: shown as the line you typed, with the
-/// marks under it moved back.
-fn unwrap_probe(err: &str, input: &str) -> String {
-    let probe = format!("dump({input})");
+/// What the value of a line is called while it's shown.
+const KEPT: &str = "value_of_this_line";
+
+/// An error in a line that was written inside more code to see its value: shown
+/// as you typed it, with the marks under it moved back.
+fn unwrap_probe(err: &str, probe: &str, input: &str) -> String {
+    let first = input.lines().next().unwrap_or(input);
+    let probe = probe.lines().next().unwrap_or(probe);
+    let moved = probe.find(first).unwrap_or(0);
     let mut out = String::new();
     let mut after = false;
     for line in err.lines() {
         if after && line.contains('|') && line.contains('^') {
             let (bar, marks) = line.split_at(line.find('|').unwrap() + 1);
             out.push_str(bar);
-            out.push_str(&marks.replacen("     ", "", 1));
-        } else if line.contains(&probe) {
-            out.push_str(&line.replacen(&probe, input, 1));
+            out.push_str(&marks.replacen(&" ".repeat(moved), "", 1));
+        } else if line.contains(probe) {
+            out.push_str(&line.replacen(probe, first, 1));
         } else {
             out.push_str(line);
         }
-        after = line.contains(&probe);
+        after = line.contains(probe);
         out.push('\n');
     }
     out
@@ -245,8 +294,8 @@ fn show(s: &Session) -> String {
         out.push_str(i);
         out.push('\n');
     }
-    for b in &s.body {
-        out.push_str(b);
+    for (typed, _) in &s.body {
+        out.push_str(typed);
         out.push('\n');
     }
     if out.is_empty() {
@@ -357,8 +406,46 @@ mod tests {
         assert!(show(&s).starts_with("fn double") && show(&s).contains("n += 5\n"));
     }
 
+    /// Each of these gave a wrong answer, or ended the repl.
+    #[test]
+    fn what_a_newcomer_typed() {
+        let mut s = Session::default();
+        assert_eq!(eval(&mut s, "var xs = [1, 2, 3]"), "");
+        assert_eq!(eval(&mut s, "xs.pop()"), "3\n");
+        assert_eq!(eval(&mut s, "xs"), "[1, 2]\n");
+        assert_eq!(eval(&mut s, "xs.remove_at(0)"), "1\n");
+        assert_eq!(eval(&mut s, "xs"), "[2]\n");
+        // A `var fn` with an answer, and a failure as a value.
+        let counter = "type Counter {\n  n: Int\n  var fn up(self) -> Int {\n    self.n += 1\n    self.n\n  }\n}";
+        assert!(eval(&mut s, counter).starts_with("ok"));
+        assert_eq!(eval(&mut s, "var c = Counter(4)"), "");
+        assert_eq!(eval(&mut s, "c.up()"), "5\n");
+        assert_eq!(eval(&mut s, "c.up()"), "6\n");
+        assert_eq!(eval(&mut s, "c.n"), "6\n");
+        let e = eval(&mut s, "NotFound(\"x\")");
+        assert!(
+            e.contains("message: \"x\"") && e.contains("NotFound"),
+            "{e}"
+        );
+        // A comment after it, several lines, and a text that keeps its spaces.
+        assert_eq!(eval(&mut s, "2 // c"), "2\n");
+        assert_eq!(eval(&mut s, "(1 +\n  2)"), "3\n");
+        assert_eq!(eval(&mut s, "let t = \"a\nb\""), "");
+        assert_eq!(eval(&mut s, "t.len()"), "3\n");
+        // `print` shows its line once, now and after other lines.
+        assert_eq!(eval(&mut s, "print(\"Laval\")"), "Laval\n");
+        assert_eq!(eval(&mut s, "1"), "1\n");
+        // An error over two lines shows the line as typed.
+        let e = eval(&mut s, "[1][\n5]");
+        assert!(!e.contains(KEPT) && e.contains("out of bounds"), "{e}");
+        assert!(show(&s).contains("\nxs.pop()\n"), "{}", show(&s));
+    }
+
     #[test]
     fn unfinished_lines() {
+        assert!(complete("2 // it's (open"));
+        assert!(complete("'{' /* \" */"));
+        assert!(!complete("\"\"\"\n  \"a\""));
         assert!(!complete("fn f() {"));
         assert!(complete("fn f() {\n}"));
         assert!(complete("print(\"{\")"));

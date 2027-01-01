@@ -39,17 +39,42 @@ fn temp(name: &str) -> PathBuf {
 #[test]
 fn usage_errors() {
     let d = temp("usage");
-    for args in [
-        &[][..],
-        &["nonsense"],
-        &["run"],
-        &["build"],
-        &["build", "a.bx", "b.bx"],
-        &["build", "a.bx", "-o"],
-        &["check"],
+    // What's wrong comes first, and only the lines of that command.
+    for (args, want) in [
+        (&[][..], "binx self-update"),
+        (&["nonsense"], "there's no command `binx nonsense`"),
+        (&["buld", "a.bx"], "did you mean `binx build`?"),
+        (&["a.bx"], "to run a program: `binx run a.bx`"),
+        (&["run"], "  binx run   [options] <file.bx>"),
+        (&["build"], "  binx build <file.bx> [-o <output>]"),
+        (
+            &["build", "a.bx", "b.bx"],
+            "`binx build` isn't used like this",
+        ),
+        (
+            &["build", "a.bx", "-o"],
+            "`binx build` isn't used like this",
+        ),
+        (
+            &["build", "a.bx", "--foo"],
+            "`binx build` has no option `--foo`",
+        ),
+        (&["check"], "  binx check <file.bx>"),
     ] {
-        fails_with(&binx(&d, args), 2, "binx build");
+        let o = binx(&d, args);
+        fails_with(&o, 2, want);
+        assert!(
+            args.is_empty() || err(&o).lines().count() < 16,
+            "{}",
+            err(&o)
+        );
     }
+    // Asked for, the help is the answer: it can go into `less`.
+    for args in [["--help"], ["-h"], ["help"]] {
+        let o = binx(&d, &args);
+        assert!(o.status.success() && out(&o).contains("binx self-update"));
+    }
+    assert!(out(&binx(&d, &["version"])).starts_with("binx "));
     fs::write(d.join("lib.bx"), "fn helper() -> Int {\n  1\n}\n").unwrap();
     fails_with(
         &binx(&d, &["build", "lib.bx"]),
@@ -86,6 +111,67 @@ fn build_into_a_folder() {
     );
     let o = binx(&d, &["build", "app.bx", "-o", "out/app"]);
     assert!(o.status.success(), "{}", err(&o));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// `binx build app`, for a program kept in a file named `app`, wrote the program
+/// over its own code; so did `-o` with the name of a file of the program.
+#[test]
+fn build_never_writes_over_the_code() {
+    let d = temp("build-over");
+    let src = "import other\n\nfn main() {\n  print(other.one())\n}\n";
+    let other = "fn one() -> Int {\n  1\n}\n";
+    for name in ["app", "app.bx"] {
+        fs::write(d.join(name), src).unwrap();
+    }
+    fs::write(d.join("other.bx"), other).unwrap();
+    std::os::unix::fs::symlink("app.bx", d.join("link")).unwrap();
+    for args in [
+        &["build", "app"][..],
+        &["build", "app.bx", "-o", "app.bx"],
+        &["build", "app.bx", "-o", "link"],
+    ] {
+        fails_with(&binx(&d, args), 1, "written over its own code");
+    }
+    let o = binx(&d, &["build", "app.bx", "-o", "other.bx"]);
+    fails_with(&o, 1, "`other.bx` is the name of a file with BinX code");
+    assert_eq!(fs::read_to_string(d.join("app")).unwrap(), src);
+    assert_eq!(fs::read_to_string(d.join("app.bx")).unwrap(), src);
+    assert_eq!(fs::read_to_string(d.join("other.bx")).unwrap(), other);
+
+    // A place where nothing can be written: said plainly, not "a compiler bug".
+    let o = binx(&d, &["build", "app.bx", "-o", "other.bx/app"]);
+    fails_with(&o, 1, "cannot create other.bx");
+    assert!(!err(&o).contains("compiler bug"), "{}", err(&o));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// `import shared` brings the standard module: a file of yours with that name
+/// was ignored without a word.
+#[test]
+fn a_file_named_like_a_standard_module() {
+    let d = temp("shadow");
+    fs::write(
+        d.join("shared.bx"),
+        "fn greeting() -> String {\n  \"hi\"\n}\n",
+    )
+    .unwrap();
+    let src = "import shared\n\nfn main() {\n  print(shared.greeting())\n}\n";
+    fs::write(d.join("app.bx"), src).unwrap();
+    let o = binx(&d, &["check", "app.bx"]);
+    fails_with(
+        &o,
+        1,
+        "so your file shared.bx isn't read: give it another name",
+    );
+    for name in ["http", "json", "match", "where"] {
+        fails_with(
+            &binx(&d, &["new", "lib", name]),
+            1,
+            "a library can't be called",
+        );
+        assert!(!d.join(name).exists());
+    }
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -282,6 +368,12 @@ fn fmt_command() {
         err(&o)
     );
     assert_eq!(fs::read_to_string(d.join("b.bx")).unwrap(), tidy);
+    // Without a path: this folder, as `binx test`.
+    fs::write(d.join("b.bx"), messy).unwrap();
+    fails_with(&binx(&d, &["fmt", "--check"]), 1, "1 file not formatted");
+    assert!(binx(&d, &["fmt"]).status.success());
+    assert!(binx(&d, &["fmt", "--check"]).status.success());
+    fails_with(&binx(&d, &["fmt", "--chekc"]), 1, "no option `--chekc`");
     // Code that doesn't parse isn't touched.
     fs::write(d.join("bad.bx"), "fn main() {\n  let = 1\n}\n").unwrap();
     fails_with(&binx(&d, &["fmt", "bad.bx"]), 1, "expected a name");
@@ -402,6 +494,15 @@ fn check_fix_outcomes() {
         o.status.success() && err(&o).contains("nothing to fix"),
         "{}",
         err(&o)
+    );
+    // An import with a name of its own goes as a whole.
+    let src = "import json as j\nimport math   as   m // for later\nimport time\n\nfn main() {\n  print(time.now_ms() > 0)\n}\n";
+    fs::write(d.join("alias.bx"), src).unwrap();
+    let o = binx(&d, &["check", "--fix", "--yes", "alias.bx"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(
+        fs::read_to_string(d.join("alias.bx")).unwrap(),
+        "import time\n\nfn main() {\n  print(time.now_ms() > 0)\n}\n"
     );
     // Without --yes and no one to answer: nothing is written.
     let src = "fn make() -> Int {\n  print(\"made\")\n  1\n}\n\nfn main() {\n  let x = make()\n  print(2)\n}\n";

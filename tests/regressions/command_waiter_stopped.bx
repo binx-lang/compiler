@@ -1,0 +1,53 @@
+// native
+// Found by a hunt: a program that a process waited for went on when that process
+// was stopped, and nobody asked how it ended: the system kept each one as a
+// zombie. Neither were those asked for that nobody waits for.
+import command
+import fs
+import process
+import time
+
+fn job(file: String) -> ! {
+  let _ = command.new("sh").args(["-c", "echo $$ > {file}; exec sleep 60"]).run()
+}
+
+// Does the system still know it, running or not?
+fn there(pid: String) -> Bool! {
+  command.new("kill").args(["-0", pid]).run()?.successful()
+}
+
+fn pid_in(file: String) -> String! {
+  for _ in 0..500 {
+    let text = (fs.read(file) catch _ { "" }).trim()
+    if text != "" {
+      return text
+    }
+    time.sleep(10)
+  }
+  error("it didn't start")
+}
+
+fn gone(pid: String) -> Bool! {
+  for _ in 0..300 {
+    if not there(pid) {
+      return true
+    }
+    time.sleep(10)
+  }
+  false
+}
+
+fn main() -> ! {
+  let file = "{fs.temp_dir()}/pid"
+  let p = spawn job(file)
+  let pid = pid_in(file)
+  print("it runs: {there(pid)}")
+  p.stop()
+  print("gone with who waited: {gone(pid)}")
+
+  let left = command.new("true").start()
+  let its = left.id()
+  time.sleep(300)
+  print("nobody waits, and it's gone: {gone("{its}")}")
+  print("how it ended is still known: {left.wait()?.code}, {process.stats().processes < 5}")
+}

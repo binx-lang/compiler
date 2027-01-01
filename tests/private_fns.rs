@@ -198,7 +198,7 @@ fn private_types_stay_in_their_file() {
     let d = dir("types");
     fs::write(
         d.join("shop.bx"),
-        "private type Draft {\n  n: Int = 0\n}\n\nprivate enum Step {\n  Start\n  Stop(n: Int)\n}\n\nfn total() -> Int {\n  match Stop(2) {\n    Start -> Draft().n\n    Stop(n) -> n\n  }\n}\n",
+        "private type Draft {\n  n: Int = 0\n}\n\nprivate enum Step {\n  Start\n  Stop(n: Int)\n}\n\nfn total() -> Int {\n  match Stop(2) {\n    Start -> Draft().n\n    Stop(n) -> n\n  }\n}\n\nfn step() -> Step {\n  Start\n}\n",
     )
     .unwrap();
     for (line, name) in [
@@ -217,6 +217,17 @@ fn private_types_stay_in_their_file() {
         let want = format!("error: `{name}` is private to the `shop` module");
         assert_eq!(first_line(&o), want, "for: {line}");
     }
+    // In a `match` too.
+    fs::write(
+        d.join("main.bx"),
+        "import shop\n\nfn main() {\n  match shop.step() {\n    Start -> print(1)\n    _ -> print(2)\n  }\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["check", "main.bx"]);
+    assert_eq!(
+        first_line(&o),
+        "error: `Start` is private to the `shop` module"
+    );
     fs::write(
         d.join("shop_test.bx"),
         "import shop\n\nfn test_draft() {\n  assert_eq(shop.Draft(n: 3).n, 3)\n  assert_eq(shop.total(), 2)\n}\n",

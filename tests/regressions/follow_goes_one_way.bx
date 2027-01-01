@@ -1,0 +1,54 @@
+// `process.follow(p, helper)` stops the helper when `p` goes, and never `p`
+// when the helper goes: a helper that crashes leaves its owner running.
+
+import process
+import time
+
+fn crash() {
+  panic("the helper broke")
+}
+
+fn rest() {
+  time.sleep(60_000)
+}
+
+// Its helper crashes: it goes on, and says so.
+fn owner(out: Channel[String]) {
+  let helper = spawn crash()
+  spawn process.follow(process.current(), helper)
+  let _ = helper.wait()
+  time.sleep(50)
+  out.send("the owner goes on")
+}
+
+// It's stopped while its helper rests.
+fn stopped(helpers: Channel[Process]) {
+  let helper = spawn rest()
+  spawn process.follow(process.current(), helper)
+  helpers.send(helper)
+  rest()
+}
+
+fn main() {
+  let out: Channel[String] = channel()
+  let p = spawn owner(out)
+  match p.wait() {
+    Finished -> print(out.receive() ?? "nothing")
+    Crashed(why) -> print("crashed: {why}")
+    Stopped(why) -> print("stopped: {why}")
+  }
+
+  let helpers: Channel[Process] = channel()
+  let q = spawn stopped(helpers)
+  match helpers.receive() {
+    some(helper) -> {
+      time.sleep(50)
+      q.stop()
+      match helper.wait() {
+        Stopped(_) -> print("the helper went with it")
+        _ -> print("the helper stayed")
+      }
+    }
+    none -> print("nothing")
+  }
+}

@@ -530,7 +530,7 @@ type http.Call
   http.Call.pending: Pending
   http.Call.method: String
   http.Call.url: String
-fn http.Call.pool_one(self, index: Int, out: Channel[Numbered])
+fn http.Call.pool_one(self, out: Channel[Response!])
 type http.Sent
   http.Sent.method: String
   http.Sent.url: String
@@ -568,9 +568,6 @@ fn http.put(url: String, data: Json) -> Response!
 fn http.patch(url: String, data: Json) -> Response!
 fn http.send(method: String, url: String) -> Response!
 fn http.pool(calls: List[Call]) -> List[Response!]
-type http.Numbered
-  http.Numbered.index: Int
-  http.Numbered.result: Response!
 fn http.fake(responses: Map[String, Response])
 fn http.fake_with(answer: fn(Sent) -> Response!)
 fn http.stop_faking()

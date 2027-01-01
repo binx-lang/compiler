@@ -118,4 +118,5 @@ fn main() {
   show(0)
   show(-1)
   dump(keep())
+  dump(NotFound("order 7"), error("lost"))
 }

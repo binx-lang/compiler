@@ -382,6 +382,14 @@ void bx_door_left(void *door, void *visitor) {
     let_go(d);
 }
 
+// The process that looks at a web server's times has a part in its door too.
+void bx_door_join(int64_t door) {
+    Door *d = (Door *)(uintptr_t)door;
+    pthread_mutex_lock(&d->lock);
+    d->refs++;
+    pthread_mutex_unlock(&d->lock);
+}
+
 // Nobody else comes in: the server's part of the door ends.
 void bx_door_shut(int64_t door) {
     Door *d = (Door *)(uintptr_t)door;

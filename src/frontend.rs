@@ -72,6 +72,9 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
             Vec::new()
         };
         if let Some(u) = reserved.first() {
+            if let Some(d) = parser::instead(toks, next_id, &module, is_std) {
+                return Err((sm, d));
+            }
             let d = Diag::new(
                 format!("`{}` is a reserved word in edition {rules}", u.word),
                 u.span,

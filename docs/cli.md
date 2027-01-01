@@ -4,7 +4,7 @@
 binx build <file.bx> [-o <output>] [--emit-asm] [--unchecked] [--no-preempt]
 binx run   [--unchecked] [--no-preempt] <file.bx> [program arguments...]
 binx check [--fix [--yes]] <file.bx>
-binx fmt [--check] <files or folders...>
+binx fmt [--check] [files or folders...]
 binx new [none|web|cli|lib] <name>
 binx init [name]
 binx add [--exact] <repository or folder>[@version] [--as name]
@@ -898,7 +898,7 @@ Formats BinX source files in place, so all code looks the same:
 
 ```sh
 binx fmt app.bx               # one file
-binx fmt .                    # every .bx file in this folder and below
+binx fmt                      # every .bx file in this folder and below
 binx fmt --check src          # change nothing: show the diff, exit 1 if any file needs formatting
 ```
 

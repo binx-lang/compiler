@@ -225,6 +225,7 @@ For a compiled program, where it runs:
 
 | Variable | What it sets |
 |---|---|
+| `NO_COLOR=1` | No colors in what `binx` says (with any value but an empty one). `TERM=dumb`, a terminal that has none, does the same |
 | `BINX_WORKERS=N` | Worker threads that run processes (1 to 256; default: `"cores"` in `binx.json`, else one per CPU core) |
 | `BINX_SEED=N` | Run with processes in an order chosen by the seed, on a virtual clock and a simulated network, to replay a race ([details](testing.md#races---seeds-and---seed)) |
 | `BINX_FAULTS=list` | With `BINX_SEED`: the faults the simulated network injects (`all`, `none`, or `split,reset:10`) ([details](network-faults.md#the-faults)) |

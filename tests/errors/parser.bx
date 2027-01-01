@@ -360,3 +360,52 @@ fn main() {
   let t = match n { some(_) -> "yes"  none -> "no" }
   print(t)
 }
+
+// case: `fn main` begins inside another function
+fn helper(n: Int) {
+  if n > 1 {
+    print("big")
+}
+
+fn main() {
+  helper(2)
+}
+
+// case: this `}` closes nothing
+fn main() {
+  print("x")
+  }
+}
+
+// case: the name of a parameter comes first, then its type
+fn add(int a, int b) -> Int {
+  a + b
+}
+
+// case: the name of a field comes first, then its type
+type User {
+  String name
+}
+
+// case: BinX has no `const`
+const MOST = 5
+
+// case: BinX has no `const`
+fn main() {
+  const x = 3
+  print(x)
+}
+
+// case: BinX has no `foreach`
+fn main() {
+  let xs = [1, 2]
+  foreach (xs as x) {
+    print(x)
+  }
+}
+
+// case: a no-break space (U+00A0) is in the code
+fn main() {
+  let x = 3
+  print(x)
+}

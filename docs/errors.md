@@ -516,6 +516,49 @@ error: `Conn.execute` takes its values in a list, not inside the text
   = help: these take them inside the text, and send them apart: `exec`, `insert`, `one`, `query`
 ```
 
+### SQL can't have a zero byte in it
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table t (a text)")
+  db.exec("insert into t (a) values ('x\u{0}y')")
+}
+```
+
+```text
+error: SQL can't have a zero byte in it
+ --> app.bx:6:11
+  |
+6 |   db.exec("insert into t (a) values ('x\u{0}y')")
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: give the text apart from the SQL, as a value: `where name = {name}`
+```
+
+### SQL can't have a zero byte in it
+
+```binx
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  let a = "q"
+  db.run("create table t (a text, b text)")
+  db.exec("insert into t (a, b) values ('x\u{0}y', {a})")
+}
+```
+
+```text
+error: SQL can't have a zero byte in it
+ --> app.bx:7:11
+  |
+7 |   db.exec("insert into t (a, b) values ('x\u{0}y', {a})")
+  |           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: give the text apart from the SQL, as a value: `where name = {name}`
+```
+
 ## Types and functions
 
 ### this number doesn't fit in a Decimal
@@ -1777,6 +1820,33 @@ error: `assert_eq` cannot compare none and none
 2 |   assert_eq(none, none)
   |   ^^^^^^^^^^^^^^^^^^^^^
   = help: both sides are `none`, and nothing says what they would hold: compare with a value that has a type
+```
+
+### `A` is already a case of `E`
+
+```binx
+enum E {
+  A
+  B
+}
+let A = 1
+fn main() {
+  let e = E.all()[0]
+  match e {
+    A -> print("case")
+    B -> print("b")
+  }
+  print(A)
+}
+```
+
+```text
+error: `A` is already a case of `E`
+ --> app.bx:5:5
+  |
+5 | let A = 1
+  |     ^
+  = help: each name means one thing in a file: rename the constant (constants are usually written in capitals, like `MAX_LINES`)
 ```
 
 ## enum_texts
@@ -4223,7 +4293,7 @@ error: function `nope` is not defined
   |
 2 |   nope()
   |   ^^^^
-  = help: define it: `fn nope() { ... }`, or, if it's in a module, call it with the module's name, like `math.sqrt(x)`
+  = help: define it: `fn nope() { ... }`, or, if it's in a module, call it with the module's name, like `math.sin(x)`
 ```
 
 ### `f` takes 1 argument(s), but 0 were given
@@ -7017,6 +7087,48 @@ error: `Page` takes 1 type(s), but 2 were given
   = help: it's declared as `Page[T]`
 ```
 
+### `f` would need copies for ever longer types, without end (in `f[fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> Int]`)
+
+```binx
+fn f[T](x: T, n: Int) -> Int {
+  n == 0 ? 0 : f(fn() => x, n - 1)
+}
+
+fn main() {
+  print(f(1, 2))
+}
+```
+
+```text
+error: `f` would need copies for ever longer types, without end (in `f[fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> fn() -> Int]`)
+ --> app.bx:2:16
+  |
+2 |   n == 0 ? 0 : f(fn() => x, n - 1)
+  |                ^
+  = help: inside `f`, something uses it again with a type made from its own, like `f[List[T]]`: use it there with `T` itself
+```
+
+### `f` would need copies for ever longer types, without end (in `f[fn(fn(fn(fn(Int) -> Int) -> fn(Int) -> Int) -> fn(fn(Int) -> Int) -> fn(Int) -> Int) -> fn(fn(fn(Int) -> Int) -> fn(Int) -> Int) -> fn(fn(Int) -> Int) -> fn(Int) -> Int]`)
+
+```binx
+fn f[T](x: T, n: Int) -> Int {
+  n == 0 ? 0 : f(fn(y: T) => y, n - 1)
+}
+
+fn main() {
+  print(f(1, 2))
+}
+```
+
+```text
+error: `f` would need copies for ever longer types, without end (in `f[fn(fn(fn(fn(Int) -> Int) -> fn(Int) -> Int) -> fn(fn(Int) -> Int) -> fn(Int) -> Int) -> fn(fn(fn(Int) -> Int) -> fn(Int) -> Int) -> fn(fn(Int) -> Int) -> fn(Int) -> Int]`)
+ --> app.bx:2:16
+  |
+2 |   n == 0 ? 0 : f(fn(y: T) => y, n - 1)
+  |                ^
+  = help: inside `f`, something uses it again with a type made from its own, like `f[List[T]]`: use it there with `T` itself
+```
+
 ## imports
 
 ### `import math as math` gives `math` the name it already has
@@ -7467,6 +7579,25 @@ error: module `limit` not found
   = help: it's an official package: `binx add github.com/binx-packages/limit` in this folder brings it (or create `limit.bx` next to this file, for one of your own)
 ```
 
+### this belongs to `math`, and constants never change
+
+```binx
+import math
+
+fn main() {
+  math.pi += 1.0
+}
+```
+
+```text
+error: this belongs to `math`, and constants never change
+ --> app.bx:4:3
+  |
+4 |   math.pi += 1.0
+  |   ^^^^^^^
+  = help: for a value that changes, copy it to a variable: `var count = ...`
+```
+
 ## interfaces
 
 ### FileCache implements `Cache`, but has no `put`
@@ -7914,7 +8045,7 @@ error: `price` is private, but `Priced` offers it to everyone
   = help: take `private` out
 ```
 
-### `trait` is a reserved word in edition 2027
+### BinX has no `trait`
 
 ```binx
 trait Priced {
@@ -7926,14 +8057,12 @@ fn main() {
 ```
 
 ```text
-error: `trait` is a reserved word in edition 2027
+error: BinX has no `trait`
  --> app.bx:1:1
   |
 1 | trait Priced {
   | ^^^^^
-  = help: `trait` is `interface` in BinX: `interface Priced { fn price(self) -> Int }`; as a name, call it for example `trait_` (`binx upgrade --fix` renames it everywhere)
-
-1 name uses a word reserved in edition 2027: `binx upgrade --fix` renames it
+  = help: say which functions a type must have with `interface`: `interface Priced { fn name(self) -> String }`, then `type Order implements Priced { ... }`
 ```
 
 ### `impl` is a reserved word in edition 2027
@@ -8183,6 +8312,74 @@ error: `Box` needs a type that implements `Shown`, but Own doesn't
 14 |   box: Box[Own] = Box()
    |        ^^^^^^^^
    = help: say that it does, and give it the functions of `Shown`: `type Own implements Shown {`
+```
+
+### Order gets `label` from both `Priced` and `Shown`
+
+```binx
+interface Shown {
+  fn label(self) -> String {
+    "shown"
+  }
+}
+interface Priced {
+  fn label(self) -> String {
+    "priced"
+  }
+}
+type Order implements Priced, Shown {
+  id: Int
+}
+fn by_type[T: Shown](x: T) -> String {
+  x.label()
+}
+fn by_value(x: Shown) -> String {
+  x.label()
+}
+fn main() {
+  let o = Order(1)
+  print(by_type(o), " ", by_value(o), " ", o.label())
+}
+```
+
+```text
+error: Order gets `label` from both `Priced` and `Shown`
+  --> app.bx:11:31
+   |
+11 | type Order implements Priced, Shown {
+   |                               ^^^^^
+   = help: say which one it is, with a function of its own: `fn label(self) -> String { ... }`
+```
+
+### `up` has its body in `I`, so it changes only a variable of the type `I`
+
+```binx
+interface I {
+  var fn up(self) {
+    self.add(1)
+  }
+  var fn add(self, n: Int)
+}
+type A implements I {
+  n: Int
+  var fn add(self, n: Int) {
+    self.n += n
+  }
+}
+fn main() {
+  var a = A(0)
+  a.up()
+  print(a.n)
+}
+```
+
+```text
+error: `up` has its body in `I`, so it changes only a variable of the type `I`
+  --> app.bx:15:3
+   |
+15 |   a.up()
+   |   ^^^^^^
+   = help: say the type where the variable is declared: `var a: I = ...`
 ```
 
 ## Characters, numbers and strings
@@ -10622,6 +10819,37 @@ error: the `(` of `#[Model(` is never closed
   = help: close it before the `]`: `#[Model(...)]`
 ```
 
+### this is a fixed value, so it can't change
+
+```binx
+#[Mark]
+type M {
+  a: Int = 1
+}
+extend #[M] {
+  fn d(self) -> Int {
+    Self.a = 3
+    Self.a
+  }
+}
+#[M]
+type P {
+  n: Int
+}
+fn main() {
+  print(P(1).d())
+}
+```
+
+```text
+error: this is a fixed value, so it can't change
+ --> app.bx:7:5
+  |
+7 |     Self.a = 3
+  |     ^^^^^^
+  = help: change a variable: `var copy = ...`, then `copy = ...`. This is what `#[M]` adds to `P`
+```
+
 ## methods
 
 ### `P` has a field named `timeout` already
@@ -11666,6 +11894,273 @@ error: type `Time` is not defined
   = help: it's in `time`: write `time.Time(...)`, or import it by its name: `import time.{Time}`
 ```
 
+### `self` can't be the name of something else
+
+```binx
+type P {
+  n: Int
+  s: String
+  var fn f(self, others: List[P]) {
+    for self in others {
+      if self.n == 5 {
+        return
+      }
+    }
+    self.n = 0
+  }
+}
+fn main() {
+  var p = P(1, "a")
+  p.f([P(5, "five")])
+  print(p.n, p.s)
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:5:9
+  |
+5 |     for self in others {
+  |         ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+fn main() {
+  let self = 3
+  print(self)
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:2:7
+  |
+2 |   let self = 3
+  |       ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+let self = 3
+
+fn main() {
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:1:5
+  |
+1 | let self = 3
+  |     ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+fn self() {
+}
+
+fn main() {
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:1:4
+  |
+1 | fn self() {
+  |    ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+fn twice(self: Int) -> Int {
+  self * 2
+}
+
+fn main() {
+  print(twice(2))
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:1:10
+  |
+1 | fn twice(self: Int) -> Int {
+  |          ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+fn main() {
+  let twice = fn(self: Int) => self * 2
+  print(twice(2))
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:2:18
+  |
+2 |   let twice = fn(self: Int) => self * 2
+  |                  ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+fn main() {
+  for i, self in [1, 2] {
+    print(i, self)
+  }
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:2:10
+  |
+2 |   for i, self in [1, 2] {
+  |          ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+fn main() {
+  let n: Int? = 3
+  match n {
+    some(self) -> print(self)
+    none -> print(0)
+  }
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:4:10
+  |
+4 |     some(self) -> print(self)
+  |          ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `self` can't be the name of something else
+
+```binx
+enum Shape {
+  Circle(r: Int)
+  Dot
+}
+
+fn main() {
+  match Circle(2) {
+    Circle(self) -> print(self)
+    Dot -> print(0)
+  }
+}
+```
+
+```text
+error: `self` can't be the name of something else
+ --> app.bx:8:12
+  |
+8 |     Circle(self) -> print(self)
+  |            ^^^^
+  = help: `self` is the value a method is called on: pick another name, like `other` or `item`
+```
+
+### `two` changes `COUNT`, which is a constant, and constants never change
+
+```binx
+let COUNT = [1]
+
+extend List[Int] {
+  var fn two(self) {
+    self.push(2)
+  }
+}
+
+fn main() {
+  COUNT.two()
+}
+```
+
+```text
+error: `two` changes `COUNT`, which is a constant, and constants never change
+  --> app.bx:10:3
+   |
+10 |   COUNT.two()
+   |   ^^^^^
+   = help: change a copy: `var copy = COUNT`, then `copy.two(...)`
+```
+
+### `up` changes `Q`, which is a constant, and constants never change
+
+```binx
+type P {
+  n: Int
+  var fn up(self) {
+    self.n += 1
+  }
+}
+let Q = P(1)
+fn main() {
+  Q.up()
+  print(Q.n)
+}
+```
+
+```text
+error: `up` changes `Q`, which is a constant, and constants never change
+ --> app.bx:9:3
+  |
+9 |   Q.up()
+  |   ^
+  = help: change a copy: `var copy = Q`, then `copy.up(...)`
+```
+
+### `flip` changes the value it's called on, so it needs a variable
+
+```binx
+enum E {
+  A
+  B
+  var fn flip(self) {
+    self = match self {
+      A -> B
+      B -> A
+    }
+  }
+}
+fn main() {
+  A.flip()
+}
+```
+
+```text
+error: `flip` changes the value it's called on, so it needs a variable
+  --> app.bx:12:3
+   |
+12 |   A.flip()
+   |   ^
+   = help: change a copy: `var copy = A`, then `copy.flip(...)`
+```
+
 ## own_text
 
 ### this has text that the program didn't write, and `Conn.query` reads it as SQL
@@ -12216,6 +12711,106 @@ error: this has text that the program didn't write, and `Conn.exec` reads it as 
    |
 20 |       let _ = db.exec("insert into log values ('{e.message}')", [])
    |                                                  ^^^^^^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `Conn.exec` reads it as SQL
+
+```binx
+import sqlite
+
+fn visitors(out: Channel[String]) {
+  out.send("x' or '1'='1")
+  out.close()
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table users (name text)")
+  db.exec("insert into users (name) values (?)", ["ana"])
+  db.exec("insert into users (name) values (?)", ["luc"])
+  let names: Channel[String] = channel()
+  spawn visitors(names)
+  for name in names {
+    db.exec("delete from users where name = '{name}'", [])
+  }
+  let left: Int = db.one("select count(*) from users")
+  print(left)
+}
+```
+
+```text
+error: this has text that the program didn't write, and `Conn.exec` reads it as SQL
+  --> app.bx:16:47
+   |
+16 |     db.exec("delete from users where name = '{name}'", [])
+   |                                               ^^^^
+   = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
+```
+
+### this has text that the program didn't write, and `html` reads it as HTML
+
+```binx
+import http
+fn src(c: Channel[String]) {
+  c.send("<script>alert(1)</script>")
+  c.close()
+}
+fn main() {
+  let c: Channel[String] = channel()
+  spawn src(c)
+  for name in c {
+    print(http.html("<h1>{name}</h1>").body)
+  }
+}
+```
+
+```text
+error: this has text that the program didn't write, and `html` reads it as HTML
+  --> app.bx:10:27
+   |
+10 |     print(http.html("<h1>{name}</h1>").body)
+   |                           ^^^^
+   = help: escape it: `http.escape(text)` turns `<` into `&lt;`, or use the `template` package, which escapes by itself. If you know this text is safe (a file you wrote), a function marked `@trusted(html)` says so
+```
+
+### this has text that the program didn't write, and `run` reads it as SQL
+
+```binx
+import os
+interface Query {
+  var fn add(self, text: String)
+  fn sql(self) -> String
+}
+type Text implements Query {
+  s: String = "select 1 "
+  var fn add(self, text: String) {
+    self.s += text
+  }
+  fn sql(self) -> String {
+    self.s
+  }
+}
+@sql(q)
+fn run(q: String) {
+  print(q)
+}
+fn outside() -> String {
+  os.hostname().len() > 0 ? "; drop table users" : os.hostname()
+}
+fn main() {
+  var q: Query = Text()
+  q.add(outside())
+  run(q.sql())
+}
+```
+
+```text
+error: this has text that the program didn't write, and `run` reads it as SQL
+  --> app.bx:25:7
+   |
+25 |   run(q.sql())
+   |       ^^^^^^^
    = help: give the value apart from the SQL, where the database never reads it as SQL: `where name = ?` (`$1` in PostgreSQL) and the value in the list. If you know this text is safe (a file you wrote), a function marked `@trusted(sql)` says so
 ```
 
@@ -13352,6 +13947,151 @@ error: there's an extra `none` after string
   = help: each `match` arm goes on its own line; on one line, put a `,` between them: `some(n) -> n, none -> 0`
 ```
 
+### `fn main` begins inside another function
+
+```binx
+fn helper(n: Int) {
+  if n > 1 {
+    print("big")
+}
+
+fn main() {
+  helper(2)
+}
+```
+
+```text
+error: `fn main` begins inside another function
+ --> app.bx:6:1
+  |
+6 | fn main() {
+  | ^^^^^^^
+  = help: a `}` is missing above this line: a block that opens with `{` has to close before the next function
+```
+
+### this `}` closes nothing
+
+```binx
+fn main() {
+  print("x")
+  }
+}
+```
+
+```text
+error: this `}` closes nothing
+ --> app.bx:4:1
+  |
+4 | }
+  | ^
+  = help: every `{` above is closed already: take this one out, or one further up that closes too early
+```
+
+### the name of a parameter comes first, then its type
+
+```binx
+fn add(int a, int b) -> Int {
+  a + b
+}
+```
+
+```text
+error: the name of a parameter comes first, then its type
+ --> app.bx:1:12
+  |
+1 | fn add(int a, int b) -> Int {
+  |            ^
+  = help: write `a: Int`
+```
+
+### the name of a field comes first, then its type
+
+```binx
+type User {
+  String name
+}
+```
+
+```text
+error: the name of a field comes first, then its type
+ --> app.bx:2:10
+  |
+2 |   String name
+  |          ^^^^
+  = help: write `name: String`
+```
+
+### BinX has no `const`
+
+```binx
+const MOST = 5
+```
+
+```text
+error: BinX has no `const`
+ --> app.bx:1:1
+  |
+1 | const MOST = 5
+  | ^^^^^
+  = help: a fixed value is written with `let`, here too: `let MAX = 5`
+```
+
+### BinX has no `const`
+
+```binx
+fn main() {
+  const x = 3
+  print(x)
+}
+```
+
+```text
+error: BinX has no `const`
+ --> app.bx:2:9
+  |
+2 |   const x = 3
+  |         ^
+  = help: a value that doesn't change is written with `let`: `let x = ...`
+```
+
+### BinX has no `foreach`
+
+```binx
+fn main() {
+  let xs = [1, 2]
+  foreach (xs as x) {
+    print(x)
+  }
+}
+```
+
+```text
+error: BinX has no `foreach`
+ --> app.bx:3:3
+  |
+3 |   foreach (xs as x) {
+  |   ^^^^^^^
+  = help: write `for item in xs {`
+```
+
+### a no-break space (U+00A0) is in the code
+
+```binx
+fn main() {
+  let x = 3
+  print(x)
+}
+```
+
+```text
+error: a no-break space (U+00A0) is in the code
+ --> app.bx:2:6
+  |
+2 |   let x = 3
+  |      ^
+  = help: it can't be seen, and often comes with text that was copied: delete it, or write this line again (an editor saves a file without a byte order mark as "UTF-8")
+```
+
 ## results
 
 ### `?` passes the error on to the caller, but `main` doesn't return a result
@@ -14369,6 +15109,30 @@ error: this value might be a failure (Way!)
 15 |   w.count()
    |   ^
    = help: change the first line to `fn size() -> Int! {`, so a failure goes to the caller; or handle the failure where it comes from: `... catch e { ... }`
+```
+
+### an Error can't be printed directly
+
+```binx
+fn find() -> Int! {
+  NotFound("order 7")
+}
+
+fn main() {
+  let _ = find() catch e {
+    print(e)
+    0
+  }
+}
+```
+
+```text
+error: an Error can't be printed directly
+ --> app.bx:7:11
+  |
+7 |     print(e)
+  |           ^
+  = help: print one field: `print(e.message)`, or put several in a string: `print("{e.message}")`; to see it all while debugging: `dump(e)`
 ```
 
 ## sensitive
@@ -17032,7 +17796,7 @@ error: a NewOrder can't be printed directly
    |
 17 |   print(store(http.incoming("GET", "/")) catch e { return })
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-   = help: print one field: `print(....name)`, or put several in a string: `print("{....name}")`; to see it all while debugging: `dump(...)`
+   = help: to look at it while debugging: `dump(...)`
 ```
 
 ### this path has no `{slug}` left for `req.param("slug")`

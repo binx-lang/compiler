@@ -515,3 +515,18 @@ fn main() {
 fn main() {
   assert_eq(none, none)
 }
+
+// case: `A` is already a case of `E`
+enum E {
+  A
+  B
+}
+let A = 1
+fn main() {
+  let e = E.all()[0]
+  match e {
+    A -> print("case")
+    B -> print("b")
+  }
+  print(A)
+}

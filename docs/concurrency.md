@@ -16,7 +16,7 @@ fn main() {
 ```
 
 - `spawn f(args)` starts `f(args)` as a new process and continues at once.
-- Any named function can be spawned, yours or a library's, but not a built-in like `print`, or a function kept in a variable.
+- Any named function can be spawned, yours or a library's, or a function kept in a variable, but not a built-in like `print`.
 - The program ends when `main` returns. Other processes still running at that point stop with it. To wait for them, have them report on a channel (below).
 
 ## Channels
@@ -382,6 +382,8 @@ The runtime cleans up after it, so nothing leaks, whether the process crashed or
 | TLS (HTTPS) connections | closed, and their encryption state freed |
 | Files | what it wrote is flushed to disk, then the file is closed |
 | Its timers (`time.sleep`) | dropped |
+
+**What goes with a process that crashes or is stopped**, wherever it was: the connections and files it used last; a query it was in the middle of, and its transaction, which is undone; a program it was waiting for (`command.run`, `wait`); the unfinished file of a download (`http.sink`). A connection that `http.serve` gave it, or a WebSocket that it receives from, is its own whoever else writes on it: in a chat, the one process that sends to everybody doesn't keep a visitor's connection open once the visitor's process is gone.
 
 **A process that ends normally** has closed what it opened and forgot: `let f = fs.open(path)`, an early `return`, and the file closes with the process, what was written to it included. Only what is certainly its own closes: what it opened itself, used last, and never handed on, by a channel or a `spawn`, alone or inside another value. A connection it was *given* (`spawn handle(conn)`) stays open, since the one who gave it may still use it: `handle` closes it. Closing at once is still better: the process may go on for a long time.
 

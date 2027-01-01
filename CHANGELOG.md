@@ -4,6 +4,45 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Repaired: what programs that run for weeks leave behind
+
+Found by a hunt with programs that run for long. Each has a test that failed before.
+
+- **A handler that crashes doesn't hold up a shutdown** ([docs](docs/web.md)). Its request stayed counted as being answered: every graceful shutdown after it waited its whole time.
+- **A WebSocket closes with the process that receives from it** ([docs](docs/concurrency.md)). It counted as the process's that wrote on it last. In a chat that's the room: when a visitor's own process crashed, the connection stayed open for ever, and nobody read it. The same for every connection of `http.serve`.
+- **A query whose process is stopped ends** ([docs](docs/databases.md)). SQLite kept what it was reading: the file with the newest writes grew without end, and a pool lost a connection each time.
+- **A program that a process waits for is stopped with that process** ([docs](docs/stdlib.md)). It ran on, and the system kept it as a zombie after its end; so did those that nobody waited for.
+- **`command.run` and `http.pool` under a memory limit** fail, and say why, when what comes is more than they may hold. They waited for ever.
+- **`process.share_memory` stops the process that holds the most**, also right after the biggest one ended. It could stop a small one, and leave the big one.
+- **Nothing stays behind** after a `process.link` whose other process ended (one process for each), a `sqlite.pool` that was closed, a landmark that was late when its process was stopped, and a server that was stopped.
+- **`http.sink`** removes its unfinished `.part` when the process is stopped, too.
+- **`put_for(key, value, 0)`** of a shared table is a value with no time left. It was kept for ever.
+
+### Repaired: code that the compiler should refuse
+
+Found by a hunt with programs that are wrong on purpose. Each has a test that failed before.
+
+- **Text from another process is never SQL or HTML** ([docs](docs/attributes.md)). `for name in names`, with a channel, wasn't counted as text from outside, as `receive()` is; nor was text given to a `var fn` through an interface. Both could bring a visitor's text into the SQL.
+- **`self` is only the value a method is called on.** A variable, a parameter or a loop could take the name, and a `return` in a `var fn` then gave that one to the caller.
+- **Private stays private**: a constant or a field's default could give another file's private field a value, and a `match` could name a private enum's case.
+- **One name, one meaning**: a constant can't have the name of a case in the same file, nor a listed import the name of a case or of a type parameter (`type Pair[T]` after `import shapes.{T}`).
+- **Two interfaces that bring the same function** need the type to say which one it is. The answer depended on how the value was held.
+- **Plain errors where the compiler stopped or never ended**: a `var fn` called on a constant, a zero byte in SQL, and a generic function that needs ever longer function types.
+- **`let FEE = 100 * 0.15`** at the top of a file is a Float, as it is inside a function.
+
+### Repaired: a first day with BinX
+
+What a newcomer's first hours ran into.
+
+- **`binx build` never writes over your code.** `binx build app`, for a program kept in a file with that name, and `-o shop.bx` replaced it with the compiled program.
+- **`binx repl`** counts what a call changes (`xs.pop()`), shows the value of a line with a comment, and takes several lines at once.
+- **A missing `}`** is named where it's missing: "`fn main` begins inside another function". One too many: "this `}` closes nothing".
+- **Habits from other languages** get BinX's way: `const x = 3`, `foreach (xs as x)`, `int a`, `String name`.
+- **A file of yours named like a standard module** (`shared.bx`, `http.bx`) was ignored in silence: the error says so now, and `binx new lib http` is refused.
+- **`binx --help`** goes to the normal output, and a command that's wrong is told what is wrong with it, with the lines of that command only.
+- **Emoji written in two halves** (`"\ud83d\ude80"`, as Python's `json` writes them) are read in `binx.json`, by the editor and by assistants.
+- **`dump` of a failure** stopped the interpreter; **an invisible character** in the code is named; `binx fmt` without a path formats this folder; `NO_COLOR` is respected everywhere; `check --fix` removes `import json as j`.
+
 ### Repaired: what a build and a test say
 
 - **A package's `@checked` functions** aren't listed under `settings:` any more: nobody needs to act on a package that is careful. Yours still are.
