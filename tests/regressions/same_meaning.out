@@ -1,0 +1,11 @@
+loops and lists: the same
+failures: 
+failures: 1n12
+failures: 2n24,3-1,6-2,1000n10000
+failures: 3 is odd
+failures: 7 is odd
+failures: 3-1,6-2,9-3
+0: past the end stopped, no turn 0, one turn stopped
+1: past the end stopped, no turn 0, one turn stopped
+2: past the end stopped, no turn 0, one turn stopped
+3: past the end stopped, no turn 0, one turn stopped

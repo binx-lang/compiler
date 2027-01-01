@@ -33,7 +33,7 @@ if [ "$(uname -s)" = Darwin ] && xcrun --find llvm-cov >/dev/null 2>&1; then
   # counters can't be merged into shared files as the compiler's are.
   export BINX_RUNTIME_PROFILE="$PWD/$dir/rtprof/%u.profraw"
 fi
-cargo test --release --quiet
+cargo test --release --quiet --no-fail-fast
 "$tools/llvm-profdata" merge -sparse "$dir"/prof/*.profraw -o "$dir/all.profdata"
 # Every binary the tests ran: the compiler itself, and the one holding its
 # unit tests (`#[cfg(test)]` modules), which cargo builds separately.

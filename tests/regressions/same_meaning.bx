@@ -1,0 +1,283 @@
+// The same calculation written in several ways gives the same: a loop cut in two or with
+// its end behind a name, a list that somebody else still holds, a step moved into a
+// closure, `?` written out as a `match`, and a `while` in place of a `for`.
+import process
+
+let BIG = 9_223_372_036_854_775_807
+
+fn same_number(n: Int) -> Int {
+  n
+}
+
+fn some_list(n: Int) -> List[Int] {
+  var xs: List[Int] = []
+  for i in 0..n {
+    xs.push((i * 7919 + 13) % 101)
+  }
+  xs
+}
+
+// ================================================================ loops and their checks
+
+fn sum(xs: List[Int]) -> Int {
+  var s = 0
+  for i in 0..xs.len() {
+    s += xs[i] * (i + 1)
+  }
+  s
+}
+
+fn sum_named(xs: List[Int]) -> Int {
+  let n = xs.len()
+  var s = 0
+  for i in 0..n {
+    s += xs[same_number(i)] * (i + 1)
+  }
+  s
+}
+
+fn sum_halves(xs: List[Int]) -> Int {
+  let middle = xs.len() / 2
+  var s = 0
+  for i in 0..middle {
+    s += xs[i] * (i + 1)
+  }
+  for i in middle..xs.len() {
+    s += xs[i] * (i + 1)
+  }
+  s
+}
+
+fn sum_while(xs: List[Int]) -> Int {
+  var s = 0
+  var i = 0
+  while i < same_number(xs.len()) {
+    s += xs[i] * (i + 1)
+    i += 1
+  }
+  s
+}
+
+fn sum_back(xs: List[Int]) -> Int {
+  var s = 0
+  var i = xs.len() - 1
+  while i >= 0 {
+    s += xs[i] * (i + 1)
+    i -= 1
+  }
+  s
+}
+
+// One past the end, each way.
+fn past(xs: List[Int], how: Int) -> Int {
+  let n = xs.len() + 1
+  var s = 0
+  if how == 0 {
+    for i in 0..n {
+      s += xs[i]
+    }
+  } else if how == 1 {
+    for i in 0..n - 1 {
+      s += xs[i + 1]
+    }
+  } else if how == 2 {
+    var i = 0
+    while i < n {
+      s += xs[i]
+      i += 1
+    }
+  } else {
+    for i in 0..n {
+      s += xs[same_number(i)]
+    }
+  }
+  s
+}
+
+// ================================================================ lists that are shared
+
+fn alone(n: Int) -> List[Int] {
+  var xs = some_list(n)
+  for i in 0..xs.len() {
+    xs[i] = xs[i] * 2 + 1
+  }
+  xs.push(5)
+  xs
+}
+
+fn with_a_shadow(n: Int) -> List[Int] {
+  var xs = some_list(n)
+  let shadow = xs
+  for i in 0..xs.len() {
+    xs[i] = xs[i] * 2 + 1
+  }
+  xs.push(5)
+  assert_eq(shadow, some_list(n))
+  xs
+}
+
+fn with_a_closure(n: Int) -> List[Int] {
+  var xs = some_list(n)
+  let held = fn() => xs
+  for i in 0..xs.len() {
+    let now = xs
+    xs[i] = xs[i] * 2 + 1
+    assert_eq(now[i], held()[i])
+  }
+  xs.push(5)
+  assert_eq(held(), some_list(n))
+  xs
+}
+
+fn in_a_closure(n: Int) -> List[Int] {
+  let xs = some_list(n)
+  let change = fn() -> List[Int] {
+    var mine = xs
+    for i in 0..mine.len() {
+      mine[i] = mine[i] * 2 + 1
+    }
+    let inner = fn() -> List[Int] {
+      var last = mine
+      last.push(5)
+      last
+    }
+    let out = inner()
+    assert_eq(mine.len(), xs.len())
+    out
+  }
+  let out = change()
+  assert_eq(change(), out)
+  assert_eq(xs, some_list(n))
+  out
+}
+
+// ================================================================ nothing, and failures
+
+fn even(n: Int) -> Int! {
+  if n % 2 == 1 {
+    return Invalid("{n} is odd")
+  }
+  n / 2
+}
+
+fn known(n: Int) -> String? {
+  n % 3 == 0 ? none : "n{n}"
+}
+
+fn passes_up(xs: List[Int]) -> List[String]! {
+  var out: List[String] = []
+  for x in xs {
+    let held = some_list(x % 5)
+    let half = even(x)?
+    out.push("{half}{known(half) ?? "-"}{held.len()}")
+  }
+  out
+}
+
+fn written_out(xs: List[Int]) -> List[String]! {
+  var out: List[String] = []
+  for x in xs {
+    let held = some_list(x % 5)
+    var half = 0
+    match even(x) {
+      ok(h) -> half = h
+      err(e) -> {
+        if false {
+          out.push("never")
+        }
+        return e
+      }
+    }
+    let word = match known(half) {
+      some(w) -> w
+      none -> "-"
+    }
+    out.push("{half}{word}{held.len()}")
+  }
+  out
+}
+
+fn in_steps(xs: List[Int]) -> List[String]! {
+  var out: List[String] = []
+  for x in xs {
+    let step = fn() -> String! {
+      let held = some_list(x % 5)
+      let inner = fn() -> Int! { even(x)? }
+      let half = inner()?
+      "{half}{known(half) ?? "-"}{held.len()}"
+    }
+    out.push(step()?)
+  }
+  out
+}
+
+fn told(got: List[String]!) -> String {
+  match got {
+    ok(all) -> all.join(",")
+    err(e) -> e.message
+  }
+}
+
+// ================================================================ what never runs
+
+// A step too large for an Int, in a loop that may have no turns.
+fn too_large(turns: Int, how: Int) -> Int {
+  let big = same_number(BIG)
+  var s = 0
+  if how == 0 {
+    for _ in 0..turns {
+      s = big + 1
+    }
+  } else if how == 1 {
+    var i = 0
+    while i < turns {
+      s = big + 1
+      i += 1
+    }
+  } else if how == 2 {
+    for i in 0..turns {
+      s = (0 - big - 2 - i) / 3
+    }
+  } else {
+    let step = fn() => big * 2
+    for _ in 0..turns {
+      s = step()
+    }
+  }
+  s
+}
+
+fn tell(ch: Channel[Int], f: fn() -> Int) {
+  ch.send(f())
+}
+
+fn ends(f: fn() -> Int) -> String {
+  let ch: Channel[Int] = channel(1)
+  match process.wait(spawn tell(ch, f)) {
+    Finished -> "{ch.receive() ?? -1}"
+    _ -> "stopped"
+  }
+}
+
+fn main() {
+  for n in [0, 1, 2, 3, 7, 8, 9, 64, 1000] {
+    let xs = some_list(n)
+    for got in [sum_named(xs), sum_halves(xs), sum_while(xs), sum_back(xs)] {
+      assert_eq(got, sum(xs))
+    }
+    for got in [with_a_shadow(n), with_a_closure(n), in_a_closure(n)] {
+      assert_eq(got, alone(n))
+    }
+  }
+  print("loops and lists: the same")
+  for xs in [[], [2], [4, 6, 12, 2000], [3], [4, 6, 7, 8], [6, 12, 18]] {
+    let want = told(passes_up(xs))
+    assert_eq(told(written_out(xs)), want)
+    assert_eq(told(in_steps(xs)), want)
+    print("failures: {want}")
+  }
+  let five = some_list(5)
+  for how in 0..4 {
+    print("{how}: past the end {ends(fn() => past(five, how))}, no turn {ends(fn() => too_large(0, how))}, one turn {ends(fn() => too_large(1, how))}")
+  }
+}

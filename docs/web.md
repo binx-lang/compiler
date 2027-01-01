@@ -292,6 +292,8 @@ Everything the server can see of a request:
 
 **Behind nginx, a load balancer or Cloudflare**, `ip()` is theirs, and `tls()` is none, since they're the ones who connect. They put the visitor's address in a header, like `X-Forwarded-For`. Believe it only when nobody can reach your server around them ([`http.serve_at("127.0.0.1", ...)`](stdlib.md#serving), or a Unix socket with `http.serve_unix`): anyone else can send the same header.
 
+A visitor can write that header too, and most proxies add to what came: `X-Forwarded-For: 1.1.1.1, 203.0.113.7` is what the visitor wrote, and then what your proxy saw. So **count from the right**, one address for each proxy of yours, and never take the first one. The package [`throttle`](https://github.com/binx-packages/throttle#behind-a-proxy) does it: `throttle.address(req, 1)` is the visitor's address behind one proxy. BinX itself believes none of these headers, nor the PROXY protocol: a connection that begins with its line gets a `400`.
+
 **Browsers and bots.** `req.tls()` gives an `http.Tls?`:
 
 ```

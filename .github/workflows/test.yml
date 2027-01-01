@@ -23,7 +23,7 @@ jobs:
     # What this machine is known not to have, so the tests that need it are left out. Any
     # other test that can't run is a failure (tests/skip/mod.rs).
     env:
-      BINX_MAY_SKIP: kits,ulimit-v,openssh-mldsa,php,php-argon2
+      BINX_MAY_SKIP: kits,4-cores,ulimit-v,openssh-mldsa,php,php-argon2
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
