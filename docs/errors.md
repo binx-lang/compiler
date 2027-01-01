@@ -3230,6 +3230,28 @@ error: this `match` does not handle every possible value
   = help: handle both `ok(some(value)) -> ...` and `ok(none) -> ...`
 ```
 
+### `some` can't be the name of a case without fields
+
+```binx
+enum Level {
+  some
+  high
+}
+
+fn main() {
+  print("{Level.high}")
+}
+```
+
+```text
+error: `some` can't be the name of a case without fields
+ --> app.bx:2:3
+  |
+2 |   some
+  |   ^^^^
+  = help: in a `match`, `some(...)` is the value of an optional: choose another word, like `a_few`
+```
+
 ## Values, operators and calls
 
 ### `json.decode` takes one argument: the JSON text

@@ -1368,6 +1368,8 @@ fn signals_and_graceful_shutdown() {
         let mut got = String::new();
         std::io::BufRead::read_line(&mut out, &mut got).unwrap();
         assert_eq!(got, line);
+        // (Two within a tenth of a second are one stop: runtime/signal.c.)
+        std::thread::sleep(std::time::Duration::from_millis(150));
         signal(&p, next);
     }
     let (code, _, errs) = finish(p);

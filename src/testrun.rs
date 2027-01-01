@@ -957,7 +957,7 @@ fn run_one(
         Ok(c) => c,
         Err(e) => {
             return Ran {
-                outcome: Outcome::Fail(format!("cannot run the test: {e}")),
+                outcome: Outcome::Fail(crate::cannot_start(exe, &e)),
                 time: start.elapsed(),
             }
         }

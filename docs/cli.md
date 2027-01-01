@@ -32,7 +32,7 @@ binx build app.bx -o bin/server   # chooses the output path
 | `--like-c` | **Experimental.** Everything `--unchecked` and `--no-preempt` do, plus: signed overflow follows C's rule (the optimizer may assume it never happens, so an overflow can do anything, not just give a wrong number), and each process gets one fixed 8 MB stack with no stack checks (running out crashes the program, and a million processes no longer fit in memory). A crash prints what probably happened. See [Which mode to use](#which-mode-to-use). |
 | `--offline` | Never reaches the network: packages come from `vendor/` or the shared store, versions from `binx.lock`, and anything missing is an error naming it, instead of a download. Works with every command (`build`, `run`, `test`, `check`, `toolchain`...); after `binx run`'s program file, `--offline` is the program's own argument. Same as `BINX_OFFLINE=1`, or `"offline": true` in `binx.json`. See [Building offline](packages.md#building-offline---offline). |
 | `--sanitize <list>` | Builds the C runtime so that it's checked while it runs, for testing: `address` (memory errors), `owner` (a value touched by the wrong process), `thread` (data races) and `undefined` (undefined behavior), as `--sanitize address,undefined`. Works with `run`, `test` and `build`, for this computer only (not with `--target`). `address` and `thread` can't be combined. See [Sanitizers](testing.md#sanitizers-checking-the-c-runtime). |
-| `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 170 KB instead of 820 KB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
+| `--system-libc` | Linux only. Uses the system's C library instead of building it into the program: a smaller file (about 580 KB instead of 1.3 MB for a web server), but one that won't start on Alpine or in an empty `scratch` container. See [One file, nothing to install](#one-file-nothing-to-install). |
 | `--strict` | Every check on, ignoring the [`@unchecked` settings](language.md#settings-on-a-function-inline-unchecked-) in the code (for tests and security audits). Can't be combined with `--unchecked`. |
 | `--no-top` | Leaves out what lets [`binx top`](#binx-top) look into the program while it runs (also `"build": {"top": false}` in `binx.json`). Every other build has it: it costs nothing while nobody looks. `--with-top` puts it in a [critical program](critical-mode.md), which doesn't have it by itself |
 | `--no-preempt` | Turns off time slicing: a process runs until it waits (on a channel, the network or a timer) or finishes. Long computations run a little faster, but one busy process can hold its worker thread and delay others on it. Safety checks are unaffected. Good for batch jobs; keep the default for servers. |
@@ -187,9 +187,9 @@ Flags can come in any order around the file name.
 
 | | What it needs on the computer that runs it | Size (the web server example) |
 |---|---|---|
-| **Linux** (default) | Nothing: the C library is built in, so it runs on any Linux, including Alpine and empty `scratch` containers | about 820 KB |
-| **Linux** with `--system-libc` | The system's C library (`libc`), which standard Linux systems (Ubuntu, Debian, Fedora, Amazon Linux) have, but Alpine and `scratch` don't | about 170 KB |
-| **macOS** | `libSystem`, which every Mac has (Apple requires every program to use it) | about 240 KB |
+| **Linux** (default) | Nothing: the C library is built in, so it runs on any Linux, including Alpine and empty `scratch` containers | about 1.3 MB |
+| **Linux** with `--system-libc` | The system's C library (`libc`), which standard Linux systems (Ubuntu, Debian, Fedora, Amazon Linux) have, but Alpine and `scratch` don't | about 580 KB |
+| **macOS** | `libSystem`, which every Mac has (Apple requires every program to use it) | about 470 KB |
 
 This is what Go does by default. C and Rust need the system's C library unless you ask for a static build (`-static` in C, the musl target in Rust).
 
@@ -197,7 +197,7 @@ This is what Go does by default. C and Rust need the system's C library unless y
 
 **The processor still has to match.** BinX builds for the processor it runs on: ARM64 (Apple Silicon, AWS Graviton, Raspberry Pi 4 and 5) or, on Linux, Intel/AMD (x86-64). For another one, name it: `binx build --target linux-x86_64 server.bx` builds an Intel/AMD Linux program from an Apple Silicon Mac (see [building for another system](#building-for-another-system---target)).
 
-A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again, which takes about half a second. Deleting `~/.binx/cache` is always safe.
+A build takes about a tenth of a second. BinX's runtime (processes, networking, memory) is compiled once and kept in `~/.binx/cache`, so a build only compiles your code and links. The first build after installing or updating BinX, or after a C compiler update, compiles the runtime again: BinX says so, and it takes from a few seconds to half a minute, depending on the computer. Deleting `~/.binx/cache` is always safe.
 
 ### Building for another system: `--target`
 

@@ -1971,6 +1971,10 @@ impl Parser {
                 }
                 self.expect(Tok::RParen, "to close the case's fields")?;
             }
+            if cname == "some" && fields.is_empty() {
+                return Err(Diag::new("`some` can't be the name of a case without fields", cspan)
+                    .help("in a `match`, `some(...)` is the value of an optional: choose another word, like `a_few`"));
+            }
             let text = self.case_text(&cname, !fields.is_empty())?;
             let case = CaseDecl {
                 name: cname,

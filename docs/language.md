@@ -1752,7 +1752,7 @@ fn main() {
 - Use a module's types and functions through its name: `shapes.Rect` and `shapes.square`.
 - Each module is loaded once, however many files import it.
 - **An `import` that's never used is an error** (`module json is imported but never used`), so unused imports can't pile up. `binx check --fix` removes the line.
-- Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 130 KB in all on a Mac.
+- Only the code you actually use ends up in the executable. The linker removes every function nothing calls, from your modules, the standard library and the runtime. A small calculator that never imports `json` or `http` contains none of their code: about 170 KB in all on a Mac.
 
 ### Using names without the module: `import shapes.{square, Rect}`
 

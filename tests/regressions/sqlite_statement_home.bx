@@ -1,0 +1,43 @@
+// native
+// A prepared statement is of the connection, and of the transaction, that it was made
+// with: it went on writing on a pool's connection that somebody else had by then.
+import fs
+import sqlite
+
+fn said(r: Int!) -> String {
+  match r {
+    ok(n) -> "{n} row"
+    err(e) -> e.message
+  }
+}
+
+fn main() -> ! {
+  let db = sqlite.pool("{fs.temp_dir()}/pool.db", 1)
+  db.run("create table t (n integer)")
+  let mine = db.acquire()
+  let add = mine.prepare("insert into t (n) values (?)")
+  print(said(add.apply(["1"])))
+  mine.close()
+  let other = db.acquire()
+  other.begin()
+  print(said(add.apply(["2"])))
+  other.rollback()
+  print("{other.query("select n from t", []).len()} saved")
+  other.close()
+
+  // After a commit: over, and not "nothing is saved". After a rollback: nothing is.
+  let one = sqlite.open(":memory:")
+  one.run("create table t (n integer)")
+  let kept: sqlite.Statement = one.transaction(fn(tx) -> sqlite.Statement! {
+    let st = tx.prepare("insert into t (n) values (?)")
+    print(said(st.apply(["3"])))
+    st
+  })
+  print(said(kept.apply(["4"])))
+  one.transaction(fn(tx) -> ! {
+    tx.exec("insert into t (n) values (5)")
+    tx.run("rollback")
+    print(said(tx.exec("insert into t (n) values (6)")))
+  }) catch e { print(e.message) }
+  print("{one.query("select n from t", []).len()} saved")
+}

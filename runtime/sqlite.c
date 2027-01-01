@@ -65,6 +65,12 @@ typedef struct Obj {
     // the transaction that it was made in.
     _Atomic uint64_t inside;
     _Atomic int64_t tx;
+    // A connection's, under its mutex: the last transaction that was undone. And who may
+    // not begin one until when, since others waited for the end of its last one (see yields).
+    int64_t undone;
+    int refused; // 1 another transaction, 2 a statement without one
+    uint64_t again;
+    int64_t again_from;
 } Obj;
 
 static _Atomic int64_t transactions; // open now, on all the connections
@@ -261,17 +267,47 @@ static int64_t wait_or_not(Obj *o, int rc, int alone) {
 #define GONE ((int64_t)1 << 28)
 // It was stopped by its time limit.
 #define LATE ((int64_t)1 << 27)
+// With GONE: it was undone, and didn't end with a commit.
+#define UNDONE ((int64_t)1 << 26)
+// With WAIT: only a moment, for those who waited (see yields).
+#define AFTER_YOU ((int64_t)1 << 25)
 
 static void process_gone(uint64_t serial);
 
-// Under the connection's mutex, before a statement of the transaction `tx` (0: of none).
-static int64_t not_now(Obj *o, int64_t tx) {
-    if (tx) return tx == o->tx ? 0 : GONE | SQLITE_ABORT;
-    return !o->inside || o->inside == bx_proc_now_serial() + 1 ? 0 : WAIT | OTHERS | SQLITE_BUSY;
+// Whether `sql` begins with the word `word`.
+static int first_word(const char *sql, const char *word) {
+    size_t n = strlen(word);
+    while (*sql == ' ' || (*sql >= 9 && *sql <= 13)) sql++;
+    return !sqlite3_strnicmp(sql, word, (int)n) && !((sql[n] | 32) >= 'a' && (sql[n] | 32) <= 'z');
 }
 
-// ...and after it: a transaction may have begun, or ended.
-static void settle(Obj *o) {
+#define ANYBODY UINT64_MAX
+
+// Under the connection's mutex, before the statement `sql` (NULL: none that begins a
+// transaction) of the transaction `tx` (0: of none).
+static int64_t not_now(Obj *o, int64_t tx, const char *sql) {
+    if (tx) return tx == o->tx ? 0 : GONE | (tx == o->undone ? UNDONE : 0) | SQLITE_ABORT;
+    if (!o->inside || o->inside == bx_proc_now_serial() + 1) return 0;
+    o->refused |= sql && first_word(sql, "begin") ? 1 : 2;
+    return WAIT | OTHERS | SQLITE_BUSY;
+}
+
+/*
+  Who waits for the end of a transaction looks again every two milliseconds at most. A
+  process that does one after another (an import) leaves only microseconds between two:
+  the others found that gap by luck, after seconds. So when somebody waited, the same
+  process begins its next one a few milliseconds later; and everybody does, when who
+  waited wants no transaction (several that import would take turns with each other).
+*/
+static int64_t yields(Obj *o, const char *sql) {
+    if (!o->again || (o->again != ANYBODY && o->again != bx_proc_now_serial() + 1) || !first_word(sql, "begin")) return 0;
+    if (now_ms() < o->again_from) return WAIT | AFTER_YOU | SQLITE_BUSY;
+    o->again = 0;
+    return 0;
+}
+
+// ...and after it, which was `sql`: a transaction may have begun, or ended.
+static void settle(Obj *o, const char *sql) {
     static _Atomic int64_t last;
     int open = !sqlite3_get_autocommit(o->db);
     if (open == (o->inside != 0)) return;
@@ -279,8 +315,12 @@ static void settle(Obj *o) {
         bx_on_crash = process_gone;
         bx_current()->undoes = 1;
         o->tx = atomic_fetch_add(&last, 1) + 1;
+        o->refused = 0;
     } else {
+        if (!sql || !(first_word(sql, "commit") || first_word(sql, "end") || first_word(sql, "release"))) o->undone = o->tx;
         o->tx = 0;
+        o->again = o->refused & 2 ? ANYBODY : o->refused ? (uint64_t)o->inside : 0;
+        o->again_from = now_ms() + 4;
     }
     o->inside = open ? bx_proc_now_serial() + 1 : 0;
     atomic_fetch_add(&transactions, open ? 1 : -1);
@@ -464,7 +504,7 @@ int64_t bx_sqlite_exec(int64_t h, const BxStr *sql, int64_t from, int64_t tx, in
     for (const char *at = p + from; rc == SQLITE_OK && *at;) {
         sqlite3_stmt *st = NULL;
         const char *start = at;
-        if ((wait = not_now(o, tx))) {
+        if ((wait = not_now(o, tx, at)) || (!tx && (wait = yields(o, at)))) {
             wait |= (int64_t)(start - p) << 32;
             break;
         }
@@ -477,7 +517,7 @@ int64_t bx_sqlite_exec(int64_t h, const BxStr *sql, int64_t from, int64_t tx, in
             while (sqlite3_step(st) == SQLITE_ROW) rows = 1;
             o->changed = changed_since(o->db, before);
             rc = sqlite3_finalize(st);
-            settle(o);
+            settle(o, start);
             if (rows) continue;
         }
         wait = wait_or_not(o, rc, alone);
@@ -555,7 +595,7 @@ static void statements_of(uint64_t serial) {
 static int undo(Obj *o) {
     sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
     int rc = sqlite3_get_autocommit(o->db) ? SQLITE_OK : sqlite3_exec(o->db, "rollback", NULL, NULL, NULL);
-    settle(o);
+    settle(o, NULL);
     sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
     return rc == SQLITE_OK;
 }
@@ -602,7 +642,7 @@ int64_t bx_sqlite_undo(int64_t h) {
 
 // 0 the rows the last statement changed (0 for one that changes none, like
 // `create index`), 1 last insert id, 3 inside a transaction of this process (1) or not
-// (0), 4 the number of the one that's open, whoever began it.
+// (0), 4 the number of the one that's open, whoever began it, 5 whether `h` is open.
 int64_t bx_sqlite_info(int64_t h, int64_t what) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return 0;
@@ -612,6 +652,7 @@ int64_t bx_sqlite_info(int64_t h, int64_t what) {
     case 1: v = sqlite3_last_insert_rowid(o->db); break;
     case 3: v = o->inside == bx_proc_now_serial() + 1; break;
     case 4: v = o->tx; break;
+    case 5: v = 1; break;
     }
     obj_put(o);
     return v;
@@ -628,7 +669,7 @@ int64_t bx_sqlite_backup(int64_t from, int64_t to, int64_t tx) {
     }
     int rc;
     sqlite3_mutex_enter(sqlite3_db_mutex(a->db));
-    int64_t no = not_now(a, tx); // it would copy what isn't saved yet
+    int64_t no = not_now(a, tx, NULL); // it would copy what isn't saved yet
     sqlite3_mutex_leave(sqlite3_db_mutex(a->db));
     if (no) {
         obj_put(b);
@@ -695,7 +736,7 @@ int64_t bx_sqlite_prepare(int64_t h, const BxStr *sql, int64_t tx) {
     Obj *o = obj_get(h, 1, 0);
     if (!o) return 0;
     sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
-    int64_t no = not_now(o, tx);
+    int64_t no = not_now(o, tx, NULL);
     sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
     if (no) {
         obj_put(o);
@@ -877,7 +918,7 @@ void *bx_sqlite_fetch(int64_t h) {
     sqlite3_stmt *st = s->stmt;
     sqlite3_mutex_enter(sqlite3_db_mutex(db));
     int fresh = !sqlite3_stmt_busy(st), alone = before_lock(s->owner);
-    int64_t no = fresh ? not_now(s->owner, s->tx) : 0;
+    int64_t no = fresh ? not_now(s->owner, s->tx, sqlite3_sql(st)) : 0;
     if (no) {
         sqlite3_mutex_leave(sqlite3_db_mutex(db));
         obj_put(s);
@@ -958,7 +999,7 @@ void *bx_sqlite_fetch(int64_t h) {
         sqlite3_reset(st);
         sqlite3_clear_bindings(st);
     }
-    if (rc != SQLITE_ROW) settle(s->owner);
+    if (rc != SQLITE_ROW) settle(s->owner, sqlite3_sql(st));
     sqlite3_mutex_leave(sqlite3_db_mutex(db));
     obj_put(s);
 

@@ -520,7 +520,7 @@ A `Decimal` is an exact decimal number: a coefficient `c` with |c| < 10^38 (at m
 
 - **Literals.** A number literal becomes a `Decimal` only where a `Decimal` is expected (2.1). `let x = 19.99` alone is a `Float`. The literal's scale is the number of digits written after the point: `19.90` has scale 2.
 - `+` and `-` are exact; the result's scale is the larger of the two scales. `*` is exact; the result's scale is the sum of the scales, less the zeros at its end that must go for the result to fit.
-- `/` gives the exact quotient when it has at most 38 significant digits, with the smallest scale that represents it exactly (`10 / 4` is `2.5`). Otherwise it keeps as many digits as fit, at most 38 in total and at most 38 after the point, rounded half to even (`2 / 3` is `0.66666666666666666666666666666666666667`).
+- `/` gives the exact quotient when it has at most 38 significant digits, with the scale of the left side less the right side's (0 when that is negative), or the next larger one that represents it exactly: `10 / 4` is `2.5`, and `20.00 / 2` is `10.00`, so an amount of money keeps its cents. Otherwise it keeps as many digits as fit, at most 38 in total and at most 38 after the point, rounded half to even (`2 / 3` is `0.66666666666666666666666666666666666667`).
 - A result whose coefficient would need more than 38 digits, or whose scale would exceed 38, **panics** with `Decimal overflow`. This is never turned off by any setting.
 - Division by zero panics with `division by zero`.
 - `%` is not defined on `Decimal` (compile error).

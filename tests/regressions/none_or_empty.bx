@@ -1,0 +1,46 @@
+/*
+  `none` in one branch and an empty list or Map in the other was refused:
+  "must return List[Int]?, but its body ends with a value of type List[unknown]?".
+*/
+
+fn rows(missing: Bool) -> List[Int]? {
+  if missing {
+    none
+  } else {
+    []
+  }
+}
+
+fn names(n: Int) -> Map[String, List[Int]]? {
+  if n == 0 {
+    return none
+  }
+  let found: Map[String, List[Int]]? = if n == 1 {
+    none
+  } else {
+    ({"a": []})
+  }
+  if n == 1 {
+    return {}
+  }
+  found
+}
+
+fn size(rows: List[Int]?) -> Int {
+  match rows {
+    some(r) -> r.len()
+    none -> -1
+  }
+}
+
+fn main() {
+  let yes = size(rows(false)) == 0
+  let late: List[String]? = if yes { [] } else { none }
+  print("{size(rows(true))} {size(rows(false))} {(late ?? ["x"]).len()}")
+  for n in 0..3 {
+    match names(n) {
+      some(m) -> print("{m.len()} {m.has("a")}")
+      none -> print("none")
+    }
+  }
+}

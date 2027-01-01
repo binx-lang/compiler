@@ -76,7 +76,7 @@ pub enum Inside {
 }
 
 /// The name that a function with a body keeps when a type has its own.
-const BASE: &str = "$base";
+pub const BASE: &str = "$base";
 
 /// Puts each type in the interfaces it implements. True if something changed:
 /// the program must be checked again.
