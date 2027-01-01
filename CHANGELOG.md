@@ -20,6 +20,13 @@ Found by sending odd letters through everything, by letting programs run long an
 - **The limits of a certificate authority hold for every server**, also for one whose certificate says that it's an authority itself. Names of organizations are compared as the rules say: two spaces are one.
 - **The keys of a shared table while others make its first write**: what the keys are was asked too early, and the program could crash.
 - **A full shared table lets go of what has ended first** ([docs](docs/stdlib.md#shared-a-table-that-every-process-reads)). It threw out good entries while there was room. `reads_of(key)` counts every read also in a table with a limit, asking it doesn't make the entry leave, and with `limit(n, 0)` a key that comes again goes to the end of the line.
+- **Simulated nodes share nothing by name** ([docs](docs/network-faults.md)): the kept connections of the HTTP client, named channels and the names of processes are each node's own, and go when it crashes. A node that your test crashed stays down, also when the seed had crashed it first.
+- **`process.register` takes the name of a process that has just ended.** For a moment it said `false`.
+- **A landmark that several processes share**: `reached()` stopped its process when another called `done()` at that moment. After `http.stop_faking()`, a process that was started before no longer crashes at its next request.
+- **WebSockets: two processes that send to one listener** closed it at its first pause, also when it was hardly behind.
+- **One upload that `max_body` allows always has room** when it's alone, also with a small `kept`.
+- **A process that received from several sockets and ends** leaves all of them to the others, not only the last.
+- **A zero byte in a header of a request you send** is a space, as in an answer.
 - **`max_body: 0` and `max_fields: 0` mean none.** They were taken for "not said", and the usual 16 MB and 1,000 stayed.
 - **A `Decimal` in a SQLite query is a number beside whatever is worked out** ([docs](docs/databases.md)): in a list (`price * qty in ({amounts})`), beside `round`, `sum`, a `case` or the name of a calculation. It went as text, which for SQLite is more than every number and equal to none: a `delete` with `not in` took every row.
 - **Critical programs: recursion through a function that is given on**, or that comes out of a field, is found, and so are two waits without a limit, `readable()` and `writable()`.

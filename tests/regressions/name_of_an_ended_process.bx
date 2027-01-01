@@ -1,0 +1,30 @@
+// native
+// Asked at the very moment a process ends: its name is free.
+import process
+
+// Has the name, and ends.
+fn service() {
+  let _ = process.register(process.current(), "mailer")
+}
+
+fn main() {
+  var refused = 0
+  var nobody = 0
+  for _ in 0..100_000 {
+    let p = spawn service()
+    while not p.ended() {
+    }
+
+    // It has ended: the name is free again.
+    if process.register(process.current(), "mailer") {
+      process.unregister("mailer")
+    } else {
+      refused += 1
+      match process.named("mailer") {
+        some(_) -> {}
+        none -> nobody += 1
+      }
+    }
+  }
+  print("refused {refused} times, {nobody} of them while nobody had the name")
+}

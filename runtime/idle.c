@@ -33,12 +33,14 @@ void bx_ssl_client_free(int64_t config);
 void bx_net_close(int64_t h);
 int bx_simnet_is(int64_t fd);
 int bx_simnet_ready(int64_t fd);
+int32_t bx_sim_node_current(void);
 
 typedef struct Kept {
     struct Kept *below, *above;   // by age: `above` was kept later
     struct Kept *next;            // in its bucket, the latest first
     int64_t conn, config, since;  // a socket's handle, or a session's when `secure`
     int secure;
+    int32_t node; // in a seeded run: the simulated machine it's on
     uint32_t bucket;
     int64_t len;
     char key[];
@@ -113,7 +115,7 @@ static int64_t look(void) {
 void bx_http_idle_keep(const BxStr *key, int64_t secure, int64_t conn, int64_t config) {
     Kept *k = malloc(sizeof *k + (size_t)key->len);
     if (!k) bx_fatal("out of memory");
-    *k = (Kept){.conn = conn, .config = config, .secure = (int)secure, .bucket = bucket_of(key), .len = key->len};
+    *k = (Kept){.conn = conn, .config = config, .secure = (int)secure, .node = bx_sim_node_current(), .bucket = bucket_of(key), .len = key->len};
     memcpy(k->key, key->data, (size_t)key->len);
     bx_fd_nobodys(secure ? bx_tls_socket_of(conn) : conn);
     k->since = bx_time_now_ms();
@@ -155,10 +157,11 @@ static int quiet(Kept *k) {
 void *bx_http_idle_take(const BxStr *key, int64_t secure) {
     sweep();
     uint32_t b = bucket_of(key);
+    int32_t node = bx_sim_node_current();
     for (;;) {
         pthread_mutex_lock(&lock);
         Kept *k = buckets[b];
-        while (k && !(k->secure == (int)secure && k->len == key->len && memcmp(k->key, key->data, (size_t)key->len) == 0)) k = k->next;
+        while (k && !(k->secure == (int)secure && k->node == node && k->len == key->len && memcmp(k->key, key->data, (size_t)key->len) == 0)) k = k->next;
         if (k) take_out(k);
         pthread_mutex_unlock(&lock);
         if (!k) return bx_list_new(0, 0);

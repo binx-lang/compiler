@@ -1,0 +1,64 @@
+// native
+// One listener that two processes send to. It takes everything, with a pause now and then,
+// and was closed by both at its first pause, one message behind. Each process' messages
+// arrive in their order.
+import http
+import net
+import os
+import time
+import websocket
+
+fn room(name: Int, ws: websocket.Socket, sent: Channel[Int]) {
+  let pad = "x".repeat(8_000)
+  for i in 0..1_000 {
+    if websocket.send_to_all([ws], "{name} {i} {pad}").len() == 0 {
+      sent.send(i)
+      return
+    }
+    if i % 4 == 3 {
+      time.sleep(1)
+    }
+  }
+  sent.send(1_000)
+}
+
+fn main() -> ! {
+  let sent: Channel[Int] = channel(4)
+  let free = net.listen(0) ?? panic("no port is free")
+  let port = free.port
+  free.close_listener()
+  let app = fn(req: http.Request) => websocket.accept_with(req, websocket.Options(behind: 8_000_000), fn(ws) -> ! {
+    for r in 0..2 {
+      spawn room(r, ws, sent)
+    }
+    let _ = ws.receive_text()?
+  })
+  spawn http.serve(port, app)
+  time.sleep(100)
+
+  let ws = websocket.connect("ws://127.0.0.1:{port}/")?
+  var got = 0
+  var next = [0, 0]
+  var in_order = true
+  while got < 2_000 {
+    match ws.receive_text() {
+      ok(some(text)) -> {
+        let parts = text.split(" ")
+        let who = parts[0].to_int() ?? 0
+        in_order = in_order and next[who] == (parts[1].to_int() ?? -1)
+        next[who] += 1
+        got += 1
+      }
+      _ -> break
+    }
+    if got % 200 == 0 {
+      time.sleep(40)
+    }
+  }
+  var all = 0
+  for _ in 0..2 {
+    all += sent.receive() ?? 0
+  }
+  print("sent {all}, arrived {got}, in order {in_order}")
+  os.exit(0)
+}

@@ -1,0 +1,69 @@
+// native
+// A process that received from several sockets and ended: only the last one went with the
+// next process that used them and crashed.
+import process
+import http
+import websocket
+import time
+import os
+
+fn served(ws: websocket.Socket, log: Channel[String]) -> ! {
+  ws.send("hello")
+  let who = ws.receive_text()? ?? "nobody"
+  while true {
+    match ws.receive_text() {
+      ok(m) -> match m {
+        some(_) -> {}
+        none -> {
+          log.send("{who} left")
+          return
+        }
+      }
+      err(_) -> {
+        log.send("{who} broke")
+        return
+      }
+    }
+  }
+}
+
+fn opens(port: Int, names: List[String], out: Channel[List[websocket.Socket]]) -> ! {
+  var all: List[websocket.Socket] = []
+  for n in names {
+    let ws = websocket.connect("ws://127.0.0.1:{port}/")?
+    ws.send(n)
+    let _ = ws.receive_text()?
+    all.push(ws)
+  }
+  out.send(all)
+}
+
+fn uses(all: List[websocket.Socket]) -> ! {
+  for ws in all {
+    ws.send("more")
+  }
+  time.sleep(100)
+  panic("crashed")
+}
+
+fn main() -> ! {
+  let port = (os.args().first() ?? "26830").to_int() ?? 26830
+  let log: Channel[String] = channel()
+  spawn http.serve(port, fn(req) => websocket.accept(req, fn(ws) => served(ws, log)))
+  time.sleep(100)
+  for names in [["one"], ["a", "b"]] {
+    let out: Channel[List[websocket.Socket]] = channel()
+    let p = spawn opens(port, names, out)
+    let all = out.receive() ?? []
+    let _ = p.wait()
+    let q = spawn uses(all)
+    let _ = q.wait()
+    for _ in names {
+      match log.receive_within(1500) {
+        Message(m) -> print(m)
+        _ -> print("nothing heard: one of {names.join(" ")} is still open")
+      }
+    }
+  }
+  os.exit(0)
+}

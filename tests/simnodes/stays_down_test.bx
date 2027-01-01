@@ -1,0 +1,28 @@
+import net
+import sim
+import time
+
+fn serve() {
+  let l = net.listen(7000) ?? panic("port")
+  while true {
+    match l.accept() {
+      some(c) -> c.write("x")
+      none -> return
+    }
+  }
+}
+
+fn test_a_node_i_crashed_stays_down() {
+  let a = sim.node("a", serve)
+  a.wait_for(7000)
+  match net.connect("a", 7000) {
+    ok(c) -> {
+      c.write("hi")
+      let _ = c.read_within(10)
+    }
+    err(_) -> {}
+  }
+  a.crash()
+  time.sleep(20_000)
+  assert(not a.alive(), "it started again by itself")
+}

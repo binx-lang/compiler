@@ -175,6 +175,8 @@ int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n) {
     int64_t one = which ? n : 2 * bx_http_most(0, -1), most = atomic_load(&kept_most[which]);
     if (most == 0) return 1;
     if (most < 0) most = bx_machine_memory() / 4 > one ? bx_machine_memory() / 4 : one;
+    // (A body that `max_body` allows always has room when it's alone.)
+    if (which == 0 && most < one) most = one;
     if (atomic_fetch_add(&kept_now[which], n) + n > most) {
         atomic_fetch_sub(&kept_now[which], n);
         no_room(which, most);

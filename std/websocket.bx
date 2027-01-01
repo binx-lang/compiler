@@ -48,7 +48,7 @@ extern fn bx_ws_whole(id: Int) -> Int
 extern fn bx_ws_mark(id: Int, which: Int, on: Int) -> Int
 extern fn bx_ws_is_open(id: Int) -> Bool
 extern fn bx_ws_later(id: Int, frame: Bytes, most: Int) -> Int
-extern fn bx_ws_slow(id: Int, frame: Bytes) -> Bool
+extern fn bx_ws_slow(id: Int, frame: Bytes, most: Int) -> Int
 extern fn bx_ws_late(id: Int, wrote: Int) -> Bytes
 extern fn bx_net_takes(sock: Int, bytes: Int) -> Bool
 extern fn bx_ws_frame(op: Int, data: Bytes, server: Bool, zips: Bool) -> Bytes
@@ -431,9 +431,18 @@ private fn write_or_leave(s: Socket, frame: Bytes) -> Bool {
       let _ = bx_ws_mark(id, WRITING, 0)
       return true
     }
-  } else if turn == 0 and bx_ws_slow(id, out) {
-    spawn catch_up(s, true)
-    return true
+  } else if turn == 0 {
+    match bx_ws_slow(id, out, s.settings.behind) {
+      1 -> {
+        spawn catch_up(s, true)
+        return true
+      }
+      2 -> {
+        let _ = bx_ws_mark(id, WRITING, 0)
+        return true
+      }
+      _ -> {}
+    }
   }
   s.up.close()
   false

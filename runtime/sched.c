@@ -2615,8 +2615,8 @@ typedef struct BxCRefs {
     void *locals;
     // What it let go of that isn't freed yet (bx_free_later). NULL: never any.
     struct BxDead *dead;
-    // The last connection that is its own while it lives (bx_fd_pin), or 0.
-    int64_t pin;
+    // The connections that are its own while it lives (bx_fd_pin).
+    int64_t *pins, npins, pincap;
 } BxCRefs;
 
 static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NULL; }
@@ -3178,6 +3178,7 @@ static void cref_free(BxProc *p) {
     cores_drop(c->cores);
     cores_drop(c->cores_from);
     free(c->v);
+    free(c->pins);
     if (c->dead) dead_leave(c->dead);
     free(c);
     SET(p->crefs, NULL);
@@ -4100,6 +4101,29 @@ static void close_what_it_used(BxProc *p);
   `noted`: it may end and leave the connection to others, who then have it
   (pin_ends). (http.serve's process always closes it: nothing to note.)
 */
+static int is_pinned(const BxProc *p, int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    return fd >= 0 && fd < nfds && PEEK(fds[fd].pinned) && PEEK(fds[fd].owner) == p->serial;
+}
+
+// Full: those that closed, or went to others, make room first. So a process that opens
+// one after the other keeps a few.
+static void pin_note(BxProc *p, int64_t h) {
+    BxCRefs *c = crefs_of(p);
+    if (c->npins == c->pincap) {
+        int64_t n = 0;
+        for (int64_t i = 0; i < c->npins; i++)
+            if (is_pinned(p, c->pins[i])) c->pins[n++] = c->pins[i];
+        c->npins = n;
+        if (n * 2 >= c->pincap) {
+            c->pincap = c->pincap ? c->pincap * 2 : 4;
+            c->pins = realloc(c->pins, sizeof *c->pins * (size_t)c->pincap);
+            if (!c->pins) bx_fatal("out of memory");
+        }
+    }
+    c->pins[c->npins++] = h;
+}
+
 void bx_fd_pin(int64_t h, int64_t noted) {
     BxProc *p = bx_current();
     int64_t fd = bx_fd_of(h);
@@ -4113,15 +4137,17 @@ void bx_fd_pin(int64_t h, int64_t noted) {
     if (PEEK(fds[fd].pinned) && PEEK(*owner) == p->serial) return;
     SET(*owner, p->serial);
     SET(fds[fd].pinned, 1);
-    if (noted) crefs_of(p)->pin = h;
+    if (noted) pin_note(p, h);
 }
 
-// The process that had it ends normally, and didn't close it.
+// The process that had them ends normally, and didn't close them.
 static void pin_ends(BxProc *p) {
-    int64_t fd = bx_fd_of(p->crefs->pin);
-    if (fd < 0 || fd >= nfds || !PEEK(fds[fd].pinned) || PEEK(fds[fd].owner) != p->serial) return;
-    SET(fds[fd].pinned, 0);
-    if (PEEK(fds[fd].also)) SET(fds[fd].owner, PEEK(fds[fd].also));
+    for (int64_t i = 0; i < p->crefs->npins; i++) {
+        if (!is_pinned(p, p->crefs->pins[i])) continue;
+        int64_t fd = bx_fd_of(p->crefs->pins[i]);
+        SET(fds[fd].pinned, 0);
+        if (PEEK(fds[fd].also)) SET(fds[fd].owner, PEEK(fds[fd].also));
+    }
 }
 
 // A spawned function returned (r: its value). If it returned a failure
@@ -4138,7 +4164,7 @@ void *bx_proc_returned(void *r) {
             close_what_it_used(p);
             ends_well = 0;
         }
-        if (__builtin_expect(p->crefs && p->crefs->pin, 0)) pin_ends(p);
+        if (__builtin_expect(p->crefs && p->crefs->npins, 0)) pin_ends(p);
         return r;
     }
     BxStr *m = ((BxStr **)((void **)r)[2])[2]; // err(error: Error), Error.message
@@ -6126,7 +6152,7 @@ void *bx_proc_restart(void *p) {
 }
 
 // A process ended: tell whoever holds its Process handle, and why.
-static void names_forget(BxChan *h);
+static void names_forget(BxChan *h, int32_t node);
 static bx_lock_t names_lock; // see "names" below
 
 // What else has to be put right when a process crashes, or ends with `undoes`
@@ -6145,7 +6171,7 @@ static void proc_ended(BxProc *p) {
     bx_lock(&names_lock);
     int named = c->named;
     bx_unlock(&names_lock);
-    if (named) names_forget(c); // after bx_crash set c->reason: whoever sees it closed reads it
+    if (named) names_forget(c, 0); // after bx_crash set c->reason: whoever sees it closed reads it
     bx_release(c);
 }
 
@@ -6160,6 +6186,7 @@ typedef struct Name {
     struct Name *next;
     BxChan *c;
     int64_t type; // a channel's item type (check::type_id); -1 for a process
+    int32_t node; // in a seeded run: each simulated machine has its own names
     size_t len;
     char name[];
 } Name;
@@ -6167,12 +6194,19 @@ typedef struct Name {
 #define NAME_BUCKETS 256
 static Name *names[NAME_BUCKETS];
 
+// The machine whose names these are. The standard library's own ("binx.") are everybody's:
+// http.fake answers on every node.
+static int32_t name_node(const BxStr *n, int64_t type) {
+    return type != -1 && n->len > 5 && memcmp(n->data, "binx.", 5) == 0 ? 0 : bx_sim_node_current();
+}
+
 static Name **name_slot(const BxStr *n, int64_t type) {
+    int32_t node = name_node(n, type);
     uint64_t h = 0xcbf29ce484222325;
     for (int64_t i = 0; i < n->len; i++) h = (h ^ (uint8_t)n->data[i]) * 0x100000001b3;
     if (type == -1) h = ~h; // processes and channels have names of their own
     Name **at = &names[h % NAME_BUCKETS];
-    while (*at && !((*at)->len == (size_t)n->len && ((*at)->type == -1) == (type == -1) &&
+    while (*at && !((*at)->len == (size_t)n->len && (*at)->node == node && ((*at)->type == -1) == (type == -1) &&
                     memcmp((*at)->name, n->data, (size_t)n->len) == 0))
         at = &(*at)->next;
     return at;
@@ -6184,6 +6218,7 @@ static Name *name_new(const BxStr *n, BxChan *c, int64_t type) {
     e->next = NULL;
     e->c = c;
     e->type = type;
+    e->node = name_node(n, type);
     e->len = (size_t)n->len;
     memcpy(e->name, n->data, (size_t)n->len);
     return e;
@@ -6224,15 +6259,22 @@ int64_t bx_proc_register(void *h, const BxStr *name) {
         return 0; // it has ended: nothing to find
     }
     Name **at = name_slot(name, -1);
+    BxChan *past = NULL;
     if (*at) {
         int mine = (*at)->c == c;
-        bx_unlock(&names_lock);
-        return mine;
+        if (mine || !atomic_load(&(*at)->c->closed)) {
+            bx_unlock(&names_lock);
+            return mine;
+        }
+        // Its process has ended, and hasn't taken its names out yet (names_forget).
+        past = (*at)->c;
+        (*at)->c = c;
     }
     atomic_fetch_add(&c->refs, 1);
     c->named = 1;
-    *at = name_new(name, c, -1);
+    if (!past) *at = name_new(name, c, -1);
     bx_unlock(&names_lock);
+    if (past) bx_release(past);
     return 1;
 }
 
@@ -6260,14 +6302,15 @@ void bx_proc_unregister(const BxStr *name) {
     }
 }
 
-// A named process ended: its names go.
-static void names_forget(BxChan *h) {
+// A named process ended: its names go. Or, with no process, all those of `node`, which
+// crashed: what waited in its channels was in its memory.
+static void names_forget(BxChan *h, int32_t node) {
     Name *gone = NULL;
     bx_lock(&names_lock);
     for (int b = 0; b < NAME_BUCKETS; b++) {
         Name **at = &names[b];
         while (*at) {
-            if ((*at)->c == h && (*at)->type == -1) {
+            if (h ? (*at)->c == h && (*at)->type == -1 : (*at)->node == node) {
                 Name *e = *at;
                 *at = e->next;
                 e->next = gone;
@@ -6285,6 +6328,8 @@ static void names_forget(BxChan *h) {
         free(e);
     }
 }
+
+void bx_sim_names_gone(int32_t node) { names_forget(NULL, node); }
 
 // Takes `p` off the socket it waits on, if it still does, and wakes it: as
 // if something had happened there. Whoever takes it out wakes it, so it's

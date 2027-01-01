@@ -3918,11 +3918,8 @@ fn fake_with(answer: fn(Sent) -> Response!) {
 // Back to real requests, in this process (and those it starts later).
 fn stop_faking() {
   match process.get("http.fake") {
-    some(name) -> {
-      let book: Channel[FakeAsk] = channel_named(name)
-      book.close()
-      process.remove("http.fake")
-    }
+    // The book stays open: processes that were started before still ask it.
+    some(_) -> process.remove("http.fake")
     none -> {}
   }
 }
@@ -4866,9 +4863,10 @@ private fn request_bytes(method: String, u: Url, headers: Map[String, String], b
   (head + "\r\n").to_bytes() + body
 }
 
-// A header value without line breaks: a value can't add headers of its own.
+// A header value without line breaks: a value can't add headers of its own. A zero byte,
+// for which servers refuse the whole request, is a space.
 fn clean(value: String) -> String {
-  value.replace("\r", "").replace("\n", "")
+  value.replace("\r", "").replace("\n", "").replace("\0", " ")
 }
 
 // A header's value that goes on in the next line, which begins with a space: an

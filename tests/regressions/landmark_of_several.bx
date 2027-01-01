@@ -1,0 +1,51 @@
+// native
+// Two processes do one piece of work with one landmark: one says that it moves,
+// the other that it's finished.
+import process
+import time
+import shared
+
+fn quiet(_a: process.Alarm) {}
+
+fn part(mark: process.Landmark, last: Bool, at: Int) {
+  while time.now_ms() < at {
+  }
+  if last {
+    mark.done()
+  } else {
+    mark.reached()
+  }
+}
+
+fn round(crashed: shared.Number) {
+  let mark = process.landmark_with("import", 1, quiet)
+  let at = time.now_ms() + 3
+  time.sleep(2)
+  let a = spawn part(mark, false, at)
+  let b = spawn part(mark, true, at)
+  match a.wait() {
+    Crashed(m) -> if crashed.add(1) == 1 {
+      print(m)
+    }
+    _ -> {}
+  }
+  b.wait()
+}
+
+fn rounds(crashed: shared.Number, n: Int) {
+  for _ in 0..n {
+    round(crashed)
+  }
+}
+
+fn main() {
+  let crashed = shared.number(0)
+  var ps: List[Process] = []
+  for _ in 0..3 {
+    ps.push(spawn rounds(crashed, 700))
+  }
+  for p in ps {
+    p.wait()
+  }
+  print("crashed {crashed.get()} times")
+}

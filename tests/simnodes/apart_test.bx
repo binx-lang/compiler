@@ -1,0 +1,47 @@
+/*
+  Each node is a program of its own: its kept HTTP connections, its named channels and the
+  names of its processes.
+*/
+
+import http
+import sim
+import time
+
+fn shop() {
+  let me = sim.here()
+  http.routes().get("/", fn(_r) => http.text(me)).serve(8080) catch _ {}
+}
+
+fn ask(url: String) -> String {
+  (http.timeout(2_000).get(url) catch _ { http.text("no answer") }).body
+}
+
+// On a node, localhost is the node itself.
+fn test_localhost_is_the_node_itself() {
+  let told: Channel[String] = channel()
+  let start = fn() {
+    spawn shop()
+    time.sleep(200)
+    told.send("{sim.here()} asked {ask("http://localhost:8080/")}")
+    time.sleep(60_000)
+  }
+  let _a = sim.node("a", start)
+  assert_eq(told.receive(), "a asked a")
+  let _b = sim.node("b", start)
+  assert_eq(told.receive(), "b asked b")
+}
+
+// A cut holds between b and the bank, whoever asked the bank before.
+fn test_a_cut_link_is_cut() {
+  let told: Channel[String] = channel()
+  let bank = sim.node("bank", shop)
+  bank.wait_for(8080)
+  let _a = sim.node("a", fn() { told.send(ask("http://bank:8080/")) })
+  assert_eq(told.receive(), "bank")
+  let b = sim.node("b", fn() {
+    time.sleep(1_000)
+    told.send(ask("http://bank:8080/"))
+  })
+  sim.partition(b, bank)
+  assert_eq(told.receive(), "no answer")
+}
