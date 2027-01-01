@@ -163,17 +163,15 @@ type Socket {
       if counted > 0 and (kind == TEXT or kind == BINARY) {
         bx_http_drop(id, http.REQUESTS, 1)
       }
-      if (kind == TEXT or kind == BINARY) and bx_ws_said(id) {
-        // This side has said goodbye: what still comes is for nobody.
-        let _ = bx_ws_take(id)
-        counted = 0
-        continue
-      }
-      if kind == TEXT {
-        return Text(bx_http_raw(bx_ws_take(id)))
-      }
-      if kind == BINARY {
-        return Binary(bx_ws_take(id))
+      if kind == TEXT or kind == BINARY {
+        let data = bx_ws_take(id)
+        // Asked after taking it: another process may close the connection in between, and
+        // then there was nothing to take. After a goodbye, what still comes is for nobody.
+        if bx_ws_said(id) {
+          counted = 0
+          continue
+        }
+        return kind == TEXT ? Text(bx_http_raw(data)) : Binary(data)
       }
       if kind == PING {
         let _ = self.put(PONG, bx_ws_take(id), false) catch _e {

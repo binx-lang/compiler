@@ -797,6 +797,7 @@ fn answers_again_after_files_ran_out() {
 import time
 
 fn main() -> ! {
+  time.sleep(500)
   var held: List[fs.File] = []
   while true {
     let f: fs.File! = fs.open("/etc/hosts")

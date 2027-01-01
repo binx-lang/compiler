@@ -328,10 +328,14 @@ const SMALL: usize = 9;
 /// end: one that calls one that calls one... would hold the code of all of
 /// them, and so would each of the others. (A chain of 1,000 took over a
 /// minute to build.) A helper that would bring in more than 8 levels, or more
-/// than 5,000 lines of LLVM code, is left to LLVM's own judgement (`#0`).
+/// than 5,000 lines of LLVM code, is left to LLVM's own judgement (`#0`). So is the
+/// biggest one of a function into which all of them together would bring more than
+/// 20,000: a loop is written more than once, fast and with its checks, and what is
+/// called in it is there as many times. (40 lines of BinX took over two minutes.)
 fn inline_small(funcs: &str) -> String {
     const LEVELS: usize = 8;
     const LINES: usize = 5_000;
+    const IN_ALL: usize = 20_000;
     struct F<'a> {
         lines: usize,
         calls: Vec<&'a str>,
@@ -388,6 +392,9 @@ fn inline_small(funcs: &str) -> String {
                 continue;
             }
             let f = &all[name];
+            while let Some(big) = too_much(&f.calls, &brings, IN_ALL) {
+                brings.insert(big, (0, 0));
+            }
             let (mut levels, mut lines) = (0, f.lines);
             for c in &f.calls {
                 let (l, n) = brings.get(c).copied().unwrap_or((0, 0));
@@ -410,6 +417,26 @@ fn inline_small(funcs: &str) -> String {
         }
     }
     out
+}
+
+/// The called helper that brings the most lines, all its places together, when they all
+/// bring more than `most`.
+fn too_much<'a>(
+    calls: &[&'a str],
+    brings: &HashMap<&str, (usize, usize)>,
+    most: usize,
+) -> Option<&'a str> {
+    let mut each: HashMap<&'a str, usize> = HashMap::new();
+    for c in calls {
+        *each.entry(c).or_default() += brings.get(c).map_or(0, |b| b.1);
+    }
+    if each.values().sum::<usize>() <= most {
+        return None;
+    }
+    // By name too, so that the same program always gives the same code.
+    each.into_iter()
+        .max_by_key(|(name, n)| (*n, *name))
+        .map(|(name, _)| name)
 }
 
 fn func_sym(f: &Func) -> String {

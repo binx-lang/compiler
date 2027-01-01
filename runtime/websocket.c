@@ -439,10 +439,10 @@ int64_t bx_ws_reads(int64_t id, int64_t on) {
     return ok;
 }
 
-// Has this side said goodbye?
+// Has this side said goodbye? Also yes when the connection is gone: nothing more is heard.
 int64_t bx_ws_said(int64_t id) {
     Ws *w = get(id);
-    int64_t said = w && atomic_load(&w->said_close);
+    int64_t said = !w || atomic_load(&w->said_close);
     if (w) put(w);
     return said;
 }

@@ -54,7 +54,9 @@ fn beside(ws: websocket.Socket, seen: Seen, closes: Bool) {
 fn route(seen: Seen) -> fn(http.Request) -> http.Response {
   fn(req: http.Request) -> http.Response {
     let closes = req.path == "/closes"
-    websocket.accept(req, fn(ws: websocket.Socket) -> ! {
+    // Who doesn't answer the goodbye is thrown out after this.
+    let options = websocket.Options(write_within: 300)
+    websocket.accept_with(req, options, fn(ws: websocket.Socket) -> ! {
       let other = spawn beside(ws, seen, closes)
       read_all(ws, seen)
       let _ = other.wait()

@@ -2756,6 +2756,7 @@ typedef struct BxCRefs {
     // process.limit_memory: at most this many bytes (0: no limit), and
     // whether it went over (it's being stopped).
     int64_t mem_limit;
+    int64_t leaves;       // what it held when its group asked it to stop (under the group's lock)
     _Atomic int mem_over; // 1: over its own limit; 2: stopped for its group's
     // process.share_memory: the group whose shared limit it counts toward
     // (NULL: binx.json's, if any; see group_of).
@@ -3487,13 +3488,15 @@ typedef struct BxMemGroup {
     int64_t limit;
     _Atomic int64_t total;
     _Atomic int64_t refs; // members with it in crefs (binx.json's: never freed)
-    // Under lock: the members with the most memory as last measured, and the
-    // one asked to stop for the group (until it ends). Several, since the
+    // What the members that are stopping hold: it leaves soon, so the others are
+    // measured without it. They still have a limit meanwhile, since one that stops
+    // may have to wait for a core first.
+    _Atomic int64_t leaving;
+    // Under lock: the members with the most memory as last measured. Several, since the
     // biggest may end: with that one alone, a small one that ran next counted
     // as the biggest, and was stopped while a big one slept.
     BxProc *tops[GROUP_TOPS]; // NULL: a free place
     int64_t mems[GROUP_TOPS], least; // and the least that gets a place
-    BxProc *victim;
 } BxMemGroup;
 
 extern const int64_t bx_opt_proc_together, bx_opt_proc_cores;
@@ -3866,8 +3869,14 @@ static int dead_first_pay(BxProc *p) {
     return owes && !stop_asked(p);
 }
 
+// What the group holds, without what is about to leave it.
+static int64_t group_stays(BxMemGroup *g) {
+    return atomic_load_explicit(&g->total, memory_order_relaxed) - atomic_load_explicit(&g->leaving, memory_order_relaxed);
+}
+
 // p holds `p->mem` now. (Under the group's lock.)
 static void top_note(BxMemGroup *g, BxProc *p) {
+    if (p->crefs && p->crefs->leaves) return; // it's stopping
     int at = top_place(g, p);
     if (at < 0) at = top_place(g, NULL);
     if (at < 0) {
@@ -3889,31 +3898,38 @@ static void top_note(BxMemGroup *g, BxProc *p) {
 // After a run of p (not running now, and owned by this worker): count what
 // it changed, and stop the group's biggest member if the group is over.
 static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
-    int64_t total = atomic_fetch_add_explicit(&g->total, delta, memory_order_relaxed) + delta;
+    atomic_fetch_add_explicit(&g->total, delta, memory_order_relaxed);
     if (p->mem > PEEK(g->least) || top_place(g, p) >= 0) {
         crefs_of(p); // safe here: p isn't running; a victim needs one
         bx_lock(&g->lock);
         top_note(g, p);
         bx_unlock(&g->lock);
     }
-    if (total <= g->limit || __atomic_load_n(&g->victim, __ATOMIC_RELAXED)) return;
+    if (group_stays(g) <= g->limit) return;
     dead_finish_group(g);
-    if (atomic_load(&g->total) <= g->limit) return;
+    if (group_stays(g) <= g->limit) return;
     crefs_of(p);
     bx_lock(&g->lock);
-    if (!g->victim && atomic_load(&g->total) > g->limit) {
-        int most = -1;
-        for (int i = 0; i < GROUP_TOPS; i++)
-            if (g->tops[i] && (most < 0 || g->mems[i] > g->mems[most])) most = i;
-        BxProc *v = most >= 0 ? g->tops[most] : p;
+    int most = -1;
+    for (int i = 0; i < GROUP_TOPS; i++)
+        if (g->tops[i] && (most < 0 || g->mems[i] > g->mems[most])) most = i;
+    BxProc *v = most >= 0 ? g->tops[most] : p;
+    if (group_stays(g) > g->limit && !v->crefs->leaves) {
+        int64_t its = most >= 0 ? g->mems[most] : v->mem;
         char lim[40], held[40], m[200];
         size_text(lim, sizeof lim, g->limit);
-        approx_text(held, sizeof held, most >= 0 ? g->mems[most] : v->mem);
+        approx_text(held, sizeof held, its);
         int n = snprintf(m, sizeof m, "its group went over %s, the memory limit its processes share, and it held the most (%s)",
                          lim, held);
         BxStr *why = bx_str_from(m, n);
         bx_own_give(why);
-        SET(g->victim, v);
+        // It counts as leaving from here on, also when something else stops it already.
+        v->crefs->leaves = its > 0 ? its : 1;
+        atomic_fetch_add(&g->leaving, v->crefs->leaves);
+        if (most >= 0) {
+            SET(g->tops[most], (BxProc *)NULL);
+            SET(g->least, (int64_t)0);
+        }
         bx_lock(&stop_lock);
         // Why, before asking: it may stop on another thread at once.
         int asked = !atomic_load(&v->crefs->stop);
@@ -3921,7 +3937,6 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
             v->crefs->mem_over = 2;
             asked = stop_locked(v, why);
         }
-        if (!asked) SET(g->victim, (BxProc *)NULL); // already stopping: wait for the next run
         bx_unlock(&stop_lock);
         if (!asked) bx_release(why);
     }
@@ -3929,14 +3944,13 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
 }
 
 // How much a run of p may take before the allocator calls bx_mem_over: its
-// own room, and its group's (unless the group already has a process being
-// stopped for it, which frees the room soon).
+// own room, and its group's.
 static int64_t run_budget(BxProc *p) {
     int64_t own = mem_limit_of(p);
     int64_t b = own ? own - p->mem : INT64_MAX;
     BxMemGroup *g = group_of(p);
-    if (g && !__atomic_load_n(&g->victim, __ATOMIC_RELAXED)) {
-        int64_t room = g->limit - atomic_load_explicit(&g->total, memory_order_relaxed);
+    if (g) {
+        int64_t room = g->limit - group_stays(g);
         if (room < b) b = room;
     }
     return b;
@@ -3966,7 +3980,10 @@ static void group_leave(BxProc *p) {
         SET(g->tops[at], (BxProc *)NULL);
         SET(g->least, (int64_t)0);
     }
-    if (g->victim == p) SET(g->victim, (BxProc *)NULL);
+    if (p->crefs && p->crefs->leaves) {
+        atomic_fetch_sub(&g->leaving, p->crefs->leaves);
+        p->crefs->leaves = 0;
+    }
     bx_unlock(&g->lock);
     if (p->crefs && p->crefs->group) {
         p->crefs->group = NULL;

@@ -1,0 +1,54 @@
+// native
+// Processes that share a memory limit, and one of them is being stopped for it: until it
+// had ended, the others had no limit at all. One took 134 MB in a group of 20 MB.
+import process
+import shared
+import time
+
+fn fill(mb: Int, most: shared.Number) -> List[String] {
+  var all: List[String] = []
+  for _ in 0..mb * 10 {
+    all.push("m".repeat(104_857))
+    if process.memory() > most.get() {
+      let _ = most.set(process.memory())
+    }
+  }
+  all
+}
+
+fn waits(most: shared.Number) {
+  let held = fill(12, most)
+  time.sleep(2_000)
+  if held.len() == 0 {
+    print("never")
+  }
+}
+
+fn grows(most: shared.Number) {
+  time.sleep(300)
+  if fill(150, most).len() == 0 {
+    print("never")
+  }
+}
+
+fn group() {
+  process.share_memory("20 MB")
+  let first = shared.number(0)
+  let second = shared.number(0)
+  let p = spawn waits(first)
+  let q = spawn grows(second)
+  let stopped = match q.wait() {
+    Stopped(_) -> true
+    _ -> false
+  }
+  let _ = p.wait()
+  // The other's 12 MB leave while it grows: it may have all 20 then, and a little.
+  print("stopped: {stopped}, never much over the limit: {second.get() < 26 * 1_048_576}")
+}
+
+fn main() {
+  for _ in 0..3 {
+    let p = spawn group()
+    let _ = p.wait()
+  }
+}
