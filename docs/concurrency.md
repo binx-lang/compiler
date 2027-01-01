@@ -16,7 +16,7 @@ fn main() {
 ```
 
 - `spawn f(args)` starts `f(args)` as a new process and continues at once.
-- Any named function can be spawned, yours or a library's, but not a built-in like `print`, or a function kept in a variable.
+- Any named function can be spawned, yours or a library's, or a function kept in a variable, but not a built-in like `print`.
 - The program ends when `main` returns. Other processes still running at that point stop with it. To wait for them, have them report on a channel (below).
 
 ## Channels

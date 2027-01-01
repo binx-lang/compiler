@@ -18,6 +18,18 @@ Found by a hunt with programs that run for long. Each has a test that failed bef
 - **`http.sink`** removes its unfinished `.part` when the process is stopped, too.
 - **`put_for(key, value, 0)`** of a shared table is a value with no time left. It was kept for ever.
 
+### Repaired: code that the compiler should refuse
+
+Found by a hunt with programs that are wrong on purpose. Each has a test that failed before.
+
+- **Text from another process is never SQL or HTML** ([docs](docs/attributes.md)). `for name in names`, with a channel, wasn't counted as text from outside, as `receive()` is; nor was text given to a `var fn` through an interface. Both could bring a visitor's text into the SQL.
+- **`self` is only the value a method is called on.** A variable, a parameter or a loop could take the name, and a `return` in a `var fn` then gave that one to the caller.
+- **Private stays private**: a constant or a field's default could give another file's private field a value, and a `match` could name a private enum's case.
+- **One name, one meaning**: a constant can't have the name of a case in the same file, nor a listed import the name of a case or of a type parameter (`type Pair[T]` after `import shapes.{T}`).
+- **Two interfaces that bring the same function** need the type to say which one it is. The answer depended on how the value was held.
+- **Plain errors where the compiler stopped or never ended**: a `var fn` called on a constant, a zero byte in SQL, and a generic function that needs ever longer function types.
+- **`let FEE = 100 * 0.15`** at the top of a file is a Float, as it is inside a function.
+
 ### Repaired: a first day with BinX
 
 What a newcomer's first hours ran into.

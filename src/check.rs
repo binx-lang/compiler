@@ -3763,6 +3763,26 @@ impl Checker {
             )
             .help(format!("call it on a line of its own: `{call}(...)`")));
         }
+        // `tea.add_twice()`, with its body in an interface: `tea` was put in the
+        // interface for the call (interfaces.rs), and it's that one that changes.
+        if let ExprKind::Call { name, args, .. } = &recv.kind {
+            if let (true, Some(Type::Enum(eid)), [on]) =
+                (name.contains('#'), self.types.get(recv.id), &args[..])
+            {
+                let of = bare(&self.enums[*eid].name);
+                return Err(Diag::new(
+                    format!(
+                        "`{}` has its body in `{of}`, so it changes only a variable of the type `{of}`",
+                        m.name
+                    ),
+                    e.span,
+                )
+                .help(format!(
+                    "say the type where the variable is declared: `var {}: {of} = ...`",
+                    short_text(&on.value).unwrap_or_else(|| "it".into())
+                )));
+            }
+        }
         let place = crate::ast::as_place(recv);
         let Some(place) = place else {
             return Err(Diag::new(
@@ -3807,7 +3827,37 @@ impl Checker {
                     place.root
                 )));
             }
-            None => {}
+            None if self
+                .consts
+                .contains(&(self.module.clone(), place.root.to_string())) =>
+            {
+                return Err(Diag::new(
+                    format!(
+                        "`{}` changes `{}`, which is a constant, and constants never change",
+                        m.name, place.root
+                    ),
+                    recv.span,
+                )
+                .help(format!(
+                    "change a copy: `var copy = {}`, then `copy.{}(...)`",
+                    place.root, m.name
+                )));
+            }
+            // A constant of another file, the case of an enum...
+            None => {
+                return Err(Diag::new(
+                    format!(
+                        "`{}` changes the value it's called on, so it needs a variable",
+                        m.name
+                    ),
+                    recv.span,
+                )
+                .help(format!(
+                    "change a copy: `var copy = {}`, then `copy.{}(...)`",
+                    short_text(recv).unwrap_or_else(|| "...".into()),
+                    m.name
+                )));
+            }
         }
         if m.answers {
             self.last_changed = Some(self.types[recv.id].clone());
@@ -4070,7 +4120,8 @@ impl Checker {
     }
 
     fn wanted(&self, of: &str, given: &[Type], name: &str, span: Span) -> R<Wanted> {
-        if name.matches('[').count() > generics::DEEPEST {
+        // (`fn(T) -> Int` has no brackets, and doubles each time.)
+        if name.matches('[').count() + name.matches("fn(").count() > generics::DEEPEST {
             let bare = bare(of);
             return Err(Diag::new(
                 format!("`{bare}` would need copies for ever longer types, without end"),
@@ -4797,6 +4848,8 @@ impl Checker {
     /// have those the interface needs, as the interface writes them.
     fn implementers(&self, prog: &Program) -> R<Vec<Case>> {
         let mut all = Vec::new();
+        // The functions that come with their body, and from which interface.
+        let mut brought: HashMap<(Type, String), usize> = HashMap::new();
         for (ty, eid, span) in &self.implements {
             // A `T: Cache` that nothing else is known about (generics.rs).
             let shown = self.tn(ty);
@@ -4828,6 +4881,21 @@ impl Checker {
                             *span,
                         )
                         .help(format!("add it: `{written} {{ ... }}`")));
+                    }
+                    let first = brought.insert((ty.clone(), m.name.clone()), *eid);
+                    if let Some(first) = first.filter(|first| first != eid) {
+                        return Err(Diag::new(
+                            format!(
+                                "{shown} gets `{}` from both `{}` and `{}`",
+                                m.name,
+                                bare(&self.enums[first].name),
+                                of
+                            ),
+                            *span,
+                        )
+                        .help(format!(
+                            "say which one it is, with a function of its own: `{written} {{ ... }}`"
+                        )));
                     }
                     continue;
                 };
@@ -5223,7 +5291,10 @@ impl Checker {
         let sig = &self.sigs[&qualify(&f.module, &f.name)];
         self.ret = sig.ret.clone();
         self.fn_name = f.shown();
-        self.made = f.method.is_none() && f.name.contains('$');
+        // A constant's value and a field's default are somebody's own code,
+        // though a hidden function holds them.
+        let written = crate::consts::is_hidden(&f.name) || crate::defaults::is_hidden(&f.name);
+        self.made = f.method.is_none() && f.name.contains('$') && !written;
         self.method_owner = self.owner_of(&qualify(&f.module, &f.name));
         let params: Vec<String> = f
             .params
@@ -5897,7 +5968,14 @@ impl Checker {
                         self.stmt_expr = Some(value.id);
                     }
                 }
-                let place = as_place(target).expect("parser only builds assignments to places");
+                // (`Self.size = 3` in a mark: a value by now.)
+                let Some(place) = as_place(target) else {
+                    return Err(Diag::new(
+                        "this is a fixed value, so it can't change",
+                        target.span,
+                    )
+                    .help("change a variable: `var copy = ...`, then `copy = ...`"));
+                };
                 if self.captured(place.root) {
                     return Err(self.captured_change(place.root, place.root_span));
                 }
@@ -5910,6 +5988,18 @@ impl Checker {
                         .help(format!("for a value that changes, use a variable inside the function: `var count = {}`", place.root)));
                 }
                 match self.lookup_quiet(place.root) {
+                    None if !place.steps.is_empty() && self.imports_module(place.root) => {
+                        return Err(Diag::new(
+                            format!(
+                                "this belongs to `{}`, and constants never change",
+                                place.root
+                            ),
+                            target.span,
+                        )
+                        .help(
+                            "for a value that changes, copy it to a variable: `var count = ...`",
+                        ));
+                    }
                     None => {
                         return Err(Diag::new(
                             format!("`{}` is not declared", place.root),
@@ -9119,7 +9209,7 @@ impl Checker {
         let mut text = String::new();
         let mut holes = Vec::new();
         match &sql.value.kind {
-            ExprKind::Str(s) => text.push_str(s),
+            ExprKind::Str(s) => text.push_str(&s.replace(crate::sql::HOLE, " ")),
             ExprKind::Interp(parts) if self.valued.contains_key(&e.id) => {
                 for p in parts {
                     match p {
@@ -9475,12 +9565,24 @@ impl Checker {
         let sql = &args[mark.sql].value;
         let mut text = String::new();
         let mut given: Vec<&Expr> = Vec::new();
+        // A zero byte marks the values here, and ends the SQL for a database.
+        let written = match &sql.kind {
+            ExprKind::Str(s) => s.contains(crate::sql::HOLE),
+            ExprKind::Interp(parts) => parts
+                .iter()
+                .any(|p| matches!(p, InterpPart::Lit(s) if s.contains(crate::sql::HOLE))),
+            _ => false,
+        };
+        if written {
+            return Err(Diag::new("SQL can't have a zero byte in it", sql.span)
+                .help("give the text apart from the SQL, as a value: `where name = {name}`"));
+        }
         match &sql.kind {
             ExprKind::Str(s) => text.push_str(s),
             ExprKind::Interp(parts) => {
                 for p in parts {
                     match p {
-                        InterpPart::Lit(s) => text.push_str(&s.replace(crate::sql::HOLE, " ")),
+                        InterpPart::Lit(s) => text.push_str(s),
                         InterpPart::Expr(x) => {
                             text.push(crate::sql::HOLE);
                             given.push(x);
@@ -10126,6 +10228,15 @@ impl Checker {
             .help(format!("call it: `.{name}(value)`")));
         }
         let (params, ret) = (sig.params[1..].to_vec(), sig.ret.clone());
+        // One with its body in an interface: the value goes in it, as in a call.
+        if let (Type::Enum(eid), ExprKind::Field { base: on, .. }) =
+            (sig.params[0].clone(), &e.kind)
+        {
+            if self.has_interface(base, eid) {
+                self.put_in(on, base, eid, Inside::Nothing);
+            }
+        }
+        let sig = &self.sigs[&key];
         // So that owntext.rs sees a function with a parameter that is code.
         self.fnrefs[e.id] = Some(sig.sym.clone());
         self.adapted.insert(
@@ -11015,6 +11126,10 @@ impl Checker {
             }
             if let (Pattern::Case(name, binds), Type::Enum(eid)) = (pat, &st) {
                 let sid = self.case_of(*eid, name, arm.pat_span)?;
+                if !self.made {
+                    let key = qualify(&self.enums[*eid].module, name);
+                    self.may_name(&key, name, arm.pat_span)?;
+                }
                 let fields = self.structs[sid].fields.clone();
                 if !binds.is_empty() && binds.len() != fields.len() {
                     let list: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();

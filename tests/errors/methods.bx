@@ -502,3 +502,126 @@ let START = Time(0)
 fn main() {
   print(START.iso())
 }
+
+// case: `self` can't be the name of something else
+type P {
+  n: Int
+  s: String
+  var fn f(self, others: List[P]) {
+    for self in others {
+      if self.n == 5 {
+        return
+      }
+    }
+    self.n = 0
+  }
+}
+fn main() {
+  var p = P(1, "a")
+  p.f([P(5, "five")])
+  print(p.n, p.s)
+}
+
+// case: `self` can't be the name of something else
+fn main() {
+  let self = 3
+  print(self)
+}
+
+// case: `self` can't be the name of something else
+let self = 3
+
+fn main() {
+}
+
+// case: `self` can't be the name of something else
+fn self() {
+}
+
+fn main() {
+}
+
+// case: `self` can't be the name of something else
+fn twice(self: Int) -> Int {
+  self * 2
+}
+
+fn main() {
+  print(twice(2))
+}
+
+// case: `self` can't be the name of something else
+fn main() {
+  let twice = fn(self: Int) => self * 2
+  print(twice(2))
+}
+
+// case: `self` can't be the name of something else
+fn main() {
+  for i, self in [1, 2] {
+    print(i, self)
+  }
+}
+
+// case: `self` can't be the name of something else
+fn main() {
+  let n: Int? = 3
+  match n {
+    some(self) -> print(self)
+    none -> print(0)
+  }
+}
+
+// case: `self` can't be the name of something else
+enum Shape {
+  Circle(r: Int)
+  Dot
+}
+
+fn main() {
+  match Circle(2) {
+    Circle(self) -> print(self)
+    Dot -> print(0)
+  }
+}
+
+// case: `two` changes `COUNT`, which is a constant, and constants never change
+let COUNT = [1]
+
+extend List[Int] {
+  var fn two(self) {
+    self.push(2)
+  }
+}
+
+fn main() {
+  COUNT.two()
+}
+
+// case: `up` changes `Q`, which is a constant, and constants never change
+type P {
+  n: Int
+  var fn up(self) {
+    self.n += 1
+  }
+}
+let Q = P(1)
+fn main() {
+  Q.up()
+  print(Q.n)
+}
+
+// case: `flip` changes the value it's called on, so it needs a variable
+enum E {
+  A
+  B
+  var fn flip(self) {
+    self = match self {
+      A -> B
+      B -> A
+    }
+  }
+}
+fn main() {
+  A.flip()
+}

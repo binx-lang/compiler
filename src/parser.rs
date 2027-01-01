@@ -288,6 +288,18 @@ impl Parser {
         }
     }
 
+    /// A name that this line declares. `self` always means the value a method
+    /// is called on: another one would take its place, and a `var fn` would
+    /// give that one back.
+    fn new_name(&mut self, ctx: &str) -> R<(String, Span)> {
+        let (name, span) = self.ident(ctx)?;
+        if name == "self" {
+            return Err(Diag::new("`self` can't be the name of something else", span)
+                .help("`self` is the value a method is called on: pick another name, like `other` or `item`"));
+        }
+        Ok((name, span))
+    }
+
     /// The name of a field or a method being declared: a keyword is fine
     /// when `next` follows it (`type: String`, `fn match(self)`), as it's
     /// only ever used after a dot or as a label.
@@ -1777,7 +1789,7 @@ impl Parser {
     /// `let NAME = value` outside functions.
     fn const_decl(&mut self) -> R<ConstDecl> {
         self.expect(Tok::Let, "")?;
-        let (name, span) = self.ident("for the constant")?;
+        let (name, span) = self.new_name("for the constant")?;
         let ty = if self.eat(&Tok::Colon) {
             Some(self.type_expr()?)
         } else {
@@ -2180,12 +2192,12 @@ impl Parser {
     /// `fn name(params) -> Ret`, without a body.
     fn func_sig(&mut self, is_extern: bool) -> R<Func> {
         self.expect(Tok::Fn, "")?;
-        let (name, name_span) = self.ident("for the function")?;
+        let (name, name_span) = self.new_name("for the function")?;
         let generics = self.type_params(&name)?;
         self.expect(Tok::LParen, "after the function name")?;
         let mut params = Vec::new();
         while !self.at(&Tok::RParen) {
-            let (pname, pspan) = self.ident("for the parameter")?;
+            let (pname, pspan) = self.new_name("for the parameter")?;
             self.type_colon("parameter", &pname)?;
             let ty = self.type_expr()?;
             params.push(Param {
@@ -2333,7 +2345,7 @@ impl Parser {
     /// so the engines see nothing new. `for key, value in map` begins the same
     /// way, and lists.rs writes it as two lists once the types are known.
     fn numbered(&mut self, first: String, first_span: Span, start: Span) -> R<Stmt> {
-        let (second, second_span) = self.ident("for the item, after its number")?;
+        let (second, second_span) = self.new_name("for the item, after its number")?;
         if self.at(&Tok::Comma) {
             return Err(Diag::new("a loop has one or two names", self.span())
                 .help("`for x in list`, `for i, x in list` or `for key, value in map`"));
@@ -2409,7 +2421,7 @@ impl Parser {
         let kind = match self.peek().clone() {
             Tok::Let | Tok::Var => {
                 let mutable = self.advance().tok == Tok::Var;
-                let (mut name, name_span) = self.ident("for the variable")?;
+                let (mut name, name_span) = self.new_name("for the variable")?;
                 // `let _ = x` only ignores a value: each one gets a hidden
                 // name of its own, so a block can have several.
                 if name == "_" {
@@ -2438,7 +2450,7 @@ impl Parser {
             }
             Tok::For => {
                 self.advance();
-                let (var, var_span) = self.ident("for the loop variable")?;
+                let (var, var_span) = self.new_name("for the loop variable")?;
                 if self.eat(&Tok::Comma) {
                     return self.numbered(var, var_span, start);
                 }
@@ -3293,7 +3305,7 @@ impl Parser {
         self.expect(Tok::LParen, "after `fn` in a closure")?;
         let mut params = Vec::new();
         while !self.at(&Tok::RParen) {
-            let (name, span) = self.ident("for the parameter")?;
+            let (name, span) = self.new_name("for the parameter")?;
             let ty = if self.eat(&Tok::Colon) {
                 Some(self.type_expr()?)
             } else if matches!(self.peek(), Tok::Ident(_)) {
@@ -3900,10 +3912,7 @@ impl Parser {
                     _ => None,
                 };
                 let name = match name {
-                    Some(n) if n != "some" => {
-                        self.advance();
-                        n
-                    }
+                    Some(n) if n != "some" => self.new_name("for the value")?.0,
                     _ => {
                         let at = self.span();
                         if matches!(self.peek(), Tok::None) || name.is_some() {
@@ -3934,7 +3943,7 @@ impl Parser {
                         binds.push("_".to_string());
                     }
                     while !self.at(&Tok::RParen) {
-                        let (b, _) = self.ident("to bind the case's field (or `_` to skip it)")?;
+                        let (b, _) = self.new_name("to bind the case's field (or `_` to skip it)")?;
                         binds.push(b);
                         if !self.eat(&Tok::Comma) {
                             break;

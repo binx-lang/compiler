@@ -2312,7 +2312,7 @@ fn main() {
 }
 ```
 
-- `spawn f(args)` starts `f` as a new lightweight process and continues at once. Any named function or method can be spawned, yours or a library's (`spawn time.sleep(200)`), but not a built-in like `print`, or a function kept in a variable.
+- `spawn f(args)` starts `f` as a new lightweight process and continues at once. Any named function or method can be spawned, yours or a library's (`spawn time.sleep(200)`), or a function kept in a variable, but not a built-in like `print`.
 - Used as a value, `let p = spawn f(args)` gives a `Process`: with `import process`, `p.wait()` says whether it finished, crashed or was stopped, `p.stop()` stops it, `process.link(p)` ties two processes together, and `process.supervise([...])` restarts processes that crash or go over a memory limit. See the [concurrency guide](concurrency.md#knowing-when-a-process-ends-and-why).
 - The arguments are copied into the new process, so processes never share data.
 - `ch.send(x)` doesn't wait on a plain `channel()`, which has no fixed capacity. A channel with a size, `channel(1000)`, makes a sender wait while it's full (see [channels with a size](concurrency.md#channels-with-a-size-a-slow-reader-slows-the-writer)).

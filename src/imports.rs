@@ -571,6 +571,28 @@ pub fn named(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
             if declared(prog, &global, name).is_none() {
                 return Err(not_in(prog, &global, written, name, *span));
             }
+            let case = |t: &&crate::ast::TypeDecl| {
+                t.module == module && t.cases.iter().flatten().any(|c| c.name == *name)
+            };
+            if let Some(t) = prog.types.iter().find(case) {
+                return Err(Diag::new(
+                    format!("`{name}` is both imported from `{written}` and a case of `{}`", t.name),
+                    *span,
+                )
+                .help(format!("each name means one thing in a file: remove `{name}` from the braces and write `{written}.{name}`, or rename yours")));
+            }
+            // `type Pair[T]`, after `import shapes.{T}`.
+            let of_types = prog.types.iter().filter(|t| t.module == module);
+            let of_types = of_types.flat_map(|t| &t.generics);
+            let of_fns = prog.funcs.iter().filter(|f| f.module == module);
+            let of_fns = of_fns.flat_map(|f| &f.generics);
+            if let Some(p) = of_types.chain(of_fns).find(|p| p.name == *name) {
+                return Err(Diag::new(
+                    format!("`{name}` is imported from `{written}` in this file"),
+                    p.span,
+                )
+                .help(format!("each name means one thing in a file: give this type another letter, or remove `{name}` from the braces and write `{written}.{name}`")));
+            }
             // Once it's known to be in the module, so the advice holds. A
             // function may have its own file's name: `mailgun(...)` is the
             // function, and `mailgun.` the file.

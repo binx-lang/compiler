@@ -1,0 +1,38 @@
+// `order.twice` without its parentheses, when `twice` has its body in an
+// interface: the value goes in the interface first. The interpreter stopped.
+
+interface Priced {
+  fn price(self) -> Int
+
+  fn twice(self) -> Int {
+    self.price() * 2
+  }
+}
+
+type Coffee implements Priced {
+  cents: Int
+
+  fn price(self) -> Int {
+    self.cents
+  }
+}
+
+enum Size implements Priced {
+  Small
+  Large(extra: Int)
+
+  fn price(self) -> Int {
+    match self {
+      Small -> 300
+      Large(extra) -> 300 + extra
+    }
+  }
+}
+
+fn main() {
+  let one = Coffee(525).twice
+  let two = Large(50).twice
+  let three: Priced = Small
+  let four = three.twice
+  print(one(), " ", two(), " ", four())
+}

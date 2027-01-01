@@ -1,0 +1,11 @@
+// A constant's type comes from the whole calculation: `100 * 0.15` is a
+// Float, as it is inside a function.
+
+let FEE = 100 * 0.15
+let SUM = 1 + 2 * 1.5
+let RATES = [1, 2.5, 3]
+let CENTS = 2 + 3
+
+fn main() {
+  print(FEE, " ", SUM, " ", RATES[0] + RATES[1], " ", CENTS)
+}

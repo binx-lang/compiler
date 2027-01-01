@@ -387,3 +387,47 @@ type Shelf {
 fn main() {
   print(Shelf().box.items.len())
 }
+
+// case: Order gets `label` from both `Priced` and `Shown`
+interface Shown {
+  fn label(self) -> String {
+    "shown"
+  }
+}
+interface Priced {
+  fn label(self) -> String {
+    "priced"
+  }
+}
+type Order implements Priced, Shown {
+  id: Int
+}
+fn by_type[T: Shown](x: T) -> String {
+  x.label()
+}
+fn by_value(x: Shown) -> String {
+  x.label()
+}
+fn main() {
+  let o = Order(1)
+  print(by_type(o), " ", by_value(o), " ", o.label())
+}
+
+// case: `up` has its body in `I`, so it changes only a variable of the type `I`
+interface I {
+  var fn up(self) {
+    self.add(1)
+  }
+  var fn add(self, n: Int)
+}
+type A implements I {
+  n: Int
+  var fn add(self, n: Int) {
+    self.n += n
+  }
+}
+fn main() {
+  var a = A(0)
+  a.up()
+  print(a.n)
+}

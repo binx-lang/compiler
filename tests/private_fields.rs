@@ -158,6 +158,20 @@ fn other_files_are_refused() {
         let said = err(&binx(&d, &["check", "main.bx"]));
         assert!(said.contains(want), "for {code}:\n{said}");
     }
+    // A constant, and a field's default, are this file's own code too.
+    for src in [
+        "import bank\n\nlet A = bank.Account(\"Bia\", cents: 5)\n\nfn main() {\n  print(A.balance())\n}\n",
+        "import bank\n\ntype Safe {\n  a: bank.Account = bank.Account(\"Bia\", 5)\n}\n\nfn main() {\n  print(Safe().a.balance())\n}\n",
+    ] {
+        fs::write(d.join("main.bx"), src).unwrap();
+        let said = err(&binx(&d, &["check", "main.bx"]));
+        assert!(said.contains(closed), "for {src}:\n{said}");
+    }
+    // Without the private field, both are fine.
+    let src = "import bank\n\nlet A = bank.Account(\"Bia\")\n\ntype Safe {\n  a: bank.Account = bank.Account(\"Caio\")\n}\n\nfn main() {\n  print(A.balance(), Safe().a.owner)\n}\n";
+    fs::write(d.join("main.bx"), src).unwrap();
+    let o = binx(&d, &["run", "main.bx"]);
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "0Caio\n", "{}", err(&o));
     // The names it lists are those this file can use.
     let src = "import bank\n\nfn main() {\n  print(bank.open(\"Ana\").money)\n  print(bank.key().bit)\n  let _ = bank.Account(name: \"x\")\n}\n";
     for (line, want) in [
