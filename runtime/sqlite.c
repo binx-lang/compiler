@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "sqlite3.h"
 
@@ -97,6 +98,7 @@ typedef struct Obj {
     int64_t reads;
     Waiter *waiters;
     int nwaiters;
+    _Atomic int entering; // threads that wait for the mutex (see take)
 } Obj;
 
 static _Atomic int64_t transactions; // open now, on all the connections
@@ -168,15 +170,32 @@ static void forget_statements(Obj *o, int64_t most) {
     }
 }
 
+// Takes the connection's mutex.
+static void take(Obj *o) {
+    sqlite3_mutex *m = sqlite3_db_mutex(o->db);
+    if (sqlite3_mutex_try(m) == SQLITE_OK) return;
+    atomic_fetch_add(&o->entering, 1);
+    sqlite3_mutex_enter(m);
+    atomic_fetch_sub(&o->entering, 1);
+}
+
+static void leave(Obj *o) { sqlite3_mutex_leave(sqlite3_db_mutex(o->db)); }
+
+// Before the next block of rows: lets those go first who wait for the mutex already. They
+// only look, and then wait parked (half_read). Who lets a lock go and takes it again at
+// once nearly always gets it, and their threads stood still until the last block.
+static void let_look(Obj *o) {
+    for (int i = 0; i < 50 && atomic_load(&o->entering); i++) usleep(20);
+}
+
 // Leaves a statement nobody uses any more with its connection, in the place
 // of the one unused for longest when there's no room. 0: it isn't kept.
 static int keep_statement(Obj *s) {
     Obj *o = s->owner;
     if (!s->sql) return 0;
-    sqlite3_mutex *m = sqlite3_db_mutex(o->db);
-    sqlite3_mutex_enter(m);
+    take(o);
     if (o->keep == 0) {
-        sqlite3_mutex_leave(m);
+        leave(o);
         return 0;
     }
     if (!o->kept) {
@@ -199,7 +218,7 @@ static int keep_statement(Obj *s) {
         free(o->kept[at].sql);
     }
     o->kept[at] = (Kept){s->stmt, s->sql, s->sql_len, s->more, ++o->runs};
-    sqlite3_mutex_leave(m);
+    leave(o);
     return 1;
 }
 
@@ -207,11 +226,10 @@ static void obj_put(Obj *o) {
     if (--o->refs > 0) return;
     if (o->kind == 2) {
         if (!keep_statement(o)) {
-            sqlite3_mutex *m = sqlite3_db_mutex(o->owner->db);
-            sqlite3_mutex_enter(m);
+            take(o->owner);
             sqlite3_finalize(o->stmt);
             let_in(o->owner, o);
-            sqlite3_mutex_leave(m);
+            leave(o->owner);
             free(o->sql);
         }
         obj_put(o->owner);
@@ -438,10 +456,10 @@ static int64_t half_read(Obj *o, int free) {
 // Takes the connection's mutex. 0: another process, whose rows are half read, is making
 // the next of them, so nothing can run yet. Waiting here would keep the thread.
 static int go_in(Obj *o) {
-    sqlite3_mutex *m = sqlite3_db_mutex(o->db);
     uint64_t who = atomic_load_explicit(&o->reading, memory_order_relaxed);
-    if (who && who != bx_proc_now_serial() + 1) return sqlite3_mutex_try(m) == SQLITE_OK;
-    sqlite3_mutex_enter(m);
+    if (who == bx_proc_now_serial() + 1) let_look(o);
+    else if (who) return sqlite3_mutex_try(sqlite3_db_mutex(o->db)) == SQLITE_OK;
+    take(o);
     return 1;
 }
 
@@ -766,7 +784,7 @@ int64_t bx_sqlite_exec(int64_t h, const BxStr *sql, int64_t from, int64_t tx, in
     o->deadline = 0;
     if (rc && !wait) keep_why(o);
     if (rc && o->timed_out) wait |= LATE;
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     free(p);
     obj_put(o);
     return rc || wait ? rc | wait : -1 - changed;
@@ -799,12 +817,11 @@ void bx_sqlite_interrupt(int64_t h) {
 
 // Ready to run from its beginning, its values cleared.
 static void start_again(Obj *s) {
-    sqlite3_mutex *m = sqlite3_db_mutex(s->owner->db);
-    sqlite3_mutex_enter(m);
+    take(s->owner);
     sqlite3_reset(s->stmt);
     sqlite3_clear_bindings(s->stmt);
     let_in(s->owner, s);
-    sqlite3_mutex_leave(m);
+    leave(s->owner);
 }
 
 /*
@@ -846,10 +863,10 @@ static void statements_of(uint64_t serial, int well) {
 
 // Undoes what's open, whoever began it. 0: SQLite couldn't.
 static int undo(Obj *o) {
-    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+    take(o);
     int rc = sqlite3_get_autocommit(o->db) ? SQLITE_OK : sqlite3_exec(o->db, "rollback", NULL, NULL, NULL);
     settle(o, NULL);
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     return rc == SQLITE_OK;
 }
 
@@ -931,7 +948,7 @@ int64_t bx_sqlite_backup(int64_t from, int64_t to, int64_t tx) {
     // (It would copy what isn't saved yet.)
     int64_t no = in ? not_my_turn(a, tx, NULL) : WAIT | HALF_READ | SQLITE_BUSY;
     if (no) {
-        if (in) sqlite3_mutex_leave(sqlite3_db_mutex(a->db));
+        if (in) leave(a);
         obj_put(b);
         obj_put(a);
         return no;
@@ -946,7 +963,7 @@ int64_t bx_sqlite_backup(int64_t from, int64_t to, int64_t tx) {
         int done = sqlite3_backup_finish(bk);
         if (rc == SQLITE_OK) rc = done;
     }
-    sqlite3_mutex_leave(sqlite3_db_mutex(a->db));
+    leave(a);
     if (rc) keep_why(b);
     obj_put(b);
     obj_put(a);
@@ -964,17 +981,17 @@ void *bx_sqlite_version(void) {
 void bx_sqlite_keep(int64_t h, int64_t most) {
     Obj *o = obj_get(h, 1, USE);
     if (!o) return;
-    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+    take(o);
     forget_statements(o, 0);
     o->keep = most;
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     obj_put(o);
 }
 
 // Takes the statement kept for `sql`, if there's one, into `s`.
 static int take_kept(Obj *o, Obj *s, const BxStr *sql) {
     int found = 0;
-    sqlite3_mutex_enter(sqlite3_db_mutex(o->db));
+    take(o);
     for (int64_t i = 0; i < o->kept_count; i++) {
         Kept *k = &o->kept[i];
         if (k->len != sql->len || !bx_same(k->sql, sql->data, sql->len)) continue;
@@ -986,7 +1003,7 @@ static int take_kept(Obj *o, Obj *s, const BxStr *sql) {
         found = 1;
         break;
     }
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     return found;
 }
 
@@ -1024,7 +1041,7 @@ int64_t bx_sqlite_prepare(int64_t h, const BxStr *sql, int64_t tx) {
             s->sql_len = sql->len;
         }
     }
-    sqlite3_mutex_leave(sqlite3_db_mutex(o->db));
+    leave(o);
     if (!s->stmt) {
         free(s);
         obj_put(o);
@@ -1110,7 +1127,7 @@ int64_t bx_sqlite_bind(int64_t h, int64_t i, int64_t kind, int64_t n, int64_t f,
     Obj *s = obj_get(h, 2, USE);
     if (!s) return SQLITE_MISUSE;
     int rc;
-    sqlite3_mutex_enter(sqlite3_db_mutex(s->owner->db));
+    take(s->owner);
     switch (kind) {
     case 1: rc = sqlite3_bind_int64(s->stmt, (int)i, n); break;
     case 2: rc = sqlite3_bind_double(s->stmt, (int)i, float_of(f)); break;
@@ -1119,7 +1136,7 @@ int64_t bx_sqlite_bind(int64_t h, int64_t i, int64_t kind, int64_t n, int64_t f,
     default: rc = sqlite3_bind_null(s->stmt, (int)i); break;
     }
     if (rc) keep_why(s->owner);
-    sqlite3_mutex_leave(sqlite3_db_mutex(s->owner->db));
+    leave(s->owner);
     obj_put(s);
     return rc;
 }
@@ -1198,7 +1215,7 @@ void *bx_sqlite_fetch(int64_t h) {
     int fresh = in && !sqlite3_stmt_busy(st), alone = in && before_lock(s->owner);
     int64_t no = !in ? WAIT | HALF_READ | SQLITE_BUSY : fresh ? not_my_turn(s->owner, s->tx, sqlite3_sql(st)) : 0;
     if (no) {
-        if (in) sqlite3_mutex_leave(sqlite3_db_mutex(db));
+        if (in) leave(s->owner);
         obj_put(s);
         memset(own1, 0, HEAD);
         put64(own1, no);
@@ -1295,7 +1312,7 @@ void *bx_sqlite_fetch(int64_t h) {
         let_in(s->owner, s);
         settle(s->owner, sqlite3_sql(st));
     }
-    sqlite3_mutex_leave(sqlite3_db_mutex(db));
+    leave(s->owner);
     obj_put(s);
 
     BxStr *out = bx_str_alloc(head.len + cells.len + texts.len);

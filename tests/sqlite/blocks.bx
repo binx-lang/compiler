@@ -140,10 +140,10 @@ fn main() -> ! {
   }
   print("{sums}")
 
-  // Closed with statements still there.
+  // Closed with a statement still there: it goes too, or the file would stay open.
   let last = db.prepare("select 1 as n")
   db.close()
-  print("{last.fetch([])[0].int("n") ?? 0}")
+  say("closed", released(last))
   last.release()
 
   // A database that stores its text as UTF-16.

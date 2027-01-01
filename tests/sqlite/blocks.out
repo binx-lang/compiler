@@ -30,7 +30,7 @@ Gatineau 1
 2990 10
 released: sqlite: the statement was released
 7200
-1
+closed: sqlite: the statement's connection is closed
 Trois-Rivières Trois-Rivières
 slow: sqlite: the statement took longer than 50 ms, and was stopped
 1

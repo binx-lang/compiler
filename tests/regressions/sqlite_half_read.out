@@ -1,8 +1,10 @@
 told saved: 160000, there: 160000, read and never saved: 0
 beside a time limit, all there: true
 it waits
-after the reader was stopped: row 1
-after one that ended at its memory limit: row 2
-prepared: 20000
+after the reader was stopped: saved
+after one that ended at its memory limit: saved
+prepared: it waits
+and then: saved, 5 rows
+others go on: true, 50 saved
 for a reader that never ends: Unavailable
 all had their turn: true, 100 written

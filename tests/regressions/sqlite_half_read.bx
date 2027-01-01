@@ -112,22 +112,36 @@ fn grows(db: sqlite.Conn) {
 
 fn insert(db: sqlite.Conn, said: Channel[String]) {
   match db.insert("insert into small (n) values (1)") {
-    ok(id) -> said.send("row {id}")
+    ok(_) -> said.send("saved")
     err(Unavailable) -> said.send("Unavailable")
     err(e) -> said.send(e.message)
   }
+}
+
+// What an insert says, and whether it had to wait. (On a busy computer the reader may not
+// have begun: then it's asked again.)
+fn beside(db: sqlite.Conn, said: Channel[String]) -> String {
+  for _ in 0..50 {
+    time.sleep(20)
+    spawn insert(db, said)
+    match said.receive_within(200) {
+      TimedOut -> return "it waits"
+      Message(text) -> if text != "saved" { return text }
+      Closed -> {}
+    }
+  }
+  "it didn't wait"
+}
+
+fn fetch(st: sqlite.Statement, rows: Int) {
+  let _ = st.fetch_with([sqlite.integer(rows)]) catch _ { [] }
 }
 
 fn waits() -> ! {
   let db = shop(20_000)
   let said: Channel[String] = channel()
   let reader = spawn endless(db)
-  time.sleep(100)
-  spawn insert(db, said)
-  match said.receive_within(200) {
-    TimedOut -> print("it waits")
-    _ -> print("it didn't wait")
-  }
+  print(beside(db, said))
   reader.stop()
   print("after the reader was stopped: {said.receive() ?? ""}")
 
@@ -140,15 +154,39 @@ fn waits() -> ! {
   }
   print("after one that ended {went}: {said.receive() ?? ""}")
 
-  // A prepared statement that is stopped halfway runs again.
-  let all = db.prepare("select x from (with recursive c(x) as (select 1 union all select x + 1 from c where x < 20000) select x from c)")
-  print("prepared: {all.fetch([]).len()}")
+  // A prepared statement whose rows were half read begins again for the next one.
+  let some = db.prepare("""
+    with recursive n(i) as (select 1 union all select i + 1 from n where i < ?)
+    select i, (with recursive c(x) as (select i union all select x + 1 from c where x < i + 100) select count(*) from c) from n
+    """)
+  let half = spawn fetch(some, 1_000_000_000)
+  print("prepared: {beside(db, said)}")
+  half.stop()
+  print("and then: {said.receive() ?? ""}, {some.fetch_with([sqlite.integer(5)]).len()} rows")
 
-  let tired = shop(100)
-  let again = spawn endless(tired)
+  // They wait without a thread: more of them than there are cores, and others go on.
+  let many = shop(20_000)
+  let long = spawn endless(many)
   time.sleep(50)
-  spawn insert(tired, said)
-  print("for a reader that never ends: {said.receive() ?? ""}")
+  for _ in 0..50 {
+    spawn insert(many, said)
+  }
+  let began = time.now_ms()
+  var naps = 0
+  while time.now_ms() - began < 1_000 {
+    time.sleep(1)
+    naps++
+  }
+  long.stop()
+  var saved = 0
+  for _ in 0..50 {
+    if (said.receive() ?? "") == "saved" { saved++ }
+  }
+  print("others go on: {naps >= 50}, {saved} saved")
+
+  let tired = shop(50)
+  let again = spawn endless(tired)
+  print("for a reader that never ends: {beside(tired, said)}")
   again.stop()
 }
 
