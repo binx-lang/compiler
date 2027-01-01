@@ -23,6 +23,7 @@ Found by sending odd letters through everything, by letting programs run long an
 - **A SQLite column that an old program named in another encoding** stopped the program.
 - **`io.read_key` takes one key at a time**: a byte of an old encoding took the next one or two with it, Ctrl+C too. Alt with é is one key.
 - **A command that is stopped** leaves nothing reading, when another program that it had started still held its outputs.
+- **A process that is stopped in the middle of a SQLite query** ends at once, and gives its connection of the pool back. The query ran on to its own end.
 - **The temporary folder comes back** when the system's cleaner removed it, as it does after some days.
 - **A file over the system's limit on sizes** (`ulimit -f`, `LimitFSIZE`) is a write that fails. It ended the program.
 - **The arrow under a mistake** stands in its place after Chinese, Japanese, Korean, emojis and accents of their own.

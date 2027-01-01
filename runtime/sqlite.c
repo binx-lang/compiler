@@ -195,7 +195,8 @@ static int64_t now_ms(void) {
 }
 
 // Called by SQLite every 1000 steps of a statement: nonzero stops it
-// (SQLITE_INTERRUPT) once the connection's time limit has passed.
+// (SQLITE_INTERRUPT) once the connection's time limit has passed, or when the process that
+// runs it was asked to stop: it kept its connection of a pool until the query's own end.
 static int past_deadline(void *arg) {
     Obj *o = arg;
     int64_t d = o->deadline;
@@ -203,7 +204,7 @@ static int past_deadline(void *arg) {
         o->timed_out = 1;
         return 1;
     }
-    return 0;
+    return bx_stop_asked();
 }
 
 static BxStr *text_of(const char *s) {

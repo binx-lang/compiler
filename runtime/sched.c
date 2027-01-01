@@ -2623,6 +2623,12 @@ static inline void *proc_done(BxProc *p) { return p->crefs ? p->crefs->done : NU
 static inline int stop_asked(const BxProc *p) {
     return p->crefs && atomic_load_explicit(&p->crefs->stop, memory_order_relaxed);
 }
+// Whether the process that runs here was asked to stop. For C that works for long on its
+// behalf (a SQLite query), and would otherwise hear of it only at its end.
+int bx_stop_asked(void) {
+    BxProc *p = bx_current();
+    return p && stop_asked(p);
+}
 // Stops the current process (asked by process.stop): a crash that bx_crash
 // reports quietly, as "stopped".
 static _Noreturn void stop_now(void) {

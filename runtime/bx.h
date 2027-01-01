@@ -614,6 +614,7 @@ static inline void bx_ws_let_go(BxWorker *w) {
     if (atomic_load_explicit(&w->kept, memory_order_relaxed)) bx_ws_send_kept(w);
 }
 BxProc *bx_current(void);
+int bx_stop_asked(void);
 // What a crashed or stopped process held, released by the module that made
 // it: set by fs.c and tls.c when first used, so programs that never use
 // them don't link them in.
