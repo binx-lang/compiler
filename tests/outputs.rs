@@ -352,7 +352,10 @@ fn a_file_in_a_closed_folder() {
         all.contains("1\n") && all.contains("fn main() {\n  print(1)\n}\n"),
         "{all}"
     );
-    assert!(all.ends_with("22\napp\nt.bx\n"), "{all}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).ends_with("22\napp\nt.bx\n"),
+        "{all}"
+    );
 }
 
 /// A file with two names (a hard link) keeps both: the new text took one name, and the
@@ -365,11 +368,9 @@ fn a_file_with_two_names() {
         &d,
         "ln a.bx b.bx && \"$BINX\" fmt a.bx && cmp a.bx b.bx && [ a.bx -ef b.bx ] && cat b.bx",
     );
-    assert!(
-        said(&o).ends_with("fn main() {\n  print(1)\n}\n") && o.status.success(),
-        "{}",
-        said(&o)
-    );
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(text, "fn main() {\n  print(1)\n}\n", "{}", said(&o));
+    assert!(o.status.success());
 }
 
 /// Without a C compiler, or with one that the system stopped for lack of memory: what

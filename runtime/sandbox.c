@@ -46,7 +46,8 @@ extern const char bx_opt_sandbox[];
 // `--sanitize address` looks for memory that's never given back by reading the program
 // from outside, as a debugger does. The sandbox forbids exactly that, and every test
 // failed. The sandbox stays as it is, and that one look is left out.
-const char *__asan_default_options(void) {
+// (Called before the sanitizer is ready, so it can't be checked itself.)
+__attribute__((no_sanitize_address)) const char *__asan_default_options(void) {
     return bx_opt_sandbox[0] ? "detect_leaks=0" : "";
 }
 #endif

@@ -3705,10 +3705,7 @@ fn link(prog: &Compiled, out: &Path) {
                 asm.args(["-c", "-o"]).arg(&obj).arg(&asm_path);
                 match asm.status() {
                     Ok(st) if st.success() => {}
-                    Ok(_) => fail(format!(
-                        "cannot assemble the program (`{} -c` failed)",
-                        cc()
-                    )),
+                    Ok(st) => fail(cc_failed("assembling the program", Some(st), &dir)),
                     Err(e) => fail(cannot_run_cc(&asm, &e)),
                 }
                 c.arg("-Wl,--gc-sections");
