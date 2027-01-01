@@ -1,0 +1,40 @@
+// native
+// Stopped in its very first moment, a supervisor left its children running: it began to
+// listen for its own end before it started the process that stops them. (With several
+// cores: 30 to 150 of these 2,000 were left.)
+import process
+import shared
+import time
+
+fn child() {
+  time.sleep(1_000_000)
+}
+
+fn sup(kids: List[Process], began: shared.Number) {
+  began.set(1)
+  let _ = process.supervise(kids)
+}
+
+fn main() {
+  var all: List[Process] = []
+  for _ in 0..1_000 {
+    let began = shared.number(0)
+    let kids = [spawn child(), spawn child()]
+    let s = spawn sup(kids, began)
+    while began.get() == 0 {
+    }
+    s.stop()
+    all.append(kids)
+  }
+  time.sleep(1_000)
+  var left = 0
+  for k in all {
+    if not k.ended() {
+      left++
+      k.stop()
+    }
+  }
+
+  // (One that was stopped before it called `supervise` had no children yet.)
+  print(left < 6 ? "stopped with their supervisors" : "{left} of {all.len()} were left")
+}

@@ -30,6 +30,7 @@ void bx_fd_quiet(int64_t fd);
 void bx_fd_stop(int64_t fd);
 void bx_fd_kick(int64_t fd);
 int64_t bx_fd_hold(int64_t h);
+void bx_net_close(int64_t h);
 void bx_fd_let(void);
 
 // tests/stop_sockets.rs builds the runtime with this, to make a moment that is
@@ -162,6 +163,19 @@ int64_t bx_os_sig_listen(int64_t mask) {
     }
     pthread_mutex_unlock(&sig_lock);
     return h;
+}
+
+// A signal came to the listener `h`, and nobody holds its channel any more: it's as if
+// it had never listened. When nobody else does, the signal ends the program.
+void bx_os_sig_unheard(int64_t h, int64_t signo) {
+    int bit = sig_bit((int)signo);
+    bx_net_close(h);
+    for (int i = 0; i < atomic_load(&listeners); i++)
+        if ((atomic_load(&listener[i].mask) & bit) && bx_fd_of(atomic_load(&listener[i].reader)) >= 0) return;
+    bx_io_restore();
+    bx_cov_flush();
+    signal((int)signo, SIG_DFL);
+    kill(getpid(), (int)signo);
 }
 
 // The next signal's number from a listener's pipe; -1 when the caller must

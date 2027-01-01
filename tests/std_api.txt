@@ -3,6 +3,7 @@ fn base64.decode(text: String) -> Bytes?
 fn base64.url_encode(data: Bytes) -> String
 fn base64.url_decode(text: String) -> Bytes?
 let command.OUTPUT_LIMIT
+let command.LEFT_BEHIND
 type command.Command
   command.Command.program: String
   command.Command.arguments: List[String]
@@ -967,6 +968,7 @@ type sqlite.Config
   sqlite.Config.synchronous: String
   sqlite.Config.timeout: Int
   sqlite.Config.statement_cache: Int = 100
+  sqlite.Config.tx: Int = 0
 enum sqlite.Link
   sqlite.Link.Direct(h: Int)
   sqlite.Link.Pooled(box: Channel[Ask])
@@ -1010,6 +1012,9 @@ type sqlite.Outcome
   sqlite.Outcome.insert_id: Int
 fn sqlite.open(path: String) -> Conn!
 let sqlite.WAIT
+let sqlite.OTHERS
+let sqlite.GONE
+let sqlite.LATE
 type sqlite.Statement
   sqlite.Statement.conn: Int
   sqlite.Statement.h: Int

@@ -389,6 +389,31 @@ fn fail(msg: impl AsRef<str>) -> ! {
     exit(1);
 }
 
+/// Writes a file of the user's over: whole, or not at all. `fs::write` empties it
+/// first, and when the disk is full that's how it stays. So the new text goes into a
+/// file beside it, which then takes its place.
+fn replace_file(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    // Through a link, to the file it leads to.
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Ok(was) = fs::metadata(&path) else {
+        return fs::write(&path, text);
+    };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let part = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
+    let done = fs::write(&part, text)
+        .and_then(|()| fs::set_permissions(&part, was.permissions()))
+        .and_then(|()| {
+            use std::os::unix::fs::MetadataExt;
+            // (Only the administrator can keep another owner.)
+            let _ = std::os::unix::fs::chown(&part, Some(was.uid()), Some(was.gid()));
+            fs::rename(&part, &path)
+        });
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    done
+}
+
 /// Standard-library modules, built into the compiler.
 use stdlib::STD;
 
@@ -937,7 +962,7 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -
     }
     for f in &l.prog.funcs {
         // A closure, or code made for a `map`: its function says it.
-        if f.name.contains('$') {
+        if f.method.is_none() && f.name.contains('$') {
             continue;
         }
         // A constant's or a default's hidden function is BinX's, not a
@@ -2553,7 +2578,7 @@ fn check_fix(path: &Path, yes: bool) {
         exit(1);
     }
     for (file, new) in &changed {
-        fs::write(file, new)
+        replace_file(file, new)
             .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
         eprintln!("fixed: {}", file.display());
     }
@@ -2646,7 +2671,7 @@ fn fmt_cmd(args: &[String]) {
                 textdiff::render(&file.display().to_string(), &src, &out, color)
             );
         } else {
-            fs::write(&file, &out)
+            replace_file(&file, &out)
                 .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", file.display())));
             eprintln!("formatted: {}", file.display());
         }
@@ -3547,6 +3572,15 @@ fn link(prog: &Compiled, out: &Path) {
     }
     let _w = waiting::on("compiling and linking the program");
     let dir = temp_dir();
+    // Apart, and then to its place: when that fails, the program that was there is
+    // still whole. (With its own name: on macOS its signature has it.)
+    let made = dir.join("made");
+    let made = match out.file_name() {
+        Some(name) => made.join(name),
+        None => made.join("program"),
+    };
+    fs::create_dir_all(made.parent().unwrap_or(&dir))
+        .unwrap_or_else(|e| fail(format!("cannot create {}: {e}", dir.display())));
     let asm_path = dir.join("program.s");
     let asm = if target::x86_64() {
         x86::translate(&prog.asm)
@@ -3588,10 +3622,10 @@ fn link(prog: &Compiled, out: &Path) {
                     Err(e) => fail(cannot_run_cc(&asm, &e)),
                 }
                 c.arg("-Wl,--gc-sections");
-                c.arg("-o").arg(out).arg(&obj);
+                c.arg("-o").arg(&made).arg(&obj);
             } else {
                 c.args(["-Wno-override-module", "-Wl,-dead_strip"]);
-                c.arg("-o").arg(out).arg(&asm_path);
+                c.arg("-o").arg(&made).arg(&asm_path);
             }
             c
         }
@@ -3611,7 +3645,7 @@ fn link(prog: &Compiled, out: &Path) {
             let lib = k.sysroot.join("lib");
             let mut c = Command::new(&k.linker);
             c.args(["-static", "--gc-sections", "-o"])
-                .arg(out)
+                .arg(&made)
                 .arg(lib.join("crt1.o"))
                 .arg(lib.join("crti.o"))
                 .arg(&obj);
@@ -3712,10 +3746,16 @@ fn link(prog: &Compiled, out: &Path) {
             ))
         });
     let status = done.status;
-    let _ = fs::remove_dir_all(&dir);
     let said = String::from_utf8_lossy(&done.stderr);
-    if let Some(call) = native::needs_the_system(&said) {
-        let _ = fs::remove_file(out);
+    let system = native::needs_the_system(&said);
+    let full = !status.success() && disk_is_full(&dir);
+    let moved = if status.success() && system.is_none() {
+        put_program(&made, out)
+    } else {
+        Ok(())
+    };
+    let _ = fs::remove_dir_all(&dir);
+    if let Some(call) = system {
         let list: Vec<String> = natives.iter().map(|l| l.shown()).collect();
         fail(format!(
             "the C code of {} calls `{call}`, which loads parts of the system's C library while the program runs. BinX makes programs of one file on Linux, and there it can crash\n  help: do it another way in the C (the names of users are in /etc/passwd, for example); or build with `--system-libc`, for a program that needs the system's library where it runs",
@@ -3723,6 +3763,18 @@ fn link(prog: &Compiled, out: &Path) {
         ));
     }
     eprint!("{said}");
+    if full {
+        fail(format!(
+            "the disk is full: there's no room in {} to put the program together",
+            env::temp_dir().display()
+        ));
+    }
+    if let Err(e) = moved {
+        fail(format!(
+            "cannot write the program to `{}`: {e}",
+            out.display()
+        ));
+    }
     if !status.success() && !natives.is_empty() {
         let list: Vec<String> = natives.iter().map(|l| l.shown()).collect();
         fail(format!(
@@ -3735,6 +3787,35 @@ fn link(prog: &Compiled, out: &Path) {
             "assembling/linking failed (this is a compiler bug; please report it with the program)",
         );
     }
+}
+
+/// The finished program goes to `out`, in the place of one that's there.
+fn put_program(made: &Path, out: &Path) -> std::io::Result<()> {
+    let out = fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
+    if fs::metadata(&out).is_ok_and(|m| !m.is_file()) {
+        // `-o /dev/null`
+        return fs::copy(made, &out).map(|_| ());
+    }
+    if fs::rename(made, &out).is_ok() {
+        return Ok(());
+    }
+    // On another disk.
+    let name = out.file_name().unwrap_or_default().to_string_lossy();
+    let part = out.with_file_name(format!(".{name}.{}.part", std::process::id()));
+    let done = fs::copy(made, &part).and_then(|_| fs::rename(&part, &out));
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    done
+}
+
+/// Whether nothing more fits beside `dir`: what a linker says then is not clear.
+fn disk_is_full(dir: &Path) -> bool {
+    let try_it = dir.join("room");
+    let full = fs::write(&try_it, vec![1; 4 << 20])
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::StorageFull);
+    let _ = fs::remove_file(&try_it);
+    full
 }
 
 /// The compiler follows the nesting of the code, one call inside another,

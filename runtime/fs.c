@@ -930,10 +930,13 @@ static File *file_of(int64_t h, int writing) {
 
 static void file_done(File *f) { bx_unlock(&file_locks[f->fd]); }
 
+// macOS refuses to read or write 2 GB or more in one call: it's done in parts.
+static size_t one_call(size_t n) { return n < (1 << 30) ? n : (1 << 30); }
+
 static ssize_t fill_raw(File *f, unsigned char *dst, size_t cap) {
     if (f->gz) return gz_read(f->gz, dst, cap);
     ssize_t n;
-    do n = read(f->fd, dst, cap);
+    do n = read(f->fd, dst, one_call(cap));
     while (n < 0 && errno == EINTR);
     return n;
 }
@@ -1039,7 +1042,7 @@ static pthread_once_t cleanup_once = PTHREAD_ONCE_INIT;
 static size_t write_some(int fd, const char *p, size_t n) {
     size_t done = 0;
     while (done < n) {
-        ssize_t w = write(fd, p + done, n - done);
+        ssize_t w = write(fd, p + done, one_call(n - done));
         if (w < 0) {
             if (errno == EINTR) continue;
             break;
@@ -2066,8 +2069,10 @@ void bx_main_failed(BxStr *msg, int64_t code) {
 
 void bx_os_exit(int64_t code) {
     fflush(stdout);
+    if (!code) code = atomic_load(&bx_out_lost);
     flush_all();
     bx_io_restore();
+    bx_cov_save();
     bx_cov_flush();
     _exit((int)code);
 }

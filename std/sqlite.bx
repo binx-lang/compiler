@@ -25,15 +25,16 @@ extern fn bx_sqlite_open(path: String, flags: Int) -> Int
 extern fn bx_sqlite_close(h: Int)
 extern fn bx_sqlite_errcode(h: Int) -> Int
 extern fn bx_sqlite_errmsg(h: Int) -> String
-extern fn bx_sqlite_exec(h: Int, sql: String, from: Int) -> Int
-extern fn bx_sqlite_deadline(h: Int, ms: Int)
-extern fn bx_sqlite_timed_out(h: Int) -> Bool
+extern fn bx_sqlite_exec(h: Int, sql: String, from: Int, tx: Int, until: Int) -> Int
+extern fn bx_sqlite_until(ms: Int) -> Int
+extern fn bx_sqlite_limit(st: Int, until: Int)
 extern fn bx_sqlite_interrupt(h: Int)
 extern fn bx_sqlite_info(h: Int, what: Int) -> Int
-extern fn bx_sqlite_inside(h: Int, begins: Bool)
-extern fn bx_sqlite_backup(from: Int, to: Int) -> Int
+extern fn bx_sqlite_lend(h: Int) -> Int
+extern fn bx_sqlite_undo(h: Int) -> Bool
+extern fn bx_sqlite_backup(from: Int, to: Int, tx: Int) -> Int
 extern fn bx_sqlite_version() -> String
-extern fn bx_sqlite_prepare(h: Int, sql: String) -> Int
+extern fn bx_sqlite_prepare(h: Int, sql: String, tx: Int) -> Int
 extern fn bx_sqlite_claim(st: Int) -> Bool
 extern fn bx_sqlite_unclaim(st: Int)
 extern fn bx_sqlite_stays(st: Int)
@@ -130,6 +131,9 @@ type Config {
   synchronous: String
   timeout: Int
   statement_cache: Int = 100
+
+  // The number of the transaction that this copy of the connection is for, 0 for none.
+  tx: Int = 0
 }
 
 /*
@@ -348,25 +352,19 @@ type Conn {
       }
       Direct(h) -> {
         no_zero_byte("the SQL", sql)?
-        bx_sqlite_deadline(h, self.cfg.timeout)
+        let until = bx_sqlite_until(self.cfg.timeout)
         var turn = Turn(patience(self.cfg.busy_timeout, self.cfg.timeout))
-        var rc = bx_sqlite_exec(h, sql, 0)
+        var rc = bx_sqlite_exec(h, sql, 0, self.cfg.tx, until)
         while rc & WAIT != 0 {
           turn.wait()
           if turn.over {
-            bx_sqlite_deadline(h, 0)
-            locked(h, rc & 65_535, turn.limit, self.cfg.timeout)?
+            locked(h, rc, turn.limit, self.cfg.timeout)?
           }
-          rc = bx_sqlite_exec(h, sql, rc >> 32)
+          rc = bx_sqlite_exec(h, sql, rc >> 32, self.cfg.tx, until)
         }
         if rc != 0 {
-          // Asked before the limit is lifted: it says why it stopped.
-          failure(h, rc, self.cfg.timeout) catch e {
-            bx_sqlite_deadline(h, 0)
-            return e
-          }
+          failure(h, rc, self.cfg.timeout)?
         }
-        bx_sqlite_deadline(h, 0)
         bx_sqlite_info(h, 0)
       }
     }
@@ -390,7 +388,7 @@ type Conn {
         r
       }
       Direct(h) -> {
-        run_once(h, sql, values, patience(self.cfg.busy_timeout, self.cfg.timeout), self.cfg.timeout)
+        run_once(h, sql, values, patience(self.cfg.busy_timeout, self.cfg.timeout), self.cfg.timeout, self.cfg.tx)
       }
     }
   }
@@ -412,10 +410,11 @@ type Conn {
     }
   }
 
-  // True inside a transaction.
+  // True inside a transaction of this process. (One that another process has open on
+  // the same connection isn't yours.)
   fn in_transaction(self) -> Bool {
     match self.link {
-      Direct(h) -> bx_sqlite_info(h, 3) == 1
+      Direct(h) -> bx_sqlite_info(h, 3) == 1 or self.cfg.tx != 0 and bx_sqlite_info(h, 4) == self.cfg.tx
       Pooled(_) -> false
     }
   }
@@ -438,6 +437,10 @@ type Conn {
       }
       Direct(h) -> {
         no_zero_byte("the backup's path", path)?
+        if path == "" or path == ":memory:" {
+          // SQLite takes both for a database that's gone as it's closed.
+          return Invalid("sqlite: a backup needs the path of a file, got \"{path}\"")
+        }
         let to = bx_sqlite_open(path, 6)
         let opened = bx_sqlite_errcode(to)
         if opened != 0 {
@@ -447,13 +450,13 @@ type Conn {
           }
         }
         var turn = Turn(self.cfg.busy_timeout)
-        var rc = bx_sqlite_backup(h, to)
+        var rc = bx_sqlite_backup(h, to, self.cfg.tx)
         while (rc & 255 == 5 or rc & 255 == 6) and not turn.over {
           turn.wait()
-          rc = bx_sqlite_backup(h, to)
+          rc = bx_sqlite_backup(h, to, self.cfg.tx)
         }
         if rc != 0 {
-          failure(to, rc, 0) catch e {
+          locked(to, rc, turn.limit, 0) catch e {
             bx_sqlite_close(to)
             return e
           }
@@ -492,16 +495,16 @@ type Conn {
       }
       Direct(h) -> {
         self.run("begin {how.text()}")
-        // From here to the end, a crash undoes it (runtime/sqlite.c).
-        bx_sqlite_inside(h, true)
-        let out: T! = work(self)
-        bx_sqlite_inside(h, false)
+        // It's of this process, and of who has `tx`. A crash undoes it (runtime/sqlite.c).
+        var tx = self
+        tx.cfg.tx = bx_sqlite_info(h, 4)
+        let out: T! = work(tx)
         match out {
-          err(_) -> self.rollback() catch _ {}
+          err(_) -> tx.rollback() catch _ {}
           // A commit can fail (a deferred foreign key, a busy database)
           // and leave the transaction open: undo it.
-          _ -> self.commit() catch e {
-            self.rollback() catch _ {}
+          _ -> tx.commit() catch e {
+            tx.rollback() catch _ {}
             return e
           }
         }
@@ -510,6 +513,10 @@ type Conn {
     }
   }
 
+  /*
+    Begins a transaction by hand. Until `commit` or `rollback` it's this process's: the
+    others that use the connection wait. A process that ends without them undoes it.
+  */
   fn begin(self) -> ! {
     self.on_own("begin")?
     let _ = self.run("begin")?
@@ -543,9 +550,9 @@ type Conn {
     match self.link {
       Direct(h) -> {
         let limit = patience(self.cfg.busy_timeout, self.cfg.timeout)
-        let st = prepare_one(h, sql, limit, self.cfg.timeout)?
+        let st = prepare_one(h, sql, limit, self.cfg.timeout, self.cfg.tx)?
         bx_sqlite_stays(st)
-        Statement(h, st, sql, self.cfg.timeout, limit)
+        Statement(h, st, sql, self.cfg.timeout, limit, self.cfg.tx)
       }
       Pooled(_) -> Invalid("sqlite: prepare needs one connection: take one from the pool with acquire()")
     }
@@ -726,10 +733,10 @@ private fn connect(cfg: Config) -> Int! {
 @sql(sql)
 private fn setting(h: Int, sql: String, busy_timeout: Int) -> Int {
   var turn = Turn(busy_timeout)
-  var r = bx_sqlite_exec(h, sql, 0)
+  var r = bx_sqlite_exec(h, sql, 0, 0, 0)
   while (r & 255) == 5 and not turn.over {
     turn.wait()
-    r = bx_sqlite_exec(h, sql, 0)
+    r = bx_sqlite_exec(h, sql, 0, 0, 0)
   }
   r & 65_535
 }
@@ -739,6 +746,15 @@ private fn setting(h: Int, sql: String, busy_timeout: Int) -> Int {
 // In a result code (runtime/sqlite.c): another connection has the lock, and
 // what was asked can be tried again as it was.
 let WAIT = 1_073_741_824
+
+// With WAIT: not another connection, but another process's transaction on this one.
+let OTHERS = 536_870_912
+
+// The transaction that the statement is a part of is over.
+let GONE = 268_435_456
+
+// It was stopped by its time limit.
+let LATE = 134_217_728
 
 /*
   Waiting for a lock: the process sleeps, so all the others go on, also the
@@ -775,8 +791,14 @@ private fn patience(busy_timeout: Int, timeout: Int) -> Int {
 
 // The failure when the lock didn't come free in time.
 private fn locked(h: Int, rc: Int, waited: Int, timeout: Int) -> ! {
+  let code = rc & 65_535
+  let others = rc & OTHERS != 0
   if waited == timeout {
-    return Unavailable("sqlite: the statement took longer than {timeout} ms, waiting for a lock another connection has", {"code": "{rc}", "timeout": "yes"})
+    let who = others ? "for a transaction that another process has open on this connection" : "for a lock another connection has"
+    return Unavailable("sqlite: the statement took longer than {timeout} ms, waiting {who}", {"code": "{code}", "timeout": "yes"})
+  }
+  if others {
+    return Unavailable("sqlite: another process has a transaction open on this connection, and it didn't end in {waited} ms (give a process that helps with it the connection that `transaction` gives; with sqlite.pool each has its own) [{code}]", {"code": "{code}"})
   }
   failure(h, rc, 0)
 }
@@ -785,16 +807,19 @@ private fn locked(h: Int, rc: Int, waited: Int, timeout: Int) -> ! {
 
 // Prepares the one statement in `sql`: Invalid when there is none, or more.
 @sql(sql)
-private fn prepare_one(h: Int, sql: String, limit: Int, timeout: Int) -> Int! {
+private fn prepare_one(h: Int, sql: String, limit: Int, timeout: Int, tx: Int) -> Int! {
   no_zero_byte("the SQL", sql)?
   var turn = Turn(limit)
-  var st = bx_sqlite_prepare(h, sql)
-  while st == WAIT {
+  var st = bx_sqlite_prepare(h, sql, tx)
+  while st == WAIT or st == WAIT | OTHERS {
     turn.wait()
     if turn.over {
-      locked(h, 5, limit, timeout)?
+      locked(h, st | 5, limit, timeout)?
     }
-    st = bx_sqlite_prepare(h, sql)
+    st = bx_sqlite_prepare(h, sql, tx)
+  }
+  if st == GONE {
+    failure(h, GONE | 4, 0)?
   }
   if st == 0 {
     let rc = bx_sqlite_errcode(h)
@@ -811,7 +836,7 @@ private fn prepare_one(h: Int, sql: String, limit: Int, timeout: Int) -> Int! {
   let rest = (bytes.slice(used, bytes.len()).to_string() ?? "").trim()
   if rest != "" {
     // Only comments may follow.
-    let more = bx_sqlite_prepare(h, rest)
+    let more = bx_sqlite_prepare(h, rest, tx)
     if more != 0 or bx_sqlite_errcode(h) != 0 {
       bx_sqlite_finalize(more)
       bx_sqlite_finalize(st)
@@ -823,8 +848,8 @@ private fn prepare_one(h: Int, sql: String, limit: Int, timeout: Int) -> Int! {
 
 // Prepares `sql` for this run alone.
 @sql(sql)
-private fn run_once(h: Int, sql: String, values: List[Value], limit: Int, timeout: Int) -> Ran! {
-  let st = prepare_one(h, sql, limit, timeout)
+private fn run_once(h: Int, sql: String, values: List[Value], limit: Int, timeout: Int, tx: Int) -> Ran! {
+  let st = prepare_one(h, sql, limit, timeout, tx)
   let r: Ran! = run_prepared(h, st, values, limit, timeout)
   bx_sqlite_finalize(st)
   r
@@ -853,9 +878,7 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], limit: Int, timeou
   }
 
   var blocks: List[Block] = []
-  if timeout > 0 {
-    bx_sqlite_deadline(h, timeout)
-  }
+  bx_sqlite_limit(st, bx_sqlite_until(timeout))
   var turn = Turn(limit)
   while true {
     let data = bx_sqlite_fetch(st)
@@ -865,21 +888,16 @@ private fn run_prepared(h: Int, st: Int, values: List[Value], limit: Int, timeou
       if not turn.over {
         continue
       }
-      bx_sqlite_deadline(h, 0)
       bx_sqlite_reset(st)
-      locked(h, rc & 65_535, limit, timeout)?
+      locked(h, rc, limit, timeout)?
     }
     if rc != ROW and rc != DONE {
       failure(h, rc, timeout) catch e {
-        bx_sqlite_deadline(h, 0)
         bx_sqlite_reset(st)
         return e
       }
     }
     if rc == DONE {
-      if timeout > 0 {
-        bx_sqlite_deadline(h, 0)
-      }
       // The last one says the columns even when there are no rows at all.
       if blocks.len() == 0 or data.int64_le(16) > 0 {
         blocks.push(block_of(data))
@@ -902,6 +920,9 @@ type Statement {
 
   // How long it waits for a lock another connection has, in milliseconds.
   limit: Int
+
+  // The transaction it was made in, 0 for none.
+  private tx: Int = 0
 
   @fills(blocks)
   fn fetch(self, values: List[String?]) -> List[Row]! {
@@ -948,7 +969,7 @@ type Statement {
     }
     if not bx_sqlite_claim(self.h) {
       // Another process is running it: the same SQL, apart.
-      return run_once(self.conn, self.prepared_sql(), values, self.limit, self.timeout)
+      return run_once(self.conn, self.prepared_sql(), values, self.limit, self.timeout, self.tx)
     }
     let r: Ran! = run_prepared(self.conn, self.h, values, self.limit, self.timeout)
     bx_sqlite_unclaim(self.h)
@@ -1318,11 +1339,15 @@ private fn wrong_time(name: String, got: String) -> time.Time {
     sqlite: UNIQUE constraint failed: users.email [2067]
 */
 // The failure SQLite reported on handle `h`.
-private fn failure(h: Int, rc: Int, timeout: Int) -> ! {
+private fn failure(h: Int, given: Int, timeout: Int) -> ! {
+  let rc = given & 65_535
   let message = bx_sqlite_errmsg(h)
   let fields = {"code": "{rc}"}
-  if rc & 255 == 9 and bx_sqlite_timed_out(h) {
+  if given & LATE != 0 {
     return Unavailable("sqlite: the statement took longer than {timeout} ms, and was stopped", {"code": "{rc}", "timeout": "yes"})
+  }
+  if given & GONE != 0 {
+    return Failed("sqlite: this transaction is over, and nothing of it is saved: it was ended by hand, or SQLite undid it when a statement was stopped halfway [{rc}]", fields)
   }
   let text = "sqlite: {message} [{rc}]"
   match rc & 255 {
@@ -1385,7 +1410,9 @@ type Waiter {
 // The pool's process: owns every connection, and lends them one at a time.
 private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
   var idle: Map[Int, Conn] = {0: first}
+  // What's lent: the connection, and the handle that the borrower has of it.
   var lent: Map[Int, Conn] = {}
+  var handles: Map[Int, Int] = {}
   var guards: Map[Int, Process] = {}
   var waiting: Map[Int, Waiter] = {}
   var count = 1
@@ -1409,6 +1436,7 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
           none -> {}
         }
         guards.remove(id)
+        handles.remove(id)
         match lent[id] {
           some(c) -> {
             lent.remove(id)
@@ -1426,6 +1454,8 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
       Lost(id) -> {
         // Its process ended holding it: closing it rolls back what was open.
         guards.remove(id)
+        bx_sqlite_close(handles[id] ?? 0)
+        handles.remove(id)
         match lent[id] {
           some(c) -> {
             lent.remove(id)
@@ -1490,6 +1520,14 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
           var lend = c
           lend.lent = serial
           lend.home = box
+          match c.link {
+            Direct(h) -> {
+              let own = bx_sqlite_lend(h)
+              lend.link = Direct(own)
+              handles[serial] = own
+            }
+            Pooled(_) -> {}
+          }
           lent[serial] = c
           guards[serial] = spawn guard(w.who, serial, box)
           w.reply.send(lend)
@@ -1513,14 +1551,14 @@ private fn borrow(box: Channel[Ask]) -> Conn! {
   reply.receive() ?? Unavailable("sqlite: the pool is closed")
 }
 
-// Gives a borrowed connection back, rolling back a transaction left open.
+// Gives a borrowed connection back, rolling back a transaction left open. Its handle is
+// closed: a second `close`, or one more query, can't reach who has the connection next.
 private fn give_back(conn: Conn, box: Channel[Ask]) {
   var healthy = true
   match conn.link {
     Direct(h) -> {
-      if bx_sqlite_info(h, 3) == 1 {
-        healthy = bx_sqlite_exec(h, "rollback", 0) == 0
-      }
+      healthy = bx_sqlite_undo(h)
+      bx_sqlite_close(h)
     }
     Pooled(_) -> {}
   }

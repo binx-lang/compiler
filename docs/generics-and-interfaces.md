@@ -498,9 +498,10 @@ fn sum[T: Number](items: List[T]) -> T {
 fn group_by[T, K: Key](items: List[T], key: fn(T) -> K) -> Map[K, List[T]] {
   var out: Map[K, List[T]] = {}
   for i in items {
-    var held = out[key(i)] ?? []
+    let k = key(i)
+    var held = out[k] ?? []
     held.push(i)
-    out[key(i)] = held
+    out[k] = held
   }
   out
 }

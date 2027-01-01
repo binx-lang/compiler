@@ -105,6 +105,7 @@ typedef struct {
     int64_t input;  // the handle of its input's pipe
     int claimed;    // a `wait` took it: no other may
     int found_over; // it ended before anybody waited: its input is closed already
+    int enough;     // it ended, and what it left behind isn't waited for (bx_cmd_enough)
 } Child;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -478,14 +479,37 @@ void bx_cmd_close_input(int64_t id) {
 
 static _Thread_local char cmd_buf[65536]; // per worker thread, reused
 
+/*
+  A program may end and leave another behind that still has its outputs open
+  (`sh -c "server &"`). They'd never end, so after a moment `wait` says it's enough:
+  what the program itself wrote is all in the pipe by then, and the reader stops as soon
+  as that's empty. Called again until it has: it may have looked just before.
+*/
+void bx_cmd_enough(int64_t id, int64_t fd) {
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    if (c) c->enough = 1;
+    pthread_mutex_unlock(&lock);
+    bx_fd_kick(fd);
+}
+
+static int left_open(int64_t id) {
+    pthread_mutex_lock(&lock);
+    Child *c = find(id);
+    int enough = c && c->enough;
+    pthread_mutex_unlock(&lock);
+    return enough;
+}
+
 // The next bytes the program wrote to `fd`; NULL once it closed it (or
 // ended), and when there are none yet: bx_io_wait_needed() then says so, and
 // the caller parks and asks again. Only `collect` reads it, once, then closes it.
-void *bx_cmd_read(int64_t fd) {
+void *bx_cmd_read(int64_t id, int64_t fd) {
     for (;;) {
         ssize_t n = read((int)fd, cmd_buf, sizeof cmd_buf);
         if (n > 0) return bx_str_from(cmd_buf, (int64_t)n);
         if (n < 0 && errno == EAGAIN) {
+            if (left_open(id)) return NULL;
             if (bx_fd_wait(fd, 0)) return NULL;
         } else if (!(n < 0 && errno == EINTR)) {
             return NULL;

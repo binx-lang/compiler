@@ -391,3 +391,10 @@ fn user_of(session: String) -> String! {
 fn store_order(o: NewOrder) {
   print(o.city)
 }
+=== sqlite.md:save_lines
+fn save_lines(c: sqlite.Conn, lines: List[String], done: Channel[Bool]) {
+  for l in lines {
+    c.exec("insert into lines (item) values ({l})") catch e { print(e.message) }
+  }
+  done.send(true)
+}

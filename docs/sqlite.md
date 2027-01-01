@@ -152,7 +152,21 @@ match db.exec("insert into users (email) values (?)", [email]) {
 
 ## Transactions
 
-`transaction` runs a function in a transaction: it commits if the function succeeds, and rolls back if it fails, passing the failure on unchanged. A process that crashes inside it has it rolled back too, also on one connection that several processes share.
+`transaction` runs a function in a transaction: it commits if the function succeeds, and rolls back if it fails, passing the failure on unchanged. A process that crashes inside it has it rolled back too.
+
+**A transaction is of the process that began it**, also on one connection that several processes share: what the others run on that connection waits until it ends, up to `busy_timeout`, and then fails with `Unavailable`. Otherwise their rows would be part of your transaction, and a rollback would take them away after they were told "saved". A process that helps with the transaction gets its `tx`:
+
+```
+let lines = ["latte", "croissant"]
+let done: Channel[Bool] = channel()
+db.transaction(fn(tx) -> ! {
+  tx.exec("insert into orders (city) values ({city})")
+  spawn save_lines(tx, lines, done)    // part of it: it has `tx`
+  let _ = done.receive()
+})
+```
+
+With [`sqlite.pool`](#pools-many-processes-one-database) each process has a connection of its own, and only writes wait for each other.
 
 ```binx
 db.transaction(fn(tx: sqlite.Conn) -> ! {
@@ -173,7 +187,7 @@ let id = db.transaction(fn(tx) -> Int! {
 
 `db.transaction_with("immediate", fn(tx) -> ! { ... })` chooses how it starts: `"deferred"` (the default: locks when first needed), `"immediate"` (takes the write lock at once, the usual choice for writes: two writers then never fail halfway with a lock conflict) or `"exclusive"`. They are the enum `sqlite.Begin`, so another word doesn't compile and the editor offers these. A choice that comes from a setting goes through `sqlite.Begin.from(text)`.
 
-By hand, use `begin()`, `commit()` and `rollback()`, and `in_transaction()` to know where you are. Savepoints mark a point inside a transaction to go back to:
+By hand, use `begin()`, `commit()` and `rollback()` from the same process, and `in_transaction()` to know where you are. A process that ends, or crashes, without either undoes what it began. Savepoints mark a point inside a transaction to go back to:
 
 ```binx
 db.begin()?
@@ -207,6 +221,8 @@ A statement has `fetch` (rows) and `apply` (rows changed), each with a version t
 
 `db.with_timeout(ms)` gives a copy of the connection whose statements stop after `ms` milliseconds, failing with `Unavailable` and `e.fields["timeout"] == "yes"`. The `timeout` setting does the same for every statement. With `run`, the limit is for all its statements together. On a pool it works the same: the copy's statements have the limit, whichever connection runs them.
 
+A change that is stopped halfway inside a transaction takes the whole transaction with it: SQLite undoes all of it. Whatever comes after with that `tx` fails, and so does `transaction`, so that nothing is saved by half.
+
 ```binx
 match db.with_timeout(2_000).query(report_sql, []) {
   ok(rows) -> show(rows)
@@ -220,7 +236,7 @@ On a pool, `cancel()` does nothing, `in_transaction()` is always `false` and `be
 
 ## Backups
 
-`db.backup_to(path)` copies the whole database into another file, consistently, while other connections keep reading and writing. The file at `path` is replaced. It waits for a lock on that file as long as the connection waits for its own (`busy_timeout`).
+`db.backup_to(path)` copies the whole database into another file, consistently, while other connections keep reading and writing. The file at `path` is replaced. It waits for a lock on that file as long as the connection waits for its own (`busy_timeout`). An empty path, or `:memory:`, fails with `Invalid`: that backup would be gone at once.
 
 ```binx
 db.backup_to("/backups/shop-{time.now().format("YYYY-MM-DD")}.db")?
@@ -239,7 +255,7 @@ for order in orders {
 ```
 
 - `transaction` on a pool runs the whole transaction on one borrowed connection.
-- `acquire()` borrows one connection for you to keep, for prepared statements or `begin`/`commit` by hand; `close()` gives it back. On a single connection it fails with `Invalid`: that connection already is one. If a process ends while holding one, the pool gets it back and rolls back what it left open.
+- `acquire()` borrows one connection for you to keep, for prepared statements or `begin`/`commit` by hand; `close()` gives it back, and using it afterwards fails with `Unavailable`. On a single connection it fails with `Invalid`: that connection already is one. If a process ends while holding one, the pool gets it back and rolls back what it left open.
 - `close()` on the pool closes its connections (those lent out, when they come back); calls after that fail with `Unavailable`.
 - `:memory:` can't be pooled: each connection to it is a separate database.
 

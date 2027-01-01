@@ -21,7 +21,9 @@ kits=""
 # seccomp=unconfined: ThreadSanitizer turns address randomization off at
 # start (personality), which Docker's default system-call filter refuses.
 # The container is a throwaway test machine with the source read-only.
-exec docker run --rm --platform "linux/$arch" --ulimit nofile=65536:65536 --security-opt seccomp=unconfined $kits \
+# --init: somebody has to collect the programs whose parent was killed, or they
+# count as running for ever (tests/run_stop.rs).
+exec docker run --init --rm --platform "linux/$arch" --ulimit nofile=65536:65536 --security-opt seccomp=unconfined $kits \
   -v "$PWD":/src:ro -v "binx-linux-$arch-target":/target -e CARGO_TARGET_DIR=/target -w /src \
   -e BINX_FROM="$PWD" "$image" sh -c '
     # Cargo goes by file dates: after a run from another copy of the

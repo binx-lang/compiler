@@ -255,7 +255,8 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
     let mut out = Vec::new();
     for (i, fu) in funcs.iter().enumerate() {
         let f = fu.f;
-        if f.is_extern || f.name.contains('$') {
+        // (A closure, or code made for a `map`. A method has a `$` in its name too.)
+        if f.is_extern || (f.method.is_none() && f.name.contains('$')) {
             continue;
         }
         let mut found: Vec<(usize, Origin)> = Vec::new();
@@ -304,7 +305,7 @@ pub fn analyze(prog: &Program, chk: &Checked, sm: &SourceMap) -> Vec<FnReport> {
         let _ = i;
         out.push(FnReport {
             module: f.module.clone(),
-            name: f.name.clone(),
+            name: f.shown(),
             file,
             is_main: f.module.is_empty() && f.name == "main" && fu.can_fail,
             kinds: found,
@@ -339,12 +340,12 @@ fn shown_name(f: &crate::ast::Func, from: &str) -> String {
         return "a function in a value".to_string();
     }
     if f.module == from || f.module.is_empty() {
-        f.name.clone()
+        f.shown()
     } else {
         format!(
             "{}.{}",
             f.module.rsplit('$').next().unwrap_or(&f.module),
-            f.name
+            f.shown()
         )
     }
 }

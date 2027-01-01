@@ -1567,7 +1567,7 @@ fn main() {
 }
 ```
 
-A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal. The channel closes when the process that asked for it is stopped or crashes. When nobody listens any more, a signal ends the program again.
+A second `SIGTERM` or Ctrl+C always stops the program at once, whatever it is doing. Several processes can each call `os.signals()`; every one gets every signal. The channel closes when the process that asked for it is stopped or crashes. When nobody listens any more, since that process ended and gave the channel to nobody, a signal ends the program again. To ignore the first ones, as long as a process lives, let go of the channel: `let _ = os.signals()`.
 
 A web server listens for them by itself (see [stopping](#stopping-graceful-shutdown)). To stop one server and go on with the program, stop the process that runs it:
 
@@ -1582,6 +1582,8 @@ fn main() {
   admin.stop()        // the rest of the program goes on
 }
 ```
+
+From then on it answers nobody: a request that is being answered still gets its answer, connections that wait for their next one are closed, and a stream's `alive()` says `false`.
 
 With `binx run`, everything after the file name goes to the program: `binx run report.bx input.csv --verbose`.
 
@@ -1626,6 +1628,8 @@ The program gets its three standard files and nothing else that's open here: no 
 | `.dir(path)` | The folder it runs in (`NotFound` if there's no such folder) |
 | `.run() -> Output!` | Runs it to the end |
 | `.start() -> Running!` | Starts it, and gives it back while it runs |
+
+`run()` and `wait()` end when the program does, with all that it wrote. One that leaves another running behind it (`sh -c "server &"`) isn't waited for (after `command.LEFT_BEHIND`, 200 ms, for what may still be on its way): give the one left behind its own output, like a file, since nobody reads this one any more.
 
 **Any exit code is an `Output`**, not a failure: many programs say something with their code (`grep` exits with 1 when it finds nothing). `run()` fails only when the program can't start (`NotFound` when there's no such program, `Forbidden` when it may not be run, `Unavailable` when the system can't start one now, `Invalid` when its name, an argument, a variable or its folder has a zero byte, where the system would cut it short), or runs past its time limit.
 

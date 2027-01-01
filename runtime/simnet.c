@@ -63,6 +63,8 @@ int bx_sim_node_stop(int32_t node);
 void bx_sim_node_spawn(void *fn, void *start, void *ready, int64_t id);
 void *bx_retain(void *o);
 
+void *bx_http_keep(void *o); // runtime.c
+
 typedef struct Seg {
     struct Seg *next;
     int64_t at; // virtual ms when it arrives
@@ -935,8 +937,9 @@ int64_t bx_simnet_node_boot(int64_t id, void *start, void *ready) {
     SimNode *n = &nodes[id];
     if (n->fn) return 0;
     n->fn = bx_sim_proc_fn();
-    n->start = bx_retain(start);
-    n->ready = bx_retain(ready);
+    // Each process of the node uses them, one after another: nobody's, and never freed.
+    n->start = bx_http_keep(start);
+    n->ready = bx_http_keep(ready);
     n->alive = 1;
     if (roll(F_SKEW)) {
         int64_t ms = 1 + (int64_t)(bx_sim_rand() % 1000);

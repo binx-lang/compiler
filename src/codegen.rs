@@ -3158,6 +3158,10 @@ impl<'a> Gen<'a> {
                 self.block(body, false);
                 self.loops.pop();
                 self.place(&cont);
+                if item_ref {
+                    // Nobody can read it any more, and the next may be long in coming.
+                    self.clear_slot(x);
+                }
                 self.reductions();
                 self.emit(format!("b {top}"));
                 self.place(&done);

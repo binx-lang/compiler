@@ -1,0 +1,85 @@
+// native
+// What a process holds, when others made it or let go of it.
+import process
+import time
+
+// ---------------------------------------------------------------- a big message
+
+fn receives(ch: Channel[String], out: Channel[Int]) {
+  process.limit_memory("8 MB")
+  match ch.receive() {
+    some(s) -> {
+      for _ in 0..1_000 {
+        time.sleep(1)
+      }
+      out.send(s.len())
+    }
+    none -> {}
+  }
+}
+
+// ---------------------------------------------------------------- reasons
+
+fn fails(i: Int) {
+  panic("job {i} failed: {"m".repeat(8_000)}")
+}
+
+fn waits_for_them(out: Channel[Bool]) {
+  for i in 0..200 {
+    let p = spawn fails(i)
+    let _ = p.wait()
+  }
+  out.send(process.memory() >= 0 and process.memory() < 1_000_000)
+}
+
+fn sleeps() {
+  time.sleep(1_000_000)
+}
+
+fn stops_them(out: Channel[Bool], held: Channel[Process]) {
+  for i in 0..200 {
+    let p = spawn sleeps()
+    held.send(p)
+    p.stop_with("number {i}: {"m".repeat(8_000)}")
+    let _ = p.wait()
+  }
+  out.send(process.memory() < 1_000_000)
+}
+
+// ---------------------------------------------------------------- the last job
+
+fn works(jobs: Channel[String], out: Channel[Int]) {
+  for job in jobs {
+    out.send(job.len())
+  }
+}
+
+fn main() {
+  let ch: Channel[String] = channel()
+  let out: Channel[Int] = channel()
+  let p = spawn receives(ch, out)
+  ch.send("x".repeat(100_000_000))
+  match p.wait() {
+    Stopped(why) -> print("stopped: {why}")
+    _ -> print("it went on")
+  }
+
+  let fine: Channel[Bool] = channel()
+  spawn waits_for_them(fine)
+  print("{fine.receive() ?? false}")
+  let held: Channel[Process] = channel()
+  spawn stops_them(fine, held)
+  print("{fine.receive() ?? false}")
+
+  let before = process.stats().memory
+  var all: List[Channel[String]] = []
+  for i in 0..10 {
+    let jobs: Channel[String] = channel()
+    spawn works(jobs, out)
+    all.push(jobs)
+    jobs.send("{i % 10}".repeat(5_000_000))
+    let _ = out.receive()
+  }
+  time.sleep(300)
+  print("{all.len()} idle: {(process.stats().memory - before) / 1_048_576 < 20}")
+}

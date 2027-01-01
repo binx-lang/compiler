@@ -1,0 +1,197 @@
+// native
+/*
+  An open transaction on a connection that several processes share is of the process
+  that began it. Another one's insert went into it: it was told "saved", and was undone
+  with that transaction.
+*/
+import fs
+import process
+import sqlite
+import time
+
+fn count(db: sqlite.Conn) -> Int! {
+  db.one("select count(*) as n from orders").int("n") ?? -1
+}
+
+fn shop() -> sqlite.Conn! {
+  let db = sqlite.open(":memory:")
+  db.run("create table orders (city text); create table stats (n integer); insert into stats values (0)")
+  db
+}
+
+// ---------------------------------------------------------------- two at once
+
+fn refused(db: sqlite.Conn) {
+  for _ in 0..300 {
+    db.transaction(fn(tx) -> ! {
+      tx.exec("insert into orders (city) values ({"refused"})")
+      return Conflict("no seats left")
+    }) catch _ {}
+  }
+}
+
+fn accepted(db: sqlite.Conn, told: Channel[Int]) {
+  var good = 0
+  for _ in 0..300 {
+    let id = db.insert("insert into orders (city) values ({"Laval"})") catch _ { 0 }
+    if id > 0 {
+      good++
+    }
+  }
+  told.send(good)
+}
+
+fn together() -> ! {
+  let db = shop()
+  let told: Channel[Int] = channel()
+  let a = spawn refused(db)
+  spawn accepted(db, told)
+  let good = told.receive() ?? 0
+  let _ = a.wait()
+  print("two at once: {good == count(db)} {good}")
+}
+
+// ---------------------------------------------------------------- with helpers
+
+// A process that gets `tx` works in the transaction; one with `db` waits for its end.
+fn helper(c: sqlite.Conn, city: String, out: Channel[String]) {
+  let t = time.now_ms()
+  match c.exec("insert into orders (city) values (?)", [city]) {
+    ok(_) -> out.send("{city} {time.now_ms() - t >= 100 ? "waited" : "at once"}")
+    err(e) -> out.send("{city}: {e.message}")
+  }
+}
+
+fn helpers() -> ! {
+  let db = shop()
+  let out: Channel[String] = channel()
+  let late: Channel[String] = channel()
+  db.transaction(fn(tx) -> ! {
+    tx.exec("insert into orders (city) values ('first')")
+    spawn helper(tx, "inside", out)
+    print("helpers: {out.receive() ?? ""}")
+    spawn helper(db, "outside", late)
+    time.sleep(200)
+    print("in it: {tx.in_transaction()} {count(tx)}")
+  })
+  print("helpers: {late.receive() ?? ""}, {count(db)}")
+  let tired = sqlite.open("{fs.temp_dir()}/tired.db?busy_timeout=50")
+  tired.run("create table orders (city text)")
+  tired.transaction(fn(tx) -> ! {
+    tx.exec("insert into orders (city) values ('first')")
+    spawn helper(tired, "tired", late)
+    print((late.receive() ?? "").slice(0, 69))
+  })
+}
+
+// ---------------------------------------------------------------- undone meanwhile
+
+// SQLite undoes the whole transaction when a statement is stopped in the middle of a
+// change: what comes after may not be saved by itself.
+fn stopped_halfway() -> ! {
+  let db = shop()
+  let saved: ! = db.transaction(fn(tx) -> ! {
+    tx.exec("insert into orders (city) values ('first')")
+    tx.with_timeout(50).exec("""
+      update stats set n = (with recursive c(x) as (select 1 union all select x + 1 from c where x < 100000000)
+                            select count(*) from c)
+      """) catch _ {}
+    tx.exec("insert into orders (city) values ('second')")
+  })
+  match saved {
+    ok -> print("saved")
+    err(e) -> print("halfway: {e.message.starts_with("sqlite: this transaction is over")} {count(db)}")
+  }
+}
+
+// ---------------------------------------------------------------- by hand
+
+fn crashes(db: sqlite.Conn) {
+  db.begin() catch e { panic(e.message) }
+  db.exec("insert into orders (city) values ('imported')") catch e { panic(e.message) }
+  let prices: List[Int] = []
+  print("{prices[0]}")
+}
+
+fn forgets(db: sqlite.Conn) {
+  db.begin() catch e { panic(e.message) }
+  db.exec("insert into orders (city) values ('forgotten')") catch e { panic(e.message) }
+}
+
+fn by_hand() -> ! {
+  let path = "{fs.temp_dir()}/shop.db"
+  let db = sqlite.open(path)
+  db.run("create table orders (city text)")
+  let a = spawn crashes(db)
+  let _ = a.wait()
+  let _ = db.insert("insert into orders (city) values ('Laval')")
+  let b = spawn forgets(db)
+  let _ = b.wait()
+  let _ = db.insert("insert into orders (city) values ('Levis')")
+  db.close()
+  print("by hand: {count(sqlite.open(path)?)}")
+}
+
+// ---------------------------------------------------------------- a pool's
+
+fn reader(db: sqlite.Conn, out: Channel[String]) -> ! {
+  let c = db.acquire()
+  let _ = count(c)
+  c.close()
+  time.sleep(200)
+  c.close()
+  match count(c) {
+    ok(n) -> out.send("read {n} with a connection that was given back")
+    err(e) -> out.send(e.message)
+  }
+}
+
+fn read_it(db: sqlite.Conn, out: Channel[String]) {
+  reader(db, out) catch e { print(e.message) }
+}
+
+fn given_back() -> ! {
+  let db = sqlite.pool("{fs.temp_dir()}/pool.db", 1)
+  db.run("create table orders (city text)")
+  let out: Channel[String] = channel()
+  spawn read_it(db, out)
+  time.sleep(100)
+  db.transaction(fn(tx) -> ! {
+    tx.exec("insert into orders (city) values ('first')")
+    time.sleep(300)
+    tx.exec("insert into orders (city) values ('second')")
+  })
+  print("given back: {out.receive() ?? ""}, {count(db)}")
+}
+
+// ---------------------------------------------------------------- time limits
+
+fn report(db: sqlite.Conn, out: Channel[String]) {
+  let t = time.now_ms()
+  match db.with_timeout(300).query("with recursive c(x) as (select 1 union all select x + 1 from c where x < 300000000) select count(*) from c", []) {
+    ok(_) -> out.send("it ran to its end")
+    err(e) -> out.send("{e.message}, {time.now_ms() - t < 5_000}")
+  }
+}
+
+// The limit was the connection's, and the next statement of anybody lifted it.
+fn limits() -> ! {
+  let db = shop()
+  let out: Channel[String] = channel()
+  spawn report(db, out)
+  time.sleep(100)
+  db.run("create table if not exists t (x integer)")
+  print(out.receive() ?? "")
+}
+
+fn main() -> ! {
+  together()
+  helpers()
+  stopped_halfway()
+  by_hand()
+  given_back()
+  limits()
+  for path in ["", ":memory:"] {
+    shop()?.backup_to(path) catch e { print(e.message) }
+  }
+}
