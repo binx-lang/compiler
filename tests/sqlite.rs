@@ -50,10 +50,14 @@ fn check(name: &str) {
         let err = String::from_utf8_lossy(&o.stderr);
         assert_eq!(got, want, "{name}.bx ({label}) gave something else:\n{err}");
         // Only the c profile's note about its settings, and the first build's about itself.
-        let more = err.lines().find(|l| {
-            !l.is_empty() && !l.starts_with("settings:") && !l.contains("compiling its runtime")
-        });
-        assert!(more.is_none(), "{name}.bx ({label}): {err}");
+        let kept: Vec<&str> = err
+            .lines()
+            .filter(|l| !l.is_empty() && !l.contains("compiling its runtime"))
+            .collect();
+        assert!(
+            kept.first().is_none_or(|l| l.starts_with("settings:")),
+            "{name}.bx ({label}): {err}"
+        );
         assert!(o.status.success(), "{name}.bx ({label}) failed");
         let _ = fs::remove_dir_all(&d);
     }
