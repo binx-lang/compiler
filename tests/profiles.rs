@@ -279,6 +279,39 @@ fn main() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The flags are about the program's own code: the standard library keeps its checks, which
+/// is what the message says ("not checked in your code"). Nothing tested it.
+#[test]
+fn the_standard_library_stays_checked_in_an_unchecked_program() {
+    let d = dir("std");
+    let code = r#"import http
+import os
+
+fn main() {
+  let most = 9_223_372_036_854_775_800 + os.args().len() + 7
+  let mine = most + 1
+  print("mine went on: {mine}")
+  print(http.Cookie("a", "b", days: most).encode_cookie())
+  print("the library went on with a wrong number")
+}
+"#;
+    fs::write(d.join("main.bx"), code).unwrap();
+    for flag in ["--unchecked", "--like-c"] {
+        let o = binx(&d, &["run", flag, "main.bx"]);
+        let (out, err) = text(&o);
+        assert!(
+            out.contains("mine went on: -9223372036854775808"),
+            "{flag}: {out}{err}"
+        );
+        assert!(!out.contains("the library went on"), "{flag}: {out}{err}");
+        assert!(
+            err.contains("integer overflow (at ") && err.contains("http.bx:"),
+            "{flag}: {out}{err}"
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// `--unchecked` and `--like-c` turn checks off in the whole program, and never looked at
 /// `@checked`: a number got wrong and a list was written past its end in the very
 /// functions that asked not to be. Each kind of code is made by another part of the
