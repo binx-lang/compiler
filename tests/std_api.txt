@@ -1173,7 +1173,7 @@ fn time.Time.previous(self, w: Weekday) -> Time
 fn time.Time.diff_in_seconds(self, other: Time) -> Int
 fn time.Time.diff_in_minutes(self, other: Time) -> Int
 fn time.Time.diff_in_hours(self, other: Time) -> Int
-fn time.Time.diff_in_days(self, other_at: Time) -> Int
+fn time.Time.diff_in_days(self, other: Time) -> Int
 fn time.Time.diff_in_weeks(self, other: Time) -> Int
 fn time.Time.diff_in_months(self, other_at: Time) -> Int
 fn time.Time.diff_in_years(self, other: Time) -> Int

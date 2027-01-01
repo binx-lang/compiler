@@ -586,14 +586,14 @@ type Time {
 
   // Days of the calendar, where `t` is seen from: from Sunday at noon to Monday at
   // noon is one, also when the clocks changed that night and it took 23 hours.
-  fn diff_in_days(self, other_at: Time) -> Int {
-    let other = moment(other_at.ns, self)
-    if other.ns < self.ns {
-      return 0 - other.diff_in_days(self)
+  fn diff_in_days(self, other: Time) -> Int {
+    let there = moment(other.ns, self)
+    if there.ns < self.ns {
+      return 0 - there.diff_in_days(self)
     }
-    let days = other.local_day() - self.local_day()
+    let days = there.local_day() - self.local_day()
     // Not a whole day yet if `other` is earlier in its day than `t` is in its.
-    days > 0 and other.in_day_ns() < self.in_day_ns() ? days - 1 : days
+    days > 0 and there.in_day_ns() < self.in_day_ns() ? days - 1 : days
   }
 
   fn diff_in_weeks(self, other: Time) -> Int {
