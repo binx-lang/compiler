@@ -1789,7 +1789,7 @@ fn check_failures_reports_where_failures_go() {
     );
     fails_with(
         &binx(&d, &["check", "--strict", "main.bx"]),
-        1,
+        2,
         "go with `--failures`",
     );
 
