@@ -1,0 +1,171 @@
+// A value is handed over instead of copied only when nobody reads it again: what the
+// next round of a loop reads, what the caller reads after a `var fn`, the same value
+// given twice, an entry that is looked at while it's out of its Map.
+
+type Box {
+  xs: List[Int]
+  name: String
+
+  // Whoever called still has all of it.
+  var fn sent(self, ch: Channel[Box]) {
+    self.xs.push(7)
+    ch.send(self)
+  }
+
+  var fn sent_early(self, ch: Channel[Box], early: Bool) {
+    if early {
+      ch.send(self)
+      return
+    }
+    self.xs.push(8)
+  }
+
+  var fn kept(self) -> Box {
+    let other = self
+    self.xs.push(9)
+    other
+  }
+}
+
+fn show(xs: List[Int]) -> String { "[{xs.map(fn(x) => "{x}").join(" ")}]" }
+
+fn got(ch: Channel[List[Int]]) -> String {
+  var out: List[String] = []
+  while true {
+    match ch.receive_within(20).value() {
+      some(xs) -> out.push(show(xs))
+      none -> break
+    }
+  }
+  out.join(" ")
+}
+
+// `continue` goes to the next round, which sends the same again.
+fn sends_twice(ch: Channel[List[Int]]) {
+  var xs = [1, 2]
+  for i in 0..3 {
+    if i < 2 {
+      ch.send(xs)
+      continue
+    }
+    xs = [i]
+  }
+  ch.send(xs)
+}
+
+fn from_one(i: Int) -> Int! {
+  if i < 1 { return Invalid("too early") }
+  i
+}
+
+// The same, with the `continue` where a failure is caught after it.
+fn sends_before(ch: Channel[List[Int]]) {
+  var xs = [3, 4]
+  for i in 0..3 {
+    ch.send(xs)
+    let n = from_one(i) catch _ { continue }
+    xs = [n]
+  }
+}
+
+// `break` goes to what stands after the loop.
+fn sends_then_stops(ch: Channel[List[Int]]) -> Int {
+  var xs = [5, 6]
+  while true {
+    if xs.len() == 2 {
+      ch.send(xs)
+      break
+    }
+    xs = []
+  }
+  xs.len()
+}
+
+fn sends_each_round(ch: Channel[List[Int]]) {
+  let xs = [7, 8]
+  for _ in 0..3 { ch.send(xs) }
+  var n = 0
+  let ys = [9]
+  while n < 2 {
+    ch.send(ys)
+    n += 1
+  }
+}
+
+fn grown(a: List[Int], b: List[Int]) -> String {
+  var c = a
+  c.push(99)
+  "{show(c)} {show(b)}"
+}
+
+fn and_more(a: List[Int], n: Int) -> List[Int] {
+  var c = a
+  c.push(n)
+  c
+}
+
+fn and_all(a: List[Int], b: List[Int]) -> List[Int] {
+  var c = a
+  for x in b { c.push(x) }
+  c
+}
+
+fn main() {
+  let boxes: Channel[Box] = channel(4)
+  var b = Box([1], "b")
+  b.sent(boxes)
+  print("after sent: {show(b.xs)} {b.name}")
+  b.sent_early(boxes, true)
+  print("after sent_early: {show(b.xs)} {b.name}")
+  let was = b.kept()
+  print("after kept: {show(b.xs)}, before {show(was.xs)}")
+
+  let ch: Channel[List[Int]] = channel(8)
+  sends_twice(ch)
+  print("continue: {got(ch)}")
+  sends_before(ch)
+  print("continue inside: {got(ch)}")
+  print("break: {sends_then_stops(ch)} {got(ch)}")
+  sends_each_round(ch)
+  print("each round: {got(ch)}")
+
+  let xs = [1, 2]
+  print("given twice: {grown(xs, xs)}")
+  let ys = [3]
+  let more = grown(ys, [0])
+  print("read later: {more} {show(ys)}")
+  let zs = [4]
+  ch.send(zs)
+  print("sent, read later: {show(zs)} {got(ch)}")
+  var made: List[String] = []
+  let again = [5]
+  for i in 0..2 { made.push(grown(again, [i])) }
+  print("given each round: {made.join(", ")}")
+
+  // Entries of a Map, out of it while they change.
+  var m = {"a": [1], "b": [2]}
+  var lines = m["a"] ?? []
+  let seen = m["a"] ?? []
+  lines.push(3)
+  m["a"] = lines
+  print("looked at meanwhile: {show(seen)} {show(m["a"] ?? [])}")
+  var other = m["b"] ?? []
+  let all = m
+  other.push(4)
+  m["b"] = other
+  print("kept meanwhile: {show(all["b"] ?? [])} {show(m["b"] ?? [])}")
+  m["a"] = and_all(m["a"] ?? [], m["a"] ?? [])
+  print("read twice: {show(m["a"] ?? [])}")
+  m["a"] = and_more(m["a"] ?? [], (m["a"] ?? []).len())
+  print("and its size: {show(m["a"] ?? [])}")
+  var rows = [[1], [2]]
+  rows[0] = and_all(rows[0], rows[0])
+  rows[1] = and_more(rows[1], rows[1].len() + rows.len())
+  print("rows: {show(rows[0])} {show(rows[1])}")
+  var h = Box([1, 2], "h")
+  var out = h.xs
+  let copy = h
+  out.push(3)
+  h.xs = out
+  print("a field: {show(copy.xs)} {show(h.xs)}")
+}

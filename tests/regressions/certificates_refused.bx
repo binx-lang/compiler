@@ -1,0 +1,312 @@
+// native
+// Who a TLS connection believes, and who not: names, dates, and who signed.
+// All the certificates here have the same key.
+import fs
+import net
+import tls
+
+fn hear(l: tls.Listener) {
+  while true {
+    match l.accept() {
+      some(c) -> {
+        let _ = c.read_within(5_000)
+        c.write("hello {c.peer_subject()}")
+        c.close()
+      }
+      none -> return
+    }
+  }
+}
+
+fn asked(port: Int, host: String, client: tls.Client) -> String {
+  let tcp = net.connect_within("127.0.0.1", port, 5_000) catch e { return e.message }
+  let c = tls.upgrade_using(tcp, host, client, 9_000_000_000_000) catch e {
+    let at = e.message.find("refused: ") ?? -1
+    return at < 0 ? e.message : "refused, " + e.message.slice(at + 9, e.message.len())
+  }
+  c.write("x")
+  let got = c.read_within(5_000) ?? "nothing"
+  c.close()
+  got.trim()
+}
+
+fn server(dir: String, what: String, cert: String, host: String) -> ! {
+  fs.write("{dir}/cert.pem", cert)?
+  let l = tls.listen_on("127.0.0.1", 0, "{dir}/cert.pem", "{dir}/key.pem")?
+  spawn hear(l)
+  print("{what}, \"{host}\": {asked(l.tcp.port, host, tls.Client("{dir}/root.pem", "", "", []))}")
+  l.close_listener()
+}
+
+fn client(dir: String, what: String, cert: String) -> ! {
+  fs.write("{dir}/cert.pem", GOOD)?
+  fs.write("{dir}/client.pem", cert)?
+  let l = tls.listen_clients(0, "{dir}/cert.pem", "{dir}/key.pem", "{dir}/root.pem")?
+  spawn hear(l)
+  let who = cert == "" ? tls.Client("{dir}/root.pem", "", "", []) : tls.Client("{dir}/root.pem", "{dir}/client.pem", "{dir}/key.pem", [])
+  print("client, {what}: {asked(l.tcp.port, "localhost", who)}")
+  l.close_listener()
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()?
+  fs.write("{dir}/root.pem", ROOT)?
+  fs.write("{dir}/key.pem", KEY)?
+
+  for h in ["localhost", "LocalHost", "localhos", "localhosts", "my.localhost", "127.0.0.1", ""] { server(dir, "a name", GOOD, h)? }
+  for h in ["a.shop.test", "shop.test", ".shop.test", "a.b.shop.test"] { server(dir, "any name of a shop", WILD, h)? }
+  for h in ["127.0.0.1", "127.0.0.2", "::1", "localhost"] { server(dir, "an address", ADDRESS, h)? }
+  server(dir, "a date that is over", OLD, "localhost")?
+  server(dir, "a date to come", FUTURE, "localhost")?
+  server(dir, "signed with SHA-1", SHA1, "localhost")?
+  server(dir, "signed by itself", ITSELF, "localhost")?
+  server(dir, "with the one in the middle", BY_MIDDLE + "\n" + MIDDLE, "localhost")?
+  server(dir, "without the one in the middle", BY_MIDDLE, "localhost")?
+  server(dir, "the one in the middle is over", BY_OLD_MIDDLE + "\n" + OLD_MIDDLE, "localhost")?
+  server(dir, "the one in the middle is no authority", BY_NO_AUTHORITY + "\n" + NOT_AN_AUTHORITY, "localhost")?
+
+  client(dir, "good", CLIENT)?
+  client(dir, "none", "")?
+  client(dir, "for a server", CLIENT_OF_A_SERVER)?
+  client(dir, "over", CLIENT_OLD)?
+  client(dir, "to come", CLIENT_FUTURE)?
+  client(dir, "signed by itself", CLIENT_ITSELF)?
+}
+
+let ROOT = """
+-----BEGIN CERTIFICATE-----
+MIIBZTCCAQqgAwIBAgIUBZFTAAlhc0DXo79thytJWkjy30MwCgYIKoZIzj0EAwIw
+DzENMAsGA1UEAwwEUm9vdDAgFw0yNzAxMDExNDUzMzhaGA8yMTI1MDcyNjE0NTMz
+OFowDzENMAsGA1UEAwwEUm9vdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFUs
+wD4VdBARlEQ/5BFy7pmJir5aL/5C0FvW7ENFKMSG6v14IBjFqG+EHDAlRKJ0He4t
+NeJ9OZUZKmHQgioKTFyjQjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQD
+AgEGMB0GA1UdDgQWBBQu971nNf5MpJzD47ed2dyCLEePsDAKBggqhkjOPQQDAgNJ
+ADBGAiEA4Nkq/qyz6QvIYYUB6HYqXfyzKwKlvBK+WOS0IRcMp9MCIQD+d3SjigVw
+TpdLXzeOqMAxDwXKiE819VHiTfjuNfe2lw==
+-----END CERTIFICATE-----
+"""
+
+let KEY = """
+-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIKWn4Lr6lcv7U/D+G3RQJNixX0iBPderzHnEj/UhbXbWoAoGCCqGSM49
+AwEHoUQDQgAEGkUDd+xnA47NOmuCfDlQ3AgrI+SuvztSVdwhAbBTu+B2UZO1smDR
+5vfztErph8013a9x1M61mSpIApmPCHAdxQ==
+-----END EC PRIVATE KEY-----
+"""
+
+let GOOD = """
+-----BEGIN CERTIFICATE-----
+MIIBRDCB66ADAgECAgJ8TjAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MCAX
+DTI3MDEwMTE0NTMzOFoYDzIxMjUwNzI2MTQ1MzM4WjAMMQowCAYDVQQDDAF4MFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGkUDd+xnA47NOmuCfDlQ3AgrI+SuvztS
+VdwhAbBTu+B2UZO1smDR5vfztErph8013a9x1M61mSpIApmPCHAdxaM4MDYwCQYD
+VR0TBAIwADAUBgNVHREEDTALgglsb2NhbGhvc3QwEwYDVR0lBAwwCgYIKwYBBQUH
+AwEwCgYIKoZIzj0EAwIDSAAwRQIgE/igl9Kl7EFUEPdzECKeHPmbHDyW63iJwUrt
+5d6U7PACIQCBVi5sm+pAjV+gmREazE6pWpr4zpKdFKKWJVTLsApkYw==
+-----END CERTIFICATE-----
+"""
+
+let WILD = """
+-----BEGIN CERTIFICATE-----
+MIIBMjCB2KADAgECAgJyuDAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MCAX
+DTI3MDEwMTE0NTMzOFoYDzIxMjUwNzI2MTQ1MzM4WjAMMQowCAYDVQQDDAF4MFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGkUDd+xnA47NOmuCfDlQ3AgrI+SuvztS
+VdwhAbBTu+B2UZO1smDR5vfztErph8013a9x1M61mSpIApmPCHAdxaMlMCMwCQYD
+VR0TBAIwADAWBgNVHREEDzANggsqLnNob3AudGVzdDAKBggqhkjOPQQDAgNJADBG
+AiEAzf4S8MXW/bZXktZdZZgOGjmWGwuttTvLYK6aWNXrHpQCIQCd2O/9ZP70NHbj
+BqCoSoqRidxL/J9kegJGBeerKPCqYw==
+-----END CERTIFICATE-----
+"""
+
+let ADDRESS = """
+-----BEGIN CERTIFICATE-----
+MIIBPTCB46ADAgECAgIuezAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MCAX
+DTI3MDEwMTE0NTMzOFoYDzIxMjUwNzI2MTQ1MzM4WjAMMQowCAYDVQQDDAF4MFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGkUDd+xnA47NOmuCfDlQ3AgrI+SuvztS
+VdwhAbBTu+B2UZO1smDR5vfztErph8013a9x1M61mSpIApmPCHAdxaMwMC4wCQYD
+VR0TBAIwADAhBgNVHREEGjAYhwR/AAABhxAAAAAAAAAAAAAAAAAAAAABMAoGCCqG
+SM49BAMCA0kAMEYCIQCrMYyBKBJuVRy45E5TYvdpfM0xJEBdTYwl9x4mKX+KVAIh
+ANn+xdKfZTgrQPwNX/5Tqj80dZ7j1gRvFOXcC29v15uS
+-----END CERTIFICATE-----
+"""
+
+let OLD = """
+-----BEGIN CERTIFICATE-----
+MIIBLjCB1KADAgECAgJBCDAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MB4X
+DTIwMDEwMTAwMDAwMFoXDTIxMDEwMTAwMDAwMFowDDEKMAgGA1UEAwwBeDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABBpFA3fsZwOOzTprgnw5UNwIKyPkrr87UlXc
+IQGwU7vgdlGTtbJg0eb387RK6YfNNd2vcdTOtZkqSAKZjwhwHcWjIzAhMAkGA1Ud
+EwQCMAAwFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0kAMEYCIQC4
+PsFRAZ3JnCBGzNucSURjm3v8XtQpzpy5z5he/NhRrAIhALg7R2og75VNSElkxMq8
+iGLJsp2vrkjzjszO+tgStX10
+-----END CERTIFICATE-----
+"""
+
+let FUTURE = """
+-----BEGIN CERTIFICATE-----
+MIIBLTCB1KADAgECAgJZ0TAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MB4X
+DTQwMDEwMTAwMDAwMFoXDTQxMDEwMTAwMDAwMFowDDEKMAgGA1UEAwwBeDBZMBMG
+ByqGSM49AgEGCCqGSM49AwEHA0IABBpFA3fsZwOOzTprgnw5UNwIKyPkrr87UlXc
+IQGwU7vgdlGTtbJg0eb387RK6YfNNd2vcdTOtZkqSAKZjwhwHcWjIzAhMAkGA1Ud
+EwQCMAAwFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gAMEUCIQD0
+gc/Zc9DrSvKINe6+vMp5p3Hjsa1zGqnRHte9fnOIhwIgQQSplBqnIgUbJyjQ+Q82
+AVvqdxdEFOLgIyryAaxLNyU=
+-----END CERTIFICATE-----
+"""
+
+let SHA1 = """
+-----BEGIN CERTIFICATE-----
+MIIBLjCB1aADAgECAgI8OzAJBgcqhkjOPQQBMA8xDTALBgNVBAMMBFJvb3QwIBcN
+MjcwMTAxMTQ1MzM5WhgPMjEyNTA3MjYxNDUzMzlaMAwxCjAIBgNVBAMMAXgwWTAT
+BgcqhkjOPQIBBggqhkjOPQMBBwNCAAQaRQN37GcDjs06a4J8OVDcCCsj5K6/O1JV
+3CEBsFO74HZRk7WyYNHm9/O0SumHzTXdr3HUzrWZKkgCmY8IcB3FoyMwITAJBgNV
+HRMEAjAAMBQGA1UdEQQNMAuCCWxvY2FsaG9zdDAJBgcqhkjOPQQBA0kAMEYCIQD5
+nIxxhyC7rpbfB8bVJvccSxkyjUCtJv5thh5RCQWAxAIhAOxMLyl8SNOMcXDCEQ64
+nY208TjtrXk8eC8GiWHRcmzB
+-----END CERTIFICATE-----
+"""
+
+let ITSELF = """
+-----BEGIN CERTIFICATE-----
+MIIBTjCB9aADAgECAhQnI1LRRoyjggCnsECbmaA9v3fBKDAKBggqhkjOPQQDAjAU
+MRIwEAYDVQQDDAlsb2NhbGhvc3QwIBcNMjcwMTAxMTQ1MzM5WhgPMjEyNTA3MjYx
+NDUzMzlaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEGCCqGSM49
+AwEHA0IABBpFA3fsZwOOzTprgnw5UNwIKyPkrr87UlXcIQGwU7vgdlGTtbJg0eb3
+87RK6YfNNd2vcdTOtZkqSAKZjwhwHcWjIzAhMAkGA1UdEwQCMAAwFAYDVR0RBA0w
+C4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gAMEUCIQCWcuNVwj6ac1pbfygoZRE4
+G1j+ZD1EbyrE9LLWuEOs8wIgWa4yKoONffF/Qb5PtMTu8rMuAjZTCCGHcPa64DG7
+0uY=
+-----END CERTIFICATE-----
+"""
+
+let MIDDLE = """
+-----BEGIN CERTIFICATE-----
+MIIBUDCB96ADAgECAgIIfDAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MCAX
+DTI3MDEwMTE0NTMzOFoYDzIxMjUwNzI2MTQ1MzM4WjAOMQwwCgYDVQQDDANJbnQw
+WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATeCfiNIKV2K0JENLMHNcxeNAALrC4E
+/pim1Fs9byNrQWcRQEImWBDDdHaxIRSgsnBf1u77Xr6ejMhtJ+8GMF7do0IwQDAP
+BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAdBgNVHQ4EFgQUNfuFY9LA
+Ar8T2q31nfdK4yxfG2YwCgYIKoZIzj0EAwIDSAAwRQIgRtqHkmbg64yYAZ8LgCHT
+E1ZrU/Vm5oup/W3pSJXDAvUCIQCcju5FqN4wsC1CVPoYXu9hZKDYMGe3v3qXR/E4
+Y1TEhQ==
+-----END CERTIFICATE-----
+"""
+
+let BY_MIDDLE = """
+-----BEGIN CERTIFICATE-----
+MIIBLjCB1aADAgECAgJIDzAKBggqhkjOPQQDAjAOMQwwCgYDVQQDDANJbnQwIBcN
+MjcwMTAxMTQ1MzM5WhgPMjEyNTA3MjYxNDUzMzlaMAwxCjAIBgNVBAMMAXgwWTAT
+BgcqhkjOPQIBBggqhkjOPQMBBwNCAAQaRQN37GcDjs06a4J8OVDcCCsj5K6/O1JV
+3CEBsFO74HZRk7WyYNHm9/O0SumHzTXdr3HUzrWZKkgCmY8IcB3FoyMwITAJBgNV
+HRMEAjAAMBQGA1UdEQQNMAuCCWxvY2FsaG9zdDAKBggqhkjOPQQDAgNIADBFAiEA
+7wZSh7FEozNGgIlzN5f08SEZMBN3UWTfp0lURxebaUYCIGFBtFg2qhpfWBoqaTNi
+Q/wEcDxMn8LbMDKycIx40zq4
+-----END CERTIFICATE-----
+"""
+
+let OLD_MIDDLE = """
+-----BEGIN CERTIFICATE-----
+MIIBUjCB+aADAgECAgItPDAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MB4X
+DTIwMDEwMTAwMDAwMFoXDTIxMDEwMTAwMDAwMFowEjEQMA4GA1UEAwwHT2xkIGlu
+dDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABD14KvYMGDh/8ElYuIsg4+pgXl/q
+mxJNxKFGXXlJaodhz41yzLE4euOdUgYeVFl24/WJ+A0l159CruwCai5lG0GjQjBA
+MA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBTg3n9V
+xV4oL1kQeY1cvBlK2NMymzAKBggqhkjOPQQDAgNIADBFAiAAjFsn2zcuhPmnvtIE
+52RJI20wRKhhxtaXbG6MVY0+zQIhAO4XXCteltaZxXrfl4uT4y9zAd5zxcxohCQh
+GXBg/Pqf
+-----END CERTIFICATE-----
+"""
+
+let BY_OLD_MIDDLE = """
+-----BEGIN CERTIFICATE-----
+MIIBMzCB2aADAgECAgIBjTAKBggqhkjOPQQDAjASMRAwDgYDVQQDDAdPbGQgaW50
+MCAXDTI3MDEwMTE0NTMzOVoYDzIxMjUwNzI2MTQ1MzM5WjAMMQowCAYDVQQDDAF4
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGkUDd+xnA47NOmuCfDlQ3AgrI+Su
+vztSVdwhAbBTu+B2UZO1smDR5vfztErph8013a9x1M61mSpIApmPCHAdxaMjMCEw
+CQYDVR0TBAIwADAUBgNVHREEDTALgglsb2NhbGhvc3QwCgYIKoZIzj0EAwIDSQAw
+RgIhAJ6POAGIjjg2jp9PRm0HDnJoqFdt0FSKeB4uc6QbE5zTAiEA4LjYvKcwgbiC
+dDPKgqWmlwWBI4/CvqG2rtgGp/M8ROM=
+-----END CERTIFICATE-----
+"""
+
+let NOT_AN_AUTHORITY = """
+-----BEGIN CERTIFICATE-----
+MIIBITCByKADAgECAgIvCDAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MCAX
+DTI3MDEwMTE0NTMzOVoYDzIxMjUwNzI2MTQ1MzM5WjAPMQ0wCwYDVQQDDAROb2Nh
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE6lOcBkd90OiBHnMzUH+ZBYAChiyv
+Wrn1yro7SpnE8Np5kGxkhHJKrF8bpt8zJw0hzKgy2Pg5mtbpFcYaIX6s7aMSMBAw
+DgYDVR0PAQH/BAQDAgIEMAoGCCqGSM49BAMCA0gAMEUCIQDj9LdVr5q06hHtQgaT
+cdit//HWAVlSZ0Xz2XQFTA1jdgIgZSKKw9JOq4OKznkgdeZwUbJKXFehMhCWbHl1
+pr7eLCk=
+-----END CERTIFICATE-----
+"""
+
+let BY_NO_AUTHORITY = """
+-----BEGIN CERTIFICATE-----
+MIIBLzCB1qADAgECAgJJdjAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDAROb2NhMCAX
+DTI3MDEwMTE0NTM0MFoYDzIxMjUwNzI2MTQ1MzQwWjAMMQowCAYDVQQDDAF4MFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGkUDd+xnA47NOmuCfDlQ3AgrI+SuvztS
+VdwhAbBTu+B2UZO1smDR5vfztErph8013a9x1M61mSpIApmPCHAdxaMjMCEwCQYD
+VR0TBAIwADAUBgNVHREEDTALgglsb2NhbGhvc3QwCgYIKoZIzj0EAwIDSAAwRQIg
+BPt8eKRw7HPXOwaaPwXVUMB7tQcJIMW9mDQyC+GvXzMCIQCLilrAsAnJpWxi7db7
+OqNkzJDSM9Sl/5gnirWZjBUqQQ==
+-----END CERTIFICATE-----
+"""
+
+let CLIENT = """
+-----BEGIN CERTIFICATE-----
+MIIBMTCB16ADAgECAgJQzzAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MCAX
+DTI3MDEwMTE0NTM0MFoYDzIxMjUwNzI2MTQ1MzQwWjAOMQwwCgYDVQQDDANhbmEw
+WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQaRQN37GcDjs06a4J8OVDcCCsj5K6/
+O1JV3CEBsFO74HZRk7WyYNHm9/O0SumHzTXdr3HUzrWZKkgCmY8IcB3FoyIwIDAJ
+BgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMCMAoGCCqGSM49BAMCA0kAMEYC
+IQDGFze62RQ8MTs8BK1UQDPyuuZbBfUEm8uEF2kGABORLwIhAJBvO1gUFtHdpqAv
+sOjpDh/7I7U0XbzAdHLlycCAV0OU
+-----END CERTIFICATE-----
+"""
+
+let CLIENT_OF_A_SERVER = """
+-----BEGIN CERTIFICATE-----
+MIIBMTCB16ADAgECAgJkoDAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MCAX
+DTI3MDEwMTE0NTM0MFoYDzIxMjUwNzI2MTQ1MzQwWjAOMQwwCgYDVQQDDANhbmEw
+WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQaRQN37GcDjs06a4J8OVDcCCsj5K6/
+O1JV3CEBsFO74HZRk7WyYNHm9/O0SumHzTXdr3HUzrWZKkgCmY8IcB3FoyIwIDAJ
+BgNVHRMEAjAAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqGSM49BAMCA0kAMEYC
+IQC1v+WFopYdH/cU7kJZdZ53bkVZ8ZxjCesHVORBqdKp4gIhAIfleoEzKAgt2NIU
+rQ5i8uAYkE1dOOH+nlQhy1fvPkL/
+-----END CERTIFICATE-----
+"""
+
+let CLIENT_OLD = """
+-----BEGIN CERTIFICATE-----
+MIIBGDCBwKADAgECAgIFkjAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MB4X
+DTIwMDEwMTAwMDAwMFoXDTIxMDEwMTAwMDAwMFowDjEMMAoGA1UEAwwDYW5hMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGkUDd+xnA47NOmuCfDlQ3AgrI+SuvztS
+VdwhAbBTu+B2UZO1smDR5vfztErph8013a9x1M61mSpIApmPCHAdxaMNMAswCQYD
+VR0TBAIwADAKBggqhkjOPQQDAgNHADBEAiBqq1xFQAeJT3KQrSrZ5UiZPlUs6RXf
+uSm7DSqb/cjhggIgMisGrzWHfTTVXxstEUrQXFPnBkY/I5k6ANKQshudqkk=
+-----END CERTIFICATE-----
+"""
+
+let CLIENT_FUTURE = """
+-----BEGIN CERTIFICATE-----
+MIIBGTCBwKADAgECAgIqRzAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARSb290MB4X
+DTQwMDEwMTAwMDAwMFoXDTQxMDEwMTAwMDAwMFowDjEMMAoGA1UEAwwDYW5hMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGkUDd+xnA47NOmuCfDlQ3AgrI+SuvztS
+VdwhAbBTu+B2UZO1smDR5vfztErph8013a9x1M61mSpIApmPCHAdxaMNMAswCQYD
+VR0TBAIwADAKBggqhkjOPQQDAgNIADBFAiEAk1jofx24ptiqPJH4pdA8x4gmC9u1
+9yeaWOW54VPoFOoCID+1qbKrA3bPr1u7UCDji82cojhZcFOXLmmJYy2N1aGD
+-----END CERTIFICATE-----
+"""
+
+let CLIENT_ITSELF = """
+-----BEGIN CERTIFICATE-----
+MIIBKzCB06ADAgECAhQWxnQdTx/lipmIDer/Wxg40Ead+TAKBggqhkjOPQQDAjAO
+MQwwCgYDVQQDDANhbmEwIBcNMjcwMTAxMTQ1MzQwWhgPMjEyNTA3MjYxNDUzNDBa
+MA4xDDAKBgNVBAMMA2FuYTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABBpFA3fs
+ZwOOzTprgnw5UNwIKyPkrr87UlXcIQGwU7vgdlGTtbJg0eb387RK6YfNNd2vcdTO
+tZkqSAKZjwhwHcWjDTALMAkGA1UdEwQCMAAwCgYIKoZIzj0EAwIDRwAwRAIgMmGl
+FhuCIUTD8A4oQ/pDe6kAN+v/4qV+zu/pW9l/UqICIBbDT3azzYOKzmbvgz6j5Gvq
+E1luN+uuB3g/v02RGZGG
+-----END CERTIFICATE-----
+"""

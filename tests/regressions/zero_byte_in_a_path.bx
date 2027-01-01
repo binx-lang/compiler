@@ -1,0 +1,32 @@
+// native
+// C reads a text until its first zero byte: a name, a folder or a variable of the
+// environment that has one isn't cut there, it is refused.
+import env
+import fs
+
+fn said(what: String, done: !) {
+  done catch e {
+    print("{what}: {e.message}")
+    return
+  }
+  print("{what}: done")
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()?
+  fs.write("{dir}/secret.txt", "secret")?
+  let odd = "{dir}/secret.txt\0.png"
+  print("read: {fs.read(odd) ?? "refused"}")
+  said("write", fs.write(odd, "changed"))
+  said("remove", fs.remove(odd))
+  print("exists: {fs.exists(odd)}")
+  print("still: {fs.read("{dir}/secret.txt")?}")
+
+  said("value", env.set("BINX_ODD", "a\0b"))
+  said("name", env.set("BINX_ODD\0X", "a"))
+  said("name with =", env.set("BINX_ODD=X", "a"))
+  said("no name", env.set("", "a"))
+  print("the variable: {env.get("BINX_ODD") ?? "isn't there"}")
+  said("a good one", env.set("BINX_ODD", "a=b"))
+  print("the variable: {env.get("BINX_ODD") ?? "isn't there"}")
+}

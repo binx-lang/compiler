@@ -1,0 +1,26 @@
+two: gave 9223372036854775806
+two and 1: gave 9223372036854775807
+two and 2: stopped
+three: stopped
+product by 2: gave 9223372028264841218
+product by 3: stopped
+beyond: gave 4611686018427387906
+beyond, and too much: stopped
+five small: gave 31
+five large: stopped
+root: gave 21259003500
+root of the largest: stopped
+tallies, own: gave 3
+tallies, given: gave 9223372036854775807
+tallies, given the largest: stopped
+popped: stopped
+cleared: stopped
+replaced: stopped
+popped inside: stopped
+replaced inside: stopped
+grows: gave 19950033
+grows from nothing: stopped
+grows first: gave 1999000
+grows inside: gave 4806
+backwards: gave 0
+backwards from the end: gave 0
