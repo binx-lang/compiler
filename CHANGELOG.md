@@ -4,6 +4,22 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Repaired: speaking HTTP with other programs
+
+Found by a hunt with curl, Go, Node, Python and `ab` on the other side. Each has a test that failed before.
+
+- **A big upload hears the server while it's sent** ([docs](docs/http-client.md#big-uploads)). A server that refused it at once ("sign in first") was "closed the connection without answering", and one that answers as it reads waited for ever.
+- **An answer from another server can be passed on.** A handler that returned what `http.get` gave it sent two lengths, or said that the body was packed or in chunks when it wasn't.
+- **A header line hides no other.** After a long header that goes on in the next line, as some servers write them, the rest was taken for missing, the body's length too. A line that can't be read is now a failure.
+- **Requests for no site, or for two, get a 400**, and an address in full in the first line is understood. Answers have their `Date`.
+- **HTTP/1.0 clients that keep the connection** (`ab -k`) are told that it stays. They waited.
+- **A streamed 204 or 304 has no body**: the client took it for the next answer.
+- **`with_header("Content-Type", ...)` replaces** the one there was. It sent both.
+- **Spaces and accents in an address**, or in a redirect's, go out encoded.
+- **Only 301, 302, 303, 307 and 308 are followed**, `HEAD` stays `HEAD`, and `x-gzip` is unpacked.
+- **TLS:** a visitor without the certificate it needs is told so (TLS 1.3 sent it in a way nobody could read), the old CBC and CCM ciphers of TLS 1.2 are off, as the docs said, and an IP address isn't sent as a site's name.
+- On macOS, a connection or pipe that closed just as a process began to wait for it could end the program ("cannot wait for I/O").
+
 ### Repaired: stopping, containers and a first day on Linux
 
 - **A stop sent to a whole group is one stop.** Ctrl+C, systemd and `timeout` reach the program and the `binx run` or `binx guard` that started it, which passes the stop on. The second signal counted as "stop at once" and cut off visitors who were being answered.

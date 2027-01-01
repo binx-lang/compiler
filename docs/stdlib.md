@@ -333,7 +333,7 @@ A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second sto
 | `http.escape(text)` | The text made safe inside HTML: `<`, `>`, `&` and both quotes become `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&#39;` |
 | `http.bytes(data, content_type)` | 200 with binary data as the body (`Bytes`): an image, a download, gzipped or protobuf data. `http.bytes(gzip.compress(page.to_bytes()), "text/html").with_header("Content-Encoding", "gzip")` |
 | `res.status(code)` | The same response with another status code |
-| `res.with_header(name, value)` | The same response with an extra header |
+| `res.with_header(name, value)` | The same response with an extra header. `Content-Type` replaces the one it had. `Content-Length`, `Transfer-Encoding` and `Keep-Alive` are the server's to write, so they're left out: a length that isn't the body's makes the next answer unreadable. Two have a use: `Connection: close` ends the connection after this answer, and `Content-Length` on an answer to `HEAD` says how long the page would be when you know it without making it |
 | `res.with_cookie(name, value)`, `res.set_cookie(http.Cookie(...))`, `res.without_cookie(name)` | The same response, setting or removing [a cookie](web.md#cookies) |
 | `http.redirect(path)`, `http.redirect_away(address)` | 303, to [another page of this site](web.md#redirects), or to another site |
 
@@ -408,7 +408,7 @@ trucks.onmessage = (e) => console.log(e.data);   // events without a name
 
 Every write returns `false` when it couldn't get through (the client has gone). `http.Event(data, name: "", id: "", retry: 0)` holds one event: `data` may have several lines (each becomes a `data:` line, as the standard wants); `name` is its type (none: `message`); `id` comes back in `Last-Event-ID` when the browser reconnects; `retry` tells the browser how many milliseconds to wait before reconnecting. A line break in `name` or `id` becomes a space, so text from outside can't add fields of its own. `event.encode()` gives the event as the stream carries it.
 
-How it travels: HTTP/1.1 chunks (`Transfer-Encoding: chunked`), each write one chunk. When `run` returns, the answer ends and the connection serves the client's next request (keep-alive). An HTTP/1.0 client can't read chunks: it gets the bytes as they are, and the end of the connection ends the answer. `alive()` turns false when the client closes the connection (a closed tab, a dropped network), over TLS too, and when the server begins a [graceful shutdown](#stopping-graceful-shutdown), so a stream that loops on `alive()` ends by itself and the server can stop. Each stream holds its connection's process, which is cheap: thousands of open streams are fine.
+How it travels: HTTP/1.1 chunks (`Transfer-Encoding: chunked`), each write one chunk. When `run` returns, the answer ends and the connection serves the client's next request (keep-alive). An HTTP/1.0 client can't read chunks: it gets the bytes as they are, and the end of the connection ends the answer. `alive()` turns false when the client closes the connection (a closed tab, a dropped network), over TLS too, and when the server begins a [graceful shutdown](#stopping-graceful-shutdown), so a stream that loops on `alive()` ends by itself and the server can stop. With status 204 or 304 only the head goes out, since no client reads a body after those, and `run` isn't called. Each stream holds its connection's process, which is cheap: thousands of open streams are fine.
 
 ### Failures: the right status by itself
 
@@ -474,7 +474,7 @@ A `Failed` is a problem on the server's side, and its message can hold internal 
 
 ### Testing a handler without a network
 
-`http.respond_to(raw, handler)` gives the full response text your handler produces for one raw request, exactly as the server would send it. Malformed requests get the same error response the server sends. It needs no sockets, so it also works in the browser playground.
+`http.respond_to(raw, handler)` gives the full response text your handler produces for one raw request, as the server would send it (without the `Date`, so a test can compare it). Malformed requests get the same error response the server sends. It needs no sockets, so it also works in the browser playground.
 
 `http.incoming(method, address)` makes a request by itself, for a function that takes one or for [routes](web.md#testing): `app.answer(http.incoming("GET", "/orders/2"))`.
 
@@ -491,10 +491,15 @@ The server answers bad input itself, before your handler runs:
 |---|---|
 | Malformed request line or headers | `400 Bad Request`, then closes |
 | Invalid `Content-Length` | `400 Bad Request`, then closes |
+| HTTP/1.1 without a `Host` header, two of them, or an address in full (`GET http://shop.test/menu`) for another host than `Host` says | `400 Bad Request`, then closes: a proxy in front could believe one and your program the other |
 | Two answers to where the body ends: different `Content-Length`s, one together with `Transfer-Encoding`, an encoding other than `chunked` | `400 Bad Request`, then closes |
 | Request head larger than 64 KB | `431 Request Header Fields Too Large`, then closes |
 | Body larger than 16 MB ([`max_body`](#limits)) | `413 Content Too Large`, then closes |
 | A client that asks before sending its body (`Expect: 100-continue`, as curl does with a big one) | `100 Continue`, then the body is read; one larger than 16 MB gets its `413` without being sent |
+
+What other programs send is understood as they mean it: an address in full in the first line, as proxies write it, is the same as its path; one empty line before a request is passed over; and an HTTP/1.0 client that asks to keep the connection (`ab -k`) is told that it stays. Every answer has its `Date`, unless yours has one.
+
+An answer that you got from another server can be returned as it is: `http.get(address)?` in a handler. Its own headers go along, without those about the other connection.
 
 If your handler crashes (a panic), only that connection's process stops. Its memory and socket are released, and every other connection keeps being served.
 

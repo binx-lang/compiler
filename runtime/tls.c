@@ -230,6 +230,27 @@ static const uint16_t *key_exchanges(void) {
     return exchanges;
 }
 
+/*
+  The ciphers, in Mbed TLS's order, without the old ways it still has for TLS 1.2: CBC,
+  which was broken again and again (Lucky 13, POODLE), and CCM, which nobody asks for.
+*/
+static int cipher_list[32];
+static pthread_once_t cipher_once = PTHREAD_ONCE_INIT;
+
+static void cipher_fill(void) {
+    int n = 0;
+    for (const int *id = mbedtls_ssl_list_ciphersuites(); *id && n < 31; id++) {
+        const char *name = mbedtls_ssl_get_ciphersuite_name(*id);
+        if (strncmp(name, "TLS1-3-", 7) && strncmp(name, "TLS-ECDHE-", 10)) continue;
+        if (strstr(name, "AES-") ? strstr(name, "-GCM-") != NULL : strstr(name, "CHACHA20") != NULL) cipher_list[n++] = *id;
+    }
+}
+
+static const int *ciphers(void) {
+    pthread_once(&cipher_once, cipher_fill);
+    return cipher_list;
+}
+
 static Config *config_new(int endpoint) {
     Config *c = calloc(1, sizeof *c);
     if (!c) bx_fatal("out of memory");
@@ -241,6 +262,7 @@ static Config *config_new(int endpoint) {
     mbedtls_ssl_config_defaults(&c->conf, endpoint, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
     mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random, &drbg);
     mbedtls_ssl_conf_groups(&c->conf, key_exchanges());
+    mbedtls_ssl_conf_ciphersuites(&c->conf, ciphers());
     // TLS 1.2 at least: 1.0 and 1.1 are broken and switched off everywhere.
     mbedtls_ssl_conf_min_tls_version(&c->conf, MBEDTLS_SSL_VERSION_TLS1_2);
     c->refs = 1;
@@ -733,6 +755,13 @@ static void verify_err(Session *s) {
     set_err("the certificate of \"%s\" was refused: %s", s->host, what);
 }
 
+// Mbed TLS closes without a word on a TLS 1.2 visitor that shows no certificate
+// where one is needed.
+static void say_no(Session *s, int r) {
+    if (r == MBEDTLS_ERR_SSL_NO_CLIENT_CERTIFICATE && mbedtls_ssl_get_version_number(&s->ssl) == MBEDTLS_SSL_VERSION_TLS1_2)
+        mbedtls_ssl_send_alert_message(&s->ssl, MBEDTLS_SSL_ALERT_LEVEL_FATAL, MBEDTLS_SSL_ALERT_MSG_HANDSHAKE_FAILURE);
+}
+
 // The handshake: 0 when done, -2 when the caller must park and call again,
 // -1 on failure, -3 when the other side went away in the middle of it (worth
 // another try, which a refused certificate isn't).
@@ -748,6 +777,7 @@ int64_t bx_ssl_handshake(int64_t sess) {
         session_done(s);
         return 0;
     }
+    say_no(s, r);
     if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
         // -2 says "park" already: a flag left set would make the next
         // write park with nothing to wake it.
@@ -799,6 +829,7 @@ void *bx_ssl_read(int64_t sess, int64_t max) {
         }
         // TLS 1.3 messages that carry no data (session tickets): read on.
         if (n == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) continue;
+        say_no(s, n);
         // Ended, failed, or WANT_READ/WRITE (wait registered). Only the
         // other side's goodbye is a proper end: anyone on the way can close
         // the connection under it, to cut what it carries.
@@ -962,6 +993,16 @@ static int bio_recv_never(void *ctx, unsigned char *buf, size_t len) {
     return MBEDTLS_ERR_SSL_WANT_READ;
 }
 
+// A visitor turned away in the handshake is told why (an alert), and had sent
+// more by then: closing with that unread makes the system send a reset, which
+// takes the alert away before it's read. Only what is here already: it never waits.
+static void drop_arrived(Session *s) {
+    if (bx_simnet_is(s->fd)) return;
+    char old[4096];
+    for (int i = 0; i < 16; i++)
+        if (recv((int)s->fd, old, sizeof old, 0) <= 0) return;
+}
+
 // Says goodbye (best effort: never waits), frees the session and closes
 // the socket.
 // Closing twice, or a handle already closed, does nothing.
@@ -978,6 +1019,7 @@ void bx_ssl_close(int64_t sess) {
         s->closed = 1;
         mbedtls_ssl_set_bio(&s->ssl, s, bio_send_now, bio_recv_never, NULL);
         mbedtls_ssl_close_notify(&s->ssl);
+        if (!s->client && !mbedtls_ssl_is_handshake_over(&s->ssl)) drop_arrived(s);
         bx_net_close(s->sock);
     }
     pthread_mutex_unlock(&s->lock);

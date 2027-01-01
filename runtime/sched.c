@@ -294,6 +294,36 @@ static int64_t nfds; // size of the socket table (sched.c, "sockets")
 // finds nothing due and sets it again.
 #define LONGEST_TIMER_NS ((int64_t)86400 * 1000000000)
 
+/*
+  The system wouldn't watch `fd`. Another process closed it between the caller's
+  try and this, and then the number is nobody's (EBADF), or somebody else's by now: of
+  a file, say, which can't be watched at all. The caller tries again and finds
+  its own closed. What is open and can't be watched would be tried for ever, though:
+  after a thousand times in a row it's a mistake, and the program says so.
+*/
+static _Thread_local int lost_fd = -1, lost_times;
+static void watch_lost(int fd, const char *call) {
+    int why = errno;
+    lost_times = lost_fd == fd ? lost_times + 1 : 1;
+    lost_fd = fd;
+    if (lost_times < 1000) return;
+    char text[160];
+    snprintf(text, sizeof text, "cannot wait for I/O (%s: %s)", call, strerror(why));
+    bx_fatal(text);
+}
+
+// tests/stop_sockets.rs builds the runtime with this: one of three waits is refused.
+#ifdef BX_REFUSE_WAITS
+static int watch_refused(void) {
+    static _Atomic int n;
+    if (atomic_fetch_add(&n, 1) % 3) return 0;
+    errno = EPERM;
+    return 1;
+}
+#else
+#define watch_refused() 0
+#endif
+
 #if defined(__APPLE__)
 
 #define WAKE_IDENT 1 // EVFILT_USER event that wakes a worker sleeping in kevent()
@@ -340,9 +370,12 @@ static int q_watch(int q, int fd, int dir, int bits) {
     (void)bits;
     struct kevent ev;
     EV_SET(&ev, fd, dir ? EVFILT_WRITE : EVFILT_READ, EV_ADD | EV_CLEAR, 0, 0, NULL);
-    if (kevent(q, &ev, 1, NULL, 0, NULL) == 0) return 0;
-    if (errno == EBADF) return -1;
-    bx_fatal("cannot wait for I/O (kevent failed)");
+    if (!watch_refused() && kevent(q, &ev, 1, NULL, 0, NULL) == 0) {
+        lost_fd = -1;
+        return 0;
+    }
+    watch_lost(fd, "kevent");
+    return -1;
 }
 
 static void q_once(int q, int fd, int dir, BxProc *p) {
@@ -503,14 +536,17 @@ static int q_watch(int q, int fd, int dir, int bits) {
             .events = EPOLLET | (bits & 1 ? EPOLLIN | EPOLLRDHUP : 0) | (bits & 2 ? EPOLLOUT : 0),
             .data.u64 = (uint64_t)fd,
         };
-        if (epoll_ctl(q, op, fd, &ev) == 0) return 0;
-        if (errno == EBADF) return -1;
+        if (!watch_refused() && epoll_ctl(q, op, fd, &ev) == 0) {
+            lost_fd = -1;
+            return 0;
+        }
         if (errno == ENOENT) op = EPOLL_CTL_ADD;
         else if (errno == EEXIST) op = EPOLL_CTL_MOD;
         else break;
         bits = fd_bits(q, fd); // the other process may have added its direction
     }
-    bx_fatal("cannot wait for I/O (epoll_ctl failed)");
+    watch_lost(fd, "epoll_ctl");
+    return -1;
 }
 
 static void q_once(int q, int fd, int dir, BxProc *p) {

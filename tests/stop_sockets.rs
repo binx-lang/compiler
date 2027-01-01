@@ -38,8 +38,22 @@ fn on_the_simulated_network() {
 #[test]
 #[cfg(unix)]
 fn a_signal_reader_sees_that_its_pipe_closed() {
+    readers_end("closed", "-DBX_STRETCH_WAITS");
+}
+
+/// The same when its pipe's number is another file's by then, which the system won't
+/// watch. That ended the whole program: "cannot wait for I/O". It happened once in many
+/// runs, on GitHub's Mac; here the runtime is built to have one of three waits refused.
+#[test]
+#[cfg(unix)]
+fn a_wait_that_is_refused_is_tried_again() {
+    readers_end("refused", "-DBX_REFUSE_WAITS");
+}
+
+#[cfg(unix)]
+fn readers_end(name: &str, flag: &str) {
     use std::os::unix::fs::PermissionsExt;
-    let d = std::env::temp_dir().join(format!("binx-signal-reader-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("binx-signal-reader-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     let real = std::env::var("CC").ok().filter(|c| !c.trim().is_empty());
@@ -47,7 +61,7 @@ fn a_signal_reader_sees_that_its_pipe_closed() {
     let cc = d.join("cc");
     std::fs::write(
         &cc,
-        format!("#!/bin/sh\nexec {real} -DBX_STRETCH_WAITS \"$@\"\n"),
+        format!("#!/bin/sh\nexec {real} {flag} \"$@\"\n"),
     )
     .unwrap();
     std::fs::set_permissions(&cc, std::fs::Permissions::from_mode(0o755)).unwrap();

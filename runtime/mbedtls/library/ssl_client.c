@@ -37,6 +37,11 @@ static int ssl_write_hostname_ext(mbedtls_ssl_context *ssl,
     if (hostname == NULL) {
         return 0;
     }
+    /* BinX: an IP address isn't a server's name (RFC 6066, 3). */
+    if (strchr(hostname, ':') != NULL ||
+        strspn(hostname, "0123456789.") == strlen(hostname)) {
+        return 0;
+    }
 
     MBEDTLS_SSL_DEBUG_MSG(3,
                           ("client hello, adding server name extension: %s",

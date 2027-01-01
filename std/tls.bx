@@ -331,6 +331,25 @@ type Conn {
     true
   }
 
+  // Sends `data` from byte `from` on, for at most `ms` milliseconds: how far it
+  // came, -1 when the connection is closed. For who also has to look at what
+  // arrives meanwhile.
+  fn write_some(self, data: Bytes, from: Int, ms: Int) -> Int {
+    bx_io_limit(ms)
+    var done = from
+    while done >= 0 and done < data.len() {
+      done = bx_ssl_write_bytes(self.session, data, done)
+      if bx_io_wait_needed() {
+        bx_park()
+        if bx_io_timed_out() {
+          return done
+        }
+      }
+    }
+    bx_io_unlimit()
+    done
+  }
+
   // This process keeps the connection from now on. A connection belongs to
   // the process that read or wrote it last, and closes when that one
   // crashes or is stopped: a pool keeps each connection that comes back,

@@ -52,8 +52,10 @@ extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
 extern fn bx_http_chunk(data: String, at: Int) -> Int
 extern fn bx_http_url_allowed(https: Bool, host: String, port: Int, target: String) -> Bool
-extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
-extern fn bx_http_response_head(code: Int, reason: String, content_type: String, body: String, extra: String, keep_alive: Bool) -> String
+extern fn bx_http_response(code: Int, reason: String, content_type: String, body: String, extra: String, flags: Int) -> String
+extern fn bx_http_response_head(code: Int, reason: String, content_type: String, body: String, extra: String, flags: Int) -> String
+extern fn bx_http_date_line() -> String
+extern fn bx_http_head_ok(head: String) -> Bool
 extern fn bx_http_busy(delta: Int)
 extern fn bx_http_began() -> Int
 extern fn bx_http_answered(began: Int)
@@ -500,9 +502,15 @@ type Response {
     r
   }
 
-  // The same response with an extra header.
+  // The same response with an extra header. `Content-Type` takes the place of
+  // the one it had. How long the body is and how it travels (`Content-Length`,
+  // `Transfer-Encoding`) are the server's to say: those are left out.
   fn with_header(self, name: String, value: String) -> Response {
     var r = self
+    if name.lower() == "content-type" {
+      r.content_type = value
+      r.headers = r.headers.filter(fn(h) => h.name.lower() != "content-type")
+    }
     r.headers.push(Header(name, value))
     r
   }
@@ -527,13 +535,13 @@ type Response {
   }
 
   fn encode_response(self, keep_alive: Bool) -> String {
-    bx_http_response(self.code, reason(self.code), one_line(self.content_type), self.body, own_headers(self), keep_alive)
+    encoded(self, "GET", keep_alive ? STAYS : 0)
   }
 
   // The answer to a request made with `method`: HEAD gets the head only,
   // with the length the body would have.
   fn encode_for(self, method: String, keep_alive: Bool) -> String {
-    method == "HEAD" ? encode_head(self, keep_alive) : self.encode_response(keep_alive)
+    encoded(self, method, keep_alive ? STAYS : 0)
   }
 
   // 200 to 299.
@@ -763,18 +771,67 @@ fn answer(result: Response!) -> Response {
   }
 }
 
-// The headers that a program gave its answer, a line each.
-private fn own_headers(res: Response) -> String {
+// What an answer's head says besides its headers: the same numbers as in
+// runtime/http.c.
+let STAYS = 1
+let DATED = 2
+let OLD = 4
+let LENGTH = 8
+
+// The headers that a program gave its answer, a line each. Those that say how
+// the answer travels are this server's own: an answer got from another server and
+// passed on has that connection's (RFC 9110, 7.6.1). Two lengths, or a chunked
+// one that isn't, and the client can't read it.
+private fn own_headers(res: Response, with_length: Bool) -> String {
   var lines = ""
   for h in res.headers {
-    lines = lines + "{one_line(h.name)}: {one_line(h.value)}\r\n"
+    let name = h.name.lower()
+    let ours = match name {
+      "connection", "keep-alive", "proxy-connection", "transfer-encoding" -> true
+      "content-type" -> res.content_type != ""
+      "content-length" -> not with_length
+      _ -> false
+    }
+    if not ours {
+      lines = lines + "{one_line(h.name)}: {one_line(h.value)}\r\n"
+    }
   }
   lines
 }
 
-// An answer without its body, whose length it says.
-private fn encode_head(res: Response, keep_alive: Bool) -> String {
-  bx_http_response_head(res.code, reason(res.code), one_line(res.content_type), res.body, own_headers(res), keep_alive)
+// What is added to an answer that says it itself: its date.
+private fn with_date(res: Response, flags: Int) -> Int {
+  match res.header_of("date") {
+    some(_) -> flags & (STAYS | OLD | LENGTH)
+    none -> flags
+  }
+}
+
+// The answer to a request made with `method`, as it's sent. HEAD gets the head
+// only, with the length that the body would have: a program that knows it
+// without making the body says so with `Content-Length`.
+private fn encoded(res: Response, method: String, flags: Int) -> String {
+  if res.headers.len() == 0 {
+    return if method == "HEAD" { bx_http_response_head(res.code, reason(res.code), one_line(res.content_type), res.body, "", flags) } else { bx_http_response(res.code, reason(res.code), one_line(res.content_type), res.body, "", flags) }
+  }
+  if method == "HEAD" {
+    let says = (res.header_of("content-length") ?? "").to_int() ?? -1
+    let length = says >= 0 and res.body == ""
+    let all = with_date(res, flags) | (length ? LENGTH : 0)
+    return bx_http_response_head(res.code, reason(res.code), one_line(res.content_type), res.body, own_headers(res, length), all)
+  }
+  bx_http_response(res.code, reason(res.code), one_line(res.content_type), res.body, own_headers(res, false), with_date(res, flags))
+}
+
+// An answer's head, for a body that follows it from where it is.
+private fn encode_head(res: Response, flags: Int) -> String {
+  bx_http_response_head(res.code, reason(res.code), one_line(res.content_type), res.body, own_headers(res, false), with_date(res, flags))
+}
+
+// `Connection: close` among the answer's headers: the program wants this
+// connection to end with it.
+private fn says_goodbye(res: Response) -> Bool {
+  res.headers.len() > 0 and (res.header_of("connection") ?? "").lower() == "close"
 }
 
 // For a client that finds no room (Limits.kept, Limits.unread). Not all of them
@@ -785,7 +842,12 @@ private fn no_room() -> Response {
 }
 
 private fn error_response(code: Int) -> String {
-  text(reason(code)).status(code).encode_response(false)
+  encoded(text(reason(code)).status(code), "GET", 0)
+}
+
+// The same from a server, which says when.
+private fn turned_away(code: Int) -> String {
+  encoded(text(reason(code)).status(code), "GET", DATED)
 }
 
 // `max_body` and `max_fields` of `Limits`, as they are now.
@@ -2435,16 +2497,24 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
   var begun = true
   // A body was waited for, and counts as kept.
   var holds = false
+  // An empty line before this request was passed over already.
+  var passed = false
   while true {
     if holds {
       holds = false
       bx_http_drop(sock, REQUESTS, 1)
     }
+    // Some clients send a line break too many after a body: one is nothing
+    // (RFC 9112, 2.2).
+    if not passed and buf.len() >= 2 and buf.byte(0) == 13 and buf.byte(1) == 10 {
+      passed = true
+      buf = bx_http_bytes(buf, 2, buf.len())
+    }
     let head_end = bx_http_head_end(buf)
     if head_end < 0 {
       // Need more of the request head.
       if buf.len() > 65536 {
-        let _ = write(conn, out + error_response(431))
+        let _ = write(conn, out + turned_away(431))
         refused = true
         break
       }
@@ -2475,7 +2545,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         none -> {
           // Half a head that stopped coming; a quiet connection only closes.
           if late and buf.len() > 0 {
-            let _ = write(conn, error_response(408))
+            let _ = write(conn, turned_away(408))
             refused = true
           }
           break
@@ -2485,6 +2555,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
       continue
     }
     begun = false
+    passed = false
     if not busy {
       busy = true
       bx_http_busy(1)
@@ -2492,7 +2563,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
 
     match bx_http_parse_head(buf, head_end) {
       none -> {
-        let _ = write(conn, out + error_response(400))
+        let _ = write(conn, out + turned_away(400))
         refused = true
         break
       }
@@ -2502,7 +2573,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         // less than -1 for a body in chunks.
         let meta = bx_http_meta(buf, head_end, parts[3])
         if meta == -1 {
-          let _ = write(conn, out + error_response(400))
+          let _ = write(conn, out + turned_away(400))
           refused = true
           break
         }
@@ -2537,23 +2608,23 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
             }
             Cut -> break
             Late -> {
-              let _ = write(conn, error_response(408))
+              let _ = write(conn, turned_away(408))
               refused = true
               break
             }
             Malformed -> {
-              let _ = write(conn, out + error_response(400))
+              let _ = write(conn, out + turned_away(400))
               refused = true
               break
             }
             TooBig -> {
-              let _ = write(conn, out + error_response(413))
+              let _ = write(conn, out + turned_away(413))
               refused = true
               break
             }
             NoRoom -> {
               bx_http_drop(sock, REQUESTS, 1)
-              let _ = write(conn, out + no_room().encode_response(false))
+              let _ = write(conn, out + encoded(no_room(), "GET", DATED))
               refused = true
               break
             }
@@ -2566,18 +2637,23 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         bx_http_answered(began)
         // Decided after the handler: if a shutdown began meanwhile, this
         // answer closes the connection.
-        let keep_alive = stays_open(meta) and not closing(sock)
+        let keep_alive = stays_open(meta) and not closing(sock) and not says_goodbye(res)
+        let old = parts[3] == "HTTP/1.0"
+        let flags = DATED | (keep_alive ? STAYS : 0) | (old ? OLD : 0)
         match res.stream {
           Streamed(run) -> {
             // HTTP/1.0 can't read chunks: the end of the connection ends
             // the answer instead.
-            let chunked = parts[3] != "HTTP/1.0"
-            let open = chunked and keep_alive
-            if not write(conn, out + stream_head(res, chunked, open)) {
+            let chunked = not old
+            // No body comes after a 204 or a 304: a client takes one for the
+            // next answer.
+            let empty = req.method == "HEAD" or bx_http_no_body(res.code)
+            let open = keep_alive and (chunked or bx_http_no_body(res.code))
+            if not write(conn, out + stream_head(res, chunked, open ? flags : DATED)) {
               break
             }
             out = ""
-            if req.method == "HEAD" {
+            if empty {
               // The head only: a body would be read as the next answer.
               if not open {
                 break
@@ -2610,14 +2686,14 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         // where it is, after its head.
         if res.body.len() > BIG and req.method != "HEAD" and not bx_http_no_body(res.code) {
           if not bx_http_hold_answer(sock, res.body) {
-            out = out + no_room().encode_response(keep_alive)
+            out = out + encoded(no_room(), req.method, flags)
             if not write(conn, out) or not keep_alive {
               break
             }
             out = ""
             continue
           }
-          let sent = write(conn, out + encode_head(res, keep_alive)) and write(conn, res.body)
+          let sent = write(conn, out + encode_head(res, flags)) and write(conn, res.body)
           bx_http_drop(sock, ANSWERS, 1)
           if not sent or not keep_alive {
             break
@@ -2626,7 +2702,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
           continue
         }
 
-        out = out + res.encode_for(req.method, keep_alive)
+        out = out + encoded(res, req.method, flags)
         if not keep_alive {
           let _ = write(conn, out)
           break
@@ -2864,16 +2940,23 @@ private fn hex(n: Int) -> String {
 
 // The head of a streamed answer: no length, chunks instead (or, for an
 // HTTP/1.0 client, the end of the connection ends it).
-private fn stream_head(res: Response, chunked: Bool, keep_alive: Bool) -> String {
-  var out = "HTTP/1.1 {res.code} {reason(res.code)}\r\nContent-Type: {one_line(res.content_type)}\r\n"
-  for h in res.headers {
-    out = out + "{one_line(h.name)}: {one_line(h.value)}\r\n"
+private fn stream_head(res: Response, chunked: Bool, flags: Int) -> String {
+  let bare = bx_http_no_body(res.code)
+  var out = "HTTP/1.1 {res.code} {reason(res.code)}\r\n"
+  if not bare {
+    out = out + "Content-Type: {one_line(res.content_type)}\r\n"
   }
-  if chunked {
+  if with_date(res, flags) & DATED != 0 {
+    out = out + bx_http_date_line()
+  }
+  out = out + own_headers(res, false)
+  if chunked and not bare {
     out = out + "Transfer-Encoding: chunked\r\n"
   }
-  if not keep_alive {
+  if flags & STAYS == 0 {
     out = out + "Connection: close\r\n"
+  } else if flags & OLD != 0 {
+    out = out + "Connection: keep-alive\r\n"
   }
   out + "\r\n"
 }
@@ -3208,16 +3291,21 @@ type Pending {
     var hops = 0
     while true {
       let r = q.once(m, at, q.headers, q.body)?
-      if r.code < 300 or r.code >= 400 or r.code == 304 or hops >= self.redirects {
+      // 300 is a list to choose from, 305 a proxy that nobody should believe.
+      let moves = match r.code {
+        301, 302, 303, 307, 308 -> true
+        _ -> false
+      }
+      if not moves or hops >= self.redirects {
         return r
       }
       let next = match r.header_of("location") {
         some(l) -> resolve(at, l)
         none -> return r
       }
-      // 303, and 301/302 after anything but GET and HEAD, become a GET
-      // without a body (as browsers, Go and curl do).
-      if r.code == 303 or (r.code == 301 or r.code == 302) and m != "GET" and m != "HEAD" {
+      // 301, 302 and 303 after anything but GET and HEAD become a GET without a
+      // body (as browsers, Go and curl do).
+      if r.code <= 303 and m != "GET" and m != "HEAD" {
         m = "GET"
         q.body = "".to_bytes()
         q.body_type = ""
@@ -3439,17 +3527,15 @@ type Pending {
 
   private fn on_link(self, l: Link, method: String, u: Url, headers: Map[String, String], body: Bytes, deadline: Int) -> Tried {
     let request = request_bytes(method, u, headers, body, l.key.ends_with("|proxy"), self.body_type, self.target.keeps())
-    let sent = l.link_write(request, deadline - time.now_ms()) catch _ {
+    let sent = l.send_request(request, deadline, self.max_bytes ?? 64 * 1024 * 1024) catch e {
       l.link_close()
-      return Done(Unavailable("no complete answer in time (timeout)"))
+      return Done(e)
     }
-    if not sent {
-      l.link_close()
-      return Stale
-    }
-    match l.read_answer(method, deadline, self.max_bytes, self.target, self.timeout_ms) {
+    // A server that closed in the middle may have said why before.
+    let until = sent.closed and deadline - time.now_ms() > 1_000 ? time.now_ms() + 1_000 : deadline
+    match l.answer_after(sent.early, method, until, self.max_bytes, self.target, self.timeout_ms) {
       ok(a) -> {
-        if a.reusable {
+        if a.reusable and sent.whole {
           l.keep()
         } else {
           l.link_close()
@@ -3458,7 +3544,7 @@ type Pending {
       }
       err(e) -> {
         l.link_close()
-        if unavailable(e) and e.message == "closed" {
+        if unavailable(e) and (e.message == "closed" or sent.closed) {
           return Stale
         }
         Done(e)
@@ -3986,7 +4072,35 @@ fn parse_url(url: String) -> Url! {
   if host == "" {
     return Invalid("no host in {url}")
   }
-  Url(https, host.lower(), port, target)
+  Url(https, host.lower(), port, written_target(target))
+}
+
+// The path and query as they go out. People write "/photos/été à Laval.jpg", and
+// servers send such a Location: a space would end the address in the request's
+// first line, and letters outside ASCII aren't allowed in it. What is encoded
+// already stays as it is.
+private fn written_target(target: String) -> String {
+  var at = 0
+  while at < target.len() and target.byte(at) > 32 and target.byte(at) < 127 {
+    at += 1
+  }
+  if at == target.len() {
+    return target
+  }
+  let bytes = target.to_bytes()
+  let digits = "0123456789ABCDEF".to_bytes()
+  var out: List[Byte] = []
+  for i in 0..bytes.len() {
+    let b = bytes.byte(i)
+    if b > 32 and b < 127 {
+      out.push(b)
+    } else {
+      out.push(37)
+      out.push(digits.byte(b / 16))
+      out.push(digits.byte(b % 16))
+    }
+  }
+  out.to_bytes().to_string_lossy()
 }
 
 // A line break in a URL would end the request line and start a header of the
@@ -4120,6 +4234,67 @@ type Link {
     }
   }
 
+  // Sends `data` from byte `from` on for at most `ms`: how far it came, -1 when
+  // the connection closed.
+  private fn write_some(self, data: Bytes, from: Int, ms: Int) -> Int {
+    match self.secure {
+      some(c) -> c.write_some(data, from, ms)
+      none -> match self.plain {
+        some(c) -> c.write_some(data, from, ms)
+        none -> -1  // can't happen: a link always has a connection
+      }
+    }
+  }
+
+  /*
+    Sends a request, and hears the server meanwhile (RFC 9112, 9.5). One that
+    won't have a big upload says so at once and stops reading; one that answers
+    as it reads stops too when nobody takes its answer. Waiting for the last byte to
+    be taken before the first is read was waiting for ever.
+
+    What arrived comes back with it. At most `most` bytes: it's all in memory.
+  */
+  fn send_request(self, data: Bytes, deadline: Int, most: Int) -> WentOut! {
+    var done = 0
+    var early: List[Bytes] = []
+    var size = 0
+    // How long a write waits before the other direction is looked at.
+    var patience = 20
+    while true {
+      let left = deadline - time.now_ms()
+      if left <= 0 {
+        return Unavailable("no complete answer in time (timeout)")
+      }
+      done = self.write_some(data, done, patience < left ? patience : left)
+      if done < 0 or done == data.len() {
+        return WentOut(done >= 0, done < 0, bx_list_join(early, "".to_bytes()))
+      }
+
+      let before = size
+      while size - before < 1_048_576 {
+        match self.link_read(1) {
+          ok(some(part)) -> {
+            early.push(part)
+            size += part.len()
+          }
+          // It closed: what it said is all there is.
+          ok(none) -> return WentOut(false, true, bx_list_join(early, "".to_bytes()))
+          err(_) -> break
+        }
+      }
+      if size > most {
+        return Invalid("the answer is more than the {most} bytes allowed (max_size)")
+      }
+      if before < 65536 and size > before {
+        let said = bx_list_join(early, "".to_bytes())
+        if final_code(said) >= 300 {
+          return WentOut(false, false, said)
+        }
+      }
+      patience = size > before ? 1 : 20
+    }
+  }
+
   // Data, none when the connection closed, or broke (bx_io_broken); a
   // failure when nothing came in `ms`.
   fn link_read(self, ms: Int) -> Bytes?! {
@@ -4153,7 +4328,12 @@ type Link {
   }
 
   fn read_answer(self, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer! {
-    var data = "".to_bytes()
+    self.answer_after("".to_bytes(), method, deadline, limit, target, quiet_ms)
+  }
+
+  // The same, when its beginning came while the request went out.
+  fn answer_after(self, early: Bytes, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer! {
+    var data = early
     var split = -1
     // The head (skipping 100 Continue and other 1xx answers).
     while split < 0 {
@@ -4188,10 +4368,15 @@ type Link {
         }
       }
     }
-    let head = bx_http_text(bx_http_raw(data), 0, split)
+    let head = unfolded(bx_http_text(bx_http_raw(data), 0, split))
     let code = status_of_head(head)
     if code == 0 {
       return Invalid("the server's answer isn't HTTP")
+    }
+    // Headers after a line that can't be read would be taken for missing: the
+    // length, or how it's packed.
+    if not bx_http_head_ok(head) {
+      return Invalid("a header line of the server's answer can't be read")
     }
     let rest = data.slice(split + 4, data.len())
     let keep_alive = not (bx_http_header(head, "connection") ?? "").lower().contains("close") and head.starts_with("HTTP/1.1")
@@ -4235,7 +4420,9 @@ type Link {
     }
 
     var body = got.body
-    if to.keeps() and (bx_http_header(head, "content-encoding") ?? "").lower() == "gzip" and body.len() > 0 {
+    let coding = (bx_http_header(head, "content-encoding") ?? "").lower()
+    let packed = to.keeps() and (coding == "gzip" or coding == "x-gzip") and body.len() > 0
+    if packed {
       body = gzip.decompress_up_to(body, if max < 0 { 0 } else { max }) catch e {
         if e.fields.has("too_large") {
           return Invalid("the answer unpacks to more than the {max} bytes allowed (max_size)")
@@ -4243,7 +4430,7 @@ type Link {
         return Invalid("the answer says gzip, but isn't: {e.message}")
       }
     }
-    Answer(code, head, body, keep_alive and got.reusable)
+    Answer(code, head, body, keep_alive and got.reusable, packed)
   }
 
   // The body: by chunks, by its length, or until the server closes.
@@ -4537,6 +4724,51 @@ fn clean(value: String) -> String {
   value.replace("\r", "").replace("\n", "")
 }
 
+// A header's value that goes on in the next line, which begins with a space: an
+// old way to write long ones, that servers still use. It's one line with spaces
+// (RFC 9112, 5.2).
+private fn unfolded(head: String) -> String {
+  if not head.contains("\r\n ") and not head.contains("\r\n\t") {
+    return head
+  }
+  var lines: List[String] = []
+  for line in head.split("\r\n") {
+    let more = line.starts_with(" ") or line.starts_with("\t")
+    if more and lines.len() > 1 {
+      lines[lines.len() - 1] = lines[lines.len() - 1] + " " + line.trim()
+    } else {
+      lines.push(line)
+    }
+  }
+  lines.join("\r\n")
+}
+
+// The status of the answer that `data` begins with, past any 100 Continue; 0
+// when its head isn't all there.
+private fn final_code(data: Bytes) -> Int {
+  var at = 0
+  while true {
+    let end = data.slice(at, data.len()).find("\r\n\r\n".to_bytes()) ?? -1
+    if end < 0 {
+      return 0
+    }
+    let code = status_of_head(bx_http_text(bx_http_raw(data), at, at + end))
+    if code < 100 or code >= 200 or code == 101 {
+      return code
+    }
+    at += end + 4
+  }
+}
+
+// How a request went out.
+type WentOut {
+  whole: Bool
+  // The connection closed meanwhile.
+  closed: Bool
+  // What the server said already.
+  early: Bytes
+}
+
 // An answer as it comes off the wire.
 type Answer {
   code: Int
@@ -4544,13 +4776,18 @@ type Answer {
   body: Bytes
   // The connection can carry another request.
   reusable: Bool
+  // It came packed, and `body` isn't any more.
+  unpacked: Bool = false
 
   fn response(self) -> Response {
     let pairs = bx_http_header_pairs(self.head)
     var list: List[Header] = []
     var i = 0
     while i + 1 < pairs.len() {
-      list.push(Header(pairs[i], pairs[i + 1]))
+      // How it was packed, and how long that was, are no longer true of the body.
+      if not (self.unpacked and (pairs[i] == "content-encoding" or pairs[i] == "content-length")) {
+        list.push(Header(pairs[i], pairs[i + 1]))
+      }
       i += 2
     }
     let kind = bx_http_header(self.head, "content-type") ?? ""
