@@ -379,6 +379,10 @@ fn http.reason(code: Int) -> String
 fn http.status_of(kind: Failure) -> Int
 fn http.failure(e: Error) -> Response
 fn http.answer(result: Response!) -> Response
+let http.STAYS
+let http.DATED
+let http.OLD
+let http.LENGTH
 enum http.SameSite
   http.SameSite.Lax
   http.SameSite.Strict
@@ -593,10 +597,12 @@ type http.Link
   http.Link.key: String
   http.Link.idle_since: Int = 0
 fn http.Link.link_write(self, data: Bytes, ms: Int) -> Bool!
+fn http.Link.send_request(self, data: Bytes, deadline: Int, most: Int) -> WentOut!
 fn http.Link.link_read(self, ms: Int) -> Bytes?!
 fn http.Link.link_close(self)
 fn http.Link.keep(self)
 fn http.Link.read_answer(self, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer!
+fn http.Link.answer_after(self, early: Bytes, method: String, deadline: Int, limit: Int?, target: Target, quiet_ms: Int) -> Answer!
 fn http.Link.more(self, deadline: Int) -> Bytes?!
 type http.Reading
   http.Reading.to: Target
@@ -613,11 +619,16 @@ enum http.Tried
   http.Tried.Done(result: Response!)
   http.Tried.Stale
 fn http.clean(value: String) -> String
+type http.WentOut
+  http.WentOut.whole: Bool
+  http.WentOut.closed: Bool
+  http.WentOut.early: Bytes
 type http.Answer
   http.Answer.code: Int
   http.Answer.head: String
   http.Answer.body: Bytes
   http.Answer.reusable: Bool
+  http.Answer.unpacked: Bool = false
 fn http.Answer.response(self) -> Response
 fn http.url_encode(text: String) -> String
 fn http.set_header(headers: Map[String, String], name: String, value: String) -> Map[String, String]
@@ -707,6 +718,7 @@ fn net.Conn.read_bytes_up_to(self, max: Int) -> Bytes?
 fn net.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
 @ignorable fn net.Conn.write_bytes(self, data: Bytes) -> Bool
 fn net.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
+fn net.Conn.write_some(self, data: Bytes, from: Int, ms: Int) -> Int
 fn net.Conn.keep(self) -> Bool
 @ignorable fn net.Conn.allow_silence(self, seconds: Int) -> Bool
 fn net.Conn.address(self) -> String
@@ -1161,7 +1173,7 @@ fn time.Time.previous(self, w: Weekday) -> Time
 fn time.Time.diff_in_seconds(self, other: Time) -> Int
 fn time.Time.diff_in_minutes(self, other: Time) -> Int
 fn time.Time.diff_in_hours(self, other: Time) -> Int
-fn time.Time.diff_in_days(self, other: Time) -> Int
+fn time.Time.diff_in_days(self, other_at: Time) -> Int
 fn time.Time.diff_in_weeks(self, other: Time) -> Int
 fn time.Time.diff_in_months(self, other_at: Time) -> Int
 fn time.Time.diff_in_years(self, other: Time) -> Int
@@ -1285,6 +1297,7 @@ fn tls.Conn.read_bytes(self) -> Bytes?
 fn tls.Conn.read_bytes_within(self, ms: Int) -> Bytes?!
 @ignorable fn tls.Conn.write_bytes(self, data: Bytes) -> Bool
 fn tls.Conn.write_bytes_within(self, data: Bytes, ms: Int) -> Bool!
+fn tls.Conn.write_some(self, data: Bytes, from: Int, ms: Int) -> Int
 fn tls.Conn.keep(self) -> Bool
 fn tls.Conn.close(self)
 fn tls.listen(port: Int, cert: String, key: String) -> Listener!

@@ -159,7 +159,7 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 // `import math as m`: the word of the import line.
                 // (In its braces `as` can also be a name: `{where, as}`.)
                 if word == "as"
-                    && matches!(kind(i, 1), Some(Tok::Ident(_)))
+                    && !matches!(kind(i, 1), Some(Tok::LBrace | Tok::Comma))
                     && (0..i)
                         .rev()
                         .take_while(|&k| !matches!(toks[k].tok, Tok::Newline))
