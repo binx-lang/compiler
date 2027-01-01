@@ -513,3 +513,45 @@ fn a_seeded_run_doesnt_ask_the_system_at_every_turn() {
     assert!(best.0 < 50.0, "{}% in the system: {}", best.0, best.1);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A node's start function is used again when it restarts, by another process than the
+/// one that made it: `--sanitize owner` called that a mistake of BinX's.
+#[test]
+fn a_node_that_restarts_under_the_owner_sanitizer() {
+    let d = temp("node-owner");
+    fs::write(
+        d.join("n_test.bx"),
+        r#"import net
+import sim
+import time
+
+fn serve(words: List[String]) {
+  assert_eq(words.len(), 2)
+  let l = net.listen(5000) ?? panic("no port")
+  while true {
+    match l.accept() {
+      some(c) -> c.close()
+      none -> return
+    }
+  }
+}
+
+fn test_by_hand() {
+  let words = ["n{1}", "b"]
+  let a = sim.node("a", fn() { serve(words) })
+  a.wait_for(5000)
+  a.crash()
+  a.restart()
+  a.wait_for(5000)
+  time.sleep(1_000)
+}
+"#,
+    )
+    .unwrap();
+    for faults in [&[][..], &["--faults", "crash"]] {
+        let mut args = vec!["test", "--seeds", "10", "--sanitize", "owner"];
+        args.extend(faults);
+        let o = binx(&d, &args);
+        assert!(o.status.success(), "{}", text(&o));
+    }
+}

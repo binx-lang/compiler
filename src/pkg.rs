@@ -704,7 +704,8 @@ fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String>
         ("packages".into(), J::Obj(pkgs)),
     ]);
     let path = dir.join(LOCK);
-    fs::write(&path, json.pretty()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    crate::replace_file(&path, json.pretty())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------- git and the cache
@@ -1661,7 +1662,8 @@ pub fn project_root() -> Result<PathBuf, String> {
 
 fn write_manifest(root: &Path, m: &Manifest) -> Result<(), String> {
     let path = root.join(MANIFEST);
-    fs::write(&path, m.json.pretty()).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    crate::replace_file(&path, m.json.pretty())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 fn set_dep(m: &mut Manifest, alias: &str, text: &str) {

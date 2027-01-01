@@ -29,7 +29,8 @@ import time
 extern fn bx_cmd_start(program: String, args: List[String], vars: List[String], inherit: Int, dir: String) -> List[Int]
 extern fn bx_cmd_write(id: Int, data: Bytes, off: Int) -> Int
 extern fn bx_cmd_close_input(id: Int)
-extern fn bx_cmd_read(fd: Int) -> Bytes?
+extern fn bx_cmd_read(id: Int, fd: Int) -> Bytes?
+extern fn bx_cmd_enough(id: Int, fd: Int)
 extern fn bx_cmd_close_output(fd: Int)
 extern fn bx_cmd_alone(id: Int) -> Bool
 extern fn bx_proc_chan(p: Process) -> Channel[String]
@@ -44,6 +45,9 @@ extern fn bx_park()
 
 // The most that is kept of what a program writes, unless `output_limit` says another.
 let OUTPUT_LIMIT = 67_108_864
+
+// How long `wait` still listens, in milliseconds, to what a program left behind.
+let LEFT_BEHIND = 200
 
 // ================================================================ the command
 
@@ -165,7 +169,7 @@ type Command {
     let from_out = spawn collect(self.program, self.most, started[0], started[1], "output", outs)
     let from_errs = spawn collect(self.program, self.most, started[0], started[2], "errors", errs)
 
-    let r = Running(self.program, started[0], outs, errs, from_out, from_errs, self.limit, time.now_ms(), self.stdin.len() > 0)
+    let r = Running(self.program, started[0], outs, errs, from_out, from_errs, self.limit, time.now_ms(), self.stdin.len() > 0, started[1], started[2])
     if self.stdin.len() > 0 {
       // By a process of its own: a program that doesn't read it all can't
       // hold this one past its time limit.
@@ -229,6 +233,9 @@ type Running {
   started: Int
   // Its input was given with `input`: `feed` writes it, then closes it.
   fed: Bool
+  // Its outputs' files.
+  private out_fd: Int
+  private err_fd: Int
 
   // Its process id, as the system knows it (-1 once it was waited for).
   fn id(self) -> Int {
@@ -268,6 +275,8 @@ type Running {
   // and how it ended. Past the time limit it is stopped, and this fails
   // with Unavailable. A process that is stopped, or crashes, while it waits
   // takes the program with it: nobody else could wait for it any more.
+  // It doesn't wait for another program that this one left behind, nor
+  // keep what that one writes later: give it outputs of its own (a file).
   fn wait(self) -> Output! {
     if not bx_cmd_claim(self.cid) {
       return Invalid("command: {self.program} was already waited for")
@@ -320,19 +329,27 @@ type Running {
   private fn take(self, from: Channel[Bytes!], reader: Process) -> Bytes! {
     let nothing: Bytes! = "".to_bytes()  // can't happen: nobody closes `from`
     let ended = bx_proc_chan(reader)
-    if self.limit <= 0 {
+    var over_at = 0
+    while true {
+      let left = self.limit > 0 ? self.limit - (time.now_ms() - self.started) : 100
       select {
         got = from.receive() -> return self.kept(got ?? nothing)
         ended.receive() -> return self.unread(reader)
+        after left < 0 ? 0 : (left < 100 ? left : 100) -> {}
+      }
+      if bx_cmd_status(self.cid) != -1 {
+        // It ended, and its output is still open: somebody it left behind has it.
+        if over_at == 0 {
+          over_at = time.now_ms()
+        } else if time.now_ms() - over_at >= LEFT_BEHIND {
+          bx_cmd_enough(self.cid, self.out_fd)
+          bx_cmd_enough(self.cid, self.err_fd)
+        }
+      } else if self.limit > 0 and left <= 0 {
+        return Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
       }
     }
-    let left = self.limit - (time.now_ms() - self.started)
-    select {
-      got = from.receive() -> return self.kept(got ?? nothing)
-      ended.receive() -> return self.unread(reader)
-      after if left > 0 { left } else { 0 } -> {}
-    }
-    Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
+    nothing
   }
 
   // The process that read one of its outputs ended before the output did: over
@@ -405,7 +422,7 @@ fn collect(program: String, most: Int, cid: Int, fd: Int, name: String, to: Chan
   var all: List[Byte] = []
   var reading = true
   while reading {
-    match bx_cmd_read(fd) {
+    match bx_cmd_read(cid, fd) {
       some(chunk) -> if all.len() + chunk.len() > most {
         bx_cmd_signal(cid, 9)
         bx_cmd_close_output(fd)

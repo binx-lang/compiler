@@ -398,6 +398,15 @@ void bx_door_shut(int64_t door) {
     let_go(d);
 }
 
+// Whether its server has ended. (Who asks is inside, so the door is there.)
+int bx_door_over(void *door) {
+    Door *d = door;
+    pthread_mutex_lock(&d->lock);
+    int over = d->shut;
+    pthread_mutex_unlock(&d->lock);
+    return over;
+}
+
 // For the process that looks at the time: how many milliseconds until its next
 // look, or 0 when it's not needed any more, and the door is no longer its. `gone`:
 // whether the server's process has ended. One that crashed didn't shut its door.

@@ -1303,6 +1303,16 @@ void bx_http_end_rests(int64_t door, int64_t all) {
     }
 }
 
+// Whether the connection `h` was let in by a server that has ended since.
+int bx_door_over(void *door); // doors.c
+int64_t bx_http_over(int64_t h) {
+    int64_t fd = bx_fd_hold(h);
+    void *door = fd >= 0 && fd < nfds ? atomic_load(&fds[fd].door) : NULL;
+    int over = door && bx_door_over(door);
+    bx_fd_let();
+    return over;
+}
+
 // ...and whether the time was up.
 int64_t bx_http_waited(int64_t h) {
     int64_t fd = bx_fd_of(h);
@@ -4270,7 +4280,7 @@ static void *worker_loop(void *arg) {
                 // not while the monitor is asking for the end of this turn.
                 stack_free(p);
 #endif
-                exit(0);
+                exit(atomic_load(&bx_out_lost) != 0);
             }
             if (dead) dead_take(dead);
             bx_own_enter(p->serial);
@@ -4278,6 +4288,7 @@ static void *worker_loop(void *arg) {
             if (p->ret_ref) bx_release((void *)w->scratch[0]);
             atomic_fetch_add_explicit(&w->n_ended, 1, memory_order_relaxed);
             group_leave(p);
+            if (p->undoes) atomic_load_explicit(&bx_on_crash, memory_order_acquire)(p->serial);
             proc_ended(p);
             top_remove(p);
             cref_free(p);
@@ -4640,11 +4651,19 @@ void **bx_chan_table(void *chan) { return &((BxChan *)chan)->table; }
 
 static const BxDesc NUMBER_DESC = {K_CHAN, 0, 0};
 
+// The first line of a BxChan.
+typedef struct {
+    BxHdr h;
+    _Atomic int64_t refs;
+    int64_t loops;
+    _Atomic int64_t number;
+} BxNumber;
+_Static_assert(offsetof(BxNumber, number) == offsetof(BxChan, number) && sizeof(BxNumber) <= CACHE_LINE, "a Number begins as a channel does");
+
 void *bx_number_new(int64_t first) {
-    void *line = aligned_alloc(CACHE_LINE, CACHE_LINE);
-    if (!line) bx_fatal("out of memory");
-    memset(line, 0, CACHE_LINE);
-    BxChan *c = line;
+    BxNumber *c = aligned_alloc(CACHE_LINE, CACHE_LINE);
+    if (!c) bx_fatal("out of memory");
+    memset(c, 0, CACHE_LINE);
     c->h.rc = RC_SHARED;
     c->h.desc = &NUMBER_DESC;
     atomic_store(&c->refs, 1);
@@ -4654,22 +4673,22 @@ void *bx_number_new(int64_t first) {
 
 int64_t bx_number_get(void *chan) {
     bx_sim_yield();
-    return atomic_load(&((BxChan *)chan)->number);
+    return atomic_load(&((BxNumber *)chan)->number);
 }
 
 int64_t bx_number_swap(void *chan, int64_t was, int64_t now) {
     bx_sim_yield();
-    return atomic_compare_exchange_strong(&((BxChan *)chan)->number, &was, now);
+    return atomic_compare_exchange_strong(&((BxNumber *)chan)->number, &was, now);
 }
 
 int64_t bx_number_set(void *chan, int64_t n) {
     bx_sim_yield();
-    return atomic_exchange(&((BxChan *)chan)->number, n);
+    return atomic_exchange(&((BxNumber *)chan)->number, n);
 }
 
 int64_t bx_number_add(void *chan, int64_t n) {
     bx_sim_yield();
-    _Atomic int64_t *at = &((BxChan *)chan)->number;
+    _Atomic int64_t *at = &((BxNumber *)chan)->number;
     int64_t was = atomic_load_explicit(at, memory_order_relaxed), sum;
     // Far from the ends, however many add at once: one instruction.
     const int64_t far = INT64_MAX / 4;
@@ -4987,11 +5006,11 @@ int bx_loop_let_go(void *o) {
 
 // From bx_drop (runtime.c): nothing refers to the channel any more.
 void bx_chan_free(void *o, int depth, BxDying *later) {
-    BxChan *c = o;
-    if (c->h.desc == &NUMBER_DESC) {
-        free(c);
+    if (((BxHdr *)o)->desc == &NUMBER_DESC) {
+        free(o);
         return;
     }
+    BxChan *c = o;
     if (c->loops) {
         if (__atomic_load_n(&c->later, __ATOMIC_ACQUIRE)) {
             bx_lock(&loop_lock);
@@ -5011,7 +5030,12 @@ void bx_chan_free(void *o, int depth, BxDying *later) {
     free(c->buf);
     free(c->sizes);
     free(c->waiters);
-    if (c->reason) bx_release(c->reason);
+    if (c->reason) {
+        // It's nobody's (proc_reason): whoever frees it isn't the one it counted for.
+        int64_t before = bx_turn_used();
+        bx_release(c->reason);
+        bx_turn_move(bx_turn_used() - before);
+    }
     bx_turn_move(-c->rsize);
     for (int64_t i = 0; i < c->rn; i++)
         if (c->rmask >> i & 1) bx_release_in((void *)c->rargs[i], depth, later);
@@ -5474,6 +5498,9 @@ void bx_chan_forgives(BxChan *c) {
     bx_unlock(&c->lock);
 }
 
+// Whether only the caller holds `c`: nobody will ever receive from it.
+int64_t bx_chan_alone(BxChan *c) { return atomic_load(&c->refs) == 1; }
+
 int64_t bx_chan_over(BxChan *c) {
     chan_lock(c);
     int over = c->closed;
@@ -5516,15 +5543,16 @@ static __attribute__((noinline)) void more_waiters(BxChan *c) {
 // With c locked and a message in it: takes it, and unlocks c.
 static inline __attribute__((always_inline)) int64_t take_message(BxChan *c, int64_t box) {
     int64_t value = c->buf[c->head];
-    int64_t links = 0;
+    int64_t links = 0, size = 0;
     if (c->item_refs) {
-        bx_turn_move(-(c->sizes[c->head] >> 1)); // now the receiver's
+        size = c->sizes[c->head] >> 1;
         links = c->sizes[c->head] & 1;
     }
     c->head = (c->head + 1) % c->cap;
     __atomic_store_n(&c->len, c->len - 1, __ATOMIC_RELAXED);
     if (__builtin_expect(c->nswait > 0, 0)) room_made(c);
     bx_unlock(&c->lock);
+    if (size) bx_turn_take(size); // now the receiver's
     if (links) each_link((void *)value, LINK_OUTSIDE, NULL, NULL);
     if (box) {
         if (box & 1) value = (int64_t)bx_box(value);
@@ -5966,7 +5994,8 @@ void *bx_proc_restart(void *p) {
 static void names_forget(BxChan *h);
 static bx_lock_t names_lock; // see "names" below
 
-// What else has to be put right when a process crashes (sqlite.c), or NULL.
+// What else has to be put right when a process crashes, or ends with `undoes`
+// (sqlite.c), or NULL.
 void (*_Atomic bx_on_crash)(uint64_t serial);
 
 static void proc_ended(BxProc *p) {
@@ -6195,7 +6224,9 @@ static int stop_locked(BxProc *p, BxStr *reason) {
 
 void bx_proc_stop(void *h, void *reason) {
     BxChan *c = h;
+    int64_t before = bx_turn_used();
     void *own = bx_deep_copy(reason); // see stop_locked
+    int64_t size = bx_turn_used() - before;
     bx_own_give(own);
     bx_lock(&stop_lock);
     BxProc *p = c->proc;
@@ -6203,6 +6234,7 @@ void bx_proc_stop(void *h, void *reason) {
     int self = asked && p == bx_current();
     bx_unlock(&stop_lock);
     if (!asked) bx_release(own);
+    else bx_turn_move(size); // the other's now
     if (self) stop_now(); // stopping itself: now
 }
 
@@ -7746,6 +7778,10 @@ int main(int argc, char **argv) {
     // Line-buffered: each printed line appears at once, even in a log file
     // of a long-running server.
     setvbuf(stdout, NULL, _IOLBF, 1 << 16);
+    // Writing to who has gone fails, and is told to who wrote: a file (fs), a socket,
+    // another program's input. For the output itself: bx_out. (A program that this one
+    // starts begins with the usual: command.c.)
+    signal(SIGPIPE, SIG_IGN);
     bx_cov_file();
     bx_cov_init();
     bx_profile_init();

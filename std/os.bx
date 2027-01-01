@@ -101,6 +101,8 @@ fn usage() -> Usage {
 
 extern fn bx_os_sig_listen(mask: Int) -> Int
 extern fn bx_os_sig_next(fd: Int) -> Int
+extern fn bx_os_sig_unheard(fd: Int, signal: Int)
+extern fn bx_chan_alone(ch: Channel[String]) -> Bool
 extern fn bx_io_wait_needed() -> Bool
 extern fn bx_park()
 
@@ -142,6 +144,11 @@ private fn forward_signals(fd: Int, ch: Channel[String]) {
     if n == 0 {
       // Who asked for them was stopped, or crashed.
       ch.close()
+      return
+    }
+    if bx_chan_alone(ch) {
+      // Who asked for them ended, or let go of the channel.
+      bx_os_sig_unheard(fd, n)
       return
     }
     ch.send(signal_name(n))

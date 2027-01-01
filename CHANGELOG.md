@@ -18,6 +18,23 @@ Found by a hunt with programs that run for long. Each has a test that failed bef
 - **`http.sink`** removes its unfinished `.part` when the process is stopped, too.
 - **`put_for(key, value, 0)`** of a shared table is a value with no time left. It was kept for ever.
 
+### Repaired: when something goes wrong, and many things at once
+
+Found by three hunts: one filled disks, closed pipes and stopped programs halfway, one ran many processes at once, one moved whole programs to BinX (their answers were all right). Each has a test that attacks it.
+
+- **A transaction is of the process that began it** ([docs](docs/sqlite.md#transactions)). On one connection shared by several, another one's insert went into it, was told "saved", and was undone with it. They wait now. A process that ends in the middle undoes it, and nothing is saved by half after a statement was stopped.
+- **A time limit for a query** holds when others use the connection, and a pool's connection that was given back can't touch who has it next.
+- **`binx fmt`, `check --fix` and `upgrade` never leave half a file**: with a full disk they emptied your source. `binx build` leaves the program that was there until the new one is whole.
+- **Printing to a full disk** is said once, and the program doesn't end with status 0. `program | head -1` always ends: after the program had started another, or opened a connection, it printed for ever. Writing to a pipe that nobody reads is a failure to handle; it ended the program without a word.
+- **A server that was stopped answers nobody** ([docs](docs/stdlib.md)): it went on for who was connected.
+- **An answer with two different lengths** is refused by the web client.
+- **`command.run` ends with its program**, also when that one leaves another behind.
+- **A memory limit counts what arrives in a message**, and the reason of a process that crashed or was stopped is counted for nobody: a process that looked after many could pass its limit, or be stopped for what wasn't its.
+- **`for job in jobs`** lets go of each job before it waits for the next.
+- **A supervisor stopped as it begins** stops its children too, and **a signal** that nobody listens for any more ends the program.
+- **Changing a list inside a Map** costs the same with a computed key, `totals["{city} {year}"]`. It copied the list each time.
+- **Methods** are in `binx check --failures` and, with `@unchecked`, in the list of settings. `binx test --coverage` counts the lines of a test that fails.
+
 ### Repaired: numbers, services and the editor
 
 Found by three hunts: one compared sums and dates with another language's, one ran a busy service, one wrote a big project in an editor. Each has a test that failed before.

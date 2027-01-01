@@ -1,0 +1,11 @@
+two at once: true 300
+helpers: inside at once
+in it: true 2
+helpers: outside waited, 3
+tired: sqlite: another process has a transaction open on this connect
+halfway: true 0
+by hand: 2
+given back: sqlite: the connection or statement is closed [21], 2
+sqlite: the statement took longer than 300 ms, and was stopped, true
+sqlite: a backup needs the path of a file, got ""
+sqlite: a backup needs the path of a file, got ":memory:"

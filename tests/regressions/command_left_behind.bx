@@ -1,0 +1,24 @@
+// native
+// `sh` ends at once and leaves `sleep` behind, which has its output open: `run` waited
+// for that one, and with a time limit failed.
+import command
+import process
+import time
+
+fn main() -> ! {
+  let t = time.now_ms()
+  let o = command.new("sh").args(["-c", "sleep 6 & echo hi; echo no >&2; exit 3"]).run()
+  print("{o.code} {o.output().trim()} {o.errors().trim()} {time.now_ms() - t < 4_000}")
+  let limited = command.new("sh").args(["-c", "sleep 6 & echo hi"]).within(3_000).run()
+  print("{limited.code} {limited.output().trim()}")
+
+  // All that the program itself wrote comes, however much.
+  let much = command.new("sh").args(["-c", "sleep 6 & head -c 3000000 /dev/zero"]).run()
+  print("{much.stdout.len()}")
+
+  // One that only closes its outputs late is waited for as before.
+  let slow = command.new("sh").args(["-c", "sleep 1; echo late"]).run()
+  print(slow.output().trim())
+  time.sleep(100)
+  print("{process.stats().processes} process")
+}

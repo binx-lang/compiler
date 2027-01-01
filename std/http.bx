@@ -46,6 +46,7 @@ extern fn bx_http_raw(data: Bytes) -> String
 extern fn bx_http_text(data: String, from: Int, to: Int) -> String
 extern fn bx_list_join(parts: List[Bytes], between: Bytes) -> Bytes
 extern fn bx_http_header(head: String, name: String) -> String?
+extern fn bx_http_header_differs(head: String, name: String) -> Bool
 extern fn bx_http_request_header(head: String, name: String) -> String?
 extern fn bx_http_header_pairs(head: String) -> List[String]
 extern fn bx_http_meta(data: String, head_end: Int, version: String) -> Int
@@ -58,6 +59,7 @@ extern fn bx_http_began() -> Int
 extern fn bx_http_answered(began: Int)
 extern fn bx_http_busy_count() -> Int
 extern fn bx_http_draining() -> Bool
+extern fn bx_http_over(sock: Int) -> Bool
 extern fn bx_http_drain(listener: Int)
 extern fn bx_http_set_limit(which: Int, ms: Int)
 extern fn bx_http_watch() -> Int
@@ -2191,10 +2193,8 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   let kept = bx_http_keep(handler)
   let door = bx_http_door()
   let look = bx_http_watch()
-  if look > 0 {
-    bx_door_join(door)
-    spawn watch_limits(look, door, process.current())
-  }
+  bx_door_join(door)
+  spawn watch_limits(look, door, process.current())
   while true {
     // Every place is taken: who comes now waits outside.
     while bx_door_full(door) and bx_net_open(server.fd) {
@@ -2306,7 +2306,7 @@ private fn tls_close(session: Int) {
 }
 
 private fn tls_gone(session: Int) -> Bool {
-  bx_tls_gone(session)
+  bx_tls_gone(session) or bx_http_over(bx_ws_socket(session))
 }
 
 private fn plain_read(fd: Int) -> String? {
@@ -2336,16 +2336,34 @@ private fn plain_close(fd: Int) {
 }
 
 private fn plain_gone(fd: Int) -> Bool {
-  bx_net_gone(fd)
+  bx_net_gone(fd) or bx_http_over(fd)
 }
 
 // Every `ms`, ends the waits that are over their limit (see Limits), until the
-// server has ended, in whatever way, and its last visitor has gone.
+// server has ended, in whatever way, and its last visitor has gone. (0: no limits.)
 private fn watch_limits(ms: Int, door: Int, server: Process) {
-  while bx_door_look(door, server.ended()) > 0 {
-    time.sleep(ms)
+  var over = false
+  while bx_door_look(door, over) > 0 {
+    if over {
+      // Stopped, or crashed: nobody else gets an answer from it. Who waits between two
+      // requests is let go now, and again: one may have got its last answer meanwhile.
+      bx_http_end_rests(door, true)
+      time.sleep(ms > 0 ? ms : 100)
+    } else if ms > 0 {
+      let _ = server.wait_within(ms)
+      over = server.ended()
+    } else {
+      let _ = server.wait()
+      over = true
+    }
     bx_http_enforce()
   }
+}
+
+// Whether this answer is the connection's last: the program is asked to stop, or the
+// server that let it in has ended.
+private fn closing(sock: Int) -> Bool {
+  bx_http_draining() or bx_http_over(sock)
 }
 
 // Waits for a stop signal, until the server has ended (then `signals` closes).
@@ -2447,7 +2465,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
       }
       bx_http_wait(sock, until)
       bx_http_rest(sock, begun ? 2 : 1)
-      if not begun and bx_http_draining() {
+      if not begun and closing(sock) {
         break
       }
       let more = read(conn)
@@ -2548,7 +2566,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         bx_http_answered(began)
         // Decided after the handler: if a shutdown began meanwhile, this
         // answer closes the connection.
-        let keep_alive = stays_open(meta) and not bx_http_draining()
+        let keep_alive = stays_open(meta) and not closing(sock)
         match res.stream {
           Streamed(run) -> {
             // HTTP/1.0 can't read chunks: the end of the connection ends
@@ -4240,6 +4258,9 @@ type Link {
       return self.chunked(start, job)
     }
     let length = bx_http_header(head, "content-length") ?? ""
+    if bx_http_header_differs(head, "content-length") {
+      return Invalid("the answer gives two different lengths")
+    }
     let size = match length.to_int() {
       some(n) -> n
       none -> {

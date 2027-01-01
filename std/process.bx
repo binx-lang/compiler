@@ -405,20 +405,26 @@ fn supervise(children: List[Process]) -> Exit {
 // `supervise` with your own limit: at most `max_restarts` restarts within
 // `seconds` seconds.
 fn supervise_with(children: List[Process], max_restarts: Int, seconds: Int) -> Exit {
-  let news: Channel[Ended] = channel()
+  // `tend` comes first, and looks at this process too: stopped at any moment after
+  // that, this one doesn't leave its children without anybody.
+  let me = bx_proc_self()
   let result: Channel[Exit] = channel()
-  let me = current()
-  let watcher = spawn report_ended(me, -1, news)
-  spawn tend(children, max_restarts, seconds, news, result)
-  let how = result.receive() ?? Finished
-  watcher.stop()
-  how
+  spawn tend(me, children, max_restarts, seconds, result)
+  result.receive() ?? Finished
 }
 
 // The supervisor's work, in a process of its own: it goes on for a moment
 // when the supervisor is stopped, to stop the children too. Only it starts
 // them again, so none can start just as the others are stopped.
-private fn tend(children: List[Process], max_restarts: Int, seconds: Int, news: Channel[Ended], result: Channel[Exit]) {
+private fn tend(supervisor: Process, children: List[Process], max_restarts: Int, seconds: Int, result: Channel[Exit]) {
+  let news: Channel[Ended] = channel()
+  let watcher = spawn report_ended(supervisor, -1, news)
+  result.send(keep_going(children, max_restarts, seconds, news))
+  watcher.stop()
+}
+
+// How it ended, once none is left.
+private fn keep_going(children: List[Process], max_restarts: Int, seconds: Int, news: Channel[Ended]) -> Exit {
   var kids = children
   for i in 0..kids.len() {
     spawn report_ended(kids[i], i, news)
@@ -433,7 +439,7 @@ private fn tend(children: List[Process], max_restarts: Int, seconds: Int, news: 
     }
     if e.index < 0 {
       stop_all(kids, "its supervisor was stopped")
-      return
+      return Finished  // nobody asks any more
     }
     match e.fault {
       none -> running -= 1
@@ -442,8 +448,7 @@ private fn tend(children: List[Process], max_restarts: Int, seconds: Int, news: 
         restarts = since(restarts, now - seconds * 1000)
         if restarts.len() >= max_restarts {
           stop_all(kids, "its supervisor gave up")
-          result.send(Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}"))
-          return
+          return Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}")
         }
         restarts.push(now)
         let again = restart(kids[e.index])
@@ -452,7 +457,7 @@ private fn tend(children: List[Process], max_restarts: Int, seconds: Int, news: 
       }
     }
   }
-  result.send(Finished)
+  Finished
 }
 
 private fn stop_all(kids: List[Process], reason: String) {

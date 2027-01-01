@@ -179,6 +179,22 @@ void *bx_http_header(const BxStr *head, const BxStr *name) {
     return bx_str_from(f.val, f.vlen);
 }
 
+// Whether `head` has that header more than once, with different values: for a length,
+// each reader would believe another one (RFC 9112, 6.3).
+static int differs_fn(const char *n, int64_t nl, const char *v, int64_t vl, void *ctx) {
+    Find *f = ctx, here = {f->name, f->len, NULL, 0};
+    if (!find_fn(n, nl, v, vl, &here)) return 0;
+    if (f->val && (f->vlen != vl || memcmp(f->val, v, (size_t)vl))) return 1;
+    f->val = v;
+    f->vlen = vl;
+    return 0;
+}
+
+int64_t bx_http_header_differs(const BxStr *head, const BxStr *name) {
+    Find f = {name->data, name->len, NULL, 0};
+    return each_header(head->data, head->data + head->len, differs_fn, &f) == 1;
+}
+
 // The same for the head of a request that this server took: bx_http_meta has
 // read every line of it already, so here a line that isn't the one is only
 // skipped. (With a browser's 15 headers: 126 ns instead of 475.)

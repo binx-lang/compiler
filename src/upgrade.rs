@@ -215,7 +215,7 @@ pub fn upgrade_cmd(args: &[String]) {
         exit(1);
     }
     for (path, new) in &shown {
-        fs::write(path, new)
+        crate::replace_file(path, new)
             .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
     }
     if moving {
