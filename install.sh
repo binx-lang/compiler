@@ -34,12 +34,19 @@ file_for() {
   esac
 }
 
+# Downloads a file, or stops and says why. What matters is that the file is there:
+# with --retry, macOS's curl 8.14 calls a "not found" a success.
 fetch() {
   if [ -n "${BINX_DOWNLOADS:-}" ]; then
-    curl -fsSL --retry 2 -o "$2" "$1"
+    curl -fsSL --retry 2 -o "$2" "$1" 2>"$2.why" || rm -f "$2"
   else
-    curl -fsSL --retry 2 --proto '=https' --tlsv1.2 -o "$2" "$1"
+    curl -fsSL --retry 2 --proto '=https' --tlsv1.2 -o "$2" "$1" 2>"$2.why" || rm -f "$2"
   fi
+  [ -s "$2" ] && return
+  case "$(cat "$2.why")" in
+    *404*) stop "there's nothing to download at $1 yet, so nothing was installed. BinX's versions come out here: https://github.com/binx-lang/compiler/releases" ;;
+    *) stop "can't download $1, so nothing was installed: $(cat "$2.why")" ;;
+  esac
 }
 
 sum_of() {
@@ -108,8 +115,8 @@ main() {
   trap 'exit 1' HUP INT TERM
 
   say "Downloading $file..."
-  fetch "$from/$file" "$new/binx" || stop "can't download $from/$file"
-  fetch "$from/$file.sha256" "$new/sum" || stop "can't download $from/$file.sha256"
+  fetch "$from/$file" "$new/binx"
+  fetch "$from/$file.sha256" "$new/sum"
   want=$(cut -d ' ' -f 1 "$new/sum" | tr 'A-F' 'a-f' | head -n 1)
   got=$(sum_of "$new/binx")
   [ -n "$want" ] && [ "$want" = "$got" ] || stop "the download isn't the file of the release (its checksum is $got, and the release says ${want:-nothing}): nothing was installed"

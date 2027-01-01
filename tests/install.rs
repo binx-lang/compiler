@@ -176,12 +176,20 @@ fn a_binx_that_does_not_run_here_replaces_nothing() {
     let f = Fake::new("broken");
     assert!(f.install(&[]).status.success());
     let before = fs::read(f.installed()).unwrap();
-    f.release("#!/bin/sh\necho 'GLIBC_2.99 not found'\nexit 1\n");
-    let o = f.install(&[]);
-    assert_eq!(o.status.code(), Some(1));
-    assert!(all(&o).contains("GLIBC_2.99"), "{}", all(&o));
-    assert_eq!(fs::read(f.installed()).unwrap(), before);
-    assert_eq!(f.left_in_bin(), ["binx"]);
+    for (says, want) in [
+        ("GLIBC_2.99 not found", "this Linux is too old for binx"),
+        (
+            "Illegal instruction",
+            "doesn't run on this computer: Illegal instruction",
+        ),
+    ] {
+        f.release(&format!("#!/bin/sh\necho '{says}'\nexit 1\n"));
+        let o = f.install(&[]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(all(&o).contains(want), "{}", all(&o));
+        assert_eq!(fs::read(f.installed()).unwrap(), before);
+        assert_eq!(f.left_in_bin(), ["binx"]);
+    }
 }
 
 #[test]
@@ -267,4 +275,35 @@ fn without_a_home_folder_it_says_so() {
     let o = f.install(&[("HOME", "")]);
     assert!(!o.status.success());
     assert!(all(&o).contains("HOME isn't set"), "{}", all(&o));
+}
+
+/// macOS's curl 8.14, told to retry, ends well after a "not found": the installer
+/// went on with files that weren't there. It looks for the file, and says what to do.
+#[test]
+fn a_download_that_is_not_there_stops_it_whatever_curl_says() {
+    let f = Fake::new("gone");
+    let tools = f.dir.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    fs::write(tools.join("curl"), "#!/bin/sh\necho 'error: 404' >&2\n").unwrap();
+    fs::set_permissions(tools.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
+    let o = f.install(&[("PATH", &format!("{}:/usr/bin:/bin", tools.display()))]);
+    let says = all(&o);
+    assert!(!o.status.success(), "{says}");
+    assert!(says.contains("nothing to download at"), "{says}");
+    assert!(says.contains("nothing was installed"), "{says}");
+    assert!(!says.contains("No such file"), "{says}");
+    assert_eq!(f.left_in_bin(), Vec::<String>::new());
+}
+
+/// What curl says of anything else (no network, a wrong name) is part of the message.
+#[test]
+fn a_download_that_fails_says_why() {
+    let f = Fake::new("why");
+    fs::remove_file(f.dir.join("rel").join(asset() + ".sha256")).unwrap();
+    let o = f.install(&[]);
+    let says = all(&o);
+    assert!(!o.status.success(), "{says}");
+    assert!(says.contains("can't download"), "{says}");
+    assert!(says.contains("curl: ("), "{says}");
+    assert_eq!(f.left_in_bin(), Vec::<String>::new());
 }

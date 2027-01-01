@@ -29,7 +29,7 @@ binx --version
 
 The runtime and the standard library are inside that file, so nothing else needs installing. Later, [`binx self-update`](cli.md#binx-self-update) brings the newest version.
 
-You can [read the script](https://github.com/binx-lang/compiler/blob/main/install.sh) before you run it. It takes a few settings, before `sh`, as in `curl ... | BINX_VERSION=0.1.0 sh`:
+You can [read the script](https://binx-lang.org/install.sh) before you run it. It takes a few settings, before `sh`, as in `curl ... | BINX_VERSION=0.1.0 sh`:
 
 | Setting | What it does |
 |---|---|
