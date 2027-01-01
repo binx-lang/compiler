@@ -21,6 +21,17 @@ Each attack is a test now, and succeeded before.
 - **Many big WebSocket messages at the same moment** ended each other, and none arrived. Uploads that don't say how big they are ended those that had just begun.
 - **Many connections that each hold a little** could keep all the room for uploads. The visitor who holds the most in all gives some back now.
 
+### Repaired: numbers in loops, shared tables, and who a connection belongs to
+
+Found by rewriting programs in other words that mean the same, by switching the checks off one by one, and by using the packages in real programs.
+
+- **A loop that adds or takes away the smallest number there is** ran without its overflow check and gave a wrong number. It stops now, as it did outside a loop.
+- **A shared table with keys longer than about 500 bytes** lost some of the changes made by several processes at once.
+- **A process that crashes before it reads from its connection** closes it, also when the connection came inside a Map or a function. It stayed open, and the client waited.
+- **The version in a request's first line is checked to its last byte**: a line break or a byte that isn't text there reached `req.version`, and the logs. It's a 400 now.
+- **A file can't import the one with `main`**, and says what to do. It was in the program twice, each with its own types, and the message about them helped nobody.
+- **A record given to a function with seven or eight parameters** is accepted.
+
 ### Repaired: proxies, forms, SQLite, and the editor
 
 Found by a hunt that compared BinX with PHP, used it behind proxies, and looked at the newest repairs again. Each has a test that failed before.

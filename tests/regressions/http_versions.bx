@@ -1,0 +1,21 @@
+// The last byte of a request's "HTTP/1.1" is a digit. It was never looked at:
+// a line break, an escape or a byte that isn't text went into `req.version`,
+// and from there into logs and JSON.
+
+import http
+
+fn ask(version: Bytes) -> String {
+  let raw = "GET / HTTP/".to_bytes() + version + "\r\nHost: shop.test\r\nConnection: close\r\n\r\n".to_bytes()
+  match raw.to_string() {
+    some(text) -> http.respond_to(text, fn(req) => http.text("[{req.version}]")).split("\r\n").join("|")
+    none -> "not text"
+  }
+}
+
+fn main() {
+  for last in [48, 49, 50, 57, 47, 58, 10, 13, 27, 0, 88, 32] {
+    let version = "1.".to_bytes() + (Bytes.from_list([last]) ?? "".to_bytes())
+    let said = ask(version)
+    print("{last}: {said.slice(9, 12)} {said.contains("[HTTP/1.") ? "answered" : "refused"}")
+  }
+}

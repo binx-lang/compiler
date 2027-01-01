@@ -1960,7 +1960,8 @@ struct Counter {
 fn step_range(chk: &Checked, e: &Expr, ids: &mut Vec<usize>) -> Option<(i64, i64)> {
     const LIM: i64 = 1 << 32;
     match &e.kind {
-        ExprKind::Int(k) if k.abs() <= LIM => Some((*k, *k)),
+        // (The smallest Int has no positive twin: `abs` gives it back.)
+        ExprKind::Int(k) if (-LIM..=LIM).contains(k) => Some((*k, *k)),
         ExprKind::Method { .. } if is_byte(chk, e) => Some((0, 255)),
         ExprKind::Method { .. } if fixed_range(chk, e).is_some() => fixed_range(chk, e),
         ExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) => {

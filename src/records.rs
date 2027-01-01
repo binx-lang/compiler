@@ -692,7 +692,10 @@ impl Lower<'_> {
             return ok;
         }
         let f = &self.orig[fi];
+        // The view's three parameters take the place of one, and a function has
+        // at most eight.
         let shape = !f.is_extern
+            && f.params.len() + 2 <= 8
             && matches!(f.params.get(pi), Some(p) if p.ty.plain() == Some(Type::Bytes));
         if !shape {
             self.can.insert((fi, pi), false);

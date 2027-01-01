@@ -109,6 +109,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 let ver = &line[sp2 + 1..];
                 if ver.len() != 8
                     || &ver[..7] != b"HTTP/1."
+                    || !ver[7].is_ascii_digit()
                     || !line[..sp1].iter().all(|&c| is_token(c))
                 {
                     return None;

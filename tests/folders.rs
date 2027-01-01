@@ -596,6 +596,51 @@ fn a_file_with_its_folders_name() {
     assert!(!ok && said.contains("alone.bx:1"), "{said}");
 }
 
+/// The file with `main` would be in the program twice, each with its own types:
+/// "must be main.Order, but this is Order", or a channel that carried "another
+/// type of message" when it ran.
+#[test]
+fn the_file_with_main_is_not_imported() {
+    let d = Dir::new(&[
+        ("main.bx", "import helper\n\ntype Order {\n  id: Int\n}\n\nfn main() {\n  print(helper.id_of(Order(3)))\n}\n"),
+        ("helper.bx", "import main.{Order}\n\nfn id_of(o: Order) -> Int {\n  o.id\n}\n"),
+    ]);
+    let (ok, said) = d.binx_in(".", &["check", "main.bx"]);
+    assert!(
+        !ok && said.contains("main.bx is the file the program starts in, so no file can import it")
+            && said.contains("helper.bx:1")
+            && said.contains("to a file of its own"),
+        "{said}"
+    );
+    // One without a `main`, as a package's door, can be: its parts import it.
+    d.write(
+        "shop.bx",
+        "import part\n\nfn name() -> String {\n  part.low()\n}\n",
+    );
+    d.write("part.bx", "import shop\n\nfn low() -> String {\n  \"shop\"\n}\n\nfn again() -> String {\n  shop.name()\n}\n");
+    d.ok(&["check", "shop.bx"]);
+}
+
+/// The first line that a message suggests is one that can be pasted.
+#[test]
+fn a_suggested_first_line_is_right() {
+    let d = Dir::new(&[
+        ("main.bx", "import words\n\nfn main() {\n  words.room(channel())\n}\n"),
+        ("words.bx", "import fs\n\nenum News {\n  Said(text: String)\n}\n\nfn room(news: Channel[News]) {\n  let text = fs.read(\"a.txt\")\n  print(text.len())\n  news.close()\n}\n"),
+        ("adder.bx", "type Box {\n  n: Int\n}\n\nfn read(path: String) -> Box! {\n  Box(path.len())\n}\n\nfn adder(path: String) -> fn(Int) -> Int {\n  let b = read(path)\n  let n = b.n\n  fn(x) => x + n\n}\n\nfn main() {\n  print(adder(\"abc\")(1))\n}\n"),
+    ]);
+    let (_, said) = d.binx_in(".", &["check", "main.bx"]);
+    assert!(
+        said.contains("`fn room(news: Channel[News]) -> ! {`"),
+        "{said}"
+    );
+    let (_, said) = d.binx_in(".", &["check", "adder.bx"]);
+    assert!(
+        said.contains("`fn adder(path: String) -> (fn(Int) -> Int)! {`"),
+        "{said}"
+    );
+}
+
 #[test]
 fn an_upgrade_follows_folders() {
     let d = Dir::new(&[

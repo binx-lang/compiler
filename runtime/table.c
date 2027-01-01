@@ -689,8 +689,10 @@ static int64_t in_place(Table *t, int refs, int64_t key, const BxStruct *slot, i
     Gone gone = {.n = 0};
     bx_lock(&s->lock);
     Item *x = live(t, s, key, h, &i, &now);
-    // Who follows the table is told of the old value: it needs an entry.
-    if (!x || atomic_load_explicit(&t->follow, memory_order_acquire)) {
+    // Who follows the table is told of the old value: it needs an entry. And
+    // a large one (its key counts) is copied by readers without the lock: it
+    // can't change under them.
+    if (!x || x->size > SMALL || atomic_load_explicit(&t->follow, memory_order_acquire)) {
         bx_unlock(&s->lock);
         return -1;
     }

@@ -1657,6 +1657,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
     )];
     // Your modules and the packages' own: file -> its name program-wide.
     let mut files: HashMap<PathBuf, String> = HashMap::new();
+    // The file the program starts in, when it has a `main`.
+    let mut starts_in: Option<PathBuf> = None;
     let is_file = |p: &Path| edits.contains_key(p) || p.is_file();
     let mut next_id = 0;
     let mut split = Vec::new();
@@ -1695,6 +1697,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
             Err(d) => return Err(LoadError::Diag(sm, d)),
         };
         next_id = n;
+        if name.is_empty() && module.funcs.iter().any(|f| f.name == "main") {
+            starts_in = Some(real(path));
+        }
         split.extend(calc::split(&module, &name));
         sm.add_spans(&module.spans);
         // C functions it declares: their C is in the folder `c/` of its
@@ -1881,6 +1886,10 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 ))
             } else {
                 let file = found.unwrap_or_else(|| here.join(format!("{imp}.bx")));
+                // It would be in the program twice, each with types of its own.
+                if starts_in.as_ref() == Some(&real(&file)) {
+                    return Err(LoadError::Diag(sm, imports::the_start(&imp, span)));
+                }
                 let known = files.get(&real(&file)).cloned();
                 let own = module_name(&file, &dir, &top, ctx.is_none());
                 let global = match (known, ctx) {

@@ -497,6 +497,17 @@ fn list(names: &[String]) -> String {
     format!("{}{more}", some.join(", "))
 }
 
+/// Another file imports the one with `main`.
+pub fn the_start(module: &str, span: Span) -> Diag {
+    Diag::new(
+        format!("{module}.bx is the file the program starts in, so no file can import it"),
+        span,
+    )
+    .help(format!(
+        "move what both files use from {module}.bx to a file of its own, and import that one in both"
+    ))
+}
+
 /// `module` is already in the file, as `other`.
 pub fn twice(module: &str, other: &str, span: Span) -> Diag {
     if module == other {

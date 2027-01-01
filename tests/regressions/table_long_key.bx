@@ -1,0 +1,28 @@
+// native
+// A number in a shared table under a long key: several processes add to it at
+// once and nothing is lost. Readers copy a large entry without the lock, and a
+// write changed it under them: of 1,200,000 additions some hundreds were gone.
+
+import shared
+
+fn add(t: shared.Table[String, Int], key: String, done: Channel[Bool]) {
+  for _ in 0..100_000 {
+    let _ = t.update(key, fn(n) => (n ?? 0) + 1)
+  }
+  done.send(true)
+}
+
+fn main() {
+  for size in [10, 300, 600, 600, 600, 2_000, 2_000, 2_000] {
+    let t: shared.Table[String, Int] = shared.table()
+    let key = "k".repeat(size)
+    let done: Channel[Bool] = channel()
+    for _ in 0..6 {
+      spawn add(t, key, done)
+    }
+    for _ in 0..6 {
+      let _ = done.receive()
+    }
+    print("{size}: {t.get(key) ?? 0}")
+  }
+}

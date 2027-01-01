@@ -1373,7 +1373,9 @@ impl Checked {
                         }
                     }
                 }
-                Type::List(x) | Type::Opt(x) => todo.push(x),
+                Type::List(x) | Type::Opt(x) | Type::Map(_, x) => todo.push(x),
+                // Among what it copied.
+                Type::Func(..) => return true,
                 _ => {}
             }
         }
@@ -6434,10 +6436,33 @@ impl Checker {
     /// The current function's first line declared so it can fail:
     /// `fn main() -> ! {`, `fn total(xs: List[Int]) -> Int! {`.
     fn with_failure_head(&self) -> String {
-        match &self.ret {
+        let head = match &self.ret {
             Type::Unit => format!("{} -> ! {{", self.fn_head),
+            // `fn(Int) -> Int!` is a function that can fail.
+            t @ Type::Func(..) => format!("{} -> ({})! {{", self.fn_head, self.tn(t)),
             t => format!("{} -> {}! {{", self.fn_head, self.tn(t)),
+        };
+        self.as_written_here(head)
+    }
+
+    /// `text` with this file's own types by their name alone, as the file
+    /// writes them: `News` in words.bx, not `words.News`.
+    fn as_written_here(&self, text: String) -> String {
+        let own = format!("{}.", bare(&self.module));
+        if self.module.is_empty() || !text.contains(&own) {
+            return text;
         }
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(&own) {
+            out.push_str(&rest[..at]);
+            let inside_a_name = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+            if out.ends_with(inside_a_name) {
+                out.push_str(&own);
+            }
+            rest = &rest[at + own.len()..];
+        }
+        out + rest
     }
 
     /// Checks `e` and requires it to fit `want`, marking an optional-wrap if needed.

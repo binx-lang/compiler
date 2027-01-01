@@ -151,7 +151,8 @@ void *bx_http_parse_head(const BxStr *buf, int64_t end) {
     const char *sp2 = memchr(t, ' ', (size_t)(line_end - t));
     if (!sp2 || sp2 == t) return NULL;
     const char *ver = sp2 + 1;
-    if (line_end - ver != 8 || memcmp(ver, "HTTP/1.", 7) != 0) return NULL;
+    if (line_end - ver != 8 || memcmp(ver, "HTTP/1.", 7) != 0 || ver[7] < '0' || ver[7] > '9')
+        return NULL;
     for (const char *c = p; c < sp1; c++)
         if (!is_token((unsigned char)*c)) return NULL;
     // They'd reach the program's logs and terminals as they are.

@@ -35,7 +35,7 @@ fn main() -> Int {
 }
 ```
 
-A program without `main` in its root module is rejected with `this program has no `main` function`. A function named `main` in an imported module is an ordinary function.
+A program without `main` in its root module is rejected with `this program has no `main` function`. A function named `main` in an imported module is an ordinary function. The root module of a program with a `main` can't be imported by its other modules (`main.bx is the file the program starts in, so no file can import it`).
 
 Running a program runs `main` in a new process (section 5). The program ends when `main` ends. Processes still running at that moment are stopped. The exit status is:
 

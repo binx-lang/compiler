@@ -1,0 +1,21 @@
+// A record given to a function that has seven or eight parameters: this said
+// "functions with more than 8 parameters are not supported yet".
+
+fn seven(a: Int, b: Int, c: Int, d: Int, rec: Bytes, e: Int, f: Int) -> Int {
+  a + b + c + d + e + f + rec.int32_be(0)
+}
+
+fn eight(a: Int, b: Int, c: Int, d: Int, rec: Bytes, e: Int, f: Int, g: Int) -> Int {
+  a + b + c + d + e + f + g + rec.int32_be(0)
+}
+
+fn six(a: Int, b: Int, c: Int, rec: Bytes, e: Int, f: Int) -> Int {
+  a + b + c + e + f + rec.int32_be(0)
+}
+
+fn main() {
+  let b = Bytes.from_list([0, 0, 0, 5, 0, 0, 0, 7]) ?? "".to_bytes()
+  for rec in b.records(4) {
+    print("{six(1, 2, 3, rec, 4, 5)} {seven(1, 2, 3, 4, rec, 6, 7)} {eight(1, 2, 3, 4, rec, 6, 7, 8)}")
+  }
+}

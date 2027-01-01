@@ -1123,6 +1123,10 @@ static __attribute__((noinline)) void conns_given(void *v, uint64_t to, int dept
         BxList *l = v;
         for (int64_t i = 0; i < l->len; i++) conns_given(l->items[i], to, depth + 1);
     }
+    if (h->desc->kind == K_MAP && h->desc->refmask & 2) {
+        int64_t pos = 0, key, val;
+        while (bx_map_next(h, &pos, &key, &val)) conns_given((void *)val, to, depth + 1);
+    }
     if (h->desc->kind != K_STRUCT) return;
     BxStruct *s = v;
     if (h->desc->nfields > 2 || !(h->desc->refmask & (CONN_NET | CONN_TLS))) {
