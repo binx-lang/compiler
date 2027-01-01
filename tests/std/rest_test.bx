@@ -169,7 +169,7 @@ fn test_a_copy_that_breaks_off() -> ! {
 }
 
 fn test_an_hour_that_ends_a_layout() -> ! {
-  assert_eq(time.parse_format("14:30 ", "HH:mm Z").format("HH:mm"), "14:30")
+  assert_eq(time.parse_format("30 14", "mm HH").format("HH:mm"), "14:30")
 }
 
 type Numbers {
