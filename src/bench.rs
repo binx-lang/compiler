@@ -316,7 +316,9 @@ pub fn bench_cmd(args: &[String]) {
             }
             "--no-save" => save = false,
             _ if opts.take(a) => typed.push(a),
-            _ if a.starts_with('-') => fail(format!("unknown option {a}; see `binx` for usage")),
+            _ if a.starts_with('-') => {
+                crate::mistyped(format!("unknown option {a}; see `binx` for usage"))
+            }
             _ => roots.push(PathBuf::from(a)),
         }
     }

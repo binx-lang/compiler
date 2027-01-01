@@ -57,3 +57,29 @@ fn test_a_name_that_no_variable_can_have() -> ! {
     err(e) -> assert(e.message.contains("line 2"), e.message)
   }
 }
+
+fn from_file(text: String) -> ! {
+  let file = "{fs.temp_dir()}/some.env"
+  fs.write(file, text)
+  env.load_file(file)?
+}
+
+// `KEY=   # later` gave the variable the comment as its value, and Windows'
+// mark at the beginning of a file hid its first variable.
+fn test_lines_of_a_file() -> ! {
+  from_file("\u{feff}E_FIRST=1\nE_LATER=   # to be filled in\nE_TAB=a\t# b\nE_HASH=a#b\nE_COLOR=#fff\nE_QUOTED=' # kept'  # not this\n")
+  let wanted = {"E_FIRST": "1", "E_LATER": "", "E_TAB": "a", "E_HASH": "a#b", "E_COLOR": "#fff", "E_QUOTED": " # kept"}
+  for name, value in wanted {
+    assert_eq("{name} [{env.get(name) ?? "not set"}]", "{name} [{value}]")
+  }
+}
+
+// It was taken with its quote, and the rest of the file as usual.
+fn test_a_quote_that_is_never_closed() {
+  for line in ["E_OPEN=\"Laval", "E_OPEN='Laval", "E_OPEN=\"Laval\\\""] {
+    match from_file("E_OK=1\n{line}\n") {
+      ok -> panic("taken: {line}")
+      err(e) -> assert(e.message.ends_with("line 2: the quote that begins E_OPEN is never closed"), e.message)
+    }
+  }
+}

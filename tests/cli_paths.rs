@@ -231,3 +231,29 @@ fn skills_refuses_what_it_cant_do() {
     assert!(text(&o).contains("can't create"), "{}", text(&o));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// docs/cli.md, "Exit statuses": 2 is for a command typed wrong. Some gave 1, as a
+/// program with a mistake does.
+#[test]
+fn a_command_typed_wrong_ends_with_2() {
+    let dir = std::env::temp_dir().join(format!("binx-mistyped-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("t.bx"), "fn main() {\n}\n").unwrap();
+    for args in [
+        &["run", "--nope", "t.bx"][..],
+        &["build", "--target", "windows", "t.bx"],
+        &["build", "--target=windows", "t.bx"],
+        &["bench", "--nope"],
+        &["test", "--nope"],
+        &["nope"],
+    ] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

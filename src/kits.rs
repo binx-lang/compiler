@@ -307,7 +307,7 @@ fn install(name: &str) -> Result<(), String> {
 
 fn parse_target(s: &str) -> Target {
     target::Target::parse(s).unwrap_or_else(|| {
-        fail(format!(
+        crate::mistyped(format!(
             "there is no target `{s}`: the targets are {}",
             target::ALL
                 .iter()

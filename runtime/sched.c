@@ -942,6 +942,9 @@ typedef struct {
     // was at the last look (pace_look). And whether it must give its room to another.
     _Atomic int64_t pace, came, seen, seen_at;
     _Atomic int gives;
+    // A connection of http.serve that waits for a request: 1, between two; 2, for
+    // its first one, or with a part of one here. Nobody's answer is lost with it.
+    _Atomic int rests;
     // A connection that this program made: which server it leads to (`outside`; 0
     // for a visitor's), and since when somebody waits for it. For binx top.
     _Atomic uint32_t leads_to;
@@ -1273,6 +1276,31 @@ static int64_t limit_end(FdSlot *s) {
         }
     }
     return 0;
+}
+
+// Before and after waiting for the next request on socket `h`: see `rests`.
+void bx_http_rest(int64_t h, int64_t how) {
+    int64_t fd = bx_fd_of(h);
+    if (fd >= 0 && fd < nfds) atomic_store(&fds[fd].rests, (int)how);
+}
+
+// The server of `door` is shutting down: the connections that wait for their next
+// request close now, as if their time was up. `all`: at its very end, so do those
+// whose request isn't whole yet, as the code after `serve` may close what answering
+// one needs.
+void bx_http_end_rests(int64_t door, int64_t all) {
+    int64_t hi = atomic_load(&fd_hi);
+    for (int64_t fd = 0; fd <= hi; fd++) {
+        FdSlot *s = &fds[fd];
+        int rests = atomic_load(&s->rests);
+        if (!rests || (rests == 2 && !all) || atomic_load(&s->door) != (void *)(uintptr_t)door) continue;
+        int64_t v = atomic_load(&s->until);
+        // As in bx_http_enforce: while it's LATE_NOW, it can't be closed.
+        if (v == LATE || v == LATE_NOW || !atomic_compare_exchange_strong(&s->until, &v, LATE_NOW)) continue;
+        atomic_store(&s->until, LATE);
+        socket_ready(fd, 0);
+        socket_ready(fd, 1);
+    }
 }
 
 // ...and whether the time was up.
@@ -1634,6 +1662,7 @@ void bx_fd_forget(int64_t fd) {
     atomic_store(&fds[fd].greet_by, 0);
     for (int k = 0; k < 2; k++) take_kept(&fds[fd], k, 1);
     if (atomic_load(&fds[fd].gives)) atomic_store(&fds[fd].gives, 0);
+    if (atomic_load(&fds[fd].rests)) atomic_store(&fds[fd].rests, 0);
     void *door = atomic_exchange(&fds[fd].door, NULL);
     if (door) bx_door_left(door, fds[fd].visitor);
 #ifdef __linux__
@@ -3118,7 +3147,7 @@ static int64_t parse_size(BxStr *text, const char *fn) {
     }
     while (s < e && *s == ' ') s++;
     int64_t mul = 0;
-    if (k == 0 || !strcmp(unit, "B")) mul = 1;
+    if (!strcmp(unit, "B")) mul = 1;
     else if (!strcmp(unit, "K") || !strcmp(unit, "KB")) mul = 1024;
     else if (!strcmp(unit, "M") || !strcmp(unit, "MB")) mul = 1024 * 1024;
     else if (!strcmp(unit, "G") || !strcmp(unit, "GB")) mul = 1024 * 1024 * 1024;
@@ -3695,6 +3724,7 @@ _Noreturn void bx_compute_panic(const char *msg, const char *where) {
 // and a guard page below it turns running out into a crash, never into
 // silently overwriting other memory.
 extern const int64_t bx_opt_like_c;
+extern const int64_t bx_opt_no_bounds; // some code doesn't check its indexes
 #define FIXED_STACK ((size_t)8 << 20)
 #define GUARD ((size_t)16 << 10)
 
@@ -3759,6 +3789,16 @@ static void on_crash(int sig, siginfo_t *info, void *ctx) {
             "  of the program's memory, so the program stops here.\n"
             "  help: `binx test --sanitize address` finds the line in the C code;\n"
             "  tell the package's author if it isn't yours\n");
+        bx_io_restore();
+        bx_cov_flush();
+        _exit(1);
+    }
+    if (bx_opt_no_bounds) {
+        put("crash: the program touched memory it doesn't own (some of its code is unchecked)\n"
+            "  likely: an index outside a list, a String or Bytes, in code built with\n"
+            "  --unchecked or marked `@unchecked`: nothing checks it there\n"
+            "  help: build it without --unchecked (and take `@unchecked` out) to get the\n"
+            "  exact line; if it still crashes then, `binx report` opens an issue\n");
         bx_io_restore();
         bx_cov_flush();
         _exit(1);

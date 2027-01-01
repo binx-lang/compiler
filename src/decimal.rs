@@ -103,14 +103,39 @@ impl Dec {
         (coef.unsigned_abs() < LIMIT && scale <= 38).then_some(Dec { coef, scale })
     }
 
+    /// As `wide_sum` in runtime/decimal.c: one of them needs more than 38
+    /// digits at the common scale, and the result may still fit.
+    fn wide_sum(a: Dec, b: Dec, minus: bool) -> Option<Dec> {
+        let s = a.scale.max(b.scale);
+        let (na, nb) = (a.coef < 0, (b.coef < 0) != minus);
+        if na == nb {
+            return None;
+        }
+        let x = mul128(a.coef.unsigned_abs(), pow10(s - a.scale));
+        let y = mul128(b.coef.unsigned_abs(), pow10(s - b.scale));
+        let (r, neg) = if x >= y {
+            (sub256(x, y), na)
+        } else {
+            (sub256(y, x), nb)
+        };
+        if r >= U256(0, LIMIT) {
+            return None;
+        }
+        Dec::fits(signed(r.1, neg), s)
+    }
+
     pub fn add(self, b: Dec) -> Option<Dec> {
-        let (x, y, s) = Dec::align(self, b)?;
-        Dec::fits(x + y, s)
+        match Dec::align(self, b) {
+            Some((x, y, s)) => Dec::fits(x + y, s),
+            None => Dec::wide_sum(self, b, false),
+        }
     }
 
     pub fn sub(self, b: Dec) -> Option<Dec> {
-        let (x, y, s) = Dec::align(self, b)?;
-        Dec::fits(x - y, s)
+        match Dec::align(self, b) {
+            Some((x, y, s)) => Dec::fits(x - y, s),
+            None => Dec::wide_sum(self, b, true),
+        }
     }
 
     pub fn mul(self, b: Dec) -> Option<Dec> {

@@ -431,3 +431,21 @@ fn main() {
   a.up()
   print(a.n)
 }
+
+// case: Mem[Order] implements `Store[Order]`, but has no `all`
+interface Store[T] {
+  fn all(self) -> List[T]
+}
+
+type Order {
+  id: Int
+}
+
+type Mem[T] implements Store[T] {
+  items: List[T]
+}
+
+fn main() {
+  let m = Mem([Order(1)])
+  print(m.items.len())
+}

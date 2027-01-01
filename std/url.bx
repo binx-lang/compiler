@@ -357,6 +357,9 @@ private fn with_authority(u: Url, b: Bytes, from: Int, end: Int) -> Url! {
       return Invalid("the address has a [ in its host without the ] that ends it")
     }
     out.host = readable(b.slice(at + 1, close)).lower()
+    if not is_ip6(out.host) {
+      return Invalid("only an IPv6 address goes between [ and ] in an address")
+    }
     host_end = close + 1
   } else {
     host_end = until(b, at, end, 58)
@@ -368,7 +371,9 @@ private fn with_authority(u: Url, b: Bytes, from: Int, end: Int) -> Url! {
 
   out.port = usual_port(out.scheme)
   if host_end + 1 < end {
-    let port = readable(b.slice(host_end + 1, end)).to_int() ?? 0
+    // Digits only: `to_int` also reads "+443".
+    let digits = readable(b.slice(host_end + 1, end))
+    let port = only_digits(digits) ? digits.to_int() ?? 0 : 0
     if port < 1 or port > 65535 {
       return Invalid("the port of an address is a number from 1 to 65535")
     }
@@ -388,6 +393,27 @@ private fn is_host(host: String) -> Bool {
     }
   }
   host != ""
+}
+
+// Hexadecimal digits with `:` between them, and maybe an IPv4 address at the end.
+private fn is_ip6(host: String) -> Bool {
+  for i in 0..host.len() {
+    let c = host.byte(i)
+    let fine = (c >= 97 and c <= 102) or (c >= 48 and c <= 58) or c == 46
+    if not fine {
+      return false
+    }
+  }
+  host.contains(":")
+}
+
+private fn only_digits(s: String) -> Bool {
+  for i in 0..s.len() {
+    if s.byte(i) < 48 or s.byte(i) > 57 {
+      return false
+    }
+  }
+  true
 }
 
 private fn usual_port(scheme: String) -> Int {

@@ -378,6 +378,12 @@ fn usage() -> ! {
     exit(2);
 }
 
+/// As `fail`, for a command typed wrong: status 2 (docs/cli.md).
+fn mistyped(msg: impl AsRef<str>) -> ! {
+    eprintln!("binx: {}", msg.as_ref());
+    exit(2);
+}
+
 fn fail(msg: impl AsRef<str>) -> ! {
     eprintln!("binx: {}", msg.as_ref());
     exit(1);
@@ -2513,6 +2519,13 @@ fn check_fix(path: &Path, yes: bool) {
         left.unused
             .retain(|u| left.sm.file_line(u.diag.span.start).0 != w);
     }
+    // What's left is what this command can't do: it doesn't say it can.
+    for u in &mut left.unused {
+        if let Some(h) = &mut u.diag.help {
+            *h = h.replace(" (`binx check --fix` can do this)", "");
+        }
+        u.fix = check::Fix::Manual;
+    }
     if changed.is_empty() {
         if left.unused.is_empty() {
             eprintln!("ok: {}: nothing to fix", path.display());
@@ -3967,7 +3980,7 @@ fn work() {
                     _ if a.starts_with("--target=") => {
                         let name = &a["--target=".len()..];
                         let t = target::Target::parse(name).unwrap_or_else(|| {
-                            fail(format!(
+                            mistyped(format!(
                                 "there is no target `{name}`: the targets are {}",
                                 target::ALL
                                     .iter()
@@ -4069,6 +4082,9 @@ fn work() {
                 rest = &rest[1..];
             }
             let file = PathBuf::from(rest.first().unwrap_or_else(|| usage()));
+            if file.to_string_lossy().starts_with('-') && !file.exists() {
+                usage();
+            }
             let prog_args = &rest[1..];
             if watching {
                 watch::run(&typed, &file, prog_args);

@@ -129,8 +129,14 @@ struct Server {
     /// The last version of each open file that compiled (as part of its
     /// program), with the file's text then.
     good: HashMap<String, (Rc<Loaded>, String)>,
-    /// The files each program's last check (by its entry file) put errors on.
-    published: HashMap<String, HashSet<String>>,
+    /// What each program's last check (by its entry file) says of each file.
+    /// Two programs may have a file in common: an editor gets one list for it.
+    published: HashMap<String, HashMap<String, Vec<J>>>,
+    /// The programs of this round of checks: what others said before is old.
+    fresh: HashSet<String>,
+    /// How the editor writes the address of a file that it opened, when it
+    /// isn't how we do: some leave `+` and `@` as they are.
+    spelled: HashMap<String, String>,
     out: Box<dyn Write>,
 }
 
@@ -155,7 +161,84 @@ fn tests_in(text: &str) -> Vec<(String, Option<String>, bool)> {
 }
 
 impl Server {
-    fn send(&mut self, msg: J) {
+    /// The file's address as we write it, so that one file has one address.
+    fn known_as(&mut self, params: &mut J) {
+        let J::Obj(kv) = params else { return };
+        for (k, v) in kv {
+            match v {
+                J::Str(uri) if k == "uri" => {
+                    let ours = path_to_uri(&uri_to_path(uri));
+                    if ours != *uri {
+                        self.spelled.insert(ours.clone(), uri.clone());
+                        *uri = ours;
+                    }
+                }
+                J::Obj(_) if k == "textDocument" => self.known_as(v),
+                _ => {}
+            }
+        }
+    }
+
+    /// ...and back, in an answer.
+    fn as_spelled(&self, j: &mut J) {
+        match j {
+            J::Arr(all) => all.iter_mut().for_each(|x| self.as_spelled(x)),
+            J::Obj(kv) => {
+                for (k, v) in kv {
+                    match v {
+                        J::Str(uri) if k == "uri" => {
+                            if let Some(theirs) = self.spelled.get(uri) {
+                                *uri = theirs.clone();
+                            }
+                        }
+                        _ => self.as_spelled(v),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks every open file, each in its program.
+    fn check_all(&mut self) {
+        self.fresh.clear();
+        let mut all: Vec<String> = self.docs.keys().cloned().collect();
+        all.sort();
+        for u in all {
+            self.check(&u);
+        }
+        // A program that no open file is in any more.
+        let old: Vec<String> = self.published.keys().cloned().collect();
+        for entry in old {
+            if !self.fresh.contains(&entry) {
+                let files = self.published.remove(&entry).unwrap_or_default();
+                files.keys().for_each(|f| self.show(f));
+            }
+        }
+    }
+
+    /// Sends the editor all that its programs say of a file.
+    fn show(&mut self, file: &str) {
+        let mut programs: Vec<&String> = self.published.keys().collect();
+        programs.sort();
+        let mut all: Vec<J> = Vec::new();
+        for p in programs {
+            for d in self.published[p].get(file).into_iter().flatten() {
+                if !all.contains(d) {
+                    all.push(d.clone());
+                }
+            }
+        }
+        self.notify(
+            "textDocument/publishDiagnostics",
+            obj(vec![("uri", s(file)), ("diagnostics", J::Arr(all))]),
+        );
+    }
+
+    fn send(&mut self, mut msg: J) {
+        if !self.spelled.is_empty() {
+            self.as_spelled(&mut msg);
+        }
         let body = msg.pretty();
         let _ = write!(self.out, "Content-Length: {}\r\n\r\n{body}", body.len());
         let _ = self.out.flush();
@@ -229,7 +312,13 @@ impl Server {
         let (entry, own) = crate::entry_of(file, &text, || tests_in(&text));
         edits.extend(own);
         // No test yet, or a name that nothing can import.
-        if entry == file && edits.get(file) == Some(&text) && !has_main(&text) {
+        // (One that can't be read yet says why by itself, where that is.)
+        let whole = || {
+            let toks = crate::lexer::lex(&text, 0);
+            toks.and_then(|t| crate::parser::parse(t, 0, "", false))
+                .is_ok()
+        };
+        if entry == file && edits.get(file) == Some(&text) && !has_main(&text) && whole() {
             edits.insert(file.to_path_buf(), format!("{text}\n\nfn main() {{\n}}\n"));
         }
         (entry, edits)
@@ -340,29 +429,17 @@ impl Server {
                 add(&sm, &d, 0);
             }
         }
-        let now: HashSet<String> = by_file.keys().cloned().collect();
+        let mut touched: HashSet<String> = by_file.keys().cloned().collect();
+        touched.insert(uri.to_string());
         let entry = path_to_uri(&path);
-        let before = self
-            .published
-            .insert(entry, now.clone())
-            .unwrap_or_default();
-        for gone in before.difference(&now) {
-            self.notify(
-                "textDocument/publishDiagnostics",
-                obj(vec![
-                    ("uri", s(gone.clone())),
-                    ("diagnostics", J::Arr(vec![])),
-                ]),
-            );
+        self.fresh.insert(entry.clone());
+        if let Some(before) = self.published.insert(entry, by_file) {
+            touched.extend(before.into_keys());
         }
-        if !by_file.contains_key(uri) {
-            by_file.insert(uri.to_string(), Vec::new());
-        }
-        for (file, ds) in by_file {
-            self.notify(
-                "textDocument/publishDiagnostics",
-                obj(vec![("uri", s(file)), ("diagnostics", J::Arr(ds))]),
-            );
+        let mut touched: Vec<String> = touched.into_iter().collect();
+        touched.sort();
+        for file in touched {
+            self.show(&file);
         }
     }
 
@@ -383,7 +460,8 @@ impl Server {
     fn handle(&mut self, msg: J) -> bool {
         let method = msg.get("method").and_then(J::str).unwrap_or("").to_string();
         let id = msg.get("id").cloned();
-        let params = msg.get("params").cloned().unwrap_or(J::Null);
+        let mut params = msg.get("params").cloned().unwrap_or(J::Null);
+        self.known_as(&mut params);
         match method.as_str() {
             "initialize" => {
                 let caps = obj(vec![
@@ -447,10 +525,7 @@ impl Server {
                 if let (Some(uri), Some(text)) = (uri, text) {
                     self.docs.insert(uri.clone(), text);
                     // A module that others import: check them too.
-                    let all: Vec<String> = self.docs.keys().cloned().collect();
-                    for u in all {
-                        self.check(&u);
-                    }
+                    self.check_all();
                 }
             }
             "textDocument/didSave" => {
@@ -472,21 +547,8 @@ impl Server {
                     let uri = uri.to_string();
                     self.docs.remove(&uri);
                     self.good.remove(&uri);
-                    for files in self.published.values_mut() {
-                        files.remove(&uri);
-                    }
-                    self.published.remove(&uri);
-                    self.notify(
-                        "textDocument/publishDiagnostics",
-                        obj(vec![
-                            ("uri", s(uri.clone())),
-                            ("diagnostics", J::Arr(vec![])),
-                        ]),
-                    );
-                    let open: Vec<String> = self.docs.keys().cloned().collect();
-                    for u in open {
-                        self.check(&u);
-                    }
+                    self.check_all();
+                    self.show(&uri);
                 }
             }
             "textDocument/hover" => {
@@ -639,9 +701,7 @@ impl Server {
         };
         // Text inside quotes ("America/Mon") isn't one word to an editor:
         // each suggestion says exactly what it replaces.
-        let word_start = text[..here]
-            .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .map_or(0, |p| p + 1);
+        let word_start = ide::word_start(&text[..here]);
         let range = obj(vec![
             ("start", position(text, done.from)),
             ("end", position(text, here)),
@@ -731,6 +791,8 @@ pub fn serve(args: &[String]) {
         docs: HashMap::new(),
         good: HashMap::new(),
         published: HashMap::new(),
+        fresh: HashSet::new(),
+        spelled: HashMap::new(),
         out: Box::new(std::io::stdout()),
     };
     let stdin = std::io::stdin();

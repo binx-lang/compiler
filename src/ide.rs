@@ -107,9 +107,13 @@ fn expr_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Expr> {
         each_expr(&f.body, &mut |e| {
             // Zero-width expressions are the compiler's own (imports.rs), and
             // so is what reads a name from around a closure.
-            let own = matches!(&e.kind, ExprKind::Var(n) if n == "$env");
+            // (`$answer7` stands where a `var fn` was called, over the call,
+            // and `$changed` the value that it changed.)
+            let own = matches!(&e.kind, ExprKind::Var(n) if n.starts_with('$'))
+                || matches!(&e.kind, ExprKind::Call { name, .. } if name == check::CHANGED);
             if contains(e.span, at)
                 && !own
+                && !fills_in(e)
                 && !reads_from_outside(e)
                 && e.span.end > e.span.start
                 && best.is_none_or(|b| e.span.end - e.span.start <= b.span.end - b.span.start)
@@ -119,6 +123,12 @@ fn expr_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Expr> {
         });
     }
     best
+}
+
+/// `Order(1)` has a call for each field it leaves out (defaults.rs), with the
+/// whole construction's place.
+fn fills_in(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Call { name, .. } | ExprKind::Method { name, .. } if name.ends_with("$default"))
 }
 
 /// `$env.rate`, which a closure's function starts with.
@@ -174,6 +184,8 @@ fn scope_at(l: &Loaded, f: &Func, at: usize) -> Vec<Binding> {
         }));
         block(l, &c.body, at, &mut st);
     }
+    // (`$answer7` keeps what a `var fn` gives: nobody wrote it.)
+    st.retain(|b| !b.name.starts_with('$'));
     st
 }
 
@@ -641,7 +653,7 @@ fn struct_decl(l: &Loaded, sid: usize) -> Option<Span> {
 /// What to show when hovering `at`: (the span it's about, Markdown).
 pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
     // Declarations: a function's or type's name, a parameter.
-    let written = |f: &&Func| !crate::enums::is_hidden(&f.name);
+    let written = |f: &&Func| !crate::enums::is_hidden(&f.name) && !f.name.ends_with("$default");
     for c in closures_at(l, at) {
         let own = c.params.iter().filter(|p| !p.name.starts_with('$'));
         if let Some(p) = own.into_iter().find(|p| contains(p.span, at)) {
@@ -700,6 +712,17 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
             return Some((
                 t.name_span,
                 with_doc(type_text(l, t), doc_above(l, t.name_span)),
+            ));
+        }
+        if let Some(f) = t.fields.iter().find(|f| contains(f.span, at)) {
+            let of = format!("{}.{}", plain(&t.name), f.name);
+            let text = match is_copy(&t.name) {
+                true => copied(l, &f.ty),
+                false => l.sm.text(f.ty.span()).to_string(),
+            };
+            return Some((
+                f.span,
+                with_doc(format!("{of}: {text}"), doc_above(l, f.span)),
             ));
         }
         // `implements Cache`.
@@ -836,7 +859,8 @@ pub fn case_text(c: &crate::ast::CaseDecl) -> String {
 /// Where the name at `at` is declared.
 pub fn definition(l: &Loaded, at: usize) -> Option<Span> {
     // On a declaration already: itself (editors then show its uses).
-    for f in l.prog.funcs.iter().filter(|f| !is_closure(f)) {
+    let written = |f: &&Func| !is_closure(f) && !f.name.ends_with("$default");
+    for f in l.prog.funcs.iter().filter(written) {
         if contains(f.name_span, at) {
             return Some(f.name_span);
         }
@@ -844,6 +868,9 @@ pub fn definition(l: &Loaded, at: usize) -> Option<Span> {
     for t in types_written(l) {
         if contains(t.name_span, at) {
             return Some(t.name_span);
+        }
+        if let Some(f) = t.fields.iter().find(|f| contains(f.span, at)) {
+            return Some(f.span);
         }
         if let Some(i) = t.implements.iter().find(|i| contains(i.span(), at)) {
             return type_named(l, &i.written(), &t.module).map(|t| t.name_span);
@@ -1662,9 +1689,7 @@ pub fn complete_text(good: Option<(&Loaded, &str, usize)>, text: &str, here: usi
                 .unwrap_or_default(),
         };
     }
-    let from = before
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .map_or(0, |p| p + 1);
+    let from = word_start(before);
     let reach = reach(good, text, here);
     // `http.routes().`: what the call gives, not a name.
     let after_call = reach.as_ref().is_some_and(|r| r.after_call());
@@ -2119,12 +2144,19 @@ fn edit_distance(a: &str, b: &str) -> usize {
     row[b.len()]
 }
 
+/// Where the word at the end of `before` starts. What's in front of it may be
+/// a sign of several bytes (`€`, an emoji).
+pub fn word_start(before: &str) -> usize {
+    before
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+        .map_or(0, |(i, c)| i + c.len_utf8())
+}
+
 /// Names and keywords (not inside text).
 fn complete_names(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str) -> Vec<Item> {
-    let word = |b: &str| {
-        b.rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .map_or(0, |p| p + 1)
-    };
+    let word = |b: &str| word_start(b);
     let word_start = word(before);
     // What's before the dot: a name, or fields of one (`self.lines`).
     let recv = before[..word_start].strip_suffix('.').map(|b| {
@@ -2153,9 +2185,7 @@ fn complete_names(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str
 /// names in scope are the ones there.
 fn then(good: Option<(&Loaded, &str, usize)>, text: &str, before: &str) -> Option<usize> {
     let (_, old, base) = good?;
-    let word_start = before
-        .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
-        .map_or(0, |p| p + 1);
+    let word_start = word_start(before);
     let line = before[..word_start].matches('\n').count();
     let line_start = before[..word_start].rfind('\n').map_or(0, |p| p + 1);
     let typed = &text[line_start..word_start];

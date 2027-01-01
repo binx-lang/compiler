@@ -18,6 +18,23 @@ Found by a hunt with programs that run for long. Each has a test that failed bef
 - **`http.sink`** removes its unfinished `.part` when the process is stopped, too.
 - **`put_for(key, value, 0)`** of a shared table is a value with no time left. It was kept for ever.
 
+### Repaired: numbers, services and the editor
+
+Found by three hunts: one compared sums and dates with another language's, one ran a busy service, one wrote a big project in an editor. Each has a test that failed before.
+
+- **A misspelled setting in `binx.json` stops the build** ([docs](docs/settings.md)), with "did you mean". It was skipped: `"sanbox": true` left a program without its sandbox. Notes of your own go in `"//"`. A size needs its unit: `"256"` meant 256 bytes.
+- **Big uploads cost little** ([docs](docs/web.md)): every piece that arrived was added to a copy of the whole. Reading one field of a big form no longer reads them all.
+- **A shutdown closes the connections that only wait** at once, and nobody is answered after `serve` has returned.
+- **An uploaded file whose name isn't UTF-8**, or is only `..`, is kept with a safe name. It was dropped.
+- **`.env` files**: `KEY=   # a note` is empty, the invisible mark that Windows puts first is skipped, and a quote that is never closed is an error that names its line.
+- **Addresses**: a port is only digits, and only an IPv6 address goes between brackets.
+- **Dates**: `add_weekdays` never ended in a place that once skipped a whole day, and could move the hour across a change of clocks. Formats read the offsets that they write.
+- **`Decimal`**: sums whose result fits no longer stop because a step on the way didn't: `1 - 1/3`.
+- **`for i, r in results`** gives each result whole, for `match`, as `for r in results` does.
+- **A crash in an `--unchecked` program** says that the unchecked code is the likely cause.
+- **The editor** no longer stops after a `€` or an emoji, knows a file by any spelling of its address, keeps an error until it's repaired, and never shows the compiler's own names.
+- **`binx upgrade`** renames what is called in folders, **`binx fmt`** takes marks with values, and a command typed wrong always ends with status 2.
+
 ### Repaired: code that the compiler should refuse
 
 Found by a hunt with programs that are wrong on purpose. Each has a test that failed before.

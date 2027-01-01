@@ -4864,7 +4864,16 @@ impl Checker {
                 let Some(m) = m.filter(|_| f.module == interface.module) else {
                     continue;
                 };
-                let written = crate::interfaces::signature(f);
+                let mut written = crate::interfaces::signature(f);
+                // (A copy for one type has it by its number: `Struct(0)`.)
+                if written.contains("Struct(") || written.contains("Enum(") {
+                    for (i, s) in self.structs.iter().enumerate() {
+                        written = written.replace(&format!("Struct({i})"), &s.name);
+                    }
+                    for (i, e) in self.enums.iter().enumerate() {
+                        written = written.replace(&format!("Enum({i})"), &e.name);
+                    }
+                }
                 let asked = &self.sigs[&qualify(&f.module, &f.name)];
                 let must = self.interfaces[eid].contains(&m.name);
                 // The `text` of an enum that has one is there already.
@@ -5138,6 +5147,8 @@ impl Checker {
                         .collect::<R<_>>()?;
                     return self.copied_type(&key, given, *span);
                 }
+                // One that isn't there at all: say that.
+                self.resolve(&TypeExpr::Named(name.clone(), *span))?;
                 Err(Diag::new(
                 format!("`{name}` does not take a type argument"),
                 *span,
@@ -5894,7 +5905,10 @@ impl Checker {
                     None => {
                         // The answer of a `var fn`: a failure in it passes up
                         // once the changed value is back in its place.
-                        self.allow_result = name.starts_with(ANSWER);
+                        // And `for i, r in results` gives each as it is, like
+                        // `for r in results`.
+                        self.allow_result = name.starts_with(ANSWER)
+                            || matches!(&value.kind, ExprKind::Index { base, .. } if is_pairs(base));
                         let mut vt = self.expr(value, true)?;
                         if name.starts_with(PAIRS) {
                             self.goes_in_pairs(value, &vt)?;

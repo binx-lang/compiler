@@ -196,7 +196,9 @@ pub fn test_cmd(args: &[String]) {
                 opts.coverage = true;
             }
             _ if opts.take(a) => {}
-            _ if a.starts_with('-') => fail(format!("unknown option {a}; see `binx` for usage")),
+            _ if a.starts_with('-') => {
+                crate::mistyped(format!("unknown option {a}; see `binx` for usage"))
+            }
             _ => roots.push(PathBuf::from(a)),
         }
     }

@@ -40,12 +40,13 @@ The `.env` format is the usual one:
 ```
 # comments start with #
 APP_NAME=Bixi Tracker
+API_KEY=                          # empty, until you fill it in
 export DB_HOST=localhost          # "export " is allowed; " #" starts a comment
 GREETING="bonjour\nmonde"         # double quotes: \n is a line break, \t a tab, \" a quote, \\ a backslash
 PASSWORD='p#ss word'              # single quotes: taken exactly as written
 ```
 
-A variable that is already set in the real environment keeps its value: the file only fills in what's missing. That way a server's settings always win over a `.env` committed by mistake.
+A quote that is never closed is a failure that names the line. A variable that is already set in the real environment keeps its value: the file only fills in what's missing. That way a server's settings always win over a `.env` committed by mistake.
 
 ### Settings checked at start: `env.settings(Config)`
 
@@ -283,7 +284,7 @@ They cover only waits for the client: a handler, and an answer it streams, take 
 When the server gets `SIGTERM` (from `kill`, Docker, Kubernetes or a system shutdown) or Ctrl+C, it finishes what it began before it ends:
 
 1. It stops accepting connections at once, so a load balancer sends new clients elsewhere.
-2. Requests already in progress run to the end, and their answers say `Connection: close`. Idle keep-alive connections are simply closed.
+2. Requests already in progress run to the end, and their answers say `Connection: close`. Idle keep-alive connections are simply closed, at once.
 3. When none are left, or after 30 seconds at most, `serve` returns, so code after it runs (close files, flush logs), and the program exits with status 0.
 
 ```
@@ -1193,7 +1194,7 @@ let dist = 2.0 * 6371.0 * math.asin(math.sin(dlat * rad / 2).sqrt())
 | `math.pow(x, y)` | `x` raised to `y` |
 | `math.has_multiply_add()` | `Bool`: does this processor do [`x.multiply_add(y, z)`](language.md#multiplying-and-adding-in-one-step) in one instruction? |
 | `math.float_bits(x)` | The 64 bits of `x`, as IEEE 754 lays them out (sign, exponent, fraction), as an `Int`: what binary formats and protocols store. Exact for every Float, NaN and infinities included |
-| `math.float_from_bits(bits)` | The Float with those 64 bits: `math.float_from_bits(math.float_bits(x))` is `x` |
+| `math.float_from_bits(bits)` | The Float with those 64 bits: `math.float_from_bits(math.float_bits(x))` is `x`. A "signalling" NaN becomes the ordinary one |
 | `math.float32_bits(x)` | The 32 bits of `x` as a single-precision float, rounded to the nearest one (0 to 4294967295) |
 | `math.float32_from_bits(bits)` | The single-precision float with the low 32 of `bits`, as a Float |
 
@@ -2104,7 +2105,7 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `time.from_unix(seconds)` / `time.from_unix_ms(ms)` | From a Unix timestamp (JavaScript's `Date.now()` is in ms) |
 | `time.parse_unix(seconds)` / `time.parse_unix_ms(ms)` | The same for a number from outside (a request, a file, a table): fails with `Invalid` when no time can hold it, where `from_unix` stops the program |
 | `time.parse(text) -> Time!` | ISO 8601 / RFC 3339: `2026-12-17`, `2026-12-17T14:30`, `2026-12-17 14:30:05`, `2026-12-17T14:30:05.123Z`, `2026-12-17T09:30:00-05:00`, `1850-01-01T00:00:00-05:17:32`. The offset is kept (`.utc()` converts); without one it's UTC. Anything else fails with `Invalid`, and so does a time outside the range above (`"1608-07-03"`) |
-| `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Missing parts are the start of 1970. Outside the range above: `Invalid` |
+| `time.parse_format(text, layout) -> Time!` | With a layout of the tokens below: `time.parse_format("17/12/2026 14:30", "DD/MM/YYYY HH:mm")`. Read as UTC, or at the offset that `Z` or `ZZ` reads. Missing parts are the start of 1970. Outside the range above: `Invalid` |
 
 **Reading a Time**
 
@@ -2170,6 +2171,8 @@ Since these are ordinary failures, a name from a database or a form can fall bac
 | `dddd` / `ddd` | Thursday / Thu | `SSS` / `SSSSSS` / `SSSSSSSSS` | milliseconds / microseconds / nanoseconds |
 | `Z` / `ZZ` | `-05:00` / `-0500` | `z` | `EST`, the zone's abbreviation |
 | `[text]` | `text`, as written | | |
+
+When reading, `Z` and `ZZ` also take the letter `Z` for UTC, `hh` and `h` go from 1 to 12, and `z` is refused: letters like `EST` name several zones.
 
 Anything else is copied. Put words in brackets so their letters aren't read as tokens: `"D MMMM [at] HH:mm"` gives `17 December at 14:30`. (The tokens are those of Moment.js and Day.js.)
 
