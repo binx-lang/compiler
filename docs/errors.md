@@ -1849,6 +1849,32 @@ error: `A` is already a case of `E`
   = help: each name means one thing in a file: rename the constant (constants are usually written in capitals, like `MAX_LINES`)
 ```
 
+### there's no constant or case `Lo` here
+
+```binx
+enum Level {
+  Low
+  High
+}
+
+type Order {
+  level: Level = Lo
+}
+
+fn main() {
+  print(Order().level == High)
+}
+```
+
+```text
+error: there's no constant or case `Lo` here
+ --> app.bx:7:18
+  |
+7 |   level: Level = Lo
+  |                  ^^
+  = help: did you mean `Low`?
+```
+
 ## enum_texts
 
 ### `Paid` and `Done` have the same text, "paid"
@@ -7129,6 +7155,28 @@ error: `f` would need copies for ever longer types, without end (in `f[fn(fn(fn(
   = help: inside `f`, something uses it again with a type made from its own, like `f[List[T]]`: use it there with `T` itself
 ```
 
+### unknown type `Bax`
+
+```binx
+type Box[T] {
+  item: T
+}
+
+fn main() {
+  let b: Bax[Int] = Box(1)
+  print(b.item)
+}
+```
+
+```text
+error: unknown type `Bax`
+ --> app.bx:6:10
+  |
+6 |   let b: Bax[Int] = Box(1)
+  |          ^^^^^^^^
+  = help: built-in types are Int, Bool, String and List[T]; declare your own with `type`
+```
+
 ## imports
 
 ### `import math as math` gives `math` the name it already has
@@ -8380,6 +8428,36 @@ error: `up` has its body in `I`, so it changes only a variable of the type `I`
 15 |   a.up()
    |   ^^^^^^
    = help: say the type where the variable is declared: `var a: I = ...`
+```
+
+### Mem[Order] implements `Store[Order]`, but has no `all`
+
+```binx
+interface Store[T] {
+  fn all(self) -> List[T]
+}
+
+type Order {
+  id: Int
+}
+
+type Mem[T] implements Store[T] {
+  items: List[T]
+}
+
+fn main() {
+  let m = Mem([Order(1)])
+  print(m.items.len())
+}
+```
+
+```text
+error: Mem[Order] implements `Store[Order]`, but has no `all`
+ --> app.bx:9:24
+  |
+9 | type Mem[T] implements Store[T] {
+  |                        ^^^^^^^^
+  = help: add it: `fn all(self) -> List[Order] { ... }`
 ```
 
 ## Characters, numbers and strings
