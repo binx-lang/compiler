@@ -318,3 +318,92 @@ fn main() -> ! {
     let all = said(&sh(&d, "\"$BINX\" build t.bx -o t"));
     assert!(all.contains("@unchecked on `Account.twice`"), "{all}");
 }
+
+/// Whether this user can write in a folder closed to everybody: an administrator can.
+fn closes(d: &Path) -> bool {
+    let o = sh(
+        d,
+        "mkdir -p shut && chmod 555 shut && ! touch shut/x 2>/dev/null",
+    );
+    let _ = sh(d, "chmod 755 shut; rm -f shut/x");
+    o.status.success()
+}
+
+/// A file that may be written, in a folder where nothing new may be made: writing the new
+/// text beside it first was refused, though the file itself is yours to change.
+#[test]
+fn a_file_in_a_closed_folder() {
+    let d = temp("shut");
+    if !closes(&d) {
+        eprintln!("skipped: this user can write anywhere");
+        return;
+    }
+    fs::write(d.join("shut/t.bx"), "fn main() {\nprint(1)\n}\n").unwrap();
+    fs::write(d.join("one.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    fs::write(d.join("two.bx"), "fn main() {\n  print(22)\n}\n").unwrap();
+    let o = sh(
+        &d,
+        "\"$BINX\" build one.bx -o shut/app && shut/app && chmod 555 shut \
+         && \"$BINX\" fmt shut/t.bx && cat shut/t.bx \
+         && \"$BINX\" build two.bx -o shut/app; shut/app; ls -A shut; chmod 755 shut",
+    );
+    let all = said(&o);
+    assert!(
+        all.contains("1\n") && all.contains("fn main() {\n  print(1)\n}\n"),
+        "{all}"
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stdout).ends_with("22\napp\nt.bx\n"),
+        "{all}"
+    );
+}
+
+/// A file with two names (a hard link) keeps both: the new text took one name, and the
+/// other kept the old one.
+#[test]
+fn a_file_with_two_names() {
+    let d = temp("names");
+    fs::write(d.join("a.bx"), "fn main() {\nprint(1)\n}\n").unwrap();
+    let o = sh(
+        &d,
+        "ln a.bx b.bx && \"$BINX\" fmt a.bx && cmp a.bx b.bx && [ a.bx -ef b.bx ] && cat b.bx",
+    );
+    let text = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(text, "fn main() {\n  print(1)\n}\n", "{}", said(&o));
+    assert!(o.status.success());
+}
+
+/// Without a C compiler, or with one that the system stopped for lack of memory: what
+/// to do, and not "a compiler bug".
+#[test]
+fn a_c_compiler_that_is_missing_or_was_stopped() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = temp("cc");
+    fs::write(d.join("t.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    fs::create_dir_all(d.join("empty")).unwrap();
+    let o = sh(
+        &d,
+        "B=\"$BINX\"; unset CC; PATH=\"$PWD/empty\" BINX_HOME=\"$PWD/home\" \"$B\" build t.bx -o t",
+    );
+    let all = said(&o);
+    assert!(
+        all.contains("cannot run the C compiler `cc`") && all.contains("To install it: `"),
+        "{all}"
+    );
+    let cc = d.join("stopped");
+    fs::write(
+        &cc,
+        "#!/bin/sh\ncase \"$*\" in *-version*) echo clang version 18.1.3; exit 0;; esac\nkill -9 $$\n",
+    )
+    .unwrap();
+    fs::set_permissions(&cc, fs::Permissions::from_mode(0o755)).unwrap();
+    let o = sh(
+        &d,
+        "CC=\"$PWD/stopped\" BINX_HOME=\"$PWD/home\" \"$BINX\" build t.bx -o t",
+    );
+    let all = said(&o);
+    assert!(
+        all.contains("the system stopped the C compiler") && !all.contains("compiler bug"),
+        "{all}"
+    );
+}

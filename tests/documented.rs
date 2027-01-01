@@ -60,6 +60,8 @@ const INSIDE: &[&str] = &[
     "sqlite.OTHERS",
     "sqlite.GONE",
     "sqlite.LATE",
+    "sqlite.UNDONE",
+    "sqlite.AFTER_YOU",
     "time.RuleDay",
     "time.RuleDay.rule_local",
     "time.utc_moment",

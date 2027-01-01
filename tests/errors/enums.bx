@@ -315,3 +315,13 @@ fn main() {
     err(e) -> print(e.message)
   }
 }
+
+// case: `some` can't be the name of a case without fields
+enum Level {
+  some
+  high
+}
+
+fn main() {
+  print("{Level.high}")
+}

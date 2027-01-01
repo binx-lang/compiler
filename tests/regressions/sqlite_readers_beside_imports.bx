@@ -1,0 +1,67 @@
+// native
+/*
+  On one shared connection, others wait for the end of a transaction. A process that does
+  one after another left only microseconds between two: readers got in by luck, and waited
+  for seconds. Both sides go on now: who reads, and who imports.
+*/
+import process
+import shared
+import sqlite
+import time
+
+fn load(db: sqlite.Conn, batches: shared.Number) -> ! {
+  while true {
+    db.transaction(fn(tx) -> ! {
+      for _ in 0..3_000 {
+        tx.exec("insert into orders (city) values ('Laval')")
+      }
+    })
+    batches.add(1)
+  }
+}
+
+fn import_all(db: sqlite.Conn, batches: shared.Number) {
+  load(db, batches) catch e { print(e.message) }
+}
+
+// As the requests of a web server.
+fn look(db: sqlite.Conn, reads: shared.Number, longest: shared.Number) {
+  while true {
+    let began = time.now_ms()
+    let _ = db.query("select 1 as n", []) catch e {
+      print(e.message)
+      []
+    }
+    reads.add(1)
+    let took = time.now_ms() - began
+    if took > longest.get() {
+      longest.set(took)
+    }
+    time.sleep(2)
+  }
+}
+
+fn beside(importers: Int) -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table orders (id integer primary key, city text)")
+  let batches = shared.number(0)
+  let reads = shared.number(0)
+  let longest = shared.number(0)
+  var all: List[Process] = []
+  for _ in 0..importers {
+    all.push(spawn import_all(db, batches))
+  }
+  for _ in 0..40 {
+    all.push(spawn look(db, reads, longest))
+  }
+  time.sleep(4_000)
+  for p in all {
+    p.stop()
+  }
+  print("{importers}: {reads.get() > 1_000} {longest.get() < 2_000} {batches.get() > 40}")
+}
+
+fn main() -> ! {
+  beside(1)
+  beside(4)
+}

@@ -78,7 +78,7 @@ binx build --system-libc server.bx -o server
 
 **Use it when you want:**
 
-- **A smaller file.** About 80 KB instead of 730 KB for a "hello" program, and 170 KB instead of 820 KB for the web server example.
+- **A smaller file.** About 240 KB instead of 970 KB for a "hello" program, and 580 KB instead of 1.3 MB for the web server example.
 - **The C library's security patches from the system.** When Ubuntu or Debian fixes a flaw in the C library, `apt upgrade` fixes your program too, without rebuilding it. With the default build, you rebuild with a newer BinX instead. BinX doesn't use the parts of the C library where most such flaws are (it doesn't look up host names through it), so this matters less than for C programs, but it's a real benefit on servers you keep for years.
 
 **Don't use it when** the program runs on Alpine, in a `scratch` or "distroless" container, or on a Linux older than the one you build on: it won't start there, with one of the errors below.

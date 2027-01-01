@@ -4,6 +4,23 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Repaired: stopping, containers and a first day on Linux
+
+- **A stop sent to a whole group is one stop.** Ctrl+C, systemd and `timeout` reach the program and the `binx run` or `binx guard` that started it, which passes the stop on. The second signal counted as "stop at once" and cut off visitors who were being answered.
+- **The first program of a container ends when it's asked to.** One that doesn't listen for signals ignored `docker stop`, which waited ten seconds and killed it.
+- `binx guard` and `binx run --watch` stop the program also where there's no program `kill`, as in small containers.
+- `binx test --sanitize address` works in a project with a sandbox on Linux, which every new project has: each test failed. The search for memory that's never given back is left out there.
+- Messages that say what to do: no C compiler, a C compiler that the system stopped for lack of memory (it was called a compiler bug), a full disk, a folder for temporary files where no program may run, and `binx self-update` in a folder of the administrator.
+- The first build says that it compiles the runtime. The docs have today's sizes of programs.
+
+### Repaired: SQLite transactions, and files with a place of their own
+
+- Statements outside a transaction get their turn between two transactions that follow each other at once. They waited five seconds and failed.
+- A statement prepared with a pool's connection is refused after the connection was given back: it wrote on somebody else's.
+- What's used after a transaction ended says whether it was saved or undone.
+- `binx fmt` and `binx build -o` write a file in a folder where nothing new may be made, and a file with two names (a hard link) keeps both.
+- A function of an interface's name in two interfaces of one type, `none` beside `[]` or `{}`, and an enum's case called `some` (the compiler stopped) are right, or say what's wrong.
+
 ### Repaired: what programs that run for weeks leave behind
 
 Found by a hunt with programs that run for long. Each has a test that failed before.

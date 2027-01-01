@@ -318,7 +318,7 @@ options for build, run and test:
                  runs code with `@unchecked` this way, and compares.
   --system-libc  Linux only: use the system's C library (libc) instead of
                  building a copy into the program. A smaller file (about
-                 170 KB instead of 820 KB), but it no longer runs on Alpine
+                 580 KB instead of 1.3 MB), but it no longer runs on Alpine
                  or in empty (`scratch`) containers. Without it, the
                  program runs on any Linux, with no C library installed."
 )
@@ -392,26 +392,59 @@ fn fail(msg: impl AsRef<str>) -> ! {
 /// Writes a file of the user's over: whole, or not at all. `fs::write` empties it
 /// first, and when the disk is full that's how it stays. So the new text goes into a
 /// file beside it, which then takes its place.
+///
+/// Not when nothing may be made in its folder, or when the file has other names too (a
+/// hard link), which would keep the old text: then it's written where it is.
 fn replace_file(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     // Through a link, to the file it leads to.
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let Ok(was) = fs::metadata(&path) else {
         return fs::write(&path, text);
     };
+    if was.nlink() > 1 {
+        return write_over(&path, text.as_ref());
+    }
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let part = path.with_file_name(format!(".{name}.{}.part", std::process::id()));
-    let done = fs::write(&part, text)
+    let done = fs::write(&part, &text)
         .and_then(|()| fs::set_permissions(&part, was.permissions()))
         .and_then(|()| {
-            use std::os::unix::fs::MetadataExt;
             // (Only the administrator can keep another owner.)
             let _ = std::os::unix::fs::chown(&part, Some(was.uid()), Some(was.gid()));
             fs::rename(&part, &path)
         });
-    if done.is_err() {
-        let _ = fs::remove_file(&part);
+    let Err(e) = done else { return Ok(()) };
+    let _ = fs::remove_file(&part);
+    if in_place(&e) {
+        return write_over(&path, text.as_ref());
     }
-    done
+    Err(e)
+}
+
+/// Whether a file can only be written where it is: nothing may be made beside it, or
+/// take its place (one file of the computer's, shown in a container).
+fn in_place(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem, ResourceBusy};
+    matches!(
+        e.kind(),
+        PermissionDenied | ReadOnlyFilesystem | ResourceBusy
+    )
+}
+
+/// Writes over a file where it is. What is longer than before goes first: when there's
+/// no room for it, the file is as it was.
+fn write_over(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    let f = fs::OpenOptions::new().write(true).open(path)?;
+    let was = f.metadata()?.len();
+    let same = text.len().min(was as usize);
+    if let Err(e) = f.write_all_at(&text[same..], was.min(same as u64)) {
+        let _ = f.set_len(was);
+        return Err(e);
+    }
+    f.write_all_at(&text[..same], 0)?;
+    f.set_len(text.len() as u64)
 }
 
 /// Standard-library modules, built into the compiler.
@@ -2798,7 +2831,59 @@ fn cannot_run_cc(cmd: &Command, e: &std::io::Error) -> String {
     } else {
         ""
     };
-    format!("cannot run the C compiler `{name}`{hint}: {e}")
+    let help = if e.kind() != std::io::ErrorKind::NotFound {
+        ""
+    } else if !hint.is_empty() {
+        "\n  help: CC is the name of a C compiler on this computer, like `clang`; without CC, binx uses `cc`"
+    } else if cfg!(target_os = "macos") {
+        "\n  help: binx needs it to put a program together. To install it: `xcode-select --install`"
+    } else {
+        "\n  help: binx needs it to put a program together. To install it: `sudo apt install build-essential` (Debian, Ubuntu), `sudo dnf install gcc` (Fedora), `apk add build-base` (Alpine)"
+    };
+    format!("cannot run the C compiler `{name}`{hint}: {e}{help}")
+}
+
+/// What to say when the C compiler stopped halfway: most often the computer ran out of
+/// memory or of disk, which is nobody's mistake. `dir` is where it was writing.
+fn cc_failed(what: &str, status: Option<std::process::ExitStatus>, dir: &Path) -> String {
+    use std::os::unix::process::ExitStatusExt;
+    if no_room(dir) {
+        return format!(
+            "{what} failed: the disk is full: there's no room in {}",
+            dir.display()
+        );
+    }
+    // (A compiler that starts others says 128 + the signal, or ends with 1 after a note.)
+    if status.is_some_and(|s| s.signal() == Some(9) || s.code() == Some(137)) {
+        return format!("{what} failed: the system stopped the C compiler, which happens when the computer has no memory left\n  help: give the container or the virtual machine 1 GB, or build on a larger computer: `binx build --target` makes programs for other systems");
+    }
+    format!("{what} failed (if the lines above don't say that memory or disk ran out, this is a compiler bug; please report it)")
+}
+
+/// Whether the disk of `dir` has no room for a small file.
+fn no_room(dir: &Path) -> bool {
+    let p = dir.join(format!(".binx-room-{}", std::process::id()));
+    let full = fs::write(&p, vec![1u8; 256 * 1024]).is_err_and(|e| {
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded
+        )
+    });
+    let _ = fs::remove_file(&p);
+    full
+}
+
+/// A program of ours that the system refused to start: in a folder like `/tmp` that lets
+/// no program run (hardened servers, `docker --tmpfs`), say which setting changes it.
+pub fn cannot_start(exe: &Path, e: &std::io::Error) -> String {
+    let dir = env::temp_dir();
+    if e.kind() == std::io::ErrorKind::PermissionDenied && exe.starts_with(&dir) {
+        return format!(
+            "cannot run the program: {} lets no program run\n  help: choose another folder for temporary files, like `export TMPDIR=$HOME/tmp` (make it first)",
+            dir.display()
+        );
+    }
+    format!("cannot run program: {e}")
 }
 
 pub fn cc() -> String {
@@ -3083,6 +3168,10 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
     if objects(&cache).iter().all(|o| o.is_file()) {
         return objects(&cache);
     }
+    // (The first thing a new user sees: seconds without a word look like a hang.)
+    if env::var("BINX_STILL_AFTER").map_or(true, |v| v != "0") {
+        eprintln!("binx: compiling its runtime, once per version: the first build takes some seconds, the next ones are quick");
+    }
     let _w = waiting::on("compiling BinX's runtime (once per version)");
     // Compile into a fresh folder, then move it into place in one step, so
     // two builds at once never see a half-written cache.
@@ -3119,8 +3208,9 @@ fn runtime_objects(scratch: &Path, profiling: bool) -> Vec<PathBuf> {
         }
     }
     for mut j in jobs {
-        if !j.wait().is_ok_and(|s| s.success()) {
-            fail("compiling the runtime failed (this is a compiler bug; please report it)");
+        let ended = j.wait().ok();
+        if !ended.is_some_and(|s| s.success()) {
+            fail(cc_failed("compiling the runtime", ended, &dir));
         }
     }
     if dir == fresh {
@@ -3615,10 +3705,7 @@ fn link(prog: &Compiled, out: &Path) {
                 asm.args(["-c", "-o"]).arg(&obj).arg(&asm_path);
                 match asm.status() {
                     Ok(st) if st.success() => {}
-                    Ok(_) => fail(format!(
-                        "cannot assemble the program (`{} -c` failed)",
-                        cc()
-                    )),
+                    Ok(st) => fail(cc_failed("assembling the program", Some(st), &dir)),
                     Err(e) => fail(cannot_run_cc(&asm, &e)),
                 }
                 c.arg("-Wl,--gc-sections");
@@ -3783,9 +3870,11 @@ fn link(prog: &Compiled, out: &Path) {
         ));
     }
     if !status.success() {
-        fail(
-            "assembling/linking failed (this is a compiler bug; please report it with the program)",
-        );
+        fail(cc_failed(
+            "assembling/linking",
+            Some(status),
+            &env::temp_dir(),
+        ));
     }
 }
 
@@ -3803,10 +3892,12 @@ fn put_program(made: &Path, out: &Path) -> std::io::Result<()> {
     let name = out.file_name().unwrap_or_default().to_string_lossy();
     let part = out.with_file_name(format!(".{name}.{}.part", std::process::id()));
     let done = fs::copy(made, &part).and_then(|_| fs::rename(&part, &out));
-    if done.is_err() {
-        let _ = fs::remove_file(&part);
+    let Err(e) = done else { return Ok(()) };
+    let _ = fs::remove_file(&part);
+    if in_place(&e) && out.exists() {
+        return write_over(&out, &fs::read(made)?);
     }
-    done
+    Err(e)
 }
 
 /// Whether nothing more fits beside `dir`: what a linker says then is not clear.
@@ -4235,13 +4326,9 @@ fn run_child(exe: &Path, name: &str, args: &[String]) -> i32 {
         signal(SIGQUIT, leave_to_program);
         signal(SIGHUP, leave_to_program);
     }
-    let mut child = cmd
-        .spawn()
-        .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
+    let mut child = cmd.spawn().unwrap_or_else(|e| fail(cannot_start(exe, &e)));
     CHILD.store(child.id() as i32, std::sync::atomic::Ordering::SeqCst);
-    let status = child
-        .wait()
-        .unwrap_or_else(|e| fail(format!("cannot run program: {e}")));
+    let status = child.wait().unwrap_or_else(|e| fail(cannot_start(exe, &e)));
     match (status.code(), status.signal()) {
         (Some(c), _) => c,
         (None, Some(sig)) => 128 + sig,

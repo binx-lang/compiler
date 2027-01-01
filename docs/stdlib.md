@@ -297,7 +297,7 @@ http.serve_with(8080, route, http.Graceful(5))?         // wait 5 seconds at mos
 http.serve_with(8080, route, http.Immediate)?           // stop everything at once (exit status 143, or 130 for Ctrl+C)
 ```
 
-A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second stop signal: stopping now`), so a shutdown that hangs never traps you. `SIGHUP` keeps its usual effect on a server. Docker and Kubernetes send `SIGTERM` and wait (10 and 30 seconds by default) before forcing a stop: keep your limit below theirs.
+A second `SIGTERM` or Ctrl+C always stops the program at once (`binx: second stop signal: stopping now`), so a shutdown that hangs never traps you. Two within a tenth of a second count as one, and so does a stop that `binx run` or `binx guard` passes on after the program got it too (Ctrl+C and systemd send it to both). `SIGHUP` keeps its usual effect on a server. Docker and Kubernetes send `SIGTERM` and wait (10 and 30 seconds by default) before forcing a stop: keep your limit below theirs.
 
 ### `http.Request`
 

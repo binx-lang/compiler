@@ -356,7 +356,11 @@ type Conn {
         var turn = Turn(patience(self.cfg.busy_timeout, self.cfg.timeout))
         var rc = bx_sqlite_exec(h, sql, 0, self.cfg.tx, until)
         while rc & WAIT != 0 {
-          turn.wait()
+          if rc & AFTER_YOU != 0 {
+            time.sleep(1)
+          } else {
+            turn.wait()
+          }
           if turn.over {
             locked(h, rc, turn.limit, self.cfg.timeout)?
           }
@@ -552,7 +556,11 @@ type Conn {
         let limit = patience(self.cfg.busy_timeout, self.cfg.timeout)
         let st = prepare_one(h, sql, limit, self.cfg.timeout, self.cfg.tx)?
         bx_sqlite_stays(st)
-        Statement(h, st, sql, self.cfg.timeout, limit, self.cfg.tx)
+        let lent = match self.home {
+          some(_) -> true
+          none -> false
+        }
+        Statement(h, st, sql, self.cfg.timeout, limit, self.cfg.tx, lent)
       }
       Pooled(_) -> Invalid("sqlite: prepare needs one connection: take one from the pool with acquire()")
     }
@@ -756,6 +764,12 @@ let GONE = 268_435_456
 // It was stopped by its time limit.
 let LATE = 134_217_728
 
+// With GONE: the transaction was undone.
+let UNDONE = 67_108_864
+
+// With WAIT: a moment, so that those who waited for the last transaction go first.
+let AFTER_YOU = 33_554_432
+
 /*
   Waiting for a lock: the process sleeps, so all the others go on, also the
   one that has the lock. Never long: with the pauses SQLite makes by itself
@@ -818,8 +832,8 @@ private fn prepare_one(h: Int, sql: String, limit: Int, timeout: Int, tx: Int) -
     }
     st = bx_sqlite_prepare(h, sql, tx)
   }
-  if st == GONE {
-    failure(h, GONE | 4, 0)?
+  if st == GONE or st == GONE | UNDONE {
+    failure(h, st | 4, 0)?
   }
   if st == 0 {
     let rc = bx_sqlite_errcode(h)
@@ -924,6 +938,9 @@ type Statement {
   // The transaction it was made in, 0 for none.
   private tx: Int = 0
 
+  // Whether its connection is a pool's.
+  private lent: Bool = false
+
   @fills(blocks)
   fn fetch(self, values: List[String?]) -> List[Row]! {
     self.run_with(values_of(values))?.rows()
@@ -966,6 +983,9 @@ type Statement {
   private fn run_with(self, values: List[Value]) -> Ran! {
     if bx_sqlite_stmt_info(self.h, 4) == 0 {
       return Unavailable("sqlite: the statement was released")
+    }
+    if self.lent and bx_sqlite_info(self.conn, 5) == 0 {
+      return Unavailable("sqlite: the statement's connection was given back to its pool")
     }
     if not bx_sqlite_claim(self.h) {
       // Another process is running it: the same SQL, apart.
@@ -1345,6 +1365,9 @@ private fn failure(h: Int, given: Int, timeout: Int) -> ! {
   let fields = {"code": "{rc}"}
   if given & LATE != 0 {
     return Unavailable("sqlite: the statement took longer than {timeout} ms, and was stopped", {"code": "{rc}", "timeout": "yes"})
+  }
+  if given & GONE != 0 and given & UNDONE == 0 {
+    return Failed("sqlite: this transaction has ended: `tx`, and a statement prepared with it, are for inside it. Use the connection itself from here on [{rc}]", fields)
   }
   if given & GONE != 0 {
     return Failed("sqlite: this transaction is over, and nothing of it is saved: it was ended by hand, or SQLite undid it when a statement was stopped halfway [{rc}]", fields)

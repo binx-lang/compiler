@@ -296,3 +296,118 @@ fn main() -> ! {
     assert!(ms < 300, "{ms} ms of work in a second of waiting");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A stop that goes to the whole group (Ctrl+C, systemd, `timeout`) reaches the program,
+/// and `binx run` or `binx guard` too, which pass it on. Two signals, one stop: the second
+/// counted as "stop at once", and cut the work that was being finished.
+#[test]
+fn a_stop_for_the_whole_group_is_one_stop() {
+    use std::os::unix::process::CommandExt;
+    let d = std::env::temp_dir().join(format!("binx-group-stop-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("t.bx"),
+        "import os\nimport time\n\nfn main() {\n  let stop = os.signals()\n  print(\"ready\")\n  let _ = stop.receive()\n  time.sleep(700)\n  print(\"finished\")\n}\n",
+    )
+    .unwrap();
+    let binx = env!("CARGO_BIN_EXE_binx");
+    let o = std::process::Command::new(binx)
+        .args(["build", "t.bx", "-o", "t"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    for (what, sig) in [
+        (vec![binx, "run", "t.bx"], "-TERM"),
+        (vec![binx, "guard", "./t"], "-TERM"),
+        (vec![binx, "guard", "./t"], "-INT"),
+        (vec!["./t"], "twice"),
+    ] {
+        let mut p = std::process::Command::new(what[0])
+            .args(&what[1..])
+            .current_dir(&d)
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = std::io::BufReader::new(p.stdout.take().unwrap());
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut out, &mut line).unwrap();
+        assert_eq!(line, "ready\n", "{what:?}");
+        let group = format!("-{}", p.id());
+        for s in if sig == "twice" {
+            vec!["-TERM", "-TERM"]
+        } else {
+            vec![sig]
+        } {
+            let k = std::process::Command::new("kill")
+                .args([s, "--", &group])
+                .status();
+            assert!(k.unwrap().success());
+        }
+        let mut rest = String::new();
+        std::io::Read::read_to_string(&mut out, &mut rest).unwrap();
+        let mut errs = String::new();
+        std::io::Read::read_to_string(&mut p.stderr.take().unwrap(), &mut errs).unwrap();
+        let _ = p.wait();
+        assert!(rest.contains("finished"), "{what:?} {sig}: {rest}{errs}");
+        assert!(
+            !errs.contains("second stop signal"),
+            "{what:?} {sig}: {errs}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The first program of a container (process 1) ends when it's asked to: the system lets
+/// that one ignore the signal, and `docker stop` waited ten seconds and killed it.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_first_program_of_a_container_stops() {
+    let d = std::env::temp_dir().join(format!("binx-first-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("t.bx"),
+        "import time\n\nfn main() {\n  print(\"ready\")\n  time.sleep(20_000)\n}\n",
+    )
+    .unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["build", "t.bx", "-o", "t"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    // A process 1 of its own, if this computer lets us make one.
+    let Some(with) = ["unshare -pf", "unshare -Urpf", "sudo -n unshare -pf"]
+        .into_iter()
+        .find(|w| {
+            std::process::Command::new("sh")
+                .args(["-c", &format!("{w} true 2>/dev/null")])
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    else {
+        eprintln!("skipped: no process 1 of our own here");
+        return;
+    };
+    let script = format!(
+        "{with} sh -c 'exec ./t' > out & for i in $(seq 100); do grep -q ready out && break; sleep 0.1; done; \
+         S=${{SUDO:-}}; case '{with}' in sudo*) S='sudo -n';; esac; \
+         P=$(pgrep -n -x t); b=$(date +%s); $S kill -TERM $P; wait $!; echo \"status $? after $(( $(date +%s) - b ))\""
+    );
+    let o = std::process::Command::new("sh")
+        .args(["-c", &script])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    let all = String::from_utf8_lossy(&o.stdout).to_string();
+    assert!(
+        all.contains("status 143 after 0") || all.contains("status 143 after 1"),
+        "{all}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}

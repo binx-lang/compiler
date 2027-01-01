@@ -181,6 +181,13 @@ pub fn compat(a: &Type, e: &Type) -> Option<bool> {
         {
             Some(false)
         }
+        // `if missing { none } else { [] }` is a List[Int]?. (Both kinds of list are
+        // the same in memory, so nothing has to be wrapped again.)
+        (Type::Opt(x), Type::Opt(y))
+            if matches!(**x, Type::List(_) | Type::Map(..)) && compat(x, y) == Some(false) =>
+        {
+            Some(false)
+        }
         // `{}` fits any Map; `{"a": []}` a Map[String, List[Int]].
         (Type::Map(k, _), Type::Map(..)) if **k == Type::Never => Some(false),
         (Type::Map(k1, v1), Type::Map(k2, v2)) if k1 == k2 && compat(v1, v2) == Some(false) => {
@@ -4861,7 +4868,10 @@ impl Checker {
             let mut has = Vec::new();
             for f in &prog.funcs {
                 let m = f.method.as_ref().filter(|m| !m.extends && m.owner == of);
-                let Some(m) = m.filter(|_| f.module == interface.module) else {
+                // (The body of an interface's function, for a type with its own: nobody's.)
+                let Some(m) = m.filter(|m| {
+                    f.module == interface.module && !m.name.ends_with(crate::interfaces::BASE)
+                }) else {
                     continue;
                 };
                 let mut written = crate::interfaces::signature(f);

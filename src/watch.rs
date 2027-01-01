@@ -113,9 +113,9 @@ pub fn stop(child: &mut Child) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
-    let _ = Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status();
+    // (Not the program `kill`: small containers don't have it.)
+    // SAFETY: a plain system call, about a child that wasn't waited for yet.
+    unsafe { crate::kill(child.id() as i32, SIGTERM) };
     let start = Instant::now();
     while start.elapsed() < GRACE {
         if matches!(child.try_wait(), Ok(Some(_))) {
