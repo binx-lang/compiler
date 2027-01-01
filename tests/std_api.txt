@@ -1377,7 +1377,6 @@ fn url.parse(text: String) -> Url!
 fn url.encode(text: String) -> String
 fn url.decode(text: String) -> String
 let websocket.WRITING
-let websocket.READING
 let websocket.SAID_CLOSE
 let websocket.TEXT
 let websocket.BINARY

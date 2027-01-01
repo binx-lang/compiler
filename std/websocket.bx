@@ -46,6 +46,8 @@ extern fn bx_ws_code(id: Int) -> Int
 extern fn bx_ws_held(id: Int) -> Int
 extern fn bx_ws_whole(id: Int) -> Int
 extern fn bx_ws_mark(id: Int, which: Int, on: Int) -> Int
+extern fn bx_ws_said(id: Int) -> Bool
+extern fn bx_ws_reads(id: Int, on: Bool) -> Int
 extern fn bx_ws_is_open(id: Int) -> Bool
 extern fn bx_ws_later(id: Int, frame: Bytes, most: Int) -> Int
 extern fn bx_ws_slow(id: Int, frame: Bytes, most: Int) -> Int
@@ -65,7 +67,6 @@ extern fn bx_http_waited(sock: Int) -> Bool
 
 // The marks of bx_ws_mark.
 let WRITING = 0
-let READING = 1
 let SAID_CLOSE = 2
 
 // How a message travels: its opcode.
@@ -131,8 +132,23 @@ type Socket {
 
   // Waits for the next message: none when the other side closed the
   // connection, a failure when it was lost (Unavailable) or broke the
-  // protocol (Invalid).
+  // protocol (Invalid). One process at a time: another one that asks
+  // meanwhile gets a Conflict.
   fn receive(self) -> Message?! {
+    let id = self.up.sock
+    while bx_ws_reads(id, true) == 0 {
+      if not bx_ws_said(id) {
+        return Conflict("another process is receiving on this connection: only one may")
+      }
+      // Another process is closing it, and waits for the other side's goodbye.
+      time.sleep(5)
+    }
+    let got: Message?! = self.next_message()
+    let _ = bx_ws_reads(id, false)
+    got
+  }
+
+  private fn next_message(self) -> Message?! {
     let id = self.up.sock
     bx_fd_pin(id, true)
     var asked = false
@@ -147,11 +163,15 @@ type Socket {
       if counted > 0 and (kind == TEXT or kind == BINARY) {
         bx_http_drop(id, http.REQUESTS, 1)
       }
-      if kind == TEXT {
-        return Text(bx_http_raw(bx_ws_take(id)))
-      }
-      if kind == BINARY {
-        return Binary(bx_ws_take(id))
+      if kind == TEXT or kind == BINARY {
+        let data = bx_ws_take(id)
+        // Asked after taking it: another process may close the connection in between, and
+        // then there was nothing to take. After a goodbye, what still comes is for nobody.
+        if bx_ws_said(id) {
+          counted = 0
+          continue
+        }
+        return kind == TEXT ? Text(bx_http_raw(data)) : Binary(data)
       }
       if kind == PING {
         let _ = self.put(PONG, bx_ws_take(id), false) catch _e {
@@ -199,9 +219,7 @@ type Socket {
         bx_http_wait(id, until)
       }
       let ms = if self.settings.ping_every > 0 { self.settings.ping_every } else { 86_400_000 }
-      let _ = bx_ws_mark(id, READING, 1)
       let got = self.up.read(ms) catch _e {
-        let _ = bx_ws_mark(id, READING, 0)
         if big and bx_http_waited(id) {
           return self.no_more(if bx_http_gives(id) { 1013 } else { 1008 })
         }
@@ -218,7 +236,6 @@ type Socket {
         }
         continue
       }
-      let _ = bx_ws_mark(id, READING, 0)
       if big and bx_http_waited(id) {
         return self.no_more(if bx_http_gives(id) { 1013 } else { 1008 })
       }
@@ -320,11 +337,13 @@ type Socket {
     }
     let id = self.up.sock
     self.say_close(code, why)
-    // Another process is reading: it hears the goodbye, and closes.
-    if bx_ws_mark(id, READING, 1) != 0 {
+    let until = time.end_of(self.settings.write_within)
+    // Another process is receiving: it hears the goodbye, and closes. When none comes in
+    // time it's over all the same.
+    if bx_ws_reads(id, true) != 1 {
+      spawn close_by(self, until)
       return
     }
-    let until = time.end_of(self.settings.write_within)
     while true {
       let kind = bx_ws_next(id)
       if kind == CLOSE or kind < 0 {
@@ -377,7 +396,7 @@ private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
   if kept == 2 {
     out = bx_ws_kept(id) + frame
   }
-  if kept == 0 and not my_turn(id, ms)? {
+  if kept == 0 and not my_turn(s)? {
     return false
   }
   let sent = s.up.write(out, ms) catch _e {
@@ -389,21 +408,36 @@ private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
 }
 
 // Marks the connection as being written by this process, when nobody else does any more.
-// false when it's closed.
-private fn my_turn(id: Int, ms: Int) -> Bool! {
-  var waited = 0
+// false when it's closed: also now, when whoever wrote was stopped in the middle of a frame.
+private fn my_turn(s: Socket) -> Bool! {
+  let ms = s.settings.write_within
+  let until = time.end_of(ms)
   while true {
-    let was = bx_ws_mark(id, WRITING, 1)
+    let was = bx_ws_mark(s.up.sock, WRITING, 1)
+    if was == -2 {
+      s.up.close()
+    }
     if was <= 0 {
       return was == 0
     }
-    if waited >= ms {
+    if time.now_ms() >= until {
       break
     }
     time.sleep(1)
-    waited += 1
   }
   Unavailable("the message wasn't taken within {ms} ms")
+}
+
+// Closes the connection when its time has come, if it isn't closed by then.
+private fn close_by(s: Socket, until: Int) {
+  while bx_ws_mark(s.up.sock, SAID_CLOSE, 1) >= 0 {
+    let left = until - time.now_ms()
+    if left <= 0 {
+      s.up.close()
+      return
+    }
+    time.sleep(left < 20 ? left : 20)
+  }
 }
 
 // A frame for one of many: it's on its way, or waits in order behind what this listener
@@ -452,9 +486,13 @@ private fn write_or_leave(s: Socket, frame: Bytes) -> Bool {
 private fn catch_up(s: Socket, mine: Bool) {
   let id = s.up.sock
   let ms = s.settings.write_within
-  let ready = mine or (my_turn(id, ms) catch _e {
-    false
-  })
+  let ready = if mine {
+    bx_ws_mark(id, WRITING, 2) >= 0
+  } else {
+    my_turn(s) catch _e {
+      false
+    }
+  }
   var sent = ready
   var wrote = 0
   while sent {

@@ -937,6 +937,14 @@ pub fn names_anew(b: &Block, name: &str) -> bool {
             ExprKind::Closure { params, .. } => params.iter().any(|p| p.name == name),
             _ => false,
         };
+        // `each_child` is for what comes after these two are rewritten.
+        match &e.kind {
+            ExprKind::Catch { value, body, .. } => {
+                return here || in_expr(value, name) || names_anew(body, name);
+            }
+            ExprKind::Closure { body, .. } => return here || names_anew(body, name),
+            _ => {}
+        }
         let found = std::cell::Cell::new(here);
         each_child(
             e,

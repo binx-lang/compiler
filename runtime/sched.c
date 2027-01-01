@@ -1340,12 +1340,14 @@ static int64_t limit_end(FdSlot *s) {
     return 0;
 }
 
-// Before and after waiting for the next request on socket `h`: see `rests`.
+// Before and after waiting for the next request on socket `h`: see `rests`. 3: as 2, for
+// more of a head that was waited for already. Its time goes on: a letter now and then would
+// keep the place.
 void bx_http_rest(int64_t h, int64_t how) {
     int64_t fd = bx_fd_of(h);
     if (fd < 0 || fd >= nfds) return;
-    if (how) atomic_store(&fds[fd].rests_at, RELAXED(http_clock));
-    atomic_store(&fds[fd].rests, (int)how);
+    if (how == 1 || how == 2) atomic_store(&fds[fd].rests_at, RELAXED(http_clock));
+    atomic_store(&fds[fd].rests, how == 3 ? 2 : (int)how);
 }
 
 // The server of `door` is shutting down: the connections that wait for their next
@@ -1775,9 +1777,15 @@ enum { LATELY = 10000, STILL = 5000 };
 // nobody is ever slow.
 static int64_t place_least(FdSlot *s) { return at_least(RELAXED(s->patience) ? s->slowest : RELAXED(http_slowest), 16000); }
 
+// Does the server wait for a request's body? Also before its first byte: nothing counts as
+// kept by then. (Somebody who reads a WebSocket, or net.serve's own code, isn't that.)
+static int body_waits(FdSlot *s) {
+    return atomic_load(&s->waiter[0]) && (RELAXED(s->kept[0]) || !(RELAXED(s->patience) || RELAXED(s->rests) || RELAXED(s->streams)));
+}
+
 static void place_look(FdSlot *s, int64_t now) {
     int out = atomic_load(&s->waiter[1]) != NULL;
-    if (!out && !(RELAXED(s->kept[0]) && atomic_load(&s->waiter[0]))) { // it waits for us, or for nobody
+    if (!out && !body_waits(s)) { // it waits for us, or for nobody
         if (RELAXED(s->spot_at)) atomic_store(&s->spot_at, 0);
         return;
     }
@@ -1811,7 +1819,7 @@ void bx_door_make_room(int64_t door, int64_t listener) {
     for (int64_t fd = 0; fd <= hi; fd++) {
         FdSlot *s = &fds[fd];
         int64_t v = RELAXED(s->until), key;
-        if (v <= 0 || RELAXED(s->door) != (void *)(uintptr_t)door) continue;
+        if (v < 0 || RELAXED(s->door) != (void *)(uintptr_t)door) continue; // 0: its wait has no limit
         int k, rests = RELAXED(s->rests);
         if (rests) {
             key = now - RELAXED(s->rests_at);
@@ -1842,6 +1850,11 @@ void bx_door_make_room(int64_t door, int64_t listener) {
     }
     // As in bx_http_enforce: while it's LATE_NOW, it can't be closed.
     if (!atomic_compare_exchange_strong(&fds[who].until, &until, LATE_NOW)) return; // it just went on
+    // Without a limit, 0 also says that nobody waits: who went on meanwhile isn't late.
+    if (!until && !atomic_load(&fds[who].rests) && !atomic_load(&fds[who].waiter[0]) && !atomic_load(&fds[who].waiter[1])) {
+        atomic_store(&fds[who].until, 0);
+        return;
+    }
     if (kind > 1) atomic_store(&fds[who].gives, 1);
     atomic_store(&fds[who].until, LATE);
     socket_ready(who, 0);
@@ -2751,6 +2764,7 @@ typedef struct BxCRefs {
     // process.limit_memory: at most this many bytes (0: no limit), and
     // whether it went over (it's being stopped).
     int64_t mem_limit;
+    int64_t leaves;       // what it held when its group asked it to stop (under the group's lock)
     _Atomic int mem_over; // 1: over its own limit; 2: stopped for its group's
     // process.share_memory: the group whose shared limit it counts toward
     // (NULL: binx.json's, if any; see group_of).
@@ -3482,13 +3496,15 @@ typedef struct BxMemGroup {
     int64_t limit;
     _Atomic int64_t total;
     _Atomic int64_t refs; // members with it in crefs (binx.json's: never freed)
-    // Under lock: the members with the most memory as last measured, and the
-    // one asked to stop for the group (until it ends). Several, since the
+    // What the members that are stopping hold: it leaves soon, so the others are
+    // measured without it. They still have a limit meanwhile, since one that stops
+    // may have to wait for a core first.
+    _Atomic int64_t leaving;
+    // Under lock: the members with the most memory as last measured. Several, since the
     // biggest may end: with that one alone, a small one that ran next counted
     // as the biggest, and was stopped while a big one slept.
     BxProc *tops[GROUP_TOPS]; // NULL: a free place
     int64_t mems[GROUP_TOPS], least; // and the least that gets a place
-    BxProc *victim;
 } BxMemGroup;
 
 extern const int64_t bx_opt_proc_together, bx_opt_proc_cores;
@@ -3861,8 +3877,14 @@ static int dead_first_pay(BxProc *p) {
     return owes && !stop_asked(p);
 }
 
+// What the group holds, without what is about to leave it.
+static int64_t group_stays(BxMemGroup *g) {
+    return atomic_load_explicit(&g->total, memory_order_relaxed) - atomic_load_explicit(&g->leaving, memory_order_relaxed);
+}
+
 // p holds `p->mem` now. (Under the group's lock.)
 static void top_note(BxMemGroup *g, BxProc *p) {
+    if (p->crefs && p->crefs->leaves) return; // it's stopping
     int at = top_place(g, p);
     if (at < 0) at = top_place(g, NULL);
     if (at < 0) {
@@ -3884,31 +3906,38 @@ static void top_note(BxMemGroup *g, BxProc *p) {
 // After a run of p (not running now, and owned by this worker): count what
 // it changed, and stop the group's biggest member if the group is over.
 static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
-    int64_t total = atomic_fetch_add_explicit(&g->total, delta, memory_order_relaxed) + delta;
+    atomic_fetch_add_explicit(&g->total, delta, memory_order_relaxed);
     if (p->mem > PEEK(g->least) || top_place(g, p) >= 0) {
         crefs_of(p); // safe here: p isn't running; a victim needs one
         bx_lock(&g->lock);
         top_note(g, p);
         bx_unlock(&g->lock);
     }
-    if (total <= g->limit || __atomic_load_n(&g->victim, __ATOMIC_RELAXED)) return;
+    if (group_stays(g) <= g->limit) return;
     dead_finish_group(g);
-    if (atomic_load(&g->total) <= g->limit) return;
+    if (group_stays(g) <= g->limit) return;
     crefs_of(p);
     bx_lock(&g->lock);
-    if (!g->victim && atomic_load(&g->total) > g->limit) {
-        int most = -1;
-        for (int i = 0; i < GROUP_TOPS; i++)
-            if (g->tops[i] && (most < 0 || g->mems[i] > g->mems[most])) most = i;
-        BxProc *v = most >= 0 ? g->tops[most] : p;
+    int most = -1;
+    for (int i = 0; i < GROUP_TOPS; i++)
+        if (g->tops[i] && (most < 0 || g->mems[i] > g->mems[most])) most = i;
+    BxProc *v = most >= 0 ? g->tops[most] : p;
+    if (group_stays(g) > g->limit && !v->crefs->leaves) {
+        int64_t its = most >= 0 ? g->mems[most] : v->mem;
         char lim[40], held[40], m[200];
         size_text(lim, sizeof lim, g->limit);
-        approx_text(held, sizeof held, most >= 0 ? g->mems[most] : v->mem);
+        approx_text(held, sizeof held, its);
         int n = snprintf(m, sizeof m, "its group went over %s, the memory limit its processes share, and it held the most (%s)",
                          lim, held);
         BxStr *why = bx_str_from(m, n);
         bx_own_give(why);
-        SET(g->victim, v);
+        // It counts as leaving from here on, also when something else stops it already.
+        v->crefs->leaves = its > 0 ? its : 1;
+        atomic_fetch_add(&g->leaving, v->crefs->leaves);
+        if (most >= 0) {
+            SET(g->tops[most], (BxProc *)NULL);
+            SET(g->least, (int64_t)0);
+        }
         bx_lock(&stop_lock);
         // Why, before asking: it may stop on another thread at once.
         int asked = !atomic_load(&v->crefs->stop);
@@ -3916,7 +3945,6 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
             v->crefs->mem_over = 2;
             asked = stop_locked(v, why);
         }
-        if (!asked) SET(g->victim, (BxProc *)NULL); // already stopping: wait for the next run
         bx_unlock(&stop_lock);
         if (!asked) bx_release(why);
     }
@@ -3924,14 +3952,13 @@ static void group_after_run(BxMemGroup *g, BxProc *p, int64_t delta) {
 }
 
 // How much a run of p may take before the allocator calls bx_mem_over: its
-// own room, and its group's (unless the group already has a process being
-// stopped for it, which frees the room soon).
+// own room, and its group's.
 static int64_t run_budget(BxProc *p) {
     int64_t own = mem_limit_of(p);
     int64_t b = own ? own - p->mem : INT64_MAX;
     BxMemGroup *g = group_of(p);
-    if (g && !__atomic_load_n(&g->victim, __ATOMIC_RELAXED)) {
-        int64_t room = g->limit - atomic_load_explicit(&g->total, memory_order_relaxed);
+    if (g) {
+        int64_t room = g->limit - group_stays(g);
         if (room < b) b = room;
     }
     return b;
@@ -3961,7 +3988,10 @@ static void group_leave(BxProc *p) {
         SET(g->tops[at], (BxProc *)NULL);
         SET(g->least, (int64_t)0);
     }
-    if (g->victim == p) SET(g->victim, (BxProc *)NULL);
+    if (p->crefs && p->crefs->leaves) {
+        atomic_fetch_sub(&g->leaving, p->crefs->leaves);
+        p->crefs->leaves = 0;
+    }
     bx_unlock(&g->lock);
     if (p->crefs && p->crefs->group) {
         p->crefs->group = NULL;
@@ -7738,7 +7768,11 @@ static void *top_loop(void *arg) {
 #endif
         if (c < 0) {
             if (errno == EINTR || errno == ECONNABORTED) continue;
-            return NULL;
+            if (errno != EMFILE && errno != ENFILE && errno != ENOBUFS && errno != ENOMEM) return NULL;
+            // Every file the program may have is open: binx top is how somebody finds out why,
+            // so it's tried again.
+            usleep(200000);
+            continue;
         }
         // One that doesn't read what it asked for is left, after a while: the
         // look every minute goes on.

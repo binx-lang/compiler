@@ -786,6 +786,58 @@ fn main() -> ! {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Every file that the program may have was open when somebody looked: nobody got an answer
+/// any more, until it started again.
+#[test]
+fn answers_again_after_files_ran_out() {
+    let d = dir("files");
+    fs::write(
+        d.join("t.bx"),
+        r#"import fs
+import time
+
+fn main() -> ! {
+  time.sleep(500)
+  var held: List[fs.File] = []
+  while true {
+    let f: fs.File! = fs.open("/etc/hosts")
+    match f {
+      ok(f) -> held.push(f)
+      err(_) -> break
+    }
+  }
+  time.sleep(4_000)
+  for f in held {
+    f.close()
+  }
+  time.sleep(60_000)
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "t.bx", "-o", "t"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let mut child = Command::new("sh")
+        .args(["-c", "ulimit -n 100; exec ./t"])
+        .current_dir(&d)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let path = socket(pid);
+    std::thread::sleep(Duration::from_millis(1_500));
+    let waits = std::os::unix::net::UnixStream::connect(&path);
+    std::thread::sleep(Duration::from_millis(3_500));
+    drop(waits);
+    let mut c = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    std::io::Write::write_all(&mut c, b"all").unwrap();
+    let mut b = [0; 16];
+    let n = std::io::Read::read(&mut c, &mut b).unwrap_or(0);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(n > 0, "nobody answers");
+}
+
 #[test]
 fn says_how_it_is_used() {
     for ask in ["--help", "-h"] {

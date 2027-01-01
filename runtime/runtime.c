@@ -1596,7 +1596,7 @@ static BxStr *pad(const BxStr *s, int64_t width, const BxStr *fill, int left) {
     for (int64_t i = 0; i < s->len; i++) has += (s->data[i] & 0xC0) != 0x80;
     for (int64_t i = 0; i < fill->len; i++) fills += (fill->data[i] & 0xC0) != 0x80;
     if (width <= has || fills == 0) return bx_str_from(s->data, s->len);
-    int64_t missing = width - has, whole = missing / fills, part = 0, bytes, total;
+    int64_t missing = width - has, whole = missing / fills, part = 0, bytes, total = INT64_MAX;
     for (int64_t k = missing % fills; part < fill->len; part++) {
         if ((fill->data[part] & 0xC0) != 0x80 && k-- == 0) break;
     }
@@ -2123,6 +2123,11 @@ static int64_t connect_to(const BxStr *host, int64_t port, int only_public) {
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
     memcpy(h, host->data, n);
     h[n] = 0;
+    // Never the beginning of a name: who asked may have looked at its end.
+    if (strlen(h) != (size_t)host->len) {
+        net_err(h, port, "no such host");
+        return -1;
+    }
     if (port < 1 || port > 65535) {
         net_err(h, port, "the port must be between 1 and 65535");
         return -1;

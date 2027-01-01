@@ -140,7 +140,7 @@ fn test_a_gzip_whose_output_fails_once() -> ! {
     let calls = shared.number(0)
     let sent: Channel[Bytes] = channel(100)
     var out = gzip.writer(fn(b: Bytes) -> ! {
-      if calls.add(1) == bad {
+      if calls.add(1) == bad + 1 {
         return Unavailable("away")
       }
       sent.send(b)
@@ -165,6 +165,23 @@ fn test_a_gzip_whose_output_fails_once() -> ! {
     }
     assert_eq(gzip.decompress(all.to_bytes())?.len(), 900)
   }
+}
+
+// A name is never cut: the check of its ending says yes, and another computer answers.
+fn test_a_host_with_a_zero_byte() -> ! {
+  let listener = net.listen_on("127.0.0.1", 0)
+  let port = listener.port
+  for host in ["127.0.0.1\0.example.com", "\0", "a".repeat(300)] {
+    for quick in [true, false] {
+      let c = (quick ? net.connect_within(host, port, 2_000) : net.connect(host, port)) catch e {
+        assert(e.message.contains("no such host"), e.message)
+        continue
+      }
+      c.close()
+      panic("connected")
+    }
+  }
+  listener.close_listener()
 }
 
 fn breaks_at_once() {
@@ -228,4 +245,27 @@ fn from_hex(text: String) -> Bytes {
     out.push((digits.find(text.slice(2 * i, 2 * i + 1)) ?? 0) * 16 + (digits.find(text.slice(2 * i + 1, 2 * i + 2)) ?? 0))
   }
   Bytes.from_list(out) ?? "".to_bytes()
+}
+
+// Wrong limits are refused, and the port is free again: the listener stayed open.
+fn test_a_tls_server_with_wrong_limits_leaves_its_port() -> ! {
+  let listener = net.listen_on("127.0.0.1", 0)
+  let port = listener.port
+  listener.close_listener()
+  match tls.serve_with(port, "tests/tls/server.pem", "tests/tls/server.key", fn(_c) {}, net.Limits(connections: -1)) {
+    ok -> panic("it served")
+    err(_) -> {}
+  }
+  let again = net.listen_on("127.0.0.1", port)
+  again.close_listener()
+}
+
+// An address inside a query isn't the address of the request: the base goes before it.
+fn test_a_base_with_an_address_in_the_query() -> ! {
+  http.fake_with(fn(sent) => http.text(sent.url))
+  for path in ["/check?url=https://example.com/a", "/go#https://a", "a/https://b"] {
+    let got = http.request().base_url("https://api.example.com").get(path)?
+    assert(got.body.starts_with("https://api.example.com/"), got.body)
+  }
+  assert_eq(http.request().base_url("https://api.example.com").get("https://example.com/b")?.body, "https://example.com/b")
 }

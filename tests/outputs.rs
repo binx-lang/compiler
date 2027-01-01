@@ -28,6 +28,9 @@ fn sh(dir: &Path, script: &str) -> Output {
         .unwrap()
 }
 
+/// 128 KB for `ulimit -f`: macOS's sh counts in 1,024 bytes, the others in 512.
+const KB_128: u32 = if cfg!(target_os = "macos") { 128 } else { 256 };
+
 fn said(o: &Output) -> String {
     format!(
         "{}{}",
@@ -449,7 +452,6 @@ fn a_download_that_ends_on_a_full_disk() {
         r#"import fs
 import http
 import net
-import os
 
 fn answers(l: net.Listener) {
   let c = l.accept() ?? panic("nobody came")
@@ -475,12 +477,41 @@ fn main() -> ! {
 "#,
     );
     // 128 KB: what comes after is written when the file is closed.
-    let o = sh(&d, "trap '' XFSZ; ulimit -f 256; ./t");
+    let o = sh(&d, &format!("trap '' XFSZ; ulimit -f {KB_128}; ./t"));
     let all = said(&o);
     assert!(all.contains("0 files"), "{all}");
     assert_eq!(all.matches("failed").count(), 3, "{all}");
     let o = sh(&d, "rm -r out; ./t");
     assert!(said(&o).contains("1 files"), "{}", said(&o));
+}
+
+/// A visitor's photo that doesn't fit: `store` left half of it, under a name that it never
+/// told.
+#[test]
+fn a_photo_that_does_not_fit_leaves_nothing() {
+    let d = built(
+        "store",
+        r#"import fs
+import http
+
+fn main() -> ! {
+  let photo = http.Upload("photo", "a.png", "image/png", "x".repeat(200_000).to_bytes())
+  for _ in 0..3 {
+    let _ = photo.store("photos") catch _ {
+      print("failed")
+      ""
+    }
+  }
+  print("{fs.list("photos")?.len()} files")
+}
+"#,
+    );
+    let o = sh(&d, &format!("trap '' XFSZ; ulimit -f {KB_128}; ./t"));
+    let all = said(&o);
+    assert!(all.contains("0 files"), "{all}");
+    assert_eq!(all.matches("failed").count(), 3, "{all}");
+    let o = sh(&d, "rm -r photos; ./t");
+    assert!(said(&o).contains("3 files"), "{}", said(&o));
 }
 
 /// What a failed `fs.sync` says ends with the path: it went on with whatever lay behind it

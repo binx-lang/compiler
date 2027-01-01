@@ -1,0 +1,96 @@
+// native
+// A process is stopped in the middle of a WebSocket message: nothing could be sent any
+// more, and is_open() said true for ever. And who was thrown out by another process than
+// the one that receives went on talking, and was heard.
+import http
+import net
+import process
+import shared
+import time
+import websocket
+
+let KEY = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+
+fn big(ws: websocket.Socket) {
+  let _ = ws.send("x".repeat(20_000_000)) catch _ {
+    false
+  }
+}
+
+// Whoever asks here takes nothing of what it's sent.
+fn stopped(ws: websocket.Socket) {
+  let p = spawn big(ws)
+  time.sleep(300)
+  p.stop()
+  let _ = p.wait()
+  let open = ws.is_open()
+  let left = websocket.send_to_all([ws], "news").len()
+  let from = time.now_ms()
+  let sent = ws.send("more") catch _ {
+    false
+  }
+  print("open {open}, {left} of 1, sent {sent}, at once {time.now_ms() - from < 500}")
+}
+
+fn guarded(ws: websocket.Socket, heard: shared.Number) {
+  spawn moderator(ws)
+  while true {
+    let m = ws.receive_text() catch _ {
+      none
+    }
+    match m {
+      some(_) -> heard.add(1)
+      none -> break
+    }
+  }
+  heard.add(100)
+}
+
+fn moderator(ws: websocket.Socket) {
+  time.sleep(300)
+  ws.close_with(1008, "be nice")
+}
+
+fn route(req: http.Request, heard: shared.Number) -> http.Response {
+  let how = websocket.Options(write_within: 1_500)
+  if req.path == "/stopped" {
+    return websocket.accept_with(req, how, stopped)
+  }
+  websocket.accept_with(req, how, fn(ws) => guarded(ws, heard))
+}
+
+fn serve(port: Int, heard: shared.Number) {
+  http.serve_at("127.0.0.1", port, fn(req) => route(req, heard), http.Immediate) catch e {
+    print("serve: {e.message}")
+  }
+}
+
+fn main() -> ! {
+  let heard = shared.number(0)
+  let free = net.listen_on("127.0.0.1", 0)
+  let port = free.port
+  free.close_listener()
+  let server = spawn serve(port, heard)
+  time.sleep(300)
+
+  let a = net.connect("127.0.0.1", port)
+  let _ = a.write("GET /stopped HTTP/1.1\r\nHost: a\r\n{KEY}")
+  time.sleep(1_000)
+
+  // A visitor that doesn't answer the goodbye, and says something four times a second.
+  let b = net.connect("127.0.0.1", port)
+  let _ = b.write("GET /guarded HTTP/1.1\r\nHost: a\r\n{KEY}")
+  time.sleep(100)
+  let hey = (Bytes.from_list([129, 131, 0, 0, 0, 0, 104, 101, 121]) ?? "".to_bytes())
+  let _ = b.write_bytes(hey)
+  time.sleep(500)
+  let from = time.now_ms()
+  while heard.get() < 100 and time.now_ms() - from < 6_000 {
+    let _ = b.write_bytes(hey)
+    time.sleep(250)
+  }
+  print("heard {heard.get() % 100}, thrown out {heard.get() >= 100}")
+  a.close()
+  b.close()
+  server.stop()
+}
