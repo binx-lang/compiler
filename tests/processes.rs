@@ -197,7 +197,7 @@ fn files_keep_what_was_written_when_a_process_crashes_or_stops() {
 import process
 import os
 
-fn writer(path: String, crash: Bool) -> ! {
+fn writer(path: String, crash: Bool, written: Channel[Bool]) -> ! {
   let f = fs.create(path)?
   f.write_line("Montreal")?
   f.write_line("Quebec")?
@@ -205,14 +205,17 @@ fn writer(path: String, crash: Bool) -> ! {
     let xs = [1]
     print(xs[4])
   }
+  written.send(true)
   let block: Channel[Int] = channel()
   let _ = block.receive()
 }
 
 fn main() {
   let dir = os.args()[0]
-  let _ = (spawn writer("{dir}/crashed.txt", true)).wait()
-  let b = spawn writer("{dir}/stopped.txt", false)
+  let written: Channel[Bool] = channel(1)
+  let _ = (spawn writer("{dir}/crashed.txt", true, written)).wait()
+  let b = spawn writer("{dir}/stopped.txt", false, written)
+  let _ = written.receive()
   b.stop()
   let _ = b.wait()
   let c = fs.create("{dir}/never_closed.txt") ?? panic("can't create")

@@ -1,0 +1,42 @@
+// Found by a hunt: `math.pow` gave other last digits in a function that LLVM
+// compiles (it made `exp2` of a power of 8) than where it's called directly.
+import math
+
+fn powers(base: Float, xs: List[Float]) -> List[Float] {
+  var out = List.filled(xs.len(), 0.0)
+  for i in 0..xs.len() {
+    out[i] = math.pow(base, xs[i])
+  }
+  out
+}
+
+fn eights(xs: List[Float]) -> List[Float] {
+  var out = List.filled(xs.len(), 0.0)
+  for i in 0..xs.len() {
+    out[i] = math.pow(8.0, xs[i])
+  }
+  out
+}
+
+fn tens(xs: List[Float]) -> List[Float] {
+  var out = List.filled(xs.len(), 0.0)
+  for i in 0..xs.len() {
+    out[i] = math.pow(10.0, xs[i])
+  }
+  out
+}
+
+fn main() {
+  var xs: List[Float] = []
+  for i in 0..500 { xs.push(i.to_float() / 10.0) }
+  let eight = eights(xs)
+  let ten = tens(xs)
+  let same = powers(8.0, xs)
+  var wrong = 0
+  for i, x in xs {
+    if eight[i] != math.pow(8.0, x) { wrong += 1 }
+    if ten[i] != math.pow(10.0, x) { wrong += 1 }
+    if same[i] != eight[i] { wrong += 1 }
+  }
+  print("{wrong} differ")
+}

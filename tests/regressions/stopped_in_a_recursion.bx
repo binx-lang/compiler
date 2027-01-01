@@ -1,0 +1,89 @@
+// native
+// Found by a hunt: a process that only calls itself, without a loop, went on
+// after `process.stop` and past its memory limit: only a loop's turn looked.
+// It stops where a function begins now, and what that function was handed is
+// let go of: every kind of argument, borrowed or not, is tried here.
+import process
+import time
+
+type Node {
+  name: String
+  next: Node?
+
+  fn deep(self, n: Int) -> Int {
+    if n == 0 { self.name.len() } else { self.deep(n - 1) +% self.deep(n - 1) }
+  }
+}
+
+interface Walk { fn walk(self, n: Int, word: String) -> Int? }
+
+type Left implements Walk {
+  tag: String
+
+  fn walk(self, n: Int, word: String) -> Int? {
+    if n == 0 { return word.len() }
+    (self.walk(n - 1, "{word}a".slice(0, 5)) ?? 0) +% (self.walk(n - 1, word) ?? 1)
+  }
+}
+
+type Right implements Walk {
+  tags: List[String]
+
+  fn walk(self, n: Int, word: String) -> Int? {
+    if n == 0 { return none }
+    (self.walk(n - 1, word) ?? 0) +% (self.walk(n - 1, "{self.tags[0]}b") ?? 1)
+  }
+}
+
+fn owned(n: Int, words: List[String], word: String) -> List[String] {
+  if n == 0 { return words }
+  var more = owned(n - 1, words, "{word}x".slice(0, 9))
+  more.push(word)
+  if more.len() > 20 { more.truncate(3) }
+  owned(n - 1, more, word)
+}
+
+fn many(a: String, b: Int, c: List[Int], d: Float, e: String?, f: Map[String, Int], g: Bool, h: Node) -> Node {
+  if b == 0 { return Node("{a}{e ?? "-"}", none) }
+  let one = many("{a}y".slice(0, 4), b - 1, c, d, a, f, g, h)
+  let two = many(one.name, b - 1, [b, b], d, none, f, not g, one)
+  Node(two.name, Node(one.name, none))
+}
+
+fn held(n: Int, f: fn(String) -> String, word: String) -> String {
+  if n == 0 { return f(word) }
+  let got = held(n - 1, f, f(word).slice(0, 3))
+  held(n - 1, f, got)
+}
+
+fn run(kind: Int) {
+  let start = "Mont" + "real {kind}"
+  let end = match kind {
+    0 -> owned(60, [start], start).len()
+    1 -> many(start, 60, [1, 2], 0.5, start, {start: 1}, true, Node(start, none)).name.len()
+    2 -> held(60, fn(s) => "{s}{start}", start).len()
+    3 -> Node(start, Node(start, none)).deep(60)
+    _ -> {
+      let both: List[Walk] = [Left(start), Right([start, start])]
+      both[kind % 2].walk(60, start) ?? 0
+    }
+  }
+  print("came to its end: {end}")
+}
+
+fn main() {
+  var stopped = 0
+  for round in 0..4 {
+    let all = [0, 1, 2, 3, 4, 5].map(fn(kind) => spawn run(kind))
+    time.sleep(5 + round)
+    for p in all { p.stop() }
+    for p in all {
+      match p.wait_within(5_000) {
+        some(Stopped(_)) -> { stopped += 1 }
+        some(_) -> print("ended in another way")
+        none -> print("still running after 5 seconds")
+      }
+    }
+  }
+  print("{stopped} stopped")
+}

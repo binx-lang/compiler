@@ -170,6 +170,13 @@ fn explain(args: &[String], out: &mut String) {
             "no error matches \"{query}\": try a few words from it, or see them all with `binx explain --list` or at {ONLINE}"
         ));
     };
+    // Only some words in common: it may be another error, so it says so.
+    if best < 5_000 {
+        outln!(
+            out,
+            "No entry has this message. The closest one, which may be about something else:\n"
+        );
+    }
     // The best match, and others as good (one message with several causes).
     let shown: Vec<&Entry> = scored
         .iter()

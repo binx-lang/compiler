@@ -1041,6 +1041,21 @@ void *bx_list_new(int64_t kind, int64_t n) {
     return l;
 }
 
+/*
+  A size that the program was asked for (`"-".repeat(n)`, `List.filled(n, 0)`),
+  before the memory is: with more than this computer has, only the process that
+  asked stops. Out of memory in the allocator ends the whole program, and one
+  number from a visitor mustn't.
+*/
+void bx_size_fits(int64_t bytes, const char *what) {
+    if (bytes < 1 << 26) return;
+    int64_t has = bx_machine_memory();
+    if (has <= 0 || bytes <= has) return;
+    char msg[200];
+    snprintf(msg, sizeof msg, "%s would take %lld MB, more than all the memory of this computer (%lld MB)", what, (long long)(bytes >> 20), (long long)(has >> 20));
+    bx_panic_msg(msg);
+}
+
 // `List.filled(n, v)`: `n` copies of `v` in one allocation, filled in one
 // go (memset for Bools and Bytes). Takes the caller's reference to `v`; a list of
 // references holds one per item.
@@ -1056,6 +1071,11 @@ void *bx_list_filled(int64_t n, int64_t v, int64_t kind) {
         char msg[160];
         snprintf(msg, sizeof msg, "List.filled can't make a list of %lld items: no computer has that much memory", (long long)n);
         bx_panic_msg(msg);
+    }
+    int64_t each = kind == LIST_BYTES ? 1 : 8;
+    if (n * each > 1 << 26 && bx_machine_memory() > 0 && n * each > bx_machine_memory()) {
+        if (kind == LIST_REFS) bx_release((void *)v);
+        bx_size_fits(n * each, "this list");
     }
     BxList *l = bx_list_new(kind, n);
     if (kind == LIST_BYTES) {
@@ -1552,6 +1572,7 @@ BxStr *bx_str_replace(const BxStr *s, const BxStr *from, const BxStr *to) {
 BxStr *bx_str_repeat(const BxStr *s, int64_t n) {
     int64_t total = 0;
     if (n > 0 && s->len && __builtin_mul_overflow(s->len, n, &total)) bx_panic_msg("this text would be too long");
+    bx_size_fits(total, "this text");
     BxStr *r = bx_str_alloc(total);
     if (s->len == 1) memset(r->data, s->data[0], (size_t)total);
     else for (int64_t at = 0; at < total; at += s->len) memcpy(r->data + at, s->data, (size_t)s->len);
@@ -1571,6 +1592,7 @@ static BxStr *pad(const BxStr *s, int64_t width, const BxStr *fill, int left) {
     }
     if (__builtin_mul_overflow(whole, fill->len, &bytes) || __builtin_add_overflow(bytes, part + s->len, &total))
         bx_panic_msg("this text would be too long");
+    bx_size_fits(total, "this text");
     BxStr *r = bx_str_alloc(total);
     char *p = r->data + (left ? 0 : s->len);
     memcpy(left ? r->data + total - s->len : r->data, s->data, (size_t)s->len);

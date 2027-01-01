@@ -2260,7 +2260,7 @@ impl Vm {
                 Stop::Panic(msg) => {
                     let main = self.procs[pid].as_ref().is_some_and(|p| p.main);
                     self.err.push_str(&format!("panic: {}\n", msg.trim_end()));
-                    self.ended(pid, Some(msg.lines().next().unwrap_or("")), false);
+                    self.ended(pid, Some(reason_of(&msg)), false);
                     if main {
                         self.done = Some(101);
                         return Status::Done(101);
@@ -5003,4 +5003,13 @@ fn received(case: i64, message: Option<V>) -> V {
     let mut fields = vec![V::Int(case)];
     fields.extend(message);
     V::Struct(shared(fields))
+}
+
+/// What `wait()` says of a panic: its message, which can be several lines, and
+/// the place, without the code that's shown below them (`\n  --> shop.bx:4:3`).
+fn reason_of(msg: &str) -> &str {
+    let shown = msg
+        .rmatch_indices('\n')
+        .find(|(i, _)| msg[i + 1..].trim_start_matches(' ').starts_with("--> "));
+    shown.map_or(msg, |(i, _)| &msg[..i]).trim_end()
 }

@@ -1,0 +1,72 @@
+// A pretend type whose function can't fail, or one that takes the interface's own
+// function: the program didn't link (`Undefined symbols: Real$stock$bare`).
+interface Shop {
+  fn stock(self) -> Int!
+
+  fn shelf(self, _item: String) -> Int? {
+    none
+  }
+}
+
+type Real implements Shop {
+  n: Int = 3
+
+  fn stock(self) -> Int! {
+    if self.n == 0 {
+      return Unavailable("closed")
+    }
+    self.n
+  }
+
+  fn shelf(self, item: String) -> Int? {
+    item.len() > self.n ? item.len() : none
+  }
+}
+
+type Pretend implements Shop {
+  fn stock(self) -> Int {
+    12
+  }
+}
+
+// The same, of functions that are started as processes too.
+interface Job {
+  fn size(self, what: List[Int]) -> Int!
+}
+
+type Counted implements Job {
+  fn size(self, what: List[Int]) -> Int! {
+    count(what)?
+  }
+}
+
+type Known implements Job {
+  fn size(self, _what: List[Int]) -> Int {
+    1
+  }
+}
+
+fn count(what: List[Int]) -> Int! {
+  if what.len() == 0 {
+    return NotFound("nothing")
+  }
+  what.len()
+}
+
+fn show(s: Shop) -> Int {
+  let kept = s.shelf("croissant")
+  (s.stock() ?? 0) + (s.shelf("latte") ?? 100) + (kept ?? 1000)
+}
+
+fn main() {
+  print(show(Real()), " ", show(Real(0)), " ", show(Pretend()))
+  let jobs: List[Job] = [Counted(), Known()]
+  for j in jobs {
+    let n = j.size([1, 2, 3]) catch _ { -1 }
+    let none_left: Int! = j.size([])
+    match none_left {
+      ok(x) -> print(n, " ", x)
+      err(e) -> print(n, " ", e.message)
+    }
+  }
+}

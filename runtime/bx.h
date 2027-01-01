@@ -363,6 +363,8 @@ int bx_fd_given_up(int64_t fd);
 void bx_fd_moved(int64_t fd);
 void bx_fd_took(int64_t fd, int64_t n);
 int64_t bx_machine_memory(void);                 // doors.c
+extern void (*_Atomic bx_on_crash)(uint64_t serial); // sched.c
+int bx_act_may(void);                            // acts.c
 int64_t bx_http_most(int64_t what, int64_t set); // sched.c
 void bx_fd_took_all(int64_t fd);
 void bx_fd_greets(int64_t fd, int over);

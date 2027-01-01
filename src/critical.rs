@@ -388,6 +388,14 @@ impl<'a> Scan<'a> {
             Callee::Func { sym, .. } => {
                 self.nodes[at].calls.push((To::Sym(sym.clone()), e.span, spawned));
                 self.library(e, sym, at, false);
+                // `rule.test(5)`: the function is in a field, or a list
+                // (src/held.rs). The call is counted here, not in the function
+                // made for it, which the standard library's calls share.
+                let held = matches!(&e.kind, ExprKind::Call { name, .. } if crate::held::made(name));
+                if let (true, [_, given @ ..]) = (held, args) {
+                    let types = given.iter().map(|a| self.chk.types[a.value.id].clone()).collect();
+                    self.through_values.push((at, types, e.span));
+                }
             }
             Callee::Indirect => {
                 let kept = !matches!(&e.kind, ExprKind::Call { name, .. } if params.contains(name.as_str()));

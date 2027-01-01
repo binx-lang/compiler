@@ -1757,7 +1757,10 @@ int64_t bx_fs_remove_all(const BxStr *path) {
     if (!cpath(path, p, 1024, "remove")) return 0;
     size_t n = strlen(p);
     while (n > 1 && p[n - 1] == '/') p[--n] = 0;
-    if (!strcmp(p, "/") || !strcmp(p, ".") || !strcmp(p, "..")) {
+    // `uploads/{name}` with the name `..` is the folder above: as with `rm`, a
+    // path that ends with it is never what was meant.
+    const char *last = strrchr(p, '/') ? strrchr(p, '/') + 1 : p;
+    if (!strcmp(p, "/") || !strcmp(last, ".") || !strcmp(last, "..")) {
         set_err("remove", p, "refusing to remove this path");
         return 0;
     }
@@ -2000,6 +2003,10 @@ int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
     }
     if (memchr(value->data, 0, (size_t)value->len)) {
         set_err_text("an environment variable's value can't contain a zero byte", 57);
+        return 0;
+    }
+    if (!bx_act_may()) {
+        set_err_text(bx_act_why(), (int64_t)strlen(bx_act_why()));
         return 0;
     }
     memcpy(n, name->data, (size_t)name->len);

@@ -148,6 +148,31 @@ fn upgrade_renames_reserved_words_in_a_project() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Found by a hunt: only the uses of a closure's parameter were renamed.
+#[test]
+fn upgrade_renames_the_parameter_of_a_closure() {
+    let d = temp("closure");
+    let home = d.join("home");
+    let app = d.join("app");
+    fs::create_dir_all(&app).unwrap();
+    fs::write(
+        app.join("binx.json"),
+        "{\n  \"name\": \"shop\",\n  \"edition\": \"2027\"\n}\n",
+    )
+    .unwrap();
+    let text = "fn main() {\n  let more = fn(yield: Int) => yield + 1\n  let sum = fn(a: Int, where: Int) -> Int {\n    a + where\n  }\n  print(more(1) + sum(2, 3))\n}\n";
+    fs::write(app.join("main.bx"), text).unwrap();
+    ok(&binx(&app, &home, &["upgrade", "--fix", "--yes"]));
+    assert_eq!(
+        fs::read_to_string(app.join("main.bx")).unwrap(),
+        text.replace("yield", "yield_").replace("where", "where_")
+    );
+    let run = binx(&app, &home, &["run", "main.bx"]);
+    ok(&run);
+    assert_eq!(out(&run), "7\n");
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// The calls of a method that is renamed are renamed with it, but not a field
 /// of that name. Libraries and tests, which no program uses, are changed and
 /// compiled too.

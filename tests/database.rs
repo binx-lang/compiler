@@ -245,6 +245,8 @@ fn queries_are_checked_against_the_migrations() {
         ("  let c: Int = db.one(\"select id, age from users\")\n  print(\"{c}\")", "this query gives 2 columns, where one value is wanted [id, age] ask for one column"),
         ("  let c: Int = db.one(\"select name from users\")\n  print(\"{c}\")", "`name` holds text, and the value wanted here is a whole number [name]"),
         ("  let _ = db.exec(\"insert into users (city) values ({city})\")", "`users` needs a value for `name`, and this gives none [(city)] add `name`, or give it a default"),
+        // Found by a hunt: a table that the program also makes wasn't checked at all.
+        ("  db.run(\"create table if not exists users (id integer primary key, name text not null, nick text)\")\n  let r = db.query(\"select nmae from users\", [])\n  print(\"{r.len()}\")", "the table `users` has no column `nmae` [nmae]"),
         ("  let _ = db.exec(\"update users set name = {maybe}\")", "`name` can't be empty (NULL), and this value may be none [{maybe}]"),
         ("  let r = db.query(\"select nmae from users where id = ?\", [\"1\"])\n  print(\"{r.len()}\")", "the table `users` has no column `nmae` [nmae]"),
         ("  let u: List[User] = db.query(\"\"\"\n    select id,\n           nam as name\n    from users\n  \"\"\")\n  print(\"{u.len()}\")", "the table `users` has no column `nam` [nam]"),
@@ -258,6 +260,8 @@ fn queries_are_checked_against_the_migrations() {
         "  let u: List[Late] = db.query(\"select id from users\")\n  print(\"{u.len()}\")".into(),
         "  let u: Seen = db.one(\"select city, joined from users\")\n  print(u.city ?? \"\")".into(),
         "  let u: User? = db.one(\"select id, name from users where id = {n}\")\n  print((u ?? User(0, \"\")).name)".into(),
+        // A column that only the program's own `create table` has.
+        "  db.run(\"create table if not exists users (id integer primary key, name text not null, nick text)\")\n  let r = db.query(\"select nick, city from users\", [])\n  print(\"{r.len()}\")".into(),
         // A table the program makes itself, and a query built of pieces.
         "  let _ = db.exec(\"create temp table mine (id int)\")\n  let _ = db.exec(\"insert into mine (id, more) values (1, 2)\")".into(),
         "  let end = \"nope\"\n  let r = db.query(\"select id from users where {end}\", [])\n  print(\"{r.len()}\")".into(),

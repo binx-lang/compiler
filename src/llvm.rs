@@ -3095,7 +3095,7 @@ fn module(globals: &Globals, funcs: &str) -> String {
          declare double @log(double) nounwind\n\
          declare double @log10(double) nounwind\n\
          declare double @log2(double) nounwind\n\
-         declare double @pow(double, double) nounwind\n\n",
+         declare double @pow(double, double) nounwind nobuiltin\n\n",
     );
     if crate::target::x86_64() {
         out.push_str("@bx_has_fma = external global i8\n\n");
@@ -4392,8 +4392,9 @@ impl Fg<'_> {
         // between its first value (or a number it is set to) plus that many
         // times its smallest and largest change per pass.
         if !counters.is_empty() {
-            let passes = self.tmp();
-            self.ins(format!("{passes} = sub i64 {end}, {start}"));
+            // (A range can be longer than an Int holds.)
+            let (passes, fits) = self.quiet_op("ssub", end, start, "true", "true");
+            and(self, &mut ok, &fits);
             for c in &counters {
                 let (lo, lok) = self.quiet_op("smul", &passes, &c.lo.to_string(), "true", "true");
                 let (hi, hok) = self.quiet_op("smul", &passes, &c.hi.to_string(), "true", "true");

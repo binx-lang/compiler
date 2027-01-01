@@ -1,0 +1,49 @@
+// A `var fn` with an answer, small enough to be written out where it's called, left
+// its changed value nowhere: the caller took the one of the call before it.
+type Count {
+  n: Int
+
+  var fn next(self) -> Int {
+    self.n += 1
+    self.n
+  }
+
+  var fn peek(self) -> Int {
+    self.n
+  }
+
+  var fn seven(self) -> Int {
+    7
+  }
+
+  @inline
+  var fn twice(self) -> Int {
+    self.n * 2
+  }
+}
+
+type Mail {
+  to: String
+
+  var fn has_one(self) -> Bool {
+    self.to != ""
+  }
+}
+
+fn main() {
+  var a = Count(3)
+  var b = Count(100)
+  let x = b.next()
+  let y = a.peek()
+  let z = b.next()
+  print(x, " ", y, " ", z, " ", a.n, " ", b.n)
+
+  var c = Count(3)
+  let seven = c.seven()
+  let six = c.twice()
+  print(seven, " ", six, " ", c.n)
+
+  var m = Mail("marie@example.qc.ca")
+  let one = m.has_one()
+  print(one, " ", m.to)
+}

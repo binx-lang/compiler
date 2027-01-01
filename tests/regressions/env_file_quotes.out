@@ -1,0 +1,11 @@
+A=[ab"cd]
+B=[back\slash]
+C=[two
+lines	and a tab]
+D=[as\n written\]
+E=[C:\dir]
+F=[plain]
+G=["not closed]
+H=[]
+I=[é"é]
+J=[ends\]

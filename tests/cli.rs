@@ -1600,6 +1600,33 @@ fn main() {
     assert!(!out.contains("lost"), "it gives a value:\n{out}");
 }
 
+/// Found by a hunt: a call like `rule.test(5)` was listed as a function of the
+/// program, `call$12`; and `binx explain` showed an entry about something else as
+/// if it were the answer.
+#[test]
+fn nothing_made_inside_is_named_and_a_guess_is_called_one() {
+    let d = temp("inside");
+    fs::write(
+        d.join("main.bx"),
+        "type Rule {\n  test: fn(Int) -> Int!\n}\n\nfn strict(n: Int) -> Int! {\n  if n < 0 {\n    return Invalid(\"no\")\n  }\n  n\n}\n\nfn main() -> ! {\n  let rule = Rule(strict)\n  print(rule.test(5))\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["check", "--failures", "main.bx"]);
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(text.contains("strict") && !text.contains("call$"), "{text}");
+
+    let says = |query: &str| {
+        let o = binx(&d, &["explain", query]);
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    assert!(
+        says("this ends the whole program, and this is a critical program")
+            .starts_with("No entry has this message. The closest one")
+    );
+    assert!(!says("a closure can't change `count`").contains("No entry has this message"));
+}
+
 /// `binx check --failures`: what each function can fail with and from
 /// where, what is handled, what reaches `fn main() -> !`; `--strict` fails
 /// when something can stop the program; `--since` shows what a change added.

@@ -1,6 +1,6 @@
 # Error messages
 
-Every error BinX reports when it checks your code, with a small program that causes it and exactly what BinX prints. Each message says where the problem is and, on the `help:` line, how to fix it.
+The errors BinX reports when it checks your code, each with a small program that causes it and exactly what BinX prints. Each message says where the problem is and, on the `help:` line, how to fix it.
 
 This page is generated from the compiler's tests (`tests/errors/`), so it always matches what BinX prints. Errors that happen while a program runs (like a list index out of range) are described in [Safety and security](security.md).
 
@@ -297,6 +297,61 @@ error: after `=>` comes one value, not a block of lines
 2 |   let greet = fn(name: String) => { print(name) }
   |                                   ^
   = help: for several lines, take the `=>` away and keep the rest: `fn(x) { ... }`. The last line is the answer, as in any function
+```
+
+### a closure can't change `a`: it works on its own copy, made when the closure was created
+
+```binx
+type Count {
+  n: Int
+
+  var fn add(self) {
+    self.n += 1
+  }
+}
+
+fn main() {
+  var a = Count(1)
+  let more = fn() { a.add() }
+  more()
+  a.add()
+  print(a.n)
+}
+```
+
+```text
+error: a closure can't change `a`: it works on its own copy, made when the closure was created
+  --> app.bx:11:21
+   |
+11 |   let more = fn() { a.add() }
+   |                     ^
+   = help: have the closure return the new value, and store it outside: `a = update(a)`
+```
+
+### `rule.test` has 8 parameters: that's one too many to call it where it's kept
+
+```binx
+type Rule {
+  test: fn(Int, Int, Int, Int, Int, Int, Int, Int) -> Int
+}
+
+fn sum(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int) -> Int {
+  a + b + c + d + e + f + g + h
+}
+
+fn main() {
+  let rule = Rule(sum)
+  print(rule.test(1, 2, 3, 4, 5, 6, 7, 8))
+}
+```
+
+```text
+error: `rule.test` has 8 parameters: that's one too many to call it where it's kept
+  --> app.bx:11:9
+   |
+11 |   print(rule.test(1, 2, 3, 4, 5, 6, 7, 8))
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = help: put it in a variable first: `let f = ...`, then `f(...)`
 ```
 
 ## Databases

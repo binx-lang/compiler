@@ -1,0 +1,42 @@
+// native
+// A number from a visitor, used as a size, ended the whole program: "out of memory"
+// is for everybody. Now only the process that asked stops.
+import process
+
+fn wide(how: Int, n: Int) {
+  let made = match how {
+    0 -> "7".pad_left(n, " ")
+    1 -> "7".pad_right(n, "ab")
+    _ -> "-".repeat(n)
+  }
+  print(made.len())
+}
+
+fn long(how: Int, n: Int) {
+  let made = match how {
+    0 -> List.filled(n, 1).len()
+    1 -> List.filled(n, "a text").len()
+    _ -> List.filled(n, true).len()
+  }
+  print(made)
+}
+
+fn main() {
+  for how in 0..3 {
+    let p = spawn wide(how, 4_000_000_000_000_000)
+    match p.wait() {
+      Crashed(why) -> print(why.starts_with("this text would take "))
+      _ -> print("it went on")
+    }
+  }
+  for how in 0..3 {
+    let p = spawn long(how, 400_000_000_000_000)
+    match p.wait() {
+      Crashed(why) -> print(why.starts_with("this list would take "))
+      _ -> print("it went on")
+    }
+  }
+  wide(0, 9)
+  long(1, 3)
+  print("main goes on")
+}

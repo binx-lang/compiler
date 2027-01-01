@@ -270,6 +270,41 @@ fn seeds_find_a_race_and_replay_it() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// Found by a hunt: the order of a shared table's keys was another one in every
+/// run, so a failure that hangs on it didn't happen again with its seed.
+#[test]
+fn a_seeded_test_replays_the_order_of_a_shared_table() {
+    let d = temp("table");
+    fs::write(
+        d.join("keys_test.bx"),
+        r#"import shared
+
+fn test_keys() {
+  let t: shared.Table[String, Int] = shared.table()
+  for i in 0..40 {
+    t.put("key{i}", i)
+  }
+  assert(false, "keys {t.keys().join(" ")}")
+}
+"#,
+    )
+    .unwrap();
+    let keys = |args: &[&str]| {
+        let all = text(&binx(&d, &[&["test"], args, &["keys_test.bx"]].concat()));
+        let line = all
+            .lines()
+            .find(|l| l.contains("panic: keys "))
+            .expect(&all);
+        line.split(" (at").next().unwrap().trim().to_string()
+    };
+    let seven = keys(&["--seed", "7"]);
+    assert_eq!(seven, keys(&["--seed", "7"]));
+    assert_ne!(seven, keys(&["--seed", "8"]));
+    // Without a seed it's anybody's guess: nobody can prepare keys that collide.
+    assert_ne!(keys(&[]), keys(&[]));
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// Ids, tokens and random pauses made with crypto.random_bytes replay too,
 /// in a test. In a real program a seed changes no key, whoever set it.
 #[test]

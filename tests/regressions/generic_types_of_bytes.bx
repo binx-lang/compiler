@@ -1,0 +1,62 @@
+// A generic function that puts an item of a `List[Byte]` in a generic type:
+// "different types: Answer[Int] and Answer[Byte]".
+enum Answer[T] {
+  Found(value: T)
+  Several(all: List[T])
+  Nothing
+}
+
+type Pair[A, B] {
+  a: A
+  b: B
+}
+
+fn search[T](items: List[T], wanted: fn(T) -> Bool) -> Answer[T] {
+  var out: List[T] = []
+  for i in items {
+    if wanted(i) {
+      out.push(i)
+    }
+  }
+  match out.len() {
+    0 -> Nothing
+    1 -> Found(out[0])
+    _ -> Several(out)
+  }
+}
+
+fn ends[T](xs: List[T]) -> Pair[T, T] {
+  Pair(xs[0], xs[xs.len() - 1])
+}
+
+fn numbered[T](xs: List[T]) -> List[Pair[Int, T]] {
+  var out: List[Pair[Int, T]] = []
+  for i, x in xs {
+    out.push(Pair(i, x))
+  }
+  out
+}
+
+fn show(a: Answer[Int]) {
+  match a {
+    Found(n) -> print(n)
+    Several(all) -> print(all.len())
+    Nothing -> print("nothing")
+  }
+}
+
+fn main() {
+  let bytes = "hello".to_bytes().to_list()
+  for letter in [101, 108, 120] {
+    match search(bytes, fn(b) => b == letter) {
+      Found(b) -> print(b)
+      Several(all) -> print(all.len())
+      Nothing -> print("nothing")
+    }
+  }
+  show(search([1, 2, 300], fn(n) => n > 2))
+  let p = ends(bytes)
+  print(p.a, " ", p.b)
+  let n = numbered(bytes)
+  print(n.len(), " ", n[1].b)
+}

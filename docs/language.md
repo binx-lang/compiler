@@ -834,7 +834,7 @@ print("total: {total.fixed(2)}")        // total: 59.97
 
 **Float literals** have a point with digits on both sides, an exponent, or both: `1.0`, `0.5`, `2e9`, `6.02e23`, `1.5e-7`, `1_000.25`. `1.` and `.5` aren't numbers, and `x.5` is an error (a name must follow `.`).
 
-**Arithmetic** is IEEE 754, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. `%` works only on `Int`.
+**Arithmetic** is IEEE 754, and it gives the same result bit for bit whichever back end compiles it. Nothing stops the program: dividing by zero gives `inf` or `-inf`, `0.0 / 0.0` gives `NaN`, and a result too large gives `inf`. `NaN` is never equal to anything, including itself; test with `x.is_nan()`. (The one bit left open is the sign of a `NaN` that a calculation gave, which only `math.float_bits` shows.) `%` works only on `Int`.
 
 **Printing** writes the shortest text that reads back as the same number: `0.1`, `2.5`, `1.0`, `0.30000000000000004`. Very large and very small numbers switch to scientific notation (`1e16`, `1.5e-7`). For a fixed number of decimals, use `x.fixed(2)`.
 
@@ -1016,7 +1016,7 @@ To indent a text with the code around it without those spaces being part of it, 
 
 `slice` stops the program if the range is outside the string, or if it would cut a multi-byte character in half.
 
-**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `find_last`, `find_any`, `contains`, `split` and `replace`, on a String and on Bytes, look at each byte a few times at most, whatever the text.
+**A search takes time for the text, never for the text times the word.** With a simple search, a text made on purpose (a million `a`, looked through for fifty thousand `a` and a `b`) keeps the program busy for seconds, and a visitor can send it as often as they like. In BinX, `find`, `find_last`, `find_any`, `contains`, `split` and `replace` of a String, and `find` of Bytes, look at each byte a few times at most, whatever the text.
 
 **Several words at once.** `find_any` compares 16 bytes at a time with all the words, so five of them take hardly longer than one: 10 MB in less than a millisecond. It's made for a handful. For dozens or thousands of words, and to know which one it was, there's the [search](https://github.com/binx-packages/search) package.
 

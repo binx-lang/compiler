@@ -121,11 +121,13 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 };
                 // `fn name(`: a parameter list. (`fn Type.name(` isn't BinX, and
                 // the parser says so; its names are still treated as parameters.)
-                let params = matches!(kind(i, 1), Some(Tok::Ident(_)))
-                    && (matches!(kind(i, 2), Some(Tok::Fn))
-                        || (matches!(kind(i, 2), Some(Tok::Dot))
-                            && matches!(kind(i, 3), Some(Tok::Ident(_)))
-                            && matches!(kind(i, 4), Some(Tok::Fn))));
+                // `fn(yield: Int) => yield + 1`: a closure's.
+                let params = matches!(kind(i, 1), Some(Tok::Fn))
+                    || matches!(kind(i, 1), Some(Tok::Ident(_)))
+                        && (matches!(kind(i, 2), Some(Tok::Fn))
+                            || (matches!(kind(i, 2), Some(Tok::Dot))
+                                && matches!(kind(i, 3), Some(Tok::Ident(_)))
+                                && matches!(kind(i, 4), Some(Tok::Fn))));
                 let holds = if params { Ctx::Params } else { Ctx::Other };
                 stack.push((holds, at));
             }

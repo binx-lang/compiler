@@ -6,6 +6,7 @@
 //! folder `migrations/` when there is one; without any schema, only the
 //! columns a query names are compared with the type.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::check::{Checked, Type};
@@ -152,12 +153,20 @@ pub fn mistakes(
             ..Schema::default()
         });
     }
-    // The tables the program makes itself (a temporary one, most often).
-    let made: Vec<String> = queries.iter().flat_map(|q| creates(&q.text)).collect();
+    // The tables the program makes itself (a temporary one, most often). One
+    // that the files make too has the columns of both, and is still checked:
+    // `create table if not exists users` mustn't turn that off.
+    let made: Vec<(String, Table)> = queries.iter().flat_map(|q| creates(&q.text)).collect();
     for s in &mut schemas {
-        for name in &made {
+        let known: HashSet<String> = s.tables.keys().cloned().collect();
+        for (name, own) in &made {
             let t = s.tables.entry(name.clone()).or_default();
-            t.open = true;
+            t.open |= own.open || !known.contains(name);
+            for c in &own.columns {
+                if t.column(&c.name).is_none() {
+                    t.columns.push(c.clone());
+                }
+            }
         }
         for (name, t) in &mut s.tables {
             t.open |= settings.ignores(name);

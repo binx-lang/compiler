@@ -1,0 +1,24 @@
+// native
+// A `\"` inside a quoted value of a `.env` ended it there, without a word: half a password.
+import env
+import fs
+
+fn main() -> ! {
+  let f = "{fs.temp_dir()}/.env"
+  fs.write(f, """
+    A="ab\\"cd"
+    B="back\\\\slash" # and a comment
+    C="two\\nlines\\tand a tab"
+    D='as\\n written\\'
+    E="C:\\dir"
+    F=plain # comment
+    G="not closed
+    H=""
+    I="é\\"é"
+    J="ends\\\\"
+    """)
+  env.load_file(f)
+  for name in ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"] {
+    print("{name}=[{env.get(name) ?? "none"}]")
+  }
+}

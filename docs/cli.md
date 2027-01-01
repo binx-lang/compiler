@@ -658,7 +658,7 @@ This program:
 - **Paste the whole message or a few words of it.** Names in backquotes are yours (a variable, a type), so `` a closure can't change `count` `` finds the entry written with `total`. A leading `error:` is fine.
 - **In your terminal, every error ends with the exact command** to run, on a `= more:` line. Scripts and editors don't get that line.
 - When several entries are close, it shows the best one and lists the others to choose from.
-- `binx explain --list` lists every error, grouped as on the [errors page](errors.md).
+- `binx explain --list` lists the errors it knows, grouped as on the [errors page](errors.md). When none has your message, it says so before it shows the closest one.
 
 ## `binx report`
 

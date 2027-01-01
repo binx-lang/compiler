@@ -1,0 +1,22 @@
+// `price * (member ? 0.25 : 1)`: "`*` cannot be used with Decimal and Float".
+enum Lang {
+  Fr = "fr"
+  En = "en"
+}
+
+fn main() {
+  let price: Decimal = 10.00
+  let member = price > 5
+  let code = 2
+  let x = 10.5
+  print(price * (member ? 0.25 : 1))
+  print(price - match code {
+    1 -> 0.25
+    2 -> -0.5
+    _ -> 1
+  })
+  print((member ? (code == 2 ? 3 : 0.1) : 1) + price)
+  print(x * (code > 2 ? 2 : 3), " ", x == (code > 2 ? 2 : 3))
+  let l = Fr
+  print(l == (code > 1 ? "fr" : "en"), " ", (code > 2 ? "fr" : "en") == l)
+}
