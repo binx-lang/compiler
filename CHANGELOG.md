@@ -4,6 +4,14 @@ What changed in BinX, newest first. BinX hasn't had a numbered release yet: ever
 
 ## 0.1.0-dev (in development: macOS on Apple Silicon; Linux on ARM64 and x86-64)
 
+### Repaired: attacks on a full server, and on a room
+
+Each attack is a test now, and succeeded before.
+
+- **A WebSocket room doesn't wait for a slow listener** ([docs](docs/stdlib.md#websocket-settings)). `websocket.send_to_all` waited for each, 10 seconds at most: five that read nothing silenced a room for 34 seconds. Now what a slow one is behind waits for it alone, up to `behind` bytes (256 KB), and past that it's closed.
+- **Asking for a big page again and again, and taking none of it,** kept everybody else from that page while the memory for answers was full ([docs](docs/server-limits.md#web-servers)).
+- **Many connections that each hold a little** could keep all the room for uploads. The visitor who holds the most in all gives some back now.
+
 ### Repaired: speaking HTTP with other programs
 
 Found by a hunt with curl, Go, Node, Python and `ab` on the other side. Each has a test that failed before.

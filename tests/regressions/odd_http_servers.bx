@@ -1,0 +1,59 @@
+// native
+// Servers that write numbers in a way HTTP doesn't have, and a proxy with a password.
+import env
+import http
+import net
+
+// Answers each connection with `says`, and tells what it was asked.
+fn answers(l: net.Listener, says: String, asked: Channel[String]) {
+  while true {
+    let c = l.accept() ?? return_now()
+    var head = ""
+    while not head.contains("\r\n\r\n") {
+      head += c.read_within(5_000) ?? "\r\n\r\n"
+    }
+    asked.send(head)
+    c.write(says)
+    c.close()
+  }
+}
+
+fn return_now() -> net.Conn {
+  panic("the listener is closed")
+}
+
+fn server(says: String, asked: Channel[String]) -> Int {
+  let l = net.listen(0) ?? panic("no port")
+  spawn answers(l, says, asked)
+  l.port
+}
+
+fn show(what: String, r: http.Response!) {
+  match r {
+    ok(a) -> print("{what}: {a.code} [{a.body}]")
+    err(e) -> print("{what}: refused, and no password shown: {not e.message.contains("secret")}")
+  }
+}
+
+fn main() -> ! {
+  let asked: Channel[String] = channel(16)
+  let plus = server("HTTP/1.1 200 OK\r\nContent-Length: +3\r\n\r\nabc", asked)
+  show("a length of +3", http.timeout(3_000).get("http://127.0.0.1:{plus}/"))
+  let short = server("HTTP/1.1 20 OK\r\nContent-Length: 3\r\n\r\nabc", asked)
+  show("status 20", http.timeout(3_000).get("http://127.0.0.1:{short}/"))
+  show("port +{80}", http.timeout(3_000).get("http://127.0.0.1:+{plus}/"))
+
+  let proxy = server("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc", asked)
+  for _ in 0..2 {
+    let _ = asked.receive_within(100)
+  }
+  env.set("HTTP_PROXY", "http://ana:s%40cret@127.0.0.1:{proxy}")
+  show("through a proxy", http.timeout(3_000).get("http://shop.example/"))
+  let head = asked.receive() ?? ""
+  print("signed in: {head.contains("Proxy-Authorization: Basic YW5hOnNAY3JldA==\r\n")}, {head.split("\r\n")[0]}")
+
+  env.set("HTTP_PROXY", "http://ana:secret@127.0.0.1:1")
+  show("a proxy that isn't there", http.timeout(3_000).get("http://shop.example/"))
+  env.set("NO_PROXY", "10.0.0.0/8, 127.0.0.0/8")
+  show("a network without a proxy", http.timeout(3_000).get("http://127.0.0.1:{proxy}/"))
+}

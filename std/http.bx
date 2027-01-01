@@ -541,7 +541,7 @@ type Response {
   // The answer to a request made with `method`: HEAD gets the head only,
   // with the length the body would have.
   fn encode_for(self, method: String, keep_alive: Bool) -> String {
-    encoded(self, method, keep_alive ? STAYS : 0)
+    encoded(self, method, keep_alive and not says_goodbye(self) ? STAYS : 0)
   }
 
   // 200 to 299.
@@ -1134,14 +1134,15 @@ private type Filler {
     let item = self.at
     self.out.push("[")
     if self.groups.has(name) {
-      // lines[0][sku]: from 0, up to the first number not sent.
+      // lines[0][sku]: in the order they came. A row that was taken out of the page
+      // leaves its number free, and the ones after it count all the same.
       var i = 0
-      while self.has("{name}[{i}]") {
+      for number in self.numbers(name) {
         if i > 0 {
           self.out.push(",")
         }
         self.at = item
-        self.fill("{name}[{i}]")
+        self.fill("{name}[{number}]")
         i += 1
       }
     } else {
@@ -1159,6 +1160,22 @@ private type Filler {
     }
     self.at = past_type(self.shape, item)
     self.out.push("]")
+  }
+
+  // The numbers in `name[0]...`, `name[2]...`, each once.
+  private fn numbers(self, name: String) -> List[String] {
+    let inside = "{name}["
+    var done: Map[String, Bool] = {}
+    for j in 0..self.sent.len() / 2 {
+      let full = self.sent[2 * j]
+      if full.starts_with(inside) {
+        let key = full.slice(inside.len(), full.find("]", inside.len()) ?? inside.len())
+        if (digits(key) ?? -1) >= 0 {
+          done[key] = true
+        }
+      }
+    }
+    done.keys()
   }
 
   // rates[gst]=5&rates[qst]=9.975
@@ -1184,6 +1201,16 @@ private type Filler {
     self.at = past_type(self.shape, item)
     self.out.push("}")
   }
+}
+
+// Only digits, as a length or a port is written: no sign, no spaces.
+private fn digits(text: String) -> Int? {
+  for i in 0..text.len() {
+    if text.byte(i) < 48 or text.byte(i) > 57 {
+      return none
+    }
+  }
+  text.to_int()
 }
 
 // The byte after the type that starts at `from`.
@@ -1904,7 +1931,7 @@ private fn refusal(req: Request, methods: List[String]) -> Response {
     return text("Not Found").status(404)
   }
   var allowed = methods
-  if allowed.contains("GET") {
+  if allowed.contains("GET") and not allowed.contains("HEAD") {
     allowed.push("HEAD")
   }
   let res = if req.method == "OPTIONS" { text("").status(204) } else { text("Method Not Allowed").status(405) }
@@ -2837,6 +2864,13 @@ type Upgraded {
   fn close(self) {
     self.link.link_close()
   }
+
+  // Closes once the other side has read what was sent: closed at once, with something of
+  // its own still unread here, the system would throw the last message away.
+  fn finish(self) {
+    hear_out(self.sock)
+    self.close()
+  }
 }
 
 /*
@@ -3500,8 +3534,8 @@ type Pending {
       let c = if self.security.public_only { net.connect_public(u.host, u.port, ms) } else { net.connect_within(u.host, u.port, ms) }
       return Link(c, none, key)
     }
-    let via = parse_url(proxy) catch e {
-      return Invalid("the proxy setting isn't a URL: {proxy}")
+    let via = parse_url(without_sign_in(proxy)) catch _ {
+      return Invalid("the proxy setting isn't a URL: {without_sign_in(proxy)}")
     }
     if self.security.public_only {
       return error("public_only can't check {u.host} behind the proxy {via.host}:{via.port}, which looks the name up itself: let the proxy refuse private addresses, or list the host in NO_PROXY")
@@ -3515,7 +3549,7 @@ type Pending {
     }
     // HTTPS: a tunnel through the proxy, then TLS with the server itself.
     let server = "{written_host(u.host)}:{u.port}"
-    let hello = "CONNECT {server} HTTP/1.1\r\nHost: {server}\r\n\r\n"
+    let hello = "CONNECT {server} HTTP/1.1\r\nHost: {server}\r\n{proxy_sign_in(proxy)}\r\n"
     if not tcp.write(hello) {
       tcp.close()
       return Unavailable("the proxy {via.host}:{via.port} closed the connection")
@@ -4052,7 +4086,7 @@ type Url {
       }
       if e != "" {
         let bare = if e.starts_with(".") { e.slice(1, e.len()) } else { e }
-        if self.host == bare or self.host.ends_with(".{bare}") {
+        if self.host == bare or self.host.ends_with(".{bare}") or in_network(self.host, bare) {
           return ""
         }
       }
@@ -4069,6 +4103,64 @@ type Url {
     let port = if self.port == default { "" } else { ":{self.port}" }
     "http://{written_host(self.host)}{port}{self.target}"
   }
+}
+
+// `http://ana:secret@proxy:3128`: where the proxy's own user and password are, and the
+// address without them. A message shows only the latter.
+private fn sign_in_end(proxy: String) -> Int {
+  let from = (proxy.find("://") ?? -3) + 3
+  let rest = proxy.slice(from, proxy.len())
+  let named = rest.slice(0, rest.find_any(["/", "?", "#"]) ?? rest.len())
+  from + (named.find_last("@") ?? -1) + 1
+}
+
+private fn without_sign_in(proxy: String) -> String {
+  let from = (proxy.find("://") ?? -3) + 3
+  proxy.slice(0, from) + proxy.slice(sign_in_end(proxy), proxy.len())
+}
+
+// The header line that signs in to the proxy, "" when its address has no user.
+private fn proxy_sign_in(proxy: String) -> String {
+  let from = (proxy.find("://") ?? -3) + 3
+  let end = sign_in_end(proxy)
+  if end == from {
+    return ""
+  }
+  let who = url.decode(proxy.slice(from, end - 1))
+  "Proxy-Authorization: Basic {base64.encode(who.to_bytes())}\r\n"
+}
+
+// Is `host` an IPv4 address in `network`, like 10.0.0.0/8?
+private fn in_network(host: String, network: String) -> Bool {
+  let cut = network.find("/") ?? -1
+  let bits = cut < 0 ? -1 : digits(network.slice(cut + 1, network.len())) ?? -1
+  if bits < 0 or bits > 32 {
+    return false
+  }
+  let size = 1 << (32 - bits)
+  match ipv4_number(host) {
+    some(a) -> match ipv4_number(network.slice(0, cut)) {
+      some(b) -> a / size == b / size
+      none -> false
+    }
+    none -> false
+  }
+}
+
+private fn ipv4_number(text: String) -> Int? {
+  let parts = text.split(".")
+  if parts.len() != 4 {
+    return none
+  }
+  var n = 0
+  for p in parts {
+    let v = digits(p) ?? 256
+    if v > 255 {
+      return none
+    }
+    n = n * 256 + v
+  }
+  n
 }
 
 // The host as an address has it: an IPv6 one in brackets, or its last part
@@ -4111,7 +4203,7 @@ fn parse_url(url: String) -> Url! {
   }
   if colon >= 0 {
     host = authority.slice(0, colon)
-    port = authority.slice(colon + 1, authority.len()).to_int() ?? -1
+    port = digits(authority.slice(colon + 1, authority.len())) ?? -1
     if port < 1 or port > 65535 {
       return Invalid("the port in {url} isn't a number from 1 to 65535")
     }
@@ -4498,7 +4590,7 @@ type Link {
     if bx_http_header_differs(head, "content-length") {
       return Invalid("the answer gives two different lengths")
     }
-    let size = match length.to_int() {
+    let size = match digits(length) {
       some(n) -> n
       none -> {
         if length != "" {
@@ -4741,7 +4833,8 @@ private fn request_bytes(method: String, u: Url, headers: Map[String, String], b
   let default = if u.https { 443 } else { 80 }
   let host = written_host(u.host)
   let port = if u.port == default { "" } else { ":{u.port}" }
-  var head = "{method} {u.target_for(via_proxy)} HTTP/1.1\r\nHost: {host}{port}\r\n"
+  let sign_in = via_proxy ? proxy_sign_in(u.proxy_for()) : ""
+  var head = "{method} {u.target_for(via_proxy)} HTTP/1.1\r\nHost: {host}{port}\r\n{sign_in}"
   var has_agent = false
   var has_encoding = false
   var has_type = false
@@ -4887,7 +4980,7 @@ private fn status_of_head(head: String) -> Int {
     return 0
   }
   match head.find(" ") {
-    some(i) -> if head.len() >= i + 4 { head.slice(i + 1, i + 4).to_int() ?? 0 } else { 0 }
+    some(i) -> if head.len() >= i + 4 { digits(head.slice(i + 1, i + 4)) ?? 0 } else { 0 }
     none -> 0
   }
 }

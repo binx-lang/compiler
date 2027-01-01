@@ -1,0 +1,10 @@
+// A 204 and a 304 end with their head, compiled and interpreted.
+import http
+
+fn main() {
+  let raw = "GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+  for code in [204, 304, 200] {
+    let out = http.respond_to(raw, fn(_) => http.text("hello").status(code))
+    print("{code}: body {out.contains("hello")}, type {out.contains("Content-Type")}, length {out.contains("Content-Length")}")
+  }
+}

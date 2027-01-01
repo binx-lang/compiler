@@ -26,7 +26,7 @@
 int64_t bx_fd_hold(int64_t h);
 void bx_fd_let(void);
 int bx_simnet_is(int64_t fd);
-int bx_fd_inside(int64_t fd, void *door, void *visitor, int64_t patience, int64_t slowest); // sched.c
+int bx_fd_inside(int64_t fd, void *door, void *visitor, void *network, int64_t patience, int64_t slowest); // sched.c
 void bx_door_left(void *door, void *visitor);
 int bx_sim_on(void);
 uint64_t bx_hash_key(int refs, int64_t key); // map.c: with a seed of this run, that nobody outside can know
@@ -205,6 +205,26 @@ void bx_door_drop(void *visitor, void *door, int64_t which, int64_t n) {
     atomic_fetch_sub(&kept_now[which], n);
 }
 
+// Who holds the most of all here, when that's over `times` what `visitor` would have
+// with `need` bytes more: an address, or a whole IPv6 site. NULL when it's nobody. Only
+// to compare with: it may be gone a moment later.
+void *bx_door_greedy(void *door, void *visitor, int which, int64_t need, int64_t times) {
+    Door *d = door;
+    Visitor *me = visitor, *net = me ? me->network : NULL, *most = NULL;
+    pthread_mutex_lock(&d->lock);
+    for (size_t i = 0; i < d->buckets; i++) {
+        for (Visitor *v = d->by_who[i]; v; v = v->next) {
+            if (v == me || v == net) continue;
+            // An address before the site it's in, when it holds as much by itself.
+            if (!most || v->kept[which] > most->kept[which] || (v->kept[which] == most->kept[which] && v->network == most)) most = v;
+        }
+    }
+    int64_t has = me ? me->kept[which] : 0;
+    if (most && most->kept[which] / times <= has + need) most = NULL;
+    pthread_mutex_unlock(&d->lock);
+    return most;
+}
+
 static void let_go(Door *d) { // with the lock, which it gives back
     int last = --d->refs == 0;
     pthread_mutex_unlock(&d->lock);
@@ -362,7 +382,7 @@ int64_t bx_door_in(int64_t door, int64_t h) {
     if (++d->inside > d->highest) d->highest = d->inside;
     d->refs++;
     pthread_mutex_unlock(&d->lock);
-    if (!bx_fd_inside(fd, d, v, d->patience, d->slowest)) bx_door_left(d, v); // no slot for so high a number
+    if (!bx_fd_inside(fd, d, v, v ? v->network : NULL, d->patience, d->slowest)) bx_door_left(d, v); // no slot for so high a number
     bx_fd_let();
     return 1;
 }

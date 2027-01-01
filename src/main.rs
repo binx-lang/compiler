@@ -2369,8 +2369,8 @@ fn fix_edits(l: &Loaded) -> HashMap<PathBuf, Vec<(usize, usize, String)>> {
 /// `import models.{Order, Line}` without the names that start at `gone`; the
 /// whole line goes when no name is left. A name whose file is used too, as in
 /// `order.first()`, leaves that file imported: `import shop.order`, or
-/// `import models.{order}` for a folder. A list with comments is left to the
-/// person: whose comment is it?
+/// `import models.{order}` for a folder. In a list with comments, a name alone on its line
+/// goes with the comment beside it; any other is left to the person: whose comment is it?
 fn without_names(
     text: &str,
     open: usize,
@@ -2379,7 +2379,7 @@ fn without_names(
     let close = open + text[open..].find('}')?;
     let inside = &text[open + 1..close];
     if inside.contains("//") || inside.contains("/*") {
-        return None;
+        return without_lines(text, (open + 1, close), gone);
     }
     // `shop.order` of `import shop.order.{`: a file, or the folder of some.
     let path = text[..open].trim_end().trim_end_matches('.');
@@ -2414,6 +2414,36 @@ fn without_names(
         names.join(", ")
     };
     Some((open + 1, close, list))
+}
+
+/// The list between `open` and `close` without the lines of the names in `gone`, when each
+/// has one for itself (`area, // in square metres`) and another name stays.
+fn without_lines(
+    text: &str,
+    (open, close): (usize, usize),
+    gone: &[(usize, Option<String>)],
+) -> Option<(usize, usize, String)> {
+    let mut kept = String::new();
+    let (mut at, mut names, mut went) = (open, 0, 0);
+    for line in text[open..close].split_inclusive('\n') {
+        let code = line.split("//").next().unwrap_or("").trim();
+        let here: Vec<_> = gone
+            .iter()
+            .filter(|g| (at..at + line.len()).contains(&g.0))
+            .collect();
+        at += line.len();
+        if here.is_empty() {
+            names += usize::from(!code.is_empty());
+            kept.push_str(line);
+            continue;
+        }
+        let alone = !code.trim_end_matches(',').contains([',', '/', '*']);
+        if !alone || here[0].1.is_some() || !line.ends_with('\n') {
+            return None;
+        }
+        went += 1;
+    }
+    (names > 0 && went == gone.len()).then_some((open, close, kept))
 }
 
 /// Parentheses around a calculation written over several lines, each on a line

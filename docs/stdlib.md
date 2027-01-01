@@ -603,7 +603,8 @@ Pings, and the other side's goodbye, are handled while a process is in `receive(
 |---|---|---|
 | `max_message` | 1 MB | The largest message taken, in bytes, also once unpacked: a longer one ends the connection. One that is still coming in counts as an upload, and must keep moving: [why, and how to change it](server-limits.md#web-servers) |
 | `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. `0`: never |
-| `write_within` | 10,000 ms | How long the other side may take to accept a message. In a room, make it short: one slow visitor holds up the others that long |
+| `write_within` | 10,000 ms | How long the other side may take to accept a message, and to answer when the connection closes |
+| `behind` | 256 KB | In a room, how many bytes a slow listener may be behind before it's closed. `send_to_all` never waits for it: what it didn't take yet waits in order, and the others go on. Without a limit, a listener that reads nothing would fill your memory with messages it never takes. Raise it when one burst of your messages is larger than that and your listeners are on slow lines |
 | `compress` | `false` | Packs messages of 32 bytes and more, when the other side can too: less traffic, more work |
 | `together` | `true` | The answers to messages that arrived at once leave in one network call (see above). With TLS, each always leaves by itself |
 | `protocols` | `[]` | The protocols spoken on top, best first: `["graphql-transport-ws"]` |

@@ -606,6 +606,108 @@ fn files_that_dont_compile_yet() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// While a line isn't finished, the editor answers for the text on the screen: what was
+/// under the pointer used to be looked up where it stood before the change.
+#[test]
+fn places_move_with_what_is_typed() {
+    let d = temp("moved");
+    let uri = format!("file://{}", d.join("app/a.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    let good = "// tiny\nfn price(city: String) -> Int {\n  city.len()\n}\n\nfn weight(boxes: Int) -> Int {\n  boxes * 2\n}\n\nfn main() {\n  let a = price(\"x\")\n  let b = weight(3)\n  print(\"{a} {b}\")\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(good)
+        ),
+    );
+    lsp.diagnostics(&uri);
+    let mut ask = |text: &str, line: usize, character: usize| {
+        lsp.notify(
+            "textDocument/didChange",
+            &format!(
+                r#"{{"textDocument":{{"uri":"{uri}"}},"contentChanges":[{{"text":{}}}]}}"#,
+                json(text)
+            ),
+        );
+        assert!(lsp.diagnostics(&uri).contains("\"severity\": 1"));
+        ["hover", "definition"].map(|what| {
+            lsp.request(
+                &format!("textDocument/{what}"),
+                &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}"#),
+            )
+        })
+    };
+    // A line above it that isn't finished.
+    let typed = good.replace("  let b", "  let z = \n  let b");
+    let [hover, place] = ask(&typed, 12, 12);
+    assert!(hover.contains("fn weight(boxes: Int) -> Int"), "{hover}");
+    assert!(hover.contains("\"line\": 12,"), "{hover}");
+    assert!(place.contains("\"line\": 5,"), "{place}");
+    // At the top of the file: every declaration moved too.
+    let typed = good.replace("// tiny\n", "// tiny\nfn new(\n");
+    let [hover, place] = ask(&typed, 12, 12);
+    assert!(hover.contains("fn weight(boxes: Int) -> Int"), "{hover}");
+    assert!(place.contains("\"line\": 6,"), "{place}");
+    // A word that wasn't there when it compiled.
+    let typed = good.replace("weight(3)", "weight(3) + price(");
+    let [hover, place] = ask(&typed, 11, 24);
+    assert!(hover.contains("\"result\": null"), "{hover}");
+    assert!(place.contains("\"result\": null"), "{place}");
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A list's `map`, `filter` and `sort_by` become functions of the compiler's, and so does a
+/// closure: their names stay inside.
+#[test]
+fn the_editor_shows_only_names_that_were_written() {
+    let d = temp("made");
+    let uri = format!("file://{}", d.join("app/a.bx").display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    let text = "type City {\n  name: String\n  pop: Int\n}\n\nfn main() -> ! {\n  var cities = [City(\"Laval\", 4), City(\"Montreal\", 5)]\n  cities.sort_by(fn(c) => c.name)\n  cities.sort_with(fn(a: City, b: City) -> Bool { a.pop < b.pop })\n  let names = cities.map(fn(c) => c.name)\n  let keep = fn(c: City) => c.pop > 1\n  let big = cities.filter(keep)\n  print(\"{names.join(\" \")} {big.len()}\")\n}\n";
+    lsp.notify(
+        "textDocument/didOpen",
+        &format!(
+            r#"{{"textDocument":{{"uri":"{uri}","text":{}}}}}"#,
+            json(text)
+        ),
+    );
+    let m = lsp.diagnostics(&uri);
+    assert!(!m.contains("\"severity\": 1"), "{m}");
+    let mut ask = |what: &str, line: usize, character: usize| {
+        lsp.request(
+            &format!("textDocument/{what}"),
+            &format!(r#"{{"textDocument":{{"uri":"{uri}"}},"position":{{"line":{line},"character":{character}}}}}"#),
+        )
+    };
+    for (line, l) in text.lines().enumerate() {
+        for character in 0..=l.len() {
+            let h = ask("hover", line, character);
+            let inner = h.contains("$list") || h.contains("$closure") || h.contains("main$");
+            assert!(!inner, "{}:{}: {h}", line + 1, character + 1);
+        }
+    }
+    for (line, word, shown, decl) in [
+        (7, "cities.sort_by", "cities: List[City]", 6),
+        (9, "cities.map", "cities: List[City]", 6),
+        (8, "City, b", "type City", 0),
+        (10, "City)", "type City", 0),
+        (11, "cities.filter", "cities: List[City]", 6),
+    ] {
+        let at = text.lines().nth(line).unwrap().find(word).unwrap() + 1;
+        let h = ask("hover", line, at);
+        assert!(h.contains(shown), "{word}: {h}");
+        let place = ask("definition", line, at);
+        assert!(
+            place.contains(&format!("\"line\": {decl},")),
+            "{word}: {place}"
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// Every kind of code, and every position in it: hover, definition and
 /// completion answer everywhere (or say nothing), never crash, and get the
 /// constructs right that a simple program doesn't have.

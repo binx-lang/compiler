@@ -300,6 +300,8 @@ pub enum Hole {
     Many,
     /// Bytes: MySQL gets them as hex.
     Bytes,
+    /// A Decimal: SQLite gets it as text, which keeps every digit.
+    Exact,
 }
 
 /// A `{value}` where the database doesn't take one.
@@ -373,6 +375,57 @@ pub enum Sent {
     Text(String),
     /// MySQL's `in (?, ?, ?)`: as many as hole n has items.
     Marks(usize),
+}
+
+/// `price * qty > {least}`, `sum(price) < {most}`: is what the value at `i` is compared
+/// with worked out? A column says of itself whether it holds numbers, and SQLite takes the
+/// value as one then. A calculation doesn't, and for SQLite every number is less than
+/// every text. (Beside a column it stays text: that keeps every digit, and finds the
+/// column's index.)
+fn beside_a_calculation(toks: &[Token], i: usize) -> bool {
+    let compares = |t: &Token| {
+        ["=", "==", "<", ">", "<=", ">=", "<>", "!="]
+            .iter()
+            .any(|o| t.op(o))
+    };
+    let works = |t: &Token| ["*", "/", "+", "-", "%"].iter().any(|o| t.op(o));
+    // What ends before token `at`.
+    let left = |at: usize| {
+        let Some(last) = at.checked_sub(1).map(|k| &toks[k]) else {
+            return false;
+        };
+        // `o.price`: one name.
+        let mut from = at - 1;
+        while from >= 2 && toks[from - 1].op(".") {
+            from -= 2;
+        }
+        last.op(")") || from >= 1 && works(&toks[from - 1])
+    };
+    // What begins at token `at`.
+    let right = |mut at: usize| {
+        while toks.get(at + 1).is_some_and(|t| t.op(".")) {
+            at += 2;
+        }
+        toks.get(at).is_some_and(|t| t.op("("))
+            || toks.get(at + 1).is_some_and(|t| t.op("(") || works(t))
+    };
+    let mut from = i;
+    while from >= 1 && compares(&toks[from - 1]) {
+        from -= 1;
+    }
+    let mut to = i + 1;
+    while toks.get(to).is_some_and(compares) {
+        to += 1;
+    }
+    // `price * qty between {a} and {b}`
+    let between = |at: usize| {
+        let not = at >= 1 && toks[at - 1].is("not");
+        left(at - usize::from(not))
+    };
+    from < i && left(from)
+        || to > i + 1 && right(to)
+        || i >= 1 && toks[i - 1].is("between") && between(i - 1)
+        || i >= 3 && toks[i - 1].is("and") && toks[i - 3].is("between") && between(i - 3)
 }
 
 /// The SQL with a placeholder for each value, and which value goes to each.
@@ -456,6 +509,11 @@ pub fn placeholders(
                 let mark = mark(&mut order);
                 if dialect == Dialect::MySql && holes[n] == Hole::Bytes {
                     now.push_str(&format!("unhex({mark})"));
+                } else if dialect == Dialect::Sqlite
+                    && holes[n] == Hole::Exact
+                    && beside_a_calculation(&toks, i)
+                {
+                    now.push_str(&format!("cast({mark} as numeric)"));
                 } else {
                     now.push_str(&mark);
                 }

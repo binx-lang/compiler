@@ -133,6 +133,15 @@ private fn whole(number: String) -> Bool {
   }
 }
 
+// A name that is a Map's number: written in one way only, as JSON writes numbers. "01"
+// beside "1" would be the same key twice.
+private fn whole_name(name: String) -> Bool {
+  match name.to_int() {
+    some(n) -> "{n}" == name
+    none -> false
+  }
+}
+
 private fn fits_float(number: String) -> Bool {
   match number.to_float() {
     some(_) -> true
@@ -395,7 +404,7 @@ private type JsonCheck {
           self.wrong[before + shown(before, name)] = not_expected(name, names_of(self.shape, start))
         }
         self.at = past_value(self.text, past_spaces(self.text, self.at))
-      } else if kind == 110 and not whole(name) {
+      } else if kind == 110 and not whole_name(name) {
         self.wrong[before + shown(before, name)] = "must have a whole number for its name"
         self.at = past_value(self.text, past_spaces(self.text, self.at))
       } else {

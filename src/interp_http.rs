@@ -270,14 +270,16 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
             // See the flags in runtime/http.c. (There is no network here, so
             // no Date and no old client.)
             let keep = int(&args[5]) & 1 != 0;
-            let mut s = format!(
-                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\n",
-                int(&args[0]),
-                String::from_utf8_lossy(bytes(&args[1])),
-                String::from_utf8_lossy(bytes(&args[2])),
-            )
-            .into_bytes();
-            if int(&args[5]) & 8 == 0 {
+            let code = int(&args[0]);
+            // These end with their head (bx_http_no_body).
+            let bare = code < 200 || code == 204 || code == 304;
+            let reason = String::from_utf8_lossy(bytes(&args[1]));
+            let mut s = format!("HTTP/1.1 {code} {reason}\r\n").into_bytes();
+            if !bare {
+                let kind = String::from_utf8_lossy(bytes(&args[2]));
+                s.extend_from_slice(format!("Content-Type: {kind}\r\n").as_bytes());
+            }
+            if !bare && int(&args[5]) & 8 == 0 {
                 s.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
             }
             s.extend_from_slice(bytes(&args[4]));
@@ -285,7 +287,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 s.extend_from_slice(b"Connection: close\r\n");
             }
             s.extend_from_slice(b"\r\n");
-            if name == "bx_http_response" {
+            if name == "bx_http_response" && !bare {
                 s.extend_from_slice(body);
             }
             string(&s)

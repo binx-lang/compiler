@@ -169,18 +169,23 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                 }
                 // `select {`: waiting for the first of several channels.
                 let opens = matches!(toks.get(i + 1).map(|t| &t.tok), Some(Tok::LBrace));
-                let condition = matches!(
-                    kind(i, 1),
-                    Some(
-                        Tok::If
-                            | Tok::While
-                            | Tok::Match
-                            | Tok::In
-                            | Tok::Fn
-                            | Tok::Type
-                            | Tok::Enum
-                    )
-                );
+                // (`catch select {`: the failure's name.)
+                let condition = matches!(kind(i, 1), Some(Tok::Ident(w)) if w == "catch")
+                    || matches!(
+                        kind(i, 1),
+                        Some(
+                            Tok::If
+                                | Tok::While
+                                | Tok::Match
+                                | Tok::In
+                                | Tok::And
+                                | Tok::Or
+                                | Tok::Not
+                                | Tok::Fn
+                                | Tok::Type
+                                | Tok::Enum
+                        )
+                    );
                 if word == "select" && opens && !condition {
                     continue;
                 }
@@ -192,7 +197,13 @@ fn scan(toks: &[Token], out: &mut Vec<Use>) {
                     kind(i, 1),
                     Some(Tok::LParen | Tok::Comma | Tok::LBrace | Tok::Newline)
                 );
-                if next_colon && label_spot && ctx != Ctx::Params {
+                // (`{where: 1}` is a Map whose key is in the variable `where`.)
+                let named = ctx == Ctx::Fields
+                    || ctx == Ctx::Other
+                        && stack
+                            .last()
+                            .is_some_and(|&(_, at)| toks[at].tok == Tok::LParen);
+                if next_colon && label_spot && named {
                     continue;
                 }
                 out.push(Use {
@@ -270,6 +281,15 @@ mod tests {
             type Page[T] implements Cache {\n  select: Int\n}\n\
             fn first[A, B](where: Int) {\n  let interface = 1\n}\n";
         assert_eq!(words(src), ["where@7", "interface@8"]);
+    }
+
+    /// A Map's key that is a variable, and the failure's name, are uses: renaming the
+    /// rest without them left a program that doesn't compile.
+    #[test]
+    fn keys_and_failures_are_uses() {
+        let src = "fn main() {\n  let where = \"k\"\n  let m = {where: 1, \"z\": 2}\n\
+            let v = risky() catch select {\n    0\n  }\n  let n = Job(where: 1)\n}\n";
+        assert_eq!(words(src), ["where@2", "where@3", "select@4"]);
     }
 
     #[test]

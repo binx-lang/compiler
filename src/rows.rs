@@ -213,6 +213,7 @@ pub fn hole(t: &Type, chk: &Checked) -> Hole {
         Type::Opt(x) => hole(x, chk),
         Type::Bytes => Hole::Bytes,
         Type::List(x) if one_value(x, chk) => Hole::Many,
+        Type::Decimal => Hole::Exact,
         _ => Hole::One,
     }
 }
@@ -222,6 +223,8 @@ fn one_value(t: &Type, chk: &Checked) -> bool {
     match t {
         Type::Str | Type::Int | Type::Float | Type::Decimal | Type::Bool => true,
         Type::Struct(sid) => chk.is_time(*sid),
+        // `["Ana", none]`: NULL is in no list, so that one finds nothing.
+        Type::Opt(x) => matches!(**x, Type::Str | Type::Int | Type::Float | Type::Bool),
         t => chk.texts(t).is_some(),
     }
 }
@@ -896,6 +899,8 @@ impl Made<'_> {
                 // PostgreSQL's array; a JSON list for the others.
                 let array = v.dialect == Dialect::Postgres;
                 let time = matches!(**i, Type::Struct(_));
+                // As text, as one Decimal is: a column may keep its money so.
+                let exact = **i == Type::Decimal && lite;
                 let json = c.module("json");
                 c.line(&format!("fn f(x: {ty}) -> {ret} {{"));
                 let made = if array {
@@ -907,6 +912,9 @@ impl Made<'_> {
                     c.line(&format!(
                         "var items: List[String] = []\nfor y in x {{\nitems.push({f}(y))\n}}"
                     ));
+                    format!("{json}.encode(items)")
+                } else if exact {
+                    c.line("var items: List[String] = []\nfor y in x {\nitems.push(\"{y}\")\n}");
                     format!("{json}.encode(items)")
                 } else {
                     format!("{json}.encode(x)")

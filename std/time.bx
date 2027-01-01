@@ -592,6 +592,10 @@ type Time {
       return 0 - there.diff_in_days(self)
     }
     let days = there.local_day() - self.local_day()
+    // Clocks that go back over midnight show a later moment on the day before.
+    if days < 0 {
+      return 0
+    }
     // Not a whole day yet if `other` is earlier in its day than `t` is in its.
     days > 0 and there.in_day_ns() < self.in_day_ns() ? days - 1 : days
   }
@@ -612,7 +616,7 @@ type Time {
     if m > 0 and other.in_month_ns() < self.in_month_ns() {
       m = m - 1
     }
-    m
+    m < 0 ? 0 : m // as in diff_in_days
   }
 
   fn diff_in_years(self, other: Time) -> Int {
@@ -727,6 +731,9 @@ type Duration {
   fn text(self) -> String {
     if self.ns == 0 {
       return "0s"
+    }
+    if self.ns == 0 - 9223372036854775807 - 1 {
+      return "-2562047h47m16.854775808s" // the one that has no positive
     }
     let sign = if self.ns < 0 { "-" } else { "" }
     let n = if self.ns < 0 { 0 - self.ns } else { self.ns }
@@ -1889,7 +1896,7 @@ fn parse_format(text: String, layout: String) -> Time! {
     if tok == "YYYY" {
       y = v
     } else if tok == "YY" {
-      y = 2000 + v
+      y = v < 70 ? 2000 + v : 1900 + v
     } else if k == 77 {
       mo = v
     } else if k == 68 {

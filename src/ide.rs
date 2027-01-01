@@ -497,7 +497,8 @@ fn signature(l: &Loaded, f: &Func) -> String {
     };
     let shown = match (marked, method) {
         (Some(t), Some(m)) => format!("{}.{}", t.name, m.name),
-        _ => f.shown(),
+        // (`main$` is a `main` that can fail: failures.rs.)
+        _ => f.shown().trim_end_matches('$').to_string(),
     };
     let params = letters(l, &f.generics);
     format!("{head} {module}{shown}{params}({}){ret}", ps.join(", "))
@@ -802,6 +803,11 @@ fn shown_at(l: &Loaded, at: usize) -> Option<(Span, String)> {
         }
     }
     let e = expr_at(l, at)?;
+    if is_made(l, e) {
+        // `cities.map(...)` became a function of the compiler's, which has the whole
+        // calculation's place: what's written here says more.
+        return written_at(l, at);
+    }
     let ty = |e: &Expr| l.checked.types.get(e.id).map(|t| type_name(l.checked, t));
     match &e.kind {
         ExprKind::Call { name_span, .. } | ExprKind::Method { name_span, .. }
@@ -853,6 +859,52 @@ fn shown_at(l: &Loaded, at: usize) -> Option<(Span, String)> {
         )),
         _ => Some((e.span, with_doc(ty(e)?, String::new()))),
     }
+}
+
+/// Is this expression one that the compiler made of another (lists.rs, closures.rs)?
+fn is_made(l: &Loaded, e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Call { name, .. } => name.starts_with('$') || name.contains("$closure"),
+        ExprKind::Var(name) => name.contains("$closure"),
+        _ => l.sm.text(e.span).starts_with("fn("),
+    }
+}
+
+/// The name written at `at`: a variable around there, or a type.
+fn name_at<'p>(l: &Loaded<'p>, at: usize) -> Option<(Span, Named<'p>)> {
+    let file = l.sm.file_at(at);
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (before, after) = file.text.split_at_checked(at - file.base)?;
+    let from = before.trim_end_matches(part).len();
+    let to = file.text.len() - after.trim_start_matches(part).len();
+    let word = &file.text[from..to];
+    let span = Span::new(file.base + from, file.base + to);
+    if word.is_empty() || before[..from].ends_with('.') {
+        return None;
+    }
+    let f = func_at(l, at)?;
+    let found = scope_at(l, f, at)
+        .into_iter()
+        .rev()
+        .find(|b| b.name == word);
+    if let Some(b) = found {
+        return Some((span, Named::Value(b)));
+    }
+    type_named(l, word, &f.module).map(|t| (span, Named::Type(t)))
+}
+
+enum Named<'p> {
+    Value(Binding),
+    Type(&'p crate::ast::TypeDecl),
+}
+
+fn written_at(l: &Loaded, at: usize) -> Option<(Span, String)> {
+    let (span, named) = name_at(l, at)?;
+    let text = match named {
+        Named::Value(b) => with_doc(b.detail, String::new()),
+        Named::Type(t) => with_doc(type_text(l, t), doc_above(l, t.name_span)),
+    };
+    Some((span, text))
 }
 
 /// `type User { name: String ... }`, as declared.
@@ -958,6 +1010,12 @@ fn declared_at(l: &Loaded, at: usize) -> Option<Span> {
         return Some(decl);
     }
     let e = expr_at(l, at)?;
+    if is_made(l, e) {
+        return name_at(l, at).map(|(_, named)| match named {
+            Named::Value(b) => b.span,
+            Named::Type(t) => t.name_span,
+        });
+    }
     let f = func_at(l, at)?;
     match &e.kind {
         ExprKind::Var(name) => {

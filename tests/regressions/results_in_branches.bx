@@ -1,0 +1,34 @@
+// A list of results keeps its failures, also as the value of an `if` or a `match`, in a
+// function that can fail itself.
+
+fn check(n: Int) -> Int! {
+  if n < 0 {
+    return Invalid("{n} is negative")
+  }
+  n
+}
+
+fn all(high: Bool) -> Int! {
+  let xs: List[Int!] = high ? [check(-1)] : [check(1), check(-2)]
+  let ys: List[Int!] = if high {
+    [check(-1), check(-1), check(-1)]
+  } else {
+    []
+  }
+  let m: Map[String, Int!] = match high {
+    true -> ({"a": check(-5)})
+    false -> ({"a": check(5), "b": check(-6)})
+  }
+  var bad = 0
+  for x in xs {
+    match x {
+      ok(_) -> {}
+      err(_) -> bad += 1
+    }
+  }
+  1000 * xs.len() + 100 * ys.len() + 10 * m.len() + bad
+}
+
+fn main() {
+  print("{all(true) ?? 0} {all(false) ?? 0}")
+}

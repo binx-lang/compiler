@@ -4073,6 +4073,12 @@ impl Checker {
     /// `let all: List[Int!] = [check(1), check(2)]`: the list asks for results,
     /// so a failure stays in it, where elsewhere it would pass up.
     fn keep_failures(&mut self, e: &Expr, want: &Type) {
+        // `high ? [check(1)] : [check(2)]`: each branch gives the list.
+        let mut branches = HashSet::new();
+        branch_tails(e, &mut branches);
+        if !branches.is_empty() {
+            return each_tail(e, &mut |x| self.keep_failures(x, want));
+        }
         let want = self.result_of(want).unwrap_or(want);
         let want = if let Type::Opt(x) = want { x } else { want };
         let (items, of): (Vec<&Expr>, Type) = match (&e.kind, want) {
@@ -5927,7 +5933,8 @@ impl Checker {
             } => {
                 // A closure's copy of a `Json` parameter (closures.rs).
                 let is_json = matches!(&value.kind, ExprKind::Field { base, .. }
-                    if matches!(&base.kind, ExprKind::Var(n) if n == "$env") && ty.is_some());
+                    if matches!(&base.kind, ExprKind::Var(n) if n == "$env"))
+                    && matches!(ty, Some(TypeExpr::Named(n, _)) if n == "Json");
                 let declared = match ty.as_ref().filter(|_| !is_json) {
                     Some(t) => {
                         let d = self.resolve(t)?;
@@ -11372,6 +11379,22 @@ pub fn branch_tails(e: &Expr, out: &mut HashSet<usize>) {
             }
         }
         ExprKind::Match { arms, .. } => arms.iter().for_each(|a| tails(&a.body, out)),
+        _ => {}
+    }
+}
+
+/// The expression each branch of an `if` or a `match` ends with.
+fn each_tail<'a>(e: &'a Expr, f: &mut dyn FnMut(&'a Expr)) {
+    match &e.kind {
+        ExprKind::If {
+            then,
+            els: Some(els),
+            ..
+        } => [then, els]
+            .into_iter()
+            .filter_map(|b| tail_of(b))
+            .for_each(f),
+        ExprKind::Match { arms, .. } => arms.iter().filter_map(|a| tail_of(&a.body)).for_each(f),
         _ => {}
     }
 }
