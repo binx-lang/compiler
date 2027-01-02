@@ -94,6 +94,36 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                     .map_or(-1, |i| i as i64 + 4),
             )
         }
+        // The lines after the last chunk: -1, they aren't all here; -2, they're none.
+        "bx_http_trailer" => {
+            let b = bytes(&args[0]);
+            let mut at = (int(&args[1]).max(0) as usize).min(b.len());
+            V::Int(loop {
+                let line = &b[at..];
+                if line.is_empty() || line == b"\r" {
+                    break -1;
+                }
+                if line.starts_with(b"\r\n") {
+                    break at as i64 + 2;
+                }
+                let name = line.iter().take_while(|&&c| is_token(c)).count();
+                let Some(after) = line.get(name) else {
+                    break -1;
+                };
+                if name == 0 || *after != b':' {
+                    break -2;
+                }
+                let ends = |c: &u8| b"\r\n\0".contains(c);
+                let Some(end) = line.iter().position(ends) else {
+                    break -1;
+                };
+                match (line[end], line.get(end + 1)) {
+                    (b'\r', None) => break -1,
+                    (b'\r', Some(b'\n')) => at += end + 2,
+                    _ => break -2,
+                }
+            })
+        }
         "bx_http_parse_head" => {
             let b = bytes(&args[0]);
             let end = (int(&args[1]).max(0) as usize).min(b.len());

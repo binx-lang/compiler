@@ -11,6 +11,9 @@ huge size: 400 Bad Request Bad Request
 too big: 413 Content Too Large Content Too Large
 unfinished: 400 Bad Request Bad Request
 line feed in a size: 400 Bad Request Bad Request
+line feed after a trailer: 400 Bad Request Bad Request
+a trailer without a name: 400 Bad Request Bad Request
+half a trailer: 400 Bad Request Bad Request
 length and chunks: 400 Bad Request Bad Request
 two lengths: 400 Bad Request Bad Request
 two encodings: 400 Bad Request Bad Request

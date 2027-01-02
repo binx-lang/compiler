@@ -658,6 +658,26 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// What's after `group by`: expressions, and `grouping sets ((city, age), city, ())`.
+    fn group_items(&mut self) -> Option<()> {
+        loop {
+            let next = |k: usize| self.toks.get(self.at + k);
+            if next(0)?.op("(") && next(1).is_some_and(|t| t.op(")")) {
+                self.at += 2;
+            } else if next(0)?.is("grouping") && next(1).is_some_and(|t| t.is("sets")) {
+                self.at += 2;
+                self.need_op("(")?;
+                self.group_items()?;
+                self.need_op(")")?;
+            } else {
+                self.expr()?;
+            }
+            if !self.op(",") {
+                return Some(());
+            }
+        }
+    }
+
     fn select_one(&mut self) -> Option<Gives> {
         if self.op("(") {
             let gives = self.statement()?;
@@ -728,7 +748,7 @@ impl<'a> Parser<'a> {
         if self.eat("group") {
             self.need("by")?;
             let from = self.at;
-            self.list()?;
+            self.group_items()?;
             let sets = |k: usize| {
                 let (t, next) = (&self.toks[k], self.toks.get(k + 1));
                 (t.is("rollup") || t.is("cube")) && next.is_some_and(|n| n.op("("))

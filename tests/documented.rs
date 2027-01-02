@@ -88,6 +88,8 @@ const INSIDE: &[&str] = &[
     "websocket.WRITING",
     "websocket.READING",
     "websocket.SAID_CLOSE",
+    "websocket.MINE",
+    "websocket.BEHIND",
     "websocket.BINARY",
     "websocket.CLOSE",
     "websocket.PONG",

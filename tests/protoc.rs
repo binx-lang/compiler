@@ -529,12 +529,10 @@ fn a_typed_client_calls_a_typed_server() {
             .current_dir(&out)
             .output()
             .unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&r.stdout),
-            String::from_utf8_lossy(&r.stderr)
-        );
-        assert!(r.status.success(), "BINX_LLVM={llvm}:\n{text}");
+        // (A busy computer also says that it's still compiling, on stderr.)
+        let text = String::from_utf8_lossy(&r.stdout);
+        let wrong = String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.success(), "BINX_LLVM={llvm}:\n{text}{wrong}");
         assert_eq!(text, want, "BINX_LLVM={llvm}");
     }
 }
