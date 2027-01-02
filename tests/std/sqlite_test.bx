@@ -445,3 +445,73 @@ fn test_a_limit_counts_in_a_pool_that_waits_for_ever() -> ! {
   only.close()
   db.close()
 }
+
+private fn asks(db: sqlite.Conn, answers: Channel[String]) {
+  let began = time.now_ms()
+  let n: Int = db.one("select count(*) from t", []) catch e {
+    answers.send("{time.now_ms() - began < 1_000} {e.message}")
+    return
+  }
+  answers.send("{n}")
+}
+
+// The pool itself waited for the lock to open one more, for each who asked in turn: six with
+// 300 ms were told so after 0.3, 2, 4, 6, 8 and 10 seconds.
+fn test_a_locked_database_doesnt_hold_up_the_pool() -> ! {
+  let path = "{fs.temp_dir()}/locked.db?journal_mode=delete"
+  let db = sqlite.pool("{path}&busy_timeout=2000&timeout=300", 8)
+  db.run("create table t (id integer primary key)")
+  let other = sqlite.open(path)
+  other.run("begin exclusive")
+  let answers: Channel[String] = channel()
+  for _ in 0..6 {
+    spawn asks(db, answers)
+  }
+  var others = 0
+  for _ in 0..6 {
+    let said = answers.receive() ?? ""
+    assert(said.starts_with("true sqlite: "), said)
+    if said.contains("one more wasn't open within 300 ms: is the database locked?") {
+      others += 1
+    }
+  }
+  // (The one connection may come back just in time for one more of them.)
+  assert(others >= 4, "{others}")
+  other.run("rollback")
+  let all: Int = db.one("select count(*) from t", [])
+  assert_eq(all, 0)
+  db.close()
+}
+
+// An environment variable that isn't set gave a database that was gone when it was closed,
+// and in a pool one for each connection.
+fn test_a_path_of_settings_alone() {
+  for path in ["", "?busy_timeout=1000", "?mode=rwc", "file:", "file:?mode=rwc", "file:#a", "file://?mode=rwc"] {
+    assert_eq("{path} {why_open(path)}", "{path} sqlite: no database path (use \":memory:\" for one in memory)")
+  }
+}
+
+private fn why_open(path: String) -> String {
+  match sqlite.open(path) {
+    ok(c) -> {
+      c.close()
+      "opened"
+    }
+    err(e) -> e.message
+  }
+}
+
+// SQLite takes these for a database in memory: it said that the copy was made.
+fn test_a_backup_that_would_be_gone() -> ! {
+  let db = sqlite.open(":memory:")
+  let dir = fs.temp_dir()
+  for path in ["file:", "file::memory:", "file:{dir}/gone.db?mode=memory", "file:?mode=rwc"] {
+    match db.backup_to(path) {
+      ok -> panic("{path} was taken")
+      err(e) -> assert(e.message.starts_with("sqlite: a backup needs the path of a file"), e.message)
+    }
+  }
+  db.backup_to("file:{dir}/kept.db")
+  assert(fs.exists("{dir}/kept.db"))
+  db.close()
+}

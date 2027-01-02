@@ -1047,7 +1047,7 @@ A `type`, an `enum`, an `interface` or a function may declare **type parameters*
 - **In a type**, the arguments are written, one per parameter: `Page[Int]`. **In a call** they never are: each is the type that makes the arguments fit, taken from left to right, then from the type expected of the result. A parameter that nothing determines is an error.
 - **A bound** says what a parameter must be: `T: Number` (`Int`, `Float`, `Decimal`), `T: Ordered` (those and `String`), `T: Key` (`Int`, `String`), or `T: I`, any type that implements the interface `I`, and `I` itself.
 - **The declaration is checked once**, for all the types its bounds allow, used or not. Without a bound, a `T` can only be stored, passed, returned and compared with `==`. A body that compares a `T` with `==`, or has a `Map` of `T`s, can't be used with an optional for `T`: the rules for optionals (4.4) hold there too.
-- For a `List[Byte]`, a parameter that stands for its items is `Byte` as the item of a list and `Int` anywhere else.
+- For a `List[Byte]`, a parameter that stands for its items is `Byte` as the item of a list and `Int` anywhere else. A list or a generic value that the body makes from such an item, without saying its type, holds `Int`s: where a `List[T]` or a `Cell[T]` goes, that's an error for a `List[Byte]` alone. With its type written (`let pair: List[T] = [x, x]`), it's right for every type.
 - A generic function used as a value takes its types from the function type expected there.
 - A use that would need an endless number of types (`f[T]` calling `f[List[T]]`) is an error, and so is a mark on a generic type.
 

@@ -2395,6 +2395,42 @@ impl Open {
     }
 }
 
+/// Two modules of a folder that no program uses: looking at the second took away what was
+/// said of the first, as if it had been repaired.
+#[test]
+fn each_module_of_a_folder_keeps_its_errors() {
+    let mut o = Open::start("two-modules");
+    let wrong = o.file("a.bx", "fn one() -> Int {\n  \"a\"\n}\n", str::to_string);
+    assert!(o.errors(&wrong).contains("must return Int"));
+    let text = "fn two() -> Int {\n  2\n}\n";
+    let right = o.file("b.bx", text, str::to_string);
+    let e = o.errors(&wrong);
+    assert!(e.is_empty() || e.contains("must return Int"), "{e}");
+    o.change(&right, &text.replace('2', "3"));
+    let e = o.errors(&wrong);
+    assert!(e.is_empty() || e.contains("must return Int"), "{e}");
+    // And what's repaired is gone.
+    o.change(&wrong, "fn one() -> Int {\n  1\n}\n");
+    let e = o.errors(&wrong);
+    assert!(!e.is_empty() && !e.contains("must return"), "{e}");
+    o.end();
+}
+
+/// A module that main.bx doesn't use yet: nothing was said of it while main.bx had an error of
+/// its own.
+#[test]
+fn a_module_beside_a_program_with_an_error() {
+    let mut o = Open::start("beside");
+    let main = o.file("main.bx", "fn main() {\n  print(nope)\n}\n", str::to_string);
+    assert!(o.errors(&main).contains("nope"));
+    let lib = o.file("lib.bx", "fn one() -> Int {\n  \"a\"\n}\n", str::to_string);
+    let e = o.errors(&lib);
+    assert!(e.contains("must return Int"), "{e}");
+    let e = o.errors(&main);
+    assert!(e.is_empty() || e.contains("nope"), "{e}");
+    o.end();
+}
+
 /// Suggestions right after `€`, a quote mark or an emoji ended the server.
 #[test]
 fn suggestions_after_a_sign_of_several_bytes() {

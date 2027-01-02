@@ -4,6 +4,7 @@
 import env
 import http
 import net
+import process
 import time
 
 // ================================================================ a server under bad requests
@@ -289,4 +290,41 @@ fn test_what_a_proxy_is_asked() -> ! {
   assert_eq(asked.slice(0, asked.find("\r\n") ?? 0), "CONNECT [2001:db8::7]:443 HTTP/1.1")
   env.set("NO_PROXY", "a.example, *")
   assert(not through("http://a:b", "http://127.0.0.1:1/").contains("proxy"), "NO_PROXY=*")
+}
+
+// ================================================================ a streamed answer cut short
+
+private fn writes_a_lot(s: http.Stream) {
+  let _ = s.write("x".repeat(30_000_000))
+}
+
+// Who wrote it was stopped in the middle of a part. Its connection stayed open until the
+// answer's own function ended: the client waited with it.
+fn test_a_part_cut_short_ends_the_connection() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  let over: Channel[Bool] = channel(1)
+  let route = fn(_req: http.Request) -> http.Response {
+    http.stream("text/plain", fn(s: http.Stream) {
+      let p = spawn writes_a_lot(s)
+      time.sleep(100)
+      p.stop()
+      let _ = p.wait()
+      let _ = over.receive_within(5_000)
+    })
+  }
+  spawn http.serve_on(l, 0, route, http.Immediate, http.start_plain)
+  let c = net.connect("127.0.0.1", l.port)
+  c.write(GOOD)
+  time.sleep(300)
+  let began = time.now_ms()
+  while true {
+    match c.read_bytes() {
+      some(_) -> {}
+      none -> break
+    }
+  }
+  let took = time.now_ms() - began
+  over.send(true)
+  c.close()
+  assert(took < 3_000, "{took} ms")
 }

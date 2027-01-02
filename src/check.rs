@@ -2457,6 +2457,9 @@ struct Checker {
     closure_infer: bool,
     /// The function type of a list literal's items, for closures in it.
     item_want: Option<Type>,
+    /// The type that the List or Map literal about to be checked goes in, for the literals inside
+    /// it: `[[1, 2], [none]]` where a `List[List[Int?]]` goes.
+    literal_want: Option<Type>,
     /// What the next expression's value is used as, when that is a Decimal, a
     /// Float, an enum that has texts, or a List or Map of them: a literal that
     /// gives the value (also from inside an `if`, a `match` or a `catch`) is
@@ -2712,6 +2715,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         closure_takes: None,
         closure_infer: false,
         item_want: None,
+        literal_want: None,
         num_want: None,
         json: vec![None; nexprs],
         json_reveal: HashSet::new(),
@@ -5384,6 +5388,7 @@ impl Checker {
         self.fill_want = None;
         self.closure_want = None;
         self.item_want = None;
+        self.literal_want = None;
         self.num_want = None;
         self.stmt_expr = None;
     }
@@ -5894,6 +5899,7 @@ impl Checker {
                 if matches!(e.kind, ExprKind::List(_)) {
                     self.item_want = self.function_in_items(w);
                 }
+                self.literal_want = self.literal_in(e, w);
                 if fill_call(e) || self.decodes_json(e) {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
                 }
@@ -6603,6 +6609,7 @@ impl Checker {
         if matches!(e.kind, ExprKind::List(_)) {
             self.item_want = self.function_in_items(want);
         }
+        self.literal_want = self.literal_in(e, want);
         if let (Some(args), Type::Opt(x)) = (self.json_decode_call(e), want) {
             if !matches!(**x, Type::Opt(_) | Type::Never) {
                 return self.json_decode(e, args, want, x);
@@ -6696,6 +6703,32 @@ impl Checker {
             }
         }
         self.types[e.id] = want.clone();
+    }
+
+    /// What the List or Map literal `e` has to be, where a `want` goes.
+    fn literal_in(&self, e: &Expr, want: &Type) -> Option<Type> {
+        let want = self.result_of(want).unwrap_or(want);
+        let inner = if let Type::Opt(x) = want { x } else { want };
+        match (&e.kind, inner) {
+            (ExprKind::List(_), Type::List(_)) | (ExprKind::Map(_), Type::Map(..)) => {
+                Some(inner.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The type of `x`, which is `t` by itself, as an item where a `want` goes: a list of numbers
+    /// can be one of numbers that may be missing.
+    fn literal_as(&mut self, x: &Expr, t: Type, want: &Option<Type>) -> Type {
+        let Some(want) = want.as_ref().and_then(|w| self.literal_in(x, w)) else {
+            return t;
+        };
+        if self.holds_optionals(x, &want) {
+            self.make_optional(x, &want);
+        } else if t == want || compat(&t, &want) != Some(false) {
+            return t;
+        }
+        want
     }
 
     /// The function type that the items of a list have, where a `want` goes.
@@ -7692,11 +7725,17 @@ impl Checker {
             }
             ExprKind::Map(entries) => {
                 let num = self.item_number();
+                let wanted = match self.literal_want.take() {
+                    Some(Type::Map(_, v)) => Some(*v),
+                    _ => None,
+                };
                 let (mut keys, mut vals) = (Vec::new(), Vec::new());
                 for (k, v) in entries {
                     keys.push((self.expr(k, true)?, Some(k.id)));
                     self.num_want = num.clone();
+                    self.literal_want = wanted.as_ref().and_then(|w| self.literal_in(v, w));
                     let vt = self.expr(v, true)?;
+                    let vt = self.literal_as(v, vt, &wanted);
                     if vt == Type::Unit {
                         return Err(Diag::new("this produces no value to put in a Map", v.span).help("this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here"));
                     }
@@ -7740,6 +7779,10 @@ impl Checker {
                 let mut branches = Vec::new();
                 let item_want = self.item_want.take();
                 let num = self.item_number();
+                let wanted = match self.literal_want.take() {
+                    Some(Type::List(x)) => Some(*x),
+                    _ => None,
+                };
                 // Those that know what a `T` is go first, and tell the others:
                 // `[label("Hello"), button("Save", Save)]`.
                 let waits: Vec<bool> = items
@@ -7758,7 +7801,9 @@ impl Checker {
                     if matches!(it.kind, ExprKind::Closure { .. }) {
                         self.closure_want = item_want.clone();
                     }
-                    let mut t = self.expr(it, true)?;
+                    self.literal_want = wanted.as_ref().and_then(|w| self.literal_in(it, w));
+                    let t = self.expr(it, true)?;
+                    let mut t = self.literal_as(it, t, &wanted);
                     // One that can't fail, among functions that may.
                     if let Some(want) = &item_want {
                         if self.fits_function(it, &t, want) {

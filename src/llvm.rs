@@ -1257,6 +1257,35 @@ fn stmt_count(b: &Block) -> usize {
         .sum()
 }
 
+/// Is a short loop, written to take `turns`, copied once for each of them? Not with two levels
+/// of loops inside. With one: 24 x 60 x 60 turns took LLVM 12 seconds, and the program ran
+/// slower for it; 16 x 16 and 8 x 32 take it one, and run up to a third faster.
+fn copied_whole(turns: Option<i64>, body: &Block) -> bool {
+    let inside = written_turns(body);
+    match (loop_depth(body), turns) {
+        (0, _) => true,
+        (1, None) => inside == 0,
+        (1, Some(n)) => n <= 16 && n.saturating_mul(inside) <= 256,
+        _ => false,
+    }
+}
+
+/// The most turns that a loop right inside `b` is written to take, `for k in 0..60`. 0 when no
+/// bound is a number.
+fn written_turns(b: &Block) -> i64 {
+    let turns = |s: &Stmt| match &s.kind {
+        StmtKind::For {
+            iter: ForIter::Range(from, to),
+            ..
+        } => match (&from.kind, &to.kind) {
+            (ExprKind::Int(from), ExprKind::Int(to)) => to.saturating_sub(*from),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    b.iter().map(turns).max().unwrap_or(0)
+}
+
 /// How deeply loops nest inside a block: 0 with no loop, 1 with loops that
 /// have no loop inside, and so on.
 fn loop_depth(b: &Block) -> usize {
@@ -4650,6 +4679,11 @@ impl Fg<'_> {
         chunked: bool,
     ) {
         let short = std::mem::take(&mut self.short_loop);
+        // As far as it's written: `0..16`.
+        let turns = match (start.parse::<i64>(), endv.parse::<i64>()) {
+            (Ok(a), Ok(b)) => Some(b.saturating_sub(a)),
+            _ => None,
+        };
         let end = self.tmp();
         self.ins(format!("{end} = add i64 {endv}, 0"));
         let i = self.alloca(K::Int);
@@ -4749,7 +4783,7 @@ impl Fg<'_> {
             self.globals.next_meta += 1;
             let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !8, !9}}");
             self.term(format!("br label %{head}, !llvm.loop {m}"));
-        } else if short && !self.terminated && loop_depth(body) <= 1 {
+        } else if short && !self.terminated && copied_whole(turns, body) {
             // At most SHORT turns: when LLVM knows how many (the 5 planets),
             // copy the body that many times, as Rust does for a fixed-size
             // array. Each copy then has known offsets, so values stay in

@@ -84,6 +84,7 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **`binx sbom`** writes a license as an id only when it's one that the standard knows, and by its name otherwise: tools refused the whole file.
 - **`binx repl`**: `:quit` and the other commands work also in the middle of an unfinished line, which is dropped.
 - **Editors**: opening a file checks every open program it belongs to.
+- **A mistake in `SSL_CERT_FILE` or `SSL_CERT_DIR`** ([docs](docs/stdlib.md#tls-encrypted-connections)) is an error that names it. The system's authorities were trusted instead, and nobody said so.
 - **`TZ` with the path of a zone's file**, and `UTC0`, are understood.
 - **A damaged deflate or gzip with codes left over** is refused, as everywhere else.
 - **`base_url` with an address in the query** (`/check?url=https://...`): the base goes before it.
@@ -134,6 +135,16 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **An answer in chunks with more bytes after its end**: the HTTP client no longer uses that connection again. The next request could have taken them for the beginning of its own answer.
 - **`Authorization` and cookies follow a redirect** between `https://a.example` and `https://a.example:443`, which are the same place.
 - **`net.is_public`** says no to `012.0.0.1` and `02606:4700::1` on macOS too: other programs read them as other addresses.
+- **A locked SQLite database no longer holds up its whole pool** ([docs](docs/sqlite.md)). The pool itself waited for the lock to open one more connection, for each who asked in turn: the sixth one with a limit of 0.3 seconds was told after 10. A path that is empty before its settings is refused, and so is a backup to a `file:` name that would be in memory: both looked done, and nothing was kept.
+- **Who is stopped in the middle of writing** on a WebSocket or a streamed answer no longer leaves the other side waiting for the rest: the connection ends at once.
+- **SQL that is checked when it compiles** ([docs](docs/databases.md)) reads joins that share a column (`using`, `natural`), `except`, `intersect`, `rollup`, totals beside columns and `returning` as the databases do. Right queries were refused, and a few that can give NULL passed.
+- **Three short loops inside each other build in a tenth of a second.** Some took 13 to 33 seconds, and the program ran slower for it.
+- **`[[1, 2], [none]]` is right where a `List[List[Int?]]` goes**, and so is `{"q": [1, 2]}` in a `Map[String, List[Int?]]`.
+- **The editor keeps the errors of every module of a folder**: looking at one took away what it had said of another. And a module that `main.bx` doesn't use yet is checked also while `main.bx` has an error.
+- **Protobuf** ([docs](docs/protobuf.md)) refuses what Google's protoc refuses: `reserved` numbers and names, a name used twice, a default that doesn't fit. A default written `010` or `0x10` is read right, one too large for a `float` no longer stops `binx protoc`, a `oneof` around another field is written in the order of its numbers, and messages called `Byte`, `data` or `print` give code that compiles.
+- **Critical mode** ([docs](docs/critical-mode.md)): `os.exit` inside a closure of `main` is refused too. Another process could end the program with it.
+- **A limit on what requests may keep in memory**, set after there was none, counts from what is in use. It let in more, by as much as had been sent before.
+- **A gzip file with a flag that means nothing yet** is refused, as its format asks.
 - **Small ones of the last days**: `env.get` and `env.set` take names of any length; `io.pretend` understands lines that end as on Windows; `start_of_hour` and `truncate` stay in the second time of an hour also where clocks go back by half an hour; a key with an impossible number in its code is simply that key; `x.multiply_add(y, z) * -1.0` in a loop gives -0.0 on ARM processors; `http.respond_to` passes over an empty line first; and a certificate's file that can't be read says why.
 
 ## 0.1.0 (January 2027)

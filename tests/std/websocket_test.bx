@@ -3,6 +3,7 @@
 
 import http
 import net
+import process
 import time
 import websocket
 
@@ -465,4 +466,40 @@ fn test_a_room_s_message_isnt_passed_by_the_next() -> ! {
     }
     c.close()
   }
+}
+
+private fn sends_a_lot(ws: websocket.Socket) {
+  let _ = ws.send("x".repeat(30_000_000)) catch _ { false }
+}
+
+private fn closed_in_time(got: websocket.Message?!) -> String {
+  match got {
+    ok(some(_)) -> "a message"
+    ok(none) -> "closed"
+    err(_) -> "closed"
+  }
+}
+
+// A process stopped in the middle of a message left half of it. Nobody closed the
+// connection: the other side waited for the rest, and so did who reads on this one, for
+// ever without pings.
+fn test_who_is_stopped_in_the_middle_closes_it() -> ! {
+  let heard: Channel[String] = channel(4)
+  let options = websocket.Options(ping_every: 0, max_message: 40_000_000)
+  let port = serve(options, fn(ws: websocket.Socket) -> ! {
+    let sender = spawn sends_a_lot(ws)
+    spawn stops_soon(sender)
+    heard.send("here: {closed_in_time(ws.receive())}")
+  })
+  let c = websocket.connect_with("ws://127.0.0.1:{port}/", options, http.request())
+  time.sleep(300)
+  let began = time.now_ms()
+  assert_eq(closed_in_time(c.receive()), "closed")
+  assert_eq(told(heard), "here: closed")
+  assert(time.now_ms() - began < 3_000, "{time.now_ms() - began} ms")
+}
+
+private fn stops_soon(p: Process) {
+  time.sleep(100)
+  p.stop()
 }

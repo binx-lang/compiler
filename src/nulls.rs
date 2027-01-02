@@ -141,8 +141,41 @@ const COMPARE: &[&str] = &[
     "=", "==", "<>", "!=", "<", ">", "<=", ">=", "~", "~*", "!~", "!~*", "@>", "<@", "@@",
 ];
 
+/// What MySQL counts an `interval 7 day` in; also `day_hour`.
+const UNITS: &[&str] = &[
+    "microsecond",
+    "second",
+    "minute",
+    "hour",
+    "day",
+    "week",
+    "month",
+    "quarter",
+    "year",
+];
+
+fn is_unit(t: &Token) -> bool {
+    matches!(&t.kind, Kind::Word(w) if w.split('_').all(|p| UNITS.contains(&p)))
+}
+
+/// The tokens that name the column which is all that `toks` is: `city`, `(o.city)`,
+/// `city collate nocase`, `city::text`.
+pub fn column(toks: &[Token]) -> Option<&[Token]> {
+    let first = toks.first()?;
+    if first.op("(") {
+        return column(&toks[1..past(toks, 0).max(2) - 1]);
+    }
+    first.name()?;
+    let mut k = 1;
+    while toks.get(k).is_some_and(|t| t.op(".")) && k + 1 < toks.len() {
+        k += 2;
+    }
+    let ends = toks.get(k).is_none_or(|t| t.is("collate") || t.op("::"));
+    ends.then_some(&toks[..k])
+}
+
 /// The place after the parenthesis that token `open` begins.
-fn past(toks: &[Token], open: usize) -> usize {
+pub fn past(toks: &[Token], open: usize) -> usize {
     let close = (open + 1..toks.len()).find(|&k| closes(toks, open, k));
     close.map_or(toks.len(), |k| k + 1)
 }
@@ -188,6 +221,45 @@ fn parts(toks: &[Token], at: Vec<usize>) -> Vec<&[Token]> {
 }
 
 impl Reader<'_> {
+    /// How many tokens from `k` on belong to a value, and name no column though they look like
+    /// one: `date '2026-01-01'`, the `day` of `interval 7 day`, `at time zone`.
+    fn no_column(&self, toks: &[Token], k: usize) -> usize {
+        let is = |n: usize, w: &str| toks.get(k + n).is_some_and(|t| t.is(w));
+        let text = |n: usize| toks.get(k + n).is_some_and(|t| t.kind == Kind::Text);
+        if !matches!(toks[k].kind, Kind::Word(_)) {
+            return 0;
+        }
+        if is(0, "at") && is(1, "time") && is(2, "zone") {
+            return 3;
+        }
+        if text(1) {
+            let unit = is(0, "interval") && toks.get(k + 2).is_some_and(is_unit);
+            return 2 + usize::from(unit);
+        }
+        // The unit after `interval`, and one value.
+        let counts = |i: usize| toks[i].is("interval") && self.one_value(toks, i + 1) == k;
+        let unit = self.mysql && is_unit(&toks[k]) && (0..k).any(counts);
+        usize::from(unit || self.mysql && is(0, "interval"))
+    }
+
+    /// The place after the value at `k`: `7`, `-n`, `(a + 1)`, `greatest(a, b)`.
+    fn one_value(&self, toks: &[Token], mut k: usize) -> usize {
+        while toks.get(k).is_some_and(|t| t.op("-") || t.op("+")) {
+            k += 1;
+        }
+        if toks.get(k).is_some_and(|t| t.op("(")) {
+            return past(toks, k);
+        }
+        k += 1;
+        while toks.get(k).is_some_and(|t| t.op(".")) {
+            k += 2;
+        }
+        match toks.get(k).is_some_and(|t| t.op("(")) {
+            true => past(toks, k),
+            false => k,
+        }
+    }
+
     /// What's known of a row for which the condition `toks` is true.
     pub fn when_true(&self, toks: &[Token]) -> Facts {
         self.truth(toks, false, 0)
@@ -363,6 +435,11 @@ impl Reader<'_> {
                 k += 1;
                 continue;
             }
+            let skip = self.no_column(toks, k);
+            if skip > 0 {
+                k += skip;
+                continue;
+            }
             let first = k;
             k += 1;
             while toks.get(k).is_some_and(|t| t.op(".")) && k + 1 < toks.len() {
@@ -387,19 +464,22 @@ impl Reader<'_> {
     }
 
     /// Every column that `toks` names, in a way that isn't followed.
-    fn speaks_of(&self, toks: &[Token]) -> Facts {
+    pub fn speaks_of(&self, toks: &[Token]) -> Facts {
         let mut out = Facts::default();
         let mut k = 0;
         while k < toks.len() {
             let first = k;
-            k += 1;
-            if toks[first].name().is_none() {
+            let skip = self.no_column(toks, k);
+            k += skip.max(1);
+            if toks[first].name().is_none() || skip > 0 {
                 continue;
             }
             while toks.get(k).is_some_and(|t| t.op(".")) && k + 1 < toks.len() {
                 k += 2;
             }
-            if let Some(place) = (self.place)(&toks[first..k]) {
+            // (`date(made)`: a function.)
+            let calls = toks.get(k).is_some_and(|t| t.op("("));
+            if let Some(place) = (self.place)(&toks[first..k]).filter(|_| !calls) {
                 out.is_there(place);
             }
         }

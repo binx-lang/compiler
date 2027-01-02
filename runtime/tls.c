@@ -491,12 +491,25 @@ static Config *client_config(const char *ca_file) {
             return NULL;
         }
     } else {
-        // SSL_CERT_FILE / SSL_CERT_DIR first, as OpenSSL and Go read them.
+        // SSL_CERT_FILE / SSL_CERT_DIR, as OpenSSL and Go read them: these instead of the
+        // system's. A mistake in one of them mustn't bring back the others, which whoever
+        // set it doesn't want to trust.
         int loaded = 0;
-        char *f = bx_env_copy("SSL_CERT_FILE");
-        if (f && *f && mbedtls_x509_crt_parse_file(&c->cert, f) >= 0) loaded = 1;
-        char *d = bx_env_copy("SSL_CERT_DIR");
-        if (!loaded && d && *d && mbedtls_x509_crt_parse_path(&c->cert, d) >= 0 && c->cert.version) loaded = 1;
+        char *f = bx_env_copy("SSL_CERT_FILE"), *d = bx_env_copy("SSL_CERT_DIR");
+        int file = f && *f, folder = d && *d;
+        int r = file ? mbedtls_x509_crt_parse_file(&c->cert, f) : 0;
+        if (file && r >= 0) loaded = 1;
+        if (folder && mbedtls_x509_crt_parse_path(&c->cert, d) >= 0 && c->cert.version) loaded = 1;
+        if (!loaded && (file || folder)) {
+            const char *no = unreadable(file ? f : d);
+            if (no) set_err("could not read the certificate authorities in %s, \"%s\": %s", file ? "SSL_CERT_FILE" : "SSL_CERT_DIR", file ? f : d, no);
+            else if (file) set_err("SSL_CERT_FILE, \"%s\", has no valid PEM certificates (%s)", f, why(r, e, sizeof e));
+            else set_err("SSL_CERT_DIR, \"%s\", has no valid PEM certificates", d);
+            free(f);
+            free(d);
+            config_put(c);
+            return NULL;
+        }
         free(f);
         free(d);
 #ifdef __APPLE__
@@ -1026,6 +1039,7 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
             s->waits = (struct Paid){me, data, done, data->len - done < most ? data->len - done : most, NULL};
         }
         if (n != MBEDTLS_ERR_SSL_WANT_READ && n != MBEDTLS_ERR_SSL_WANT_WRITE) done = -1;
+        say_no(s, n); // (the first write of all shakes hands)
         break;
     }
     if (done == data->len) bx_fd_took_all(s->fd);

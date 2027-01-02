@@ -646,6 +646,44 @@ fn a_client_without_its_certificate_is_told_so() {
     }
 }
 
+/// The same when the server writes before it reads: on TLS 1.2 the connection only ended.
+#[test]
+fn a_server_that_speaks_first_says_so_too() {
+    let port = free_port();
+    let source = r#"import tls
+
+fn greet(c: tls.Conn) {
+  c.write("hello")
+  c.close()
+}
+
+fn main() -> ! {
+  let l = tls.listen_clients(PORT, "DIR/server.pem", "DIR/server.key", "DIR/client-ca.pem")
+  while true {
+    match l.accept() {
+      some(c) -> spawn greet(c)
+      none -> return
+    }
+  }
+}
+"#
+    .replace("DIR", &fixtures().display().to_string())
+    .replace("PORT", &port.to_string());
+    let _server = start("first", &source, port);
+    for version in ["-tls1_2", "-tls1_3"] {
+        let Some(said) = openssl(port, &[version]) else {
+            skip("openssl", "no OpenSSL");
+            return;
+        };
+        let lower = said.to_lowercase();
+        assert!(
+            lower.contains("alert certificate required")
+                || lower.contains("alert handshake failure"),
+            "{version}: {said}"
+        );
+    }
+}
+
 #[test]
 fn old_ciphers_are_refused() {
     let (_server, port) = secure(

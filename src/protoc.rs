@@ -444,6 +444,8 @@ struct Parser<'a> {
     messages: Vec<Message>,
     enums: Vec<Enum>,
     extensions: Vec<Extension>,
+    /// What each full name is, of those read so far.
+    names: HashMap<String, &'static str>,
 }
 
 /// Parses one file's text. `name` is how it's imported (for messages).
@@ -466,6 +468,7 @@ pub fn parse(name: &str, text: &str) -> Result<File, String> {
         messages: Vec::new(),
         enums: Vec::new(),
         extensions: Vec::new(),
+        names: HashMap::new(),
     };
     p.file(name).map_err(|e| format!("{name}:{e}"))
 }
@@ -515,6 +518,35 @@ impl<'a> Parser<'a> {
             Tok::Str(s) => format!("the string {:?}", String::from_utf8_lossy(s)),
             Tok::Sym(c) => format!("`{c}`"),
             Tok::End => "the end of the file".into(),
+        }
+    }
+
+    /// The next word, as the name of something in `scope`: each is there once. (Two types with
+    /// one name are found later, with those of other files.)
+    fn new_name(&mut self, scope: &str, what: &'static str) -> Result<String, String> {
+        let (line, col) = (self.line, self.col);
+        let name = self.ident()?;
+        self.define(scope, &name, what)
+            .map_err(|e| format!("{line}:{col}: {e}"))?;
+        Ok(name)
+    }
+
+    fn define(&mut self, scope: &str, name: &str, what: &'static str) -> Result<(), String> {
+        let full = self.full_name(scope, name);
+        let is_type = |w: &str| matches!(w, "a message" | "an enum");
+        match self.names.insert(full.clone(), what) {
+            Some(before) if !(is_type(before) && is_type(what)) => {
+                let why = match "a value of an enum" {
+                    w if w == what || w == before => {
+                        " (an enum's values have their names beside the enum, not inside it)"
+                    }
+                    _ => "",
+                };
+                Err(format!(
+                    "`{name}` is already the name of {before} here{why}"
+                ))
+            }
+            _ => Ok(()),
         }
     }
 
@@ -868,7 +900,7 @@ impl<'a> Parser<'a> {
 
     fn message(&mut self, scope: &str) -> Result<(), String> {
         let line = self.line;
-        let name = self.ident()?;
+        let name = self.new_name(scope, "a message")?;
         let full = self.full_name(scope, &name);
         let at = self.messages.len();
         self.messages.push(Message {
@@ -948,7 +980,7 @@ impl<'a> Parser<'a> {
                 }
                 "oneof" if oneof.is_none() => {
                     self.advance()?;
-                    let name = self.ident()?;
+                    let name = self.new_name(full, "a oneof")?;
                     let index = self.messages[at].oneofs.len();
                     self.messages[at].oneofs.push(name);
                     self.messages[at].oneof_options.push(Options::default());
@@ -1047,7 +1079,7 @@ impl<'a> Parser<'a> {
         if ty == "group" {
             return self.group(at, full, label, oneof, line);
         }
-        let name = self.ident()?;
+        let name = self.new_name(full, "a field")?;
         self.expect_sym('=')?;
         let (nline, ncol) = (self.line, self.col);
         let number = self.int()?;
@@ -1100,6 +1132,10 @@ impl<'a> Parser<'a> {
             return Err(format!(
                 "{gline}:{gcol}: a group's name starts with a capital letter"
             ));
+        }
+        for (name, what) in [(&name, "a message"), (&name.to_lowercase(), "a field")] {
+            self.define(full, name, what)
+                .map_err(|e| format!("{gline}:{gcol}: {e}"))?;
         }
         self.expect_sym('=')?;
         let number = self.int()?;
@@ -1154,7 +1190,8 @@ impl<'a> Parser<'a> {
         self.expect_sym(',')?;
         let value = self.full_ident()?;
         self.expect_sym('>')?;
-        let name = self.ident()?;
+        let full = self.messages[at].full.clone();
+        let name = self.new_name(&full, "a field")?;
         self.expect_sym('=')?;
         let (nline, ncol) = (self.line, self.col);
         let number = self.int()?;
@@ -1184,12 +1221,13 @@ impl<'a> Parser<'a> {
     }
 
     fn enum_(&mut self, scope: &str, line: usize) -> Result<(), String> {
-        let name = self.ident()?;
+        let name = self.new_name(scope, "an enum")?;
         let full = self.full_name(scope, &name);
         self.expect_sym('{')?;
         let mut values: Vec<(String, i64)> = Vec::new();
         let mut reserved_ranges = Vec::new();
-        let mut reserved_names = Vec::new();
+        let mut reserved_names: Vec<String> = Vec::new();
+        let mut places = Vec::new();
         let mut alias = false;
         let mut options = Options::default();
         let mut value_options = Vec::new();
@@ -1240,11 +1278,25 @@ impl<'a> Parser<'a> {
                     ));
                 }
             }
+            self.define(scope, &vname, "a value of an enum")
+                .map_err(|e| format!("{vline}:{vcol}: {e}"))?;
+            places.push((vline, vcol));
             values.push((vname, n));
             value_options.push(opts);
         }
         if values.is_empty() {
             return Err(format!("{line}:1: enum {full} has no values"));
+        }
+        for ((v, n), (line, col)) in values.iter().zip(places) {
+            let kept = |&(a, b): &(i64, i64)| (a..=b).contains(n);
+            if reserved_ranges.iter().any(kept) {
+                return Err(format!(
+                    "{line}:{col}: `{v}` has the number {n}, which is reserved in {full}"
+                ));
+            }
+            if reserved_names.contains(v) {
+                return Err(format!("{line}:{col}: `{v}` is a reserved name in {full}"));
+            }
         }
         if self.syntax == Syntax::Proto3 && values[0].1 != 0 {
             return Err(format!(
@@ -1660,7 +1712,33 @@ fn resolve(files: &mut [File]) -> Result<(), String> {
     for f in files.iter() {
         for m in &f.messages {
             let mut seen: HashMap<i64, &str> = HashMap::new();
+            let mut in_json: HashMap<String, &str> = HashMap::new();
             for fd in &m.fields {
+                let inside = |a: i64, b: i64| (a..b).contains(&fd.number);
+                let why = if m.reserved_ranges.iter().any(|&(a, b)| inside(a, b)) {
+                    format!("has the number {}, which is reserved", fd.number)
+                } else if m.reserved_names.contains(&fd.name) {
+                    "is a reserved name".to_string()
+                } else if m.extension_ranges.iter().any(|r| inside(r.0, r.1)) {
+                    format!("has the number {}, which is kept for extensions", fd.number)
+                } else {
+                    String::new()
+                };
+                if !why.is_empty() {
+                    return Err(format!(
+                        "{}:{}: `{}` {why} in {}",
+                        f.name, fd.line, fd.name, m.full
+                    ));
+                }
+                let json = fd.json_name.clone().unwrap_or_else(|| json_name(&fd.name));
+                if let Some(other) = in_json.insert(json.clone(), &fd.name) {
+                    if f.syntax == Syntax::Proto3 {
+                        return Err(format!(
+                            "{}:{}: `{}` and `{other}` are both called `{json}` in JSON, in {} (`json_name = \"...\"` gives one another)",
+                            f.name, fd.line, fd.name, m.full
+                        ));
+                    }
+                }
                 if let Some(other) = seen.insert(fd.number, &fd.name) {
                     return Err(format!(
                         "{}:{}: `{}` and `{other}` both have the number {} in {}",
@@ -1951,7 +2029,23 @@ impl<'a> Gen<'a> {
 /// names gets a `_`, like a field named with a keyword.
 const BUILT_IN_TYPES: &[&str] = &[
     "Int", "Float", "Decimal", "Bool", "String", "Bytes", "List", "Map", "Channel", "Received",
-    "Json", "Error", "Process",
+    "Json", "Error", "Process", "Byte",
+];
+
+/// Names in small letters that the code written here uses for something else, or BinX does.
+const TAKEN_NAMES: &[&str] = &[
+    "data",
+    "print",
+    "panic",
+    "dump",
+    "assert",
+    "assert_eq",
+    "error",
+    "channel",
+    "channel_named",
+    "protobuf",
+    "math",
+    "grpc",
 ];
 
 /// `shop.v1.Order.Line` in a file of package `shop.v1` -> `OrderLine`;
@@ -1975,6 +2069,7 @@ fn local_name(file: &File, full: &str) -> String {
         methods.any(|m| m.client_streams && !m.server_streams)
     };
     let taken = BUILT_IN_TYPES.contains(&name.as_str())
+        || TAKEN_NAMES.contains(&name.as_str())
         || name == "Invalid" && fails()
         || name == "Failed" && one_answer();
     if taken {
@@ -2193,6 +2288,20 @@ pub fn generate(set: &Set, file: &File) -> Result<String, String> {
             }
         }
     }
+    // `type` and `type_` are both `type_` here.
+    for m in &file.messages {
+        let alone = m.fields.iter().filter(|f| f.oneof.is_none());
+        let names = alone.map(|f| &f.name).chain(&m.oneofs);
+        let mut seen: HashMap<String, &String> = HashMap::new();
+        for name in names {
+            if let Some(other) = seen.insert(field_ident(name), name) {
+                return Err(format!(
+                    "{}:{}: `{other}` and `{name}` of {} would both be `{}` in BinX: rename one of them",
+                    file.name, m.line, m.full, field_ident(name)
+                ));
+            }
+        }
+    }
     // A default gives its field a function, `get_a`: no other field can be called so.
     for m in &file.messages {
         let alone = m.fields.iter().filter(|f| f.oneof.is_none());
@@ -2382,15 +2491,24 @@ impl Gen<'_> {
         let mut order: Vec<&Field> = m.fields.iter().collect();
         order.sort_by_key(|f| f.number);
         let mut oneof_done = vec![false; m.oneofs.len()];
-        for f in order {
-            if let Some(i) = f.oneof {
-                if !oneof_done[i] {
-                    oneof_done[i] = true;
-                    self.encode_oneof(m, i, &name);
-                }
+        for (at, f) in order.iter().enumerate() {
+            let Some(i) = f.oneof else {
+                self.encode_field(f);
+                continue;
+            };
+            if oneof_done[i] {
                 continue;
             }
-            self.encode_field(f);
+            // Those with another field between them are each written at their own place.
+            let its = |o: &&Field| o.oneof == Some(i);
+            let first = order.iter().position(its).unwrap_or(at);
+            let last = order.iter().rposition(its).unwrap_or(at);
+            if order[first..=last].iter().all(|o| o.oneof == Some(i)) {
+                oneof_done[i] = true;
+                self.encode_oneof(m, i, None, &name);
+            } else {
+                self.encode_oneof(m, i, Some(f.number), &name);
+            }
         }
         self.line(2, "w.raw(self.unknown_fields)");
         self.line(2, "w.done()");
@@ -2485,39 +2603,58 @@ impl Gen<'_> {
                 "true" | "false" => d.to_string(),
                 _ => return Err(bad()),
             },
-            Kind::Scalar(Scalar::Double | Scalar::Float) if f.default_raw.is_none() => match d {
-                "inf" => {
-                    self.uses_math = true;
-                    // Infinity and NaN by their bits: BinX has no literal for them.
-                    "math.float_from_bits(9218868437227405312)".into()
-                }
-                "-inf" => {
-                    self.uses_math = true;
-                    "math.float_from_bits(-4503599627370496)".into()
-                }
-                "-nan" => {
-                    self.uses_math = true;
-                    "math.float_from_bits(-2251799813685248)".into()
-                }
-                "nan" => {
-                    self.uses_math = true;
-                    "math.float_from_bits(9221120237041090560)".into()
-                }
-                _ => {
-                    let v: f64 = d.parse().map_err(|_| bad())?;
-                    let s = format!("{v:?}");
-                    if s.contains('.') || s.contains('e') {
-                        s
-                    } else {
-                        format!("{s}.0")
+            Kind::Scalar(s @ (Scalar::Double | Scalar::Float)) if f.default_raw.is_none() => {
+                match d {
+                    "inf" => {
+                        self.uses_math = true;
+                        // Infinity and NaN by their bits: BinX has no literal for them.
+                        "math.float_from_bits(9218868437227405312)".into()
+                    }
+                    "-inf" => {
+                        self.uses_math = true;
+                        "math.float_from_bits(-4503599627370496)".into()
+                    }
+                    "-nan" => {
+                        self.uses_math = true;
+                        "math.float_from_bits(-2251799813685248)".into()
+                    }
+                    "nan" => {
+                        self.uses_math = true;
+                        "math.float_from_bits(9221120237041090560)".into()
+                    }
+                    _ => {
+                        let v = parse_float(d).ok_or_else(bad)?;
+                        // More than it can hold is infinity, as in C.
+                        if v.is_infinite() || *s == Scalar::Float && (v as f32).is_infinite() {
+                            return self.default_value(f, if v > 0.0 { "inf" } else { "-inf" });
+                        }
+                        let s = format!("{v:?}");
+                        if s.contains('.') || s.contains('e') {
+                            s
+                        } else {
+                            format!("{s}.0")
+                        }
                     }
                 }
-            },
+            }
             Kind::Scalar(_) => {
                 if f.default_raw.is_some() {
                     return Err(bad());
                 }
                 let v = parse_int(d).ok_or_else(bad)?;
+                use Scalar::*;
+                let fits = match &f.kind {
+                    Kind::Scalar(Uint32 | Fixed32 | Uint64 | Fixed64) if d.starts_with('-') => {
+                        false
+                    }
+                    Kind::Scalar(Int32 | Sint32 | Sfixed32) => i32::try_from(v).is_ok(),
+                    Kind::Scalar(Uint32 | Fixed32) => u32::try_from(v).is_ok(),
+                    Kind::Scalar(Uint64 | Fixed64) => u64::try_from(v).is_ok(),
+                    _ => i64::try_from(v).is_ok(),
+                };
+                if !fits {
+                    return Err(bad());
+                }
                 // uint64 above 2^63 - 1 is stored as a negative Int.
                 (v as u64 as i64).to_string()
             }
@@ -2600,7 +2737,8 @@ impl Gen<'_> {
         }
     }
 
-    fn encode_oneof(&mut self, m: &Message, i: usize, name: &str) {
+    /// `only`: the field with this number, if it's the one chosen.
+    fn encode_oneof(&mut self, m: &Message, i: usize, only: Option<i64>, name: &str) {
         let o = &m.oneofs[i];
         let on = format!("{name}{}", camel(o));
         self.line(2, &format!("match self.{} {{", field_ident(o)));
@@ -2608,9 +2746,15 @@ impl Gen<'_> {
         self.line(4, "match chosen {");
         let fields: Vec<&Field> = m.fields.iter().filter(|f| f.oneof == Some(i)).collect();
         for f in fields {
+            if only.is_some_and(|n| n != f.number) {
+                continue;
+            }
             self.line(5, &format!("{on}{}(x) -> {{", camel(&f.name)));
             self.write_value(6, "w", f.number, &f.kind, "x", f.group);
             self.line(5, "}");
+        }
+        if only.is_some() {
+            self.line(5, "_ -> {}");
         }
         self.line(4, "}");
         self.line(3, "}");
@@ -2853,6 +2997,17 @@ fn parse_int(text: &str) -> Option<i128> {
         t.parse::<i128>().ok()?
     };
     Some(if neg { -v } else { v })
+}
+
+/// A number with a point or not: `1.5`, `1e10`, and the whole ones also in hex and octal.
+fn parse_float(text: &str) -> Option<f64> {
+    let digits = text.trim_start_matches('-');
+    let other_base = digits.len() > 1 && digits.starts_with('0');
+    let whole = digits.starts_with("0x") || digits.starts_with("0X");
+    if other_base && (whole || digits.bytes().all(|b| b.is_ascii_digit())) {
+        return parse_int(text).map(|n| n as f64);
+    }
+    text.parse().ok()
 }
 
 /// Text as a BinX string literal. BinX strings know `\n \t \r \0 \\ \" \{ \}`:
@@ -3158,6 +3313,9 @@ fn field_descriptor(
 
 /// C's `%.{digits}g`, which protoc writes numbers with: `1e+22`, `0.0001`, `1e-05`.
 fn shortest(v: f64, digits: usize) -> String {
+    if v.is_infinite() {
+        return if v > 0.0 { "inf" } else { "-inf" }.to_string();
+    }
     let text = format!("{v:.*e}", digits - 1);
     let (number, exponent) = text.split_once('e').expect("an exponent");
     let exponent: i32 = exponent.parse().expect("a number");
@@ -3213,7 +3371,7 @@ fn default_text(_file: &File, f: &Field) -> Option<String> {
             } else if lower == "nan" || lower == "-nan" {
                 "nan".into()
             } else {
-                match t.parse::<f64>() {
+                match parse_float(t).ok_or(()) {
                     Ok(v) if f.kind == Kind::Scalar(Scalar::Float) => {
                         let short = shortest(f64::from(v as f32), 6);
                         match short.parse::<f32>() {

@@ -691,7 +691,7 @@ fn main() {
 
 The errors say what's wrong: only one of the certificate and key given, a file that can't be read, a key that doesn't belong to its certificate, or a handshake that took too long.
 
-**Which authorities "the system's" means.** On Linux, the distribution's bundle (`/etc/ssl/certs/...`). On macOS, the Keychain's trusted roots, the ones Safari uses. `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` (a folder of them) replace them on both.
+**Which authorities "the system's" means.** On Linux, the distribution's bundle (`/etc/ssl/certs/...`). On macOS, the Keychain's trusted roots, the ones Safari uses. `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` (a folder of them) replace them on both. When what they name can't be read or has no certificate, connecting fails and says so: the system's authorities don't come back without your knowing.
 
 **The certificate is always checked**, and there is no way to turn that off. It must be for the name you connected to (or the IP address), unexpired, and signed by a trusted authority. When it isn't, the error says which:
 

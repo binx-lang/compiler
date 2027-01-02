@@ -336,12 +336,25 @@ fn eval(s: &mut Session, input: &str) -> String {
                 // A run-time error: the line is left out.
                 return shown + &err;
             }
+            // `return`: nothing typed after it would ever run.
+            if input.contains("return") || input.contains("exit") {
+                let and_on = format!("{input}\ndump(\"{GOES_ON}\")");
+                match run_source(&s.source(None, Some(&and_on))) {
+                    Outcome::Ran { err, .. } if err.contains(GOES_ON) => {}
+                    _ => return shown + &err + ENDS,
+                }
+            }
             s.body.push(input.to_string());
             s.shown = out;
             shown + &err
         }
     }
 }
+
+/// Shown after a line that may end everything, to see whether it did.
+const GOES_ON: &str = "the session goes on";
+const ENDS: &str =
+    "error: this ends the session, and nothing after it would run: it was left out (`:quit` leaves)\n";
 
 /// What the value of a line is called while it's shown.
 const KEPT: &str = "value_of_this_line";
@@ -492,6 +505,26 @@ mod tests {
         assert!(e.contains("| [1][5]") || e.contains("  [1][5]"), "{e}");
         assert!(!e.contains("dump("), "{e}");
         assert!(show(&s).starts_with("fn double") && show(&s).contains("n += 5\n"));
+    }
+
+    /// It was kept, and every line after it was refused.
+    #[test]
+    fn a_line_that_ends_everything() {
+        let mut s = Session::default();
+        assert_eq!(eval(&mut s, "let a = 5"), "");
+        for line in ["return", "if a > 1 {\n  return\n}"] {
+            assert!(
+                eval(&mut s, line).contains("this ends the session"),
+                "{line}"
+            );
+            assert_eq!(eval(&mut s, "a"), "5\n");
+        }
+        assert_eq!(eval(&mut s, "if a > 9 {\n  return\n}"), "");
+        assert_eq!(
+            eval(&mut s, "let f = fn(x: Int) -> Int { return x + 1 }"),
+            ""
+        );
+        assert_eq!(eval(&mut s, "f(a)"), "6\n");
     }
 
     /// The first waited for more for ever; the others were taken for statements.

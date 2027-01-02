@@ -1,0 +1,35 @@
+// `[[1, 2], [none]]` was refused where a `List[List[Int?]]` goes: each inner list was given the
+// type of its own numbers, and the two didn't agree.
+enum Kind {
+  Small = "small"
+  Large = "large"
+}
+
+fn lists() -> List[List[Int?]] {
+  [[7], [none, 8]]
+}
+
+fn sum(all: List[List[Int?]]) -> Int {
+  var n = 0
+  for l in all {
+    for x in l {
+      n += x ?? 100
+    }
+  }
+  n
+}
+
+fn main() {
+  let a: List[List[Int?]] = [[1, 2], [none]]
+  let b: List[List[Int?]] = [[1, none], [2], []]
+  let c: Map[String, List[Int?]] = {"q": [1, 2]}
+  let d: Map[String, List[Int?]] = {"q": [1, none], "r": [2]}
+  let e: List[Map[String, List[Float?]]] = [{"a": [1, 2.5]}, {"b": [none]}]
+  let f: List[List[String?]] = [["x"], [none, "y"]]
+  let g: List[List[List[Bool?]]] = [[[true], [none]], [[false]]]
+  let h: Map[String, Map[String, List[Int?]]] = {"q": {"z": [4]}, "r": {"y": [none]}}
+  let i: List[List[Kind?]]? = [[Small], [none, Large]]
+  print("{sum(a)} {sum(b)} {sum(lists())} {sum([[5], [none], [1, 1]])}")
+  print("{sum([c["q"] ?? []])} {sum([d["q"] ?? [], d["r"] ?? []])} {sum([(h["q"] ?? {})["z"] ?? []])}")
+  print("{(e[0]["a"] ?? []).len()} {f[1].len()} {g[0][1].len()} {(i ?? []).len()}")
+}

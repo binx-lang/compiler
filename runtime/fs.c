@@ -587,11 +587,13 @@ static int gz_member(Gz *z) {
     int c2 = hdr_byte(z);
     if (c != 0x1f || c2 != 0x8b || hdr_byte(z) != 8) return -1;
     int flags = hdr_byte(z);
+    // (The rest of the flags are reserved, for what can't be read here: RFC 1952, 2.3.1.2.)
+    if (flags < 0 || flags & 0xe0) return -1;
     for (int i = 0; i < 6; i++) hdr_byte(z); // time, extra flags, OS
     if (flags & 4) {
-        int xlen = hdr_byte(z);
-        xlen |= hdr_byte(z) << 8;
-        while (xlen-- > 0) hdr_byte(z);
+        int low = hdr_byte(z), high = hdr_byte(z);
+        // (Cut here, there's nothing to unpack either: that's said as such.)
+        for (int left = high < 0 ? 0 : low | high << 8; left > 0; left--) hdr_byte(z);
     }
     if (flags & 8)
         while ((c = hdr_byte(z)) > 0) {}
@@ -1652,7 +1654,10 @@ static BxStr *read_whole(const BxStr *path, int64_t mode, int text) {
         bx_release(s);
         s = NULL;
     }
-    files[fd] = NULL;
+    // (close_owned looks through every open file, for another process that ended.)
+    bx_lock(&file_locks[fd]);
+    __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
+    bx_unlock(&file_locks[fd]);
     close_file(f->fd);
     file_free(f);
     return s;

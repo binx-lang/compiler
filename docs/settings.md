@@ -237,7 +237,7 @@ For a compiled program, where it runs:
 | `BINX_PROFILE=path` | Sample where the program spends its time and memory, written to `path` at exit (what `binx profile` sets; use `binx profile` rather than this) |
 | `BINX_DUMP_DEPTH=N` | How many values inside one another `dump` and `dd` show before `...` (1 to 1000; default 100) ([details](language.md#debugging-with-dump-and-dd)) |
 | `BINX_TLS_GROUPS=list` | The key exchanges TLS offers and accepts, in your order: `X25519MLKEM768`, `X25519`, `P-256` and `P-384`, with commas between them (default: all of them, in this order) ([details](stdlib.md#quantum-computers)) |
-| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Which certificate authorities HTTPS trusts, instead of the system's ([TLS](stdlib.md)) |
+| `SSL_CERT_FILE`, `SSL_CERT_DIR` | Which certificate authorities HTTPS trusts, instead of the system's. One that can't be read is an error ([TLS](stdlib.md)) |
 | `TMPDIR` | The folder for temporary files, `$TMP` in [`binx.behaviour`](security-guide.md#9-hold-it-to-what-it-does) (default `/tmp`). `binx` builds there too, and removes its folder at the end; one that a stopped build left (Ctrl-C, a computer that went down) goes a day later, with your next build |
 | `TZ=America/Montreal` | The zone `time.zone("Local")` gives (default: the computer's, from `/etc/localtime`) |
 | `ZONEINFO=path` | A folder of time zone files, looked in first (for a container without `/usr/share/zoneinfo`) |

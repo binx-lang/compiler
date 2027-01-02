@@ -465,6 +465,8 @@ error: this code never runs
   = help: it comes after the `return` above it: remove it, or move it before (`binx check --fix` removes it)
 ```
 
+A line that also holds a comment stays: you say what becomes of the comment.
+
 ### `--critical`: ready for a program that can't fail?
 
 ```sh

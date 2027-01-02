@@ -1087,9 +1087,11 @@ fn sqlite.Block.missing(self, name: String, field: String) -> !
 fn sqlite.Block.columns_of(self) -> List[String]
 fn sqlite.time_text(t: time.Time) -> String
 fn sqlite.pool(path: String, size: Int) -> Conn!
+let sqlite.OPENING
 enum sqlite.Ask
   sqlite.Ask.Take(reply: Channel[Conn!], who: Process, ticket: Int)
   sqlite.Ask.Leave(ticket: Int)
+  sqlite.Ask.Opened(got: Int!)
   sqlite.Ask.Give(id: Int, healthy: Bool)
   sqlite.Ask.Lost(id: Int)
   sqlite.Ask.Shut

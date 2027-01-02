@@ -7076,6 +7076,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         }
     }
     close_what_it_used(p);
+    if (p->writes_ws) bx_ws_ended(p);
     // What the panic was handed and owns (its message, its location text):
     // used above, so released now (the process never returns to do it).
     bx_crash_release_owned();

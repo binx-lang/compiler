@@ -150,10 +150,35 @@ void bx_ws_forget(int64_t fd) {
 
 // With kept_lock. This process is the one that writes; and has the one that did ended?
 static void mine(Ws *w) {
-    w->writer = bx_tls_worker->current;
-    w->writes = w->writer->serial;
+    BxProc *me = bx_tls_worker->current;
+    w->writer = me;
+    w->writes = me->serial;
+    me->writes_ws = 1;
+}
+static void not_mine(Ws *w) { // (also what left together, which is no process's)
+    BxProc *me = bx_tls_worker ? bx_tls_worker->current : NULL;
+    if (me && w->writes == me->serial) me->writes_ws = 0;
+    w->writes = 0;
+    atomic_store(&w->writing, 0);
 }
 static int left_half(Ws *w) { return w->writes && atomic_load(&w->writing) && !bx_proc_is(w->writer, w->writes); }
+
+// The process `p` was stopped, or crashed, while it wrote: half a frame went out, and the
+// other side would wait for the rest. So the connection ends, for whoever reads it here too.
+void bx_ws_ended(const BxProc *p) {
+    for (unsigned b = 0; b < BUCKETS; b++) {
+        if (!__atomic_load_n(&table[b].first, __ATOMIC_RELAXED)) continue;
+        bx_lock(&table[b].lock); // (while it's in the table, its descriptor is its own)
+        for (Ws *w = table[b].first; w; w = w->next) {
+            bx_lock(&w->kept_lock);
+            int half = w->writes == p->serial && w->writer == p && atomic_load(&w->writing);
+            bx_unlock(&w->kept_lock);
+            int64_t fd = w->id & 0xffffffff;
+            if (half && !bx_simnet_is(fd)) shutdown((int)fd, SHUT_RDWR);
+        }
+        bx_unlock(&table[b].lock);
+    }
+}
 
 /*
   The line of those who wait to write, all under kept_lock.
@@ -499,8 +524,7 @@ int64_t bx_ws_mark(int64_t id, int64_t which, int64_t on) {
         } else if (on == 5) {
             w->over = 1;
         } else {
-            w->writes = 0;
-            atomic_store(&w->writing, 0);
+            not_mine(w);
         }
         bx_unlock(&w->kept_lock);
     }
@@ -580,8 +604,7 @@ void bx_stream_wrote(int64_t sock, int64_t n) {
     Ws *w = stream(sock, n);
     if (!w) return;
     bx_lock(&w->kept_lock);
-    w->writes = 0;
-    atomic_store(&w->writing, 0);
+    not_mine(w);
     bx_unlock(&w->kept_lock);
     put(w);
 }
@@ -827,8 +850,7 @@ BxStr *bx_ws_late(int64_t id, int64_t wrote) {
     BxStr *s = bx_str_from(now ? (const char *)w->late : "", now ? (int64_t)w->llen : 0);
     if (!now) {
         if (!w->llen) w->behind = 0, w->catches = 0;
-        w->writes = 0;
-        atomic_store(&w->writing, 0);
+        not_mine(w);
         bx_unlock(&w->kept_lock);
         put(w);
         return s;

@@ -382,24 +382,52 @@ impl Server {
         let is_test = file.to_string_lossy().ends_with("_test.bx");
         let mut path = self.entry_for(&file);
         let mut edits = self.edits();
-        if is_test || path == file {
+        let by_itself = is_test || path == file;
+        if by_itself {
             (path, edits) = self.alone(&file);
         }
-        let text = self
-            .docs
-            .get(&path_to_uri(&path))
-            .cloned()
-            .unwrap_or_default();
         let load = |path: &Path, edits: &HashMap<PathBuf, String>| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_load(path, edits)))
         };
+        // A file checked by itself counts under its own name: its program may be one that several
+        // files of the folder have alike.
+        let mut entry = path_to_uri(if by_itself { &file } else { &path });
         let mut result = load(&path, &edits);
         // The project's program doesn't use this file (yet).
         let has_it = |l: &Loaded| l.sm.files.iter().any(|f| Path::new(&f.path) == file);
         if path != file && matches!(&result, Ok(Ok(l)) if !has_it(l)) {
             (path, edits) = self.alone(&file);
             result = load(&path, &edits);
+            entry = path_to_uri(&file);
         }
+        // Neither does a program with an error of its own, as far as it was read.
+        let without = match &result {
+            Ok(Err(LoadError::Diag(sm, _) | LoadError::Reserved(sm, ..))) => {
+                !sm.files.iter().any(|f| Path::new(&f.path) == file)
+            }
+            _ => false,
+        };
+        let mut touched = HashSet::new();
+        if without && !by_itself {
+            let (own, edits) = self.alone(&file);
+            let result = load(&own, &edits);
+            touched = self.publish(uri, &own, path_to_uri(&file), result);
+        }
+        touched.extend(self.publish(uri, &path, entry, result));
+        touched
+    }
+
+    /// Keeps what the program `path` says of its files, as `entry`'s. Gives the files it says
+    /// something new about.
+    fn publish(
+        &mut self,
+        uri: &str,
+        path: &Path,
+        entry: String,
+        result: std::thread::Result<Result<Loaded, LoadError>>,
+    ) -> HashSet<String> {
+        let text = self.docs.get(&path_to_uri(path)).cloned();
+        let text = text.unwrap_or_default();
         // (file uri → diagnostics)
         let mut by_file: HashMap<String, Vec<J>> = HashMap::new();
         // kind: 0 an error, 1 an unused name, 2 a warning.
@@ -482,7 +510,6 @@ impl Server {
         }
         let mut touched: HashSet<String> = by_file.keys().cloned().collect();
         touched.insert(uri.to_string());
-        let entry = path_to_uri(&path);
         self.fresh.insert(entry.clone());
         if let Some(before) = self.published.insert(entry, by_file) {
             touched.extend(before.into_keys());

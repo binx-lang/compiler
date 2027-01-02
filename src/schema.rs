@@ -300,12 +300,7 @@ impl Schema {
         }
         let Some(key) = self.key(old) else { return };
         if let Some(t) = self.tables.remove(&key) {
-            // It stays in its schema.
-            let new = match key.rsplit_once('.') {
-                Some((schema, _)) if !new.contains('.') => format!("{schema}.{new}"),
-                _ => new,
-            };
-            self.tables.insert(new, t);
+            self.tables.insert(in_its_schema(&key, new), t);
         }
     }
 
@@ -623,7 +618,8 @@ impl Schema {
             }
             // (`owner to`, `enable trigger`, `engine = ...`: not columns.)
         }
-        self.tables.insert(new_name.unwrap_or(key), t);
+        let name = new_name.map_or(key.clone(), |new| in_its_schema(&key, new));
+        self.tables.insert(name, t);
     }
 }
 
@@ -665,6 +661,50 @@ fn up_part(text: &str) -> String {
     out
 }
 
+/// The name of the table `key` once it's renamed: it stays in its schema.
+fn in_its_schema(key: &str, new: String) -> String {
+    match key.rsplit_once('.') {
+        Some((schema, _)) if !new.contains('.') => format!("{schema}.{new}"),
+        _ => new,
+    }
+}
+
+/// Is a name written `"like this"`? For MySQL that's a text, which stands elsewhere:
+/// `default "a"`, `enum("a", "b")`.
+fn in_double_quotes(code: &str) -> bool {
+    let of_a_name = [
+        "table",
+        "exists",
+        "to",
+        "references",
+        "into",
+        "on",
+        "index",
+        "column",
+        "add",
+        "update",
+        "join",
+        "view",
+        "trigger",
+        "constraint",
+    ];
+    // (Every second piece is inside quotes.)
+    let pieces: Vec<&str> = code.split('"').collect();
+    (1..pieces.len().saturating_sub(1)).step_by(2).any(|k| {
+        let before = pieces[k - 1].trim_end();
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let last = &before[before.trim_end_matches(word).len()..];
+        // `("id" integer`
+        let first = before.ends_with('(') || before.ends_with(',');
+        let typed = pieces[k + 1].trim_start() != pieces[k + 1]
+            && pieces[k + 1]
+                .trim_start()
+                .starts_with(|c: char| c.is_alphabetic());
+        // (MySQL's `to "ana"@"localhost"`)
+        of_a_name.contains(&last) && !pieces[k + 1].starts_with('@') || first && typed
+    })
+}
+
 /// Which database's SQL it is, for how texts and names are quoted.
 fn dialect_of(text: &str) -> Dialect {
     let t = only_code(&text.to_lowercase());
@@ -674,8 +714,7 @@ fn dialect_of(text: &str) -> Dialect {
         Dialect::Sqlite
     } else if t.contains('`') {
         // SQLite takes names in both quotes; for MySQL, `"a"` is a text.
-        let both = t.contains("table \"") || t.contains("table if not exists \"");
-        if both {
+        if in_double_quotes(&t) {
             Dialect::Sqlite
         } else {
             Dialect::MySql
@@ -978,6 +1017,16 @@ mod tests {
         Schema::from_files(&named, "m")
     }
 
+    #[test]
+    fn a_renamed_table_stays_in_its_schema() {
+        let s = schema(&[
+            "create table purchases (b int not null); create table app.orders (a int not null)",
+            "alter table app.orders rename to purchases",
+        ]);
+        assert_eq!(shown(&s, "purchases"), "b:Int!");
+        assert_eq!(shown(&s, "app.purchases"), "a:Int!");
+    }
+
     /// `id:Int! name:Text? ...`: `!` for never NULL, `+` for one an insert
     /// can leave out.
     fn shown(s: &Schema, table: &str) -> String {
@@ -1140,6 +1189,19 @@ mod tests {
             ),
             ("create table `b` (x text default \"c\")", Dialect::MySql),
             ("-- never ends `", Dialect::Postgres),
+            (
+                "create table `a` (x int); alter table a rename to \"b\"",
+                Dialect::Sqlite,
+            ),
+            (
+                "create table b (\"id\" int, c text); drop table `a`",
+                Dialect::Sqlite,
+            ),
+            (
+                "create table `b` (x enum(\"c\", \"d\") default \"c\" comment \"e\")",
+                Dialect::MySql,
+            ),
+            ("grant all on `b` to \"ana\"@\"localhost\"", Dialect::MySql),
         ] {
             assert_eq!(dialect_of(text), want, "{text}");
         }

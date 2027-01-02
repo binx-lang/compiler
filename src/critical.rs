@@ -488,7 +488,8 @@ impl<'a> Scan<'a> {
             );
         }
         let f = &self.prog.funcs[self.nodes[at].func];
-        let in_main = f.name == "main" && f.module.is_empty();
+        // (A closure of `main` is called by whoever gets it.)
+        let in_main = f.name == "main" && f.module.is_empty() && !self.nodes[at].closure;
         if is("os", "exit") && (handed || !in_main) {
             self.say(
                 Rule::Panic,

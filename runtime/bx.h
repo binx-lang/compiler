@@ -424,6 +424,8 @@ typedef struct BxProc {
     // It opened a database, or began a transaction (sqlite.c): bx_on_crash is for its end
     // too.
     uint8_t undoes : 1;
+    // It writes on a WebSocket or a streamed answer: see bx_ws_ended.
+    uint8_t writes_ws : 1;
     // Why its last read from a connection gave nothing: 1 when the
     // connection broke, 0 when the other side ended it (bx_io_broken).
     uint8_t io_broken : 1;
@@ -627,6 +629,7 @@ int bx_stop_asked(void);
 // it: set by fs.c and tls.c when first used, so programs that never use
 // them don't link them in.
 extern void (*bx_fs_cleanup)(uint64_t serial);
+void bx_ws_ended(const struct BxProc *p); // websocket.c
 extern void (*bx_tls_cleanup)(uint64_t serial);
 int bx_fd_claim(int64_t fd, uint64_t p);
 int64_t bx_net_keep(int64_t h);

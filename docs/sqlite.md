@@ -241,7 +241,7 @@ On a pool, `cancel()` does nothing, `in_transaction()` is always `false` and `be
 
 ## Backups
 
-`db.backup_to(path)` copies the whole database into another file, consistently, while other connections keep reading and writing. The file at `path` is replaced. It waits for a lock on that file as long as the connection waits for its own (`busy_timeout`). An empty path, or `:memory:`, fails with `Invalid`: that backup would be gone at once.
+`db.backup_to(path)` copies the whole database into another file, consistently, while other connections keep reading and writing. The file at `path` is replaced. It waits for a lock on that file as long as the connection waits for its own (`busy_timeout`). A path that names no file, `""` or `"file::memory:"`, is refused: SQLite would make the copy in memory and forget it. An empty path, or `:memory:`, fails with `Invalid`: that backup would be gone at once.
 
 ```binx
 db.backup_to("/backups/shop-{time.now().format("YYYY-MM-DD")}.db")?
@@ -250,7 +250,7 @@ db.backup_to("/backups/shop-{time.now().format("YYYY-MM-DD")}.db")?
 
 ## Pools: many processes, one database
 
-A BinX program often has thousands of processes. `sqlite.pool(path, size)` gives a connection they can all share: each call borrows one of up to `size` real connections and gives it back when done. Many processes can read at once; writes take turns (each waits up to `busy_timeout`).
+A BinX program often has thousands of processes. `sqlite.pool(path, size)` gives a connection they can all share: each call borrows one of up to `size` real connections and gives it back when done. The first is opened at once, the others when they're needed, and a slow opening (a locked file) keeps nobody waiting who could have a free one. Many processes can read at once; writes take turns (each waits up to `busy_timeout`).
 
 ```binx
 let db = sqlite.pool("shop.db", 8)?

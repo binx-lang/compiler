@@ -145,13 +145,29 @@ type Config {
   "shop.db", "/var/lib/shop/shop.db?mode=ro", ":memory:", or a URI
   ("file:shop.db?mode=ro", read by SQLite itself), then settings after `?`.
 */
+// Does `path`, written as `file:...`, name no file?
+private fn gone_at_once(path: String) -> Bool {
+  if not path.starts_with("file:") {
+    return false
+  }
+  match parse_path(path) {
+    ok(c) -> c.memory
+    err(_) -> true
+  }
+}
+
 private fn parse_path(path: String) -> Config! {
   var cfg = Config(path, 6, false, 5_000, 30_000, true, "wal", "normal", 0)
-  if path == "" {
+  no_zero_byte("the database's path", path)?
+
+  // Without a name, SQLite makes a database that is gone when it's closed: an environment
+  // variable that isn't set would lose everything without a word.
+  let uri = path.starts_with("file:")
+  let named = (uri ? path.slice(5, path.len()).split("#")[0] : path).split("?")[0]
+  if named == "" or uri and (named == "//" or named == "//localhost") {
     return Invalid("sqlite: no database path (use \":memory:\" for one in memory)")
   }
-  no_zero_byte("the database's path", path)?
-  if path.starts_with("file:") {
+  if uri {
     cfg.flags = 6 | 64
     // (A folder may be called `mode=rose`.)
     let asked = (path.split("#")[0] + "?").split("?")[1].split("&")
@@ -450,7 +466,7 @@ type Conn {
       }
       Direct(h) -> {
         no_zero_byte("the backup's path", path)?
-        if path == "" or path == ":memory:" {
+        if path == "" or path == ":memory:" or gone_at_once(path) {
           // SQLite takes both for a database that's gone as it's closed.
           return Invalid("sqlite: a backup needs the path of a file, got \"{path}\"")
         }
@@ -1443,10 +1459,15 @@ fn pool(path: String, size: Int) -> Conn! {
   Conn(Pooled(box), cfg, -1, none)
 }
 
+// What the pool answers to who leaves while one more is being opened.
+let OPENING = "opening"
+
 enum Ask {
   Take(reply: Channel[Conn!], who: Process, ticket: Int)
   // Whoever took that ticket has waited long enough.
   Leave(ticket: Int)
+  // One more connection, or why there's none.
+  Opened(got: Int!)
   Give(id: Int, healthy: Bool)
   Lost(id: Int)
   Shut
@@ -1466,7 +1487,9 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
   var handles: Map[Int, Int] = {}
   var guards: Map[Int, Process] = {}
   var waiting: Map[Int, Waiter] = {}
+  // All of them, with those that are being opened.
   var count = 1
+  var opening = 0
   var serial = 0
   var closed = false
 
@@ -1486,7 +1509,32 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
         for id, w in waiting {
           if w.ticket == ticket {
             waiting.remove(id)
-            w.reply.send(Unavailable("sqlite: no connection of the pool was free in time"))
+            w.reply.send(Unavailable(opening > 0 ? OPENING : "sqlite: no connection of the pool was free in time"))
+          }
+        }
+      }
+
+      Opened(got) -> {
+        opening -= 1
+        match got {
+          ok(h) -> {
+            let conn = Conn(Direct(h), cfg, -1, none)
+            if closed {
+              conn.close()
+              count -= 1
+            } else {
+              serial += 1
+              idle[serial] = conn
+            }
+          }
+          err(e) -> {
+            count -= 1
+            // Each one that fails is the answer of one who waits: the oldest.
+            for id, w in waiting {
+              waiting.remove(id)
+              w.reply.send(e)
+              break
+            }
           }
         }
       }
@@ -1542,7 +1590,7 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
 
     // Closed, and every connection is back: who asks from now on finds the
     // box closed (borrow), and who asked before gets an answer above.
-    if closed and lent.len() == 0 {
+    if closed and lent.len() == 0 and opening == 0 {
       box.close()
     }
 
@@ -1559,19 +1607,6 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
         let oldest = idle.keys()[0]
         conn = idle[oldest]
         idle.remove(oldest)
-      } else if count < size {
-        match one_more(cfg) {
-          ok(h) -> {
-            bx_sqlite_pools(h)
-            conn = Conn(Direct(h), cfg, -1, none)
-            count += 1
-          }
-          err(e) -> {
-            waiting.remove(wid)
-            w.reply.send(e)
-            continue
-          }
-        }
       }
 
       match conn {
@@ -1596,12 +1631,30 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
         }
       }
     }
+
+    // One more for each who still waits, as far as the pool goes.
+    while opening < waiting.len() and count < size {
+      opening += 1
+      count += 1
+      spawn one_more(cfg, box)
+    }
   }
+}
+
+// In a process of its own: a database that somebody has locked can take `busy_timeout` to
+// open, and the pool goes on meanwhile.
+private fn one_more(cfg: Config, box: Channel[Ask]) {
+  let got: Int! = connect_again(cfg)
+  match got {
+    ok(h) -> bx_sqlite_pools(h)
+    err(_) -> {}
+  }
+  box.send(Opened(got))
 }
 
 // The file was there when the pool was opened. Who asks for one row would take NotFound for
 // "there's no such row".
-private fn one_more(cfg: Config) -> Int! {
+private fn connect_again(cfg: Config) -> Int! {
   connect(cfg) catch NotFound(e) {
     return Unavailable(e.message, e.fields)
   }
@@ -1634,7 +1687,7 @@ private fn borrow(box: Channel[Ask], cfg: Config) -> Conn! {
   let late: Conn! = reply.receive() ?? Unavailable("sqlite: the pool is closed")
   match late {
     ok(c) -> c
-    err(_) -> Unavailable("sqlite: every connection of the pool was in use for {ms} ms (pool_timeout). In a transaction, use `tx`: `db` asks for another connection", {"timeout": "yes"})
+    err(e) -> e.message == OPENING ? Unavailable("sqlite: the pool had no free connection, and one more wasn't open within {ms} ms: is the database locked?", {"timeout": "yes"}) : Unavailable("sqlite: every connection of the pool was in use for {ms} ms (pool_timeout). In a transaction, use `tx`: `db` asks for another connection", {"timeout": "yes"})
   }
 }
 
