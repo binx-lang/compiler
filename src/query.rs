@@ -1109,16 +1109,23 @@ impl<'a> Parser<'a> {
 
     /// `orders o join customers c on ...`, into the scope.
     fn tables(&mut self) -> Option<()> {
+        let all = self.scopes.last()?.rels.len();
         loop {
-            self.joined()?;
+            // A comma binds less than `join`, but in SQLite it's a join as the others: what
+            // comes before it is on the left side of a `right join` too.
+            let first = match self.dialect {
+                Dialect::Sqlite => all,
+                _ => self.scopes.last()?.rels.len(),
+            };
+            self.joined(first)?;
             if !self.op(",") {
                 return Some(());
             }
         }
     }
 
-    fn joined(&mut self) -> Option<()> {
-        let first = self.scopes.last()?.rels.len();
+    /// `first`: where the left side of its joins begins.
+    fn joined(&mut self, first: usize) -> Option<()> {
         self.table()?;
         loop {
             let natural = self.eat("natural");
@@ -2706,6 +2713,30 @@ mod tests {
                 ("select a.name from a join b on a.id = b.a_id right join c on c.id = b.id where b.id is not null", "!"),
                 ("select a.name from a join b on a.id = b.a_id right join c on c.id = b.id", "?"),
                 ("select b.name from a left join b on a.id = b.a_id right join c on c.id = a.id where a.id > 0", "?"),
+            ] {
+                assert_eq!(nulls(sql, d), want, "{d:?}: {sql}");
+            }
+        }
+        // A comma is a join as the others in SQLite; elsewhere it binds less than they do.
+        for d in [Dialect::Postgres, Dialect::Sqlite, Dialect::MySql] {
+            let a = if d == Dialect::Sqlite { "?" } else { "!" };
+            for (sql, want) in [
+                (
+                    "select a.name, c.name from a, b right join c on c.id = b.id",
+                    format!("{a}!"),
+                ),
+                (
+                    "select a.name, b.name from b right join c on c.id = b.id, a",
+                    "!?".into(),
+                ),
+                (
+                    "select a.name from (a, b) right join c on c.id = b.id",
+                    "?".into(),
+                ),
+                (
+                    "select a.name from a, (b right join c on c.id = b.id)",
+                    "!".into(),
+                ),
             ] {
                 assert_eq!(nulls(sql, d), want, "{d:?}: {sql}");
             }

@@ -376,17 +376,29 @@ type Conn {
       }
       Direct(h) -> {
         no_zero_byte("the SQL", sql)?
-        let until = bx_sqlite_until(self.cfg.timeout)
-        var turn = Turn(patience(self.cfg.busy_timeout, self.cfg.timeout))
+        let limit = self.cfg.timeout
+        let began = time.now_ms()
+        let until = bx_sqlite_until(limit)
+        var turn = Turn(patience(self.cfg.busy_timeout, limit))
+        // Where the statement that waits begins.
+        var at = 0
         var rc = bx_sqlite_exec(h, sql, 0, self.cfg.tx, until)
         while rc > 0 and rc & WAIT != 0 {
+          if rc >> 32 != at {
+            // Each one may wait as long: what the others took isn't waiting. (`timeout` is for
+            // all of them.)
+            at = rc >> 32
+            let left = limit - (time.now_ms() - began)
+            turn = Turn(patience(self.cfg.busy_timeout, limit == 0 ? 0 : left > 1 ? left : 1))
+          }
           if rc & AFTER_YOU != 0 {
             time.sleep(1)
           } else {
             turn.wait()
           }
           if turn.over {
-            locked(h, rc, turn.limit, self.cfg.timeout)?
+            let all = limit > 0 and time.now_ms() - began >= limit
+            locked(h, rc, all ? limit : turn.limit, limit)?
           }
           rc = bx_sqlite_exec(h, sql, rc >> 32, self.cfg.tx, until)
         }

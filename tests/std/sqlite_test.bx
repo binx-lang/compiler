@@ -515,3 +515,46 @@ fn test_a_backup_that_would_be_gone() -> ! {
   assert(fs.exists("{dir}/kept.db"))
   db.close()
 }
+
+// Has the lock for 100 of every 105 ms.
+private fn nearly_always_locks(path: String, ready: Channel[Bool]) {
+  let db = sqlite.open(path) catch e {
+    panic(e.message)
+  }
+  while true {
+    db.transaction_with("immediate", fn(tx) -> ! {
+      tx.run("insert into t values (0)")
+      ready.send(true)
+      time.sleep(100)
+    }) catch e {
+      panic(e.message)
+    }
+    time.sleep(5)
+  }
+}
+
+// From the first lock that a migration met, all the time it took counted as waiting: with many
+// statements, a later lock made it fail at once, half done.
+fn test_each_statement_waits_for_a_lock_of_its_own() -> ! {
+  let path = "{fs.temp_dir()}/long.db?journal_mode=delete"
+  let db = sqlite.open("{path}&busy_timeout=400")
+  db.run("create table t (n integer)")
+  let ready: Channel[Bool] = channel()
+  let other = spawn nearly_always_locks(path, ready)
+  let _ = ready.receive()
+  db.run("insert into t values (1);".repeat(1_000))
+  let n: Int = db.one("select count(*) from t where n = 1")
+  assert_eq(n, 1_000)
+
+  // `timeout` is for all of them.
+  let hurried = sqlite.open("{path}&busy_timeout=500&timeout=250")
+  let began = time.now_ms()
+  match hurried.run("insert into t values (2);".repeat(3_000)) {
+    ok(_) -> panic("3,000 in 250 ms")
+    err(e) -> assert(e.message.starts_with("sqlite: the statement took longer than 250 ms"), e.message)
+  }
+  assert(time.now_ms() - began < 1_500)
+  other.stop()
+  hurried.close()
+  db.close()
+}
