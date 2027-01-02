@@ -671,6 +671,9 @@ fn waits_longer_than_a_viewer_that_never_reads() {
         let _first = door.accept().unwrap();
         loop {
             let (mut next, _) = door.accept().unwrap();
+            // The question is read first, as a program does: on Linux, closing with
+            // something unread is a broken connection to the one who asks.
+            let _ = next.read(&mut [0; 64]);
             let _ = next.write_all(&says);
         }
     });
