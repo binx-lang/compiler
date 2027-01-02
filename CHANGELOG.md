@@ -10,7 +10,7 @@ Two packages can have the same name, small versions install themselves, and more
 
 - **Packages**: a package you install could turn off some of BinX's checks without asking you, through a mark. Now it needs your yes in `binx.json`. And `binx.lock` covers every file of a package.
 - **SQLite**: `delete ... where price * qty is not {total}`, with a `Decimal`, took every row, and so did a few other ways to write such a calculation. A failed transaction could stay open, and what was saved after it was lost.
-- **Wrong numbers without a message**: a loop in an arm of a `match` could use another variable of the same name.
+- **Wrong answers without a message**: `roles.filter(can_delete)` could keep everybody, when `can_delete` is one `match` and the program also calls it with a case written in the code, `can_delete(Admin)`. `map` and `sort_by` too. And a loop in an arm of a `match` could use another variable of the same name.
 - **Servers**: a full one didn't hear that it should stop, and closing a WebSocket at an unlucky moment could end the program.
 
 And what's new:
@@ -35,6 +35,7 @@ Your programs build as they are, except where one relied on something that was w
 
 #### The language
 
+- **A function that is one `match`, given to `filter`, `map` or `sort_by`**, runs the arm of each item. When the program also called it with a case written in the code (`name(Green)`), the arms of the other cases were gone from the loop: wrong answers, or a memory error.
 - **A loop in an arm of a `match` uses the arm's own name.** When the function had a `let` with the same name further up, and the `match` stood inside a calculation or an argument, the loop used that one: wrong numbers, without a message.
 - **Every read in a list is checked again** in a loop that goes through a file or a message by fixed steps (`while at + 20 <= b.len()`). That loop proves where it is in `b`; another list read at the same place lost its check too, and could give what lies behind it in memory.
 - **A loop inside `for f in Self.fields`** ran the last field's code for every field: wrong sums, and lists read as lists of another kind. A name given again to something else inside that loop is now a mistake that the compiler names ([docs](docs/attributes.md)).

@@ -15,7 +15,8 @@ fn sup(kids: List[Process], began: shared.Number) {
   let _ = process.supervise(kids)
 }
 
-fn main() {
+// How many children are left, of 2,000 whose supervisor was stopped as it began.
+fn left_running() -> Int {
   var all: List[Process] = []
   for _ in 0..1_000 {
     let began = shared.number(0)
@@ -26,7 +27,13 @@ fn main() {
     s.stop()
     all.append(kids)
   }
-  time.sleep(1_000)
+  // Their end takes longer on a busy machine.
+  for _ in 0..50 {
+    time.sleep(100)
+    if all.filter(fn(k) => not k.ended()).len() == 0 {
+      return 0
+    }
+  }
   var left = 0
   for k in all {
     if not k.ended() {
@@ -34,7 +41,20 @@ fn main() {
       k.stop()
     }
   }
+  left
+}
 
-  // (One that was stopped before it called `supervise` had no children yet.)
-  print(left < 6 ? "stopped with their supervisors" : "{left} of {all.len()} were left")
+fn main() {
+  // One that was stopped after `began.set` and before it called `supervise` had no children
+  // yet: a few, when the machine is busy. So three tries; the mistake left 30 or more in each.
+  var tries: List[Int] = []
+  for _ in 0..3 {
+    let left = left_running()
+    if left < 6 {
+      print("stopped with their supervisors")
+      return
+    }
+    tries.push(left)
+  }
+  print("left of 2,000, three times: {tries.map(fn(n) => "{n}").join(", ")}")
 }

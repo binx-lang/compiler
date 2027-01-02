@@ -10,6 +10,7 @@ use std::fs;
 /// BinX's own, calls them. Not for programs, so no page explains them.
 const INSIDE: &[&str] = &[
     "crypto.Phc",
+    "sqlite.OPENING",
     "crypto.Jwk",
     "env.settings_json",
     "fs.create_like",

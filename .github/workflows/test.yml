@@ -1,5 +1,5 @@
 # Every push and pull request runs BinX's whole test suite on both systems
-# it supports, measuring which lines of the compiler and of its C runtime
+# it supports, divided over four machines each (ci/part.py), measuring which lines of the compiler and of its C runtime
 # the tests run. A pull request can be merged only when both pass and
 # coverage hasn't dropped below ci/coverage-floor,
 # ci/coverage-floor-runtime and ci/coverage-floor-std (see CONTRIBUTING.md).
@@ -17,9 +17,13 @@ concurrency:
 
 jobs:
   macos:
-    name: macOS (Apple Silicon)
+    name: macOS (Apple Silicon), part ${{ matrix.part }}
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     # What this machine is known not to have, so the tests that need it are left out. Any
     # other test that can't run is a failure (tests/skip/mod.rs).
     env:
@@ -35,21 +39,22 @@ jobs:
       # The sanitizer tests use Homebrew's LLVM: Xcode 16's ThreadSanitizer
       # reports a race no other sanitizer build finds (docs/testing.md).
       - run: brew install llvm && echo "BINX_TEST_SANITIZE_CC=$(brew --prefix llvm)/bin/clang" >> "$GITHUB_ENV"
-      - run: ci/coverage.sh target/coverage/macos.lcov
-      # The C runtime, measured in every program the tests ran: it must not
-      # drop below ci/coverage-floor-runtime either.
-      - run: ci/coverage-check.py --runtime target/coverage/runtime-macos.lcov
+      - run: BINX_PART=${{ matrix.part }}/4 ci/coverage.sh target/coverage/macos-${{ matrix.part }}.lcov
       - uses: actions/upload-artifact@v7
         with:
-          name: coverage-macos
+          name: coverage-macos-${{ matrix.part }}
           path: |
-            target/coverage/macos.lcov
-            target/coverage/runtime-macos.lcov
+            target/coverage/macos-${{ matrix.part }}.lcov
+            target/coverage/runtime-macos-${{ matrix.part }}.lcov
 
   linux:
-    name: Linux (ARM64)
+    name: Linux (ARM64), part ${{ matrix.part }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     # What this machine is known not to have, so the tests that need it are left out. Any
     # other test that can't run is a failure (tests/skip/mod.rs).
     env:
@@ -64,16 +69,20 @@ jobs:
       # ThreadSanitizer (tests/sanitize.rs) can't map its memory with Ubuntu
       # 24.04's default address randomization.
       - run: sudo sysctl vm.mmap_rnd_bits=28
-      - run: ulimit -n "$(ulimit -Hn)" && ci/coverage.sh target/coverage/linux.lcov
+      - run: ulimit -n "$(ulimit -Hn)" && BINX_PART=${{ matrix.part }}/4 ci/coverage.sh target/coverage/linux-${{ matrix.part }}.lcov
       - uses: actions/upload-artifact@v7
         with:
-          name: coverage-linux
-          path: target/coverage/linux.lcov
+          name: coverage-linux-${{ matrix.part }}
+          path: target/coverage/linux-${{ matrix.part }}.lcov
 
   linux-x86:
-    name: Linux (x86-64)
+    name: Linux (x86-64), part ${{ matrix.part }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     # What this machine is known not to have, so the tests that need it are left out. Any
     # other test that can't run is a failure (tests/skip/mod.rs).
     env:
@@ -87,24 +96,31 @@ jobs:
       # ThreadSanitizer (tests/sanitize.rs) can't map its memory with Ubuntu
       # 24.04's default address randomization.
       - run: sudo sysctl vm.mmap_rnd_bits=28
-      - run: ulimit -n "$(ulimit -Hn)" && ci/coverage.sh target/coverage/linux-x86.lcov
+      - run: ulimit -n "$(ulimit -Hn)" && BINX_PART=${{ matrix.part }}/4 ci/coverage.sh target/coverage/linux-x86-${{ matrix.part }}.lcov
       - uses: actions/upload-artifact@v7
         with:
-          name: coverage-linux-x86
-          path: target/coverage/linux-x86.lcov
+          name: coverage-linux-x86-${{ matrix.part }}
+          path: target/coverage/linux-x86-${{ matrix.part }}.lcov
 
   # The lines of the standard library (std/*.bx) that the tests run.
   std:
-    name: Standard library's coverage
+    name: Standard library's coverage, part ${{ matrix.part }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: sudo apt-get update && sudo apt-get install -y clang
       - run: sudo sysctl vm.mmap_rnd_bits=28
-      - run: ulimit -n "$(ulimit -Hn)" && ci/std-coverage.sh target/std-coverage/linux.lcov
-      - run: ci/coverage-check.py --std target/std-coverage/linux.lcov
+      - run: ulimit -n "$(ulimit -Hn)" && BINX_PART=${{ matrix.part }}/4 ci/std-coverage.sh target/std-coverage/std-${{ matrix.part }}.lcov
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage-std-${{ matrix.part }}
+          path: target/std-coverage/std-${{ matrix.part }}.lcov
 
   # The website's playground runs the compiler as WebAssembly, built from
   # the same source files: it must build, run a program and complete code.
@@ -125,9 +141,9 @@ jobs:
 
   coverage:
     name: Coverage
-    needs: [macos, linux, linux-x86]
+    needs: [macos, linux, linux-x86, std]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -135,4 +151,9 @@ jobs:
           pattern: coverage-*
           merge-multiple: true
           path: lcov
-      - run: ci/coverage-check.py lcov/macos.lcov lcov/linux.lcov lcov/linux-x86.lcov
+      # A line counts when any part ran it. All of them must be here.
+      - run: test "$(ls lcov/*.lcov | wc -l)" -eq 20
+      - run: ci/coverage-check.py lcov/macos-*.lcov lcov/linux-*.lcov
+      # The C runtime, in every program that the tests built and ran on macOS.
+      - run: ci/coverage-check.py --runtime lcov/runtime-macos-*.lcov
+      - run: ci/coverage-check.py --std lcov/std-*.lcov

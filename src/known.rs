@@ -42,27 +42,29 @@ pub fn cases(prog: &mut Program, chk: &Checked) {
         prog,
     };
     let held = follow.all(main);
-    let mut gone: HashMap<usize, Vec<bool>> = HashMap::new();
-    for (i, held) in held.iter().enumerate() {
+    // Each function by itself: `colors.map(name)` has a copy of `name` in its loop, with the
+    // same ids, where any color can come.
+    for (func, held) in prog.funcs.iter_mut().zip(held) {
         let Some(held) = held else { continue };
-        each_expr(&prog.funcs[i].body, &mut |e| {
-            if let Some(dead) = dead_arms(chk, held, e) {
+        let mut gone: HashMap<usize, Vec<bool>> = HashMap::new();
+        each_expr(&func.body, &mut |e| {
+            if let Some(dead) = dead_arms(chk, &held, e) {
                 gone.insert(e.id, dead);
             }
         });
-    }
-    if gone.is_empty() {
-        return;
-    }
-    each_expr_mut(prog, &mut |e| {
-        if let (Some(dead), ExprKind::Match { arms, .. }) = (gone.get(&e.id), &mut e.kind) {
-            let mut i = 0;
-            arms.retain(|_| {
-                i += 1;
-                !dead[i - 1]
-            });
+        if gone.is_empty() {
+            continue;
         }
-    });
+        each_expr_in_mut(&mut func.body, &mut |e| {
+            if let (Some(dead), ExprKind::Match { arms, .. }) = (gone.get(&e.id), &mut e.kind) {
+                let mut i = 0;
+                arms.retain(|_| {
+                    i += 1;
+                    !dead[i - 1]
+                });
+            }
+        });
+    }
 }
 
 /// What a function's parameters can hold, by name. One that isn't here can
