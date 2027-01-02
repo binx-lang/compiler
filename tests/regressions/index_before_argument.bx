@@ -1,0 +1,50 @@
+// `g[xs[k]].push(f())`: the index comes first, also when it stops the program. f() ran
+// before it, with all that it does, and a failure of f() hid the mistake.
+import process
+
+fn say(n: Int) -> Int {
+  print("say {n}")
+  n
+}
+
+fn fails() -> Int! {
+  print("fails")
+  Unavailable("away")
+}
+
+fn with(which: Int, k: Int) -> ! {
+  let xs = [0, 1]
+  var g = [[1], [2]]
+  match which {
+    0 -> g[xs[k]].push(say(0))
+    1 -> g[xs[k]].insert(say(0), 1)
+    2 -> g[xs[k]] = [say(0)]
+    3 -> g[xs[k]][0] = say(0)
+    4 -> g[xs[k]].append([say(0)])
+    5 -> g[1 / (k - 2)].push(say(0))
+    6 -> g[k * 4_611_686_018_427_387_904].push(say(0))
+    7 -> {
+      let _ = g[xs[k]].remove_at(say(0))
+    }
+    8 -> g[xs[k]].push(fails()?)
+    _ -> g[k - 2].push(say(3))
+  }
+  print("end {g[0].len()}")
+}
+
+fn shown(which: Int, k: Int) {
+  with(which, k) catch e {
+    print("a failure: {e.message}")
+  }
+}
+
+fn main() {
+  for which in 0..10 {
+    match (spawn shown(which, 2)).wait() {
+      Crashed(why) -> print("{which} stopped: {why}")
+      _ -> print("{which} finished")
+    }
+  }
+  shown(0, 1)
+  shown(8, 1)
+}

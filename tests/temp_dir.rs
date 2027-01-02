@@ -324,3 +324,64 @@ fn main() -> ! {
     assert_eq!(text(&o), "true\n");
     all_gone(&d);
 }
+
+/// One folder in it that can't be written kept everything there, other people's secrets too; and
+/// a tool that was still writing when the program was killed kept the rest.
+#[test]
+fn nothing_keeps_it() {
+    let d = temp("stays");
+    let o = build(
+        &d,
+        "",
+        r#"import fs
+
+fn main() -> ! {
+  let d = fs.temp_dir()
+  fs.make_dir("{d}/a-readonly")
+  fs.write("{d}/a-readonly/x", "x")
+  fs.set_permissions("{d}/a-readonly", "555")
+  for i in 0..100 {
+    fs.write("{d}/secret{i}", "secret")
+  }
+  print(fs.list(d).len())
+}
+"#,
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    assert_eq!(text(&app(&d).output().unwrap()), "101\n");
+    all_gone(&d);
+
+    let o = build(
+        &d,
+        "",
+        r#"import command
+import fs
+
+fn main() -> ! {
+  let d = fs.temp_dir()
+  print("ready")
+  let _ = command.new("sh").args(["-c", "i=0; while [ $i -lt 3000 ]; do echo secret > $0/piece$i; i=$((i+1)); done 2>/dev/null", d]).run()?
+}
+"#,
+    );
+    assert!(o.status.success(), "{}", text(&o));
+    for signal in ["-KILL", "-TERM"] {
+        let mut c = app(&d)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0; 6];
+        std::io::Read::read_exact(c.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let pid = c.id().to_string();
+        assert!(Command::new("kill")
+            .args([signal, &pid])
+            .status()
+            .unwrap()
+            .success());
+        let _ = c.wait();
+    }
+    // (The tool writes for a second or so more.)
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    all_gone(&d);
+}

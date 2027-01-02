@@ -1,0 +1,23 @@
+// Zeros at the end take no room: such a text was `none`, though a Decimal holds its value.
+// And "-0" isn't the key 0 of a Map.
+import json
+
+fn main() {
+  let zeros = "0".repeat(40)
+  for t in ["1.{zeros}", "-12.50{zeros}", "1.500e-37", "0e-50", "0.{zeros}", "1.{zeros}1", "1.{zeros}e2", "1{zeros}", "1.5e-38"] {
+    match t.to_decimal() {
+      some(d) -> print("{d == 1.0} {d.places()} {d.round(3)}")
+      none -> print("none")
+    }
+  }
+  let twice: Map[Int, String]? = json.decode('{"0": "a", "-0": "b"}')
+  show(twice ?? {7: "refused"})
+  let fine: Map[Int, String]? = json.decode('{"0": "a", "-1": "b"}')
+  show(fine ?? {7: "refused"})
+}
+
+fn show(m: Map[Int, String]) {
+  for k, v in m {
+    print("{k} {v}")
+  }
+}

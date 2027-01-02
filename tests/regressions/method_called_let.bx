@@ -1,0 +1,34 @@
+// A method, or a function of a type, can be called `let` or `default`. They were taken for
+// a constant: called without what they were given, once, and that answer given for ever.
+
+type Row {
+  n: Int = 1
+
+  fn let(n: Int) -> List[Int] {
+    [n, n + 1]
+  }
+
+  fn default(self, by: Int) -> List[Int] {
+    [self.n * by]
+  }
+}
+
+type Ticket {
+  n: Int
+
+  fn let(self) -> Int {
+    print("counted")
+    5
+  }
+}
+
+let FIRST = [7, 8]
+
+fn main() {
+  let a = Row.let(10)
+  let b = Row.let(20)
+  print("{a[0]} {a[1]} {b[0]} {b[1]}")
+  print("{Row(3).default(2)[0]} {Row().default(5)[0]}")
+  print(Ticket(1).let() + Ticket(2).let())
+  print(FIRST[1])
+}

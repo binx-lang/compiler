@@ -1,0 +1,44 @@
+// `Self.rate ?? 0.2` of a mark's `Decimal?` was a Float: three times 0.1 made
+// 0.30000000000000004, and nothing said so. A `Float?` given as 3 was an Int.
+#[Mark]
+type Price {
+  rate: Decimal? = none
+  share: Float? = none
+  label: String? = none
+}
+
+extend #[Price] {
+  fn direct() -> String {
+    let r = Self.rate ?? 0.2
+    "{r + r + r}"
+  }
+
+  fn or_mine(mine: Decimal) -> String {
+    let r = Self.rate ?? mine * 2
+    "{r + r + r}"
+  }
+
+  fn quarter() -> Float {
+    let s = Self.share ?? 1.0
+    s / 4.0
+  }
+
+  fn named() -> String {
+    Self.label ?? "no label"
+  }
+}
+
+#[Price(rate: 0.1, share: 3, label: "ticket")]
+type Ticket {
+  id: Int
+}
+
+#[Price]
+type Plain {
+  id: Int
+}
+
+fn main() {
+  print("{Ticket.direct()} {Ticket.or_mine(0.1)} {Ticket.quarter()} {Ticket.named()}")
+  print("{Plain.direct()} {Plain.or_mine(0.1)} {Plain.quarter()} {Plain.named()}")
+}

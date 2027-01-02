@@ -31,6 +31,121 @@ int bx_sandbox_on(void);
 int bx_sim_on(void);         // sched.c
 void bx_net_close(int64_t h); // runtime.c
 
+// ---------------------------------------------------------------- files that a database has open
+//
+// SQLite's locks belong to the whole program, and the system drops all of a file's
+// locks as soon as the program closes ANY descriptor of it (POSIX, fcntl). So a copy of
+// the folder with the database in it, made while a transaction is open, would let
+// another program write in the middle of that one, and a row told as saved would be lost.
+//
+// SQLite says here which files it has open (sqlite.c). A descriptor of such a file isn't
+// closed but kept, until SQLite has closed the last of its own, and the next one to read
+// (or write) the file gets it: there are never more than do so at one time.
+typedef struct Held {
+    dev_t dev;
+    ino_t ino;
+    int used; // by SQLite
+    int *spare;
+    int n, cap;
+    struct Held *next;
+} Held;
+static Held *held;
+static bx_lock_t held_lock = BX_LOCK_INIT;
+static atomic_int databases; // one was opened, ever
+
+static Held **held_at(const struct stat *st) {
+    Held **h = &held;
+    while (*h && ((*h)->dev != st->st_dev || (*h)->ino != st->st_ino)) h = &(*h)->next;
+    return h;
+}
+
+// SQLite's own `open` and `close`.
+int bx_fs_db_open(const char *path, int flags, int mode);
+int bx_fs_db_open(const char *path, int flags, int mode) {
+    atomic_store(&databases, 1);
+    int fd = open(path, flags, mode);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0) return fd;
+    int why = errno;
+    bx_lock(&held_lock);
+    Held **at = held_at(&st);
+    if (!*at) {
+        *at = calloc(1, sizeof(Held));
+        if (!*at) bx_fatal("out of memory");
+        (*at)->dev = st.st_dev;
+        (*at)->ino = st.st_ino;
+    }
+    (*at)->used++;
+    bx_unlock(&held_lock);
+    errno = why;
+    return fd;
+}
+
+int bx_fs_db_close(int fd);
+int bx_fs_db_close(int fd) {
+    struct stat st;
+    int known = fstat(fd, &st) == 0;
+    bx_lock(&held_lock);
+    Held **at = known ? held_at(&st) : NULL, *h = at ? *at : NULL;
+    if (h && --h->used == 0) {
+        *at = h->next;
+        for (int i = 0; i < h->n; i++) close(h->spare[i]);
+        free(h->spare);
+        free(h);
+    }
+    int r = close(fd), why = errno;
+    bx_unlock(&held_lock);
+    errno = why;
+    return r;
+}
+
+// `close`, for a file that may be a database's.
+static int close_file(int fd) {
+    struct stat st;
+    if (!atomic_load(&databases) || fstat(fd, &st) != 0) return close(fd);
+    bx_lock(&held_lock);
+    Held *h = *held_at(&st);
+    int r = 0, why = 0;
+    if (!h) {
+        r = close(fd); // in here: SQLite can't have opened it meanwhile, and locked it
+        why = errno;
+    } else {
+        if (h->n == h->cap) {
+            h->cap = h->cap ? h->cap * 2 : 4;
+            h->spare = realloc(h->spare, (size_t)h->cap * sizeof(int));
+            if (!h->spare) bx_fatal("out of memory");
+        }
+        h->spare[h->n++] = fd;
+    }
+    bx_unlock(&held_lock);
+    errno = why;
+    return r;
+}
+
+// `open`: one that was kept, if there is one for the same work.
+static int open_file(const char *path, int flags, int perms) {
+    struct stat st;
+    int how = flags & O_ACCMODE;
+    if (atomic_load(&databases) && stat(path, &st) == 0 && access(path, how == O_RDONLY ? R_OK : W_OK) == 0) {
+        int fd = -1;
+        bx_lock(&held_lock);
+        Held *h = *held_at(&st);
+        for (int i = 0; h && i < h->n && fd < 0; i++)
+            if ((fcntl(h->spare[i], F_GETFL) & O_ACCMODE) == how) {
+                fd = h->spare[i];
+                h->spare[i] = h->spare[--h->n];
+            }
+        bx_unlock(&held_lock);
+        if (fd >= 0 && lseek(fd, 0, SEEK_SET) == 0 && (how == O_RDONLY || fcntl(fd, F_SETFL, flags & O_APPEND) == 0) &&
+            (!(flags & O_TRUNC) || ftruncate(fd, 0) == 0))
+            return fd;
+        if (fd >= 0) close_file(fd);
+    }
+    return open(path, flags, perms);
+}
+
+static int open_to_read(const char *path, int flags) { return open_file(path, flags, 0); }
+
 static const char *reason(int e) {
     // Refused by binx.json's sandbox (Linux says EACCES, macOS EPERM).
     if ((e == EACCES || e == EPERM) && bx_sandbox_on())
@@ -336,7 +451,10 @@ static void gz_align(Gz *z) {
     z->nbits -= drop;
 }
 
-static int huff_build(Huff *h, const uint8_t *len, int n) {
+// A table with codes left over is damaged, as for every other reader of deflate. `lone` 1:
+// except one code of one bit (a text with one distance has it); 2: the fixed distances,
+// whose last two codes stand for nothing.
+static int huff_build(Huff *h, const uint8_t *len, int n, int lone) {
     memset(h->count, 0, sizeof h->count);
     for (int s = 0; s < n; s++) h->count[len[s]]++;
     memset(h->fast, 0, sizeof h->fast);
@@ -347,6 +465,7 @@ static int huff_build(Huff *h, const uint8_t *len, int n) {
         left -= h->count[l];
         if (left < 0) return -1; // over-subscribed
     }
+    if (left > 0 && lone != 2 && !(lone && h->count[1] == 1 && h->count[0] == n - 1)) return -1;
     uint16_t offs[16];
     offs[1] = 0;
     for (int l = 1; l < 15; l++) offs[l + 1] = (uint16_t)(offs[l] + h->count[l]);
@@ -410,9 +529,9 @@ static int gz_tables(Gz *z, int dynamic) {
         for (; s < 256; s++) lens[s] = 9;
         for (; s < 280; s++) lens[s] = 7;
         for (; s < 288; s++) lens[s] = 8;
-        if (huff_build(&z->lit, lens, 288)) return -1;
+        if (huff_build(&z->lit, lens, 288, 0)) return -1;
         for (s = 0; s < 30; s++) lens[s] = 5;
-        return huff_build(&z->dist, lens, 30);
+        return huff_build(&z->dist, lens, 30, 2);
     }
     int nlen = (int)gz_bits(z, 5) + 257, ndist = (int)gz_bits(z, 5) + 1, ncode = (int)gz_bits(z, 4) + 4;
     if (nlen > 286 || ndist > 30) return -1;
@@ -420,7 +539,7 @@ static int gz_tables(Gz *z, int dynamic) {
     uint8_t cl[19] = {0};
     for (int i = 0; i < ncode; i++) cl[ORDER[i]] = (uint8_t)gz_bits(z, 3);
     Huff lc;
-    if (huff_build(&lc, cl, 19)) return -1;
+    if (huff_build(&lc, cl, 19, 0)) return -1;
     int i = 0;
     while (i < nlen + ndist) {
         int sym = huff_decode(z, &lc);
@@ -443,8 +562,8 @@ static int gz_tables(Gz *z, int dynamic) {
         while (rep--) lens[i++] = (uint8_t)val;
     }
     if (lens[256] == 0) return -1; // no end-of-block code
-    if (huff_build(&z->lit, lens, nlen)) return -1;
-    return huff_build(&z->dist, lens + nlen, ndist);
+    if (huff_build(&z->lit, lens, nlen, 1)) return -1;
+    return huff_build(&z->dist, lens + nlen, ndist, 1);
 }
 
 // A byte at a byte boundary: whole bytes left in the bit buffer first
@@ -468,11 +587,13 @@ static int gz_member(Gz *z) {
     int c2 = hdr_byte(z);
     if (c != 0x1f || c2 != 0x8b || hdr_byte(z) != 8) return -1;
     int flags = hdr_byte(z);
+    // (The rest of the flags are reserved, for what can't be read here: RFC 1952, 2.3.1.2.)
+    if (flags < 0 || flags & 0xe0) return -1;
     for (int i = 0; i < 6; i++) hdr_byte(z); // time, extra flags, OS
     if (flags & 4) {
-        int xlen = hdr_byte(z);
-        xlen |= hdr_byte(z) << 8;
-        while (xlen-- > 0) hdr_byte(z);
+        int low = hdr_byte(z), high = hdr_byte(z);
+        // (Cut here, there's nothing to unpack either: that's said as such.)
+        for (int left = high < 0 ? 0 : low | high << 8; left > 0; left--) hdr_byte(z);
     }
     if (flags & 8)
         while ((c = hdr_byte(z)) > 0) {}
@@ -884,6 +1005,7 @@ typedef struct {
     BxStr *block;
     size_t block_cap;
     uint64_t block_owner; // serial of the process the block was read for
+    const BxProc *block_proc; // and that process, or whoever has its place now
     // The process that last used it: if that process crashes or is
     // stopped, the file is flushed and closed (bx_fs_close_owned).
     uint64_t owner; // serial of the process that used it last
@@ -974,10 +1096,65 @@ static int fill(File *f) {
 
 static uint64_t proc_now(void) { return bx_proc_now_serial(); }
 
+// The last blocks of files that another process closed. Only the process a block was read
+// for can let go of it (it may still be reading it, and counts aren't atomic): it does,
+// the next time it opens or reads a file. One that has ended gave its memory back already.
+typedef struct Left {
+    struct Left *next;
+    uint64_t owner;
+    const BxProc *proc;
+    BxStr *block;
+} Left;
+static Left *left;
+static _Atomic int64_t left_count;
+static bx_lock_t left_lock;
+
+// Takes out what is `me`'s, and forgets what belonged to processes that have ended.
+static void take_left(uint64_t me) {
+    if (!atomic_load_explicit(&left_count, memory_order_relaxed)) return;
+    Left *mine = NULL;
+    bx_lock(&left_lock);
+    for (Left **at = &left; *at;) {
+        Left *l = *at;
+        int ended = !bx_proc_is(l->proc, l->owner);
+        if (l->owner != me && !ended) {
+            at = &l->next;
+            continue;
+        }
+        *at = l->next;
+        atomic_fetch_sub_explicit(&left_count, 1, memory_order_relaxed);
+        if (l->owner == me) {
+            l->next = mine;
+            mine = l;
+        } else {
+            free(l);
+        }
+    }
+    bx_unlock(&left_lock);
+    while (mine) {
+        Left *l = mine;
+        mine = l->next;
+        bx_release(l->block);
+        free(l);
+    }
+}
+
+static void leave_block(File *f) {
+    take_left(proc_now());
+    if (!bx_proc_is(f->block_proc, f->block_owner)) return;
+    Left *l = malloc(sizeof *l);
+    if (!l) bx_fatal("out of memory");
+    *l = (Left){NULL, f->block_owner, f->block_proc, f->block};
+    bx_lock(&left_lock);
+    l->next = left;
+    left = l;
+    atomic_fetch_add_explicit(&left_count, 1, memory_order_relaxed);
+    bx_unlock(&left_lock);
+}
+
 static void file_free(File *f) {
-    // Another process may still be reading the last block: only its own
-    // process lets go of it (else it stays allocated, one block at most).
     if (f->block && f->block_owner == proc_now()) bx_release(f->block);
+    else if (f->block) leave_block(f);
     free(f->gz);
     free(f->buf);
     free(f);
@@ -1009,7 +1186,7 @@ static void close_owned(uint64_t p) {
             else if (f->writing) flush(f);
             __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
             bx_fd_retire(fd);
-            close(f->fd);
+            close_file(f->fd);
             file_free(f);
         }
         bx_unlock(&file_locks[fd]);
@@ -1060,6 +1237,7 @@ static int write_all(int fd, const char *p, size_t n) { return write_some(fd, p,
 // file's number, or -1.
 int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     clear_err();
+    take_left(proc_now());
     char p[1024];
     mode_t perms = mode >> 3 ? (mode_t)(mode >> 3) & 0777 : 0644;
     mode &= 7;
@@ -1067,19 +1245,19 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     const char *what = reading ? "open" : "create";
     if (!cpath(path, p, sizeof p, what)) return -1;
     int flags = reading ? O_RDONLY : mode == 1 ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY | O_CREAT | O_APPEND;
-    int fd = open(p, flags | O_CLOEXEC, perms);
+    int fd = open_file(p, flags | O_CLOEXEC, perms);
     if (fd < 0) {
         set_errno(what, p, errno);
         return -1;
     }
     struct stat st;
     if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
-        close(fd);
+        close_file(fd);
         set_errno(what, p, EISDIR);
         return -1;
     }
     if (fd >= MAX_FILES) {
-        close(fd);
+        close_file(fd);
         set_errno(what, p, EMFILE);
         return -1;
     }
@@ -1098,7 +1276,7 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
         while (n < 0 && errno == EINTR);
         if (n < 0) {
             set_errno("read", p, errno);
-            close(fd);
+            close_file(fd);
             file_free(f);
             return -1;
         }
@@ -1235,10 +1413,20 @@ static int64_t write_to(File *f, const BxStr *data) {
             if (b) f->buf = b, f->cap = BIG_WRITE; // else on with the small one
         }
         if ((size_t)data->len >= f->cap) {
-            if (write_all(f->fd, data->data, (size_t)data->len) < 0) {
-                set_errno("write to", f->path, errno);
+            size_t n = (size_t)data->len, done = write_some(f->fd, data->data, n);
+            if (done == n) return 1;
+            int why = errno;
+            // A disk that got full took a part. The rest waits in the buffer, as a small
+            // piece does: the next write, a flush or close writes it, or fails.
+            unsigned char *b = done ? realloc(f->buf, n - done > f->cap ? n - done : f->cap) : NULL;
+            if (!b) {
+                set_errno("write to", f->path, why);
                 return 0;
             }
+            f->buf = b;
+            if (n - done > f->cap) f->cap = n - done;
+            memcpy(b, data->data + done, n - done);
+            f->len = n - done;
             return 1;
         }
     }
@@ -1301,7 +1489,7 @@ int64_t bx_fs_close(int64_t h) {
     int ok = 1;
     if (f->writing && flush(f) < 0) ok = 0;
     __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
-    if (close(f->fd) < 0 && ok) {
+    if (close_file(f->fd) < 0 && ok) {
         set_errno("close", f->path, errno);
         ok = 0;
     }
@@ -1346,7 +1534,7 @@ static void *sync_thread(void *arg) {
     // without a signal: see sync_start.
     ssize_t n = write(s->answer, &why, sizeof why);
     (void)n;
-    close(s->fd);
+    close_file(s->fd);
     close(s->answer);
     free(s);
     return NULL;
@@ -1359,7 +1547,7 @@ static int64_t sync_start(int fd, const char *path) {
     if (!s) bx_fatal("out of memory");
     if (fd < 0 || pipe(p) < 0) {
         set_errno("sync", path, errno);
-        if (fd >= 0) close(fd);
+        if (fd >= 0) close_file(fd);
         free(s);
         return -1;
     }
@@ -1404,7 +1592,7 @@ int64_t bx_fs_sync_path(const BxStr *path) {
     clear_err();
     char p[1024];
     if (!cpath(path, p, sizeof p, "sync")) return -1;
-    return sync_start(open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK), p);
+    return sync_start(open_to_read(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK), p);
 }
 
 // The disk's answer: 1 it's there, 0 it isn't, -1 not yet: park, and ask
@@ -1422,8 +1610,11 @@ int64_t bx_fs_sync_end(int64_t from, int64_t h, const BxStr *path) {
         f->lost = 1;
         file_done(f);
     }
-    if (why == EINVAL || why == ENOTSUP) set_err("sync", path->data, "it isn't kept on a disk");
-    else set_errno("sync", path->data, why);
+    // BinX's text has no zero at its end, and C's words for a message need one.
+    char p[1024];
+    snprintf(p, sizeof p, "%.*s", (int)(path->len < 1023 ? path->len : 1023), path->data);
+    if (why == EINVAL || why == ENOTSUP) set_err("sync", p, "it isn't kept on a disk");
+    else set_errno("sync", p, why);
     return 0;
 }
 
@@ -1463,8 +1654,11 @@ static BxStr *read_whole(const BxStr *path, int64_t mode, int text) {
         bx_release(s);
         s = NULL;
     }
-    files[fd] = NULL;
-    close(f->fd);
+    // (close_owned looks through every open file, for another process that ended.)
+    bx_lock(&file_locks[fd]);
+    __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
+    bx_unlock(&file_locks[fd]);
+    close_file(f->fd);
     file_free(f);
     return s;
 }
@@ -1491,6 +1685,7 @@ static BxStr *read_bytes(File *f, int64_t max) {
     }
     size_t want = (size_t)max;
     uint64_t me = proc_now();
+    take_left(me);
     // The block to fill: the last one again if nothing but this file holds
     // it any more (nobody can see it change), else a new one.
     BxStr *s = NULL;
@@ -1532,6 +1727,7 @@ static BxStr *read_bytes(File *f, int64_t max) {
         f->block = bx_retain(s);
         f->block_cap = cap;
         f->block_owner = me;
+        f->block_proc = bx_current();
     }
     return s;
 }
@@ -1599,14 +1795,14 @@ int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append) {
     clear_err();
     char p[1024];
     if (!cpath(path, p, sizeof p, "write")) return 0;
-    int fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0644);
+    int fd = open_file(p, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0644);
     if (fd < 0) {
         set_errno("write", p, errno);
         return 0;
     }
     int ok = write_all(fd, data->data, (size_t)data->len) == 0;
     if (!ok) set_errno("write", p, errno);
-    if (close(fd) < 0 && ok) {
+    if (close_file(fd) < 0 && ok) {
         set_errno("write", p, errno);
         ok = 0;
     }
@@ -1695,23 +1891,84 @@ typedef struct {
     ino_t number;
 } FolderId;
 
+// What a removal couldn't take away: the folders that stay, by their number, so that it
+// goes past them, and the first reason.
+typedef struct {
+    FolderId *slots; // a hash table; a number 0 is an empty place
+    size_t room, n;
+    int why;
+    int own; // a folder of the program's own: it may give itself the permission
+} Stays;
+
+static FolderId *stays_at(const Stays *s, FolderId f) {
+    size_t i = (size_t)(f.number * 0x9E3779B97F4A7C15u) & (s->room - 1);
+    while (s->slots[i].number && (s->slots[i].number != f.number || s->slots[i].disk != f.disk)) i = (i + 1) & (s->room - 1);
+    return &s->slots[i];
+}
+
+static int stays(const Stays *s, dev_t disk, ino_t number) {
+    return s->n && stays_at(s, (FolderId){disk, number})->number != 0;
+}
+
+static void leave(Stays *s, dev_t disk, ino_t number, int why) {
+    if (!s->why) s->why = why;
+    if (number == 0 || stays(s, disk, number)) return;
+    if (s->n * 2 >= s->room) {
+        Stays more = {.room = s->room ? s->room * 2 : 64};
+        more.slots = calloc(more.room, sizeof(FolderId));
+        if (!more.slots) bx_fatal("out of memory");
+        for (size_t i = 0; i < s->room; i++)
+            if (s->slots[i].number) *stays_at(&more, s->slots[i]) = s->slots[i];
+        free(s->slots);
+        s->slots = more.slots, s->room = more.room;
+    }
+    *stays_at(s, (FolderId){disk, number}) = (FolderId){disk, number};
+    s->n++;
+}
+
 // Removes what it can from the open folder `d`, up to the first folder in it
-// that has something: gives that one, open, or -1. Then errno is 0 when
-// nothing is left in `d`, or the reason it couldn't go on.
-static int remove_names(DIR *d) {
+// that has something: gives that one, open, or -1. Then `*rest` says whether
+// something stayed in `d`.
+static int remove_names(DIR *d, Stays *s, int *rest) {
     struct dirent *e;
+    struct stat here, st;
+    *rest = 0;
+    if (fstat(dirfd(d), &here) < 0) {
+        if (!s->why) s->why = errno;
+        *rest = 1;
+        return -1;
+    }
     while (errno = 0, (e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (stays(s, here.st_dev, e->d_ino)) {
+            *rest = 1;
+            continue;
+        }
         int folder = e->d_type == DT_DIR;
-        struct stat st;
         // Some disks don't say it with the name.
         if (e->d_type == DT_UNKNOWN)
             folder = fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
-        if (unlinkat(dirfd(d), e->d_name, folder ? AT_REMOVEDIR : 0) == 0 || errno == ENOENT) continue;
-        if (!folder || (errno != ENOTEMPTY && errno != EEXIST)) return -1;
-        // Never through a link that somebody put there meanwhile.
-        int inside = openat(dirfd(d), e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (inside >= 0 || errno != ENOENT) return inside;
+        int how = folder ? AT_REMOVEDIR : 0, r = unlinkat(dirfd(d), e->d_name, how);
+        if (r != 0 && errno == EACCES && s->own && fchmod(dirfd(d), 0700) == 0) r = unlinkat(dirfd(d), e->d_name, how);
+        if (r == 0 || errno == ENOENT) continue;
+        int why = errno, full = why == ENOTEMPTY || why == EEXIST, closed = why == EACCES || why == EPERM;
+        if (folder && (full || closed)) {
+            // Never through a link that somebody put there meanwhile.
+            int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, inside = openat(dirfd(d), e->d_name, flags);
+            if (inside < 0 && errno == EACCES && s->own && fchmodat(dirfd(d), e->d_name, 0700, 0) == 0)
+                inside = openat(dirfd(d), e->d_name, flags);
+            if (inside < 0 && errno == ENOENT) continue;
+            if (inside < 0) why = errno;
+            // It stays whatever is in it, and what's in it can go.
+            if (closed || inside < 0) leave(s, here.st_dev, e->d_ino, why);
+            if (inside >= 0) return inside;
+        }
+        if (!s->why) s->why = why;
+        *rest = 1;
+    }
+    if (errno) {
+        if (!s->why) s->why = errno;
+        *rest = 1;
     }
     return -1;
 }
@@ -1723,16 +1980,23 @@ static int remove_names(DIR *d) {
 // open folder, not by their whole path. However deep it goes, two folders are
 // open: the way back is `..`, when that's still the folder it came from.
 // There it reads the names again, and finds an empty folder where it was.
-int bx_remove_tree(const char *p); // temp.c too
-int bx_remove_tree(const char *p) {
+//
+// What can't be removed doesn't keep the rest: it goes on, and says why at the end.
+// `own`: a folder of the program's own (temp.c), where a missing permission is given.
+void bx_trap_folder(const char *p); // traps.c
+
+int bx_remove_tree(const char *p, int own); // temp.c too
+int bx_remove_tree(const char *p, int own) {
     struct stat st;
     if (lstat(p, &st) < 0) return errno == ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return unlink(p) < 0 && errno != ENOENT ? -1 : 0;
     int here = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (here < 0 && errno == EACCES && own && chmod(p, 0700) == 0) here = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (here < 0) return errno == ENOENT ? 0 : -1;
     FolderId *above = NULL, left = {0};
+    Stays s = {.own = own};
     size_t depth = 0, room = 0;
-    int err = 0, again = 0;
+    int err = 0, again = 0; // err: it can't go on at all
     for (;;) {
         DIR *d = fdopendir(here);
         if (!d) {
@@ -1740,14 +2004,18 @@ int bx_remove_tree(const char *p) {
             close(here);
             break;
         }
-        int next = remove_names(d);
-        err = next < 0 ? errno : 0;
-        if (next >= 0) {
-            // A folder that is emptied and never goes away (a file somebody
-            // has open on a network disk) isn't tried for ever.
+        int rest, next;
+        while ((next = remove_names(d, &s, &rest)) >= 0) {
+            // A folder that is emptied and never goes away (somebody writes into it, or has
+            // a file of it open on a network disk) isn't tried for ever.
             if (fstat(next, &st) < 0) err = errno;
             again = !err && st.st_dev == left.disk && st.st_ino == left.number ? again + 1 : 0;
-            if (again > 8) err = ENOTEMPTY;
+            if (err || (again <= 8 && !stays(&s, st.st_dev, st.st_ino))) break;
+            leave(&s, st.st_dev, st.st_ino, ENOTEMPTY);
+            close(next);
+            rest = 1;
+        }
+        if (next >= 0) {
             if (!err && depth == room) {
                 room = room * 2 + 64;
                 FolderId *more = realloc(above, room * sizeof *more);
@@ -1756,9 +2024,10 @@ int bx_remove_tree(const char *p) {
             }
             if (!err && fstat(dirfd(d), &st) < 0) err = errno;
             if (!err) above[depth++] = (FolderId){st.st_dev, st.st_ino};
-        } else if (!err && depth > 0) {
+        } else if (depth > 0) {
             if (fstat(dirfd(d), &st) < 0) err = errno;
             left = (FolderId){st.st_dev, st.st_ino};
+            if (!err && rest) leave(&s, st.st_dev, st.st_ino, s.why);
             next = openat(dirfd(d), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
             if (next < 0 || fstat(next, &st) < 0) err = errno;
             // Somebody moved the folder while this was in it.
@@ -1770,6 +2039,8 @@ int bx_remove_tree(const char *p) {
         here = next;
     }
     free(above);
+    free(s.slots);
+    if (!err) err = s.why;
     if (!err && rmdir(p) < 0 && errno != ENOENT) err = errno;
     errno = err;
     return err ? -1 : 0;
@@ -1790,7 +2061,8 @@ int64_t bx_fs_remove_all(const BxStr *path) {
         set_err("remove", p, "refusing to remove this path");
         return 0;
     }
-    if (bx_remove_tree(p) < 0) {
+    bx_trap_folder(p);
+    if (bx_remove_tree(p, 0) < 0) {
         int e = errno;
         set_errno("remove", p, e);
         return 0;
@@ -1808,6 +2080,12 @@ int64_t bx_fs_make_dir(const BxStr *path) {
         if (p[i] != '/' && p[i] != 0) continue;
         char c = p[i];
         p[i] = 0;
+        // `new/../storage/c` makes `new` too: that's asked for itself.
+        struct stat is;
+        if (c && strstr(p + i + 1, "..") && stat(p, &is) < 0 && !bx_act(ACT_WRITE, p)) {
+            set_err("create the folder", p, bx_act_why());
+            return 0;
+        }
         if (mkdir(p, 0755) < 0 && errno != EEXIST) {
             set_errno("create the folder", p, errno);
             return 0;
@@ -1980,11 +2258,21 @@ BxStr *bx_fs_read_link(const BxStr *path) {
     return text_of(p, (unsigned char *)to, (size_t)n, "the name it leads to can't be a String");
 }
 
+char *bx_sandbox_getcwd(char *buf, size_t size); // sandbox.c
+
 BxStr *bx_fs_real_path(const BxStr *path) {
     clear_err();
     char p[1024], real[PATH_MAX];
     if (!cpath(path, p, sizeof p, "find")) return NULL;
-    if (!realpath(p, real)) {
+    // (macOS finds the folder we're in by reading it, which a sandbox may not allow: the
+    // start of a relative path is the one it noted.)
+    char whole[PATH_MAX];
+    const char *from = p;
+    if (p[0] != '/' && bx_sandbox_getcwd(whole, sizeof whole - strlen(p) - 1)) {
+        strcat(strcat(whole, "/"), p);
+        from = whole;
+    }
+    if (!realpath(from, real)) {
         set_errno("find", p, errno);
         return NULL;
     }
@@ -2004,25 +2292,40 @@ char *bx_env_copy(const char *name) {
     return copy;
 }
 
+// A text with its zero at the end, in `room` or, when that is too small, in memory of its
+// own: for done_with.
+static char *ended(const BxStr *s, char *room, size_t size) {
+    char *to = (size_t)s->len < size ? room : malloc((size_t)s->len + 1);
+    if (!to) bx_fatal("out of memory");
+    memcpy(to, s->data, (size_t)s->len);
+    to[s->len] = 0;
+    return to;
+}
+
+static void done_with(char *text, const char *room) {
+    if (text != room) free(text);
+}
+
 BxStr *bx_env_get(const BxStr *name) {
-    char n[256];
-    if (name->len == 0 || (size_t)name->len >= sizeof n || memchr(name->data, 0, (size_t)name->len)) return NULL;
-    memcpy(n, name->data, (size_t)name->len);
-    n[name->len] = 0;
-    if (!bx_act(ACT_ENV, n)) return NULL;
-    bx_lock(&bx_env_lock);
-    const char *v = getenv(n);
-    BxStr *value = v ? bx_text_from(v, (int64_t)strlen(v)) : NULL;
-    bx_unlock(&bx_env_lock);
-    bx_trap_env(n);
+    if (name->len == 0 || memchr(name->data, 0, (size_t)name->len)) return NULL;
+    char room[256];
+    char *n = ended(name, room, sizeof room);
+    BxStr *value = NULL;
+    if (bx_act(ACT_ENV, n)) {
+        bx_lock(&bx_env_lock);
+        const char *v = getenv(n);
+        value = v ? bx_text_from(v, (int64_t)strlen(v)) : NULL;
+        bx_unlock(&bx_env_lock);
+        bx_trap_env(n);
+    }
+    done_with(n, room);
     return value;
 }
 
 // Sets a variable; `replace` 0 keeps a value that is already set.
 int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
     clear_err();
-    char n[256];
-    if (name->len == 0 || (size_t)name->len >= sizeof n || memchr(name->data, 0, (size_t)name->len) ||
+    if (name->len == 0 || memchr(name->data, 0, (size_t)name->len) ||
         memchr(name->data, '=', (size_t)name->len)) {
         set_err_text("an environment variable's name can't be empty or contain `=`", 60);
         return 0;
@@ -2035,16 +2338,13 @@ int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
         set_err_text(bx_act_why(), (int64_t)strlen(bx_act_why()));
         return 0;
     }
-    memcpy(n, name->data, (size_t)name->len);
-    n[name->len] = 0;
-    char *v = malloc((size_t)value->len + 1);
-    if (!v) bx_fatal("out of memory");
-    memcpy(v, value->data, (size_t)value->len);
-    v[value->len] = 0;
+    char room[256], room_v[256];
+    char *n = ended(name, room, sizeof room), *v = ended(value, room_v, sizeof room_v);
     bx_lock(&bx_env_lock);
     int r = setenv(n, v, (int)replace);
     bx_unlock(&bx_env_lock);
-    free(v);
+    done_with(n, room);
+    done_with(v, room_v);
     return r == 0;
 }
 
@@ -2077,8 +2377,13 @@ void bx_main_failed(BxStr *msg, int64_t code) {
     exit((int)code);
 }
 
+extern int bx_in_test; // runtime.c
 void bx_os_exit(int64_t code) {
     fflush(stdout);
+    if (!code && bx_in_test) { // what comes after it never ran
+        fprintf(stderr, "os.exit(0) ended this test before it was over\n");
+        code = 1;
+    }
     if (!code) code = atomic_load(&bx_out_lost);
     // The system keeps the last 8 bits: 256 would be 0, a success.
     else if (!(code & 255)) code = 1;

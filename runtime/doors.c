@@ -192,9 +192,11 @@ static void no_room(int64_t which, int64_t most) {
 // (twice, as it's counted while it comes in), or one answer of any size.
 int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n) {
     int64_t one = which ? n : 2 * bx_http_most(0, -1), most = atomic_load(&kept_most[which]);
-    if (most == 0) return 1;
+    // (Counted also without a limit: bx_door_drop takes off what ends, and a limit may come.)
+    int any = most == 0;
+    if (any) most = INT64_MAX;
     if (most < 0) most = bx_machine_memory() / 4 > one ? bx_machine_memory() / 4 : one;
-    if (atomic_fetch_add(&kept_now[which], n) + n > most) {
+    if (atomic_fetch_add(&kept_now[which], n) + n > most && !any) {
         atomic_fetch_sub(&kept_now[which], n);
         no_room(which, most);
         return -1;
@@ -204,7 +206,7 @@ int bx_door_keep(void *visitor, void *door, int64_t which, int64_t n) {
     Visitor *v = visitor, *net = v->network;
     int64_t each = most / 4 > one ? most / 4 : one, site = most / 2 > one ? most / 2 : one;
     pthread_mutex_lock(&d->lock);
-    int ok = v->kept[which] + n <= each && (!net || net->kept[which] + n <= site);
+    int ok = any || (v->kept[which] + n <= each && (!net || net->kept[which] + n <= site));
     if (ok) {
         v->kept[which] += n;
         if (net) net->kept[which] += n;

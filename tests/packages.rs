@@ -55,13 +55,18 @@ struct Env {
 
 impl Env {
     fn binx(&self, args: &[&str]) -> Output {
+        self.with(args, &[])
+    }
+    fn with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_binx"))
             .args(args)
             .current_dir(&self.app)
             .env("BINX_HOME", &self.home)
+            .envs(vars.iter().copied())
             .output()
             .expect("binx runs")
     }
+    #[track_caller]
     fn run(&self, file: &str) -> String {
         let o = self.binx(&["run", file]);
         assert!(
@@ -193,6 +198,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 
 impl Env {
     /// Runs binx and returns stdout; fails the test if binx fails.
+    #[track_caller]
     fn ok(&self, args: &[&str]) -> String {
         let o = self.binx(args);
         assert!(
@@ -203,6 +209,7 @@ impl Env {
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
     /// Runs binx, which must fail with `want` in its error.
+    #[track_caller]
     fn fails(&self, args: &[&str], want: &str) {
         let o = self.binx(args);
         let err = String::from_utf8_lossy(&o.stderr);
@@ -424,21 +431,22 @@ fn package_commands_and_errors() {
     );
     let e = Env::project(&root, "users");
     e.ok(&["init", "users"]);
+    // Its own name would be a standard module's: it gets another by itself.
+    e.ok(&["add", &format!("{jsonpkg}@1.0.0")]);
+    e.ok(&["remove", "repos_json"]);
     e.fails(
-        &["add", &format!("{jsonpkg}@1.0.0")],
+        &["add", &format!("{jsonpkg}@1.0.0"), "--as", "json"],
         "`json` is a standard module",
-    );
-    e.fails(
-        &["add", &format!("{jsonpkg}@1.0.0"), "--as", "myjson"],
-        "like a standard module",
     );
     e.fails(&["add", &format!("{nofile}@1.0.0")], "has no nofile.bx");
     e.fails(&["add", &format!("{needy}@1.0.0")], "needs a version");
     e.ok(&["add", &format!("{tax}@1.0.0")]);
     e.fails(
-        &["add", &format!("{twin}@1.0.0"), "--as", "other"],
-        "two packages are both named `tax`",
+        &["add", &format!("{twin}@1.0.0"), "--as", "tax"],
+        "already: choose another name",
     );
+    e.ok(&["add", &format!("{twin}@1.0.0"), "--as", "other"]);
+    e.ok(&["remove", "other"]);
     e.fails(
         &["add", &format!("{tax}@main"), "--as", "pinned"],
         "keep one of the two in binx.json",
@@ -1813,6 +1821,106 @@ fn a_package_cannot_reach_files_outside_it() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// BinX 0.1.0's binx.lock covered only part of a package's files. It goes on working: the
+/// package is downloaded once more and the lock renewed, and nothing that was changed in
+/// the meantime gets into it. And 0.1.0 still reads the renewed one: it has what that
+/// version looks for.
+#[test]
+fn a_lock_of_0_1_0_renews_itself() {
+    // What 0.1.0 wrote for these very files.
+    const BEFORE: &str = "015611f52fee0e648f02553d5490a24e4480e5c142adb661136614bd7f7f5c54";
+    let root = std::env::temp_dir().join(format!("binx-pkg-renew-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let env = Env::project(&root, "app");
+    fs::write(
+        env.app.join("main.bx"),
+        "import tax\n\nfn main() {\n  print(tax.rate())\n}\n",
+    )
+    .unwrap();
+    let src = root.join("src/tax");
+    fs::create_dir_all(src.join("parts")).unwrap();
+    for (file, text) in [
+        ("binx.json", "{\"name\": \"tax\"}"),
+        (
+            "tax.bx",
+            "import parts.{base}\n\nfn rate() -> Int {\n  base.gst()\n}\n",
+        ),
+        ("parts/base.bx", "fn gst() -> Int {\n  5\n}\n"),
+        ("README.md", "# tax\n"),
+    ] {
+        fs::write(src.join(file), text).unwrap();
+    }
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "v1.0.0"]);
+    git(&src, &["tag", "v1.0.0"]);
+    env.manifest(&format!(
+        "{{\"name\": \"app\", \"dependencies\": {{\"tax\": \"file://{}@1.0.0\"}}}}",
+        src.display()
+    ));
+    assert_eq!(env.run("main.bx"), "5\n");
+    let lock = env.app.join("binx.lock");
+    let whole = fs::read_to_string(&lock).unwrap();
+    assert!(
+        whole.contains(&format!("\"sha256\": \"{BEFORE}\",\n")),
+        "{whole}"
+    );
+    let files = whole
+        .find(",\n      \"files\": \"")
+        .expect("every file's sum");
+    let end = files + whole[files..].find("\"\n").unwrap() + 1;
+    let old = format!("{}{}", &whole[..files], &whole[end..]);
+    let run = |args: &[&str]| {
+        let o = env.binx(args);
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (o.status.success(), text(&o.stdout), text(&o.stderr))
+    };
+    let at = |place: &Path, end: &str| walk(place).into_iter().find(|p| p.ends_with(end)).unwrap();
+
+    // Somebody changed what 0.1.0 didn't look at: it's gone, and not in the lock.
+    fs::write(&lock, &old).unwrap();
+    fs::write(
+        at(&env.home.join("packages"), "parts/base.bx"),
+        "fn gst() -> Int {\n  500\n}\n",
+    )
+    .unwrap();
+    let (ok, out, err) = run(&["run", "main.bx"]);
+    assert!(ok && out == "5\n", "{out}{err}");
+    assert!(err.contains("now covers every file"), "{err}");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), whole);
+    let (_, _, err) = run(&["run", "main.bx"]);
+    assert!(
+        !err.contains("older binx") && !err.contains("downloading"),
+        "{err}"
+    );
+
+    // What it did look at stops the build, as it always has.
+    let door = at(&env.home.join("packages"), "tax.bx");
+    let good = fs::read_to_string(&door).unwrap();
+    fs::write(&lock, &old).unwrap();
+    fs::write(&door, format!("{good}// changed\n")).unwrap();
+    env.fails(&["run", "main.bx"], "don't match binx.lock");
+    fs::write(&door, good).unwrap();
+
+    // Without the network it works as before, says so, and claims no more than it knows.
+    let (ok, out, err) = run(&["run", "--offline", "main.bx"]);
+    assert!(ok && out == "5\n", "{out}{err}");
+    assert!(err.contains("covers only the code of"), "{err}");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), old);
+
+    // The same for a copy in vendor/, until it's made again.
+    fs::write(&lock, &whole).unwrap();
+    env.ok(&["vendor"]);
+    fs::write(&lock, &old).unwrap();
+    let (ok, out, err) = run(&["run", "main.bx"]);
+    assert!(ok && out == "5\n", "{out}{err}");
+    assert!(err.contains("run `binx vendor`"), "{err}");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), old);
+    env.ok(&["vendor"]);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), whole);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A package may keep a package of its own in a folder inside it. Its files
 /// are compiled too, so binx.lock covers them: changing one in the store
 /// or in vendor/ stops the build. A folder outside the package is refused.
@@ -1997,6 +2105,92 @@ fn use_tax(env: &Env, src: &Path, version: &str) {
     ));
 }
 
+/// Every file of a package counts, its README too: one that's changed, added, missing or
+/// swapped for a link, in any of its folders, in the download cache or in vendor/, stops
+/// the build. (Before, only the code beside its binx.json was looked at.)
+#[test]
+fn any_change_in_a_package_is_noticed() {
+    let (root, src, env) = tax_project("folders");
+    fs::create_dir_all(src.join("parts/deep")).unwrap();
+    fs::write(
+        src.join("tax.bx"),
+        "import parts.{names}\n\nfn place() -> String {\n  names.place()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("parts/names.bx"),
+        "import parts.deep.{words}\n\nfn place() -> String {\n  words.place()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("parts/deep/words.bx"),
+        "fn place() -> String {\n  \"folders\"\n}\n",
+    )
+    .unwrap();
+    fs::write(src.join("README.md"), "Read me.\n").unwrap();
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "in folders"]);
+    git(&src, &["tag", "v1.1.0"]);
+    use_tax(&env, &src, "1.1.0");
+    assert_eq!(env.run("main.bx"), "folders\n");
+    env.ok(&["vendor"]);
+
+    for place in [env.app.join("vendor"), env.home.join("packages")] {
+        for file in ["names.bx", "words.bx"] {
+            let f = walk(&place)
+                .into_iter()
+                .find(|p| p.ends_with(file))
+                .expect("the file in the package's folder");
+            let good = fs::read_to_string(&f).unwrap();
+
+            // The attack: other code in a file that isn't beside binx.json.
+            fs::write(&f, good.replace("fn place", "fn other() {\n}\n\nfn place")).unwrap();
+            env.fails(&["run", "main.bx"], "don't match binx.lock");
+            env.fails(&["update"], "don't match binx.lock");
+            fs::write(&f, &good).unwrap();
+
+            // One more file beside it.
+            let more = f.with_file_name("more.bx");
+            fs::write(&more, "fn more() {\n}\n").unwrap();
+            env.fails(&["run", "main.bx"], "don't match binx.lock");
+            fs::remove_file(&more).unwrap();
+
+            // The same text behind a link, which could change later.
+            let away = root.join("away.txt");
+            fs::rename(&f, &away).unwrap();
+            std::os::unix::fs::symlink(&away, &f).unwrap();
+            env.fails(&["run", "main.bx"], "is a symbolic link");
+            fs::remove_file(&f).unwrap();
+            fs::rename(&away, &f).unwrap();
+            assert_eq!(env.run("main.bx"), "folders\n");
+        }
+
+        // One letter of a text that nothing builds, and that text gone.
+        let readme = walk(&place)
+            .into_iter()
+            .find(|p| p.ends_with("README.md"))
+            .expect("README.md");
+        let good = fs::read_to_string(&readme).unwrap();
+        fs::write(&readme, good.replace("Read", "read")).unwrap();
+        env.fails(&["run", "main.bx"], "don't match binx.lock");
+        fs::remove_file(&readme).unwrap();
+        env.fails(&["run", "main.bx"], "don't match binx.lock");
+        fs::write(&readme, &good).unwrap();
+
+        // A hidden file counts; the one the Mac's Finder leaves in a folder doesn't.
+        let hidden = readme.with_file_name(".hidden");
+        fs::write(&hidden, "").unwrap();
+        env.fails(&["run", "main.bx"], "don't match binx.lock");
+        fs::remove_file(&hidden).unwrap();
+        fs::write(readme.with_file_name(".DS_Store"), "x").unwrap();
+        assert_eq!(env.run("main.bx"), "folders\n");
+
+        // Then the store, without the copy in vendor/.
+        let _ = fs::remove_dir_all(env.app.join("vendor"));
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// `binx update` checks what it already has against binx.lock, and says when
 /// the files behind a version changed.
 #[test]
@@ -2141,6 +2335,417 @@ fn each_module_asks_for_its_permission() {
                 && said.contains(&format!("the package p uses {what} (`import {module}`)")),
             "{module}: {said}"
         );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A project, and packages of several owners and sites in git repositories on this disk.
+struct Shelf {
+    root: PathBuf,
+    env: Env,
+}
+
+impl Shelf {
+    fn new(name: &str) -> Shelf {
+        let root = std::env::temp_dir().join(format!("binx-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let env = Env::project(&root, "app");
+        env.ok(&["init", "app"]);
+        Shelf { root, env }
+    }
+
+    /// A package at `place` ("github.com/ana/payments"), called `name`, and its address.
+    fn package(&self, place: &str, name: &str, more: &str, code: &str) -> String {
+        let dir = self.root.join(place);
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = format!("{{\"name\": \"{name}\"{more}}}\n");
+        fs::write(dir.join("binx.json"), manifest).unwrap();
+        fs::write(dir.join(format!("{name}.bx")), code).unwrap();
+        fs::write(
+            dir.join("fee.bx"),
+            format!("fn of() -> String {{\n  \"fee of {place}\"\n}}\n"),
+        )
+        .unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "1"]);
+        git(&dir, &["tag", "v1.0.0"]);
+        format!("file://{}", dir.display())
+    }
+
+    fn payments(&self, place: &str) -> String {
+        self.package(
+            place,
+            "payments",
+            "",
+            "import fee\n\ntype Charge {\n  cents: Int\n}\n\nfn who() -> String {\n  fee.of()\n}\n\nfn charge(cents: Int) -> Charge {\n  Charge(cents)\n}\n",
+        )
+    }
+
+    fn manifest(&self) -> String {
+        fs::read_to_string(self.env.app.join("binx.json")).unwrap()
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        fs::write(self.env.app.join(file), text).unwrap();
+    }
+
+    fn said(&self, args: &[&str]) -> (bool, String) {
+        let o = self.env.binx(args);
+        let text = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
+        (o.status.success(), text.into_owned())
+    }
+}
+
+impl Drop for Shelf {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Packages with one name: each gets one of its own, and keeps its types. Before, a second
+/// one was refused, whatever name it was given.
+#[test]
+fn packages_with_one_name_are_used_together() {
+    let s = Shelf::new("one-name");
+    for (place, name) in [
+        ("github.com/ana/payments", "payments"),
+        ("github.com/rui/payments", "rui_payments"),
+        ("github.io/ana/payments", "ana_payments"),
+    ] {
+        let address = s.payments(place);
+        let (ok, said) = s.said(&["add", &address]);
+        let want = format!("use it with `import {name}`");
+        assert!(ok && said.contains(&want), "{said}");
+    }
+    // The next of the same owner has more of its address, and can be given a shorter name.
+    let third = s.payments("github.xyz/ana/payments");
+    let (ok, said) = s.said(&["add", &third]);
+    assert!(ok && said.contains("_github_xyz_ana_payments`"), "{said}");
+    assert!(said.contains("--as your_name"), "{said}");
+    let long = said.split("use it with `import ").nth(1).unwrap();
+    s.env.ok(&["remove", long.split('`').next().unwrap()]);
+    s.env.ok(&["add", &third, "--as", "xyz"]);
+    // One that's called like a standard module.
+    let http = s.package(
+        "github.com/rui/http",
+        "http",
+        "",
+        "fn who() -> String {\n  \"rui's http\"\n}\n",
+    );
+    s.env.ok(&["add", &http]);
+
+    s.write(
+        "main.bx",
+        "import ana_payments\nimport http\nimport payments\nimport rui_http\nimport rui_payments\nimport xyz\n\nfn main() {\n  print(payments.who())\n  print(rui_payments.who())\n  print(ana_payments.who())\n  print(xyz.who(), \", \", xyz.charge(5).cents)\n  print(rui_http.who(), \", \", http.text(\"ours\").body)\n}\n",
+    );
+    for llvm in ["1", "0"] {
+        let o = s.env.with(&["run", "main.bx"], &[("BINX_LLVM", llvm)]);
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert_eq!(
+            said,
+            "fee of github.com/ana/payments\nfee of github.com/rui/payments\nfee of github.io/ana/payments\nfee of github.xyz/ana/payments, 5\nrui's http, ours\n",
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    // A charge of one isn't a charge of the other.
+    s.write(
+        "main.bx",
+        "import payments\nimport xyz\n\nfn pay(c: payments.Charge) -> Int {\n  c.cents\n}\n\nfn main() {\n  print(pay(xyz.charge(5)))\n}\n",
+    );
+    let (ok, said) = s.said(&["check", "main.bx"]);
+    assert!(
+        !ok && said.contains("must be payments.Charge, but this is xyz.Charge"),
+        "{said}"
+    );
+}
+
+/// Another version of a package that's there goes under the name it has; a name that's taken
+/// is never given to another package, with what the first was allowed.
+#[test]
+fn a_name_stays_with_its_package() {
+    let s = Shelf::new("stays");
+    let ana = s.payments("github.com/ana/payments");
+    let rui = s.payments("github.com/rui/payments");
+    s.env.ok(&["add", &format!("{ana}@1.0.0"), "--as", "pay"]);
+    git(
+        Path::new(ana.trim_start_matches("file://")),
+        &["tag", "v1.1.0"],
+    );
+    s.env.ok(&["add", &format!("{ana}@1.1.0")]);
+    assert!(s.manifest().contains("\"pay\": ") && s.manifest().contains("@1.1.0"));
+    assert!(!s.manifest().contains("\"payments\": "), "{}", s.manifest());
+    let before = s.manifest();
+    s.env.fails(
+        &["add", &rui, "--as", "pay"],
+        "already: choose another name",
+    );
+    assert_eq!(s.manifest(), before);
+    // A file of the project has the name already.
+    s.write("payments.bx", "fn mine() -> Int {\n  1\n}\n");
+    let (ok, said) = s.said(&["add", &rui]);
+    assert!(ok && said.contains("`import rui_payments`"), "{said}");
+}
+
+/// What one was allowed never counts for another with its name, whoever brings it.
+#[test]
+fn a_permission_is_of_one_package() {
+    let s = Shelf::new("whose");
+    let reads = "import fs\n\nfn there() -> Bool {\n  fs.exists(\"main.bx\")\n}\n";
+    let ana = s.package("github.com/ana/disk", "disk", "", reads);
+    let eve = s.package("github.com/eve/disk", "disk", "", reads);
+    let uses = |who: &str| format!(", \"dependencies\": {{\"disk\": \"{who}@1.0.0\"}}");
+    let calls = "import disk\n\nfn there() -> Bool {\n  disk.there()\n}\n";
+    let one = s.package("github.com/ana/one", "one", &uses(&ana), calls);
+    let two = s.package("github.com/eve/two", "two", &uses(&eve), calls);
+    s.write(
+        "main.bx",
+        "import one\n\nfn main() {\n  print(one.there())\n}\n",
+    );
+    s.env.ok(&["add", &one]);
+    assert!(s.manifest().contains("\"disk\": ["), "{}", s.manifest());
+    assert_eq!(s.env.run("main.bx"), "true\n");
+
+    // Written by hand: now there are two. "disk" was given to the first, and stays its.
+    let text = s.manifest().replace(
+        "\"dependencies\": {",
+        &format!("\"dependencies\": {{\n    \"two\": \"{two}@1.0.0\","),
+    );
+    s.write("binx.json", &text);
+    s.write(
+        "main.bx",
+        "import one\nimport two\n\nfn main() {\n  print(one.there(), two.there())\n}\n",
+    );
+    for args in [&["run", "main.bx"][..], &["install"][..]] {
+        let (ok, said) = s.said(args);
+        assert!(
+            !ok && said.contains("eve_disk")
+                && said.contains("binx allow")
+                && !said.contains("ana_disk uses")
+                && !said.contains("ana_disk wants"),
+            "{said}"
+        );
+    }
+    s.env.ok(&["allow"]);
+    let text = s.manifest();
+    assert!(
+        text.contains("\"ana_disk\": [") && text.contains("\"eve_disk\": ["),
+        "{text}"
+    );
+    assert!(!text.contains("\"disk\": ["), "{text}");
+    assert_eq!(s.env.run("main.bx"), "truetrue\n");
+    // The first goes. The other has the name alone now, and keeps what it was allowed.
+    s.env.ok(&["remove", "one"]);
+    assert!(!s.manifest().contains("ana_disk"), "{}", s.manifest());
+    s.write(
+        "main.bx",
+        "import two\n\nfn main() {\n  print(two.there())\n}\n",
+    );
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    assert!(!s.manifest().contains("ana_disk"), "{}", s.manifest());
+}
+
+/// The one that was allowed leaves, or gets another name, and another with its name comes:
+/// it had what the first was allowed, and nobody was asked.
+#[test]
+fn a_permission_never_goes_to_the_next_package_with_the_name() {
+    let s = Shelf::new("next");
+    let reads = "import fs\n\nfn there() -> Bool {\n  fs.exists(\"main.bx\")\n}\n";
+    let ana = s.package("github.com/ana/disk", "disk", "", reads);
+    let eve = s.package("github.com/eve/disk", "disk", "", reads);
+    let needs = |who: &str| format!(", \"dependencies\": {{\"disk\": \"{who}@1.0.0\"}}");
+    let calls = "import disk\n\nfn there() -> Bool {\n  disk.there()\n}\n";
+    let lib = s.package("github.com/rui/lib", "lib", &needs(&ana), calls);
+    s.write(
+        "main.bx",
+        "import lib\n\nfn main() {\n  print(lib.there())\n}\n",
+    );
+    s.env.ok(&["add", &lib]);
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    let lock = || fs::read_to_string(s.env.app.join("binx.lock")).unwrap();
+    assert!(lock().contains("\"allowed\": {"), "{}", lock());
+
+    // The next version of lib brings eve's.
+    let dir = s.root.join("github.com/rui/lib");
+    let manifest = format!("{{\"name\": \"lib\"{}}}\n", needs(&eve));
+    fs::write(dir.join("binx.json"), manifest).unwrap();
+    git(&dir, &["commit", "-qam", "2"]);
+    git(&dir, &["tag", "v1.0.1"]);
+    let before = (s.manifest(), lock());
+    let text = s.manifest().replace("/rui/lib@1.0.0", "/rui/lib@1.0.1");
+    assert!(text != before.0);
+    s.write("binx.json", &text);
+    for args in [&["run", "main.bx"][..], &["install"][..]] {
+        let (ok, said) = s.said(args);
+        assert!(!ok && said.contains("binx allow"), "{said}");
+    }
+    let (_, said) = s.said(&["run", "main.bx"]);
+    assert!(
+        said.contains("is another package, ") && said.contains("/ana/disk"),
+        "{said}"
+    );
+    s.env.ok(&["allow"]);
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    assert!(
+        lock().contains("/eve/disk\"\n") && s.manifest().contains("\"disk\": ["),
+        "{}",
+        lock()
+    );
+
+    // With ana's there through lib, eve's is added under the very name: it must ask, and
+    // ana's keeps what it had, under the name it has now.
+    s.write("binx.json", &before.0);
+    s.write("binx.lock", &before.1);
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    let (ok, said) = s.said(&["add", &eve, "--as", "disk"]);
+    assert!(ok && said.contains("disk wants to use files"), "{said}");
+    let text = s.manifest();
+    assert!(
+        text.contains("\"ana_disk\": [") && text.contains("\"disk\": ["),
+        "{text}"
+    );
+
+    // binx 0.1.0 wrote ana's own name, though it's imported as `d`; then eve's comes.
+    s.write("binx.lock", "{\"packages\": {}}\n");
+    let older = |more: &str| {
+        format!("{{\"name\": \"app\", \"dependencies\": {{\"d\": \"{ana}@1.0.0\"{more}}}, \"permissions\": {{\"disk\": [\"files\"]}}}}")
+    };
+    s.write("binx.json", &older(""));
+    s.write(
+        "main.bx",
+        "import d\n\nfn main() {\n  print(d.there())\n}\n",
+    );
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    s.write(
+        "main.bx",
+        "import d\nimport lib\n\nfn main() {\n  print(d.there(), lib.there())\n}\n",
+    );
+    s.write("binx.json", &older(&format!(", \"lib\": \"{lib}@1.0.1\"")));
+    let (ok, said) = s.said(&["run", "main.bx"]);
+    assert!(
+        !ok && said.contains("the package disk uses files"),
+        "{said}"
+    );
+    assert!(!said.contains("the package d uses"), "{said}");
+
+    // A package's whole address says which one is meant, in either list.
+    let text = s.manifest().replace(
+        "\"disk\": [\"files\"]",
+        &format!("\"disk\": [\"files\"], \"{}\": [\"files\"]", eve),
+    );
+    s.write("binx.json", &text);
+    assert_eq!(s.env.run("main.bx"), "truetrue\n");
+}
+
+/// binx 0.1.0 wrote a package's own name in "permissions", whatever it's imported as.
+#[test]
+fn a_permission_written_by_an_older_binx_still_counts() {
+    let s = Shelf::new("older");
+    let disk = s.package(
+        "github.com/ana/disk",
+        "disk",
+        "",
+        "import fs\n\nfn there() -> Bool {\n  fs.exists(\"main.bx\")\n}\n",
+    );
+    s.write(
+        "binx.json",
+        &format!("{{\"name\": \"app\", \"dependencies\": {{\"d\": \"{disk}@1.0.0\"}}, \"permissions\": {{\"disk\": [\"files\"]}}}}"),
+    );
+    s.write(
+        "main.bx",
+        "import d\n\nfn main() {\n  print(d.there())\n}\n",
+    );
+    assert_eq!(s.env.run("main.bx"), "true\n");
+}
+
+/// `binx install`: after binx.json was changed by hand, or on a new computer.
+#[test]
+fn install_gets_what_binx_json_lists() {
+    let s = Shelf::new("install");
+    let (ok, said) = s.said(&["install"]);
+    assert!(ok && said.contains("no packages in binx.json"), "{said}");
+    let ana = s.payments("github.com/ana/payments");
+    let calls = "import payments\n\nfn who() -> String {\n  payments.who()\n}\n";
+    let needs = format!(", \"dependencies\": {{\"payments\": \"{ana}@1.0.0\"}}");
+    let bank = s.package("github.com/ana/bank", "bank", &needs, calls);
+    let list = |deps: &str| format!("{{\"name\": \"app\", \"dependencies\": {{{deps}}}}}");
+    s.write("binx.json", &list(&format!("\"bank\": \"{bank}@1.0.0\"")));
+    let (ok, said) = s.said(&["install"]);
+    assert!(ok, "{said}");
+    for want in [
+        "bank v1.0.0 (",
+        ", new)",
+        "payments v1.0.0 (",
+        ", for another package, new)",
+    ] {
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    let lock = fs::read_to_string(s.env.app.join("binx.lock")).unwrap();
+    let (ok, said) = s.said(&["install"]);
+    assert!(ok && !said.contains("new"), "{said}");
+    assert_eq!(
+        fs::read_to_string(s.env.app.join("binx.lock")).unwrap(),
+        lock
+    );
+    s.write(
+        "binx.json",
+        &list(&format!("\"payments\": \"{ana}@1.0.0\"")),
+    );
+    let (ok, said) = s.said(&["install"]);
+    assert!(ok && said.contains("github.com/ana/bank is gone"), "{said}");
+    let (ok, said) = s.said(&["install", "github.com/ana/bank"]);
+    assert!(
+        !ok && said.contains("binx add github.com/ana/bank"),
+        "{said}"
+    );
+}
+
+/// Trying a package from your own folder: its permission, given by its address, went missing.
+#[test]
+fn a_permission_by_address_holds_for_a_replaced_package() {
+    let root = std::env::temp_dir().join(format!("binx-replaced-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for f in ["app", "disk"] {
+        fs::create_dir_all(root.join(f)).unwrap();
+    }
+    fs::write(root.join("disk/binx.json"), "{\"name\": \"disk\"}").unwrap();
+    fs::write(
+        root.join("disk/disk.bx"),
+        "import fs\n\nfn size(p: String) -> Int {\n  (fs.read(p) ?? \"\").len()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/main.bx"),
+        "import disk\n\nfn main() {\n  print(disk.size(\"binx.json\") > 0)\n}\n",
+    )
+    .unwrap();
+    let run = |permissions: &str| {
+        let _ = fs::remove_file(root.join("app/binx.lock"));
+        fs::write(
+            root.join("app/binx.json"),
+            format!(
+                "{{\"name\": \"app\", \"offline\": true, \"dependencies\": {{\"disk\": \"github.com/ana/disk@1.0.0\"}}, \"replace\": {{\"github.com/ana/disk\": \"../disk\"}}, \"permissions\": {permissions}}}\n"
+            ),
+        )
+        .unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", "main.bx"])
+            .current_dir(root.join("app"))
+            .output()
+            .unwrap();
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr),
+        )
+    };
+    for name in ["disk", "github.com/ana/disk"] {
+        let (ok, said) = run(&format!("{{\"{name}\": [\"files\"]}}"));
+        assert!(ok && said.contains("true"), "{name}: {said}");
+    }
+    for other in ["{}", "{\"github.com/rui/disk\": [\"files\"]}"] {
+        let (ok, said) = run(other);
+        assert!(!ok && !said.contains("true"), "{other}: {said}");
     }
     let _ = fs::remove_dir_all(&root);
 }

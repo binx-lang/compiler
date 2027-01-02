@@ -132,9 +132,9 @@ fn main() -> ! {
 
 | Who | Why |
 |---|---|
-| A connection that waits for its next request, the longest first | It loses nothing: a browser opens another. One that hasn't asked anything yet gets five seconds |
+| A connection that waits for its next request, the longest first | It loses nothing: a browser opens another. One that hasn't asked anything yet gets five seconds, counted from its first letter: one letter now and then doesn't begin them again. Also when that wait has no limit (`idle: 0`) |
 | The slowest download or upload, when the server waits for it and it moved less than 8 KB a second (16 times `slowest`) in ten seconds | It would hold the place for longest. Only the last ten seconds count, so a fast beginning doesn't pay for standing still |
-| A download or upload that has just begun, and moved less than that for five seconds | Otherwise somebody could hang up every nine seconds, come back, and never be slow |
+| A download or upload that has just begun, and moved less than that for five seconds. An upload that was announced has begun, also when nothing of it came | Otherwise somebody could hang up every nine seconds, come back, and never be slow |
 
 With places free, or nobody at the door, nothing happens: a slow phone may take as long as it needs. A download that moves keeps its place, too. (The server sees it move when the client's system says that it has room again, which can be only every megabyte or two. So on a full server, a program that reads slowly on purpose, like a video player, can be taken for one that stands still: allow more `connections`.) One that is cut off ends there: `write` gives `false`, now and from then on, and the client sees a broken download, never one with a part missing in the middle. `slowest: 0` turns the second and the third off. A server of your own (`net.serve`) does the same for its slow clients.
 

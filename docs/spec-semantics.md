@@ -162,7 +162,7 @@ therefore never changes which one an existing call reaches.
 - A method can't share its name with a field of its type.
 - In a plain method `self` is immutable.
 - A `private fn` method may be called only from methods of the same type.
-- A `private` field may be read, assigned or given a value only in the module that declares the type, in the methods of a part of the type (see `extend`), and in a test file of the same project. Elsewhere a value of the type may be built only when each private field has a default, which it then takes. Such a type isn't converted to or from JSON, nor filled from a form or a row. Equality, copies and `dump` include private fields.
+- A `private` field may be read, assigned or given a value only in the module that declares the type, in the methods of a part of the type (see `extend`), in the functions of a mark that the type or its field carries (who wrote the type put it there), and in a test file of the same project. Elsewhere a value of the type may be built only when each private field has a default, which it then takes. Such a type isn't converted to or from JSON, nor filled from a form or a row. Equality, copies and `dump` include private fields.
 - A `var fn` method may assign to `self`. It may be called only on a place
   rooted at a `var` local (or `self` in another `var fn`), through fields but
   no index. `x.f(a)` then stores the changed value back: it means
@@ -170,7 +170,7 @@ therefore never changes which one an existing call reaches.
 - A `var fn` with a result type gives its answer as well. The call must be what
   its statement evaluates first: the value of a `let`, an assignment, a
   `return` or a statement of its own, what an `if` or a `match` looks at, or a
-  `for`'s list, also as the left side of `??`, `catch` or an operator there.
+  `for`'s list, also as the left side of `??` or `catch` there.
   It's evaluated once, then the changed value is stored in `x`, then the rest
   of the statement is evaluated. Elsewhere (an argument, the right side of an
   operator, a `while` condition, `spawn`) it's an error. When the call fails,
@@ -1047,7 +1047,7 @@ A `type`, an `enum`, an `interface` or a function may declare **type parameters*
 - **In a type**, the arguments are written, one per parameter: `Page[Int]`. **In a call** they never are: each is the type that makes the arguments fit, taken from left to right, then from the type expected of the result. A parameter that nothing determines is an error.
 - **A bound** says what a parameter must be: `T: Number` (`Int`, `Float`, `Decimal`), `T: Ordered` (those and `String`), `T: Key` (`Int`, `String`), or `T: I`, any type that implements the interface `I`, and `I` itself.
 - **The declaration is checked once**, for all the types its bounds allow, used or not. Without a bound, a `T` can only be stored, passed, returned and compared with `==`. A body that compares a `T` with `==`, or has a `Map` of `T`s, can't be used with an optional for `T`: the rules for optionals (4.4) hold there too.
-- For a `List[Byte]`, a parameter that stands for its items is `Byte` as the item of a list and `Int` anywhere else.
+- For a `List[Byte]`, a parameter that stands for its items is `Byte` as the item of a list and `Int` anywhere else. A list or a generic value that the body makes from such an item, without saying its type, holds `Int`s: where a `List[T]` or a `Cell[T]` goes, that's an error for a `List[Byte]` alone. With its type written (`let pair: List[T] = [x, x]`), it's right for every type.
 - A generic function used as a value takes its types from the function type expected there.
 - A use that would need an endless number of types (`f[T]` calling `f[List[T]]`) is an error, and so is a mark on a generic type.
 

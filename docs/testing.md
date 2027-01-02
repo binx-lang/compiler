@@ -45,7 +45,7 @@ money_test.bx
 - **Test files** end in `_test.bx`, usually next to the file they test (`money_test.bx` beside `money.bx`). They import what they test like any other file.
 - **Tests** are functions named `test_...` that take nothing and return nothing, or `!` (see below). The name is the label: `test_poutine_for_three` shows as "poutine for three".
 - **Other functions** in a test file are ordinary helpers you can call from tests.
-- **A test passes** if it finishes. It fails if an `assert` or `assert_eq` fails, if it panics for any other reason (a bad list index, an overflow, a division by zero), or if it runs longer than the time limit.
+- **A test passes** if it finishes. It fails if what it calls ends the program (`os.exit`, also with 0: the lines after it never ran), if an `assert` or `assert_eq` fails, if it panics for any other reason (a bad list index, an overflow, a division by zero), or if it runs longer than the time limit.
 - **Test files are never part of your program.** `binx build` only reads the files your program imports, so test code never ends up in the executable.
 - **A test file has no `fn main()`.** `binx test` adds one that runs the tests.
 

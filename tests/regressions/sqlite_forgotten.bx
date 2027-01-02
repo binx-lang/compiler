@@ -1,0 +1,261 @@
+// native
+/*
+  A database that a process opened is closed with it: when it crashes, is stopped, or
+  forgets to. It stayed open for ever, two files each time, and a program that ran for
+  days could open nothing any more. What others were given, or took over, stays open.
+*/
+import fs
+import os
+import process
+import shared
+import sqlite
+import time
+
+type Shop {
+  name: String
+  db: sqlite.Conn
+}
+
+fn ids(db: sqlite.Conn) -> Int! {
+  db.query("select id from orders", [])?.len()
+}
+
+fn said(got: Int!) -> String {
+  match got {
+    ok(n) -> "{n}"
+    err(e) -> e.message
+  }
+}
+
+// ---------------------------------------------------------------- what closes
+
+fn forgets(path: String, how: String) -> ! {
+  let db = sqlite.open(path)
+  let st = db.prepare("select id from orders where id > ?")
+  let _ = st.fetch(["0"])
+  if how == "crashes" { panic("on purpose") }
+  if how == "is stopped" { time.sleep(60_000) }
+}
+
+fn forgets_a_statement(db: sqlite.Conn, how: String) -> ! {
+  let st = db.prepare("select id from orders where id > ?")
+  let _ = st.fetch(["0"])
+  if how == "crashes" { panic("on purpose") }
+  if how == "is stopped" { time.sleep(60_000) }
+}
+
+fn copies(db: sqlite.Conn, path: String) {
+  db.backup_to(path) catch e { print(e.message) }
+}
+
+// Holds a connection of a pool, and a statement made with it.
+fn borrows(pool: sqlite.Conn, how: String) -> ! {
+  forgets_a_statement(pool.acquire()?, how)
+}
+
+// Ends `p`, and waits until it's gone.
+fn ends(p: Process, how: String) {
+  if how == "is stopped" {
+    time.sleep(10)
+    p.stop()
+  }
+  let _ = p.wait()
+}
+
+fn left(before: Int) -> Int {
+  // (The runtime may open something of its own meanwhile.)
+  let more = os.usage().open_files - before
+  more < 8 ? 0 : more
+}
+
+// ---------------------------------------------------------------- what stays
+
+fn sends(path: String, to: Channel[sqlite.Conn]) -> ! {
+  let db = sqlite.open(path)
+  let _ = ids(db)
+  to.send(db)
+}
+
+fn sends_inside(path: String, to: Channel[List[Shop]]) -> ! {
+  to.send([Shop("Laval", sqlite.open(path))])
+}
+
+fn sends_a_function(path: String, to: Channel[fn() -> String]) -> ! {
+  let db = sqlite.open(path)
+  to.send(fn() => said(ids(db)))
+}
+
+fn sends_a_statement(path: String, to: Channel[sqlite.Statement]) -> ! {
+  let db = sqlite.open(path)
+  to.send(db.prepare("select id from orders"))
+}
+
+fn keeps(path: String, all: shared.Table[String, Shop]) -> ! {
+  all.put("Laval", Shop("Laval", sqlite.open(path)))
+}
+
+fn later(db: sqlite.Conn, out: Channel[String]) {
+  time.sleep(50)
+  out.send(said(ids(db)))
+}
+
+fn spawns(path: String, out: Channel[String]) -> ! {
+  let db = sqlite.open(path)
+  spawn later(db, out)
+}
+
+// Another process uses it, and then this one crashes.
+fn is_taken_over(path: String, to: Channel[sqlite.Conn], used: Channel[Bool]) -> ! {
+  let db = sqlite.open(path)
+  to.send(db)
+  let _ = used.receive()
+  panic("on purpose")
+}
+
+// A process that was only given it crashes after using it.
+fn uses(db: sqlite.Conn) -> ! {
+  let _ = ids(db)
+  panic("on purpose")
+}
+
+fn makes_a_pool(path: String, to: Channel[sqlite.Conn], how: String) -> ! {
+  let db = sqlite.pool(path, 2)
+  to.send(db)
+  if how == "crashes" { panic("on purpose") }
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()
+  let path = "{dir}/shop.db"
+  let db = sqlite.open(path)
+  db.run("create table orders (id integer primary key); insert into orders values (1), (2)")
+
+  for how in ["ends", "crashes", "is stopped"] {
+    let before = os.usage().open_files
+    for _ in 0..20 {
+      ends(spawn forgets(path, how), how)
+    }
+    print("one that {how} leaves {left(before)} files open")
+  }
+
+  for how in ["ends", "crashes", "is stopped"] {
+    let before = os.usage().open_files
+    for _ in 0..20 {
+      let own = sqlite.open(path)
+      ends(spawn forgets_a_statement(own, how), how)
+      own.close()
+    }
+    print("a statement of one that {how}: {left(before)}")
+  }
+
+  // The pool gets its connection back, so it never has more than its size.
+  let pool = sqlite.pool(path, 2)
+  let _ = ids(pool)
+  for how in ["ends", "crashes", "is stopped"] {
+    let before = os.usage().open_files
+    for _ in 0..20 {
+      ends(spawn borrows(pool, how), how)
+    }
+    let _ = ids(pool)
+    print("a pool's, and a statement, of one that {how}: {left(before)}")
+  }
+  let mine = pool.acquire()
+  let st = mine.prepare("select id from orders")
+  mine.close()
+  match st.fetch([]) {
+    ok -> print("it ran on a connection that was given back")
+    err(e) -> print(e.message)
+  }
+  pool.close()
+
+  // Closed by hand, with a statement that nobody released.
+  let early = os.usage().open_files
+  var last: sqlite.Statement? = none
+  for _ in 0..20 {
+    let own = sqlite.open(path)
+    let all = own.prepare("select id from orders")
+    let _ = all.fetch([])
+    own.close()
+    last = all
+  }
+  print("closed before its statement: {left(early)}")
+  match last {
+    some(all) -> match all.fetch([]) {
+      ok -> print("it ran on a closed connection")
+      err(e) -> print(e.message)
+    }
+    none -> print("nothing")
+  }
+
+  let before = os.usage().open_files
+  for _ in 0..20 {
+    let lock = sqlite.open("{dir}/copy.db")
+    lock.run("begin exclusive")
+    ends(spawn copies(db, "{dir}/copy.db"), "is stopped")
+    lock.close()
+  }
+  print("stopped in a backup: {left(before)}")
+
+  let conns: Channel[sqlite.Conn] = channel()
+  let a = spawn sends(path, conns)
+  let _ = a.wait()
+  let sent = conns.receive() ?? db
+  print("sent: {ids(sent)}")
+  let crashed = spawn uses(sent)
+  let _ = crashed.wait()
+  print("after another that used it crashed: {ids(sent)}")
+  sent.close()
+
+  let shops: Channel[List[Shop]] = channel()
+  let b = spawn sends_inside(path, shops)
+  let _ = b.wait()
+  for shop in shops.receive() ?? [] {
+    print("inside a list: {ids(shop.db)}")
+    shop.db.close()
+  }
+
+  let functions: Channel[fn() -> String] = channel()
+  let c = spawn sends_a_function(path, functions)
+  let _ = c.wait()
+  match functions.receive() {
+    some(ask) -> print("in a function: {ask()}")
+    none -> print("nothing")
+  }
+
+  let statements: Channel[sqlite.Statement] = channel()
+  let d = spawn sends_a_statement(path, statements)
+  let _ = d.wait()
+  match statements.receive() {
+    some(st) -> print("a statement: {st.fetch([])?.len()}")
+    none -> print("nothing")
+  }
+
+  let all: shared.Table[String, Shop] = shared.table()
+  let e = spawn keeps(path, all)
+  let _ = e.wait()
+  match all.get("Laval") {
+    some(shop) -> print("in a shared table: {ids(shop.db)}")
+    none -> print("nothing")
+  }
+
+  let out: Channel[String] = channel()
+  let f = spawn spawns(path, out)
+  let _ = f.wait()
+  print("given to a process: {out.receive() ?? ""}")
+
+  let used: Channel[Bool] = channel()
+  let g = spawn is_taken_over(path, conns, used)
+  let taken = conns.receive() ?? db
+  let _ = ids(taken)
+  used.send(true)
+  let _ = g.wait()
+  print("taken over: {ids(taken)}")
+
+  for how in ["ends", "crashes"] {
+    let h = spawn makes_a_pool(path, conns, how)
+    let _ = h.wait()
+    let pool = conns.receive() ?? db
+    print("a pool, made by one that {how}: {ids(pool)}")
+    pool.close()
+  }
+}

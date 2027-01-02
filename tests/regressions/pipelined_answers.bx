@@ -1,0 +1,62 @@
+// native
+/*
+  Two requests that arrive together: the answer of the first waited for the handler of the
+  second, and was lost when that one crashed. A payment was made, and its client saw a
+  connection that closed without a word.
+*/
+import http
+import net
+import os
+
+fn route(go: Channel[Int]) -> fn(http.Request) -> http.Response {
+  fn(req) {
+    match req.path {
+      "/pay" -> http.text("paid")
+      "/slow" -> {
+        let _ = go.receive()
+        http.text("slow")
+      }
+      _ -> {
+        let none_there: List[String] = []
+        http.text(none_there[0])
+      }
+    }
+  }
+}
+
+fn ask(port: Int, second: String) -> net.Conn! {
+  let c = net.connect("127.0.0.1", port)?
+  c.write("POST /pay HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\nGET {second} HTTP/1.1\r\nHost: x\r\n\r\n")
+  c
+}
+
+// Reads until `word` has come, or the connection closes.
+fn until(c: net.Conn, word: String) -> Bool {
+  var all = ""
+  while not all.contains(word) {
+    match c.read() {
+      some(part) -> all += part
+      none -> return false
+    }
+  }
+  true
+}
+
+fn main() -> ! {
+  let go: Channel[Int] = channel(1)
+  let l = net.listen_on("127.0.0.1", 0)?
+  spawn http.serve_on(l, 0, route(go), http.Immediate, http.start_plain)
+
+  // The first answer comes while the second handler still waits.
+  let c = ask(l.port, "/slow")?
+  print(until(c, "paid"))
+  go.send(1)
+  print(until(c, "slow"))
+  c.close()
+
+  let crash = ask(l.port, "/crash")?
+  print(until(crash, "paid"))
+  print(until(crash, "never"))
+  crash.close()
+  os.exit(0)
+}

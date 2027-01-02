@@ -96,12 +96,152 @@ fn s(v: &str) -> J {
     J::Str(v.to_string())
 }
 
-fn license(id: &str) -> J {
+/// One of SPDX's names, several of them (`MIT OR Apache-2.0`), or the words of a license
+/// that isn't in its list: CycloneDX has a place for each, and readers refuse a file that
+/// mixes them up.
+fn license(text: &str) -> J {
+    let id = |w: &str| SPDX.iter().find(|i| i.eq_ignore_ascii_case(w)).copied();
+    // (`GPL-2.0+`, and a name of the project's own, are for an expression only.)
+    let plain = |w: &str| {
+        id(w.trim_end_matches('+')).is_some()
+            || w.starts_with("LicenseRef-")
+            || EXCEPTIONS.contains(&w)
+    };
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let joins = |w: &str| matches!(w, "OR" | "AND" | "WITH");
+    let several = words.len() % 2 == 1
+        && words.len() > 1
+        && words.iter().enumerate().all(|(i, w)| {
+            if i % 2 == 1 {
+                joins(w)
+            } else {
+                plain(w) && !joins(w)
+            }
+        });
+    if several {
+        return J::Arr(vec![J::Obj(vec![("expression".into(), s(text))])]);
+    }
+    let (what, text) = match id(text.trim()) {
+        Some(known) => ("id", known),
+        None => ("name", text),
+    };
     J::Arr(vec![J::Obj(vec![(
         "license".into(),
-        J::Obj(vec![("id".into(), s(id))]),
+        J::Obj(vec![(what.into(), s(text))]),
     )])])
 }
+
+/// Names from SPDX's list of licenses, in its capitals. One that's missing here is written as
+/// words, which every reader takes too.
+const SPDX: &[&str] = &[
+    "0BSD",
+    "AFL-3.0",
+    "AGPL-3.0",
+    "AGPL-3.0-only",
+    "AGPL-3.0-or-later",
+    "Apache-1.1",
+    "Apache-2.0",
+    "APSL-2.0",
+    "Artistic-1.0",
+    "Artistic-2.0",
+    "blessing",
+    "BlueOak-1.0.0",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-2-Clause-Patent",
+    "BSD-3-Clause",
+    "BSD-3-Clause-Clear",
+    "BSD-4-Clause",
+    "BSL-1.0",
+    "BUSL-1.1",
+    "CC-BY-3.0",
+    "CC-BY-4.0",
+    "CC-BY-NC-4.0",
+    "CC-BY-SA-3.0",
+    "CC-BY-SA-4.0",
+    "CC0-1.0",
+    "CDDL-1.0",
+    "CDDL-1.1",
+    "CECILL-2.1",
+    "CPL-1.0",
+    "curl",
+    "ECL-2.0",
+    "EPL-1.0",
+    "EPL-2.0",
+    "EUPL-1.1",
+    "EUPL-1.2",
+    "FTL",
+    "GFDL-1.3-only",
+    "GFDL-1.3-or-later",
+    "GPL-2.0",
+    "GPL-2.0-only",
+    "GPL-2.0-or-later",
+    "GPL-3.0",
+    "GPL-3.0-only",
+    "GPL-3.0-or-later",
+    "HPND",
+    "ICU",
+    "IJG",
+    "ISC",
+    "LGPL-2.0-only",
+    "LGPL-2.0-or-later",
+    "LGPL-2.1",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "Libpng",
+    "libpng-2.0",
+    "LPPL-1.3c",
+    "MIT",
+    "MIT-0",
+    "MPL-1.1",
+    "MPL-2.0",
+    "MS-PL",
+    "MS-RL",
+    "MulanPSL-2.0",
+    "NCSA",
+    "ODbL-1.0",
+    "OFL-1.1",
+    "OpenSSL",
+    "OSL-3.0",
+    "PHP-3.01",
+    "PostgreSQL",
+    "PSF-2.0",
+    "Python-2.0",
+    "Ruby",
+    "SSPL-1.0",
+    "TCL",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Unlicense",
+    "UPL-1.0",
+    "Vim",
+    "W3C",
+    "WTFPL",
+    "X11",
+    "Zlib",
+    "zlib-acknowledgement",
+    "ZPL-2.1",
+];
+
+/// What may follow `WITH`.
+const EXCEPTIONS: &[&str] = &[
+    "Classpath-exception-2.0",
+    "GCC-exception-3.1",
+    "LLVM-exception",
+    "OpenSSL-exception",
+    "Autoconf-exception-3.0",
+    "Bison-exception-2.2",
+    "Font-exception-2.0",
+    "Linux-syscall-note",
+    "openvpn-openssl-exception",
+    "Swift-exception",
+];
 
 pub fn build(root: &Path) -> Result<String, String> {
     let (name, pkgs, direct) = pkg::sbom_pkgs(root)?;
@@ -402,6 +542,36 @@ mod tests {
             )),
             "update MBEDTLS in src/sbom.rs"
         );
+    }
+
+    /// Two licenses in one text were written as the identifier of one, which strict readers
+    /// of the format refuse.
+    #[test]
+    fn a_license_goes_where_cyclonedx_has_it() {
+        for (text, json) in [
+            ("Apache-2.0", r#"[{"license":{"id":"Apache-2.0"}}]"#),
+            (
+                "MIT OR Apache-2.0",
+                r#"[{"expression":"MIT OR Apache-2.0"}]"#,
+            ),
+            (
+                "(MIT AND BSD-3-Clause) OR GPL-2.0-only WITH Classpath-exception-2.0",
+                r#"[{"expression":"(MIT AND BSD-3-Clause) OR GPL-2.0-only WITH Classpath-exception-2.0"}]"#,
+            ),
+            ("Acme internal", r#"[{"license":{"name":"Acme internal"}}]"#),
+            ("MIT OR", r#"[{"license":{"name":"MIT OR"}}]"#),
+            // One word that isn't in SPDX's list was called an id, and readers that check the
+            // file refuse all of it.
+            ("Proprietary", r#"[{"license":{"name":"Proprietary"}}]"#),
+            ("MIT OR Ours", r#"[{"license":{"name":"MIT OR Ours"}}]"#),
+            ("apache-2.0", r#"[{"license":{"id":"Apache-2.0"}}]"#),
+            (
+                "LicenseRef-acme",
+                r#"[{"license":{"name":"LicenseRef-acme"}}]"#,
+            ),
+        ] {
+            assert_eq!(super::license(text).compact(), json);
+        }
     }
 
     /// The same for ML-KEM and ML-DSA: the version their README.md says.

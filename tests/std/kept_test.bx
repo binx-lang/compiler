@@ -1,0 +1,36 @@
+// `http.Limits(kept: 0)` is "any number", and what's in use then is counted all the same: it was
+// taken away from a sum it was never added to, and a limit set afterwards let in that much more.
+// (In a file of its own: the limits are the whole program's.)
+import http
+import net
+import process
+import time
+
+fn route(req: http.Request) -> http.Response {
+  http.text("{req.body_bytes().len()}")
+}
+
+fn upload(port: Int, size: Int) -> Int {
+  let body = "x".repeat(size).to_bytes()
+  let a = http.with_bytes(body, "text/plain").send("POST", "http://127.0.0.1:{port}/") catch _ {
+    return 0
+  }
+  a.code
+}
+
+fn test_a_limit_after_none() -> ! {
+  http.set_limits(http.Limits(kept: 0))
+  let l = net.listen_on("127.0.0.1", 0)
+  let port = l.port
+  let server = spawn http.serve_on(l, 0, route, http.Immediate, http.start_plain)
+  for _ in 0..5 {
+    assert_eq(upload(port, 4_000_000), 200)
+  }
+  http.set_limits(http.Limits(kept: 100_000))
+  time.sleep(50)
+  for _ in 0..3 {
+    assert(upload(port, 2_000_000) != 200)
+  }
+  assert_eq(upload(port, 1_000), 200)
+  server.stop()
+}

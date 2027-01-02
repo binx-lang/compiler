@@ -194,6 +194,13 @@ int64_t bx_net_public(const BxStr *text) {
     if (text->len >= (int64_t)sizeof h || memchr(text->data, 0, (size_t)text->len)) return 0;
     memcpy(h, text->data, (size_t)text->len);
     h[text->len] = 0;
+    // macOS takes `012.0.0.1` and `02606::1`, which other programs read as other addresses.
+    for (const char *p = h; *p;) {
+        size_t n = strspn(p, "0123456789abcdefABCDEF");
+        int dotted = p[n] == '.' || (p > h && p[-1] == '.');
+        if (n > 4 || (dotted && n > 1 && *p == '0')) return 0;
+        p += n + (p[n] != 0);
+    }
     struct in_addr v4;
     if (inet_pton(AF_INET, h, &v4) == 1) return public_v4(ntohl(v4.s_addr));
     struct in6_addr v6;

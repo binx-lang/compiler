@@ -529,3 +529,60 @@ fn long_chains_in_little_memory() {
     }
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A few small functions with loops that call each other: each loop is written more than
+/// once, so what is called in it was brought in again and again. Two minutes and a
+/// gigabyte for these lines.
+#[test]
+fn small_functions_with_loops_build_in_seconds() {
+    let d = temp("small_loops");
+    let mut src = String::from(
+        "fn near(b: Bytes, at: Int) -> Int {
+  var t = at
+  for i in 1..b.len() - 3 {
+    t += i + 0 <= b.len() - 2 ? b.int16_le(i + 0) : 7
+    t += i + 1 <= b.len() - 2 ? b.int16_le(i + 1) : 7
+  }
+  t
+}
+",
+    );
+    for (name, calls) in [("level1", "near"), ("level2", "level1")] {
+        let _ = write!(
+            src,
+            "
+fn {name}(b: Bytes, at: Int) -> Int {{
+  var t = at
+  for i in 1..4 {{
+    t += {calls}(b, i)
+  }}
+  t
+}}
+"
+        );
+    }
+    src.push_str(
+        "
+fn all(b: Bytes, size: Int) -> Int {
+  var t = 0
+  for rec in b.records(size) {
+    for i in 1..rec.len() - 3 {
+      t += level2(rec, i)
+      t += level2(rec, i + 1)
+      t += level2(rec, 3)
+      t += i + 5 <= rec.len() - 2 ? rec.uint16_be(i + 5) : 7
+    }
+  }
+  t
+}
+
+fn main() {
+  print(all(\"abcdefghijklmnopqrstuvwxyz\".to_bytes(), 13))
+}
+",
+    );
+    let from = std::time::Instant::now();
+    runs(&d, "loops", &src, "247644222\n");
+    let took = from.elapsed();
+    assert!(took < std::time::Duration::from_secs(40), "{took:?}");
+}

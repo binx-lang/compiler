@@ -66,6 +66,11 @@ pub struct Project {
     /// use (src/permissions.rs). One it doesn't list may use nothing; None
     /// (no "permissions" in binx.json) lists nobody.
     pub permissions: Option<HashMap<String, Vec<String>>>,
+    /// Names in "permissions" that were given to another package than the one called so
+    /// today: name -> that other one's address (`Owners`).
+    pub anothers: HashMap<String, String>,
+    /// The same of "allow_unchecked".
+    pub unchecked_anothers: HashMap<String, String>,
     /// `"sandbox"`: what the program may do, enforced by the operating
     /// system from its first instruction (runtime/sandbox.c).
     pub sandbox: Option<Sandbox>,
@@ -156,8 +161,10 @@ pub fn memory_size(text: &str) -> Option<i64> {
 }
 
 pub struct Pkg {
-    /// From its binx.json; also its entry module's name in the program.
+    /// What it's called in this program, its entry module's name too (`labels`).
     pub name: String,
+    /// Its own name, from its binx.json: its code begins in `entry.bx`.
+    pub entry: String,
     pub dir: PathBuf,
     /// Its own dependencies: import name -> index in `Project::pkgs`.
     pub deps: HashMap<String, usize>,
@@ -318,6 +325,20 @@ fn relative(p: &Path, base: &Path) -> String {
         }
     }
     p.display().to_string()
+}
+
+/// `p` as seen from `base`, the same on every computer that has both: `../../eve/payments`.
+fn seen_from(p: &Path, base: &Path) -> String {
+    let same = p
+        .components()
+        .zip(base.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let up = base.components().count() - same;
+    let mut out = PathBuf::from(if up == 0 { "." } else { "" });
+    out.extend(std::iter::repeat_n("..", up));
+    out.extend(p.components().skip(same));
+    out.display().to_string()
 }
 
 pub fn is_ident(s: &str) -> bool {
@@ -639,7 +660,11 @@ fn read_manifest(dir: &Path) -> Result<Manifest, String> {
 struct Locked {
     version: String,
     commit: String,
+    /// Of its code (`code_checksum`): what BinX 0.1.0 writes and checks.
     sha256: String,
+    /// Of every file (`checksum`). None in a lock of BinX 0.1.0, which ignores it in ours:
+    /// people with either version can work on one project.
+    files: Option<String>,
     /// The fingerprint of the key that signed this version's tag, if it
     /// was signed (src/signing.rs).
     signer: Option<String>,
@@ -656,7 +681,10 @@ fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
         let field = |f: &str| v.get(f).and_then(J::str).map(str::to_string);
         match (field("version"), field("commit"), field("sha256")) {
             (Some(version), Some(commit), Some(sha256))
-                if is_hex(&commit, 7) && is_hex(&sha256, 64) =>
+                if is_hex(&commit, 7)
+                    && is_hex(&sha256, 64)
+                    && v.get("files")
+                        .is_none_or(|f| f.str().is_some_and(|f| is_hex(f, 64))) =>
             {
                 out.insert(
                     k.clone(),
@@ -664,6 +692,7 @@ fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
                         version,
                         commit,
                         sha256,
+                        files: field("files"),
                         signer: field("signer"),
                     },
                 );
@@ -679,7 +708,43 @@ fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
     Ok(out)
 }
 
+/// Whose each name was, when binx.json's "permissions" and "allow_unchecked" got it: name ->
+/// the package's address. A package of the same name that arrives later is another one, and
+/// what the first was allowed isn't for it. In binx.lock, as `"allowed"` (BinX 0.1.0 passes
+/// over it).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Owners {
+    permissions: BTreeMap<String, String>,
+    unchecked: BTreeMap<String, String>,
+}
+
+fn read_owners(dir: &Path) -> Owners {
+    let text = fs::read_to_string(dir.join(LOCK)).unwrap_or_default();
+    let json = jsonv::parse(&text).ok();
+    let list = |name: &str| {
+        let all = json
+            .as_ref()
+            .and_then(|j| j.get("allowed")?.get(name)?.obj());
+        all.unwrap_or(&[])
+            .iter()
+            .filter_map(|(n, a)| Some((n.clone(), a.str()?.to_string())))
+            .collect()
+    };
+    Owners {
+        permissions: list("permissions"),
+        unchecked: list("allow_unchecked"),
+    }
+}
+
 fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String> {
+    write_lock_of(dir, lock, &read_owners(dir))
+}
+
+fn write_lock_of(
+    dir: &Path,
+    lock: &BTreeMap<String, Locked>,
+    owners: &Owners,
+) -> Result<(), String> {
     let pkgs = lock
         .iter()
         .map(|(k, l)| {
@@ -691,6 +756,9 @@ fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String>
                         ("commit".into(), J::Str(l.commit.clone())),
                         ("sha256".into(), J::Str(l.sha256.clone())),
                     ];
+                    if let Some(s) = &l.files {
+                        f.push(("files".into(), J::Str(s.clone())));
+                    }
                     if let Some(s) = &l.signer {
                         f.push(("signer".into(), J::Str(s.clone())));
                     }
@@ -699,13 +767,29 @@ fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String>
             )
         })
         .collect();
-    let json = J::Obj(vec![
+    let mut json = J::Obj(vec![
         (
             "comment".into(),
             J::Str("Written by binx: the exact version of every package. Commit it.".into()),
         ),
         ("packages".into(), J::Obj(pkgs)),
     ]);
+    if *owners != Owners::default() {
+        let list = |all: &BTreeMap<String, String>| {
+            let each = all.iter().map(|(n, a)| (n.clone(), J::Str(a.clone())));
+            J::Obj(each.collect())
+        };
+        let mut both = J::Obj(Vec::new());
+        for (name, all) in [
+            ("permissions", &owners.permissions),
+            ("allow_unchecked", &owners.unchecked),
+        ] {
+            if !all.is_empty() {
+                both.set(name, list(all));
+            }
+        }
+        json.set("allowed", both);
+    }
     let path = dir.join(LOCK);
     crate::replace_file(&path, json.pretty())
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -862,11 +946,66 @@ fn c_settings(m: &Manifest, dir: &Path) -> Result<crate::native::Settings, Strin
     }
 }
 
-/// SHA-256 of the package files the compiler reads: binx.json and the .bx
-/// files in the package's folder, by name, then everything in its folder
-/// `c/` (its C code), then those of the folders inside it that it uses as
-/// packages of its own (`"parser": "./parser"`).
+/// What isn't the package's own in its folder: BinX's marks beside its files, git's
+/// folder, and what the Mac's Finder leaves in each folder that somebody opens.
+fn not_the_packages(name: &str, top: bool) -> bool {
+    name == ".DS_Store"
+        || top
+            && matches!(
+                name,
+                ".git" | ".binx-complete" | ".binx-info" | ".binx-signer"
+            )
+}
+
+/// SHA-256 of every file of a package, by its path in it: its code, its tests, its texts
+/// and its pictures. So whatever changes there, however small, is noticed.
 fn checksum(key: &str, dir: &Path) -> Result<String, String> {
+    // Refuses a folder outside the package: nothing could vouch for its files.
+    inner_folders(key, dir)?;
+    let mut files = BTreeMap::new();
+    let mut todo = vec![(String::new(), dir.to_path_buf())];
+    while let Some((at, folder)) = todo.pop() {
+        let inside =
+            fs::read_dir(&folder).map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+        for e in inside {
+            let e = e.map_err(|e| format!("cannot read {}: {e}", folder.display()))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if not_the_packages(&name, at.is_empty()) {
+                continue;
+            }
+            let path = e.path();
+            let kind = e
+                .file_type()
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+            if kind.is_symlink() {
+                // Refused on download (`no_links`), so this one came later.
+                return Err(format!(
+                    "{} is a symbolic link, which a package can't have: delete that folder to download it again",
+                    path.display()
+                ));
+            }
+            if kind.is_dir() {
+                todo.push((format!("{at}{name}/"), path));
+            } else if kind.is_file() {
+                files.insert(format!("{at}{name}"), path);
+            } else {
+                return Err(format!(
+                    "{} is neither a file nor a folder: delete that folder to download it again",
+                    path.display()
+                ));
+            }
+        }
+    }
+    let mut h = Sha256::new();
+    for (name, path) in files {
+        hash_file(&mut h, &name, &path)?;
+    }
+    Ok(h.hex())
+}
+
+/// SHA-256 of a package's code: what is in its own folder, in `c/` and in the folders that
+/// it uses as packages. All that BinX 0.1.0 looked at.
+fn code_checksum(key: &str, dir: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
     hash_folder(&mut h, dir, "")?;
     for (name, path) in inner_folders(key, dir)? {
@@ -995,21 +1134,22 @@ fn fetch(
     url: &str,
     version: &str,
     commit: &str,
+    again: bool,
 ) -> Result<(PathBuf, Signer), String> {
     let rel = store_path(key, commit)?;
-    if let Some(l) = locked.filter(|l| l.commit == commit) {
+    if let Some(l) = locked.filter(|l| l.commit == commit && !again) {
         let v = root.join("vendor").join(&rel);
         // `binx vendor` copies again what was changed there.
         let whole = || {
             !COPY_AGAIN.load(std::sync::atomic::Ordering::Relaxed)
-                || checksum(key, &v).is_ok_and(|s| s == l.sha256)
+                || checksum(key, &v).is_ok_and(|s| l.files.as_ref() == Some(&s))
         };
         if v.join(MANIFEST).is_file() && whole() {
             return Ok((v, Signer::FromLock(l.signer.clone())));
         }
     }
     let dir = home().join("packages").join(&rel);
-    if dir.join(".binx-complete").exists() {
+    if dir.join(".binx-complete").exists() && !again {
         if let Ok(s) = fs::read_to_string(dir.join(".binx-signer")) {
             return Ok((dir, Signer::from_file(&s)));
         }
@@ -1178,6 +1318,62 @@ fn choose(
     }
 }
 
+/// `"signatures"` and `"signers"`, with each package by its address as BinX writes it:
+/// `https://github.com/acme/money.git` is `github.com/acme/money`. A key listed for a name
+/// that no package can have would protect nothing, and nobody would know.
+fn signing_policy(manifest: &Manifest, root: &Path) -> Result<crate::signing::Policy, String> {
+    let file = root.join(MANIFEST);
+    let mut policy = crate::signing::policy(&manifest.json, &file)?;
+    let mut signers: HashMap<String, Vec<String>> = HashMap::new();
+    for (written, keys) in std::mem::take(&mut policy.signers) {
+        let say = |why: String| format!("{}: \"signers\" {why}", file.display());
+        if let Some((_, whole)) = manifest.deps.iter().find(|(name, _)| *name == written) {
+            let address = parse_spec(whole, root).map(|s| s.src.key());
+            return Err(say(format!(
+                "takes a package's address, not its name: write \"{}\", not \"{written}\"",
+                address.unwrap_or_else(|_| whole.clone())
+            )));
+        }
+        // (A `file://` package is known by its path.)
+        if written.starts_with('/') {
+            signers.entry(written).or_default().extend(keys);
+            continue;
+        }
+        let spec = parse_spec(&written, root).map_err(say)?;
+        if spec.req.is_some() {
+            return Err(say(format!(
+                "takes a package's address without a version: write \"{}\", not \"{written}\"",
+                spec.src.key()
+            )));
+        }
+        signers.entry(spec.src.key()).or_default().extend(keys);
+    }
+    policy.signers = signers;
+    Ok(policy)
+}
+
+/// What binx.json says about a package that this program doesn't have: a name with a
+/// mistake in it, or one that isn't used any more.
+fn says_who_is_unknown(
+    policy: &crate::signing::Policy,
+    manifest: &Manifest,
+    chosen: &BTreeMap<String, Chosen>,
+    root: &Path,
+) {
+    let has = |k: &String| chosen.keys().any(|c| c.eq_ignore_ascii_case(k));
+    // (A replaced package is known by its new place.)
+    let used = |to: &String| parse_spec(to, root).is_ok_and(|s| has(&s.src.key()));
+    let signers = policy.signers.keys();
+    let signers = signers.filter(|k| !has(k) && !manifest.replace.contains_key(*k));
+    let replaced = manifest.replace.iter().filter(|(_, to)| !used(to));
+    let mut unknown: Vec<(&str, &String)> = signers.map(|k| ("signers", k)).collect();
+    unknown.extend(replaced.map(|(from, _)| ("replace", from)));
+    unknown.sort();
+    for (setting, k) in unknown {
+        eprintln!("warning: {MANIFEST}: \"{setting}\" names {k}, and this program has no such package: it does nothing");
+    }
+}
+
 /// Resolves every package the project at `root` needs. Downloads what is
 /// missing and rewrites binx.lock if the choice changed.
 fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen>), String> {
@@ -1185,7 +1381,7 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
     if offline_setting(&manifest.json, &root.join(MANIFEST))? {
         set_offline();
     }
-    let policy = crate::signing::policy(&manifest.json, &root.join(MANIFEST))?;
+    let policy = signing_policy(&manifest, root)?;
     // Who signed each package before: kept even when choosing versions
     // again (`binx update`), so a new version can't drop its signature.
     let history = read_lock(root)?;
@@ -1198,6 +1394,10 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
         }
     }
     let mut first_signed: BTreeSet<(String, String, String)> = BTreeSet::new();
+    // Packages whose files a lock of BinX 0.1.0 covered only in part: those that were
+    // downloaded again, and those that couldn't be.
+    let mut renewed: BTreeSet<String> = BTreeSet::new();
+    let mut not_renewed: BTreeSet<String> = BTreeSet::new();
     let mut chosen: BTreeMap<String, Chosen> = BTreeMap::new();
     // Repeat until the choice is stable: each round collects the
     // requirements of the project and of the packages chosen so far.
@@ -1267,8 +1467,41 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                             ));
                         }
                     }
-                    let (dir, got) = fetch(root, history.get(key), key, url, &version, &commit)?;
-                    let sum = checksum(key, &dir)?;
+                    let locked = history.get(key);
+                    let (mut dir, mut got) =
+                        fetch(root, locked, key, url, &version, &commit, false)?;
+                    let mut code = code_checksum(key, &dir)?;
+                    let mut files = Some(checksum(key, &dir)?);
+                    // BinX 0.1.0's lock has no "files": only the code in some folders is
+                    // covered, and nothing vouches for the rest of what is here. So it's
+                    // downloaded once more: git knows a commit's files.
+                    if let Some(l) = locked {
+                        if l.commit == commit
+                            && l.files.is_none()
+                            && l.sha256 == code
+                            && !renewed.contains(key)
+                        {
+                            let again = if dir.starts_with(root.join("vendor")) || offline() {
+                                None
+                            } else {
+                                fetch(root, locked, key, url, &version, &commit, true).ok()
+                            };
+                            match again {
+                                Some((d, g)) => {
+                                    code = code_checksum(key, &d)?;
+                                    files = Some(checksum(key, &d)?);
+                                    (dir, got) = (d, g);
+                                    renewed.insert(key.clone());
+                                }
+                                // As good as before, and no better: the lock keeps
+                                // saying what it covers.
+                                None => {
+                                    files = None;
+                                    not_renewed.insert(key.clone());
+                                }
+                            }
+                        }
+                    }
                     let seen = history.get(key).and_then(|l| l.signer.as_deref());
                     let signer = crate::signing::decide(key, &version, &got, seen, &policy)?;
                     if let (Some(fp), None) = (&signer, seen) {
@@ -1277,30 +1510,21 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     // Against what binx.lock had, also when versions are chosen
                     // again: a changed cache must not get into a new lock.
                     if let Some(l) = history.get(key) {
-                        if l.commit == commit && l.sha256 != sum {
-                            // Before binx.lock covered inner folders, it
-                            // held the sum of the package's own folder.
-                            let mut own = Sha256::new();
-                            hash_folder(&mut own, &dir, "")?;
-                            let older = own.hex() == l.sha256;
-                            if older && mode == Mode::Locked {
-                                return Err(format!(
-                                    "binx.lock was written by an older binx, and doesn't cover the folders inside {key} {version}: delete {} and run `binx update`",
-                                    dir.display()
-                                ));
-                            }
-                            if !older {
-                                let fix = if dir.starts_with(root.join("vendor")) {
-                                    "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
-                                } else {
-                                    format!("the download cache in {} was changed. Delete that folder to download it again", dir.display())
-                                };
-                                return Err(format!(
+                        let (had, is) = match (&l.files, &files) {
+                            (Some(had), Some(is)) => (had, is),
+                            _ => (&l.sha256, &code),
+                        };
+                        if l.commit == commit && had != is {
+                            let fix = if dir.starts_with(root.join("vendor")) {
+                                "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
+                            } else {
+                                format!("the download cache in {} was changed. Delete that folder to download it again", dir.display())
+                            };
+                            return Err(format!(
                                 "the files of {key} {version} don't match binx.lock (checksum {} instead of {}): {fix}.",
-                                short(&sum),
-                                short(&l.sha256),
+                                short(is),
+                                short(had),
                             ));
-                            }
                         }
                     }
                     let manifest =
@@ -1311,7 +1535,8 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                         lock: Some(Locked {
                             version,
                             commit,
-                            sha256: sum,
+                            sha256: code,
+                            files,
                             signer,
                         }),
                     }
@@ -1327,34 +1552,9 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
             });
         chosen = next;
         if same {
-            // Two different packages may not share a name: it is their module name.
-            let mut names: HashMap<&str, &str> = HashMap::new();
+            one_copy_each(&manifest, &chosen, root)?;
             for (k, c) in &chosen {
                 let n = c.manifest.name.as_str();
-                if STD.iter().any(|(s, _)| *s == n) {
-                    return Err(format!(
-                        "package {k} is named `{n}`, like a standard module"
-                    ));
-                }
-                if let Some(other) = names.insert(n, k) {
-                    // Often one's own copy of a package that another
-                    // package asks for by its address.
-                    let (mine, theirs) = if k.starts_with("path:") {
-                        (k.as_str(), other)
-                    } else {
-                        (other, k.as_str())
-                    };
-                    let help = match mine.strip_prefix("path:") {
-                        Some(p) if !theirs.starts_with("path:") => format!(
-                            ". If the first is your copy of the second, say so in {MANIFEST}: \"replace\": {{\"{theirs}\": \"{}\"}}",
-                            relative(Path::new(p), root)
-                        ),
-                        _ => String::new(),
-                    };
-                    return Err(format!(
-                        "two packages are both named `{n}`: {mine} and {theirs}{help}"
-                    ));
-                }
                 // Its code is in <name>.bx: checked here, so `binx add`
                 // refuses a package that has none.
                 if !c.dir.join(format!("{n}.bx")).is_file() {
@@ -1369,6 +1569,17 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                 .collect();
             if new_lock != read_lock(root).unwrap_or_default() {
                 write_lock(root, &new_lock)?;
+            }
+            says_who_is_unknown(&policy, &manifest, &chosen, root);
+            if !renewed.is_empty() {
+                eprintln!("binx: {LOCK} was written by an older binx and now covers every file of your packages: commit it");
+            }
+            if !not_renewed.is_empty() {
+                let names: Vec<&str> = not_renewed.iter().map(String::as_str).collect();
+                eprintln!(
+                    "warning: {LOCK} was written by an older binx, and covers only the code of {}: run `binx vendor` (or `binx update`, without vendor/) once with the network, and commit what changes",
+                    names.join(", ")
+                );
             }
             // A package signed for the first time: say whose key it is now
             // bound to, as SSH does for a new server.
@@ -1388,6 +1599,288 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
         }
     }
     Err("package versions didn't settle; check for packages that depend on each other".into())
+}
+
+/// One package twice, by two addresses that mean the same: its types would be two kinds, and
+/// nobody would understand the errors. Two packages that only share a name are fine.
+fn one_copy_each(
+    manifest: &Manifest,
+    chosen: &BTreeMap<String, Chosen>,
+    root: &Path,
+) -> Result<(), String> {
+    let mut small: HashMap<String, &String> = HashMap::new();
+    for k in chosen.keys().filter(|k| !k.starts_with("path:")) {
+        if let Some(other) = small.insert(k.to_lowercase(), k) {
+            return Err(format!(
+                "{other} and {k} are one address, written with other capitals: write it the same way everywhere"
+            ));
+        }
+    }
+    // Your own copy of a package that another package asks for by its address.
+    let direct = direct_keys(manifest, root)?;
+    for (alias, k) in &direct {
+        let c = &chosen[k];
+        if !k.starts_with("path:") || *alias != c.manifest.name {
+            continue;
+        }
+        let theirs = chosen.iter().find(|(o, d)| {
+            !o.starts_with("path:")
+                && d.manifest.name == *alias
+                && !direct.iter().any(|(_, mine)| mine == *o)
+        });
+        if let Some((theirs, _)) = theirs {
+            let folder = relative(&c.dir, root);
+            return Err(format!(
+                "two packages are both named `{alias}`: {k} and {theirs}. If the first is your copy of the second, say so in {MANIFEST}: \"replace\": {{\"{theirs}\": \"{folder}\"}}. If it's another package, give it another name there: \"my_{alias}\": \"{folder}\""
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The project's dependencies, in the order of binx.json: import name, package key.
+fn direct_keys(manifest: &Manifest, root: &Path) -> Result<Vec<(String, String)>, String> {
+    let each = manifest.deps.iter();
+    each.map(|(alias, s)| Ok((alias.clone(), manifest.source(s, root, root)?.src.key())))
+        .collect()
+}
+
+/// Letters, digits and `_` of an address: `github.com/Ana/my-pay` is `github_com_ana_my_pay`.
+fn as_name(address: &str) -> String {
+    let plain: String = address
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let plain = plain.trim_matches('_');
+    if plain.starts_with(|c: char| c.is_ascii_lowercase()) {
+        plain.to_string()
+    } else {
+        format!("by_{plain}")
+    }
+}
+
+/// The names that the package `name` at the address `key` can have in a project, the best
+/// first: `payments`, `ana_payments`, `github_com_ana_payments`, and one with a few letters
+/// of its address's checksum. Each depends on the package alone, never on the others.
+fn names_for(name: &str, key: &str, dir: &Path, root: &Path) -> Vec<String> {
+    let address = if key.starts_with("path:") {
+        seen_from(dir, root)
+    } else {
+        key.to_string()
+    };
+    let mut parts: Vec<&str> = address
+        .split('/')
+        .filter(|p| !p.is_empty() && !p.starts_with('.'))
+        .collect();
+    // (The repository's own name says nothing new when it's the package's.)
+    let repository = parts.pop();
+    let mut out = vec![name.to_string()];
+    if let Some(owner) = parts.last() {
+        out.push(format!("{}_{name}", as_name(owner)));
+        parts.extend(repository.filter(|r| as_name(r) != name));
+        out.push(format!("{}_{name}", as_name(&parts.join("_"))));
+    }
+    let mut sum = Sha256::new();
+    sum.update(address.as_bytes());
+    let hex = sum.hex();
+    out.push(format!("{}_{}", out[out.len() - 1], &hex[..8]));
+    out.dedup();
+    out
+}
+
+fn is_std(name: &str) -> bool {
+    STD.iter().any(|(s, _)| *s == name)
+}
+
+/**
+  What each package is called in this program: in its modules' names, in messages and in
+  binx.json's "permissions". Key -> name.
+
+  The project's own dependencies have the name that binx.json gives them, and can't share
+  one. Another has its own name when nobody else wants it; of several that do, none has it.
+*/
+fn labels(
+    manifest: &Manifest,
+    chosen: &BTreeMap<String, Chosen>,
+    root: &Path,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut all: BTreeMap<String, String> = BTreeMap::new();
+    let mut given: HashSet<String> = HashSet::new();
+    for (alias, key) in direct_keys(manifest, root)? {
+        given.insert(alias.clone());
+        // (Twice under two names: its own, else the first.)
+        if !all.contains_key(&key) || alias == chosen[&key].manifest.name {
+            all.insert(key, alias);
+        }
+    }
+    let mut others: Vec<(&String, Vec<String>, usize)> = chosen
+        .iter()
+        .filter(|(k, _)| !all.contains_key(*k))
+        .map(|(k, c)| (k, names_for(&c.manifest.name, k, &c.dir, root), 0))
+        .collect();
+    loop {
+        let mut wanted: HashMap<&str, usize> = HashMap::new();
+        for (_, names, at) in &others {
+            *wanted.entry(&names[*at]).or_default() += 1;
+        }
+        let taken = |n: &str| wanted[n] > 1 || given.contains(n) || is_std(n);
+        let more: Vec<bool> = others
+            .iter()
+            .map(|(_, names, at)| *at + 1 < names.len() && taken(&names[*at]))
+            .collect();
+        if !more.contains(&true) {
+            break;
+        }
+        for (o, more) in others.iter_mut().zip(more) {
+            o.2 += usize::from(more);
+        }
+    }
+    for (k, names, at) in others {
+        all.insert(k.clone(), names[at].clone());
+    }
+    Ok(all)
+}
+
+/// Each package's address, the same on every computer. One that "replace" takes from
+/// elsewhere keeps its own: it's still that package.
+fn addresses(
+    manifest: &Manifest,
+    chosen: &BTreeMap<String, Chosen>,
+    root: &Path,
+) -> BTreeMap<String, String> {
+    let mut all: BTreeMap<String, String> = chosen
+        .iter()
+        .map(|(k, c)| {
+            let address = match k.starts_with("path:") {
+                true => seen_from(&c.dir, root),
+                false => k.clone(),
+            };
+            (k.clone(), address)
+        })
+        .collect();
+    let mut replaced: Vec<(&String, &String)> = manifest.replace.iter().collect();
+    replaced.sort();
+    for (from, to) in replaced {
+        if let Ok(to) = parse_spec(to, root) {
+            if let Some(address) = all.get_mut(&to.src.key()) {
+                *address = from.clone();
+            }
+        }
+    }
+    all
+}
+
+/// The packages of a program, to find the one that a name in binx.json means.
+struct Known<'a> {
+    root: &'a Path,
+    names: &'a BTreeMap<String, String>,
+    chosen: &'a BTreeMap<String, Chosen>,
+    addresses: BTreeMap<String, String>,
+}
+
+impl Known<'_> {
+    /// The package (its key) that `said`, in binx.json's "permissions" or "allow_unchecked",
+    /// speaks of: the one with this address; else the one it was given to (`owners`); else,
+    /// said for the first time, the one called so. None: it isn't here (any more).
+    ///
+    /// binx 0.1.0 wrote a package's own name, whatever you import it as: that still counts
+    /// while only one package has it, and its name here isn't in the list too (`listed`).
+    fn meant(
+        &self,
+        said: &str,
+        owners: &BTreeMap<String, String>,
+        listed: &dyn Fn(&str) -> bool,
+    ) -> Option<&String> {
+        let at = |address: &str| {
+            let it = self.addresses.iter().find(|(_, a)| *a == address);
+            it.map(|(k, _)| k)
+        };
+        // An address, as in "dependencies" (no name has a `/`).
+        if said.contains('/') {
+            let key = parse_spec(said, self.root).ok()?.src.key();
+            // (One that "replace" takes from a folder has the folder's key, and still its address.)
+            return self.names.keys().find(|k| **k == key).or_else(|| at(&key));
+        }
+        let free = |k: &&String| self.names[*k] == said || !listed(&self.names[*k]);
+        if let Some(address) = owners.get(said) {
+            return at(address).filter(free);
+        }
+        if let Some((k, _)) = self.names.iter().find(|(_, n)| *n == said) {
+            return Some(k);
+        }
+        let mut own = self
+            .chosen
+            .iter()
+            .filter(|(_, c)| c.manifest.name == said)
+            .map(|(k, _)| k);
+        match (own.next(), own.next()) {
+            (Some(k), None) => Some(k).filter(free),
+            _ => None,
+        }
+    }
+
+    /// Whose each of these names is, to remember. One whose package is gone stays its: the
+    /// next with that name must ask.
+    fn owners<'n>(
+        &self,
+        said: impl Iterator<Item = &'n str> + Clone,
+        before: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        let listed = |n: &str| said.clone().any(|s| s == n);
+        said.clone()
+            .filter(|s| !s.contains('/'))
+            .filter_map(|s| {
+                let now = self.meant(s, before, &listed).map(|k| &self.addresses[k]);
+                Some((s.to_string(), now.or_else(|| before.get(s))?.clone()))
+            })
+            .collect()
+    }
+
+    /// The names that are one package's in the list and another's in the program.
+    fn anothers(&self, owners: &BTreeMap<String, String>) -> HashMap<String, String> {
+        let wrong = owners.iter().filter(|(name, address)| {
+            let today = self.names.iter().find(|(_, n)| n == name);
+            today.is_some_and(|(k, _)| self.addresses[k] != **address)
+        });
+        wrong.map(|(n, a)| (n.clone(), a.clone())).collect()
+    }
+}
+
+/// The names in binx.json's "permissions" that allow something, and in "allow_unchecked".
+fn said_in(json: &J) -> (Vec<&str>, Vec<&str>) {
+    let allowed = json.get("permissions").and_then(J::obj).unwrap_or(&[]);
+    let allowed = allowed
+        .iter()
+        .filter(|(_, v)| !matches!(v, J::Arr(xs) if xs.is_empty()));
+    let unchecked = match json.get("build").and_then(|b| b.get("allow_unchecked")) {
+        Some(J::Arr(xs)) => xs.iter().filter_map(J::str).collect(),
+        _ => Vec::new(),
+    };
+    (allowed.map(|(n, _)| n.as_str()).collect(), unchecked)
+}
+
+/// Notes in binx.lock whose each allowed name is, and gives it back.
+fn remember(root: &Path, json: &J, known: &Known) -> Owners {
+    let before = read_owners(root);
+    let (allowed, unchecked) = said_in(json);
+    let now = Owners {
+        permissions: known.owners(allowed.iter().copied(), &before.permissions),
+        unchecked: known.owners(unchecked.iter().copied(), &before.unchecked),
+    };
+    if now != before {
+        // (A folder that can't be written, as in a container: the build goes on.)
+        if let Ok(lock) = read_lock(root) {
+            let _ = write_lock_of(root, &lock, &now);
+        }
+    }
+    now
+}
+
+/// Before the packages change: whose each allowed name is today (a project of BinX 0.1.0
+/// hasn't noted it yet).
+fn remember_first(root: &Path) {
+    let _ = project_for(&root.join("main.bx"));
 }
 
 /// The project that `file` belongs to: the nearest folder above it with a
@@ -1418,19 +1911,28 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         return Ok(None);
     };
     let (manifest, chosen) = resolve(root, Mode::Locked)?;
+    let names = labels(&manifest, &chosen, root)?;
+    let known = Known {
+        names: &names,
+        chosen: &chosen,
+        addresses: addresses(&manifest, &chosen, root),
+        root,
+    };
+    let owners = remember(root, &manifest.json, &known);
     let keys: Vec<&String> = chosen.keys().collect();
     let index = |dir: &Path, spec: &str| -> Result<usize, String> {
         let k = manifest.source(spec, dir, root)?.src.key();
         Ok(keys.iter().position(|x| **x == k).expect("resolved"))
     };
     let mut pkgs = Vec::new();
-    for c in chosen.values() {
+    for (key, c) in &chosen {
         let mut deps = HashMap::new();
         for (alias, s) in &c.manifest.deps {
             deps.insert(alias.clone(), index(&c.dir, s)?);
         }
         pkgs.push(Pkg {
-            name: c.manifest.name.clone(),
+            name: names[key].clone(),
+            entry: c.manifest.name.clone(),
             dir: c.dir.clone(),
             deps,
             edition: c.manifest.edition,
@@ -1457,7 +1959,10 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
             match (k.as_str(), v) {
                 ("allow_unchecked", J::Arr(xs)) => {
                     for x in xs {
-                        allow_unchecked.push(x.str().ok_or_else(bad)?.to_string());
+                        let said = x.str().ok_or_else(bad)?;
+                        let listed = |n: &str| xs.iter().any(|x| x.str() == Some(n));
+                        let it = known.meant(said, &owners.unchecked, &listed);
+                        allow_unchecked.extend(it.map(|k| names[k].clone()));
                     }
                 }
                 ("top", J::Bool(b)) => top = Some(*b),
@@ -1512,7 +2017,11 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                 }
                 kinds.push(k.to_string());
             }
-            m.insert(name.clone(), kinds);
+            let listed = |n: &str| kv.iter().any(|(k, _)| k == n);
+            if let Some(k) = known.meant(name, &owners.permissions, &listed) {
+                let all: &mut Vec<String> = m.entry(names[k].clone()).or_default();
+                all.extend(kinds);
+            }
         }
         permissions = Some(m);
     }
@@ -1654,6 +2163,8 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         profile,
         top,
         permissions,
+        anothers: known.anothers(&owners.permissions),
+        unchecked_anothers: known.anothers(&owners.unchecked),
         sized_channels,
         critical,
     }))
@@ -1753,6 +2264,41 @@ pub fn new_manifest(name: &str) -> String {
     json.pretty()
 }
 
+/// A name for a package being added, that nothing of this project has yet: `payments`, else
+/// `rui_payments`, and so on (`names_for`).
+fn free_name(
+    root: &Path,
+    m: &Manifest,
+    name: &str,
+    src: &Source,
+    held: &HashMap<&str, &str>,
+) -> Result<String, String> {
+    let (_, chosen) = resolve(root, Mode::Locked)?;
+    let key = src.key();
+    // (One that another package brought is the same package, and keeps its name.)
+    let others: HashSet<String> = labels(m, &chosen, root)?
+        .into_iter()
+        .filter(|(k, _)| *k != key)
+        .map(|(_, n)| n)
+        .collect();
+    let dir = match src {
+        Source::Path(p) => p.clone(),
+        Source::Git { .. } => PathBuf::new(),
+    };
+    let names = names_for(name, &key, &dir, root);
+    let free = |n: &String| {
+        !held.contains_key(n.as_str())
+            && !others.contains(n)
+            && !is_std(n)
+            && !root.join(format!("{n}.bx")).is_file()
+    };
+    Ok(names
+        .iter()
+        .find(|n| free(n))
+        .unwrap_or(&names[names.len() - 1])
+        .clone())
+}
+
 /// `binx add <source>[@version] [--as name]`.
 pub fn add(args: &[String]) -> Result<(), String> {
     let root = project_root()?;
@@ -1828,16 +2374,38 @@ pub fn add(args: &[String]) -> Result<(), String> {
         Source::Path(p) => read_manifest(p)?.name,
         Source::Git { key, url } => {
             let (version, commit) = choose(key, url, req.as_ref().expect("set above"), None)?;
-            read_manifest(&fetch(&root, None, key, url, &version, &commit)?.0)
+            read_manifest(&fetch(&root, None, key, url, &version, &commit, false)?.0)
                 .map_err(|e| format!("package {key}: {e}"))?
                 .name
         }
     };
-    let alias = alias.unwrap_or(name.clone());
+    let mut m = read_manifest(&root)?;
+    remember_first(&root);
+    let key = spec.src.key();
+    let direct = direct_keys(&m, &root)?;
+    let held: HashMap<&str, &str> = direct
+        .iter()
+        .map(|(a, k)| (a.as_str(), k.as_str()))
+        .collect();
+    let alias = match alias {
+        Some(a) => {
+            if let Some(other) = held.get(a.as_str()).filter(|k| **k != key) {
+                return Err(format!(
+                    "`{a}` is {} in {MANIFEST} already: choose another name for {text}, or take that one out first (`binx remove {a}`)",
+                    other.trim_start_matches("path:")
+                ));
+            }
+            a
+        }
+        // Another version of one that's there already: under the name it has.
+        None => match direct.iter().find(|(_, k)| *k == key) {
+            Some((a, _)) => a.clone(),
+            None => free_name(&root, &m, &name, &spec.src, &held)?,
+        },
+    };
     if !is_ident(&alias) {
         return Err(format!("`{alias}` can't be imported: use a lowercase name"));
     }
-    let mut m = read_manifest(&root)?;
     let shown = match &req {
         Some(r) => spec_text(&spec.src, r, &root),
         None => match &spec.src {
@@ -1866,6 +2434,12 @@ pub fn add(args: &[String]) -> Result<(), String> {
                 format!(" as `{alias}`")
             };
             println!("added {shown}{how}: use it with `import {alias}`");
+            if let Some(other) = direct.iter().find(|(a, k)| *a == name && *k != key) {
+                println!(
+                    "(`{name}` is {} here. Another name: binx remove {alias}, then binx add {text} --as your_name)",
+                    other.1.trim_start_matches("path:")
+                );
+            }
             Ok(())
         }
         Err(e) => {
@@ -1898,11 +2472,10 @@ pub fn remove(args: &[String]) -> Result<(), String> {
     let (_, left) = resolve(&root, Mode::Locked)?;
     // What packages that are gone could use goes too: a later package with
     // the same name must ask again.
-    if let J::Obj(kv) = &mut m.json {
-        if let Some((_, J::Obj(allowed))) = kv.iter_mut().find(|(k, _)| k == "permissions") {
-            allowed.retain(|(name, _)| left.values().any(|c| c.manifest.name == *name));
-            write_manifest(&root, &m)?;
-        }
+    let names = labels(&read_manifest(&root)?, &left, &root)?;
+    if tidy(&root, &mut m, &names, &left) {
+        write_manifest(&root, &m)?;
+        remember_first(&root);
     }
     println!("removed `{alias}`");
     Ok(())
@@ -1919,6 +2492,7 @@ pub fn update(args: &[String]) -> Result<(), String> {
     let root = project_root()?;
     let only = args.first();
     let mut m = read_manifest(&root)?;
+    remember_first(&root);
     let old_lock = read_lock(&root)?;
     let mut ages = trust::Ages::load(&m.json)?;
     if let Some(o) = only {
@@ -1974,7 +2548,7 @@ pub fn update(args: &[String]) -> Result<(), String> {
         let (Some(c), Some(Source::Git { url, .. })) = (g.chosen.get(k), g.sources.get(k)) else {
             return;
         };
-        match fetch(&root, Some(o), k, url, &o.version, &o.commit) {
+        match fetch(&root, Some(o), k, url, &o.version, &o.commit, false) {
             Ok((old, _)) => {
                 for line in trust::changes(&old, &c.dir) {
                     println!("  {line}");
@@ -2077,7 +2651,7 @@ fn missing(root: &Path, m: &Manifest, only: Option<&str>) -> Result<Wants, Strin
         return Ok(Vec::new());
     };
     // A package's own file, named after it.
-    let first = |i: usize| (i, p.pkgs[i].dir.join(format!("{}.bx", p.pkgs[i].name)));
+    let first = |i: usize| (i, p.pkgs[i].dir.join(format!("{}.bx", p.pkgs[i].entry)));
     let mut queue: Vec<(usize, PathBuf)> = Vec::new();
     for (alias, _) in &m.deps {
         if only.is_none_or(|o| o == alias) {
@@ -2158,6 +2732,78 @@ fn meanings(kinds: &[&str]) -> String {
     }
 }
 
+/// Takes out of "permissions" what names no package of this program, and gives an allowed
+/// package the name it has now, when its old one is or could be another's. Did anything change?
+fn tidy(
+    root: &Path,
+    m: &mut Manifest,
+    names: &BTreeMap<String, String>,
+    chosen: &BTreeMap<String, Chosen>,
+) -> bool {
+    let known = Known {
+        names,
+        chosen,
+        addresses: addresses(m, chosen, root),
+        root,
+    };
+    let mut owners = read_owners(root);
+    // What `said` should say: None when it's nobody's.
+    let now = |said: &str, whose: &BTreeMap<String, String>, all: &[String]| {
+        let listed = |n: &str| all.iter().any(|x| x == n);
+        let k = known.meant(said, whose, &listed)?;
+        let others = chosen.iter().filter(|(o, _)| *o != k);
+        let shared = others
+            .clone()
+            .any(|(o, c)| names[o] == said || c.manifest.name == said);
+        Some(match shared && !said.contains('/') {
+            true => names[k].clone(),
+            false => said.to_string(),
+        })
+    };
+    let before = m.json.clone();
+    if let J::Obj(kv) = &mut m.json {
+        if let Some((_, J::Obj(allowed))) = kv.iter_mut().find(|(k, _)| k == "permissions") {
+            let all: Vec<String> = allowed.iter().map(|(n, _)| n.clone()).collect();
+            allowed.retain_mut(|(name, _)| {
+                let to = now(name, &owners.permissions, &all);
+                let stays = to.is_some();
+                *name = to.unwrap_or_default();
+                stays
+            });
+        }
+        let build = kv.iter_mut().find(|(k, _)| k == "build");
+        if let Some((_, J::Obj(build))) = build {
+            let list = build.iter_mut().find(|(k, _)| k == "allow_unchecked");
+            if let Some((_, J::Arr(xs))) = list {
+                let all: Vec<String> = xs
+                    .iter()
+                    .filter_map(|x| x.str().map(str::to_string))
+                    .collect();
+                for x in xs {
+                    if let Some(to) = x.str().and_then(|n| now(n, &owners.unchecked, &all)) {
+                        *x = J::Str(to);
+                    }
+                }
+            }
+        }
+    }
+    let changed = m.json != before;
+    if changed {
+        // A name that left is nobody's; one that came is the package's called so.
+        let (allowed, unchecked) = said_in(&m.json);
+        for (whose, said) in [
+            (&mut owners.permissions, allowed),
+            (&mut owners.unchecked, unchecked),
+        ] {
+            whose.retain(|n, _| said.contains(&n.as_str()));
+        }
+        if let Ok(lock) = read_lock(root) {
+            let _ = write_lock_of(root, &lock, &owners);
+        }
+    }
+    changed
+}
+
 /// Shows what packages want and writes it in binx.json's "permissions". In
 /// a terminal it asks first: false when the answer is no. Without one (a
 /// script, an assistant), the command itself is the answer.
@@ -2181,6 +2827,10 @@ fn grant(root: &Path, m: &mut Manifest, new: &Wants) -> Result<bool, String> {
     if m.json.get("permissions").is_none() {
         m.json.set("permissions", J::Obj(Vec::new()));
     }
+    // (A name that no package has any more could be another one's later.)
+    let (_, chosen) = resolve(root, Mode::Locked)?;
+    let names = labels(m, &chosen, root)?;
+    tidy(root, m, &names, &chosen);
     if let J::Obj(kv) = &mut m.json {
         if let Some((_, allowed)) = kv.iter_mut().find(|(k, _)| k == "permissions") {
             for (name, kinds) in new {
@@ -2194,8 +2844,74 @@ fn grant(root: &Path, m: &mut Manifest, new: &Wants) -> Result<bool, String> {
         }
     }
     write_manifest(root, m)?;
+    // These names are these packages' from now on, whoever had them before.
+    let all = addresses(m, &chosen, root);
+    let mut owners = read_owners(root);
+    for (name, _) in new {
+        if let Some((k, _)) = names.iter().find(|(_, n)| *n == name) {
+            owners.permissions.insert(name.clone(), all[k].clone());
+        }
+    }
+    write_lock_of(root, &read_lock(root)?, &owners)?;
     println!("allowed, in {MANIFEST}'s \"permissions\"");
     Ok(true)
+}
+
+/// `binx install`: what binx.json lists is here, as binx.lock has it, and may do what it
+/// needs. (Every build gets the packages too; this is for before one, and says what came.)
+pub fn install(args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.first() {
+        crate::mistyped(format!(
+            "`binx install` takes no arguments: it gets what {MANIFEST} lists. A new package: binx add {a}"
+        ));
+    }
+    let root = project_root()?;
+    let before = read_lock(&root).unwrap_or_default();
+    let (mut m, chosen) = resolve(&root, Mode::Locked)?;
+    let names = labels(&m, &chosen, &root)?;
+    let direct = direct_keys(&m, &root)?;
+    for (key, c) in &chosen {
+        let (version, how) = match &c.lock {
+            None => ("local folder".to_string(), ""),
+            Some(l) => (
+                l.version.clone(),
+                match before.get(key) {
+                    None => ", new",
+                    Some(b) if b.commit != l.commit => ", changed",
+                    _ => "",
+                },
+            ),
+        };
+        let whose = if direct.iter().any(|(_, k)| k == key) {
+            ""
+        } else {
+            ", for another package"
+        };
+        let address = key.trim_start_matches("path:");
+        println!("{} {version} ({address}{whose}{how})", names[key]);
+    }
+    for key in before.keys().filter(|k| !chosen.contains_key(*k)) {
+        println!("{key} is gone: nothing needs it");
+    }
+    if chosen.is_empty() {
+        println!("no packages in {MANIFEST}: `binx add` and an address adds one");
+        return Ok(());
+    }
+    let new = missing(&root, &m, None)?;
+    use std::io::IsTerminal;
+    let asks = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    // A script can't answer for you: on a build server it would let anything in.
+    if !new.is_empty() && !(asks && grant(&root, &mut m, &new)?) {
+        let each: Vec<String> = new
+            .iter()
+            .map(|(name, kinds)| format!("{name} wants to use {}", meanings(kinds)))
+            .collect();
+        return Err(format!(
+            "{}, which {MANIFEST} doesn't allow: if it should, run `binx allow`",
+            each.join("; ")
+        ));
+    }
+    Ok(())
 }
 
 /// `binx allow [package...]`: lets packages use what their code uses today.
@@ -2203,8 +2919,9 @@ pub fn allow(args: &[String]) -> Result<(), String> {
     let root = project_root()?;
     let mut m = read_manifest(&root)?;
     let (_, chosen) = resolve(&root, Mode::Locked)?;
+    let names = labels(&m, &chosen, &root)?;
     for a in args {
-        if !chosen.values().any(|c| c.manifest.name == *a) {
+        if !names.values().any(|n| n == a) {
             return Err(format!(
                 "`{a}` isn't a package of this project (`binx deps` lists them)"
             ));
@@ -2226,14 +2943,47 @@ pub fn allow(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// A binx.lock from before inner folders were covered is told apart
-    /// from changed files.
+    /// However the package is written, its keys are found: one that is missed protects nothing.
     #[test]
-    fn a_lock_without_inner_folders() {
+    fn signers_by_any_way_to_write_an_address() {
+        let root = std::env::temp_dir().join(format!("binx-signers-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let policy = |written: &str| {
+            let app = format!(
+                r#"{{"name": "app", "dependencies": {{"money": "github.com/acme/money@1.0.0"}}, "signers": {{"{written}": ["SHA256:{}"]}}}}"#,
+                "a".repeat(43)
+            );
+            fs::write(root.join(MANIFEST), app).unwrap();
+            signing_policy(&read_manifest(&root).unwrap(), &root)
+        };
+        for written in [
+            "github.com/acme/money",
+            "https://github.com/acme/money",
+            "https://github.com/acme/money.git",
+            "github.com/acme/money/",
+            "GitHub.com/Acme/Money",
+        ] {
+            let p = policy(written).unwrap();
+            let keys = p.keys_of("github.com/acme/money").map(|k| k.len());
+            assert_eq!(keys, Some(1), "{written}");
+            assert!(p.keys_of("github.com/acme/other").is_none(), "{written}");
+        }
+        for written in ["money", "github.com/acme/money@1.0.0"] {
+            let why = policy(written).err().unwrap();
+            assert!(why.contains("write \"github.com/acme/money\""), "{why}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A lock of BinX 0.1.0, which covers a package's code alone, is told apart from
+    /// changed files, and doesn't say more than it knows.
+    #[test]
+    fn a_lock_that_covers_the_code_alone() {
         let root = std::env::temp_dir().join(format!("binx-old-lock-{}", std::process::id()));
         let commit = "0123456789abcdef";
         let dir = root.join(format!("vendor/github.com/acme/tax@{commit}"));
         fs::create_dir_all(dir.join("rates")).unwrap();
+        fs::create_dir_all(dir.join("parts")).unwrap();
         let write = |p: PathBuf, text: &str| fs::write(p, text).unwrap();
         write(
             root.join(MANIFEST),
@@ -2244,25 +2994,40 @@ mod tests {
             r#"{"name": "tax", "dependencies": {"rates": "./rates"}}"#,
         );
         write(dir.join("tax.bx"), "");
+        write(dir.join("parts/names.bx"), "");
         write(dir.join("rates").join(MANIFEST), r#"{"name": "rates"}"#);
         write(dir.join("rates/rates.bx"), "");
-        let lock = |sha256: String| {
+        let lock = |sha256: &str, files: Option<&str>| {
             let l = Locked {
                 version: "v1.0.0".into(),
                 commit: commit.into(),
-                sha256,
+                sha256: sha256.into(),
+                files: files.map(str::to_string),
                 signer: None,
             };
             write_lock(&root, &BTreeMap::from([("github.com/acme/tax".into(), l)])).unwrap();
-            resolve(&root, Mode::Locked).err().unwrap_or_default()
+            let e = resolve(&root, Mode::Locked).err().unwrap_or_default();
+            let now = read_lock(&root).map(|l| l["github.com/acme/tax"].clone());
+            (e, now)
         };
-        assert_eq!(lock(checksum("tax", &dir).unwrap()), "");
-        let mut own = Sha256::new();
-        hash_folder(&mut own, &dir, "").unwrap();
-        let old = lock(own.hex());
-        assert!(old.contains("was written by an older binx"), "{old}");
-        let changed = lock("0".repeat(64));
-        assert!(changed.contains("don't match binx.lock"), "{changed}");
+        let code = code_checksum("tax", &dir).unwrap();
+        let all = checksum("tax", &dir).unwrap();
+        let none = "0".repeat(64);
+        // Both, and 0.1.0's alone (a copy in vendor/ can't be downloaded again).
+        for files in [Some(all.as_str()), None] {
+            let (e, now) = lock(&code, files);
+            assert_eq!(e, "");
+            assert_eq!(now.unwrap().files.as_deref(), files);
+        }
+        for (sha256, files) in [(&none, None), (&code, Some(none.as_str())), (&all, None)] {
+            let (e, _) = lock(sha256, files);
+            assert!(e.contains("don't match binx.lock"), "{e}");
+        }
+        // A sum that isn't one isn't taken for a lock of 0.1.0.
+        for odd in ["", "x", &all[1..]] {
+            let (e, _) = lock(&code, Some(odd));
+            assert!(e.contains("incomplete or damaged"), "{odd}: {e}");
+        }
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -2556,7 +3321,7 @@ pub fn vendor(args: &[String]) -> Result<(), String> {
         keep.insert(dest.clone());
         if dest != c.dir {
             let _ = fs::remove_dir_all(&dest);
-            copy_package(&c.dir, &dest)?;
+            copy_package(&c.dir, &dest, true)?;
         }
         println!("vendor/{}  ({key} {})", rel.display(), l.version);
         n += 1;
@@ -2596,11 +3361,11 @@ fn find_vendored(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// A package's files (binx.json, its .bx files, and the rest, but not the
 /// store's own markers).
-fn copy_package(from: &Path, to: &Path) -> Result<(), String> {
+fn copy_package(from: &Path, to: &Path, top: bool) -> Result<(), String> {
     fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
     for e in fs::read_dir(from).map_err(|e| e.to_string())?.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with(".binx-") || name == ".git" {
+        if not_the_packages(&name, top) {
             continue;
         }
         let (src, dst) = (e.path(), to.join(&name));
@@ -2611,7 +3376,7 @@ fn copy_package(from: &Path, to: &Path) -> Result<(), String> {
             ));
         }
         if src.is_dir() {
-            copy_package(&src, &dst)?;
+            copy_package(&src, &dst, false)?;
         } else {
             fs::copy(&src, &dst).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
         }
@@ -2707,7 +3472,7 @@ pub fn verify(args: &[String]) -> Result<(), String> {
     }
     let root = project_root()?;
     let (manifest, chosen) = resolve(&root, Mode::Locked)?;
-    let policy = crate::signing::policy(&manifest.json, &root.join(MANIFEST))?;
+    let policy = signing_policy(&manifest, &root)?;
     let rule = match policy.rule {
         crate::signing::Rule::Checked => "checked: a signer, once seen, can't change",
         crate::signing::Rule::Required => "required: every package must be signed",
@@ -2721,7 +3486,7 @@ pub fn verify(args: &[String]) -> Result<(), String> {
         let Some(l) = &c.lock else { continue };
         any = true;
         let how = match &l.signer {
-            Some(fp) if policy.signers.get(key).is_some_and(|s| s.contains(fp)) => {
+            Some(fp) if policy.keys_of(key).is_some_and(|s| s.contains(fp)) => {
                 format!("signed by {fp} (a signer binx.json lists)")
             }
             Some(fp) => format!("signed by {fp} (recorded in binx.lock)"),
@@ -2934,7 +3699,10 @@ pub fn sbom_pkgs(root: &Path) -> Result<(String, Vec<SbomPkg>, Vec<String>), Str
             url,
             version: c.lock.as_ref().map(|l| l.version.clone()),
             commit: c.lock.as_ref().map(|l| l.commit.clone()),
-            sha256: c.lock.as_ref().map(|l| l.sha256.clone()),
+            sha256: c
+                .lock
+                .as_ref()
+                .map(|l| l.files.as_ref().unwrap_or(&l.sha256).clone()),
             signer: c.lock.as_ref().and_then(|l| l.signer.clone()),
             dir: c.dir.clone(),
             license: c
@@ -3256,6 +4024,11 @@ fn host_entry(text: &str) -> Result<Host, String> {
     // [::1]:8080, host:8080, host
     let (host, port) = if let Some(r) = place.strip_prefix('[') {
         let (h, after) = r.split_once(']').ok_or("the `[` isn't closed")?;
+        if !after.is_empty() && !after.starts_with(':') {
+            return Err(format!(
+                "after the `]` comes a `:` and the port, as in [::1]:8080, not `{after}`"
+            ));
+        }
         (h, after.strip_prefix(':'))
     } else {
         match place.split_once(':') {

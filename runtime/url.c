@@ -171,6 +171,23 @@ void *bx_url_pairs(const BxStr *pairs) {
     return l;
 }
 
+/*
+  Whether a cookie's name is written with a `%` code for a letter, a digit or one of
+  `-_.~`, which needs none. Nobody writes them so by accident: browsers let only a secure
+  site of that very name set a cookie that begins with `__Host-` or `__Secure-`, and take
+  `__%48ost-` from anybody. So such a name is only what it says.
+*/
+static int disguised(const char *p, int64_t n) {
+    for (int64_t i = 0; i + 2 < n; i++) {
+        if (p[i] != '%') continue;
+        int a = digit(p[i + 1]), b = digit(p[i + 2]);
+        if (a < 0 || b < 0) continue;
+        int c = a * 16 + b;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') return 1;
+    }
+    return 0;
+}
+
 // The first cookie called `name` in "theme=dark; id=7", read: a browser sends
 // the closest path's first. NULL for none.
 BxStr *bx_url_cookie(const BxStr *header, const BxStr *name) {
@@ -181,7 +198,7 @@ BxStr *bx_url_cookie(const BxStr *header, const BxStr *name) {
             continue;
         }
         const char *stop = until(at, end, ';'), *eq = until(at, stop, '=');
-        if (eq < stop && is_named(at, eq - at, name, 0)) {
+        if (eq < stop && is_named(at, eq - at, name, 0) && (eq - at == name->len || !disguised(at, eq - at))) {
             const char *from = eq + 1;
             // Some servers write them in quotes.
             if (stop - from >= 2 && *from == '"' && stop[-1] == '"') {
@@ -285,12 +302,13 @@ BxStr *bx_url_flat(const BxStr *pairs, const BxStr *shape) {
     if (pairs->len > FLAT_BYTES || shape->len > FLAT_BYTES) return NULL;
     Sent sent[FLAT_PAIRS];
     char read[FLAT_BYTES];
-    int64_t used = 0, count = 0;
+    int64_t used = 0, count = 0, fields = 0;
     const char *at = pairs->data, *end = at + pairs->len;
     for (const char *stop; at < end; at = stop + 1) {
         stop = until(at, end, '&');
         if (stop == at) continue;
-        if (count == FLAT_PAIRS) return NULL;
+        // (Empty ones too: the limit on how many counts every one.)
+        if (fields++ == FLAT_PAIRS) return NULL;
         const char *eq = until(at, stop, '='), *from = eq < stop ? eq + 1 : stop;
         Sent *s = &sent[count];
         s->name = read + used;

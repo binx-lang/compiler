@@ -138,7 +138,7 @@ It checks that:
 
 - the tables and the columns exist;
 - each field of your type has its column, and can hold it: a text column can't fill an `Int`, nor a column of numbers an enum with other texts;
-- a column that may be empty goes in a field with a `?`;
+- a column that may be empty goes in a field with a `?`, unless the query leaves the empty ones out: `where city is not null`, or `where city = {city}`. Conditions joined with `and`, `or` and `not` are followed, and so are joins (the other side of a `left join` may be empty), `union` and groups;
 - a value has its column's type: no text where a number goes.
 
 SQL it can't follow is left alone: it says nothing rather than something wrong.

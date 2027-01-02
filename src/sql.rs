@@ -89,11 +89,28 @@ pub fn read(text: &str, dialect: Dialect) -> Vec<Token> {
     let mut holes = 0;
     let mut i = 0;
     let at = |i: usize| b.get(i).copied().unwrap_or(b' ');
+    // In MySQL's `/*!50001 ... */`, which isn't a comment: it runs what's in there.
+    // (mysqldump writes every view like that.)
+    let mut run = false;
     while i < b.len() {
         let start = i;
         let c = b[i];
         if c.is_ascii_whitespace() {
             i += 1;
+            continue;
+        }
+        if dialect == Dialect::MySql && (b[i..].starts_with(b"/*!") || b[i..].starts_with(b"/*M!"))
+        {
+            run = true;
+            i += if at(i + 2) == b'M' { 4 } else { 3 };
+            while at(i).is_ascii_digit() {
+                i += 1;
+            }
+            continue;
+        }
+        if run && c == b'*' && at(i + 1) == b'/' {
+            run = false;
+            i += 2;
             continue;
         }
         if (c == b'-' && at(i + 1) == b'-') || (c == b'#' && dialect == Dialect::MySql) {
@@ -201,6 +218,20 @@ pub fn read(text: &str, dialect: Dialect) -> Vec<Token> {
                     let (end, _, hole) = quoted(b, i, b'\'', word == "e", &mut holes);
                     i = end;
                     hole.map_or(Kind::Text, Kind::HoleInText)
+                } else if dialect == Dialect::Postgres
+                    && word == "u"
+                    && at(i) == b'&'
+                    && matches!(at(i + 1), b'\'' | b'"')
+                {
+                    // U&'\0041', and a name written like that.
+                    let close = at(i + 1);
+                    let (end, name, hole) = quoted(b, i + 1, close, false, &mut holes);
+                    i = end;
+                    match hole {
+                        Some(n) => Kind::HoleInText(n),
+                        None if close == b'"' => Kind::Name(name),
+                        None => Kind::Text,
+                    }
                 } else {
                     Kind::Word(word)
                 }
@@ -319,6 +350,33 @@ pub enum Misplaced {
     Comment(usize),
 }
 
+/// Is the `from` at token `k` one that a value follows: `is distinct from {city}`,
+/// `extract(year from {at})`, `substring({name} from {n})`, `trim(both {x} from {y})`?
+fn compares_from(toks: &[Token], k: usize) -> bool {
+    if k >= 2 && toks[k - 1].is("distinct") && (toks[k - 2].is("is") || toks[k - 2].is("not")) {
+        return true;
+    }
+    around(toks, k).is_some_and(|open| {
+        open >= 1
+            && ["extract", "substring", "trim", "overlay"]
+                .iter()
+                .any(|w| toks[open - 1].is(w))
+    })
+}
+
+/// The parenthesis that token `k` is in.
+fn around(toks: &[Token], k: usize) -> Option<usize> {
+    let mut depth = 0;
+    (0..k).rev().find(|&j| {
+        if toks[j].op(")") {
+            depth += 1;
+        } else if toks[j].op("(") {
+            depth -= 1;
+        }
+        depth < 0
+    })
+}
+
 /// Looks for values where the database takes none.
 pub fn misplaced(text: &str, dialect: Dialect) -> Option<Misplaced> {
     let toks = read(text, dialect);
@@ -348,11 +406,17 @@ pub fn misplaced(text: &str, dialect: Dialect) -> Option<Misplaced> {
                     }
                 } else if picks {
                     "where the columns go"
-                } else if after_word(&["from", "join", "into", "update", "table"]) {
+                } else if after_word(&["join", "into", "update", "table"])
+                    || (after_word(&["from"]) && !compares_from(&toks, i - 1))
+                {
                     "where a table's name goes"
                 } else if touches || around {
                     "as part of a name"
-                } else if after_word(&["as"]) || after.is_some_and(|a| a.is("asc") || a.is("desc"))
+                } else if after_word(&["as"])
+                    || (after.is_some_and(|a| a.is("asc") || a.is("desc"))
+                        && !before.is_some_and(
+                            |b| matches!(b.kind, Kind::Op(o) if ![",", "(", "."].contains(&o)),
+                        ))
                 {
                     "where a name goes"
                 } else {
@@ -519,10 +583,126 @@ fn is_column(toks: &[Token], from: usize, to: usize, worked_out: &[&str]) -> boo
         .iter()
         .any(|o| t.op(o))
     };
-    !worked_out.contains(&name)
+    // `price collate nocase` is the column; `sum(price) over w` isn't one.
+    if from >= 2 && toks[from - 1].is("collate") {
+        return is_column(toks, name_start(toks, from - 1), from - 1, worked_out);
+    }
+    !worked_out.iter().any(|w| w.eq_ignore_ascii_case(name))
+        && !is_keyword(&toks[to - 1])
         && !["end", "null", "true", "false"].contains(&name)
+        // `"price * 1"`, the name of a calculation that got none; `column2` of `values`.
+        && !name.contains(['*', '/', '+', '|', '%', '('])
+        && !(name.starts_with("column") && toks.iter().any(|t| t.is("values")))
+        && !(from >= 1 && toks[from - 1].is("over"))
         && !(from >= 1 && works(&toks[from - 1]))
         && !toks.get(to).is_some_and(|t| t.op("(") || works(t))
+}
+
+/// Does token `k` close the parenthesis at `open`?
+pub fn closes(toks: &[Token], open: usize, k: usize) -> bool {
+    let mut depth = 0;
+    for (n, t) in toks.iter().enumerate().take(k + 1).skip(open) {
+        if t.op("(") {
+            depth += 1;
+        } else if t.op(")") {
+            depth -= 1;
+            if depth == 0 {
+                return n == k;
+            }
+        }
+    }
+    false
+}
+
+/// How many commas of the parenthesis at `open` itself come before token `k`.
+fn commas(toks: &[Token], open: usize, k: usize) -> usize {
+    let (mut depth, mut n) = (0, 0);
+    for t in &toks[open + 1..k] {
+        if t.op("(") {
+            depth += 1;
+        } else if t.op(")") {
+            depth -= 1;
+        } else if t.op(",") && depth == 0 {
+            n += 1;
+        }
+    }
+    n
+}
+
+/// Where the item number `nth` of the parenthesis at `open` ends: at its comma, or the `)`.
+fn item_end(toks: &[Token], open: usize, nth: usize) -> Option<usize> {
+    let (mut depth, mut n) = (0, 0);
+    for (k, t) in toks.iter().enumerate().skip(open + 1) {
+        if t.op("(") {
+            depth += 1;
+        } else if t.op(")") && depth == 0 {
+            return Some(k);
+        } else if t.op(")") {
+            depth -= 1;
+        } else if t.op(",") && depth == 0 {
+            if n == nth {
+                return Some(k);
+            }
+            n += 1;
+        }
+    }
+    None
+}
+
+/// The first `when` of the `case` at token `k` itself, past one inside it.
+fn first_when(toks: &[Token], k: usize) -> Option<usize> {
+    let mut inner = 0;
+    (k + 1..toks.len()).find(|&j| {
+        inner += i32::from(toks[j].is("case")) - i32::from(toks[j].is("end"));
+        inner == 0 && toks[j].is("when")
+    })
+}
+
+/// Is the `and` at token `k` the one of a `between low and`?
+pub fn of_between(toks: &[Token], k: usize) -> bool {
+    let mut inner = 0;
+    for t in toks[..k].iter().rev() {
+        if t.op(")") || t.is("end") {
+            inner += 1;
+        } else if t.op("(") || t.is("case") {
+            inner -= 1;
+            if inner < 0 {
+                return false;
+            }
+        } else if inner == 0 && t.is("between") {
+            return true;
+        } else if inner == 0
+            && ["and", "or", "where", "on", "having"]
+                .iter()
+                .any(|w| t.is(w))
+        {
+            return false;
+        }
+    }
+    false
+}
+
+/// Is the value at token `i` part of a calculation: `{budget} / 4`, `({a}) * 2`?
+fn beside_a_calculation(toks: &[Token], i: usize) -> bool {
+    let (mut lo, mut hi) = (i, i);
+    while lo >= 1 && toks[lo - 1].op("(") && toks.get(hi + 1).is_some_and(|t| t.op(")")) {
+        (lo, hi) = (lo - 1, hi + 1);
+    }
+    let works = |t: &Token| ["*", "/", "+", "-", "%"].iter().any(|o| t.op(o));
+    (lo >= 1 && works(&toks[lo - 1])) || toks.get(hi + 1).is_some_and(works)
+}
+
+/// Is the parenthesis at `open`, after a comma, one of the tables of a `from`?
+fn among_tables(toks: &[Token], open: usize) -> bool {
+    let begins = [
+        "select", "from", "set", "values", "by", "where", "on", "having",
+    ];
+    let mut depth = 0;
+    let list = toks[..open].iter().rev().find(|t| {
+        depth += i32::from(t.op(")")) - i32::from(t.op("("));
+        depth < 0 || depth == 0 && begins.iter().any(|w| t.is(w))
+    });
+    list.is_some_and(|t| t.is("from") || t.is("on"))
 }
 
 /// Does SQLite need the Decimal at token `i` as a number? It gets one as text, which keeps
@@ -535,6 +715,24 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     let exactly = |t: &Token| ["=", "==", "<>", "!="].iter().any(|o| t.op(o));
     let orders = |t: &Token| ["<", ">", "<=", ">="].iter().any(|o| t.op(o));
     let column_before = |end: usize| is_column(toks, name_start(toks, end), end, worked_out);
+    let column_after = |from: usize| {
+        let mut end = from + 1;
+        while toks.get(end).is_some_and(|t| t.op(".")) {
+            end += 2;
+        }
+        end <= toks.len() && column_before(end)
+    };
+
+    // `({a})` is what's in it: not the list of an `in`, nor what a function gets.
+    let (mut lo, mut hi) = (i, i);
+    while lo >= 2
+        && toks[lo - 1].op("(")
+        && toks.get(hi + 1).is_some_and(|t| t.op(")"))
+        && !toks[lo - 2].is("in")
+        && (toks[lo - 2].name().is_none() || is_keyword(&toks[lo - 2]))
+    {
+        (lo, hi) = (lo - 1, hi + 1);
+    }
 
     // `case ... then {a} end`, `coalesce(price, {a})`: what is compared with the whole?
     // Its value goes on as it is, so it's a number, unless it's what a row gets.
@@ -554,32 +752,58 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     });
     let stored = matches!(clause, Some("set" | "values") | None);
 
-    let before = i.checked_sub(1).map(|k| &toks[k]);
-    let after = toks.get(i + 1);
+    let before = lo.checked_sub(1).map(|k| &toks[k]);
+    let after = toks.get(hi + 1);
     if before.is_some_and(orders) || after.is_some_and(orders) {
         return true;
     }
     if before.is_some_and(exactly) {
-        return !column_before(i - 1);
-    }
-    if before.is_some_and(|t| t.is("is")) {
-        return !column_before(i - 1);
+        return !column_before(lo - 1);
     }
     if after.is_some_and(exactly) {
-        // `{total} = o.price`
-        let mut end = i + 3;
-        while toks.get(end).is_some_and(|t| t.op(".")) {
-            end += 2;
-        }
-        return end > toks.len() || !column_before(end);
+        return !column_after(hi + 2);
+    }
+    // `price is {a}`, `is not`, `is distinct from`, and the other way round.
+    let passes = |t: &Token| t.is("not") || t.is("distinct") || t.is("from");
+    let is = toks[..lo].iter().rposition(|t| !passes(t));
+    if let Some(is) = is.filter(|&k| toks[k].is("is")) {
+        return !column_before(is);
+    }
+    if after.is_some_and(|t| t.is("is")) {
+        let other = toks[hi + 2..].iter().position(|t| !passes(t));
+        return !other.is_some_and(|k| column_after(hi + 2 + k));
+    }
+    // `{a} in (select price ...)` compares as `=` does; the items of a list are only values.
+    let at = hi + 1 + usize::from(after.is_some_and(|t| t.is("not")));
+    if toks.get(at).is_some_and(|t| t.is("in")) {
+        let chosen = at + 3 + usize::from(toks.get(at + 3).is_some_and(|t| t.is("distinct")));
+        let one = !toks[at..]
+            .iter()
+            .any(|t| ["union", "except", "intersect"].iter().any(|w| t.is(w)));
+        return !(one && toks.get(at + 2).is_some_and(|t| t.is("select")) && column_after(chosen));
+    }
+    // `case price when {a}` and `case {a} when price`: compared as with `=`.
+    if before.is_some_and(|t| t.is("when")) {
+        let mut inner = 0;
+        let case = (0..lo - 1).rev().find(|&k| {
+            if toks[k].is("end") {
+                inner += 1;
+            } else if toks[k].is("case") {
+                inner -= 1;
+            }
+            inner < 0
+        });
+        let first = case.and_then(|k| Some((k, first_when(toks, k)?)));
+        return first.is_some_and(|(k, when)| when > k + 1 && !column_before(when));
+    }
+    if before.is_some_and(|t| t.is("case")) {
+        let when = toks[hi..].iter().position(|t| t.is("when"));
+        return !when.is_some_and(|k| column_after(hi + k + 1));
     }
     if before.is_some_and(|t| t.is("between")) || after.is_some_and(|t| t.is("between")) {
         return true;
     }
-    if before.is_some_and(|t| t.is("and"))
-        && i >= 3
-        && toks[..i - 1].iter().rev().take(12).any(|t| t.is("between"))
-    {
+    if before.is_some_and(|t| t.is("and")) && of_between(toks, lo - 1) {
         return true;
     }
     if before.is_some_and(|t| t.is("then") || t.is("else")) {
@@ -587,22 +811,62 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     }
 
     // What the nearest open parenthesis belongs to.
-    let mut depth = 0;
-    let open = (0..i).rev().find(|&k| {
-        if toks[k].op(")") {
-            depth += 1;
-        } else if toks[k].op("(") {
-            depth -= 1;
-        }
-        depth < 0
-    });
-    let Some(open) = open else { return false };
+    let Some(open) = around(toks, i) else {
+        return false;
+    };
     let Some(owner) = open.checked_sub(1).map(|k| &toks[k]) else {
         return false;
     };
     if owner.is("in") {
         let not = open >= 2 && toks[open - 2].is("not");
         return !column_before(open - 1 - usize::from(not));
+    }
+    // `price * 1 > (select {a})`.
+    if (exactly(owner) || orders(owner)) && toks[open + 1].is("select") {
+        return !column_before(open - 1);
+    }
+    // `from orders, (select {a} as v) x`: a column with a name, which the query compares with
+    // whatever it likes. (After `as`, `from` and `join`: below.)
+    if owner.op(",") && toks[open + 1].is("select") && among_tables(toks, open) {
+        return true;
+    }
+    // `(qty, price) in ((1, {a}), (2, {b}))`, `price in (values ({a}))`.
+    if owner.is("values") || owner.op(",") || owner.op("(") {
+        if let Some(up) = around(toks, open).filter(|&up| up >= 1) {
+            let asks = &toks[up - 1];
+            // `with x(v) as (values ({a}))` and `from orders, (values ({a})) x`: the same.
+            let tables = asks.op(",") && among_tables(toks, up);
+            if tables
+                || ["as", "materialized", "from", "join"]
+                    .iter()
+                    .any(|w| asks.is(w))
+            {
+                return true;
+            }
+            if asks.is("in") || exactly(asks) || orders(asks) {
+                let not = up >= 2 && toks[up - 2].is("not");
+                return !column_before(up - 1 - usize::from(not));
+            }
+        }
+    }
+    // `(city, price) = ({b}, {a})`: each with the one in the same place.
+    let close = (i..toks.len()).find(|&k| closes(toks, open, k));
+    let nth = commas(toks, open, i);
+    let other = if (exactly(owner) || orders(owner)) && open >= 2 && toks[open - 2].op(")") {
+        (0..open - 2)
+            .rev()
+            .find(|&k| toks[k].op("(") && closes(toks, k, open - 2))
+    } else {
+        close
+            .filter(|&k| {
+                toks.get(k + 1).is_some_and(|t| exactly(t) || orders(t))
+                    && toks.get(k + 2).is_some_and(|t| t.op("("))
+                    && (owner.name().is_none() || is_keyword(owner))
+            })
+            .map(|k| k + 2)
+    };
+    if let Some(other) = other {
+        return !item_end(toks, other, nth).is_some_and(column_before);
     }
     match owner.name() {
         Some("max" | "min" | "sum" | "total" | "avg" | "abs" | "round") => true,
@@ -613,6 +877,44 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
         | None => false,
         Some(_) => !stored,
     }
+}
+
+/// What a number put into SQL text that the program wrote needs there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joined {
+    /// As it is.
+    AsItIs,
+    /// A space before it: `-{n}` with a number below 0 is `--1`, and the database takes the
+    /// rest of the line for a comment.
+    Apart,
+    /// Quotes around it: SQLite reads `12345678901234567890.25` as a Float, and only a text
+    /// keeps its digits.
+    Quoted,
+}
+
+/// For a text that isn't given its values apart (`db.run("... {n} ...")`): what each number
+/// in it needs.
+pub fn joined(text: &str, dialect: Dialect, holes: &[Hole]) -> Vec<Joined> {
+    let toks = read(text, dialect);
+    let mut out = vec![Joined::AsItIs; holes.len()];
+    let worked_out = match dialect {
+        Dialect::Sqlite => worked_out(&toks),
+        _ => Vec::new(),
+    };
+    for (i, t) in toks.iter().enumerate() {
+        let Kind::Hole(n) = t.kind else { continue };
+        let minus = i >= 1 && toks[i - 1].op("-") && toks[i - 1].end == t.start;
+        if minus {
+            out[n] = Joined::Apart;
+        } else if dialect == Dialect::Sqlite
+            && holes[n] == Hole::Exact
+            && !beside_a_calculation(&toks, i)
+            && !needs_a_number(&toks, i, &worked_out)
+        {
+            out[n] = Joined::Quoted;
+        }
+    }
+    out
 }
 
 /// The SQL with a placeholder for each value, and which value goes to each.
@@ -713,6 +1015,13 @@ pub fn placeholders(
                     now.push_str(&format!("unhex({mark})"));
                 } else if dialect == Dialect::Sqlite
                     && holes[n] == Hole::Exact
+                    && toks.iter().any(|t| t.op("/"))
+                    && (beside_a_calculation(&toks, i) || needs_a_number(&toks, i, &worked_out))
+                {
+                    // 10.00 as a number is the whole number 10 there, and 10 / 4 is 2.
+                    now.push_str(&format!("cast({mark} as real)"));
+                } else if dialect == Dialect::Sqlite
+                    && holes[n] == Hole::Exact
                     && needs_a_number(&toks, i, &worked_out)
                 {
                     now.push_str(&format!("cast({mark} as numeric)"));
@@ -757,11 +1066,66 @@ mod tests {
         };
         out.replace("cast(? as numeric)", "N")
             .replace("cast(value as numeric)", "N")
+            .replace("cast(? as real)", "R")
             .replace("json_each(?)", "list")
     }
 
     /// SQLite gets a Decimal as a number (N) beside what is worked out, and as text (?)
     /// where it's kept or where a column is asked for exactly this.
+    /// `db.run("... {n} ...")`: the numbers are written into the SQL itself.
+    #[test]
+    fn numbers_written_into_the_text() {
+        use Joined::*;
+        let one = |sql: &str, d, hole| joined(&sql.replace("{}", &HOLE.to_string()), d, &[hole])[0];
+        for d in [Dialect::Sqlite, Dialect::Postgres, Dialect::MySql] {
+            for hole in [Hole::One, Hole::Exact] {
+                assert_eq!(
+                    one("select 1 from t where age > 30 -{} and b", d, hole),
+                    Apart
+                );
+                assert_eq!(one("select -{}", d, hole), Apart);
+            }
+            assert_eq!(one("select 30 - {}", d, Hole::One), AsItIs);
+            assert_eq!(one("select 30 /*-*/{}", d, Hole::One), AsItIs);
+            assert_eq!(one("insert into t (a) values ({})", d, Hole::One), AsItIs);
+        }
+        let price = |sql, d| one(sql, d, Hole::Exact);
+        assert_eq!(
+            price("insert into t (a) values ({})", Dialect::Sqlite),
+            Quoted
+        );
+        assert_eq!(price("update t set a = {}", Dialect::Sqlite), Quoted);
+        assert_eq!(
+            price("insert into t (a) values ({})", Dialect::Postgres),
+            AsItIs
+        );
+        assert_eq!(
+            price("select 1 from t where a * 2 > {}", Dialect::Sqlite),
+            AsItIs
+        );
+        assert_eq!(
+            price("select 1 from t where a > {} * 2", Dialect::Sqlite),
+            AsItIs
+        );
+    }
+
+    /// mysqldump writes every view in `/*!50001 ... */`, which MySQL runs.
+    #[test]
+    fn comments_that_mysql_runs() {
+        let words = |sql, d| read(sql, d).len();
+        assert_eq!(words("/*!50001 create view v */;", Dialect::MySql), 4);
+        assert_eq!(words("/*M!100100 create view v */;", Dialect::MySql), 4);
+        assert_eq!(words("/*!create */ /* no */ view", Dialect::MySql), 2);
+        assert_eq!(words("select 2 * /* no */ 3", Dialect::MySql), 4);
+        assert_eq!(words("/*!50001 create view v */;", Dialect::Sqlite), 1);
+        // A text by the numbers of its letters, in PostgreSQL.
+        assert_eq!(
+            words("select U&'\\0041', u&\"d\\0061ta\"", Dialect::Postgres),
+            4
+        );
+        assert_eq!(words("select u & 'a'", Dialect::Postgres), 4);
+    }
+
     #[test]
     fn a_decimal_is_a_number_beside_a_calculation() {
         for number in [
@@ -769,7 +1133,18 @@ mod tests {
             "select 1 from t where price > {}",
             "select 1 from t where {} <= t.price",
             "select 1 from t where price * qty = {}",
+            "select 1 from t where (round(price, 2), qty) < ({}, 0)",
+            "select 1 from t where (qty, round(price, 2)) = (0, {})",
+            "select 1 from t where (coalesce(qty, 0), price * 1) = (0, {})",
+            "select 1 from t where price between round(coalesce(discount, 0) * 0.5 + 1 - 2 + 3, 2) and {}",
+            "select 1 from t where price between case when a and b then 1 else 2 end and {}",
+            "select case (case vip when 1 then price * 1 else 0 end) when {} then 1 end from t",
             "select 1 from t where {} = round(price, 2)",
+            "select 1 from t, (select {} as v) x where price * qty < x.v",
+            "select 1 from t join s on s.id = t.id, (select {} as v) x where price * qty < x.v",
+            "select 1 from t, (values ({})) x where price * qty < x.column1",
+            "with x(v) as (values ({})) select 1 from t, x where price * qty < x.v",
+            "with x(v) as materialized (values ({})) select 1 from t, x where price * qty < x.v",
             "select 1 from t where {} = price * qty",
             "select 1 from t where round(price, 2) in ({all})",
             "select 1 from t where price * qty not in ({all})",
@@ -967,6 +1342,21 @@ mod tests {
         assert_eq!(at("select 1 from t_\0"), name(0, "as part of a name"));
         assert_eq!(at("select t.\0"), name(0, "as part of a name"));
         assert_eq!(at("select 1 as \0"), name(0, "where a name goes"));
+        let by = name(0, "where a name goes");
+        assert_eq!(at("select 1 from t order by a, \0 desc"), by);
+        // Places for a value, each refused once.
+        for right in [
+            "select 1 from t order by city = \0 desc, name",
+            "select 1 from t where city is distinct from \0",
+            "select 1 from t where city is not distinct from \0",
+            "select extract(year from \0)",
+            "select substring(a from \0)",
+            "select trim(both 'x' from \0)",
+        ] {
+            assert_eq!(at(right), None, "{right}");
+        }
+        assert!(at("select distinct a from \0").is_some());
+        assert!(at("select extract(year from b) from \0").is_some());
         assert_eq!(at("a = \0 -- \0\n and b = \0"), Some(Misplaced::Comment(1)));
         assert_eq!(at("a = \0 /* \0 */"), Some(Misplaced::Comment(1)));
         // In a comment nobody reads it, and it still counts.

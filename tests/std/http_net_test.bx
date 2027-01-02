@@ -4,6 +4,7 @@
 import env
 import http
 import net
+import process
 import time
 
 // ================================================================ a server under bad requests
@@ -46,6 +47,7 @@ private fn codes(answer: String) -> String {
   out.join(" ")
 }
 
+let LAST = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
 let GOOD = "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"
 
 fn test_bad_requests_get_their_answer_after_the_good_ones() -> ! {
@@ -58,11 +60,29 @@ fn test_bad_requests_get_their_answer_after_the_good_ones() -> ! {
     [chunked + "3\r\nabcX\r\n0\r\n\r\n", "400"],
     [chunked + "3\r\nabc\r\n0\r\n\r\n" + "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", "200 200"],
     ["GET / HTTP/1.1\r\nX: " + "a".repeat(70_000), "431"],
-    [chunked + "0\r\nX: " + "a".repeat(70_000), "400"]
+    [chunked + "0\r\nX: " + "a".repeat(70_000), "400"],
+    [chunked + "3\r\nabc\r\n0\r\nA: b\r\nC: d\r\n\r\n" + LAST, "200 200"],
+    // ATTACK: a proxy that takes a line feed alone for the end of a line sees the trailer end
+    // here, and a second request. It was taken for more of the trailer, and what that request
+    // has in its body for a request of its own.
+    [chunked + "0\r\nA: b\n\r\n" + LAST, "400"],
+    [chunked + "0\r\nA: b\rc\r\n\r\n" + LAST, "400"],
+    [chunked + "0\r\nwhat is this\r\n\r\n" + LAST, "400"]
   ]
   for i in 0..cases.len() {
     assert_eq("{i}: {codes(answers(port, [cases[i][0]]))}", "{i}: {cases[i][1]}")
   }
+}
+
+// The trailer, one letter at a time.
+fn test_a_trailer_in_small_pieces() -> ! {
+  let port = serve()
+  let whole = "POST /b HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nA: b\r\n\r\n" + LAST
+  var pieces: List[String] = []
+  for i in 0..whole.len() {
+    pieces.push(whole.slice(i, i + 1))
+  }
+  assert_eq(codes(answers(port, pieces)), "200 200")
 }
 
 // The good answer goes out before the rest of the next body is waited for.
@@ -149,7 +169,9 @@ fn test_answers_that_arent() -> ! {
     ["HTTP/1.1 200 OK\r\nX: ", "the server closed the connection in the middle of its answer"],
     ["HTTP/1.1 200 OK\r\nX: " + "a".repeat(70_000), "the answer's head is larger than 64 KB"],
     ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{"9".repeat(16)}\r\n", ""],
-    ["HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", "200 ok"]
+    ["HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok", "200 ok"],
+    ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nA: b\r\n\r\n", "200 ok"],
+    ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nA: b\n\r\n", "the lines after the answer's last chunk aren't header lines"]
   ]
   for c in cases {
     let port = bad_server([c[0]], heard)
@@ -197,6 +219,33 @@ fn test_a_server_that_doesnt_answer_an_upgrade() -> ! {
   l.close_listener()
 }
 
+// 100 and 103 may come first, in one piece or in several.
+fn test_an_upgrade_after_interim_answers() -> ! {
+  for pieces in [
+    ["HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nUpgrade: echo\r\nConnection: Upgrade\r\n\r\nhello"],
+    ["HTTP/1.1 100 Continue\r\n\r\n", "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 101 Switch", "ing Protocols\r\nUpgrade: echo\r\nConnection: Upgrade\r\n\r\nhello"]
+  ] {
+    let l = net.listen(0) ?? panic("no port")
+    spawn piece_by_piece(l, pieces)
+    let up = http.request().timeout(5_000).upgrade("http://127.0.0.1:{l.port}/", "echo")
+    assert_eq(up.answer.code, 101)
+    assert_eq(up.rest.to_string_lossy(), "hello")
+    up.close()
+    l.close_listener()
+  }
+}
+
+private fn piece_by_piece(l: net.Listener, pieces: List[String]) {
+  let c = l.accept() ?? panic("nobody came")
+  let _ = c.read_within(5_000)
+  for p in pieces {
+    let _ = c.write(p)
+    time.sleep(30)
+  }
+  let _ = c.read_within(5_000)
+  c.close()
+}
+
 private fn through(proxy: String, url: String) -> String {
   env.set("HTTP_PROXY", proxy) catch _ {}
   env.set("HTTPS_PROXY", proxy) catch _ {}
@@ -241,4 +290,41 @@ fn test_what_a_proxy_is_asked() -> ! {
   assert_eq(asked.slice(0, asked.find("\r\n") ?? 0), "CONNECT [2001:db8::7]:443 HTTP/1.1")
   env.set("NO_PROXY", "a.example, *")
   assert(not through("http://a:b", "http://127.0.0.1:1/").contains("proxy"), "NO_PROXY=*")
+}
+
+// ================================================================ a streamed answer cut short
+
+private fn writes_a_lot(s: http.Stream) {
+  let _ = s.write("x".repeat(30_000_000))
+}
+
+// Who wrote it was stopped in the middle of a part. Its connection stayed open until the
+// answer's own function ended: the client waited with it.
+fn test_a_part_cut_short_ends_the_connection() -> ! {
+  let l = net.listen(0) ?? panic("no port")
+  let over: Channel[Bool] = channel(1)
+  let route = fn(_req: http.Request) -> http.Response {
+    http.stream("text/plain", fn(s: http.Stream) {
+      let p = spawn writes_a_lot(s)
+      time.sleep(100)
+      p.stop()
+      let _ = p.wait()
+      let _ = over.receive_within(5_000)
+    })
+  }
+  spawn http.serve_on(l, 0, route, http.Immediate, http.start_plain)
+  let c = net.connect("127.0.0.1", l.port)
+  c.write(GOOD)
+  time.sleep(300)
+  let began = time.now_ms()
+  while true {
+    match c.read_bytes() {
+      some(_) -> {}
+      none -> break
+    }
+  }
+  let took = time.now_ms() - began
+  over.send(true)
+  c.close()
+  assert(took < 3_000, "{took} ms")
 }

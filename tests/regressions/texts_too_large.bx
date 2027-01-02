@@ -1,0 +1,37 @@
+// native
+// 512 TB: `replace` and `join` of it ended the whole program ("out of memory"), and not
+// only their own process as `repeat` does.
+import process
+
+fn repeated() {
+  print("{"b".repeat(1 << 49).len()}")
+}
+
+fn replaced() {
+  let many = "a".repeat(1 << 24)
+  print("{many.replace("a", "b".repeat(1 << 25)).len()}")
+}
+
+fn joined() {
+  print("{List.filled(1 << 24, "b".repeat(1 << 25)).join("").len()}")
+}
+
+fn joined_by() {
+  print("{List.filled(1 << 24, "").join("b".repeat(1 << 25)).len()}")
+}
+
+fn show(name: String, p: Process) {
+  match p.wait() {
+    Crashed(why) -> print("{name}: {why.contains("more than all the memory of this computer")}")
+    Stopped(why) -> print("{name} stopped: {why}")
+    Finished -> print("{name} finished")
+  }
+}
+
+fn main() {
+  show("repeat", spawn repeated())
+  show("replace", spawn replaced())
+  show("join", spawn joined())
+  show("join by", spawn joined_by())
+  print("the program goes on: {"a-b".replace("-", "+")} {["a", "b"].join(", ")}")
+}

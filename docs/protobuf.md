@@ -113,7 +113,7 @@ A mistake in a `.proto` file stops binx with the file, the line and the column, 
 
 Enum cases start with the enum's name (`OrderStatusPaid`), and the enum's own prefix in the `.proto` file (`STATUS_`) is dropped, so cases of different enums never clash. Two names for one number (`allow_alias`) give one case, the first name's.
 
-**Names.** A message, enum or oneof becomes one BinX name, the names it's inside joined: two of them that would end up the same (`Order.Line` and `OrderLine`) stop binx with both named. A name that BinX uses itself gets a `_`: a message called `Int` or `Error` is `Int_` or `Error_`, as a field called `type` is `type_`.
+**Names.** A message, enum or oneof becomes one BinX name, the names it's inside joined: two of them that would end up the same (`Order.Line` and `OrderLine`) stop binx with both named. A name that BinX uses itself gets a `_`: a message called `Int` or `Error` is `Int_` or `Error_`, as a field called `type` is `type_`. So is a method or a message called like a word of BinX: `rpc Select` is `select_`. (`Invalid` is `Invalid_` only in a file with a service or a `required` field, and `Failed` is `Failed_` only beside a method that takes a stream and gives one answer: their code uses BinX's own.)
 
 ## Reading messages
 
@@ -125,14 +125,14 @@ Enum cases start with the enum's name (`OrderStatusPaid`), and the enum's own pr
 - a field stored with another wire type than its type needs: kept as an unknown field, not read as the wrong type;
 - text that isn't valid UTF-8, a length past the end, a broken number, groups nested more than 100 deep: a failure (`Invalid`) that says which field, never a crash and never a wrong value.
 
-A message from outside the program (the network, a file) can't make the program crash or run out of memory by being broken or hostile.
+A message from outside the program (the network, a file) can't make the program crash or run out of memory by being broken or hostile, and reading it takes a time that grows with its size, however its fields are cut.
 
 ## Messages from newer and older programs
 
 Protobuf is made so that programs built from different versions of a `.proto` file still talk:
 
 - **Unknown fields are kept.** A field the program's `.proto` file doesn't have is kept in `unknown_fields` and written back by `encode()`, byte for byte. A service can read a message, change one field and pass it on without losing what a newer service added.
-- **Unknown enum numbers are kept**, as `...Unlisted(number)` (proto3), or as unknown fields for proto2's closed enums, as the spec says.
+- **Unknown enum numbers are kept**, as `...Unlisted(number)` (proto3), or as unknown fields for proto2's closed enums, as the spec says: in a `oneof`, what was set there stays.
 - **Fields at their default aren't written** in proto3 (0, `""`, `false`, an empty list), so adding a field costs nothing to messages that don't use it.
 
 ## Services: gRPC code

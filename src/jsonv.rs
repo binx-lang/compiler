@@ -7,6 +7,9 @@ pub enum J {
     Null,
     Bool(bool),
     Num(f64),
+    /// A whole number that a `Num` would round, as it's written: a request's `id` goes back
+    /// as it came.
+    Big(String),
     Str(String),
     Arr(Vec<J>),
     Obj(Vec<(String, J)>),
@@ -101,6 +104,7 @@ impl J {
                 out.push_str(&format!("{}", *n as i64))
             }
             J::Num(n) => out.push_str(&format!("{n}")),
+            J::Big(n) => out.push_str(n),
             J::Str(s) => quote(s, out),
             J::Arr(items) if items.is_empty() => out.push_str("[]"),
             J::Arr(items) => {
@@ -289,9 +293,15 @@ impl P<'_> {
                     self.i += 1;
                 }
                 let t = std::str::from_utf8(&self.b[start..self.i]).expect("ascii");
-                t.parse()
-                    .map(J::Num)
-                    .map_err(|_| self.err("invalid number"))
+                let n: f64 = t.parse().map_err(|_| self.err("invalid number"))?;
+                let whole = t
+                    .trim_start_matches('-')
+                    .bytes()
+                    .all(|c| c.is_ascii_digit());
+                Ok(match whole && n.abs() >= 9_007_199_254_740_992.0 {
+                    true => J::Big(t.to_string()),
+                    false => J::Num(n),
+                })
             }
             _ => Err(self.err("expected a value")),
         }

@@ -91,7 +91,7 @@ fn main() {
 | `channel()` without a size, `channel_named` | The queue can fill the memory | `channel(16)` |
 | Waiting without a time limit: `c.receive()`, `process.wait(p)`, `conn.read()`, `conn.read_bytes()`, a `select` without `after` | It may wait forever | `c.receive_within(100)`, a line `after 100 -> ...`, `process.wait_within(p, 5_000)`, `conn.read_within(5_000)` |
 | `panic`, `assert`, `dd` | They stop the process on purpose | A failure: `return error("...")` |
-| `os.exit` outside `main` | It ends everything, from anywhere | A failure; `main` decides |
+| `os.exit` outside `main`, or in a closure of it | It ends everything, from anywhere | A failure; `main` decides |
 | A failure that leaves `main` | It stops the program | `catch` or `match` |
 | `@unchecked`, `--unchecked`, `--like-c`, `--no-preempt`, the profiles `go`, `rust` and `c` | They turn checks off | Leave the checks on |
 | `@trusted` | Text gets into SQL, HTML or code unchecked | [Values apart](databases.md#values-inside-the-sql), `http.escape(name)` |

@@ -165,7 +165,17 @@ type Time {
   // Calendar days: the same time of day `n` days later, even across a daylight
   // saving change (then the day lasts 23 or 25 hours), as Carbon and Go's AddDate.
   fn add_days(self, n: Int) -> Time {
-    local_at(self.local_secs() + n * 86400, floor_mod(self.ns, 1000000000), self)
+    self.at_local(self.local_secs() + n * 86400)
+  }
+
+  // The moment when clocks read `local`, with the same part of a second. A day or a month
+  // that stays the same gives `self`: in an hour that comes twice, its first pass would be
+  // an hour before.
+  private fn at_local(self, local: Int) -> Time {
+    if local == self.local_secs() {
+      return self
+    }
+    local_at(local, floor_mod(self.ns, 1000000000), self)
   }
 
   // Calendar months. Like Go and PHP, a day past the month's end carries over:
@@ -183,7 +193,7 @@ type Time {
     let local = self.local_secs()
     let d = floor_div(local, 86400)
     let day = civil_secs(year_of_days(d) + years, month_of_days(d) + months, day_of_days(d) + days, 0, 0, 0)
-    local_at(day + floor_mod(local, 86400), floor_mod(self.ns, 1000000000), self)
+    self.at_local(day + floor_mod(local, 86400))
   }
 
   fn before(self, other: Time) -> Bool {
@@ -207,7 +217,14 @@ type Time {
   // The first moment of the day `n` days after `t`'s.
   private fn start_of_day_after(self, n: Int) -> Time {
     let day = self.local_day()
-    when_clocks_read((day + n) * 86400, 0, self)[0]
+    let midnights = when_clocks_read((day + n) * 86400, 0, self)
+
+    // The clocks went back over midnight, and the first one is over: a day to come
+    // begins with the second.
+    if n > 0 and midnights.len() == 2 and midnights[0].ns <= self.ns {
+      return midnights[1]
+    }
+    midnights[0]
   }
 
   // The last nanosecond before clocks read `local` (in seconds: see
@@ -240,6 +257,16 @@ type Time {
       let start = self.later(0, 0 - past)
       if start.offset == self.offset {
         return start
+      }
+
+      // The second time of an hour that happens twice, which begins with the change itself
+      // where that isn't at a multiple of `d` (Lord Howe's clocks go back by half an hour).
+      let twice = when_clocks_read(self.local_secs(), 0, self)
+      if d.ns <= 3600000000000 and twice.len() == 2 and twice[1].offset == self.offset {
+        match self.zone {
+          some(z) -> return moment(change_between(z, start.unix(), self.unix()) * 1000000000, self)
+          none -> {}
+        }
       }
     }
 
@@ -505,7 +532,7 @@ type Time {
     let last = days_in_month(year_of_days(days), month_of_days(days))
     let d = if self.day() > last { last } else { self.day() }
     let secs = first + (d - 1) * 86400 + floor_mod(self.local_secs(), 86400)
-    local_at(secs, floor_mod(self.ns, 1000000000), self)
+    self.at_local(secs)
   }
 
   fn next_day(self) -> Time {
@@ -640,10 +667,9 @@ type Time {
 
   // As `ago`, measured from `other` instead of now.
   fn relative_to(self, other: Time) -> String {
+    // Days and months are this time's own, also when it's the later one.
     let past = self.ns <= other.ns
-    let a = if past { self } else { other }
-    let b = if past { other } else { self }
-    let words = a.largest_unit(b)
+    let words = if past { self.largest_unit(other) } else { moment(other.ns, self).largest_unit(self) }
     if past { "{words} ago" } else { "{words} from now" }
   }
 
@@ -1257,19 +1283,35 @@ fn zone(name: String) -> Zone! {
     let tz = env.get("TZ") ?? ""
     let n = if tz.starts_with(":") { tz.slice(1, tz.len()) } else { tz }
     // TZ=Local says nothing more than no TZ at all.
+    // A file, as the system's own programs take it: TZ=:/etc/localtime is usual on servers.
+    if n.starts_with("/") {
+      return match n.find("/zoneinfo/") {
+        some(at) -> zone(n.slice(at + "/zoneinfo/".len(), n.len()))
+        none -> zone_from_file("Local", n)
+      }
+    }
+    if n.upper() == "UTC0" {
+      return utc_zone()
+    }
     if n != "" and n.lower() != "local" {
       return zone(n)
     }
     return zone_from_file("Local", "/etc/localtime")
   }
   let custom = env.get("ZONEINFO") ?? ""
+  var why = ""
   for dir in [custom, "/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo"] {
-    if dir != "" {
+    if dir != "" and fs.is_dir(dir) {
       match official_name(dir, name) {
-        some(real) -> return zone_from_file(real, "{dir}/{real}")
-        none -> {}
+        ok(some(real)) -> return zone_from_file(real, "{dir}/{real}")
+        ok(none) -> {}
+        err(e) -> why = e.message
       }
     }
+  }
+  if why != "" {
+    // (Too many files open, say: whether there's such a zone isn't known.)
+    return Unavailable("can't look up the time zone \"{name}\": {why}")
   }
   return NotFound("no time zone \"{name}\" in this system's time zone files (/usr/share/zoneinfo)")
 }
@@ -1278,15 +1320,13 @@ fn zone(name: String) -> Zone! {
 // capitals ("america/sao_paulo" is "America/Sao_Paulo"), so a name works,
 // and comes back the same, on every system: macOS ignores capitals in file
 // names, Linux doesn't. An exact match wins when two differ only in capitals.
-private fn official_name(dir: String, name: String) -> String? {
+private fn official_name(dir: String, name: String) -> String?! {
   var path = dir
   var real = ""
   let parts = name.split("/")
   for i in 0..parts.len() {
     let part = parts[i]
-    let entries = fs.list(path) catch {
-      return none
-    }
+    let entries = fs.list(path)?
     var found = ""
     for e in entries {
       if e == part {

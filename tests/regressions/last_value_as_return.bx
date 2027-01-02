@@ -1,0 +1,89 @@
+// The last value of a function was refused where `return` of the same expression was right:
+// it didn't learn from the function's result type what it is.
+
+import time
+
+type Parcel {
+  n: Int
+}
+
+fn twice(n: Int) -> Int {
+  n * 2
+}
+
+fn jobs() -> Channel[String] {
+  channel_named("jobs")
+}
+
+fn parcels() -> Channel[Parcel]! {
+  channel_named("parcels")
+}
+
+fn rule() -> fn(Int) -> Int! {
+  twice
+}
+
+fn rule_for(n: Int) -> (fn(Int) -> Int!)! {
+  if n < 0 {
+    return Invalid("no rule")
+  }
+  return twice
+}
+
+fn perhaps(n: Int) -> (fn(Int) -> Int!)? {
+  if n < 0 {
+    return none
+  }
+  twice
+}
+
+fn rules() -> List[fn(Int) -> Int!] {
+  [twice, fn(n) => n + 1]
+}
+
+fn rules_or_not() -> List[fn(Int) -> Int!]! {
+  [twice, fn(n) => n + 2]
+}
+
+fn problems() -> List[Error] {
+  [Invalid("no name"), Unavailable("no network")]
+}
+
+fn problems_read() -> List[Error]! {
+  [Invalid("no city")]
+}
+
+fn main() -> ! {
+  jobs().send("roof")
+  print(jobs().receive() ?? "closed")
+  parcels()?.send(Parcel(5))
+  print((parcels()?.receive() ?? Parcel(0)).n)
+
+  let f = rule()
+  print(f(4) ?? 0)
+  let g: fn(Int) -> Int! = rule_for(-1) catch twice
+  print(g(5) ?? 0)
+  let h = rule_for(1)?
+  print(h(6) ?? 0)
+  match perhaps(1) {
+    some(r) -> print(r(7) ?? 0)
+    none -> print("none")
+  }
+  let made = fn() -> fn(Int) -> Int! { twice }
+  let m = made()
+  print(m(8) ?? 0)
+
+  for r in rules() {
+    print(r(10) ?? 0)
+  }
+  for r in rules_or_not()? {
+    print(r(10) ?? 0)
+  }
+  for e in problems() {
+    print(e.message)
+  }
+  for e in problems_read()? {
+    print(e.message)
+  }
+  time.sleep(1)
+}

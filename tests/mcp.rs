@@ -419,3 +419,58 @@ fn says_what_it_doesnt_know() {
     let (text, _) = s.call("docs", r#"{"topic":"testing"}"#);
     assert!(text.starts_with("# Testing"));
 }
+
+/// Whoever asks waits for an answer: a list of requests, a line that is none, and a number
+/// that doesn't fit got none, or one that belongs to no question.
+#[test]
+fn every_request_gets_its_own_answer() {
+    let dir = std::env::temp_dir().join(format!("binx-mcp-answers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Server::start(&dir);
+    let mut ask = |line: &str| {
+        s.send_line(line);
+        s.read_line().trim_end().to_string()
+    };
+    let ping = |id: &str| format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+    let pong = |id: &str| format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{}}}}"#);
+    for id in [
+        "9007199254740993",
+        "-123456789012345678901234567890",
+        "\"a\"",
+        "7",
+    ] {
+        assert_eq!(ask(&ping(id)), pong(id));
+    }
+    let told = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    assert_eq!(
+        ask(&format!("[{},{told},{}]", ping("1"), ping("2"))),
+        format!("[{},{}]", pong("1"), pong("2"))
+    );
+    for odd in ["5", "[]", "\"ping\"", "{}", "[5]", r#"{"id":null}"#] {
+        let r = ask(odd);
+        assert!(
+            r.contains("-32600") && r.contains(r#""id":null"#),
+            "{odd}: {r}"
+        );
+    }
+    // Neither of these asks anything: the answer that comes is the next question's.
+    assert_eq!(
+        ask(&format!(
+            "[{told}]\n{{\"id\":3,\"result\":{{}}}}\n{}",
+            ping("4")
+        )),
+        pong("4")
+    );
+    // A version of the protocol that isn't known isn't promised.
+    for (asked, given) in [("2025-03-26", "2025-03-26"), ("2099-01-01", "2025-06-18")] {
+        let r = ask(&format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"initialize","params":{{"protocolVersion":"{asked}"}}}}"#
+        ));
+        assert!(
+            r.contains(&format!(r#""protocolVersion":"{given}""#)),
+            "{r}"
+        );
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}

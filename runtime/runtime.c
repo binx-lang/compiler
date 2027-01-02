@@ -1118,6 +1118,14 @@ void bx_list_reserve(BxList *l, int64_t extra, int64_t kind) {
     if (extra <= 0 || l->h.rc != 1) return;
     int64_t want = l->len + (extra < RESERVE_MAX ? extra : RESERVE_MAX);
     if (want <= l->cap) return;
+    // Room that may never be used doesn't stop a process with a memory limit: at most an
+    // eighth of what it has left.
+    SmallCache *k = cache_get();
+    if (k && k->budget != INT64_MAX) {
+        int64_t left = k->budget - (k->bytes - k->start);
+        int64_t each = (int64_t)(kind == LIST_BYTES ? 1 : sizeof(void *));
+        if ((want - l->cap) * each > left / 8) return;
+    }
     if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
     l->items = bx_realloc(l->items, bx_item_size(l) * (size_t)want);
     l->cap = want;
@@ -1500,7 +1508,8 @@ int64_t bx_str_byte(const BxStr *s, int64_t i) {
 
 BxStr *bx_str_slice(const BxStr *s, int64_t start, int64_t end) {
     if (start < 0 || end < start || end > s->len) bx_panic_msg("string slice out of range");
-    if ((start < s->len && (s->data[start] & 0xC0) == 0x80) || (end < s->len && (s->data[end] & 0xC0) == 0x80))
+    // (Nothing comes before the first byte, whatever it is: a visitor's text may not be UTF-8.)
+    if ((start && start < s->len && (s->data[start] & 0xC0) == 0x80) || (end && end < s->len && (s->data[end] & 0xC0) == 0x80))
         bx_panic_msg("string slice would cut a character in half");
     if (end - start == s->len) return bx_retain((void *)s);
     return bx_str_from(s->data + start, end - start);
@@ -1564,7 +1573,11 @@ BxStr *bx_str_replace(const BxStr *s, const BxStr *from, const BxStr *to) {
     int64_t count = 0;
     for (int64_t i = str_index(s, from, 0); i >= 0; i = str_index(s, from, i + from->len)) count++;
     if (count == 0) return bx_retain((void *)s);
-    BxStr *r = bx_str_alloc(s->len + count * (to->len - from->len));
+    int64_t total;
+    if (__builtin_mul_overflow(count, to->len - from->len, &total) || __builtin_add_overflow(total, s->len, &total))
+        bx_panic_msg("this text would be too long");
+    bx_size_fits(total, "this text");
+    BxStr *r = bx_str_alloc(total);
     char *p = r->data;
     int64_t pos = 0;
     for (int64_t i = str_index(s, from, 0); i >= 0; i = str_index(s, from, pos)) {
@@ -1596,7 +1609,7 @@ static BxStr *pad(const BxStr *s, int64_t width, const BxStr *fill, int left) {
     for (int64_t i = 0; i < s->len; i++) has += (s->data[i] & 0xC0) != 0x80;
     for (int64_t i = 0; i < fill->len; i++) fills += (fill->data[i] & 0xC0) != 0x80;
     if (width <= has || fills == 0) return bx_str_from(s->data, s->len);
-    int64_t missing = width - has, whole = missing / fills, part = 0, bytes, total;
+    int64_t missing = width - has, whole = missing / fills, part = 0, bytes, total = INT64_MAX;
     for (int64_t k = missing % fills; part < fill->len; part++) {
         if ((fill->data[part] & 0xC0) != 0x80 && k-- == 0) break;
     }
@@ -1987,11 +2000,15 @@ int64_t bx_net_write(int64_t h, const BxStr *data, int64_t from) {
     return done;
 }
 
+#ifdef POLLRDHUP
+#define PEER_CLOSED POLLRDHUP
+#else
+#define PEER_CLOSED POLLHUP // macOS says it only when asked
+#endif
 int bx_simnet_gone(int64_t fd);
 // Whether the other side of socket `fd` has gone: it closed the connection
-// (a read would find its end) or reset it. Looks without taking anything,
-// and without waiting: bytes it sent and nobody read yet mean it's still
-// there. For long answers (Server-Sent Events) to stop when the client
+// (a read would find its end) or reset it, also behind bytes that nobody read
+// yet. Looks without taking anything, and without waiting. For long answers (Server-Sent Events) to stop when the client
 // leaves, as Go's request context does.
 int64_t bx_net_peer_gone_fd(int64_t fd) {
     if (fd < 0) return 1;
@@ -1999,7 +2016,11 @@ int64_t bx_net_peer_gone_fd(int64_t fd) {
     char c;
     for (;;) {
         ssize_t n = recv((int)fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
-        if (n > 0) return 0;
+        // Behind bytes that nobody read, the end isn't seen: the system knows it.
+        if (n > 0) {
+            struct pollfd p = {.fd = (int)fd, .events = PEER_CLOSED};
+            return poll(&p, 1, 0) > 0 && (p.revents & (PEER_CLOSED | POLLHUP | POLLERR | POLLNVAL));
+        }
         if (n == 0) return 1;
         if (errno == EINTR) continue;
         return errno != EAGAIN && errno != EWOULDBLOCK;
@@ -2123,6 +2144,8 @@ static int64_t connect_to(const BxStr *host, int64_t port, int only_public) {
     size_t n = (size_t)host->len < sizeof h - 1 ? (size_t)host->len : sizeof h - 1;
     memcpy(h, host->data, n);
     h[n] = 0;
+    // Never the beginning of a name: who asked may have looked at its end.
+    int whole = strlen(h) == (size_t)host->len;
     if (port < 1 || port > 65535) {
         net_err(h, port, "the port must be between 1 and 65535");
         return -1;
@@ -2134,6 +2157,10 @@ static int64_t connect_to(const BxStr *host, int64_t port, int only_public) {
     if (!bx_act_connect(h, port)) {
         net_err(h, port, bx_act_why());
         return -5;
+    }
+    if (!whole) { // (after the lists: what they don't allow is refused as that)
+        net_err(h, port, "no such host");
+        return -1;
     }
     static const char *const private = "it isn't a public address";
     if (only_public && is_localhost(h)) {
@@ -2459,8 +2486,11 @@ void bx_panic_not_a_byte(const BxStr *msg, const BxStr *where, int64_t v) {
 BxStr *bx_list_join(const BxList *xs, const BxStr *sep) {
     int64_t n = xs->len, total = 0;
     BxStr **items = (BxStr **)xs->items;
-    for (int64_t i = 0; i < n; i++) total += items[i]->len;
-    if (n > 1) total += sep->len * (n - 1);
+    int64_t seps = 0;
+    int over = n > 1 && __builtin_mul_overflow(sep->len, n - 1, &seps);
+    for (int64_t i = 0; i < n; i++) over |= __builtin_add_overflow(total, items[i]->len, &total);
+    if (over || __builtin_add_overflow(total, seps, &total)) bx_panic_msg("this text would be too long");
+    bx_size_fits(total, "this text");
     BxStr *s = bx_str_alloc(total);
     char *p = s->data;
     for (int64_t i = 0; i < n; i++) {

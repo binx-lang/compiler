@@ -63,6 +63,7 @@ const APART: &[(&str, &str, &str)] = &[
         "a type of another file (tests/interfaces.rs)",
     ),
     ("packages.md", "import money", "uses a package"),
+    ("packages.md", "import rui_payments", "uses two packages"),
     ("protobuf.md", "_pb", "uses generated code"),
     ("protobuf.md", "import protobuf", "uses a package"),
     ("speed.md", "import report", "a module of two files"),

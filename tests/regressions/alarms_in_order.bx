@@ -1,0 +1,43 @@
+// native
+// Each alarm was told by a process of its own, so `Moving` could come before the `Stuck` it
+// belongs to, and the last news of finished work was that it's stuck.
+import process
+import time
+
+fn work(said: Channel[String]) {
+  let mark = process.landmark_with("import", 5, fn(a) {
+    match a {
+      Stuck(_, _) -> said.send("stuck")
+      Moving(_, _) -> said.send("moving")
+    }
+  })
+  for _ in 0..100 {
+    time.sleep(5)
+    mark.reached()
+  }
+  mark.done()
+  time.sleep(300)
+  said.close()
+}
+
+fn main() {
+  var all: List[Channel[String]] = []
+  for _ in 0..60 {
+    let said: Channel[String] = channel()
+    spawn work(said)
+    all.push(said)
+  }
+  var told = 0
+  var wrong = 0
+  for said in all {
+    var last = "moving"
+    for s in said {
+      told += 1
+      if s == last {
+        wrong += 1
+      }
+      last = s
+    }
+  }
+  print("{told > 100} {wrong} out of order")
+}

@@ -328,10 +328,14 @@ const SMALL: usize = 9;
 /// end: one that calls one that calls one... would hold the code of all of
 /// them, and so would each of the others. (A chain of 1,000 took over a
 /// minute to build.) A helper that would bring in more than 8 levels, or more
-/// than 5,000 lines of LLVM code, is left to LLVM's own judgement (`#0`).
+/// than 5,000 lines of LLVM code, is left to LLVM's own judgement (`#0`). So is the
+/// biggest one of a function into which all of them together would bring more than
+/// 20,000: a loop is written more than once, fast and with its checks, and what is
+/// called in it is there as many times. (40 lines of BinX took over two minutes.)
 fn inline_small(funcs: &str) -> String {
     const LEVELS: usize = 8;
     const LINES: usize = 5_000;
+    const IN_ALL: usize = 20_000;
     struct F<'a> {
         lines: usize,
         calls: Vec<&'a str>,
@@ -388,6 +392,9 @@ fn inline_small(funcs: &str) -> String {
                 continue;
             }
             let f = &all[name];
+            while let Some(big) = too_much(&f.calls, &brings, IN_ALL) {
+                brings.insert(big, (0, 0));
+            }
             let (mut levels, mut lines) = (0, f.lines);
             for c in &f.calls {
                 let (l, n) = brings.get(c).copied().unwrap_or((0, 0));
@@ -412,13 +419,34 @@ fn inline_small(funcs: &str) -> String {
     out
 }
 
+/// The called helper that brings the most lines, all its places together, when they all
+/// bring more than `most`.
+fn too_much<'a>(
+    calls: &[&'a str],
+    brings: &HashMap<&str, (usize, usize)>,
+    most: usize,
+) -> Option<&'a str> {
+    let mut each: HashMap<&'a str, usize> = HashMap::new();
+    for c in calls {
+        *each.entry(c).or_default() += brings.get(c).map_or(0, |b| b.1);
+    }
+    if each.values().sum::<usize>() <= most {
+        return None;
+    }
+    // By name too, so that the same program always gives the same code.
+    each.into_iter()
+        .max_by_key(|(name, n)| (*n, *name))
+        .map(|(name, _)| name)
+}
+
 fn func_sym(f: &Func) -> String {
     symbol(&f.module, &f.name, f.is_extern)
 }
 
 /// The LLVM name of a compute function: `_bx_foo` -> `bxl_foo`.
 pub fn llvm_name(sym: &str) -> String {
-    format!("bxl_{}", sym.trim_start_matches("_bx_"))
+    // Once: a module can be named `_bx_shop`.
+    format!("bxl_{}", sym.strip_prefix("_bx_").unwrap_or(sym))
 }
 
 // ---------------------------------------------------------------- which functions
@@ -1227,6 +1255,35 @@ fn stmt_count(b: &Block) -> usize {
             }
         })
         .sum()
+}
+
+/// Is a short loop, written to take `turns`, copied once for each of them? Not with two levels
+/// of loops inside. With one: 24 x 60 x 60 turns took LLVM 12 seconds, and the program ran
+/// slower for it; 16 x 16 and 8 x 32 take it one, and run up to a third faster.
+fn copied_whole(turns: Option<i64>, body: &Block) -> bool {
+    let inside = written_turns(body);
+    match (loop_depth(body), turns) {
+        (0, _) => true,
+        (1, None) => inside == 0,
+        (1, Some(n)) => n <= 16 && n.saturating_mul(inside) <= 256,
+        _ => false,
+    }
+}
+
+/// The most turns that a loop right inside `b` is written to take, `for k in 0..60`. 0 when no
+/// bound is a number.
+fn written_turns(b: &Block) -> i64 {
+    let turns = |s: &Stmt| match &s.kind {
+        StmtKind::For {
+            iter: ForIter::Range(from, to),
+            ..
+        } => match (&from.kind, &to.kind) {
+            (ExprKind::Int(from), ExprKind::Int(to)) => to.saturating_sub(*from),
+            _ => 0,
+        },
+        _ => 0,
+    };
+    b.iter().map(turns).max().unwrap_or(0)
 }
 
 /// How deeply loops nest inside a block: 0 with no loop, 1 with loops that
@@ -2735,6 +2792,7 @@ pub fn generate(
             mark: None,
             shadows: HashMap::new(),
             safe: HashSet::new(),
+            fits: HashSet::new(),
             record_facts: None,
             tally: &tally,
             loaded: HashMap::new(),
@@ -3023,6 +3081,49 @@ fn two_ways(funcs: &str) -> String {
     out
 }
 
+/// For ARM: the sign of a Float changed in a way that LLVM can't join with a
+/// `multiply_add` before it. It makes one `fnmadd` of `-(x * y + z)`, and that
+/// counts `(-x * y) - z`: 0.0 where the sum is 0, and not -0.0 (then 1 divided
+/// by it is the wrong infinity). A bit that LLVM doesn't know keeps the two
+/// apart, and a loop may still do several items at once.
+fn signs_kept(funcs: &str) -> String {
+    // (`x * -1.0` and `x / -1.0` too: LLVM makes an `fneg` of them by itself.)
+    fn changed(line: &str) -> Option<(&str, &str)> {
+        let (t, what) = line.trim().split_once(" = ")?;
+        if let Some(x) = what.strip_prefix("fneg double ") {
+            return Some((t, x));
+        }
+        let (times, both) = match what.strip_prefix("fmul double ") {
+            Some(both) => (true, both),
+            None => (false, what.strip_prefix("fdiv double ")?),
+        };
+        let less = |x: &str| x.parse::<f64>() == Ok(-1.0) || x == "0xBFF0000000000000";
+        match both.split_once(", ")? {
+            (x, y) if less(y) => Some((t, x)),
+            (y, x) if times && less(y) => Some((t, x)),
+            _ => None,
+        }
+    }
+    if !funcs.contains("@llvm.fma.f64(") || !funcs.lines().any(|l| changed(l).is_some()) {
+        return funcs.to_string();
+    }
+    let mut out = String::from("@bx_sign_bit = external global i64\n\n");
+    for line in funcs.split_inclusive('\n') {
+        let Some((t, x)) = changed(line) else {
+            out.push_str(line);
+            continue;
+        };
+        let _ = write!(
+            out,
+            "  {t}.n = bitcast double {x} to i64\n  \
+             {t}.s = load i64, ptr @bx_sign_bit, !invariant.load !{{}}\n  \
+             {t}.x = xor i64 {t}.n, {t}.s\n  \
+             {t} = bitcast i64 {t}.x to double\n"
+        );
+    }
+    out
+}
+
 /// A whole file of LLVM code around these functions.
 fn module(globals: &Globals, funcs: &str) -> String {
     let mut out = String::new();
@@ -3110,7 +3211,7 @@ fn module(globals: &Globals, funcs: &str) -> String {
         out.push_str("@bx_has_fma = external global i8\n\n");
         out.push_str(&two_ways(funcs));
     } else {
-        out.push_str(funcs);
+        out.push_str(&signs_kept(funcs));
     }
     // On ARM x27/x28 reserved (see the top of this file); frame records kept, so
     // a panic can walk back into the process's stack. TBAA: a list's
@@ -3309,6 +3410,8 @@ struct Fg<'a> {
     /// emitted: no bounds check, and no overflow check on their `+`. See
     /// `range_loop`.
     safe: HashSet<usize>,
+    /// Additions that can't overflow in the loop being emitted.
+    fits: HashSet<usize>,
     /// Set by `while_stmt` for the next `while_loop`: (at, buffer, size).
     record_facts: Option<(String, String, String)>,
     /// The `+ 1` of tally lists' `xs[i] += 1`: no overflow check. See
@@ -3338,6 +3441,12 @@ impl Fg<'_> {
     /// proven for the loop being emitted, or by construction (records.rs).
     fn is_safe(&self, id: &usize) -> bool {
         self.safe.contains(id) || self.chk.proven.contains(id)
+    }
+
+    /// No overflow check on this `+ - *`. As an index it's checked all the same: `at + 1`
+    /// can't overflow in a loop over the records of `b`, and says nothing of another list.
+    fn fits(&self, id: &usize) -> bool {
+        self.fits.contains(id) || self.is_safe(id)
     }
 
     fn tmp(&mut self) -> String {
@@ -4203,12 +4312,15 @@ impl Fg<'_> {
         if self.bounds {
             ids.extend(rec.reads.iter().map(|r| r.0));
         }
-        ids.extend(rec.adds.iter().map(|a| a.0));
+        let mut adds = self.fits.clone();
+        adds.extend(rec.adds.iter().map(|a| a.0));
         let outer = std::mem::replace(&mut self.safe, ids);
+        let outer_adds = std::mem::replace(&mut self.fits, adds);
         self.record_facts = Some((rec.at.clone(), rec.buf.clone(), size.clone()));
         self.while_loop(cond, body);
         self.record_facts = None;
         self.safe = outer;
+        self.fits = outer_adds;
         self.br(&join);
         self.start(&slow);
         self.while_loop(cond, body);
@@ -4567,6 +4679,11 @@ impl Fg<'_> {
         chunked: bool,
     ) {
         let short = std::mem::take(&mut self.short_loop);
+        // As far as it's written: `0..16`.
+        let turns = match (start.parse::<i64>(), endv.parse::<i64>()) {
+            (Ok(a), Ok(b)) => Some(b.saturating_sub(a)),
+            _ => None,
+        };
         let end = self.tmp();
         self.ins(format!("{end} = add i64 {endv}, 0"));
         let i = self.alloca(K::Int);
@@ -4666,7 +4783,7 @@ impl Fg<'_> {
             self.globals.next_meta += 1;
             let _ = writeln!(self.globals.meta, "{m} = distinct !{{{m}, !8, !9}}");
             self.term(format!("br label %{head}, !llvm.loop {m}"));
-        } else if short && !self.terminated && loop_depth(body) <= 1 {
+        } else if short && !self.terminated && copied_whole(turns, body) {
             // At most SHORT turns: when LLVM knows how many (the 5 planets),
             // copy the body that many times, as Rust does for a fixed-size
             // array. Each copy then has known offsets, so values stay in
@@ -5067,7 +5184,7 @@ impl Fg<'_> {
         } else {
             ("sub", "ssub")
         };
-        let t = if self.is_safe(&value.id) {
+        let t = if self.fits(&value.id) {
             // A counter proven not to overflow (`range_loop`).
             let t = self.tmp();
             self.ins(format!("{t} = {plain} nsw i64 {}, {d}", old.0));
@@ -5531,7 +5648,7 @@ impl Fg<'_> {
                 self.ins(format!("{t} = add i64 {a}, {b}"));
                 int(t)
             }
-            BinOp::Add | BinOp::Sub | BinOp::Mul if self.is_safe(&e.id) => {
+            BinOp::Add | BinOp::Sub | BinOp::Mul if self.fits(&e.id) => {
                 // Part of an index proven in bounds before the loop: can't overflow.
                 let t = self.tmp();
                 let ins = match op {
@@ -5936,6 +6053,40 @@ mod tests {
 
     fn with(body: &str) -> String {
         format!("fn f(xs: List[Int]) -> Int {{\n{body}\n}}\n\nfn main() {{\n  print(f([1, 2, 3]))\n}}\n")
+    }
+
+    #[test]
+    fn a_sign_changed_after_a_multiply_add_stays_apart() {
+        let sum = "  %t1 = call double @llvm.fma.f64(double %a, double %b, double %c)\n";
+        let minus = "  %t2 = fneg double %t1\n  ret double %t2\n";
+        let out = super::signs_kept(&format!("{sum}{minus}"));
+        assert!(!out.contains("fneg"), "{out}");
+        assert!(
+            out.contains("  %t2.n = bitcast double %t1 to i64\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  %t2 = bitcast i64 %t2.x to double\n  ret double %t2\n"),
+            "{out}"
+        );
+        // `x * -1.0` and `x / -1.0` are the same for LLVM, and `-1.0 / x` isn't.
+        for (line, kept) in [
+            ("fmul double %t1, -1.0", true),
+            ("fmul double 0xBFF0000000000000, %t1", true),
+            ("fdiv double %t1, -1.0", true),
+            ("fdiv double -1.0, %t1", false),
+            ("fmul double %t1, -2.0", false),
+        ] {
+            let out = super::signs_kept(&format!("{sum}  %t2 = {line}\n"));
+            assert_eq!(
+                out.contains("  %t2.n = bitcast double %t1 to i64\n"),
+                kept,
+                "{out}"
+            );
+            assert_eq!(out.contains(line), !kept, "{out}");
+        }
+        assert_eq!(super::signs_kept(minus), minus);
+        assert_eq!(super::signs_kept(sum), sum);
     }
 
     #[test]

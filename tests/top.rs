@@ -3,10 +3,11 @@
 //! /tmp/binx-<user id>/ with its processes; a plain `binx build` has none.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 fn dir(name: &str) -> PathBuf {
@@ -20,8 +21,33 @@ fn binx(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_binx"))
         .current_dir(dir)
         .args(args)
-        .output()
+        .reads()
         .unwrap()
+}
+
+/// On macOS a program that starts at the same moment as another one may get the other's
+/// pipes too: whoever reads those then waits until both have ended. Two tests waited like
+/// that for each other's program, until GitHub stopped them. So one starts at a time.
+static STARTS: Mutex<()> = Mutex::new(());
+
+trait OneAtATime {
+    fn starts(&mut self) -> std::io::Result<Child>;
+    fn reads(&mut self) -> std::io::Result<Output>;
+}
+
+impl OneAtATime for Command {
+    fn starts(&mut self) -> std::io::Result<Child> {
+        let _alone = STARTS.lock().unwrap_or_else(|e| e.into_inner());
+        self.spawn()
+    }
+
+    fn reads(&mut self) -> std::io::Result<Output> {
+        self.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .starts()?
+            .wait_with_output()
+    }
 }
 
 fn text(o: &Output) -> String {
@@ -91,12 +117,11 @@ fn start(exe: &Path) -> Running {
     let mut c = Command::new(exe)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .starts()
         .unwrap();
     // Wait for "started": every process exists by then.
     let mut out = c.stdout.take().unwrap();
     let mut buf = [0u8; 8];
-    use std::io::Read;
     let _ = out.read(&mut buf);
     Running(c)
 }
@@ -205,7 +230,7 @@ fn a_program_that_ends_removes_its_socket() {
     assert!(o.status.success(), "{}", text(&o));
     let mut c = Command::new(d.join("app"))
         .stdout(Stdio::null())
-        .spawn()
+        .starts()
         .unwrap();
     let pid = c.id();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -286,7 +311,7 @@ fn a_program_opens_its_socket_only_after_a_moment() {
     let folder = socket(0).parent().unwrap().to_path_buf();
     // (A computer that stands still for so long right then: not every time.)
     let early = (0..5).any(|_| {
-        let o = Command::new(d.join("app")).arg(&folder).output().unwrap();
+        let o = Command::new(d.join("app")).arg(&folder).reads().unwrap();
         text(&o).trim() == "false"
     });
     assert!(early);
@@ -331,11 +356,10 @@ fn main() {
     let mut c = Command::new(d.join("app"))
         .arg(left.parent().unwrap())
         .stdout(Stdio::piped())
-        .spawn()
+        .starts()
         .unwrap();
     let mut out = c.stdout.take().unwrap();
     let mut said = [0u8; 5];
-    use std::io::Read;
     out.read_exact(&mut said).unwrap();
     let p = Running(c);
     assert_eq!(&said, b"safe\n");
@@ -370,7 +394,9 @@ fn binx_run_includes_it_named_after_the_file() {
     let d = dir("run");
     fs::write(
         d.join("watched_by_run.bx"),
-        "import time\n\nfn main() {\n  time.sleep(3000)\n}\n",
+        // Long: other tests' programs are asked too, and one that has every file open is
+        // slow to answer. It ends when the test has seen it.
+        "import fs\nimport time\n\nfn main() {\n  while not fs.exists(\"seen\") {\n    time.sleep(50)\n  }\n}\n",
     )
     .unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_binx"))
@@ -378,11 +404,11 @@ fn binx_run_includes_it_named_after_the_file() {
         .args(["run", "watched_by_run.bx"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .starts()
         .unwrap();
     // Its socket is named after the program's pid, not `binx run`'s: find
     // it by the name it reports.
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut found = String::new();
     while found.is_empty() && Instant::now() < deadline {
         if let Ok(rd) = fs::read_dir(socket(0).parent().unwrap()) {
@@ -399,8 +425,9 @@ fn binx_run_includes_it_named_after_the_file() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(found.contains("1 process: 1 sleeping"), "{found}");
+    fs::write(d.join("seen"), "").unwrap();
     let _ = c.wait();
+    assert!(found.contains("1 process: 1 sleeping"), "{found}");
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -529,7 +556,7 @@ fn shop(d: &Path) -> Running {
         Command::new(d.join("shop"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     // The visitors who come at the end are there.
@@ -612,8 +639,117 @@ fn shows_crashes_and_the_biggest_functions() {
     let from = Instant::now();
     let o = binx(&d, &["top", "--once", &pid]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(from.elapsed() < Duration::from_secs(30));
+    assert!(
+        from.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        from.elapsed()
+    );
     drop(stuck);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The place of a crash in a function that only computes was a text that had been freed: what
+/// another process wrote there since was shown in its place, and it went on counting wrongly.
+#[test]
+fn the_place_of_a_crash_stays_what_it_was() {
+    let d = dir("place");
+    fs::write(
+        d.join("till.bx"),
+        r#"import process
+import time
+
+fn total(xs: List[Int], n: Int) -> Int {
+  var sum = 0
+  for i in 0..n {
+    sum += xs[i] * 3
+  }
+  sum
+}
+
+fn job(n: Int) {
+  print(total([1, 2, 3], n))
+}
+
+fn cards(n: Int) -> List[String] {
+  var all: List[String] = []
+  for i in 0..n {
+    all.push("the card of customer {i} is 4111-1111-1111-1111 ".repeat(1 + i % 8))
+  }
+  all
+}
+
+fn holder() {
+  let mine = cards(4_000)
+  time.sleep(60_000)
+  print(mine.len())
+}
+
+fn main() {
+  for _ in 0..5 {
+    (spawn job(10)).wait()
+  }
+  for _ in 0..16 {
+    spawn holder()
+  }
+  let mine = cards(4_000)
+  time.sleep(1_000)
+  print("started")
+  time.sleep(60_000)
+  print(mine.len())
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "till.bx", "-o", "till"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = start(&d.join("till"));
+    let t = snapshot(&d, run.0.id());
+    assert!(
+        t.lines().any(|l| l
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .starts_with("list index out of bounds 5 ")),
+        "{t}"
+    );
+    assert!(t.contains("till.bx:7") && !t.contains("4111"), "{t}");
+    drop(run);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A program busy with a viewer that never reads leaves it after ten seconds. Who comes
+/// after that one waits for its turn: it gave up after five.
+#[test]
+fn waits_longer_than_a_viewer_that_never_reads() {
+    let d = dir("patient");
+    fs::write(d.join("app.bx"), PROGRAM).unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = start(&d.join("app"));
+    snapshot(&d, run.0.id()); // (its socket is there)
+    let mut real = UnixStream::connect(socket(run.0.id())).unwrap();
+    real.write_all(b"top\n").unwrap();
+    let mut says = Vec::new();
+    real.read_to_end(&mut says).unwrap();
+
+    // A program that says nothing to the first who asks, and then what a real one says.
+    let busy = Running(Command::new("sleep").arg("60").starts().unwrap());
+    let place = socket(busy.0.id());
+    let door = std::os::unix::net::UnixListener::bind(&place).unwrap();
+    let answers = std::thread::spawn(move || {
+        let _first = door.accept().unwrap();
+        loop {
+            let (mut next, _) = door.accept().unwrap();
+            // The question is read first, as a program does: on Linux, closing with
+            // something unread is a broken connection to the one who asks.
+            let _ = next.read(&mut [0; 64]);
+            let _ = next.write_all(&says);
+        }
+    });
+    let o = binx(&d, &["top", "--once", &busy.0.id().to_string()]);
+    let _ = fs::remove_file(&place);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!answers.is_finished());
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -666,7 +802,7 @@ fn main() -> ! {
         Command::new(d.join("app"))
             .args([web.to_string(), other.to_string()])
             .stdout(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     let pid = run.0.id();
@@ -748,7 +884,7 @@ fn main() -> ! {
         Command::new(d.join("app"))
             .args([port.to_string(), bank_port.to_string()])
             .stdout(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -784,6 +920,58 @@ fn main() -> ! {
         "{one}"
     );
     let _ = fs::remove_dir_all(&d);
+}
+
+/// Every file that the program may have was open when somebody looked: nobody got an answer
+/// any more, until it started again.
+#[test]
+fn answers_again_after_files_ran_out() {
+    let d = dir("files");
+    fs::write(
+        d.join("t.bx"),
+        r#"import fs
+import time
+
+fn main() -> ! {
+  time.sleep(500)
+  var held: List[fs.File] = []
+  while true {
+    let f: fs.File! = fs.open("/etc/hosts")
+    match f {
+      ok(f) -> held.push(f)
+      err(_) -> break
+    }
+  }
+  time.sleep(4_000)
+  for f in held {
+    f.close()
+  }
+  time.sleep(60_000)
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "t.bx", "-o", "t"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let mut child = Command::new("sh")
+        .args(["-c", "ulimit -n 100; exec ./t"])
+        .current_dir(&d)
+        .starts()
+        .unwrap();
+    let pid = child.id();
+    let path = socket(pid);
+    std::thread::sleep(Duration::from_millis(1_500));
+    let waits = std::os::unix::net::UnixStream::connect(&path);
+    std::thread::sleep(Duration::from_millis(3_500));
+    drop(waits);
+    let mut c = std::os::unix::net::UnixStream::connect(&path).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    std::io::Write::write_all(&mut c, b"all").unwrap();
+    let mut b = [0; 16];
+    let n = std::io::Read::read(&mut c, &mut b).unwrap_or(0);
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(n > 0, "nobody answers");
 }
 
 #[test]
@@ -832,7 +1020,7 @@ fn main() -> ! {
         Command::new(d.join("app"))
             .arg(port.to_string())
             .stdout(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -870,6 +1058,14 @@ fn main() -> ! {
     assert!(of("slowest_ns") >= of("p99_ns"), "{j}");
     let t = snapshot(&d, run.0.id());
     assert!(t.contains("\nANSWERS "), "{t}");
+    let head = t.lines().find(|l| l.starts_with("ANSWERS ")).unwrap();
+    assert_eq!(
+        head.split("  ")
+            .filter(|w| !w.is_empty())
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["ANSWERS", "HOW MANY", "50% IN", "95% IN", "99% IN", "SLOWEST"]
+    );
     assert!(t.contains("\nsince the start  "), "{t}");
     let _ = fs::remove_dir_all(&d);
 }
@@ -936,7 +1132,7 @@ fn main() -> ! {
             .args([&port.to_string(), &own.to_string()])
             .arg(&path)
             .stdout(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     let pid = run.0.id();

@@ -136,7 +136,7 @@ pub fn check(f: &Func) -> Result<(), Diag> {
 pub fn symbol(module: &str, name: &str) -> String {
     format!(
         "_bxc_{}",
-        crate::check::qualify(module, name).replace('.', "__")
+        crate::check::joined(&crate::check::qualify(module, name))
     )
 }
 

@@ -1,0 +1,3 @@
+fn c(n: List[String]) -> String {
+  "a__b.c {n.join("+")}"
+}

@@ -1,0 +1,44 @@
+// In a mark's function, a name that only some fields or types read was "declared but never
+// used": the part that reads it is left out of the others' copies.
+#[Mark]
+type Model {
+  loud: Bool = false
+}
+
+extend #[Model] {
+  fn show(self) -> String {
+    let nobody = "-"
+    var out = ""
+    for f in Self.fields {
+      let name = f.name.upper()
+      if f.optional {
+        out += "?"
+      } else {
+        out += name + nobody
+      }
+    }
+    out
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+  note: String?
+}
+
+// Here no field reads them.
+#[Model]
+type Maybe {
+  note: String?
+}
+
+#[Model]
+type Empty {
+}
+
+fn main() {
+  print(Order(1, none).show())
+  print(Maybe(none).show())
+  print("[{Empty().show()}]")
+}

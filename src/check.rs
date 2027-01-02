@@ -1369,7 +1369,7 @@ impl Checked {
         while let Some(t) = todo.pop() {
             match t {
                 Type::Struct(sid) if seen.insert(*sid) => {
-                    if conn_bit(&self.structs[*sid].name) & !OPEN_OTHER != 0 {
+                    if conn_bit(&self.structs[*sid].name) & !(OPEN_OTHER | OPEN_DB) != 0 {
                         return true;
                     }
                     todo.extend(self.structs[*sid].fields.iter().map(|(_, t)| t));
@@ -1424,14 +1424,17 @@ impl Checked {
 
 /// The bit of a type whose first field is another open handle.
 const OPEN_OTHER: u64 = 1 << 61;
+/// The bit of a type that is an open database, or a statement of one.
+const OPEN_DB: u64 = 1 << 60;
 
-/// Is it a connection, `net.Conn` or `tls.Conn`? The bit that says so in its
-/// descriptor's mask (CONN_NET and CONN_TLS in runtime/bx.h), else 0.
+/// Is it a connection, or something else that is open? The bit that says so in
+/// its descriptor's mask (CONN_NET and those after it in runtime/bx.h), else 0.
 pub fn conn_bit(name: &str) -> u64 {
     match name {
         "net.Conn" => 1 << 63,
         "tls.Conn" => 1 << 62,
         "fs.File" | "net.Listener" | "net.Udp" | "net.UdpConn" => OPEN_OTHER,
+        "sqlite.Conn" | "sqlite.Statement" => OPEN_DB,
         _ => 0,
     }
 }
@@ -1487,7 +1490,7 @@ pub struct Checked {
     /// Calls ending a `-> !` function whose value is dropped: a `return`
     /// goes after each (see `lower_failures`).
     pub drop_tails: Vec<usize>,
-    /// Calls on a value (`q.where("a")`) of a function or a method named with
+    /// Calls on a value or a type (`q.where("a")`, `Query.select(4)`) of what's named with
     /// a reserved word: where the name is, and the function's full name
     /// (`shop.Query$where`). For `binx upgrade`, which renames both.
     pub reserved_calls: Vec<(Span, String)>,
@@ -1533,6 +1536,8 @@ pub struct Checked {
     /// inside the SQL, by expression: `rows::lower` rewrites both.
     pub rows: HashMap<usize, crate::rows::Filled>,
     pub valued: HashMap<usize, crate::rows::Valued>,
+    /// SQL with numbers written into it, by expression: what each of them needs around it.
+    pub joined: HashMap<usize, Vec<crate::sql::Joined>>,
     /// Where names brought by an `import` with braces are declared.
     pub brought: Brought,
     /// What `extend` added: the functions of each type and method name.
@@ -2189,8 +2194,21 @@ pub fn symbol(module: &str, name: &str, is_extern: bool) -> String {
         // which the runtime's names never do, and a package's own module
         // `money$util` keeps its `$`, which no name in BinX code can
         // contain, so symbols never collide.
-        label(&format!("_bx_{}", qualify(module, name).replace('.', "__")))
+        label(&format!("_bx_{}", joined(&qualify(module, name))))
     }
+}
+
+/// `shop.Order.total` as `shop__Order__total`. Where a name's own underscores could be
+/// taken for the ones in between (`a._b` and `a_.b`, `a.b__c` and `a__b.c`), `$$` is in
+/// between, which no name has.
+pub fn joined(name: &str) -> String {
+    let unclear = |p: &str| p.starts_with('_') || p.ends_with('_') || p.contains("__");
+    let between = if name.split('.').any(unclear) {
+        "$$"
+    } else {
+        "__"
+    };
+    name.replace('.', between)
 }
 
 /// `name` as a label for the assembler: the brackets and commas of a copy's
@@ -2235,6 +2253,8 @@ struct Local {
     stmt: Option<(Span, bool)>,
     /// A `let` that holds this Int, whatever the program does.
     known: Option<i64>,
+    /// A `let` of a text with values in it: that text, for the SQL it may be.
+    text: Option<Expr>,
     /// A `Json` parameter: its text is JSON already.
     is_json: bool,
     /// Plain assignments `x = value`: (statement, value is simple).
@@ -2250,6 +2270,7 @@ impl Local {
             used: std::cell::Cell::new(false),
             stmt: None,
             known: None,
+            text: None,
             is_json: false,
             assigns: Default::default(),
         }
@@ -2409,6 +2430,7 @@ struct Checker {
     speaks: HashMap<Type, crate::sql::Dialect>,
     rows: HashMap<usize, crate::rows::Filled>,
     valued: HashMap<usize, crate::rows::Valued>,
+    joined: HashMap<usize, Vec<crate::sql::Joined>>,
     /// The interfaces among `enums`, and what each needs.
     interfaces: HashMap<usize, Vec<String>>,
     /// (type, interface, where it says so) (interfaces.rs).
@@ -2435,6 +2457,9 @@ struct Checker {
     closure_infer: bool,
     /// The function type of a list literal's items, for closures in it.
     item_want: Option<Type>,
+    /// The type that the List or Map literal about to be checked goes in, for the literals inside
+    /// it: `[[1, 2], [none]]` where a `List[List[Int?]]` goes.
+    literal_want: Option<Type>,
     /// What the next expression's value is used as, when that is a Decimal, a
     /// Float, an enum that has texts, or a List or Map of them: a literal that
     /// gives the value (also from inside an `if`, a `match` or a `catch`) is
@@ -2664,6 +2689,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         takes_values: HashMap::new(),
         rows: HashMap::new(),
         valued: HashMap::new(),
+        joined: HashMap::new(),
         queries: Vec::new(),
         sql_params: HashMap::new(),
         speaks: HashMap::new(),
@@ -2689,6 +2715,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         closure_takes: None,
         closure_infer: false,
         item_want: None,
+        literal_want: None,
         num_want: None,
         json: vec![None; nexprs],
         json_reveal: HashSet::new(),
@@ -3314,6 +3341,13 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let mut unused = std::mem::take(&mut c.unused);
     let mut said = HashSet::new();
     unused.retain(|u| said.insert((u.diag.span, u.diag.msg.clone())));
+    // Nor is a name that only another copy of a mark's function uses.
+    unused.retain(|u| {
+        let at = u.diag.span.start;
+        !prog.left_out.iter().any(|(name, begins, read)| {
+            (*begins..*read).contains(&at) && u.diag.msg.starts_with(&format!("`{name}` "))
+        })
+    });
     Ok(Checked {
         asked: std::mem::take(&mut c.asked),
         used_imports: used,
@@ -3347,6 +3381,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         queries: c.queries,
         rows: c.rows,
         valued: c.valued,
+        joined: c.joined,
         brought: c.brought,
         extended: c.extended,
         parts: c.parts,
@@ -3896,7 +3931,7 @@ impl Checker {
             .sigs
             .iter()
             .filter(|(k, s)| {
-                // `city$default` is a field's default, not a method.
+                // `city$0default` is a field's default, not a method.
                 k.strip_prefix(&prefix).is_some_and(|n| !n.contains('$'))
                     && s.method.as_ref().is_none_or(|m| !m.private && !m.on_type)
             })
@@ -5051,7 +5086,12 @@ impl Checker {
             }
             _ => {}
         }
-        match (&e.kind, self.result_of(want).unwrap_or(want).clone()) {
+        // What may be missing or may fail takes the same values.
+        let goal = match self.result_of(want).unwrap_or(want).clone() {
+            Type::Opt(x) => *x,
+            other => other,
+        };
+        match (&e.kind, goal) {
             (ExprKind::List(items), Type::List(item)) => {
                 items
                     .iter()
@@ -5063,7 +5103,6 @@ impl Checker {
                     .for_each(|(_, x)| self.into_interface(x, &v, false));
             }
             (_, want) => {
-                let want = if let Type::Opt(x) = want { *x } else { want };
                 if let Type::Enum(eid) = want {
                     if self.interfaces.contains_key(&eid) {
                         self.into.insert(e.id, (eid, returned));
@@ -5349,6 +5388,7 @@ impl Checker {
         self.fill_want = None;
         self.closure_want = None;
         self.item_want = None;
+        self.literal_want = None;
         self.num_want = None;
         self.stmt_expr = None;
     }
@@ -5402,9 +5442,12 @@ impl Checker {
 
         self.finish_body(
             &f.body,
-            &match (f.name.strip_suffix("$let"), f.name.strip_suffix("$default")) {
+            &match (
+                f.name.strip_suffix("$0let"),
+                f.name.strip_suffix("$0default"),
+            ) {
                 (Some(c), _) => format!("the constant `{c}`"),
-                // `Order$city$default`: the default of field `city` of `Order`.
+                // `Order$city$0default`: the default of field `city` of `Order`.
                 (_, Some(d)) => match d.split_once('$') {
                     Some((ty, field)) => format!("the default of `{ty}.{field}`"),
                     None => format!("`{d}`"),
@@ -5428,12 +5471,9 @@ impl Checker {
         need_value: bool,
     ) -> R<()> {
         // `fn lost(host: String) -> Error { Unavailable("...") }`
-        let error = Type::Struct(self.error_sid);
-        if self.ret == error || self.ret == Type::Opt(Box::new(error.clone())) {
-            let made = body_ty == Type::Enum(self.err_any);
-            if made && tail_of(body).is_some_and(|e| self.error_value(e)) {
-                body_ty = error;
-            }
+        if let Some(e) = tail_of(body).filter(|_| need_value && body_ty != Type::Never) {
+            let ret = self.ret.clone();
+            body_ty = self.settled(e, body_ty, &ret);
         }
         if self.result_of(&self.ret) == Some(&Type::Unit) {
             // `-> !`: the body may end with nothing (success), or with a
@@ -5753,8 +5793,11 @@ impl Checker {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
-            | ExprKind::None
-            | ExprKind::Var(_) => true,
+            | ExprKind::None => true,
+            // One that holds a failure passes it up here: it has another type then.
+            ExprKind::Var(name) => self
+                .lookup_quiet(name)
+                .is_none_or(|l| l.ty == self.types[e.id]),
             ExprKind::Unary(op, x) => (*op != UnOp::Neg || float) && self.simple(x),
             ExprKind::Binary(op, l, r) => {
                 let safe = match op {
@@ -5770,7 +5813,8 @@ impl Checker {
                 };
                 safe && self.simple(l) && self.simple(r)
             }
-            ExprKind::List(items) => items.iter().all(|x| self.simple(x)),
+            // A number that doesn't fit in a `Byte` stops the program.
+            ExprKind::List(items) => items.iter().all(|x| !self.to_byte[x.id] && self.simple(x)),
             ExprKind::Interp(parts) => parts.iter().all(|p| match p {
                 InterpPart::Expr(x) => self.simple(x),
                 _ => true,
@@ -5852,6 +5896,10 @@ impl Checker {
                 if matches!(e.kind, ExprKind::Closure { .. }) {
                     self.closure_want = self.function_in(w);
                 }
+                if matches!(e.kind, ExprKind::List(_)) {
+                    self.item_want = self.function_in_items(w);
+                }
+                self.literal_want = self.literal_in(e, w);
                 if fill_call(e) || self.decodes_json(e) {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
                 }
@@ -5884,12 +5932,23 @@ impl Checker {
                     }
                     _ => "the statement above it, which never finishes (every branch returns, breaks or panics)",
                 };
+                // `xs[n + 1] = 3` and `for i, x in xs` have a step of their own before them,
+                // whose place is inside theirs.
+                let dead: Vec<Span> = block[i..].iter().map(|s| s.span).collect();
+                let holds = |a: &Span, b: &Span| {
+                    a.start <= b.start && b.end <= a.end && (a.start, a.end) != (b.start, b.end)
+                };
+                let whole: Vec<Span> = dead
+                    .iter()
+                    .filter(|s| !dead.iter().any(|o| holds(o, s)))
+                    .copied()
+                    .collect();
                 self.unused.push(Unused {
                     module: self.module.clone(),
-                    diag: Diag::new("this code never runs", stmt.span).help(format!(
+                    diag: Diag::new("this code never runs", whole[0]).help(format!(
                         "it comes after {ends}: remove it, or move it before (`binx check --fix` removes it)"
                     )),
-                    fix: Fix::Delete(block[i..].iter().map(|s| s.span).collect()),
+                    fix: Fix::Delete(whole),
                 });
             }
             if last && need_value && matches!(stmt.kind, StmtKind::Expr(_)) {
@@ -6029,6 +6088,9 @@ impl Checker {
                 let known = if *mutable { None } else { self.known(value) };
                 if let Some(l) = self.scopes.last_mut().unwrap().get_mut(name) {
                     l.known = known;
+                    if !*mutable && matches!(value.kind, ExprKind::Interp(_)) {
+                        l.text = Some(value.clone());
+                    }
                     l.is_json = is_json;
                     l.stmt = Some((s.span, removable));
                 }
@@ -6544,9 +6606,10 @@ impl Checker {
             self.closure_want = self.function_in(want);
         }
         // `let checks: List[fn(Int) -> Bool] = [fn(x) => x > 0, ...]`.
-        if let (ExprKind::List(_), Type::List(item)) = (&e.kind, want) {
-            self.item_want = self.function_in(item);
+        if matches!(e.kind, ExprKind::List(_)) {
+            self.item_want = self.function_in_items(want);
         }
+        self.literal_want = self.literal_in(e, want);
         if let (Some(args), Type::Opt(x)) = (self.json_decode_call(e), want) {
             if !matches!(**x, Type::Opt(_) | Type::Never) {
                 return self.json_decode(e, args, want, x);
@@ -6570,34 +6633,120 @@ impl Checker {
         matches!(inner, Type::Func(..)).then(|| inner.clone())
     }
 
-    /// The rest of `coerce`, for an expression already checked: `t` is its
-    /// type. An expression is checked once: checking it again to compare its
-    /// type would double the work at every level of `-(-(-x))`.
-    fn fits(&mut self, e: &Expr, mut t: Type, want: &Type, what: &str) -> R<()> {
+    /// The type of `e`, which is `t` so far, where a `want` goes: some values learn from
+    /// their place what they are. It's the same for an argument, a `return` and the last
+    /// value of a function, and for a `want` that may be missing or may fail.
+    fn settled(&mut self, e: &Expr, t: Type, want: &Type) -> Type {
+        let result = self.result_of(want).cloned();
+        let want = result.as_ref().unwrap_or(want);
+        let into = if let Type::Opt(x) = want { x } else { want };
         // `channel_named(...)` takes its item type from here.
         if let (Some(Callee::ChanNamed(Type::Never)), Type::Chan(item)) =
-            (&self.callees[e.id], want)
+            (&self.callees[e.id], into)
         {
             if !contains_never(item) {
                 self.callees[e.id] = Some(Callee::ChanNamed((**item).clone()));
-                t = want.clone();
-                self.types[e.id] = t.clone();
+                self.types[e.id] = into.clone();
+                return into.clone();
             }
         }
         // So does `channel()`: is it one that could hold itself?
-        if let Some(Callee::ChanNew(made)) = &mut self.callees[e.id] {
-            let chan = if let Type::Opt(t) = want { t } else { want };
-            if let Type::Chan(item) = chan {
-                *made = (**item).clone();
+        if let (Some(Callee::ChanNew(made)), Type::Chan(item)) = (&mut self.callees[e.id], into) {
+            *made = (**item).clone();
+        }
+        // `let why: Error = Unavailable("...")`: a failure kept as a value. (Where a result
+        // goes, it's the failure itself.)
+        let error = Type::Struct(self.error_sid);
+        let kept = result.is_none() && *into == error || *into == Type::List(Box::new(error));
+        if kept && self.error_value(e) {
+            return into.clone();
+        }
+        // `let scores: List[Int?] = [3, 5]`, and a function that can't fail.
+        if self.holds_optionals(e, into) {
+            self.make_optional(e, into);
+            return into.clone();
+        }
+        if self.fits_function(e, &t, into) {
+            return into.clone();
+        }
+        t
+    }
+
+    /// Is `e` a list as it's written, of plain values where a `List[Int?]` goes, or of such
+    /// lists? An Int, a Float and a Bool take another form when they may be missing.
+    fn holds_optionals(&self, e: &Expr, want: &Type) -> bool {
+        let (ExprKind::List(items), Type::List(x), Type::List(has)) =
+            (&e.kind, want, &self.types[e.id])
+        else {
+            return false;
+        };
+        match &**x {
+            Type::Opt(inner) => needs_box(inner) && *has == *inner,
+            Type::List(_) => {
+                let fits = |i: &Expr| compat(&self.types[i.id], x) == Some(false);
+                let some = items.iter().any(|i| self.holds_optionals(i, x));
+                some && items.iter().all(|i| fits(i) || self.holds_optionals(i, x))
+            }
+            _ => false,
+        }
+    }
+
+    fn make_optional(&mut self, e: &Expr, want: &Type) {
+        let (ExprKind::List(items), Type::List(x)) = (&e.kind, want) else {
+            return;
+        };
+        for i in items {
+            match &**x {
+                Type::Opt(_) => self.wrap[i.id] = true,
+                _ if self.holds_optionals(i, x) => self.make_optional(i, x),
+                _ => {}
             }
         }
-        // `let why: Error = Unavailable("...")`: a failure kept as a value.
-        let into = if let Type::Opt(x) = want { x } else { want };
-        let error = Type::Struct(self.error_sid);
-        if (*into == error || *into == Type::List(Box::new(error))) && self.error_value(e) {
-            t = into.clone();
+        self.types[e.id] = want.clone();
+    }
+
+    /// What the List or Map literal `e` has to be, where a `want` goes.
+    fn literal_in(&self, e: &Expr, want: &Type) -> Option<Type> {
+        let want = self.result_of(want).unwrap_or(want);
+        let inner = if let Type::Opt(x) = want { x } else { want };
+        match (&e.kind, inner) {
+            (ExprKind::List(_), Type::List(_)) | (ExprKind::Map(_), Type::Map(..)) => {
+                Some(inner.clone())
+            }
+            _ => None,
         }
-        if self.fit_result(&t, want, Some(e.id)) || self.fits_function(e, &t, want) {
+    }
+
+    /// The type of `x`, which is `t` by itself, as an item where a `want` goes: a list of numbers
+    /// can be one of numbers that may be missing.
+    fn literal_as(&mut self, x: &Expr, t: Type, want: &Option<Type>) -> Type {
+        let Some(want) = want.as_ref().and_then(|w| self.literal_in(x, w)) else {
+            return t;
+        };
+        if self.holds_optionals(x, &want) {
+            self.make_optional(x, &want);
+        } else if t == want || compat(&t, &want) != Some(false) {
+            return t;
+        }
+        want
+    }
+
+    /// The function type that the items of a list have, where a `want` goes.
+    fn function_in_items(&self, want: &Type) -> Option<Type> {
+        let want = self.result_of(want).unwrap_or(want);
+        let inner = if let Type::Opt(x) = want { x } else { want };
+        match inner {
+            Type::List(item) => self.function_in(item),
+            _ => None,
+        }
+    }
+
+    /// The rest of `coerce`, for an expression already checked: `t` is its
+    /// type. An expression is checked once: checking it again to compare its
+    /// type would double the work at every level of `-(-(-x))`.
+    fn fits(&mut self, e: &Expr, t: Type, want: &Type, what: &str) -> R<()> {
+        let t = self.settled(e, t, want);
+        if self.fit_result(&t, want, Some(e.id)) {
             return Ok(());
         }
         if self.result_of(&t).is_some_and(contains_never) && self.result_becomes(e, want) {
@@ -7576,11 +7725,17 @@ impl Checker {
             }
             ExprKind::Map(entries) => {
                 let num = self.item_number();
+                let wanted = match self.literal_want.take() {
+                    Some(Type::Map(_, v)) => Some(*v),
+                    _ => None,
+                };
                 let (mut keys, mut vals) = (Vec::new(), Vec::new());
                 for (k, v) in entries {
                     keys.push((self.expr(k, true)?, Some(k.id)));
                     self.num_want = num.clone();
+                    self.literal_want = wanted.as_ref().and_then(|w| self.literal_in(v, w));
                     let vt = self.expr(v, true)?;
+                    let vt = self.literal_as(v, vt, &wanted);
                     if vt == Type::Unit {
                         return Err(Diag::new("this produces no value to put in a Map", v.span).help("this function gives no result: declare one in its signature (`fn name() -> Int`), or put another value here"));
                     }
@@ -7624,6 +7779,10 @@ impl Checker {
                 let mut branches = Vec::new();
                 let item_want = self.item_want.take();
                 let num = self.item_number();
+                let wanted = match self.literal_want.take() {
+                    Some(Type::List(x)) => Some(*x),
+                    _ => None,
+                };
                 // Those that know what a `T` is go first, and tell the others:
                 // `[label("Hello"), button("Save", Save)]`.
                 let waits: Vec<bool> = items
@@ -7642,7 +7801,9 @@ impl Checker {
                     if matches!(it.kind, ExprKind::Closure { .. }) {
                         self.closure_want = item_want.clone();
                     }
-                    let mut t = self.expr(it, true)?;
+                    self.literal_want = wanted.as_ref().and_then(|w| self.literal_in(it, w));
+                    let t = self.expr(it, true)?;
+                    let mut t = self.literal_as(it, t, &wanted);
                     // One that can't fail, among functions that may.
                     if let Some(want) = &item_want {
                         if self.fits_function(it, &t, want) {
@@ -7998,8 +8159,12 @@ impl Checker {
                 let unit = inner == Type::Unit;
                 // `price(id) catch _ { 0.5 }`: a Decimal, like the price.
                 self.num_want = num.or_else(|| self.number_in(&inner));
-                let bt = self.block(body, need_value && !unit)?;
+                let mut bt = self.block(body, need_value && !unit)?;
                 self.end_scope();
+                // `rule(1) catch twice`, which can't fail where one that may is wanted.
+                if let Some(x) = tail_of(body).filter(|_| matches!(bt, Type::Func(..))) {
+                    bt = self.settled(x, bt, &inner);
+                }
                 self.catches.push((e.id, unit));
                 if unit && !matches!(bt, Type::Unit | Type::Never) {
                     let last = body.last().map_or(e.span, |s| s.span);
@@ -9312,6 +9477,32 @@ impl Checker {
 
     // ------------------------------------------------ database queries (rows.rs)
 
+    /// `db.run("... {n} ...")`: no values are sent apart there, and a number is written into
+    /// the SQL itself. `rows::lower` puts a space or quotes around the ones that need it.
+    fn numbers_in_sql(&mut self, sql: &Expr, dialect: crate::sql::Dialect) {
+        let ExprKind::Interp(parts) = &sql.kind else {
+            return;
+        };
+        let mut text = String::new();
+        let mut holes = Vec::new();
+        for p in parts {
+            match p {
+                InterpPart::Lit(s) => text.push_str(&s.replace(crate::sql::HOLE, " ")),
+                InterpPart::Expr(x) => {
+                    text.push(crate::sql::HOLE);
+                    holes.push(match self.types[x.id] {
+                        Type::Decimal => crate::sql::Hole::Exact,
+                        _ => crate::sql::Hole::One,
+                    });
+                }
+            }
+        }
+        let needs = crate::sql::joined(&text, dialect, &holes);
+        if needs.iter().any(|n| *n != crate::sql::Joined::AsItIs) {
+            self.joined.insert(sql.id, needs);
+        }
+    }
+
     /// Keeps the SQL written in a call of a driver, to check it.
     fn query_written(&mut self, e: &Expr, key: &str, recv: &Expr, args: &[Arg]) {
         let Some(&at) = self.sql_params.get(key) else {
@@ -9322,6 +9513,14 @@ impl Checker {
             return;
         };
         let Some(sql) = args.get(at) else { return };
+        if !self.valued.contains_key(&e.id) {
+            // (`let sql = "... {n} ..."` before it: the same.)
+            let kept = match &sql.value.kind {
+                ExprKind::Var(name) => self.lookup_quiet(name).and_then(|l| l.text.clone()),
+                _ => None,
+            };
+            self.numbers_in_sql(kept.as_ref().unwrap_or(&sql.value), dialect);
+        }
         let mut text = String::new();
         let mut holes = Vec::new();
         match &sql.value.kind {
@@ -9932,7 +10131,7 @@ impl Checker {
     }
 
     /// The function `name` of type `t`, for `Order.find`.
-    fn type_fn(&self, t: &Type, shown: &str, name: &str, span: Span) -> R<String> {
+    fn type_fn(&mut self, t: &Type, shown: &str, name: &str, span: Span) -> R<String> {
         let found = self.any_key(t, name, span)?;
         let method = found.as_ref().and_then(|k| self.sigs[k].method.as_ref());
         if let (Some(key), Some(m)) = (&found, method.filter(|m| m.on_type)) {
@@ -9946,7 +10145,11 @@ impl Checker {
                     m.owner
                 )));
             }
-            return Ok(key.clone());
+            let key = key.clone();
+            if crate::edition::reserved(name).is_some() {
+                self.reserved_calls.push((span, key.clone()));
+            }
+            return Ok(key);
         }
         let value = bare(shown).to_lowercase();
         if method.is_some() {

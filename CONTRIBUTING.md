@@ -26,7 +26,7 @@ Thank you for helping. The rules are short, and they're the same ones PHP, Rust 
 
    A runtime path is easiest to test with a small program in `tests/runtime/`: `name.bx` with its expected output in `name.out` (and its stderr in `name.err`, if it writes any). They run like the examples, natively (with and without LLVM, checked and `--unchecked`) and in the interpreter.
 
-GitHub runs the whole suite and the coverage check on macOS and Linux for every pull request (`.github/workflows/test.yml`). A pull request is merged only when it's green. A branch called `wip/...` is tested at every push, before it has a pull request, and with it every official package (`.github/workflows/packages.yml`): a change to the standard library can break one. `PACKAGES="csv mail" ci/packages.sh target/release/binx` does it on your computer.
+GitHub runs the whole suite and the coverage check on macOS and Linux for every pull request (`.github/workflows/test.yml`), each system's tests divided over four machines (`ci/part.py`). A pull request is merged only when it's green. A branch called `wip/...` is tested at every push, before it has a pull request, and with it every official package (`.github/workflows/packages.yml`): a change to the standard library can break one. `PACKAGES="csv mail" ci/packages.sh target/release/binx` does it on your computer.
 
 ## Before you open an issue
 

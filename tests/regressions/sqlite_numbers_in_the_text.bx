@@ -1,0 +1,44 @@
+// native
+// `run` and a list of values of your own send the numbers in the text as they're written. A
+// number below 0 after a `-` began a comment, which took the rest of the line (here: every
+// owner's notes went), and SQLite kept a Decimal as a Float.
+
+import sqlite
+
+fn fresh() -> sqlite.Conn! {
+  let db = sqlite.open(":memory:")?
+  db.run("create table notes (id integer primary key, owner integer not null, age integer not null)")
+  db.run("insert into notes (id, owner, age) values (1, 7, 90), (2, 8, 91), (3, 9, 92)")
+  db
+}
+
+fn left(db: sqlite.Conn) -> Int! {
+  db.one("select count(*) from notes")
+}
+
+fn main() -> ! {
+  for extra in [1, -1] {
+    let a = fresh()
+    a.run("delete from notes where age > 30 -{extra} and owner = 7")
+    let b = fresh()
+    let sql = "delete from notes where age > 30 -{extra} and owner = 7"
+    b.exec(sql, [])
+    let c = fresh()
+    c.exec("delete from notes where age > 30 -{extra} and owner = ?", ["7"])
+    print("{extra}: {left(a)} {left(b)} {left(c)}")
+  }
+
+  let db = sqlite.open(":memory:")
+  db.run("create table invoices (id integer primary key, amount text not null, n integer not null default 1)")
+  let big: Decimal = 12345678901234567890.123456789012345678
+  let price: Decimal = 12.50
+  db.run("insert into invoices (id, amount) values (1, {big}), (2, {price}); update invoices set n = {3}")
+  let amounts: List[String] = db.query("select amount from invoices order by id")
+  print(amounts.join(" "))
+  let sum: Int = db.one("select sum(n) from invoices")
+  print(sum)
+  let limit: Decimal = 20
+  db.run("delete from invoices where n * 5 < {limit}")
+  let none_left: Int = db.one("select count(*) from invoices")
+  print(none_left)
+}

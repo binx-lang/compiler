@@ -1993,6 +1993,13 @@ impl Vm {
                     Some(V::Int(id)) => *id as usize,
                     _ => self.marks.len(),
                 };
+                let of_one = !matches!(name.as_str(), "bx_proc_mark_new" | "bx_proc_mark_say");
+                if of_one && id >= self.marks.len() {
+                    return Err(format!(
+                        "process: there is no landmark with the number {}: process.landmark gives one",
+                        id as i64
+                    ));
+                }
                 let v = match name.trim_start_matches("bx_proc_mark_") {
                     "new" => {
                         self.marks.push(Mark::default());
@@ -4945,7 +4952,8 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> 
                             strict: false,
                         };
                         let n = kr.int()?;
-                        if kr.i != key.len() {
+                        // ("-0" would take the place of "0".)
+                        if kr.i != key.len() || (n == 0 && key.starts_with('-')) {
                             return None;
                         }
                         MKey::I(n)

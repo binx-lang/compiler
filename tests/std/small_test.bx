@@ -1,10 +1,19 @@
 // The untested corners of the smaller modules.
 
 import crypto
+import env
 import fs
+import gzip
+import http
+import io
 import json
 import math
+import net
+import os
 import process
+import shared
+import time
+import tls
 
 // ================================================================ fs
 
@@ -80,4 +89,274 @@ fn test_an_ml_dsa_key_of_the_right_length_and_wrong_bytes() {
     ok(_) -> {}
     err(e) -> assert(e.message.contains("ML-DSA-65"), e.message)
   }
+}
+
+// ================================================================ what a failure leaves
+
+// A file with a bad line is closed again, each time.
+fn test_lines_of_a_bad_file_leave_nothing_open() -> ! {
+  let path = "{fs.temp_dir()}/bad.txt"
+  fs.write_bytes(path, "fine\n".to_bytes() + (Bytes.from_list([200, 10]) ?? "".to_bytes()))
+  let before = os.usage().open_files
+  for _ in 0..50 {
+    match fs.lines(path) {
+      ok(_) -> panic("it isn't text")
+      err(_) -> {}
+    }
+  }
+  assert(os.usage().open_files < before + 20)
+}
+
+// Reads the rest of a file that another process began, and closes it.
+fn rest_of(f: fs.File) {
+  while true {
+    let got: Bytes?! = f.read_block(65_536)
+    match got {
+      ok(some(_)) -> {}
+      _ -> break
+    }
+  }
+  f.close() catch _ {}
+}
+
+// The last block of a file that another process closed is given back all the same: 200
+// files of 1 MB left 100 MB with who opened them.
+fn test_a_file_begun_here_and_closed_elsewhere() -> ! {
+  let path = "{fs.temp_dir()}/big"
+  fs.write_bytes(path, Bytes.from_list(List.filled(1_000_000, 7)) ?? "".to_bytes())
+  let before = process.memory()
+  for _ in 0..60 {
+    let f = fs.open_raw(path)
+    let _ = f.read_block(524_288)?
+    let p = spawn rest_of(f)
+    p.wait()
+  }
+  let more = process.memory() - before
+  assert(more < 5_000_000, "{more} bytes are still held")
+}
+
+// An output that fails once, at any of the three calls: when finish() says ok at last, what
+// went out is a whole gzip.
+fn test_a_gzip_whose_output_fails_once() -> ! {
+  for bad in 0..3 {
+    let calls = shared.number(0)
+    let sent: Channel[Bytes] = channel(100)
+    var out = gzip.writer(fn(b: Bytes) -> ! {
+      if calls.add(1) == bad + 1 {
+        return Unavailable("away")
+      }
+      sent.send(b)
+    })
+    out.write_text("Montreal ".repeat(100))
+    var failures = 0
+    for _ in 0..3 {
+      var fine = true
+      out.finish() catch _ {
+        fine = false
+        failures += 1
+      }
+      if fine {
+        break
+      }
+    }
+    assert_eq(failures, 1)
+    sent.close()
+    var all: List[Byte] = []
+    for b in sent {
+      all.append(b)
+    }
+    assert_eq(gzip.decompress(all.to_bytes())?.len(), 900)
+  }
+}
+
+// A name is never cut: the check of its ending says yes, and another computer answers.
+fn test_a_host_with_a_zero_byte() -> ! {
+  let listener = net.listen_on("127.0.0.1", 0)
+  let port = listener.port
+  for host in ["127.0.0.1\0.example.com", "\0", "a".repeat(300)] {
+    for quick in [true, false] {
+      let c = (quick ? net.connect_within(host, port, 2_000) : net.connect(host, port)) catch e {
+        assert(e.message.contains("no such host"), e.message)
+        continue
+      }
+      c.close()
+      panic("connected")
+    }
+  }
+  listener.close_listener()
+}
+
+fn breaks_at_once() {
+  let _ = process.current().register("breaks")
+  time.sleep(50)
+  panic("broken")
+}
+
+fn goes_on() {
+  time.sleep(60_000)
+}
+
+fn supervises(kids: List[Process], ended: Channel[String]) {
+  match process.supervise(kids) {
+    Crashed(why) -> ended.send(why)
+    _ -> ended.send("nothing crashed")
+  }
+}
+
+// One that can't be started again (it began with a plain `spawn`, and is known by its name
+// only) ends the supervisor with the others, and doesn't leave it waiting for ever.
+fn test_a_child_that_cant_be_started_again() {
+  spawn breaks_at_once()
+  time.sleep(20)
+  let found = process.named("breaks")
+  let other = spawn goes_on()
+  let ended: Channel[String] = channel(1)
+  match found {
+    some(p) -> spawn supervises([p, other], ended)
+    none -> panic("no process")
+  }
+  match ended.receive_within(5_000) {
+    Message(why) -> assert(why != "nothing crashed")
+    _ -> panic("the supervisor still waits")
+  }
+  match other.wait_within(2_000) {
+    some(_) -> {}
+    none -> panic("the other child goes on without a supervisor")
+  }
+}
+
+// A table with codes left over is damaged, as for every other reader of deflate: some
+// bytes came out of these, where zlib refuses them. What is whole still unpacks.
+fn test_a_deflate_with_codes_left_over() -> ! {
+  let damaged = "05c1010100300802b02a5643f482fd037c9b03398dd8a55a0607db081cdfb6587a7e997a5176eb5271705edef84eeea7c1069a29aa4fc021fdf486292b52b4dd7c5510f81ee7d2d7ec32ea7a9926ed3cf964fac0b6d2b699039af2417aa9ddd98793e5ceb866c17dcd00d603579ae5d0aaea6e6196762faf88f701"
+  match gzip.inflate(from_hex(damaged), 100_000) {
+    ok(b) -> panic("{b.len()} bytes came out")
+    err(_) -> {}
+  }
+  for text in ["", "a", "ab", "a".repeat(1_000), "ab".repeat(700), "Montreal, Laval, Longueuil"] {
+    for level in [1, 6, 9] {
+      assert_eq(gzip.inflate(gzip.deflate(text.to_bytes(), level), 100_000)?.to_string() ?? "?", text)
+    }
+  }
+}
+
+fn from_hex(text: String) -> Bytes {
+  let digits = "0123456789abcdef"
+  var out: List[Int] = []
+  for i in 0..text.len() / 2 {
+    out.push((digits.find(text.slice(2 * i, 2 * i + 1)) ?? 0) * 16 + (digits.find(text.slice(2 * i + 1, 2 * i + 2)) ?? 0))
+  }
+  Bytes.from_list(out) ?? "".to_bytes()
+}
+
+// Wrong limits are refused, and the port is free again: the listener stayed open.
+fn test_a_tls_server_with_wrong_limits_leaves_its_port() -> ! {
+  let listener = net.listen_on("127.0.0.1", 0)
+  let port = listener.port
+  listener.close_listener()
+  match tls.serve_with(port, "tests/tls/server.pem", "tests/tls/server.key", fn(_c) {}, net.Limits(connections: -1)) {
+    ok -> panic("it served")
+    err(_) -> {}
+  }
+  let again = net.listen_on("127.0.0.1", port)
+  again.close_listener()
+}
+
+// An address inside a query isn't the address of the request: the base goes before it.
+fn test_a_base_with_an_address_in_the_query() -> ! {
+  http.fake_with(fn(sent) => http.text(sent.url))
+  for path in ["/check?url=https://example.com/a", "/go#https://a", "a/https://b"] {
+    let got = http.request().base_url("https://api.example.com").get(path)?
+    assert(got.body.starts_with("https://api.example.com/"), got.body)
+  }
+  assert_eq(http.request().base_url("https://api.example.com").get("https://example.com/b")?.body, "https://example.com/b")
+}
+
+fn test_permissions_that_are_none() -> ! {
+  let file = "{fs.temp_dir()}/a.txt"
+  fs.write(file, "x")?
+  fs.set_permissions(file, "600")?
+  fs.set_permissions(file, "0644")?
+
+  // 30 digits stopped the process: the number was worked out before its length was looked at.
+  for wrong in ["", "64", "7".repeat(30), "00644", "888", "6é"] {
+    match fs.set_permissions(file, wrong) {
+      ok -> panic("{wrong} was accepted")
+      err(e) -> assert(e.message.contains("aren't permissions"), e.message)
+    }
+  }
+}
+
+// A name of 256 bytes or more was "none", though it was set.
+fn test_environment_names_of_any_length() -> ! {
+  for n in [1, 255, 256, 5_000] {
+    let name = "N".repeat(n)
+    env.set(name, "v".repeat(n))?
+    assert_eq(env.get(name), "v".repeat(n))
+  }
+}
+
+fn test_pretended_lines_from_windows() -> ! {
+  io.pretend("yes\r\n\r\nno\n")
+  assert_eq(io.read_line()?, "yes")
+  assert_eq(io.read_line()?, "")
+  assert_eq(io.read_line()?, "no")
+}
+
+// macOS reads the first ones as other addresses than most programs do.
+fn test_odd_spellings_are_no_public_address() {
+  for text in ["0177.0.0.1", "012.0.0.1", "08.8.8.8", "8.8.8.08", "8.8.8.00", "02606:4700::1", "2606:04700::1", "::ffff:08.8.8.8", "8.8.8", "8.8.8.8 ", ""] {
+    assert(not net.is_public(text), text)
+  }
+  for text in ["8.8.8.8", "1.0.0.1", "2606:4700::1", "2606:4700:0000:0000::0001"] {
+    assert(net.is_public(text), text)
+  }
+}
+
+private fn signed_in(from: String, to: String) -> Bool! {
+  http.fake_with(fn(s: http.Sent) => s.url == from ? http.text("").status(307).with_header("Location", to) : http.text("end"))
+  let _ = http.with_headers({"Authorization": "Bearer x"}).get(from)?
+  let all = http.sent()
+  all[all.len() - 1].headers.has("Authorization")
+}
+
+// The port that a scheme has anyway, written or not, is the same place.
+fn test_credentials_follow_to_the_same_place_only() -> ! {
+  assert(signed_in("https://api.test/a", "https://api.test:443/b")?)
+  assert(signed_in("https://api.test:443/a", "https://api.test/b")?)
+  assert(signed_in("http://api.test/a", "http://API.test:80/b")?)
+  for to in ["https://api.test:80/b", "https://api.test:4443/b", "http://api.test:443/b", "http://api.test/b", "https://api.test:443.evil.test/b", "https://evil.test/b"] {
+    assert(not signed_in("https://api.test/a", to)?, to)
+  }
+}
+
+private fn answer_twice(c: net.Conn, too_much: Bool) {
+  while (c.read() ?? "") != "" {
+    c.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n" + (too_much ? "HTTP/1.1 200 OK\r\nContent-Le" : ""))
+  }
+}
+
+private fn says_too_much(l: net.Listener, connections: shared.Number) {
+  while true {
+    match l.accept() {
+      some(c) -> {
+        connections.add(1)
+        spawn answer_twice(c, connections.get() == 1)
+      }
+      none -> return
+    }
+  }
+}
+
+// What follows the end of an answer in chunks was dropped, and the connection used again:
+// the rest of it would be the beginning of the next answer.
+fn test_a_connection_with_more_than_the_answer_isnt_used_again() -> ! {
+  let l = net.listen_on("127.0.0.1", 0)?
+  let connections = shared.number(0)
+  spawn says_too_much(l, connections)
+  for _ in 0..3 {
+    assert_eq(http.get("http://127.0.0.1:{l.port}/")?.body, "hi")
+  }
+  assert_eq(connections.get(), 2)
+  l.close_listener()
 }

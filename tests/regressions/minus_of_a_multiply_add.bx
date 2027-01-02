@@ -1,0 +1,53 @@
+// On ARM, LLVM made one instruction of "multiply, add, change the sign", which gives 0.0
+// where the sum is exactly 0 and not -0.0: 1 divided by it was the wrong infinity, and an
+// angle had the wrong sign. In a loop the items done in groups were right, and the rest wrong.
+import math
+
+fn minus(xs: List[Float], k: Float) -> List[Float] {
+  var out = xs
+  for i in 0..xs.len() {
+    out[i] = 1.0 / -(xs[i].multiply_add(k, k))
+  }
+  out
+}
+
+fn angles(xs: List[Float], k: Float) -> List[Float] {
+  var out = xs
+  for i in 0..xs.len() {
+    let sum = xs[i].multiply_add(k, k)
+    out[i] = math.atan2(-sum, -1.0)
+  }
+  out
+}
+
+fn total(xs: List[Float], k: Float) -> Float {
+  var sum = -0.0
+  for x in xs {
+    sum += -(x.multiply_add(k, k))
+  }
+  sum
+}
+
+fn all_are(xs: List[Float], x: Float) -> Bool {
+  for y in xs {
+    if y != x {
+      return false
+    }
+  }
+  true
+}
+
+fn main() {
+  for n in [1, 2, 3, 8, 9, 17, 1000] {
+    var xs: List[Float] = []
+    for _ in 0..n {
+      xs.push(-1)
+    }
+    let a = minus(xs, 0.5)
+    let b = angles(xs, 0.5)
+    print("{n}: {all_are(a, -1.0 / 0.0)} {all_are(b, -math.pi())} {1.0 / total(xs, 0.5)}")
+  }
+  for x in minus([1.0, -3.0, -1.0], 0.5) {
+    print(x)
+  }
+}

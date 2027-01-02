@@ -94,6 +94,36 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                     .map_or(-1, |i| i as i64 + 4),
             )
         }
+        // The lines after the last chunk: -1, they aren't all here; -2, they're none.
+        "bx_http_trailer" => {
+            let b = bytes(&args[0]);
+            let mut at = (int(&args[1]).max(0) as usize).min(b.len());
+            V::Int(loop {
+                let line = &b[at..];
+                if line.is_empty() || line == b"\r" {
+                    break -1;
+                }
+                if line.starts_with(b"\r\n") {
+                    break at as i64 + 2;
+                }
+                let name = line.iter().take_while(|&&c| is_token(c)).count();
+                let Some(after) = line.get(name) else {
+                    break -1;
+                };
+                if name == 0 || *after != b':' {
+                    break -2;
+                }
+                let ends = |c: &u8| b"\r\n\0".contains(c);
+                let Some(end) = line.iter().position(ends) else {
+                    break -1;
+                };
+                match (line[end], line.get(end + 1)) {
+                    (b'\r', None) => break -1,
+                    (b'\r', Some(b'\n')) => at += end + 2,
+                    _ => break -2,
+                }
+            })
+        }
         "bx_http_parse_head" => {
             let b = bytes(&args[0]);
             let end = (int(&args[1]).max(0) as usize).min(b.len());
@@ -115,6 +145,10 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                     return None;
                 }
                 let mut target = &line[t..sp2];
+                // They'd reach the program's logs and terminals as they are.
+                if target.iter().any(u8::is_ascii_control) {
+                    return None;
+                }
                 // See bx_http_parse_head in runtime/http.c: an address in full.
                 let low = target.to_ascii_lowercase();
                 let scheme = [(&b"http://"[..], ":80"), (&b"https://"[..], ":443")]
@@ -187,10 +221,13 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 return Some(V::Int(-1));
             }
             let len = lens.first().copied();
-            let conn = hs
-                .iter()
-                .find(|(n, _)| eq_nocase(n, "connection"))
-                .map(|(_, v)| *v);
+            // A list, "TE, close", and there may be several.
+            let says = |word: &str| {
+                all("connection")
+                    .iter()
+                    .flat_map(|v| v.split(|&c| c == b','))
+                    .any(|w| eq_nocase(w.trim_ascii(), word))
+            };
             let mut n: i64 = 0;
             if let Some(v) = len {
                 if v.is_empty() || v.len() > 15 || !v.iter().all(u8::is_ascii_digit) {
@@ -198,11 +235,7 @@ pub fn call(name: &str, args: &[V]) -> Option<V> {
                 }
                 n = v.iter().fold(0, |a, &c| a * 10 + i64::from(c - b'0'));
             }
-            let keep = if old {
-                conn.is_some_and(|c| eq_nocase(c, "keep-alive"))
-            } else {
-                !conn.is_some_and(|c| eq_nocase(c, "close"))
-            };
+            let keep = !says("close") && (!old || says("keep-alive"));
             V::Int(if encodings.is_empty() {
                 n * 2 + i64::from(keep)
             } else {
@@ -374,10 +407,24 @@ mod url {
         })
     }
 
+    /// A name with a `%` code for a letter, a digit or one of `-_.~`, which needs none:
+    /// it's only what it says (runtime/url.c, `disguised`).
+    fn disguised(name: &[u8]) -> bool {
+        name.windows(3).any(|w| {
+            let code = std::str::from_utf8(&w[1..])
+                .ok()
+                .filter(|_| w[0] == b'%' && w[1] != b'+')
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
+            code.is_some_and(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c))
+        })
+    }
+
     pub fn cookie<'a>(b: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
         b.split(|c| *c == b';').find_map(|p| {
-            let (n, v) = cut(p.trim_ascii_start(), b'=');
-            let v = v.filter(|_| decoded(n, false).as_bytes() == name)?;
+            let spaces = p.iter().take_while(|c| **c == b' ').count();
+            let (n, v) = cut(&p[spaces..], b'=');
+            let v =
+                v.filter(|_| n == name || (!disguised(n) && decoded(n, false).as_bytes() == name))?;
             let quoted = v.strip_prefix(b"\"").and_then(|v| v.strip_suffix(b"\""));
             Some(quoted.unwrap_or(v))
         })

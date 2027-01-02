@@ -356,9 +356,12 @@ fn around(
         (call, ExprKind::Var(name.to_string()))
     } else {
         let env = format!("{name}$env");
-        let method = match &e.kind {
-            ExprKind::Field { name, .. } => name.clone(),
-            _ => String::new(),
+        // (Where the name is written, for `binx upgrade`.)
+        let (method, method_span) = match &e.kind {
+            ExprKind::Field {
+                name, name_span, ..
+            } => (name.clone(), *name_span),
+            _ => (String::new(), span),
         };
         let (held_expr, held_type) = match std::mem::replace(&mut e.kind, ExprKind::None) {
             ExprKind::Field { base, .. } if info.method => {
@@ -415,7 +418,7 @@ fn around(
             ExprKind::Method {
                 recv: Box::new(fresh(read)),
                 name: method,
-                name_span: span,
+                name_span: method_span,
                 args,
             }
         } else {

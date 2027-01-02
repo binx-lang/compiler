@@ -1,0 +1,19 @@
+type Order {
+  n: Int
+
+  fn total(self) -> Int {
+    self.n
+  }
+}
+
+fn Order__total(o: Order) -> String {
+  "a function: {o.n}"
+}
+
+fn f(n: Int) -> Int {
+  var t = 0
+  for i in 0..n {
+    t += i * 2
+  }
+  t
+}

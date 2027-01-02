@@ -697,6 +697,15 @@ fn the_handshake() {
             "{change:?}: {head}"
         );
     }
+    // Who asks for a window is told which (RFC 7692, 7.1.2.1).
+    let (_c, head) = ask(
+        s.1,
+        (
+            "permessage-deflate; client_max_window_bits",
+            "permessage-deflate; server_max_window_bits=15",
+        ),
+    );
+    assert!(head.contains("server_max_window_bits=15"), "{head}");
     // Compression it can't keep to is left out, not refused.
     for offer in [
         "permessage-deflate; server_max_window_bits=9",

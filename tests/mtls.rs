@@ -259,3 +259,68 @@ fn main() {{
     let _ = child.wait();
     let _ = fs::remove_dir_all(&d);
 }
+
+/// `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the system's authorities. With a mistake in them,
+/// the system's were trusted after all, and nobody said so.
+#[test]
+fn a_mistake_in_the_authorities_trusts_nobody_else() {
+    let d = temp("authorities");
+    for folder in ["good", "empty"] {
+        fs::create_dir_all(d.join(folder)).unwrap();
+    }
+    fs::copy(fixtures().join("ca.pem"), d.join("good/ca.pem")).unwrap();
+    fs::write(d.join("text.pem"), "nothing").unwrap();
+    fs::write(
+        d.join("main.bx"),
+        r#"import os
+import tls
+
+fn serve(l: tls.Listener) {
+  let c = l.accept() ?? panic("accept")
+  c.write("hello")
+  let _ = c.read_within(2_000)
+  c.close()
+}
+
+fn main() -> ! {
+  let dir = os.args()[0]
+  let l = tls.listen_on("127.0.0.1", 0, "{dir}/server.pem", "{dir}/server.key")
+  spawn serve(l)
+  let c = tls.connect("localhost", l.tcp.port) catch e {
+    print(e.message)
+    return
+  }
+  print(c.read_within(5_000) ?? "nothing")
+  c.close()
+}
+"#,
+    )
+    .unwrap();
+    let o = Command::new(binx())
+        .args(["build", "main.bx", "-o", "app"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    for (file, folder, said) in [
+        ("good/ca.pem", "", "hello"),
+        ("", "good", "hello"),
+        ("good/ca.pem", "missing", "hello"),
+        ("missing.pem", "good", "hello"),
+        ("missing.pem", "", "could not read the certificate authorities in SSL_CERT_FILE, \"missing.pem\": no such file"),
+        ("text.pem", "", "SSL_CERT_FILE, \"text.pem\", has no valid PEM certificates ("),
+        ("", "empty", "SSL_CERT_DIR, \"empty\", has no valid PEM certificates"),
+        ("", "missing", "could not read the certificate authorities in SSL_CERT_DIR, \"missing\": no such file"),
+    ] {
+        let o = Command::new(d.join("app"))
+            .arg(fixtures())
+            .env("SSL_CERT_FILE", file)
+            .env("SSL_CERT_DIR", folder)
+            .current_dir(&d)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(out.starts_with(said), "{file} {folder}: {out}{}", String::from_utf8_lossy(&o.stderr));
+    }
+    let _ = fs::remove_dir_all(&d);
+}

@@ -451,13 +451,28 @@ private fn keep_going(children: List[Process], max_restarts: Int, seconds: Int, 
           return Crashed("gave up after {max_restarts} restarts within {seconds} seconds; the last crash: {message}")
         }
         restarts.push(now)
-        let again = restart(kids[e.index])
+        // Apart: a process that can't be started again (one from process.current())
+        // stops who tries, and the others mustn't lose their supervisor.
+        let back: Channel[Process] = channel(1)
+        let tried = wait(spawn start_again(kids[e.index], back))
+        match tried {
+          Crashed(why) -> {
+            stop_all(kids, "its supervisor gave up")
+            return Crashed(why)
+          }
+          _ -> {}
+        }
+        let again = back.receive() ?? kids[e.index]
         kids[e.index] = again
         spawn report_ended(again, e.index, news)
       }
     }
   }
   Finished
+}
+
+private fn start_again(p: Process, back: Channel[Process]) {
+  back.send(restart(p))
 }
 
 private fn stop_all(kids: List[Process], reason: String) {
@@ -574,13 +589,18 @@ fn landmark_with(name: String, ms: Int, tell: fn(Alarm)) -> Landmark {
 private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tell: fn(Alarm)) {
   High.set_priority()
   bx_proc_leave_cores()
+
+  // Who tells the last alarm: the next one waits for it, so `Moving` never comes before
+  // its `Stuck`.
+  var told: Process? = none
   while true {
     let last = bx_proc_mark_last(mark.id)
     let left = ms - (time.now_ms() - last)
     if left > 0 {
-      match mark.news.receive_within(left) {
-        Message(moved) -> if moved { continue } else { break }
-        _ -> continue
+      select {
+        moved = mark.news.receive() -> if moved ?? false { continue } else { break }
+        bx_proc_chan(owner).receive() -> break  // it ended: nobody is left to watch
+        after left -> continue
       }
     }
     if owner.ended() {
@@ -589,14 +609,14 @@ private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tel
 
     match bx_proc_mark_late(mark.id, ms) {
       0 -> continue       // it moved just now
-      1 -> spawn tell_it(tell, Stuck(name, time.now_ms() - last))
+      1 -> told = spawn tell_after(told, tell, Stuck(name, time.now_ms() - last))
       _ -> break          // `done` was called just now
     }
     // No time limit here, so BinX still notices when the whole program is
     // stuck for good (a deadlock).
     select {
       moved = mark.news.receive() -> match moved {
-        some(true) -> spawn tell_it(tell, Moving(name, bx_proc_mark_last(mark.id) - last))
+        some(true) -> told = spawn tell_after(told, tell, Moving(name, bx_proc_mark_last(mark.id) - last))
         _ -> break
       }
       bx_proc_chan(owner).receive() -> break
@@ -605,7 +625,12 @@ private fn keep_watch(mark: Landmark, name: String, ms: Int, owner: Process, tel
   bx_proc_mark_free(mark.id)
 }
 
-private fn tell_it(tell: fn(Alarm), a: Alarm) {
+// (Not for ever: one that hangs doesn't keep the others to itself.)
+private fn tell_after(before: Process?, tell: fn(Alarm), a: Alarm) {
+  match before {
+    some(p) -> p.wait_within(60_000)
+    none -> {}
+  }
   tell(a)
 }
 

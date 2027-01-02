@@ -134,6 +134,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     let mut marked = Vec::new();
     let mut aliases = Vec::new();
     let mut twins = Vec::new();
+    let mut left_out = Vec::new();
     let mut holders = Vec::new();
     for (t, m, values, fields, blocks) in made {
         for (field, span) in t.fields.iter().map(|f| (&f.name, f.span)) {
@@ -184,6 +185,8 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                     next_id,
                     wrong: None,
                     later: Vec::new(),
+                    left_out: &mut left_out,
+                    begins: f.name_span.start,
                     twins: &mut twins,
                     holders: &mut holders,
                     cases: HashMap::new(),
@@ -204,6 +207,9 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     prog.funcs.append(&mut holders);
     prog.marked = marked;
     prog.used_by_marks = used;
+    left_out.sort();
+    left_out.dedup();
+    prog.left_out = left_out;
     prog.twins.extend(twins);
     for (module, name, target) in aliases {
         let imports = prog.imports.entry(module.clone()).or_default();
@@ -563,6 +569,9 @@ struct Copy<'a> {
     wrong: Option<Diag>,
     /// Wrong unless it's in a branch that this type never takes.
     later: Vec<(usize, Diag)>,
+    /// `Program::left_out`, and where this function begins.
+    left_out: &'a mut Vec<(String, usize, usize)>,
+    begins: usize,
     twins: &'a mut Vec<(usize, usize)>,
     /// Hidden functions with the values that need their type said.
     holders: &'a mut Vec<Func>,
@@ -781,7 +790,10 @@ impl Copy<'_> {
         let TypeExpr::Opt(inside, _) = &v.ty else {
             return None;
         };
+        let plain = matches!(&**inside, TypeExpr::Named(n, _) if matches!(n.as_str(), "String" | "Bool" | "Int"));
         let value = match v.value.kind {
+            // `Self.rate ?? 0.2`: with the mark's type, so that 0.2 is a Decimal too.
+            ExprKind::None if v.texts.is_none() && !plain => return None,
             ExprKind::None => other,
             _ => &v.value,
         };
@@ -790,6 +802,11 @@ impl Copy<'_> {
             (Some(texts), ExprKind::Str(s)) if texts.contains(s) => {
                 let mut one = v.clone();
                 one.value = value.clone();
+                one.ty = (**inside).clone();
+                self.typed(&one, span)
+            }
+            _ if !plain && !matches!(v.value.kind, ExprKind::None) => {
+                let mut one = v.clone();
                 one.ty = (**inside).clone();
                 self.typed(&one, span)
             }
@@ -880,6 +897,16 @@ impl Copy<'_> {
                         .help("it's written out once per field when the program compiles: use an `if` inside it instead of `break` or `continue`"),
                 );
                 return;
+            }
+            if crate::ast::names_anew(&body, &var) {
+                self.wrong.get_or_insert(
+                    Diag::new(format!("`{var}` is the field of this loop, and is named again inside it"), span)
+                        .help("the loop is written out once per field when the program compiles: give the inner variable another name"),
+                );
+                return;
+            }
+            if self.fields.is_empty() {
+                note_names(&mut body.clone(), self.begins, self.left_out);
             }
             for i in 0..self.fields.len() {
                 // Each round has expressions of its own: a value can be of
@@ -1085,11 +1112,22 @@ impl Copy<'_> {
                     let same = self.same_case(l, r) == Some(true);
                     ExprKind::Bool(same == (*op == BinOp::Eq))
                 }
+                // `f.has(Label) and f.get(Label).hidden`: the rest isn't asked.
+                ExprKind::Binary(BinOp::And, l, _)
+                    if matches!(l.kind, ExprKind::Bool(false)) && !self.waits(l.id) =>
+                {
+                    ExprKind::Bool(false)
+                }
+                ExprKind::Binary(BinOp::Or, l, _)
+                    if matches!(l.kind, ExprKind::Bool(true)) && !self.waits(l.id) =>
+                {
+                    ExprKind::Bool(true)
+                }
+                // (A missing mark is told, not compared.)
+                ExprKind::Binary(_, l, r) if self.waits(l.id) || self.waits(r.id) => return,
                 ExprKind::Binary(op, l, r) => match (&*op, &l.kind, &r.kind) {
                     (BinOp::Eq, ExprKind::Str(a), ExprKind::Str(b)) => ExprKind::Bool(a == b),
                     (BinOp::Ne, ExprKind::Str(a), ExprKind::Str(b)) => ExprKind::Bool(a != b),
-                    (BinOp::And, ExprKind::Bool(false), _) => ExprKind::Bool(false),
-                    (BinOp::Or, ExprKind::Bool(true), _) => ExprKind::Bool(true),
                     (BinOp::And, ExprKind::Bool(true), k) => k.clone(),
                     (BinOp::Or, ExprKind::Bool(false), k) => k.clone(),
                     _ => return,
@@ -1098,7 +1136,9 @@ impl Copy<'_> {
                 // a `match`: nothing of the other is checked.
                 ExprKind::If { cond, then, els } => match (&cond.kind, els) {
                     (ExprKind::Bool(yes), Some(els)) => {
-                        let body = std::mem::take(if *yes { then } else { els });
+                        let (body, other) = if *yes { (then, els) } else { (els, then) };
+                        note_names(other, self.begins, self.left_out);
+                        let body = std::mem::take(body);
                         let scrut = Expr {
                             id: cond.id,
                             kind: ExprKind::Bool(true),
@@ -1115,6 +1155,7 @@ impl Copy<'_> {
                         }
                     }
                     (ExprKind::Bool(false), None) if !then.is_empty() => {
+                        note_names(then, self.begins, self.left_out);
                         then.clear();
                         changed = true;
                         return;
@@ -1135,6 +1176,15 @@ impl Copy<'_> {
     fn waits(&self, id: usize) -> bool {
         self.later.iter().any(|(i, _)| *i == id)
     }
+}
+
+/// Notes the names read in a part that isn't in this copy.
+fn note_names(part: &mut Block, begins: usize, out: &mut Vec<(String, usize, usize)>) {
+    each_expr_in_mut(part, &mut |e| {
+        if let ExprKind::Var(n) = &e.kind {
+            out.push((n.clone(), begins, e.span.start));
+        }
+    });
 }
 
 fn is_var(e: &Expr, name: &str) -> bool {

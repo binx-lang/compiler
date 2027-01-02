@@ -97,7 +97,7 @@ all orders are in
 - Next to each landmark, a small process sleeps until the time is up. If `reached` came in the meantime, it goes back to sleep. It has high [priority](concurrency.md), so it gets its turn even when every core is busy.
 - You hear about each problem **once**, not every minute, and once more when the work moves again or finishes.
 - The time is for one step, not for the whole job. An import of six hours is fine with a landmark of one minute, as long as something is reached every minute.
-- A landmark ends with the process that made it. If that process crashes, you see the crash, not a second warning.
+- A landmark ends with the process that made it, at once, and the small process next to it too. If that process crashes, you see the crash, not a second warning.
 - A landmark never hides a real deadlock: BinX still finds it and stops the program.
 - It isn't held back by [a limit on cores](concurrency.md#how-many-cores-a-job-may-use): the small process beside it runs outside the limit, so a job that takes every place it was given can't silence its own alarm.
 

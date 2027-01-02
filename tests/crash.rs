@@ -118,3 +118,37 @@ fn an_unchecked_crash_names_the_likely_cause() {
         "{err}"
     );
 }
+
+/// Crashes at the same moment wrote their messages into each other, and some lines looked
+/// right with the other one's place in them.
+#[test]
+fn crashes_at_the_same_moment_keep_their_own_lines() {
+    let dir = std::env::temp_dir().join(format!("binx-crowd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = "import process\n\nfn pay(order: Int) {\n  panic(\"the payment of {order} failed\")\n}\n\n\
+        fn ship(order: Int) {\n  panic(\"no address for {order}\")\n}\n\n\
+        fn main() {\n  var all: List[Process] = []\n  for i in 0..1_000 {\n    all.push(spawn pay(i))\n    \
+        all.push(spawn ship(i))\n  }\n  for p in all { p.wait() }\n}\n";
+    std::fs::write(dir.join("crowd.bx"), src).unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "crowd.bx"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&o.stderr);
+    let lines: std::collections::HashSet<&str> = said.lines().collect();
+    for i in 0..1_000 {
+        for line in [
+            format!("panic: the payment of {i} failed (at crowd.bx:4)"),
+            format!("panic: no address for {i} (at crowd.bx:8)"),
+        ] {
+            assert!(lines.contains(line.as_str()), "{line} isn't there");
+        }
+    }
+    let on = said
+        .lines()
+        .filter(|l| *l == "       this process stopped; the rest of the program goes on")
+        .count();
+    assert_eq!(on, 2_000);
+    let _ = std::fs::remove_dir_all(&dir);
+}

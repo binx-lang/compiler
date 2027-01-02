@@ -2395,6 +2395,42 @@ impl Open {
     }
 }
 
+/// Two modules of a folder that no program uses: looking at the second took away what was
+/// said of the first, as if it had been repaired.
+#[test]
+fn each_module_of_a_folder_keeps_its_errors() {
+    let mut o = Open::start("two-modules");
+    let wrong = o.file("a.bx", "fn one() -> Int {\n  \"a\"\n}\n", str::to_string);
+    assert!(o.errors(&wrong).contains("must return Int"));
+    let text = "fn two() -> Int {\n  2\n}\n";
+    let right = o.file("b.bx", text, str::to_string);
+    let e = o.errors(&wrong);
+    assert!(e.is_empty() || e.contains("must return Int"), "{e}");
+    o.change(&right, &text.replace('2', "3"));
+    let e = o.errors(&wrong);
+    assert!(e.is_empty() || e.contains("must return Int"), "{e}");
+    // And what's repaired is gone.
+    o.change(&wrong, "fn one() -> Int {\n  1\n}\n");
+    let e = o.errors(&wrong);
+    assert!(!e.is_empty() && !e.contains("must return"), "{e}");
+    o.end();
+}
+
+/// A module that main.bx doesn't use yet: nothing was said of it while main.bx had an error of
+/// its own.
+#[test]
+fn a_module_beside_a_program_with_an_error() {
+    let mut o = Open::start("beside");
+    let main = o.file("main.bx", "fn main() {\n  print(nope)\n}\n", str::to_string);
+    assert!(o.errors(&main).contains("nope"));
+    let lib = o.file("lib.bx", "fn one() -> Int {\n  \"a\"\n}\n", str::to_string);
+    let e = o.errors(&lib);
+    assert!(e.contains("must return Int"), "{e}");
+    let e = o.errors(&main);
+    assert!(e.is_empty() || e.contains("nope"), "{e}");
+    o.end();
+}
+
 /// Suggestions right after `€`, a quote mark or an emoji ended the server.
 #[test]
 fn suggestions_after_a_sign_of_several_bytes() {
@@ -2754,4 +2790,51 @@ fn a_message_it_cannot_read_is_not_the_end() {
     assert!(m.contains("\"id\": 77"), "{m}");
     let _ = lsp.child.kill();
     let _ = lsp.child.wait();
+}
+
+/// Two open programs use the same file: when it's opened with a mistake that isn't saved, both
+/// say so at once, not at the next letter typed.
+#[test]
+fn opening_a_file_checks_every_open_program() {
+    let d = temp("opened");
+    let shop = "fn price() -> Int {\n  5\n}\n";
+    fs::write(d.join("shop.bx"), shop).unwrap();
+    let uri = |name: &str| format!("file://{}", d.join(name).display());
+    let mut lsp = Lsp::start(&d.join("home"));
+    lsp.request("initialize", "{}");
+    let open = |lsp: &mut Lsp, name: &str, text: &str| {
+        let (uri, text) = (uri(name), json(text));
+        let doc = format!(r#"{{"textDocument":{{"uri":"{uri}","text":{text}}}}}"#);
+        lsp.notify("textDocument/didOpen", &doc);
+    };
+    for name in ["main.bx", "other.bx"] {
+        let text = "import shop\n\nfn main() {\n  print(shop.price())\n}\n";
+        fs::write(d.join(name), text).unwrap();
+        open(&mut lsp, name, text);
+    }
+    open(&mut lsp, "shop.bx", "fn cost() -> Int {\n  5\n}\n");
+    // What was said before the answer to a question is all there is.
+    let id = lsp.next;
+    lsp.next += 1;
+    lsp.send(&format!(
+        r#"{{"jsonrpc":"2.0","id":{id},"method":"shutdown","params":null}}"#
+    ));
+    let mut wrong = Vec::new();
+    loop {
+        let m = lsp.recv();
+        if m.contains(&format!("\"id\": {id},")) {
+            break;
+        }
+        let of = ["main.bx", "other.bx"]
+            .into_iter()
+            .find(|n| m.contains(&uri(n)));
+        wrong.extend(of.filter(|_| m.contains("\"severity\": 1")));
+    }
+    assert!(
+        wrong.contains(&"main.bx") && wrong.contains(&"other.bx"),
+        "{wrong:?}"
+    );
+    lsp.notify("exit", "null");
+    assert!(lsp.child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(&d);
 }

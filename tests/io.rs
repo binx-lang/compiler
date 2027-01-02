@@ -328,11 +328,13 @@ fn first_part(t: &mut Screen) {
     t.until("one key: k\r\n");
     t.type_in("aé\r\t\x7f\x01\0\x1f".as_bytes());
     t.until("<ctrl+_>\r\n");
-    t.type_in(b"\x1b[A\x1b[1;5C\x1bOP\x1b[3~\x1b[15;2~\x1b[1;4H\x1b[Z\x1bx\x1b[99~\x1b[1z");
+    t.type_in(
+        b"\x1b[A\x1b[1;5C\x1bOP\x1b[3~\x1b[15;2~\x1b[1;4H\x1b[Z\x1bx\x1b[[A\x1b[[E\x1b[99~\x1b[1z",
+    );
     let keys = t.until("[1z>\r\n");
     assert!(
         keys.starts_with(
-            "<up>\r\n<ctrl+right>\r\n<f1>\r\n<delete>\r\n<shift+f5>\r\n<alt+shift+home>\r\n<shift+tab>\r\n<alt+x>\r\n"
+            "<up>\r\n<ctrl+right>\r\n<f1>\r\n<delete>\r\n<shift+f5>\r\n<alt+shift+home>\r\n<shift+tab>\r\n<alt+x>\r\n<f1>\r\n<f5>\r\n"
         ),
         "{keys}"
     );
@@ -422,6 +424,42 @@ fn ctrl_c_can_be_a_key() {
     t.type_in(b"e");
     t.until("ended 0");
     t.child.wait().unwrap();
+}
+
+/// Asking for a password turned the keys off: the next Ctrl+C ended the program.
+#[test]
+fn a_secret_leaves_the_keys_on() {
+    let exe = build("secret_among_keys");
+    let mut t = Screen::run("\"$0\"; echo ended $?", &exe);
+    t.until("Password? ");
+    t.type_in(b"secret\n");
+    t.until("6 letters");
+    t.type_in(b"\x03");
+    t.until("<ctrl+c>");
+    t.type_in(b"q");
+    t.until("<q>");
+    t.until("ended 0");
+    t.child.wait().unwrap();
+}
+
+/// A pasted text can hold what looks like an arrow with shift or ctrl, and a number that no
+/// keyboard sends. Reading it stopped the program: "integer overflow".
+#[test]
+fn a_key_with_a_huge_number() {
+    let mut c = Command::new(build("huge_number"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(b"a\x1b[1;-9223372036854775808Ab\x1b[1;5A")
+        .unwrap();
+    let o = c.wait_with_output().unwrap();
+    assert_eq!(text(&o.stderr), "");
+    assert_eq!(text(&o.stdout), "a\nup\nb\nctrl+up\nend\n");
 }
 
 /// macOS can't watch this name, so the program asks again and again.

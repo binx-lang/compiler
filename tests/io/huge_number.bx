@@ -1,0 +1,12 @@
+// Says each key that comes.
+import io
+
+fn main() -> ! {
+  while true {
+    match io.read_key()? {
+      some(k) -> print(k.len() > 9 ? "{k.len()} bytes" : k)
+      none -> break
+    }
+  }
+  print("end")
+}

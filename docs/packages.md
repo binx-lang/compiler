@@ -10,6 +10,7 @@ binx add github.com/acme/money              # the newest version
 binx add github.com/acme/money@1.2.0        # 1.2.0 or a newer 1.x
 binx add ../money                           # a folder next to your project
 binx add github.com/acme/money --as cash    # import it as `cash`
+binx install                                # get what binx.json lists, after changing it by hand
 binx update                                 # newest versions, same major version
 binx update money                           # only that one
 binx remove money
@@ -30,6 +31,52 @@ fn main() {
 ```
 
 `binx build` and `binx run` download whatever is missing. Downloads are kept in `~/.binx/packages` (or `$BINX_HOME/packages`) and shared by all your projects.
+
+## Changing `binx.json` by hand: `binx install`
+
+You can write a dependency in `binx.json` yourself, or take a line out. `binx install` gets what's listed, at the versions in [`binx.lock`](#binxlock), and says what came and what went:
+
+```
+$ binx install
+money v1.2.0 (github.com/acme/money, new)
+fmtx v1.0.3 (github.com/acme/fmtx, for another package, new)
+```
+
+The next build would do it too: `binx install` is for doing it now, on a new computer or in a build server's first step. It changes no version that `binx.lock` has (that's `binx update`). When a package wants to use something that `binx.json` doesn't allow, it asks; in a script, where nobody can answer, it stops with an error.
+
+## Packages with the same name
+
+A package is its whole address, so two that are both called `payments` are two packages, and a project can use both. The name you `import` is the one in your `binx.json`, and each name is there once. `binx add` finds a free one and tells you which:
+
+```
+$ binx add github.com/ana/payments
+added github.com/ana/payments@1.2.0: use it with `import payments`
+$ binx add github.com/rui/payments
+added github.com/rui/payments@2.0.1 as `rui_payments`: use it with `import rui_payments`
+```
+
+```
+import payments
+import rui_payments
+
+fn main() {
+  print(payments.who(), ", ", rui_payments.who())
+}
+```
+
+| The package, when the names before it are taken | Its name |
+|---|---|
+| `github.com/ana/payments` | `payments` |
+| `github.com/rui/payments` | `rui_payments`: its owner first |
+| `gitlab.com/rui/payments` | `gitlab_com_rui_payments`: its whole address |
+| `github.com/rui/http`, called like a standard module | `rui_http` |
+
+- **You can choose the name:** `binx add github.com/rui/payments --as pay`, or change the name on the left in `binx.json`.
+- **Their types never mix.** A `payments.Charge` isn't a `rui_payments.Charge`, and the error says which one it got.
+- **The packages you use can each bring their own `payments`.** You don't have to do anything: neither sees the other's.
+- **A permission belongs to one package.** When a second `disk` arrives, the name `disk` alone stands for neither: they become `ana_disk` and `eve_disk`, and the build stops until you allow each one. So a package can't use what another with its name was allowed.
+- **The next one with the name must ask too.** `binx.lock` notes the address of each package you allowed (`"allowed"`). Say `lib` stops using `ana/payments` and its next version brings `eve/payments`: the build stops and says that `payments` was given to another package. `binx allow payments` allows the new one. In `"permissions"` and `"allow_unchecked"`, the package's address can stand instead of its name.
+- **One version of each.** Two versions of the same package, 1.x and 2.x, can't be in one program.
 
 ## The shared store
 
@@ -114,7 +161,7 @@ Offline, nothing else downloads either: no cross-build kits, no daily "newer bin
   ```
 
   `binx init` writes the version you have. A package can have one too: then `binx add` and every build name the package that needs a newer binx. Raise it when you start using something a newer binx added.
-- **`license`**: for a package, its license as an [SPDX id](https://spdx.org/licenses/), like `"MIT"` or `"Apache-2.0"`. [`binx sbom`](cli.md#binx-sbom) lists it; without it, the package's LICENSE file is read.
+- **`license`**: for a package, its license as an [SPDX id](https://spdx.org/licenses/), like `"MIT"`, `"Apache-2.0"`, or `"MIT OR Apache-2.0"` when people can choose. [`binx sbom`](cli.md#binx-sbom) lists it; without it, the package's LICENSE file is read.
 - **`permissions`**: what each package may reach (the network, files, environment variables). See [Permissions](#permissions-what-a-package-can-reach).
 - **`tasks`**: the project's own commands, like Composer's `scripts`: `"tasks": {"deploy": ["binx test", "binx build --target linux-x86_64 server.bx -o build/server"]}`, run with `binx task deploy`. See [`binx task`](cli.md#binx-task).
 - **`replace`**: takes a package from somewhere else, for your project and for every package that asks for it. See [Your own copy of a package](#your-own-copy-of-a-package-replace).
@@ -136,7 +183,7 @@ Sources:
 
 ### Your own copy of a package: `replace`
 
-You found a bug in `protobuf` and want to try your fix. But you also use `grpc`, which asks for the published `protobuf`: with a folder in your `"dependencies"`, there would be two packages of that name. `"replace"` settles it for everyone at once:
+You found a bug in `protobuf` and want to try your fix. But you also use `grpc`, which asks for the published `protobuf`: with a folder in your `"dependencies"`, there would be two of them, and `grpc` would go on with the published one. The build stops and asks which you mean. `"replace"` settles it for everyone at once:
 
 ```json
 {
@@ -205,13 +252,13 @@ A package marked "via a package" stays at the version the package that needs it 
 
 ## `binx.lock`
 
-`binx.lock` records the exact version of every package your program uses, directly or through other packages: the git commit, and a SHA-256 checksum of its files. **Commit it**, as you would `composer.lock`.
+`binx.lock` records the exact version of every package your program uses, directly or through other packages: the git commit, and a SHA-256 checksum of all its files (`files`; `sha256` is of its code alone, for BinX 0.1.0, which knows no other). **Commit it**, as you would `composer.lock`.
 
 - **Builds are reproducible.** Every build, on every computer, uses the commits in the lock, until you run `binx add`, `binx remove` or `binx update`, or raise a version in `binx.json` yourself.
 - **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked, and `binx update` stops and tells you the tag moved.
 - **The downloads are checked against it**, on every build and by `binx update` too: files that changed on your computer never get into a new lock.
 - **A downloaded package stays in its folder.** One that holds a symbolic link, or that depends on a folder outside itself (`../other`), is refused, since it could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
-- **Changed files stop the build.** Before using a package, BinX checks its files against the checksum in the lock, those of the folders inside it that it uses (`"parser": "./parser"`) included. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
+- **Changed files stop the build.** Before using a package, BinX checks every file of it against the checksum in the lock: its code, its tests, its README, in all its folders. One letter changed, a file added or a file missing is enough. If the download cache was changed, the build stops and tells you which folder to delete to download it again. A lock written by BinX 0.1.0 covered only part of the files: the next build downloads those packages once more and renews it. Packages in `vendor/` wait for your `binx vendor`, with a warning until then.
 
 ## Signed packages
 
@@ -261,7 +308,7 @@ From then on:
 - `"signatures": "checked"` is the default: unsigned packages are allowed, signed ones keep their signer.
 - `"signatures": "required"`: every downloaded package must be signed.
 - `"signatures": "pinned"`: every downloaded package must be signed by a key listed for it in `"signers"`. This is the strictest: nothing is trusted on first use.
-- `"signers"` lists, for each package, the keys allowed to sign it, by fingerprint. A listed package must be signed by one of them, whatever `"signatures"` says. Listing two keys lets an author move to a new key.
+- `"signers"` lists, for each package, the keys allowed to sign it, by fingerprint. A listed package must be signed by one of them, whatever `"signatures"` says. Listing two keys lets an author move to a new key. The package goes by its address, as in `"replace"`: its short name stops the build, and an address that your program doesn't use is a warning, so a typing mistake can't leave you without the protection.
 
 A copy in `vendor/` follows the same rules. It holds no signature of its own, so `binx.lock` says who signed it when it was downloaded; without a signer there, it counts as not signed.
 
@@ -284,7 +331,7 @@ signatures: checked: a signer, once seen, can't change
 - **Packages can't call the operating system themselves**, unless you let them bring C code (the `"c"` permission: [Using C libraries](c-libraries.md)). Without it, a package reaches files, the network or other programs only through the standard library's checked functions, and one that tries anything else is rejected when it's compiled. `"c": "forbidden"` in `binx.json` refuses C from every package.
 - **Packages get the same safety checks as your code**: overflow, list bounds, no `null`, no data races between processes. `--unchecked` applies to them too.
 - **A package can't break your build with unused code.** Unused imports and variables are errors only in your own files.
-- **No name clashes.** A package's own modules (its other `.bx` files) are private to it: your `util.bx` and a package's `util.bx` never meet. If a package and one of your files have the same name, the build says so instead of picking one.
+- **No name clashes.** A package's own modules (its other `.bx` files) are private to it: your `util.bx` and a package's `util.bx` never meet. [Packages with the same name](#packages-with-the-same-name) work together. If a dependency of yours and one of your files have the same name, the build says so instead of picking one.
 
 ## Bad packages: what stops them
 

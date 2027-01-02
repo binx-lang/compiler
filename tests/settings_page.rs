@@ -107,7 +107,10 @@ fn every_environment_variable_is_on_the_settings_page() {
         "BINX_SELF_UPDATE_ANY",
         "BINX_OWNER_PROVE",
         "BINX_PARENT",
+        "BINX_UPDATE_PATIENCE_MS",
         "CI",
+        // Set by sudo.
+        "SUDO_UID",
     ];
     let mut missing = Vec::new();
     for dir in ["src", "runtime"] {

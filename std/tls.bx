@@ -30,6 +30,7 @@ import net
 import time
 
 extern fn bx_ssl_server(cert: String, key: String) -> Int
+extern fn bx_ssl_server_listens(config: Int, listener: Int)
 extern fn bx_ssl_server_free(config: Int)
 extern fn bx_ssl_client(ca_file: String) -> Int
 extern fn bx_ssl_client_free(config: Int)
@@ -47,6 +48,7 @@ extern fn bx_ssl_session(config: Int, fd: Int, host: String) -> Int
 extern fn bx_ssl_handshake(session: Int) -> Int
 extern fn bx_ssl_read(session: Int, max: Int) -> String?
 extern fn bx_ssl_write(session: Int, data: String, from: Int) -> Int
+extern fn bx_ssl_write_left(session: Int, data: Bytes)
 extern fn bx_ssl_close(session: Int)
 extern fn bx_ssl_read_bytes(session: Int, max: Int) -> Bytes?
 extern fn bx_ssl_write_bytes(session: Int, data: Bytes, from: Int) -> Int
@@ -140,7 +142,8 @@ private fn date_of(text: String) -> time.Time {
 // One encrypted connection.
 type Conn {
   session: Int
-  // A client configuration of its own (`connect_with`), freed on close.
+  // A client configuration to free on close; 0 for none. The connections made here have
+  // none: what they need of it lasts as long as they do.
   config: Int
 
   /*
@@ -323,6 +326,7 @@ type Conn {
       if bx_io_wait_needed() {
         bx_park()
         if bx_io_timed_out() {
+          bx_ssl_write_left(self.session, data)
           return Unavailable("the data wasn't taken within {ms} ms")
         }
       }
@@ -333,7 +337,8 @@ type Conn {
 
   // Sends `data` from byte `from` on, for at most `ms` milliseconds: how far it
   // came, -1 when the connection is closed. For who also has to look at what
-  // arrives meanwhile.
+  // arrives meanwhile. Go on from there, in the same `data` or in what is left of it
+  // (`data.slice(done, data.len())` from 0): nothing is sent twice.
   fn write_some(self, data: Bytes, from: Int, ms: Int) -> Int {
     bx_io_limit(ms)
     var done = from
@@ -342,6 +347,7 @@ type Conn {
       if bx_io_wait_needed() {
         bx_park()
         if bx_io_timed_out() {
+          bx_ssl_write_left(self.session, data)
           return done
         }
       }
@@ -379,7 +385,10 @@ fn listen_on(address: String, port: Int, cert: String, key: String) -> Listener!
     return error(bx_os_take_error())
   }
   match net.listen_on(address, port) {
-    ok(l) -> Listener(l, config)
+    ok(l) -> {
+      bx_ssl_server_listens(config, l.fd)  // the two end together
+      Listener(l, config)
+    }
     err(e) -> {
       bx_ssl_server_free(config)
       return e
@@ -403,7 +412,11 @@ fn serve(port: Int, cert: String, key: String, answer: fn(Conn)) -> ! {
 
 // `serve`, with limits of your own.
 fn serve_with(port: Int, cert: String, key: String, answer: fn(Conn), limits: net.Limits) -> ! {
-  listen(port, cert, key)?.serve(answer, limits)
+  let l = listen(port, cert, key)?
+  l.serve(answer, limits) catch e {
+    l.close_listener()  // limits that can't be: the port is free again
+    return e
+  }
 }
 
 /*
@@ -552,8 +565,8 @@ type Client {
   protocols: List[String]
   public_only: Bool = false
 
-  // A configuration for `c`, freed with the connection. The shared system
-  // one when there's nothing to set.
+  // A configuration for `c`, given back once the connection has it. The shared
+  // system one when there's nothing to set.
   fn configure(self) -> Int! {
     if self.cert == "" and self.key == "" and self.protocols.len() == 0 {
       let config = bx_ssl_client(self.ca_file)
@@ -619,13 +632,12 @@ fn upgrade_using(tcp: net.Conn, host: String, c: Client, deadline: Int) -> Conn!
 }
 
 // `handshake`, given up at `deadline` (time.now_ms()). The configuration
-// goes with the connection (the shared system one is never freed).
+// is given back here (the shared system one is never freed).
 private fn handshake_until(tcp: net.Conn, host: String, config: Int, deadline: Int) -> Conn! {
-  let own = config
   let s = bx_ssl_session(config, tcp.fd, host)
+  bx_ssl_client_free(config)  // the session keeps what it needs
   if s == 0 {
     tcp.close()
-    bx_ssl_client_free(own)
     return error(bx_os_take_error())
   }
   while true {
@@ -635,16 +647,15 @@ private fn handshake_until(tcp: net.Conn, host: String, config: Int, deadline: I
     let r = bx_ssl_handshake(s)
     if r == 0 {
       bx_io_unlimit()
-      return Conn(s, own)
+      return Conn(s, 0)
     }
     if r != -2 {
       bx_io_unlimit()
-      return not_agreed(r, s, own)
+      return not_agreed(r, s)
     }
     bx_park()
     if bx_io_timed_out() {
       bx_ssl_close(s)
-      bx_ssl_client_free(own)
       return Unavailable("the TLS handshake with {host} took too long")
     }
   }
@@ -653,10 +664,9 @@ private fn handshake_until(tcp: net.Conn, host: String, config: Int, deadline: I
 // The handshake failed with `r`. Unavailable when the other side went away in
 // the middle (another try may work); Failed when they can't agree or its
 // certificate was refused: the next try would end the same way.
-private fn not_agreed(r: Int, session: Int, config: Int) -> Conn! {
+private fn not_agreed(r: Int, session: Int) -> Conn! {
   let why = bx_os_take_error()
   bx_ssl_close(session)
-  bx_ssl_client_free(config)
   if r == -3 {
     return Unavailable(why)
   }
@@ -700,22 +710,22 @@ fn start(host: String, port: Int, config: Int, own: Int) -> Conn! {
   }
 }
 
-// The client handshake on `tcp`. `own` is the configuration to free with the
-// connection (0 for the shared system one).
+// The client handshake on `tcp`. `own` is the configuration to give back once the
+// connection has what it needs of it (0 for the shared system one).
 fn handshake(tcp: net.Conn, host: String, config: Int, own: Int) -> Conn! {
   let s = bx_ssl_session(config, tcp.fd, host)
+  bx_ssl_client_free(own)
   if s == 0 {
     tcp.close()
-    bx_ssl_client_free(own)
     return error(bx_os_take_error())
   }
   while true {
     let r = bx_ssl_handshake(s)
     if r == 0 {
-      return Conn(s, own)
+      return Conn(s, 0)
     }
     if r != -2 {
-      return not_agreed(r, s, own)
+      return not_agreed(r, s)
     }
     bx_park()
   }

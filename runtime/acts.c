@@ -179,6 +179,20 @@ static void short_path(const char *p, char *out, size_t cap) {
     }
 }
 
+// `a/./b` is `a/b`, and `a/.` is `a/`.
+static void without_dots(char *p) {
+    char *to = p;
+    for (const char *at = p; *at;) {
+        if (at[0] == '/' && at[1] == '.' && (at[2] == '/' || !at[2])) {
+            at += 2;
+            if (!*at) *to++ = '/';
+        } else {
+            *to++ = *at++;
+        }
+    }
+    *to = 0;
+}
+
 /*
   Where `p` really is, with every link on the way followed, also when the file
   isn't there yet. `itself`: a link at its end isn't followed (for what's done to
@@ -190,6 +204,12 @@ static int real_path(const char *p, int itself, char *out, size_t cap) {
     int n = p[0] == '/' ? snprintf(path, sizeof path, "%s", p) : snprintf(path, sizeof path, "%s/%s", cwd, p);
     if (n < 0 || (size_t)n >= sizeof path) return 0;
     for (int links = 0; links < 40; links++) {
+        without_dots(path);
+        // With a `/` after it, a link stands for the folder it leads to (macOS
+        // moves and removes that one).
+        size_t end = strlen(path);
+        if (end > 1 && path[end - 1] == '/') itself = 0;
+        while (end > 1 && path[end - 1] == '/') path[--end] = 0;
         if (!itself && realpath(path, found)) return snprintf(out, cap, "%s", found) < (int)cap;
         // The nearest folder that is there, and the rest: a name, or more when
         // folders are missing too.
@@ -318,6 +338,13 @@ int bx_act_itself(int kind, const char *path) {
     return act(kind, path, NULL) && through_links(kind, path, 1);
 }
 
+// In the program's own temporary folder? A `..` in the path may lead out of it again.
+static int in_temp(const char *path) {
+    if (!bx_temp_has(path)) return 0;
+    char full[PATH_MAX];
+    return !strstr(path, "/..") || (bx_full_path(path, full, sizeof full) && bx_temp_has(full));
+}
+
 // `by`: the path as the program wrote it, when `value` is where its links lead.
 static int act(int kind, const char *value, const char *by) {
     int64_t owner, through;
@@ -336,7 +363,7 @@ static int act(int kind, const char *value, const char *by) {
     if (!refused && own) return 1;
     // Its own temporary folder is as much inside the program as its memory.
     // (Where a link in it leads is asked next, by through_links.)
-    if (!refused && (kind == ACT_READ || kind == ACT_WRITE) && bx_temp_has(value)) return 1;
+    if (!refused && (kind == ACT_READ || kind == ACT_WRITE) && in_temp(value)) return 1;
     char what[PATH_MAX * 2 + 8], line[1400];
     if (kind == ACT_READ || kind == ACT_WRITE) short_path(value, what, sizeof what);
     else snprintf(what, sizeof what, "%s", value);

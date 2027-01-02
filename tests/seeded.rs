@@ -555,3 +555,66 @@ fn test_by_hand() {
         assert!(o.status.success(), "{}", text(&o));
     }
 }
+
+/// What read the computer's own clock under a seed: whose turn it is on a SQLite connection
+/// that two processes share, and the Date of a server's answer.
+#[test]
+fn sqlite_and_dates_are_the_same_again() {
+    let d = temp("clock");
+    fs::write(
+        d.join("shared_test.bx"),
+        r#"import http
+import sim
+import sqlite
+import time
+
+fn save(db: sqlite.Conn, v: String) -> Int! {
+  db.transaction(fn(tx: sqlite.Conn) -> Int! {
+    let n = tx.exec("insert into t (v) values (?)", [v])
+    time.sleep(10)  // as when it asks a server
+    n
+  })
+}
+
+// Gives up while it waits: then only the clock decides when the other one goes on.
+fn impatient(db: sqlite.Conn) {
+  time.sleep(2)
+  let _ = db.with_timeout(3).exec("insert into t (v) values ('c')", [])
+}
+
+fn test_the_clock() -> ! {
+  let db = sqlite.open(":memory:?busy_timeout=300")
+  db.run("create table t (v text)")
+  spawn impatient(db)
+  let start = time.now_ms()
+  for v in ["a", "b"] {
+    let _ = save(db, v)
+    print("{v} is saved after {time.now_ms() - start} ms")
+  }
+  let web = sim.node("web", fn() {
+    http.serve(8080, fn(_req) => http.text("ok")) catch _ {}
+  })
+  web.wait_for(8080)
+  let res = http.get("http://web:8080/")
+  print(res.header_of("date") ?? "none")
+  assert(false)
+}
+"#,
+    )
+    .unwrap();
+    let run = || text(&binx(&d, &["test", "shared_test.bx", "--seed", "1"]));
+    let first = run();
+    assert!(first.contains("b is saved after"), "{first}");
+    assert!(
+        first.contains("Fri, 01 Jan 2027 00:00:"),
+        "the day of the clock: {first}"
+    );
+    let said = |t: &str| -> Vec<String> {
+        let lines = t.lines().filter(|l| l.contains("is saved"));
+        lines.map(str::to_string).collect()
+    };
+    for _ in 0..4 {
+        assert_eq!(said(&run()), said(&first));
+    }
+    fs::remove_dir_all(&d).ok();
+}

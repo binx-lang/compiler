@@ -8,6 +8,7 @@ binx fmt [--check] [files or folders...]
 binx new [none|web|cli|lib] <name>
 binx init [name]
 binx add [--exact] <repository or folder>[@version] [--as name]
+binx install
 binx remove <name>
 binx update [name]
 binx allow [name]
@@ -253,7 +254,7 @@ It lists:
 - **BinX's standard library and runtime**, at the compiler's version;
 - **the C code of others that BinX can build in**, each with its version and license: Mbed TLS, Monocypher, mlkem-native, mldsa-native, the parts of fiat-crypto, secp256k1 and BoringSSL behind P-256 signatures, BoringSSL's encryption, s2n-bignum's X25519, and SQLite. They're listed even when your program doesn't use them: only what it uses is built in.
 
-It has no date and no random serial number, so the same project gives exactly the same file: an auditor can compare two of them, or keep one with each release. It reads only `binx.lock`, so it needs no network. A package's license comes from its binx.json's `"license"` (`"MIT"`), or else from its LICENSE file.
+It has no date and no random serial number, so the same project gives exactly the same file: an auditor can compare two of them, or keep one with each release. It reads only `binx.lock`, so it needs no network. A package's license comes from its binx.json's `"license"` (`"MIT"`), or else from its LICENSE file. One that isn't an identifier from the [SPDX list](https://spdx.org/licenses/) is written as a name.
 
 ## `binx sign` and `binx verify`
 
@@ -416,7 +417,7 @@ error: the value of `n` must be Int, but this is String
 - **An expression shows its value.** A statement (`let`, `var`, a loop, a call like `print(...)`) joins the session. `fn`, `type`, `enum` and `import` add a declaration.
 - **An unfinished line continues:** while a `{`, `(` or `[` is open, the prompt becomes `...`.
 - **A line with an error is left out,** so the session stays as it was. The errors are the compiler's own, with the same `help:` lines.
-- **Commands:** `:show` prints what you've typed so far (the lines that worked, ready to paste into a file), `:reset` starts over, `:help`, and `:quit` or Ctrl-D to leave.
+- **Commands:** `:show` prints what you've typed so far (the lines that worked, ready to paste into a file), `:reset` starts over, `:help`, and `:quit` or Ctrl-D to leave. On a line of their own, they work in an unfinished line too, and drop it.
 
 How it works: the session is a program, checked as a whole on every line and run again from the start on the interpreter the [playground](https://binx-lang.org/playground) uses; only the new output is shown. So something random, or the clock, can give a different value the second time, and a line that runs for more than 10 seconds is stopped.
 
@@ -463,6 +464,8 @@ error: this code never runs
   |       ^^^^^^^^^^^^^^^^^^^
   = help: it comes after the `return` above it: remove it, or move it before (`binx check --fix` removes it)
 ```
+
+A line that also holds a comment stays: you say what becomes of the comment.
 
 ### `--critical`: ready for a program that can't fail?
 
@@ -622,7 +625,7 @@ $ binx self-update
 binx 0.2.0 is out (you have 0.1.0)
 downloading https://github.com/binx-lang/compiler/releases/download/v0.2.0/binx-macos-arm64
 updated binx 0.1.0 → 0.2.0 (/usr/local/bin/binx)
-what's new: https://github.com/binx-lang/compiler/blob/main/CHANGELOG.md
+what's new: https://github.com/binx-lang/compiler/releases/tag/v0.2.0
 ```
 
 `binx self-update --check` only says whether there's a newer one. BinX is one file (the runtime and the standard library are inside), so updating replaces one file. Before replacing it, the download must match the release's SHA-256 checksum and must run and say the version it's released as; if anything fails, the binx you have stays as it was. Until 1.0, some features may change when the middle number goes up (0.1 to 0.2): [what to expect](stability.md). From 1.0 on, a new version never breaks your code: changes that would are kept for a new [edition](language.md#editions), which you move to when you choose, with [`binx upgrade`](#binx-upgrade).
@@ -637,7 +640,22 @@ When a newer BinX is out, `build`, `run`, `check`, `test`, `fmt` and `upgrade` s
 note: binx 0.2.0 is out (you have 0.1.0): run `binx self-update`
 ```
 
-It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`.
+It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`. Where the terminal has colors, the line is red.
+
+### Small versions install themselves
+
+When only the last number changes (0.1.0 to 0.1.1), the new version repairs mistakes and changes nothing that your programs use. The daily check installs it in the background, and the next command says so:
+
+```
+note: binx updated itself, 0.1.0 → 0.1.1. What's new: https://github.com/binx-lang/compiler/releases/tag/v0.1.1 (BINX_NO_AUTO_UPDATE=1 turns this off)
+```
+
+- **It waits a day after the version came out.** If a release turns out to be wrong, or somebody else's work, there's time to take it back before it reaches you. The day counts from the newest of its files, so a file that somebody exchanges in an old release waits too. The note is there from the moment the version is found, and `binx self-update` installs it at once, without the day.
+- **It's checked as `self-update` checks it**: it comes over an encrypted connection only, its checksum is right, and it runs here and says the version it should. Until then it's in a folder that only you can open. If anything fails, your binx stays as it was.
+- **It never happens where there's no note**: in CI, in scripts, offline, with a binx built from source. A binx in a folder that you can't write to isn't updated either, nor one that an administrator (root) runs, since it may be everybody's: you see the note instead.
+- **To decide yourself**, set `BINX_NO_AUTO_UPDATE=1`: you still see the note. To be sure of the version a project builds with, say so in its `binx.json` (`"binx": ">= 0.1.1"`).
+
+When the middle or the first number changes, you decide, with `binx self-update`.
 
 ## `binx explain`
 
@@ -748,7 +766,7 @@ Starts a built program and watches it from outside: a frozen program can't say t
 - `--tell <program>`: runs this program for each message, with the message as its only argument.
 - `--restart`: stops a frozen program and starts it again, and starts it again after a crash.
 
-It ends when the program ends, with the program's exit status when it failed. [When work gets stuck](stuck-work.md#binx-guard-the-watcher-outside) explains it all.
+It ends when the program ends, with the program's exit status, or 128 and the signal's number when a signal ended it (139 is a crash in C code). [When work gets stuck](stuck-work.md#binx-guard-the-watcher-outside) explains it all.
 
 ## `binx top`
 
@@ -785,7 +803,7 @@ web server, port 8080         41,190      49,152      41,190            0  NEARL
 uploads in memory             1.2 MB     4.00 GB
 answers on their way         84.0 KB     4.00 GB
 
-ANSWERS                     HOW MANY     HALF IN      95% IN      99% IN     SLOWEST
+ANSWERS                     HOW MANY      50% IN      95% IN      99% IN     SLOWEST
 last minute                   12,400      1.2 ms      8.4 ms       21 s        21 s
 last 30 minutes              371,200      1.1 ms      3.1 ms       12 ms       21 s
 
@@ -814,7 +832,7 @@ Read it from the top. **What changed** in the last half hour says whether this i
 - **Last 30 minutes**: the program takes a look at itself every minute and keeps the last 30. This part appears once there's a minute to compare with.
 - **Crashed**: processes that stopped on a panic, on a failure nothing handled, or over their memory limit. The same one on the same line counts up. The last 16 different ones are kept.
 - **Places**: the connections inside each server (`http.serve`, `net.serve`, `tls.serve`), the most it lets in, the most there ever were, and how many it turned away because one visitor had enough. For web servers also what the bodies of requests take in memory, and the answers that visitors haven't taken yet. `NEARLY FULL` is from 80%, and at `FULL` whoever comes next waits outside. [Limits of servers](server-limits.md) says how to change them.
-- **Answers**: how long the functions of your web servers take, from when the whole request is here until the answer is ready; not the time that the network needs. `HALF IN` is what a usual visitor gets (p50, the median), `95% IN` (p95) what 5 of 100 have to wait longer than, and `99% IN` (p99) 1 of 100. An average hides those: with 98 answers in 1 ms and 2 in 5 seconds, it says 101 ms, which nobody ever saw. Here, half of the visitors notice nothing, and 1 of 100 waits for 21 seconds. The numbers are right to an eighth, and for all routes together.
+- **Answers**: how long the functions of your web servers take, from when the whole request is here until the answer is ready; not the time that the network needs. `50% IN` is what a usual visitor gets (p50, the median): half of them wait no longer, `95% IN` (p95) what 5 of 100 have to wait longer than, and `99% IN` (p99) 1 of 100. An average hides those: with 98 answers in 1 ms and 2 in 5 seconds, it says 101 ms, which nobody ever saw. Here, half of the visitors notice nothing, and 1 of 100 waits for 21 seconds. The numbers are right to an eighth, and for all routes together.
 - **Waiting for a server**: which servers outside the processes wait for now, how many wait for each, how long the one that waits longest has heard nothing, and which process that is. Is this program slow, or the database, or the payment service? Here, 38 processes wait for `pay.example`, one for 21 seconds, so that's where to call. It counts every connection that the program made, whatever speaks over it: HTTP, a database, a queue. A process that listens for news all day waits long too, and that's fine.
 - **Started in**: the processes together, by the function they started in, the most memory first.
 - **Named channels** (`channel_named`): how many messages wait in each. A number that keeps growing means nothing is keeping up with it.
@@ -1002,7 +1020,8 @@ These work on the `binx.json` and `binx.lock` of the project you're in (the near
 | `binx add github.com/acme/money` | Adds the newest version of a package (one that's [out for a week](packages.md#new-versions-wait), if the index knows it) and writes it into `binx.json` and `binx.lock`. If it (or a package it needs) uses the network, files, environment variables or other programs, it says so and asks first; without a terminal, it writes the permissions and prints them. |
 | `binx add github.com/acme/money@1.2.0` | Adds version 1.2.0 or a newer 1.x. `@main` or `@<commit>` pins exactly. |
 | `binx add ../money` | Adds a package from a folder on your computer. |
-| `binx add ... --as cash` | Imports it as `cash` instead of its own name. |
+| `binx add ... --as cash` | Imports it as `cash` instead of its own name. Without it, a name that's taken becomes [another one](packages.md#packages-with-the-same-name). |
+| `binx install` | Gets what `binx.json` lists, at `binx.lock`'s versions: after [changing it by hand](packages.md#changing-binxjson-by-hand-binx-install), or on a new computer. |
 | `binx remove money` | Removes a dependency, its permissions, and, from the lock, what only it needed. |
 | `binx update` | Moves every dependency to its newest version with the same major version. A version that wants more than `binx.json` allows is announced, not allowed: the build stops until `binx allow`. |
 | `binx update money` | The same, for one dependency. |
@@ -1047,6 +1066,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | `BINX_STILL_AFTER=seconds` | A download, a build step or a test that takes long says so: `binx: still waiting for https://example.com/shop (10 s)`, again at 30 and 60 seconds, then every minute. This changes when the first note comes (10 by default); `0` turns them off. |
 | `BINX_OFFLINE=1` | Same as `--offline` on every command: nothing is downloaded (packages, kits, the update check). See [Building offline](packages.md#building-offline---offline). |
 | `BINX_NO_UPDATE_CHECK=1` | No "binx X is out" note, and no check for one. It's also off when `CI` is set and when the output isn't a terminal. |
+| `BINX_NO_AUTO_UPDATE=1` | Small new versions don't [install themselves](#small-versions-install-themselves): you only see the note. |
 | `BINX_UPDATE_CHECK=1` | Checks and shows the note even when the output isn't a terminal (not in CI). |
 | `BINX_RELEASES_URL=url` | Where `binx self-update` and the note look for releases, instead of GitHub: a mirror inside a company network, for example. It answers like GitHub's "latest release" API. A release from there is trusted as GitHub's would be, so point it only at a server you control. |
 | `CC=path` | The C compiler that compiles BinX's runtime and links programs, instead of `cc` (on a Mac it also compiles the compute functions, unless `BINX_CLANG` says otherwise). For example Homebrew's LLVM, `CC=/opt/homebrew/opt/llvm/bin/clang`, whose sanitizers work where Xcode's don't. `binx report --info` shows which one is used. |

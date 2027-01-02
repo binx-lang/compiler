@@ -422,7 +422,7 @@ impl<'p> Reach<'_, 'p> {
 
     /// `name` in the module `home`, or offered by it from another file.
     fn of_module(&self, home: &str, name: &str) -> Option<What<'p>> {
-        let constant = format!("{name}$let");
+        let constant = format!("{name}$0let");
         for f in funcs_written(self.l) {
             if f.module != home || f.method.is_some() {
                 continue;

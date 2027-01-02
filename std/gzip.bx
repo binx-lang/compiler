@@ -96,10 +96,11 @@ type Writer {
   private crc: Int = 0
   private size: Int = 0
   private started: Bool = false
+  private last_went: Bool = false
   private ended: Bool = false
 
   var fn write(self, data: Bytes) -> ! {
-    if self.ended {
+    if self.last_went {
       return Failed("this gzip is finished: nothing can be written after finish()")
     }
     self.crc = bx_gzip_crc32(data, self.crc)
@@ -117,7 +118,7 @@ type Writer {
   // What was written so far goes out now, and whoever reads can unpack it:
   // for an answer that is read while it's made. It costs a little size.
   var fn flush(self) -> ! {
-    if not self.ended and self.held.len() > self.gone {
+    if not self.last_went and self.held.len() > self.gone {
       self.piece(false)
     }
   }
@@ -127,8 +128,10 @@ type Writer {
     if self.ended {
       return
     }
-    self.piece(true)
-    self.ended = true
+    if not self.last_went {
+      self.piece(true)
+      self.last_went = true
+    }
     var end: List[Byte] = []
     for n in [self.crc, self.size] {
       for i in 0..4 {
@@ -137,14 +140,15 @@ type Writer {
     }
     let to = self.to
     to(end.to_bytes())
+    self.ended = true
   }
 
   private var fn piece(self, last: Bool) -> ! {
     let to = self.to
     if not self.started {
-      self.started = true
-      var head = Bytes.from_list([31, 139, 8, 0, 0, 0, 0, 0, 0, 255])
+      let head = Bytes.from_list([31, 139, 8, 0, 0, 0, 0, 0, 0, 255])
       to(head ?? "".to_bytes())
+      self.started = true
     }
     let all = self.held.to_bytes()
     to(bx_gzip_deflate_part(all, self.gone, all.len(), self.level, last))

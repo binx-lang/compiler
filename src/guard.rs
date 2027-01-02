@@ -308,7 +308,9 @@ pub fn guard_cmd(args: &[String]) {
             End::Exited(st) if st.success() => leave(0),
             End::Exited(st) => {
                 cry(&o, &format!("{name} ended by itself ({st})"));
-                Some(st.code().unwrap_or(1))
+                // (Stopped by a signal: 128 and its number, as a shell says it.)
+                let signal = std::os::unix::process::ExitStatusExt::signal(&st);
+                Some(st.code().unwrap_or(signal.map_or(1, |s| 128 + s)))
             }
         };
         if !o.restart {

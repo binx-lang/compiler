@@ -49,9 +49,13 @@ fn check(name: &str) {
         let got = String::from_utf8_lossy(&o.stdout);
         let err = String::from_utf8_lossy(&o.stderr);
         assert_eq!(got, want, "{name}.bx ({label}) gave something else:\n{err}");
-        // Only the c profile's note about its settings.
+        // Only the c profile's note about its settings, and the first build's about itself.
+        let kept: Vec<&str> = err
+            .lines()
+            .filter(|l| !l.is_empty() && !l.contains("compiling its runtime"))
+            .collect();
         assert!(
-            err.is_empty() || err.starts_with("settings:"),
+            kept.first().is_none_or(|l| l.starts_with("settings:")),
             "{name}.bx ({label}): {err}"
         );
         assert!(o.status.success(), "{name}.bx ({label}) failed");

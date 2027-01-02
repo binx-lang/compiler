@@ -1,0 +1,10 @@
+0: list index out of bounds: the index is 1, but the list is empty (at record_loop_other_list.bx:10)
+1: list index out of bounds: the index is 1, but the list has 1 item (index 0) (at record_loop_other_list.bx:23)
+2: byte index out of bounds: the index is 5, but there are 2 bytes (indexes 0 to 1) (at record_loop_other_list.bx:35)
+3: byte index out of bounds: reading 4 bytes from index 4, but there are 3 bytes (indexes 0 to 2) (at record_loop_other_list.bx:45)
+4: list index out of bounds: the index is 5, but the list has 4 items (indexes 0 to 3) (at record_loop_other_list.bx:55)
+fine: 7
+fine: 8
+fine: 1192
+fine: 10106069604
+fine: 0

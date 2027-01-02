@@ -1,0 +1,62 @@
+// native
+// A Decimal beside something worked out, in the places that an earlier repair
+// (sqlite_money_worked_out.bx) missed: between parentheses, after `is not`, in front of `is`
+// and `in`, in `case ... when`, in a pair, and beside a name written with capitals.
+import sqlite
+
+// price * qty is 3, 10 and 7. `cost` keeps its digits as text.
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table t (id integer primary key, price numeric, qty integer, cost text); insert into t values (1, 1.5, 2, '3.0'), (2, 2.5, 4, '10'), (3, 7, 1, '7')")
+  let d: Decimal = 3.0
+  var all: List[Int] = []
+  let n1: Int = db.one("select count(*) from t where price * qty = {d}")
+  all.push(n1)
+  let n2: Int = db.one("select count(*) from t where price * qty > ({d})")
+  all.push(n2)
+  let n3: Int = db.one("select count(*) from t where price * qty = (({d}))")
+  all.push(n3)
+  let n4: Int = db.one("select count(*) from t where price * qty is not {d}")
+  all.push(n4)
+  let n5: Int = db.one("select count(*) from t where {d} is price * qty")
+  all.push(n5)
+  let n6: Int = db.one("select count(*) from t where {d} is not price * qty")
+  all.push(n6)
+  let n7: Int = db.one("select count(*) from t where case price * qty when {d} then 1 else 0 end = 1")
+  all.push(n7)
+  let n8: Int = db.one("select count(*) from t where case {d} when price * qty then 1 else 0 end = 1")
+  all.push(n8)
+  let n9: Int = db.one("select count(*) from t where {d} in (select price * qty from t)")
+  all.push(n9)
+  let n10: Int = db.one("select count(*) from t where {d} not in (select price * qty from t)")
+  all.push(n10)
+  let n11: Int = db.one("select count(*) from t where {d} in (price * qty, 99)")
+  all.push(n11)
+  let n12: Int = db.one("select count(*) from (select price * qty as \"Total\" from t) where total = {d}")
+  all.push(n12)
+  let n13: Int = db.one("select count(*) from t where (price * qty, qty) = ({d}, 2)")
+  all.push(n13)
+  let n14: Int = db.one("select count(*) from t where ({d}, 2) = (price * qty, qty)")
+  all.push(n14)
+  let n15: Int = db.one("select count(*) from t where (qty, price * qty) > (2, {d})")
+  all.push(n15)
+  print("{all.map(fn(n) => "{n}").join(" ")}")
+
+  // A column of texts still finds every digit: 3.0 isn't '3'.
+  var exact: List[Int] = []
+  let n16: Int = db.one("select count(*) from t where cost = ({d})")
+  exact.push(n16)
+  let n17: Int = db.one("select count(*) from t where cost is {d}")
+  exact.push(n17)
+  let n18: Int = db.one("select count(*) from t where {d} is cost")
+  exact.push(n18)
+  let n19: Int = db.one("select count(*) from t where {d} in (select cost from t)")
+  exact.push(n19)
+  let n20: Int = db.one("select count(*) from t where case cost when {d} then 1 else 0 end = 1")
+  exact.push(n20)
+  let n21: Int = db.one("select count(*) from t where (cost, qty) = ({d}, 2)")
+  exact.push(n21)
+  print("{exact.map(fn(n) => "{n}").join(" ")}")
+  let gone = db.exec("delete from t where price * qty is not {d}")
+  print("{gone} deleted")
+}

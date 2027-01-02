@@ -224,6 +224,44 @@ fn main() -> ! {
     }
 }
 
+/// A file with one of the three flags that mean nothing yet was unpacked as if it had none:
+/// what it says may be wrong (RFC 1952, 2.3.1.2). And one that ends inside its extra field.
+#[test]
+fn flags_that_mean_nothing_are_refused() {
+    let d = temp("flags");
+    let out = run(
+        &d,
+        r#"import gzip
+
+fn show(what: String, l: List[Int]) {
+  let data = Bytes.from_list(l) ?? panic("bytes")
+  match gzip.decompress(data) {
+    ok(b) -> print("{what}: {b.to_string() ?? ""}")
+    err(_) -> print("{what}: refused")
+  }
+}
+
+fn main() {
+  let whole = gzip.compress("Laval".to_bytes()).to_list().map(fn(b) => b)
+  for flag in [0, 32, 64, 128] {
+    var l: List[Int] = []
+    for b in whole {
+      l.push(b)
+    }
+    l[3] = flag
+    show("flags {flag}", l)
+  }
+  show("cut", [31, 139, 8, 4, 0, 0, 0, 0, 0, 19, 1])
+}
+"#,
+        true,
+    );
+    assert_eq!(
+        out,
+        "flags 0: Laval\nflags 32: refused\nflags 64: refused\nflags 128: refused\ncut: refused\n"
+    );
+}
+
 #[test]
 fn it_decompresses_the_systems_gzip_and_several_members() {
     let d = temp("members");

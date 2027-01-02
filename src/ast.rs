@@ -46,6 +46,10 @@ pub struct Program {
     /// Names listed in braces that the file never uses: (module, name,
     /// where it's listed). Reported with the other unused code.
     pub named_unused: Vec<(String, String, Span)>,
+    /// Names read in a part of a mark's function that one type or field leaves out
+    /// (`if f.optional`): (name, where the function begins, where it's read). They are
+    /// used in the source, whatever a copy does.
+    pub left_out: Vec<(String, usize, usize)>,
     /// When the program is a test file (`*_test.bx`): your own modules,
     /// next to it, whose `private fn`s it may call, as Go's tests can call
     /// their package's unexported functions. Never a package's or the
@@ -821,6 +825,31 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
     }
 }
 
+/// Does `name` get a `let` or a `var` in this block itself?
+pub fn declares(b: &Block, name: &str) -> bool {
+    b.iter()
+        .any(|s| matches!(&s.kind, StmtKind::Let { name: n, .. } if n == name))
+}
+
+/// A block with names of its own, as a line of another one: `match 0 { _ -> { ... } }`.
+pub fn inner_block(body: Block, node: &mut dyn FnMut(ExprKind, Span) -> Expr) -> Stmt {
+    let span = match (body.first(), body.last()) {
+        (Some(a), Some(z)) => a.span.to(z.span),
+        _ => Span::new(0, 0),
+    };
+    let scrut = Box::new(node(ExprKind::Int(0), span));
+    let arms = vec![Arm {
+        pat: Pattern::Wildcard,
+        pat_span: span,
+        body,
+        as_next: false,
+    }];
+    Stmt {
+        kind: StmtKind::Expr(node(ExprKind::Match { scrut, arms }, span)),
+        span,
+    }
+}
+
 /// Every expression in a block, outer ones first.
 pub fn each_expr_in_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
     fn block(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
@@ -921,6 +950,55 @@ pub fn each_expr_in_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
         }
     }
     block(b, f);
+}
+
+/// Does `b` give `name` to something new anywhere: a `let`, a loop's variable, a closure's
+/// parameter, what a pattern or a `catch` names?
+pub fn names_anew(b: &Block, name: &str) -> bool {
+    fn in_expr(e: &Expr, name: &str) -> bool {
+        let here = match &e.kind {
+            ExprKind::Match { arms, .. } => {
+                arms.iter().any(|a| a.pat.binds().iter().any(|n| n == name))
+            }
+            ExprKind::Catch {
+                bind: Some((n, _)), ..
+            } => n == name,
+            ExprKind::Closure { params, .. } => params.iter().any(|p| p.name == name),
+            _ => false,
+        };
+        // `each_child` is for what comes after these two are rewritten.
+        match &e.kind {
+            ExprKind::Catch { value, body, .. } => {
+                return here || in_expr(value, name) || names_anew(body, name);
+            }
+            ExprKind::Closure { body, .. } => return here || names_anew(body, name),
+            _ => {}
+        }
+        let found = std::cell::Cell::new(here);
+        each_child(
+            e,
+            &mut |x| found.set(found.get() || in_expr(x, name)),
+            &mut |b| found.set(found.get() || names_anew(b, name)),
+        );
+        found.get()
+    }
+    b.iter().any(|s| match &s.kind {
+        StmtKind::Let { name: n, value, .. } => n == name || in_expr(value, name),
+        StmtKind::Assign { target, value } => in_expr(target, name) || in_expr(value, name),
+        StmtKind::While { cond, body } => in_expr(cond, name) || names_anew(body, name),
+        StmtKind::For {
+            var, iter, body, ..
+        } => {
+            var == name
+                || match iter {
+                    ForIter::List(x) => in_expr(x, name),
+                    ForIter::Range(a, b) => in_expr(a, name) || in_expr(b, name),
+                }
+                || names_anew(body, name)
+        }
+        StmtKind::Spawn(e) | StmtKind::Expr(e) | StmtKind::Return(Some(e)) => in_expr(e, name),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue => false,
+    })
 }
 
 /// Calls `f` on `b` and every block inside it, outermost first: bodies

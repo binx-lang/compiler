@@ -8,6 +8,9 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "share/mod.rs"]
+mod share;
+
 #[test]
 fn examples_produce_expected_output() {
     let binx = env!("CARGO_BIN_EXE_binx");
@@ -139,7 +142,7 @@ fn example_programs() -> Vec<std::path::PathBuf> {
         }
     }
     all.sort();
-    all
+    share::mine(all)
 }
 
 /// The playground's interpreter (`binx interp`) gives the same output, exit

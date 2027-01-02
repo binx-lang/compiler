@@ -333,7 +333,13 @@ fn main() {
   }
   let r = command.new("sh").args(["-c", "sleep 8 & sleep 8"]).start() catch _ { panic("start") }
   r.stop()
-  time.sleep(300)
+  // (A busy machine takes its time. The ones left behind hold their ends for 8 seconds.)
+  for _ in 0..40 {
+    time.sleep(100)
+    if os.usage().open_files == files and process.stats().processes == processes {
+      break
+    }
+  }
   print("{os.usage().open_files - files} files, {process.stats().processes - processes} processes")
 }
 "#,
@@ -350,4 +356,133 @@ fn main() {
         "{}",
         String::from_utf8_lossy(&o.stderr)
     );
+}
+
+/// A process that is stopped just as `run` or `start` starts its program takes the program
+/// with it, whatever the moment. It went on with nobody waiting for it, and its files
+/// stayed open: here 1 to 61 of the 300, since a big environment makes the start slow.
+#[test]
+fn a_process_stopped_while_it_starts_a_program() {
+    let d = temp("starting");
+    fs::write(
+        d.join("main.bx"),
+        r#"import command
+import os
+import process
+import time
+
+fn work(how: Int, big: String) {
+  var c = command.new("/bin/sleep").args(["NUMBER"])
+  for i in 0..8 {
+    c = c.env("BIG_{i}", big)
+  }
+  if how == 0 {
+    let _ = c.run()
+  } else if how == 1 {
+    let _ = c.input("for its input").run()
+  } else {
+    let _ = c.start() catch _ { return }
+    // (It was given, so it's no longer a part of this process: see below.)
+    time.sleep(60_000)
+  }
+}
+
+fn left() -> Int! {
+  let out = command.new("/bin/sh").args(["-c", "ps -axo command | grep -c '^/bin/sleep NUMBER$'"]).run()?
+  out.output().trim().to_int() ?? -1
+}
+
+fn main() -> ! {
+  let _ = command.new("true").run()?
+  time.sleep(300)
+  let files = os.usage().open_files
+  let processes = process.stats().processes
+  let big = "x".repeat(100_000)
+  for i in 0..300 {
+    let p = spawn work(i % 2, big)
+    time.sleep(i % 5)
+    p.stop()
+    let _ = p.wait()
+  }
+  var programs = -1
+  for _ in 0..100 {
+    programs = left()?
+    time.sleep(50)  // (what `left` itself started is over too)
+    if programs == 0 and process.stats().processes == processes and os.usage().open_files <= files {
+      break
+    }
+  }
+  print("{programs} programs, {os.usage().open_files - files} files, {process.stats().processes - processes} processes")
+
+  // One that `start` gave goes on when its process is stopped: others may have it.
+  let p = spawn work(2, big)
+  while left()? == 0 {
+    time.sleep(5)
+  }
+  time.sleep(100)
+  p.stop()
+  time.sleep(200)
+  print("{left()?} that was given")
+  let _ = command.new("/bin/sh").args(["-c", "kill $(ps -axo pid,command | grep '/bin/slee[p] NUMBER$' | sed 's/^ *//;s/ .*//')"]).run()?
+}
+"#
+        // A number that no other test's `sleep` has.
+        .replace("NUMBER", &format!("37.{}", std::process::id())),
+    )
+    .unwrap();
+    for llvm in ["1", "0"] {
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            // (Without binx top: its socket is a file that opens when a program has lived
+            // for a moment, on a slow computer after the files were counted.)
+            .args(["run", "--no-top", "main.bx"])
+            .current_dir(&d)
+            .env("BINX_LLVM", llvm)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&o.stdout),
+            "0 programs, 0 files, 0 processes\n1 that was given\n",
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// `command.collect` reads the outputs of a program that was started, and no other file of
+/// this program: it took any number, read that file to its end, and closed it.
+#[test]
+fn only_a_programs_outputs_are_collected() {
+    let d = temp("collect");
+    fs::write(
+        d.join("main.bx"),
+        r#"import command
+import fs
+
+fn main() -> ! {
+  fs.write("notes.txt", "mine")
+  let file = fs.open("notes.txt")
+  let got: Channel[Bytes!] = channel(1)
+  for fd in [file.fd & 4_294_967_295, 77_000_000, -1] {
+    command.collect("nobody", 100, 1, fd, "output", got)
+    let bytes = got.receive() ?? panic("nothing came")
+    print("{bytes.len()} bytes")
+  }
+  print(file.read_line() ?? "closed")
+}
+"#,
+    )
+    .unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["run", "main.bx"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "0 bytes\n0 bytes\n0 bytes\nmine\n",
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let _ = fs::remove_dir_all(&d);
 }

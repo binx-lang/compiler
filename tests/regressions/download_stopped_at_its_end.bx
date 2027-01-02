@@ -1,0 +1,57 @@
+// native
+// A download to a file that is stopped just when it's whole: its `.part` stayed for ever,
+// as it was closed already and didn't have its name yet.
+import fs
+import http
+import net
+import process
+import time
+
+fn answer(l: net.Listener) {
+  while true {
+    match l.accept() {
+      some(c) -> spawn one(c)
+      none -> return
+    }
+  }
+}
+
+fn one(c: net.Conn) {
+  let _ = c.read_within(5_000)
+  let _ = c.write("HTTP/1.1 200 OK\r\nContent-Length: 300000\r\nConnection: close\r\n\r\n" + "x".repeat(300_000))
+  c.close()
+}
+
+fn fetch(port: Int, path: String) {
+  let _ = http.sink(path).get("http://127.0.0.1:{port}/") catch _ {
+    http.text("")
+  }
+}
+
+fn main() -> ! {
+  let folder = fs.temp_dir() + "/got"
+  fs.make_dir(folder)
+  let l = net.listen_on("127.0.0.1", 0)
+  let server = spawn answer(l)
+  for n in 0..1_500 {
+    let p = spawn fetch(l.port, "{folder}/{n}")
+    let until = time.now().ns + n * 7_919 % 2_500 * 1_000
+    while time.now().ns < until {
+      time.sleep(0)
+    }
+    p.stop()
+    let _ = p.wait()
+  }
+  l.close_listener()
+  let _ = server.wait()
+  var left = 0
+  var whole = 0
+  for name in fs.list(folder) {
+    if name.ends_with(".part") {
+      left += 1
+    } else if fs.read(folder + "/" + name)?.len() == 300_000 {
+      whole += 1
+    }
+  }
+  print("{left} left behind, some are whole: {whole > 0}, some were stopped: {whole < 1_500}")
+}

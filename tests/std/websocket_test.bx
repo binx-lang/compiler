@@ -3,6 +3,7 @@
 
 import http
 import net
+import process
 import time
 import websocket
 
@@ -133,7 +134,7 @@ fn test_a_side_that_never_reads() -> ! {
     let _ = begun.receive()
     let open = websocket.send_to_all([ws], "short")
     heard.send("{open.len()} open")
-    heard.send(ws.send("late") == true ? "sent" : "closed")
+    say(ws, "late", heard)
     time.sleep(300)
   })
   let c = raw(port)
@@ -143,7 +144,14 @@ fn test_a_side_that_never_reads() -> ! {
   begun.send(true)
   var all = [told(heard), told(heard), told(heard)]
   all.sort()
-  assert_eq(all, ["1 open", "closed", "the message wasn't taken within 150 ms"])
+
+  // Three wait to write, for the same time: these two, and the room's message, for which
+  // nobody waits. The first to give up closes it, and the others hear that, or give up in
+  // the same moment.
+  assert_eq(all[0], "1 open")
+  for said in [all[1], all[2]] {
+    assert(said == "closed" or said == "the message wasn't taken within 150 ms", said)
+  }
   c.close()
 }
 
@@ -280,4 +288,218 @@ fn test_a_silent_listener_is_closed_in_time() -> ! {
   assert(waited < 5_000, "it's still open")
   assert_eq(websocket.send_to_all([ws], "late").len(), 0)
   c.close()
+}
+
+fn says_much(ws: websocket.Socket, out: Channel[String]) {
+  let said = ws.send("a".repeat(3_000_000)) catch e {
+    out.send(e.message)
+    return
+  }
+  out.send("{said}")
+}
+
+fn many_at_once(ws: websocket.Socket, out: Channel[String], after: Channel[Bool]) {
+  for _ in 0..4 {
+    spawn says_much(ws, out)
+  }
+  // Every one of them has ended before the connection is looked at.
+  time.sleep(1_500)
+  after.send(ws.is_open())
+}
+
+fn slow_server(port: Int, options: websocket.Options, out: Channel[String], after: Channel[Bool]) {
+  let answer = fn(r: http.Request) -> http.Response {
+    websocket.accept_with(r, options, fn(ws) => many_at_once(ws, out, after))
+  }
+  http.serve_at("127.0.0.1", port, answer, http.Immediate) catch _ {}
+}
+
+fn dial_soon(port: Int) -> net.Conn! {
+  for _ in 0..100 {
+    match net.connect("127.0.0.1", port) {
+      ok(c) -> return c
+      err(_) -> time.sleep(20)
+    }
+  }
+  net.connect("127.0.0.1", port)
+}
+
+fn reads_slowly(c: net.Conn) {
+  while true {
+    match c.read() {
+      some(_) -> time.sleep(40)
+      none -> return
+    }
+  }
+}
+
+// One that waited its turn for too long was told that its message is lost, and the
+// connection stayed open: the messages after it arrived, with a hole before them.
+fn test_a_lost_message_closes_the_connection() -> ! {
+  let out: Channel[String] = channel(10)
+  let after: Channel[Bool] = channel(1)
+  let l = net.listen(0) ?? panic("no free port")
+  let port = l.port
+  l.close_listener()
+  spawn slow_server(port, websocket.Options(write_within: 500), out, after)
+  let c = dial_soon(port)
+  c.write("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+  spawn reads_slowly(c)
+  var lost = 0
+  for _ in 0..4 {
+    let said = out.receive_within(5_000).value() ?? "nothing"
+    if said.contains("wasn't taken within 500 ms") {
+      lost += 1
+    }
+  }
+  assert(lost > 0, "nobody had to wait")
+  assert_eq(after.receive_within(5_000).value() ?? true, false)
+}
+
+// ================================================================ several that write
+
+// A listener that takes `each` bytes every 10 ms, and answers pings as a browser does. Says
+// what the texts that came begin with, in the order they came.
+private fn takes_slowly(c: net.Conn, each: Int, heard: Channel[String]) {
+  var got: List[Byte] = []
+  while true {
+    match c.read_bytes_up_to(each) {
+      some(more) -> got.append(more)
+      none -> break
+    }
+    while true {
+      if got.len() < 4 {
+        break
+      }
+      let short = got[1]
+      let begins = short < 126 ? 2 : 4
+      let size = short < 126 ? short : got[2] * 256 + got[3]
+      if got.len() < begins + size {
+        break
+      }
+      let what = got[0] & 15
+      if what == 9 {
+        heard.send("ping")
+        c.write_bytes(frame(10, ""))
+      } else if what == 8 {
+        heard.send("goodbye")
+      } else {
+        let few = got.slice(begins, begins + (size < 12 ? size : 12)).to_bytes()
+        heard.send(few.to_string_lossy())
+      }
+      got = got.slice(begins + size, got.len())
+    }
+    time.sleep(10)
+  }
+  heard.close()
+}
+
+private fn sends_on_and_on(ws: websocket.Socket) {
+  let text = "x".repeat(20_000)
+  while ws.send(text) catch _ { false } {}
+}
+
+// One process sent without a pause, to a listener slower than it: nobody else ever got a turn.
+// Another one's message was "not taken in time", which closes the connection for everybody,
+// and so did the server's own ping.
+fn test_who_sends_on_and_on_lets_others_through() -> ! {
+  let here: Channel[websocket.Socket] = channel(1)
+  let port = room(websocket.Options(write_within: 1_000, ping_every: 500), here)
+  let c = raw(port)
+  let ws = come_in(here)
+  let heard: Channel[String] = channel(10_000)
+  spawn takes_slowly(c, 60_000, heard)
+  spawn sends_on_and_on(ws)
+  time.sleep(100)
+  for i in 0..10 {
+    assert_eq(ws.send("small {i}")?, true)
+    time.sleep(150)
+  }
+  assert(ws.is_open(), "it was closed")
+  c.close()
+  var small = 0
+  var pings = 0
+  for h in heard {
+    if h.starts_with("small") {
+      assert_eq(h, "small {small}")
+      small += 1
+    }
+    if h == "ping" {
+      pings += 1
+    }
+  }
+  // (The last ones may still be on their way when it hangs up.)
+  assert(small >= 5 and pings >= 1, "{small} small ones and {pings} pings came")
+}
+
+// What one process sends arrives in its order, whichever way it's sent, and nothing comes
+// after the goodbye (RFC 6455, 5.5.1): a browser throws that away.
+fn test_a_room_s_message_isnt_passed_by_the_next() -> ! {
+  let here: Channel[websocket.Socket] = channel(1)
+  let port = room(websocket.Options(write_within: 2_000), here)
+  for _ in 0..10 {
+    let c = raw(port)
+    let ws = come_in(here)
+    let heard: Channel[String] = channel(100_000)
+    spawn takes_slowly(c, 2_000_000, heard)
+    spawn sends_on_and_on(ws)
+    for i in 0..50 {
+      assert_eq(websocket.send_to_all([ws], "say {2 * i}").len(), 1)
+      assert_eq(ws.send("say {2 * i + 1}")?, true)
+    }
+    assert_eq(websocket.send_to_all([ws], "say 100").len(), 1)
+    spawn ws.close()
+    var next = 0
+    for h in heard {
+      if h.starts_with("say") {
+        assert_eq(h, "say {next}")
+        next += 1
+      }
+      if h == "goodbye" {
+        break
+      }
+    }
+    assert_eq(next, 101)
+    match heard.receive_within(30) {
+      Message(h) -> panic("after the goodbye: {h}")
+      _ -> {}
+    }
+    c.close()
+  }
+}
+
+private fn sends_a_lot(ws: websocket.Socket) {
+  let _ = ws.send("x".repeat(30_000_000)) catch _ { false }
+}
+
+private fn closed_in_time(got: websocket.Message?!) -> String {
+  match got {
+    ok(some(_)) -> "a message"
+    ok(none) -> "closed"
+    err(_) -> "closed"
+  }
+}
+
+// A process stopped in the middle of a message left half of it. Nobody closed the
+// connection: the other side waited for the rest, and so did who reads on this one, for
+// ever without pings.
+fn test_who_is_stopped_in_the_middle_closes_it() -> ! {
+  let heard: Channel[String] = channel(4)
+  let options = websocket.Options(ping_every: 0, max_message: 40_000_000)
+  let port = serve(options, fn(ws: websocket.Socket) -> ! {
+    let sender = spawn sends_a_lot(ws)
+    spawn stops_soon(sender)
+    heard.send("here: {closed_in_time(ws.receive())}")
+  })
+  let c = websocket.connect_with("ws://127.0.0.1:{port}/", options, http.request())
+  time.sleep(300)
+  let began = time.now_ms()
+  assert_eq(closed_in_time(c.receive()), "closed")
+  assert_eq(told(heard), "here: closed")
+  assert(time.now_ms() - began < 3_000, "{time.now_ms() - began} ms")
+}
+
+private fn stops_soon(p: Process) {
+  time.sleep(100)
+  p.stop()
 }

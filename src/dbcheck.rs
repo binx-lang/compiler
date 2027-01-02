@@ -310,8 +310,13 @@ fn fits(
     // (Of two with one name, `a.id` and `b.id`, a driver takes one of them:
     // it's fine when either is.)
     let named = |name: &str| -> Vec<&Given> {
-        let all = gives.iter().filter(|g| g.name.as_deref() == Some(name));
-        all.collect()
+        // (PostgreSQL alone gives `userName` without quotes as `username`.)
+        let same = |g: &&Given| match &g.name {
+            Some(n) if q.dialect == Dialect::Postgres => n == name,
+            Some(n) => n.eq_ignore_ascii_case(name),
+            None => false,
+        };
+        gives.iter().filter(same).collect()
     };
     let unknown = gives.iter().any(|g| g.name.is_none());
     for (i, (name, t)) in ty.fields.iter().enumerate() {

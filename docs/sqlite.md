@@ -67,6 +67,8 @@ sqlite.open(":memory:")
 
 A setting that doesn't exist, or a value it doesn't take, fails with `Invalid` and says what's allowed. SQLite's own `file:` addresses also work, as SQLite reads them (`file:shop.db?mode=ro&cache=private`).
 
+Close a connection with `db.close()` when you're done with it. One that a process opened and forgot is closed when that process ends, crashes or is stopped, as a file is ([what goes with a process](concurrency.md#crashes-stay-inside-their-process)). It stays open when others have it: a process that crashes takes it along only if it opened it and was also the last to use it, and one that ends normally only if it never gave it to another process.
+
 **`mode=ro` only reads, whatever the SQL says.** Writing fails with `Forbidden`, and so do `attach`, which could open another file to write in, and `vacuum into`, which makes one. Use it for reports, and wherever SQL comes from somebody else.
 
 
@@ -80,7 +82,7 @@ Values go as a `{value}` in the SQL, or as `?` with a list, and are passed separ
 | `db.one(sql, values) -> Row!` | The only row: `NotFound` when there's none, `Conflict` when there are more. |
 | `db.exec(sql, values) -> Int!` | How many rows an UPDATE, DELETE or INSERT changed; 0 for a statement that changes none, like `create index`. |
 | `db.insert(sql, values) -> Int!` | The rowid (the `integer primary key`) an INSERT made; 0 when it added no row, as `insert or ignore` may. |
-| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. Gives how many rows the last one changed. |
+| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. (A number in braces is written into the SQL as it is, a `Decimal` in quotes, which keeps its digits. For values, use `exec`.) Gives how many rows the last one changed. |
 | `db.execute(sql, values) -> Outcome!` | All three at once: `.rows`, `.affected`, `.insert_id`. |
 
 You can leave out `values` when they are in the SQL: `db.exec("update orders set cents = {cents} where id = {id}")`. Each then goes with its own type.
@@ -135,9 +137,9 @@ Every failure comes back as its [kind](language.md#kinds-of-failure-notfound-inv
 |---|---|
 | `Conflict` | A UNIQUE, PRIMARY KEY or FOREIGN KEY constraint. |
 | `Invalid` | A NOT NULL or CHECK constraint, a value of the wrong type for the column, SQL that's wrong (`near "selct": syntax error`), a table that doesn't exist, the wrong number of values. |
-| `NotFound` | The file doesn't exist (with `mode=rw` or `ro`), its folder doesn't, or the program has no permission to open it; `one` found no row. |
+| `NotFound` | The file doesn't exist (with `mode=rw` or `ro`), its folder doesn't, or the program has no permission to open it; `one` found no row. All but the last only while you open it. |
 | `Forbidden` | Writing to a read-only database. |
-| `Unavailable` | Another connection keeps the database locked (after `busy_timeout`; a later try may do), the disk is full, the connection was closed, or a statement passed its time limit (`e.fields["timeout"]` is `"yes"`). |
+| `Unavailable` | Another connection keeps the database locked (after `busy_timeout`; a later try may do), the disk is full, the connection was closed, a file that an open database needs can't be opened (too many are open, say), or a statement passed its time limit (`e.fields["timeout"]` is `"yes"`). |
 | `Failed` | Anything else, like a file that isn't a database. |
 
 ```binx
@@ -167,7 +169,9 @@ db.transaction(fn(tx) -> ! {
 })
 ```
 
-With [`sqlite.pool`](#pools-many-processes-one-database) each process has a connection of its own, and only writes wait for each other.
+**The rows of a large result are for one process at a time too.** They come in blocks of about a thousand, and until the last one the statement is still running. So what other processes run on that connection waits for it, in turns, up to `busy_timeout`; then it fails with `Unavailable`. They wait without keeping a core busy, and go on as well when the process that was reading is stopped or crashes. A process never waits for itself: a query for each row of another one is fine.
+
+With [`sqlite.pool`](#pools-many-processes-one-database) each process has a connection of its own, and only writes wait for each other. Use one when several processes read many rows.
 
 ```binx
 db.transaction(fn(tx: sqlite.Conn) -> ! {
@@ -215,7 +219,7 @@ for name in ["Laval", "Lévis", "Gatineau"] {
 add.release()
 ```
 
-A statement has `fetch` (rows) and `apply` (rows changed), each with a version taking `sqlite.Value`s: `fetch_with` and `apply_with`. `release()` frees it; using it afterwards fails with `Unavailable`. A statement belongs to one connection: on a pool, take one with `acquire()` first.
+A statement has `fetch` (rows) and `apply` (rows changed), each with a version taking `sqlite.Value`s: `fetch_with` and `apply_with`. `release()` frees it; using it afterwards fails with `Unavailable`. A statement belongs to one connection: on a pool, take one with `acquire()` first. When that connection is closed or given back, its statements go with it. One that nobody released also goes with the process that prepared it, unless others have it.
 
 
 ## Time limits and cancelling
@@ -237,7 +241,7 @@ On a pool, `cancel()` does nothing, `in_transaction()` is always `false` and `be
 
 ## Backups
 
-`db.backup_to(path)` copies the whole database into another file, consistently, while other connections keep reading and writing. The file at `path` is replaced. It waits for a lock on that file as long as the connection waits for its own (`busy_timeout`). An empty path, or `:memory:`, fails with `Invalid`: that backup would be gone at once.
+`db.backup_to(path)` copies the whole database into another file, consistently, while other connections keep reading and writing. The file at `path` is replaced. It waits for a lock on that file as long as the connection waits for its own (`busy_timeout`). A path that names no file, `""` or `"file::memory:"`, is refused: SQLite would make the copy in memory and forget it. An empty path, or `:memory:`, fails with `Invalid`: that backup would be gone at once.
 
 ```binx
 db.backup_to("/backups/shop-{time.now().format("YYYY-MM-DD")}.db")?
@@ -246,7 +250,7 @@ db.backup_to("/backups/shop-{time.now().format("YYYY-MM-DD")}.db")?
 
 ## Pools: many processes, one database
 
-A BinX program often has thousands of processes. `sqlite.pool(path, size)` gives a connection they can all share: each call borrows one of up to `size` real connections and gives it back when done. Many processes can read at once; writes take turns (each waits up to `busy_timeout`).
+A BinX program often has thousands of processes. `sqlite.pool(path, size)` gives a connection they can all share: each call borrows one of up to `size` real connections and gives it back when done. The first is opened at once, the others when they're needed, and a slow opening (a locked file) keeps nobody waiting who could have a free one. Many processes can read at once; writes take turns (each waits up to `busy_timeout`).
 
 ```binx
 let db = sqlite.pool("shop.db", 8)?
@@ -255,7 +259,7 @@ for order in orders {
 }
 ```
 
-- `transaction` on a pool runs the whole transaction on one borrowed connection.
+- `transaction` on a pool runs the whole transaction on one borrowed connection. `begin`, `savepoint`, `commit` and the like on the pool itself fail with `Invalid`: the next call could be on another connection.
 - `acquire()` borrows one connection for you to keep, for prepared statements or `begin`/`commit` by hand; `close()` gives it back, and using it afterwards fails with `Unavailable`. On a single connection it fails with `Invalid`: that connection already is one. If a process ends while holding one, the pool gets it back and rolls back what it left open.
 - `close()` on the pool closes its connections (those lent out, when they come back); calls after that fail with `Unavailable`.
 - `:memory:` can't be pooled: each connection to it is a separate database.

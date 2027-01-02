@@ -1,0 +1,15 @@
+// A claim of 0 ms made in the first millisecond of a program never ended in the
+// interpreter: its clock begins at 0, and an end of 0 is "never".
+import process
+import shared
+import time
+
+fn main() {
+  let t: shared.Table[String, Int] = shared.table()
+  for name in ["a", "b", "c"] {
+    let first = t.claim(name, process.current(), 0)
+    time.sleep(5)
+    let again = t.claim(name, process.current(), 0)
+    print("{name}: {first > 0} {again > 0}")
+  }
+}

@@ -1,0 +1,64 @@
+// native
+// A Decimal in SQLite, in the places that two earlier repairs (sqlite_money_worked_out.bx,
+// sqlite_money_brackets.bx) missed. 10.00 became the whole number 10, and `/ 4` gave 2; in
+// lists of pairs, beside `case`, `over w` and `(select {a})` it was compared as a text, and
+// was equal to nothing.
+import sqlite
+
+type Spent {
+  name: String
+  amount: Decimal
+}
+
+fn same(said: String, one: Int, other: Int) {
+  print("{said}: {one == other ? "the same" : "DIFFERENT"} ({other})")
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table t (name text not null, price numeric(10,2) not null, qty int not null); insert into t values ('pen', 2.5, 1), ('book', 10, 2), ('ink', 2.25, 1), ('pad', 2.75, 3)")
+
+  // More than a quarter of 10.00: 2.25 isn't.
+  let whole: Decimal = 10.00
+  let plain: Decimal = 10
+  let n: Int = db.one("select count(*) from t where price > {whole} / 4")
+  let m: Int = db.one("select count(*) from t where price > 10.00 / 4")
+  same("a quarter", n, m)
+  let quarter: Float = db.one("select {plain} / 4")
+  print("10 / 4 is {quarter}")
+  let over: List[Spent] = db.query("select name, price as amount from t where price > ({whole} + 1) / 4 order by name")
+  print(over.map(fn(s) => "{s.name} {s.amount}").join(", "))
+
+  let a: Decimal = 2.50
+  let b: Decimal = 10.00
+  let n1: Int = db.one("select count(*) from t where (qty, price * 1) in ((1, {a}), (2, {b}))")
+  let m1: Int = db.one("select count(*) from t where (qty, price * 1) in ((1, 2.50), (2, 10.00))")
+  same("pairs", n1, m1)
+  let n2: Int = db.one("select count(*) from t where (qty, price * 1) not in ((1, {a}), (2, {b}))")
+  let m2: Int = db.one("select count(*) from t where (qty, price * 1) not in ((1, 2.50), (2, 10.00))")
+  same("not these pairs", n2, m2)
+  let n3: Int = db.one("select count(*) from t where {a} = case when qty > 9 then price * 2 else price end")
+  let m3: Int = db.one("select count(*) from t where 2.50 = case when qty > 9 then price * 2 else price end")
+  same("case", n3, m3)
+  let n4: Int = db.one("select count(*) from (select name, sum(price) over w total from t window w as (partition by name)) where total = {a}")
+  let m4: Int = db.one("select count(*) from (select name, sum(price) over w total from t window w as (partition by name)) where total = 2.50")
+  same("a total over w", n4, m4)
+  let n5: Int = db.one("select count(*) from t where price * 1 > (select {a})")
+  let m5: Int = db.one("select count(*) from t where price * 1 > (select 2.50)")
+  same("more than (select)", n5, m5)
+  let n6: Int = db.one("select count(*) from t where price * 1 in (values ({a}), ({b}))")
+  let m6: Int = db.one("select count(*) from t where price * 1 in (values (2.50), (10.00))")
+  same("values", n6, m6)
+  let n7: Int = db.one("select count(*) from t where {a} in (select all price * 1 from t)")
+  let m7: Int = db.one("select count(*) from t where 2.50 in (select all price * 1 from t)")
+  same("select all", n7, m7)
+  let n8: Int = db.one("select count(*) from t where {a} in (select price from t union select 7)")
+  let m8: Int = db.one("select count(*) from t where 2.50 in (select price from t union select 7)")
+  same("union", n8, m8)
+
+  // Forms that were refused, though a value is all that can stand there.
+  let name = "pad"
+  let first: String = db.one("select name from t order by name = {name} desc, name limit 1")
+  let others: Int = db.one("select count(*) from t where name is distinct from {name}")
+  print("{first} first, {others} others")
+}

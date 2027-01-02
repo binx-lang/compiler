@@ -1,0 +1,9 @@
+1 true
+100 50 0, 50
+guest: home
+staff: home, orders
+admin: home, orders, money
+guest
+none some: 50 all [none] [some: 50] [all] some: 50 [all]
+admin staff guest
+101 51 1

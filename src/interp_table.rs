@@ -338,7 +338,8 @@ impl Table {
                 let claim = Item {
                     value: slot[0].clone(),
                     version: self.version,
-                    until: now.saturating_add(int(3)),
+                    // (0 would be "never", and the clock here begins at 0.)
+                    until: now.saturating_add(int(3)).max(1),
                     idle: 0,
                     fresh: 0,
                     last: now,

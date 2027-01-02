@@ -1,0 +1,7 @@
+fn _b(n: Int) -> String {
+  "a._b {n}"
+}
+
+fn b__c(n: Int) -> String {
+  "a.b__c {n}"
+}

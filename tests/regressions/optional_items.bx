@@ -1,0 +1,46 @@
+// A list of plain values was refused where a `List[Int?]` goes, unless one of them was `none`.
+
+fn answered(answers: List[Bool?]) -> Int {
+  var n = 0
+  for a in answers {
+    match a {
+      some(_) -> n += 1
+      none -> {}
+    }
+  }
+  n
+}
+
+fn scores() -> List[Int?]! {
+  [1, 2]
+}
+
+fn sum(list: List[Int?]) -> Int {
+  var s = 0
+  for x in list {
+    s += x ?? 100
+  }
+  s
+}
+
+type Card {
+  scores: List[Float?] = [0.5]
+}
+
+fn main() -> ! {
+  print(answered([true, false]))
+  print(answered([true, none]))
+  let a: List[Int?] = [3, 5]
+  print(sum(a))
+  let b: List[Float?] = [3.5, 5]
+  print("{b[0] ?? 0.0} {b[1] ?? 0.0}")
+  let c: List[List[Int?]] = [[3], [], [4, 1]]
+  for list in c {
+    print(sum(list))
+  }
+  let d: List[Int?]? = [7]
+  print(sum(d ?? []))
+  print(sum(scores()?))
+  let card = Card(scores: [1, 2.5])
+  print("{card.scores[1] ?? 0.0} {Card().scores[0] ?? 0.0}")
+}

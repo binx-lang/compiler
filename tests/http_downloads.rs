@@ -385,3 +385,34 @@ fn main() -> ! {
     );
     assert_eq!(left, ["old"]);
 }
+
+/// The function that gets the pieces fails with the very word that a closed connection has
+/// inside: on a connection that was kept, the request went out again, and the pieces came
+/// twice.
+#[test]
+fn a_failure_called_closed_asks_once() {
+    let src = r#"import http
+import os
+import shared
+
+fn refuse(part: Bytes, given: shared.Number) -> ! {
+  given.add(part.len() > 0 ? 1 : 0)
+  return Unavailable("closed")
+}
+
+fn main() -> ! {
+  let base = "http://127.0.0.1:{os.args()[0]}"
+  let given = shared.number(0)
+  let give = fn(part: Bytes) -> ! { refuse(part, given)? }
+  // The first leaves its connection for the next one.
+  print(http.get("{base}/sized")?.code)
+  match http.each_part(give).get("{base}/sized") {
+    ok(_) -> print("kept going")
+    err(e) -> print("{e.message} {e.fields["partial"] ?? "no"}")
+  }
+  print(given.get())
+}
+"#;
+    let (out, _) = run("closed", src, server());
+    assert_eq!(out, "200\nclosed yes\n1\n");
+}

@@ -314,7 +314,14 @@ impl Dec {
                     } else {
                         nd += 1;
                         if nd > 38 {
-                            return None;
+                            // Zeros at the end take no room either.
+                            while frac && i < b.len() && b[i] == b'0' {
+                                i += 1;
+                            }
+                            if !frac || (i < b.len() && b[i] != b'e' && b[i] != b'E') {
+                                return None;
+                            }
+                            break;
                         }
                         coef = coef * 10 + (c - b'0') as u128;
                         if frac {
@@ -357,6 +364,10 @@ impl Dec {
             }
             coef *= 10;
             scale += 1;
+        }
+        while scale > 38 && coef % 10 == 0 {
+            coef /= 10;
+            scale -= 1;
         }
         if scale > 38 || coef >= LIMIT {
             return None;

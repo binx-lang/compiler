@@ -1,0 +1,3 @@
+plain: a.db b.db
+mode=rose: a.db b.db
+mode=memory-lane: a.db b.db

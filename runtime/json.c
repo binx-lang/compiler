@@ -148,7 +148,8 @@ static int parse_time(const char *s, int n, int64_t *out, int64_t *out_off) {
             i = 19;
         }
         if (h > 23 || mi > 59 || sec > 60) return 0;
-        if (i < n && (s[i] == '.' || s[i] == ',')) {
+        // Of a second: 14:30.5 would be half a minute, which time.parse refuses too.
+        if (i == 19 && i < n && (s[i] == '.' || s[i] == ',')) {
             int w = 0;
             for (i++; i < n && s[i] >= '0' && s[i] <= '9'; i++)
                 if (w < 9) { frac = frac * 10 + (s[i] - '0'); w++; }
@@ -648,6 +649,7 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
                 } else {
                     Rd kr = {(const unsigned char *)key.p, (const unsigned char *)key.p + key.len, 0, {0, 0}, 0};
                     if (!read_int(&kr, &k) || kr.p != kr.end) break; // "12" for an Int key
+                    if (!k && key.p[0] == '-') break;                // ("-0" would take the place of "0")
                 }
                 int64_t v;
                 int got = decode(r, vd, &v);

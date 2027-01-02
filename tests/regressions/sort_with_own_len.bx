@@ -1,0 +1,29 @@
+// A method of the program's own called `len` was taken for the built-in one, that can't stop:
+// `sort_with` worked it out for every item, and divided by a zero that `before` never meets.
+type Parcel {
+  weight: Float
+  grams: Int
+  boxes: Int
+
+  fn len(self) -> Int {
+    self.grams / self.boxes
+  }
+}
+
+fn before(a: Parcel, b: Parcel) -> Bool {
+  if a.weight != b.weight { a.weight < b.weight } else { a.len() < b.len() }
+}
+
+fn main() {
+  let nan = 0.0 / 0.0
+  var all = [Parcel(nan, 500, 0), Parcel(1.5, 100, 1)]
+
+  // `before` never divides by zero, whichever two items it gets.
+  for a in all {
+    for b in all {
+      print(before(a, b))
+    }
+  }
+  all.sort_with(fn(a, b) => if a.weight != b.weight { a.weight < b.weight } else { a.len() < b.len() })
+  print(all.len())
+}

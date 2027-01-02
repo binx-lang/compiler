@@ -1,0 +1,67 @@
+// A function that is one `match`, given to `map`, `filter` or `sort_by`, and called somewhere
+// else with a case written in the code: the loop lost the arms of all the other cases. `filter`
+// kept who may not delete, `map` gave numbers that were addresses, or read memory at random.
+enum Role {
+  Guest
+  Staff
+  Admin
+}
+
+type Rights {
+  name: String
+  pages: List[String]
+}
+
+fn can_delete(r: Role) -> Bool {
+  match r {
+    Guest -> false
+    Staff -> false
+    Admin -> true
+  }
+}
+
+fn rights(r: Role) -> Rights {
+  match r {
+    Guest -> Rights("guest", ["home"])
+    Staff -> Rights("staff", ["home", "orders"])
+    Admin -> Rights("admin", ["home", "orders", "money"])
+  }
+}
+
+fn price(r: Role) -> Int {
+  match r {
+    Guest -> 100
+    Staff -> 50
+    Admin -> 0
+  }
+}
+
+// The same through a function that hands its own on, and in an arm of another `match`.
+fn text(r: Role) -> String {
+  match r {
+    Admin -> "all"
+    _ -> match r {
+      Guest -> "none"
+      _ -> "some: {price(r)}"
+    }
+  }
+}
+
+fn show(r: Role) -> String {
+  "[{text(r)}]"
+}
+
+fn main() {
+  let all = [Guest, Staff, Admin]
+  print("{all.filter(can_delete).len()} {can_delete(Admin)}")
+  print("{all.map(price).map(fn(n) => "{n}").join(" ")}, {price(Staff)}")
+  for r in all.map(rights) {
+    print("{r.name}: {r.pages.join(", ")}")
+  }
+  print(rights(Guest).name)
+  print("{all.map(text).join(" ")} {all.map(show).join(" ")} {text(Staff)} {show(Admin)}")
+  var sorted = all
+  sorted.sort_by(price)
+  print("{sorted.map(fn(r) => rights(r).name).join(" ")}")
+  print("{all.map(fn(r) => price(r) + 1).map(fn(n) => "{n}").join(" ")}")
+}

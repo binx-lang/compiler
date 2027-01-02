@@ -1,0 +1,43 @@
+// Routes made with `.in_order()` lost it, without a word, when they were put into others.
+
+import http
+
+fn say(what: String) -> fn(http.Request) -> http.Response! {
+  fn(r: http.Request) -> http.Response! {
+    http.text("{what} got {r.method} {r.path}")
+  }
+}
+
+fn ask(app: http.Routes, path: String) {
+  let got = app.answer(http.incoming("GET", path))
+  print("{got.code} {got.body}")
+}
+
+fn main() {
+  let pages = http.routes().get('/{page}', say("first")).get("/new", say("second")).in_order()
+  ask(pages, "/new")
+
+  // As a group, and as a group of a group.
+  let app = http.routes().get('/{any}', say("plain")).get("/about", say("about")).group("/shop", pages)
+  ask(app, "/shop/new")
+  ask(app, "/about")
+  ask(http.routes().group("/v1", app), "/v1/shop/new")
+  ask(http.routes().group("/v1", app), "/v1/about")
+
+  // Two groups with an order each, and a route of nobody's order.
+  let other = http.routes().post('/{page}', say("post")).get("/new", say("other")).in_order()
+  let both = http.routes().group("/a", pages).group("/b", other).get("/a/sale", say("sale"))
+  ask(both, "/a/new")
+  ask(both, "/b/new")
+  ask(both, "/a/sale")
+  ask(both, "/b/old")
+
+  // The same route twice: the first wins, as it does alone.
+  let twins = http.routes().in_order().get("/x", say("one")).get("/x", say("two"))
+  ask(twins, "/x")
+  ask(http.routes().group("/t", twins), "/t/x")
+
+  // One empty line before a request is passed over, as the server does.
+  print(http.respond_to("\r\nGET /x HTTP/1.1\r\nHost: a\r\n\r\n", fn(req) => http.text(req.path)).split("\r\n")[0])
+  print(http.respond_to("\r\n\r\nGET /x HTTP/1.1\r\nHost: a\r\n\r\n", fn(req) => http.text(req.path)).split("\r\n")[0])
+}

@@ -40,6 +40,7 @@ import tls
 import url
 
 extern fn bx_http_head_end(data: String) -> Int
+extern fn bx_http_trailer(buf: String, from: Int) -> Int
 extern fn bx_http_parse_head(data: String, head_end: Int) -> List[String]?
 extern fn bx_http_bytes(data: String, from: Int, to: Int) -> String
 extern fn bx_http_raw(data: Bytes) -> String
@@ -90,6 +91,11 @@ extern fn bx_http_rest(sock: Int, how: Int)
 extern fn bx_http_end_rests(door: Int, all: Bool)
 extern fn bx_http_gives(sock: Int) -> Bool
 extern fn bx_http_cut(sock: Int) -> Bool
+extern fn bx_stream_open(sock: Int) -> Int
+extern fn bx_stream_turn(sock: Int, number: Int) -> Int
+extern fn bx_stream_wrote(sock: Int, number: Int)
+extern fn bx_stream_is_open(sock: Int, number: Int) -> Bool
+extern fn bx_stream_over(sock: Int)
 extern fn bx_http_hold_answer(sock: Int, body: String) -> Bool
 extern fn bx_http_drop(sock: Int, which: Int, parts: Int)
 extern fn bx_http_wait(sock: Int, until: Int)
@@ -311,6 +317,10 @@ type Request {
     }
     let kind = self.content_type()
     if kind == "multipart/form-data" {
+      let most = most_fields()
+      if parts_up_to(self, true).len() > most {
+        return Invalid("a form can have at most {most} fields")
+      }
       return fill_from(text_fields(self, ""), shape)
     }
     if kind == "application/x-www-form-urlencoded" or self.body == "" {
@@ -1002,6 +1012,11 @@ private fn few() -> Int {
   16
 }
 
+// How many names inside each other: eight comments, each the reply to the one before.
+private fn most_deep() -> Int {
+  16
+}
+
 /*
   Reads a type's short form (Checker::shape in src/check.rs) and writes JSON
   for it. A type in a type is sent as PHP reads it: `address[city]`,
@@ -1017,6 +1032,10 @@ private type Filler {
   places: Map[String, Int] = {}
   // The names with something inside: "lines" and "lines[0]" for lines[0][sku].
   groups: Map[String, Bool] = {}
+  // The fields with more names inside each other than `most_deep`.
+  deep: Map[String, Bool] = {}
+  // Where the types around this one start, the outermost first: `r0.` is the first again.
+  around: List[Int] = []
   out: List[String] = []
   wrong: Map[String, String] = {}
 
@@ -1034,15 +1053,16 @@ private type Filler {
     if not plain.contains("[") {
       return
     }
-    // Eight deep is more than any form needs.
     var depth = 0
-    var i = 1
-    while i < plain.len() and depth < 8 {
+    for i in 1..plain.len() {
       if plain.byte(i) == 91 {
+        if depth == most_deep() {
+          self.deep[plain.slice(0, plain.find("[") ?? 0)] = true
+          return
+        }
         self.groups[plain.slice(0, i)] = true
         depth += 1
       }
-      i += 1
     }
   }
 
@@ -1073,6 +1093,7 @@ private type Filler {
       91 -> self.fill_list(name)
       109 -> self.fill_map(name)
       110 -> self.fill_map(name)
+      114 -> self.fill_again(name)
       63 -> {
         self.at += 1
         if self.has(name) {
@@ -1118,8 +1139,22 @@ private type Filler {
     }
   }
 
+  // `r0.`: a type that holds itself (a comment with its replies). Only as deep as what was
+  // sent: `replies[0][replies][0][text]`.
+  private var fn fill_again(self, name: String) {
+    let after = past_type(self.shape, self.at)
+    let which = piece(self.shape, self.at + 1, after - 1).to_int() ?? 0
+    let around = self.around
+    self.at = around[which]
+    self.around = around.slice(0, which)
+    self.fill_fields(name)
+    self.around = around
+    self.at = after
+  }
+
   // `{!city s~page i}`.
   private var fn fill_fields(self, name: String) {
+    self.around.push(self.at)
     self.at += 1
     self.out.push("\{")
     var first = true
@@ -1129,6 +1164,9 @@ private type Filler {
       let field = piece(self.shape, self.at + 1, space)
       let key = if name == "" { field } else { "{name}[{field}]" }
       self.at = space + 1
+      if self.deep.has(key) {
+        self.wrong[key] = "has more than {most_deep()} names inside each other"
+      }
       if has_default and not self.has(key) {
         self.at = past_type(self.shape, self.at)
         continue
@@ -1139,6 +1177,7 @@ private type Filler {
       first = false
       self.fill(key)
     }
+    let _ = self.around.pop()
     self.at += 1
     self.out.push("}")
   }
@@ -1148,6 +1187,10 @@ private type Filler {
     let item = self.at
     self.out.push("[")
     if self.groups.has(name) {
+      if self.place(name) >= 0 {
+        // tags=1&tags[0]=5: one of them would be lost.
+        self.wrong[dotted(name)] = "needs a number for each: {name}[0]"
+      }
       // lines[0][sku]: in the order they came. A row that was taken out of the page
       // leaves its number free, and the ones after it count all the same.
       var i = 0
@@ -1160,6 +1203,11 @@ private type Filler {
         i += 1
       }
     } else {
+      // (What came isn't empty: a `T?` has its value.)
+      var plain = item
+      while self.shape.byte(plain) == 63 {
+        plain += 1
+      }
       var i = 0
       for j in 0..self.sent.len() / 2 {
         if self.sent[2 * j] != name {
@@ -1168,7 +1216,7 @@ private type Filler {
         if i > 0 {
           self.out.push(",")
         }
-        self.one(item, "{name}[{i}]", self.sent[2 * j + 1])
+        self.one(plain, "{name}[{i}]", self.sent[2 * j + 1])
         i += 1
       }
     }
@@ -1176,16 +1224,19 @@ private type Filler {
     self.out.push("]")
   }
 
-  // The numbers in `name[0]...`, `name[2]...`, each once.
-  private fn numbers(self, name: String) -> List[String] {
+  // The numbers in `name[0]...`, `name[2]...`, each once. Without one, as in `lines[][sku]`,
+  // nobody could tell which values belong together: that's said, never skipped.
+  private var fn numbers(self, name: String) -> List[String] {
     let inside = "{name}["
     var done: Map[String, Bool] = {}
     for j in 0..self.sent.len() / 2 {
       let full = self.sent[2 * j]
       if full.starts_with(inside) {
         let key = full.slice(inside.len(), full.find("]", inside.len()) ?? inside.len())
-        if (digits(key) ?? -1) >= 0 {
+        if key != "" and (digits(key) ?? -1) >= 0 {
           done[key] = true
+        } else {
+          self.wrong[dotted(name)] = "needs a number for each: {name}[0]"
         }
       }
     }
@@ -1198,6 +1249,10 @@ private type Filler {
     let item = self.at
     let inside = "{name}["
     var done: Map[String, Bool] = {}
+    if self.place(name) >= 0 {
+      // rates=5: of what? Said, never skipped.
+      self.wrong[dotted(name)] = "needs a name for each: {name}[...]"
+    }
     self.out.push("\{")
     for j in 0..self.sent.len() / 2 {
       let full = self.sent[2 * j]
@@ -1389,7 +1444,12 @@ type Upload {
     fs.make_dir(folder)?
     let kind = self.extension()
     let name = crypto.random_bytes(20).hex() + if kind == "" { "" } else { ".{kind}" }
-    fs.write_bytes("{folder}/{name}", self.data)?
+    let path = "{folder}/{name}"
+    fs.write_bytes(path, self.data) catch e {
+      // Half of it, under a name that nobody else knows.
+      fs.remove(path) catch _ {}
+      return e
+    }
     name
   }
 }
@@ -1453,6 +1513,11 @@ private type Part {
 // The parts of a form sent with files (RFC 7578); none when the body isn't
 // one, and those read so far when it ends in the middle.
 private fn parts(req: Request) -> List[Part] {
+  parts_up_to(req, false)
+}
+
+// `one_more` looks for one above `max_fields` too, to know that there are too many.
+private fn parts_up_to(req: Request, one_more: Bool) -> List[Part] {
   var out: List[Part] = []
   let kind = req.header("Content-Type") ?? ""
   if req.content_type() != "multipart/form-data" {
@@ -1475,7 +1540,7 @@ private fn parts(req: Request) -> List[Part] {
   // Up to a limit, so a body of nothing but separators can't keep the
   // server busy.
   let most = most_fields()
-  while out.len() < most {
+  while out.len() < most or one_more and out.len() == most {
     // "--" after the separator ends the form.
     if at + 2 > data.len() or data.byte(at) == 45 {
       return out
@@ -1547,7 +1612,8 @@ private fn parameter(value: String, name: String) -> String? {
     }
     i += 1
     var text: List[Byte] = []
-    if i < b.len() and b.byte(i) == 34 {
+    let quoted = i < b.len() and b.byte(i) == 34
+    if quoted {
       i += 1
       while i < b.len() and b.byte(i) != 34 {
         if b.byte(i) == 92 and i + 1 < b.len() and b.byte(i + 1) == 34 {
@@ -1568,7 +1634,9 @@ private fn parameter(value: String, name: String) -> String? {
     }
     if found {
       // (An old program sends `café.jpg` in another alphabet than UTF-8.)
-      return text.to_bytes().to_string_lossy()
+      // (Without quotes, spaces before the next `;` aren't the value's.)
+      let whole = text.to_bytes().to_string_lossy()
+      return quoted ? whole : whole.trim_end()
     }
   }
   none
@@ -1604,6 +1672,8 @@ private type Route {
   path: String
   handler: fn(Request) -> Response!
   steps: List[Step]
+  // Which group with an order of its own it came with (`in_order`): 0 none.
+  among: Int = 0
 }
 
 // One place in the tree of paths: what can follow it, and the routes that
@@ -1644,6 +1714,8 @@ type Routes {
   exact: Map[String, Int] = {}
   steps: List[Step] = []
   ordered: Bool = false
+  // How many groups with an order of their own are in `list`.
+  groups: Int = 0
 
   // ---- adding routes
 
@@ -1680,15 +1752,20 @@ type Routes {
   // Every route of `inner`, under `prefix`, with its own checks:
   //
   //   .group("/admin", admin_routes(db).before(only_admins))
+  //
+  // Made with `in_order`, they keep their order among themselves.
   fn group(self, prefix: String, inner: Routes) -> Routes {
     var out = self
+    let had = self.groups
+    out.groups = had + (inner.ordered ? 1 : inner.groups)
     for r in inner.list {
       var steps = inner.steps
       for s in r.steps {
         steps.push(s)
       }
       let path = if r.path == "/" { prefix } else { (prefix == "/" ? "" : prefix) + r.path }
-      out = out.add(Route(r.method, path, r.handler, steps))
+      let among = if inner.ordered { had + 1 } else { r.among > 0 ? had + r.among : 0 }
+      out = out.add(Route(r.method, path, r.handler, steps, among))
     }
     out
   }
@@ -1750,14 +1827,14 @@ type Routes {
     for i in fitting {
       let method = self.list[i].method
       if method == req.method or (self.ordered and takes(method, req.method)) {
-        return self.run(self.list[i], req)
+        return self.run(self.list[self.first_of_group(i, req)], req)
       }
       if takes(method, req.method) and (best < 0 or method == "GET") {
         best = i
       }
     }
     if best >= 0 {
-      return self.run(self.list[best], req)
+      return self.run(self.list[self.first_of_group(best, req)], req)
     }
 
     var allowed: List[String] = []
@@ -1768,6 +1845,22 @@ type Routes {
     }
     let steps = if fitting.len() == 0 { self.steps } else { joined(self.steps, self.list[fitting[0]].steps) }
     self.refuse(req, allowed, steps)
+  }
+
+  // Route `i` takes the request: but in a group that keeps its order, the first of them that
+  // does goes before it.
+  private fn first_of_group(self, i: Int, req: Request) -> Int {
+    let group = self.list[i].among
+    if group == 0 or self.ordered {
+      return i
+    }
+    for j in 0..i {
+      let r = self.list[j]
+      if r.among == group and takes(r.method, req.method) and fits(r.path, req.path) {
+        return j
+      }
+    }
+    i
   }
 
   // Every route that `path` fits, in the order they were added.
@@ -1856,7 +1949,8 @@ type Routes {
 
     var last = out.places[here]
     for i in last.routes {
-      if out.list[i].method == r.method and not out.ordered {
+      let together = r.among > 0 and out.list[i].among == r.among
+      if out.list[i].method == r.method and not out.ordered and not together {
         let twin = out.list[i].path
         panic("two routes answer {r.method} {r.path}" + (twin == r.path ? "" : ": the other one is {twin}"))
       }
@@ -2052,6 +2146,10 @@ private fn filled(path: String) -> List[String] {
 // handler without a network. A malformed request gets the error response
 // the server would send.
 fn respond_to(raw: String, handler: fn(Request) -> Response) -> String {
+  // (The server passes over one empty line before a request.)
+  if raw.starts_with("\r\n") {
+    return respond_to(raw.slice(2, raw.len()), handler)
+  }
   let head_end = bx_http_head_end(raw)
   if head_end < 0 {
     return error_response(400)
@@ -2212,17 +2310,12 @@ private fn read_chunks(start: String, conn: Int, sock: Int, read: fn(Int) -> Str
       }
 
       if size == 0 {
-        // The empty line that ends the trailer: right here, or after its
-        // lines. One byte short of it may be there already.
-        if bx_http_bytes(buf, data, data + 2) == "\r\n" {
-          return Whole(body.whole(), bx_http_bytes(buf, data + 2, buf.len()))
-        }
-        let trailer = bx_http_bytes(buf, data, buf.len())
-        let end = bx_http_head_end(trailer)
+        // The empty line that ends the trailer: right here, or after its lines.
+        let end = bx_http_trailer(buf, data)
         if end >= 0 {
-          return Whole(body.whole(), bx_http_bytes(trailer, end, trailer.len()))
+          return Whole(body.whole(), bx_http_bytes(buf, end, buf.len()))
         }
-        if trailer.len() > 65536 {
+        if end == -2 or buf.len() - data > 65536 {
           return Malformed
         }
       } else {
@@ -2272,7 +2365,7 @@ fn serve(port: Int, handler: fn(Request) -> Response) -> ! {
 // `http.Immediate`.
 fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
   let server = net.listen_at(port)?
-  serve_on(server, 0, handler, shutdown, start_plain)
+  serve_heard(server, 0, handler, shutdown, start_plain, heard(server)?)
 }
 
 // `serve_with`, on one of this computer's addresses only. Behind nginx or
@@ -2281,7 +2374,7 @@ fn serve_with(port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -
 //   http.serve_at("127.0.0.1", 8080, route, http.Graceful(30))
 fn serve_at(address: String, port: Int, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
   let server = net.listen_on(address, port)?
-  serve_on(server, 0, handler, shutdown, start_plain)
+  serve_heard(server, 0, handler, shutdown, start_plain, heard(server)?)
 }
 
 // `serve_with`, on a Unix socket: for programs of this computer only, such
@@ -2291,7 +2384,7 @@ fn serve_at(address: String, port: Int, handler: fn(Request) -> Response, shutdo
 //   http.serve_unix("/run/shop.sock", net.MyGroup, route, http.Graceful(30))
 fn serve_unix(path: String, who: net.Allowed, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
   let server = net.listen_unix(path, who)?
-  serve_on(server, 0, handler, shutdown, start_plain)
+  serve_heard(server, 0, handler, shutdown, start_plain, heard(server)?)
 }
 
 // HTTPS: `serve`, encrypted with TLS, with a certificate and its private
@@ -2317,11 +2410,44 @@ fn serve_tls_clients(port: Int, cert: String, key: String, client_ca: String, ha
   serve_secure(tls.listen_clients(port, cert, key, client_ca)?, handler, shutdown)
 }
 
-private fn serve_secure(server: tls.Listener, handler: fn(Request) -> Response, shutdown: Shutdown) {
-  serve_on(server.tcp, server.config, handler, shutdown, start_tls)
+private fn serve_secure(server: tls.Listener, handler: fn(Request) -> Response, shutdown: Shutdown) -> ! {
+  let signals = heard(server.tcp) catch e {
+    server.free_config()
+    return e
+  }
+  serve_heard(server.tcp, server.config, handler, shutdown, start_tls, signals)
   // Every connection has finished (or the time is up): the certificate and
   // key can go.
   server.free_config()
+}
+
+// Where the signals that stop a server come from: INT (2) and TERM (4). HUP keeps its
+// usual meaning.
+private fn stop_signals() -> Int! {
+  var signals = bx_os_sig_listen(6)
+
+  // (All places taken: listeners whose process has ended were just asked to leave.)
+  var tries = 0
+  while signals < 0 and tries < 20 {
+    time.sleep(10)
+    signals = bx_os_sig_listen(6)
+    tries += 1
+  }
+  if signals == -2 {
+    return error("http: can't listen for the signals that stop it: too many files are open")
+  }
+  if signals < 0 {
+    return error("http: too many servers and listeners for signals in one program (at most 32)")
+  }
+  signals
+}
+
+// `stop_signals` for `server`, which closes when there are none.
+private fn heard(server: net.Listener) -> Int! {
+  stop_signals() catch e {
+    server.close_listener()
+    return e
+  }
 }
 
 // The accept loop, and the graceful shutdown. `start` serves one accepted
@@ -2329,11 +2455,11 @@ private fn serve_secure(server: tls.Listener, handler: fn(Request) -> Response, 
 // The listening socket closes as soon as accepting stops, so new
 // connections are refused while the ones in progress finish.
 fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response)) {
-  // INT (2) and TERM (4); HUP keeps its usual meaning.
-  let signals = bx_os_sig_listen(6)
-  if signals < 0 {
-    panic("http: too many servers and listeners for signals in one program (at most 32)")
-  }
+  let signals = stop_signals() catch e { panic(e.message) }
+  serve_heard(server, config, handler, shutdown, start, signals)
+}
+
+private fn serve_heard(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response), signals: Int) {
   spawn watch_stop(signals, server.fd, shutdown)
   // Kept for as long as the program runs, so that no connection needs a
   // copy of what it holds (its routes, its settings).
@@ -2345,8 +2471,8 @@ fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response,
   spawn watch_limits(look, door, process.current())
   while true {
     // Every place is taken: who comes now waits outside, until somebody leaves or
-    // gives way.
-    while bx_door_full(door) and bx_net_open(server.fd) {
+    // gives way. A server that is asked to stop waits for nobody: accept says so.
+    while bx_door_full(door) and bx_net_open(server.fd) and not bx_http_draining() {
       bx_door_make_room(door, server.fd)
       time.sleep(10)
     }
@@ -2573,7 +2699,6 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
   bx_fd_pin(sock, false)
   let peer = bx_net_peer(sock)
   var buf = ""
-  var out = ""
   // The last answer was a refusal: see hear_out.
   var refused = false
   // Working on a request (counted, so a graceful shutdown waits for it).
@@ -2583,6 +2708,8 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
   // rather than from the last answer.
   var until = bx_http_limit(HEAD)
   var begun = true
+  // More of this head was waited for already.
+  var known = false
   // A body was waited for, and counts as kept.
   var holds = false
   // An empty line before this request was passed over already.
@@ -2602,15 +2729,9 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
     if head_end < 0 {
       // Need more of the request head.
       if buf.len() > 65536 {
-        let _ = write(conn, out + turned_away(431))
+        let _ = write(conn, turned_away(431))
         refused = true
         break
-      }
-      if out.len() > 0 {
-        if not write(conn, out) {
-          break
-        }
-        out = ""
       }
       if busy {
         // Everything answered: idle until the next request.
@@ -2622,7 +2743,8 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         until = bx_http_limit(if begun { HEAD } else { IDLE })
       }
       bx_http_wait(sock, until)
-      bx_http_rest(sock, begun ? 2 : 1)
+      bx_http_rest(sock, known ? 3 : begun ? 2 : 1)
+      known = begun
       if not begun and closing(sock) {
         break
       }
@@ -2644,11 +2766,12 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
     }
     // All of it came at once, and it's too long all the same.
     if head_end > 65536 {
-      let _ = write(conn, out + turned_away(431))
+      let _ = write(conn, turned_away(431))
       refused = true
       break
     }
     begun = false
+    known = false
     passed = false
     if not busy {
       busy = true
@@ -2657,7 +2780,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
 
     match bx_http_parse_head(buf, head_end) {
       none -> {
-        let _ = write(conn, out + turned_away(400))
+        let _ = write(conn, turned_away(400))
         refused = true
         break
       }
@@ -2667,16 +2790,9 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         // less than -1 for a body in chunks.
         let meta = bx_http_meta(buf, head_end, parts[3])
         if meta == -1 {
-          let _ = write(conn, out + turned_away(400))
+          let _ = write(conn, turned_away(400))
           refused = true
           break
-        }
-        // About to wait for the rest of the body: the answers ready go first.
-        if out.len() > 0 and (meta < 0 or buf.len() < head_end + meta / 2) {
-          if not write(conn, out) {
-            break
-          }
-          out = ""
         }
         let head = bx_http_text(buf, 0, head_end)
         var body = ""
@@ -2707,18 +2823,18 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
               break
             }
             Malformed -> {
-              let _ = write(conn, out + turned_away(400))
+              let _ = write(conn, turned_away(400))
               refused = true
               break
             }
             TooBig -> {
-              let _ = write(conn, out + turned_away(413))
+              let _ = write(conn, turned_away(413))
               refused = true
               break
             }
             NoRoom -> {
               bx_http_drop(sock, REQUESTS, 1)
-              let _ = write(conn, out + encoded(no_room(), "GET", DATED))
+              let _ = write(conn, encoded(no_room(), "GET", DATED))
               refused = true
               break
             }
@@ -2740,7 +2856,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         }
         if stays and not bx_http_streams(sock, true) {
           // All the places that such answers may have are taken (Limits.streams).
-          let _ = write(conn, out + encoded(no_room(), req.method, DATED))
+          let _ = write(conn, encoded(no_room(), req.method, DATED))
           break
         }
         match res.stream {
@@ -2752,10 +2868,9 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
             // next answer.
             let empty = req.method == "HEAD" or bx_http_no_body(res.code)
             let open = keep_alive and (chunked or bx_http_no_body(res.code))
-            if not write(conn, out + stream_head(res, chunked, open ? flags : DATED)) {
+            if not write(conn, stream_head(res, chunked, open ? flags : DATED)) {
               break
             }
-            out = ""
             if empty {
               // The head only: a body would be read as the next answer.
               let _ = bx_http_streams(sock, false)
@@ -2764,12 +2879,22 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
               }
               continue
             }
-            // After a part that didn't go out, nothing else may: see bx_http_cut.
-            let put = fn(c: Int, part: String) => write(c, part) or bx_http_cut(sock)
-            run(Stream(conn, put, gone, chunked))
+            // Other processes may write too: one at a time, and none after its end.
+            let number = bx_stream_open(sock)
+            let put = fn(c: Int, part: String) -> Bool {
+              if not stream_turn(sock, number) {
+                return false
+              }
+              // After a part that didn't go out, nothing else may: see bx_http_cut.
+              let sent = write(c, part) or bx_http_cut(sock)
+              bx_stream_wrote(sock, number)
+              sent
+            }
+            run(Stream(conn, put, fn(c) => not bx_stream_is_open(sock, number) or gone(c), chunked))
             // The last chunk ends a chunked answer, even one whose
             // connection closes after it (Connection: close).
-            let ended = not chunked or write(conn, "0\r\n\r\n")
+            let ended = stream_turn(sock, number) and (not chunked or write(conn, "0\r\n\r\n"))
+            bx_stream_over(sock)
             let _ = bx_http_streams(sock, false)
             if not ended or not open {
               break
@@ -2777,7 +2902,7 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
             continue
           }
           HandedOver(run) -> {
-            if not write(conn, out + upgrade_head(res)) {
+            if not write(conn, upgrade_head(res)) {
               break
             }
             // Not a request any more: a shutdown doesn't wait for it.
@@ -2793,33 +2918,23 @@ private fn serve_stream(conn: Int, sock: Int, read: fn(Int) -> String?, write: f
         // where it is, after its head.
         if res.body.len() > BIG and req.method != "HEAD" and not bx_http_no_body(res.code) {
           if not bx_http_hold_answer(sock, res.body) {
-            out = out + encoded(no_room(), req.method, flags)
-            if not write(conn, out) or not keep_alive {
+            if not write(conn, encoded(no_room(), req.method, flags)) or not keep_alive {
               break
             }
-            out = ""
             continue
           }
-          let sent = write(conn, out + encode_head(res, flags)) and write(conn, res.body)
+          let sent = write(conn, encode_head(res, flags)) and write(conn, res.body)
           bx_http_drop(sock, ANSWERS, 1)
           if not sent or not keep_alive {
             break
           }
-          out = ""
           continue
         }
 
-        out = out + encoded(res, req.method, flags)
-        if not keep_alive {
-          let _ = write(conn, out)
+        // At once, also when another request is already here: its handler may take its time,
+        // or crash, and this answer has nothing to do with that.
+        if not write(conn, encoded(res, req.method, flags)) or not keep_alive {
           break
-        }
-        // Another whole request already here: answer it too before writing.
-        if bx_http_head_end(buf) < 0 or out.len() > 65536 {
-          if not write(conn, out) {
-            break
-          }
-          out = ""
         }
       }
     }
@@ -2921,7 +3036,23 @@ private fn upgrade_head(res: Response) -> String {
   out + "\r\n"
 }
 
-// The answer's writer, given to the function of http.stream and http.events.
+// Waits until no other process writes on this streamed answer. false when it's over: also
+// now, when one was stopped in the middle of a part. What came next would be taken for the
+// rest of it.
+private fn stream_turn(sock: Int, number: Int) -> Bool {
+  var turn = bx_stream_turn(sock, number)
+  while turn == 0 {
+    time.sleep(1)
+    turn = bx_stream_turn(sock, number)
+  }
+  turn == 1 or (turn == -2 and bx_http_cut(sock))
+}
+
+/*
+  The answer's writer, given to the function of http.stream and http.events. Other
+  processes may have it too: what each writes goes out whole, and once the answer is over
+  they get false.
+*/
 type Stream {
   conn: Int
   put: fn(Int, String) -> Bool
@@ -3427,7 +3558,7 @@ type Pending {
         q.headers = without_header(q.headers, "Content-Type")
       }
       // Credentials stay with the host they were meant for.
-      if origin_of(next) != origin_of(at) {
+      if without_usual_port(origin_of(next)) != without_usual_port(origin_of(at)) {
         q.headers = without_header(without_header(q.headers, "Authorization"), "Cookie")
       }
       at = next
@@ -3472,9 +3603,10 @@ type Pending {
   // The URL with the base and the query added.
   private fn full_url(self, url: String) -> String! {
     var full = url
-    // A full URL (any scheme: parse_url refuses those that aren't HTTP), or
-    // a path to put after the base.
-    if not url.contains("://") {
+    // A full URL (any scheme: parse_url refuses those that aren't HTTP), or a path to put
+    // after the base. An address further on, as in "/check?url=https://...", is the path's.
+    let scheme = url.find("://") ?? -1
+    if scheme < 0 or (url.slice(0, scheme).find_any(["/", "?", "#"]) ?? -1) >= 0 {
       if self.base == "" {
         return Invalid("{url} isn't a full URL, and no base_url was set")
       }
@@ -3519,6 +3651,11 @@ type Pending {
         none -> break
       }
       end = bx_http_head_end(bx_http_raw(buf))
+      // (100 and 103 come before the answer itself, as many as the server likes.)
+      while end >= 0 and is_interim(status_of_head(bx_http_text(bx_http_raw(buf), 0, end))) {
+        buf = buf.slice(end, buf.len())
+        end = bx_http_head_end(bx_http_raw(buf))
+      }
     }
     if end < 0 {
       link.link_close()
@@ -3567,6 +3704,10 @@ type Pending {
     }
     let via = parse_url(without_sign_in(proxy)) catch _ {
       return Invalid("the proxy setting isn't a URL: {without_sign_in(proxy)}")
+    }
+    if via.https {
+      // (The password for the proxy, and plain requests, would leave unencrypted.)
+      return Invalid("the proxy setting {without_sign_in(proxy)} asks for an encrypted connection to the proxy, which BinX can't make yet: write http:// if its network is one you trust")
     }
     if self.security.public_only {
       return error("public_only can't check {u.host} behind the proxy {via.host}:{via.port}, which looks the name up itself: let the proxy refuse private addresses, or list the host in NO_PROXY")
@@ -3659,7 +3800,8 @@ type Pending {
       }
       err(e) -> {
         l.link_close()
-        if unavailable(e) and (e.message == "closed" or sent.closed) {
+        // (What `each_part` gave its first pieces of has begun: it never goes again.)
+        if unavailable(e) and not e.fields.has("partial") and (e.message == "closed" or sent.closed) {
           return Stale
         }
         Done(e)
@@ -4119,7 +4261,8 @@ type Url {
         }
       }
     }
-    if proxy.starts_with("http://") or proxy.starts_with("https://") { proxy } else { "http://{proxy}" }
+    let scheme = proxy.slice(0, (proxy.find("://") ?? -3) + 3).lower()
+    if scheme == "http://" or scheme == "https://" { scheme + proxy.slice(scheme.len(), proxy.len()) } else { "http://{proxy}" }
   }
 
   // The request line's target: the path, or the whole URL for a proxy.
@@ -4204,7 +4347,7 @@ fn parse_url(url: String) -> Url! {
     return Invalid("a URL can't have line breaks or other control characters: {one_line(url)}")
   }
   if not https and scheme != "http" {
-    return Invalid("not an http:// or https:// URL: {url}")
+    return Invalid("not an http:// or https:// URL: {without_sign_in(url)}")
   }
   let rest = without_fragment(url.slice(if https { 8 } else { 7 }, url.len()))
   let cut = rest.find("/") ?? rest.len()
@@ -4212,7 +4355,8 @@ fn parse_url(url: String) -> Url! {
   let end = if ask < cut { ask } else { cut }
   var authority = rest.slice(0, end)
   if authority.contains("@") {
-    return Invalid("put credentials in with_basic_auth, not in the URL: {url}")
+    // (Without them: messages end up in logs.)
+    return Invalid("put credentials in with_basic_auth, not in the URL: {without_sign_in(url)}")
   }
   var target = rest.slice(end, rest.len())
   if target == "" or target.starts_with("?") {
@@ -4380,6 +4524,15 @@ fn origin_of(url: String) -> String {
   let end = rest.find("/") ?? rest.len()
   let ask = rest.find("?") ?? rest.len()
   url.slice(0, start + if ask < end { ask } else { end }).lower()
+}
+
+// `https://a.example` and `https://a.example:443` are one place.
+private fn without_usual_port(origin: String) -> String {
+  let port = if origin.starts_with("https://") { ":443" } else if origin.starts_with("http://") { ":80" } else { "" }
+  if port != "" and origin.ends_with(port) {
+    return origin.slice(0, origin.len() - port.len())
+  }
+  origin
 }
 
 // ---------------------------------------------------------------- the wire
@@ -4570,8 +4723,12 @@ type Link {
         return part
       }
       Sink(path) -> {
-        let beside = "{path}.{time.now().ns}.part"
-        let file = fs.create(beside)?
+        // (Two downloads to one path may begin in the same microsecond.)
+        // A name has room for 255 bytes: after a long one only the folder is kept.
+        let name = path.slice((path.find_last("/") ?? -1) + 1, path.len())
+        let before = name.len() > 230 ? path.slice(0, path.len() - name.len()) : "{path}."
+        let beside = "{before}{crypto.random_bytes(8).hex()}.part"
+        let file = fs.create_like(beside, path)?
         bx_fs_scrap(file.fd)  // should this process be stopped meanwhile
         var writing = job
         writing.file = file
@@ -4580,11 +4737,20 @@ type Link {
           fs.remove(beside) catch _ {}
           return e
         }
-        file.close()?
-        fs.rename(beside, path) catch e {
+        // The end of it may only be written now, on a disk that is full.
+        file.flush() catch e {
+          file.close() catch _ {}
           fs.remove(beside) catch _ {}
           return e
         }
+        // Closed after it has its name: a process stopped in between would leave the file,
+        // which only belongs to it while it's open.
+        fs.rename(beside, path) catch e {
+          file.close() catch _ {}
+          fs.remove(beside) catch _ {}
+          return e
+        }
+        file.close()
         whole
       }
     }
@@ -4634,7 +4800,7 @@ type Link {
       return Invalid("the answer is {size} bytes, more than the {job.max} allowed (max_size)")
     }
 
-    var parts: List[Bytes] = []
+    var parts = BodyPieces()
     var count = 0
     var next = start
     while true {
@@ -4646,12 +4812,12 @@ type Link {
         return Invalid("the answer is more than the {job.max} bytes allowed (max_size)")
       }
       if job.to.keeps() {
-        parts.push(piece)
+        parts.add(piece)
       } else {
         job.hand(piece)?
       }
       if length != "" and count == size {
-        return Got(bx_list_join(parts, "".to_bytes()), not extra)
+        return Got(parts.whole(), not extra)
       }
       match self.more_of(job)? {
         some(b) -> next = b
@@ -4663,7 +4829,7 @@ type Link {
           if bx_io_broken() {
             return Unavailable("the connection to the server broke in the middle of its answer")
           }
-          return Got(bx_list_join(parts, "".to_bytes()), false)
+          return Got(parts.whole(), false)
         }
       }
     }
@@ -4699,7 +4865,7 @@ type Link {
   private fn chunked(self, start: Bytes, job: Reading) -> Got! {
     var buf = start
     var at = 0
-    var parts: List[Bytes] = []
+    var parts = BodyPieces()
     var count = 0
     while true {
       var end = line_end(buf, at)
@@ -4722,13 +4888,15 @@ type Link {
         // Trailer lines, if any, then an empty line: read up to its end, so
         // nothing of this answer is left for the next one on the connection.
         buf = buf.slice(at, buf.len())
-        while not trailers_done(buf) {
+        while trailers_end(buf)? < 0 {
           if buf.len() > 64 * 1024 {
             return Invalid("the answer's trailer is larger than 64 KB")
           }
           buf = buf + self.must_have(job)?
         }
-        return Got(bx_list_join(parts, "".to_bytes()), true)
+
+        // More than the answer: the next request would take what follows for its own.
+        return Got(parts.whole(), trailers_end(buf)? == buf.len())
       }
       if size > job.max - count {
         return Invalid("the answer is more than the {job.max} bytes allowed (max_size)")
@@ -4745,7 +4913,7 @@ type Link {
         let n = if buf.len() - at < left { buf.len() - at } else { left }
         let piece = buf.slice(at, at + n)
         if job.to.keeps() {
-          parts.push(piece)
+          parts.add(piece)
         } else {
           job.hand(piece)?
         }
@@ -4784,6 +4952,32 @@ type Reading {
         _ -> {}
       }
     }
+  }
+}
+
+/*
+  The pieces of a body so far. Small ones are joined as they pair up: each takes some
+  memory of its own, and a server that sends a byte at a time would fill far more of it
+  than the body does. Those of 64 KB or more stay apart until the end.
+*/
+private type BodyPieces {
+  list: List[Bytes] = []
+
+  var fn add(self, piece: Bytes) {
+    self.list.push(piece)
+    while self.list.len() > 1 {
+      let last = self.list.len() - 1
+      let before = self.list[last - 1].len()
+      if before > self.list[last].len() or before >= 65_536 {
+        return
+      }
+      self.list[last - 1] = self.list[last - 1] + self.list[last]
+      let _ = self.list.pop()
+    }
+  }
+
+  fn whole(self) -> Bytes {
+    bx_list_join(self.list, "".to_bytes())
   }
 }
 
@@ -4923,11 +5117,15 @@ private fn final_code(data: Bytes) -> Int {
       return 0
     }
     let code = status_of_head(bx_http_text(bx_http_raw(data), at, at + end))
-    if code < 100 or code >= 200 or code == 101 {
+    if not is_interim(code) {
       return code
     }
     at += end + 4
   }
+}
+
+private fn is_interim(code: Int) -> Bool {
+  code >= 100 and code < 200 and code != 101
 }
 
 // How a request went out.
@@ -4974,13 +5172,14 @@ type Answer {
   it's malformed or larger than `max`.
 */
 
-// The trailer section is complete: an empty line alone (no trailers), or
-// trailer lines ending with an empty line.
-private fn trailers_done(buf: Bytes) -> Bool {
-  if buf.len() >= 2 and buf.byte(0) == 13 and buf.byte(1) == 10 {
-    return true
+// Where the trailer section ends: after an empty line alone (no trailers), or
+// trailer lines and an empty one. -1 when its end isn't there yet.
+private fn trailers_end(buf: Bytes) -> Int! {
+  let end = bx_http_trailer(bx_http_raw(buf), 0)
+  if end == -2 {
+    return Invalid("the lines after the answer's last chunk aren't header lines")
   }
-  (buf.find("\r\n\r\n".to_bytes()) ?? -1) >= 0
+  end
 }
 
 private fn hex_value(text: String) -> Int {
@@ -5007,7 +5206,18 @@ private fn status_of_head(head: String) -> Int {
     return 0
   }
   match head.find(" ") {
-    some(i) -> if head.len() >= i + 4 { digits(head.slice(i + 1, i + 4)) ?? 0 } else { 0 }
+    some(i) -> {
+      // Byte by byte: what a server sends there may be anything, half a letter too.
+      var code = 0
+      for at in i + 1..i + 4 {
+        let c = if at < head.len() { head.byte(at) - 48 } else { -1 }
+        if c < 0 or c > 9 {
+          return 0
+        }
+        code = code * 10 + c
+      }
+      code
+    }
     none -> 0
   }
 }

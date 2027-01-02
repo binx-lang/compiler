@@ -415,6 +415,7 @@ error: the table `order_lines` has no column `itm`
 - `private fn` in `extend #[Model]` is only for the mark's other functions.
 - The functions are checked for the types that have the mark. While you write a package, have a type with it in your tests.
 - `break` and `continue` can't leave a loop over `Self.fields`: it's written out once per field.
+- The name of that loop (`f`) can't be given to something else inside it, as in `parts.map(fn(f) => f.name)`: `f.name` is the field's. Take another name.
 
 ## Tags: `#[Tag(...)]`
 

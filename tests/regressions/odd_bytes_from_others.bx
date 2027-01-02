@@ -1,0 +1,82 @@
+// native
+// Bytes that aren't text, where a number or a name belongs: a server's first line, and the
+// first byte of a form with too many fields. Each stopped the process that read it, also with
+// a `catch`: "string slice would cut a character in half".
+import http
+import net
+import process
+import time
+import websocket
+
+fn odd_server(l: net.Listener, line: Bytes) {
+  while true {
+    match l.accept() {
+      some(c) -> {
+        let _ = c.read()
+        c.write_bytes(line + "\r\nContent-Length: 2\r\n\r\nhi".to_bytes())
+        c.close()
+      }
+      none -> return
+    }
+  }
+}
+
+fn ask(port: Int) {
+  match http.get("http://127.0.0.1:{port}/") {
+    ok(r) -> print("got {r.code}")
+    err(e) -> print("failed: {e.message}")
+  }
+  match websocket.connect("ws://127.0.0.1:{port}/") {
+    ok(_) -> print("a websocket")
+    err(_) -> print("no websocket")
+  }
+}
+
+fn bytes(before: String, odd: List[Byte], after: String) -> Bytes {
+  before.to_bytes() + odd.to_bytes() + after.to_bytes()
+}
+
+fn form(port: Int, first: List[Byte], fields: Int) -> ! {
+  let body = first.to_bytes() + ("x=1" + "&name=Ana".repeat(fields)).to_bytes()
+  let c = net.connect("127.0.0.1", port)?
+  c.write("POST / HTTP/1.1\r\nHost: a\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {body.len()}\r\n\r\n")
+  c.write_bytes(body)
+  let got = (c.read_within(5_000) ?? "(no answer)").split("\r\n")
+  print("{got[0]} {got[got.len() - 1]}")
+  c.close()
+}
+
+fn main() -> ! {
+  for line in [
+    bytes("HTTP/1.1 200 OK", [], ""),
+    bytes("HTTP/1.1 banana", [], ""),
+    bytes("HTTP/1.1 99", [0xC3, 0xA9], " nope"),
+    bytes("HTTP/1.1 2", [0xA8], "00 OK"),
+    bytes("HTTP/1.1 9", [0xC3, 0xA9], ""),
+    bytes("HTTP/1.1 20", [], ""),
+  ] {
+    let l = net.listen_on("127.0.0.1", 0)?
+    spawn odd_server(l, line)
+    match (spawn ask(l.port)).wait() {
+      Finished -> {}
+      Crashed(why) -> print("crashed: {why}")
+      Stopped(why) -> print("stopped: {why}")
+    }
+    l.close_listener()
+  }
+
+  let l = net.listen_on("127.0.0.1", 0)?
+  let port = l.port
+  let server = spawn http.serve_on(l, 0, names, http.Immediate, http.start_plain)
+  time.sleep(100)
+  let odd: List[List[Byte]] = [[0x80], [0xBF], [0xFF], []]
+  for first in odd {
+    form(port, first, 5)?
+    form(port, first, 1_000)?
+  }
+  server.stop()
+}
+
+fn names(r: http.Request) -> http.Response {
+  http.text("{r.form("name").text() ?? "missing"}, {r.form_names().len()} names")
+}

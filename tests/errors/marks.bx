@@ -580,3 +580,67 @@ type P {
 fn main() {
   print(P(1).d())
 }
+
+// case: `f` is the field of this loop, and is named again inside it
+#[Mark]
+type Model {
+}
+
+type Part {
+  name: String
+}
+
+extend #[Model] {
+  fn lines(parts: List[Part]) -> String {
+    var out: List[String] = []
+    for f in Self.fields {
+      out.push(f.name)
+      out.push(parts.map(fn(f) => f.name).join("+"))
+    }
+    out.join(" ")
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  print(Order.lines([Part("wheel")]))
+}
+
+// case: the field `id` of `Order` has no `#[Label]`
+#[Mark]
+type Label {
+  text: String = ""
+}
+
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn without_label(self) -> String {
+    var out = ""
+    for f in Self.fields {
+      if f.get(Label).text == "" {
+        out += f.name
+      }
+    }
+    out
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+
+  #[Label(text: "Total")]
+  cents: Int
+}
+
+fn main() {
+  print(Order(1, 525).without_label())
+}

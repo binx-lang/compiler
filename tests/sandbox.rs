@@ -352,9 +352,14 @@ fn a_sqlite_database_in_a_listed_folder_works() {
     project(
         &d,
         r#"{"write": ["data"]}"#,
-        r#"import sqlite
+        r#"import fs
+import sqlite
 
 fn main() -> ! {
+  // (Refused too, for a relative path: the C library reads the working directory.)
+  if not fs.real_path("data").ends_with("/data") {
+    print(fs.real_path("data"))
+  }
   let db = sqlite.open("data/shop.db")
   db.exec("create table if not exists orders (city text)", [])
   db.insert("insert into orders values (?)", ["Laval"])

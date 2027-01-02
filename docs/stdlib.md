@@ -124,7 +124,7 @@ fn main() {
 | `fs.open_raw(path) -> fs.File!` | `fs.open`, but a gzip file is read as it is on the disk, still packed |
 | `fs.create(path) -> fs.File!` | Creates a file to write, or empties an existing one |
 | `fs.open_append(path) -> fs.File!` | Opens a file to add to its end, creating it if needed |
-| `file.read_line() -> String?!` | The next line without its `\n` or `\r\n`; `none` at the end. Fails if the line isn't text (UTF-8); the next call gives the line after it |
+| `file.read_line() -> String?!` | The next line without its `\n` or `\r\n` (and the last one without a `\r` at its end); `none` at the end. Fails if the line isn't text (UTF-8); the next call gives the line after it |
 | `file.read_chunk(max) -> String?!` | Up to `max` bytes; `none` at the end. A letter is never cut in two: it comes whole, with the next chunk if needed. Fails if the bytes aren't text (UTF-8) |
 | `file.read_block(count) -> Bytes?!` | The next `count` bytes: exactly `count`, fewer only at the end of the file; `none` at the end. For files of fixed-size records |
 | `file.write_text(text) -> !` | Writes `text` (buffered) |
@@ -148,7 +148,7 @@ fn main() {
 | `fs.link_info(path) -> fs.Info!` | The same, but of a link it says what the link itself is |
 | `fs.list(path) -> List[String]!` | The names in a folder, sorted |
 | `fs.entries(path) -> List[fs.Entry]!` | The names in a folder, sorted, with the `kind` of each: `Entry(name, kind)`. Quicker than `is_dir` for each one |
-| `fs.copy(from, to) -> !` | Copies one file, as it is (a gzip file stays packed), replacing what `to` holds. A new file gets the same permissions; one that was there keeps its own |
+| `fs.copy(from, to) -> !` | Copies one file, as it is (a gzip file stays packed), replacing what `to` holds. A new file gets the same permissions, less what the system takes from every new file (`umask`; `fs.set_permissions` gives exactly what you say); one that was there keeps its own |
 | `fs.set_permissions(path, "755") -> !` | Who may read, write and run it, as `chmod` writes it. In a [sandbox](sandbox.md) on Linux it's refused |
 | `fs.set_changed(path, time.now()) -> !` | Changes when the file says it changed last. In a sandbox on Linux it's refused |
 | `fs.link(target, path) -> !` | Creates a symbolic link at `path` that leads to `target`. A `target` that doesn't start with `/` is looked for from the link's own folder |
@@ -158,7 +158,7 @@ fn main() {
 | `fs.rename(from, to) -> !` | Gives a file or folder another name, on the same disk. A file already at `to` is replaced in one step: write to another name, then rename, and nobody reads half a file |
 | `fs.sync(path) -> !` | The same as `file.sync()`, for a file by its name; for a folder, the names in it are [really on the disk](#safe-from-a-power-cut-sync) |
 | `fs.remove(path) -> !` | Removes a file or an empty folder |
-| `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched, also when another program puts a link in the way meanwhile. `/` is refused, and so is a path that ends with `.` or `..`: `uploads/{name}` with the name `..` would be the folder above. |
+| `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched, also when another program puts a link in the way meanwhile. `/` is refused, and so is a path that ends with `.` or `..`: `uploads/{name}` with the name `..` would be the folder above. What can't be removed stays, the rest goes, and the failure names it. |
 | `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for, made again if the system cleaned it away meanwhile (Linux and macOS remove what nobody used for some days). It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
 
 ### What a file is: `info`
@@ -408,7 +408,7 @@ trucks.onmessage = (e) => console.log(e.data);   // events without a name
 
 Every write returns `false` when it couldn't get through (the client has gone). `http.Event(data, name: "", id: "", retry: 0)` holds one event: `data` may have several lines (each becomes a `data:` line, as the standard wants); `name` is its type (none: `message`); `id` comes back in `Last-Event-ID` when the browser reconnects; `retry` tells the browser how many milliseconds to wait before reconnecting. A line break in `name` or `id` becomes a space, so text from outside can't add fields of its own. `event.encode()` gives the event as the stream carries it.
 
-How it travels: HTTP/1.1 chunks (`Transfer-Encoding: chunked`), each write one chunk. When `run` returns, the answer ends and the connection serves the client's next request (keep-alive). An HTTP/1.0 client can't read chunks: it gets the bytes as they are, and the end of the connection ends the answer. `alive()` turns false when the client closes the connection (a closed tab, a dropped network), over TLS too, and when the server begins a [graceful shutdown](#stopping-graceful-shutdown), so a stream that loops on `alive()` ends by itself and the server can stop. With status 204 or 304 only the head goes out, since no client reads a body after those, and `run` isn't called. Each stream holds its connection's process, which is cheap: thousands of open streams are fine.
+How it travels: HTTP/1.1 chunks (`Transfer-Encoding: chunked`), each write one chunk. Other processes may have the `Stream` too: each write goes out whole, one after another. One that is stopped in the middle of a write ends the connection, as nothing can come after half a chunk. When `run` returns, the answer ends and the connection serves the client's next request (keep-alive). An HTTP/1.0 client can't read chunks: it gets the bytes as they are, and the end of the connection ends the answer. `alive()` turns false when the client closes the connection (a closed tab, a dropped network), over TLS too, and when the server begins a [graceful shutdown](#stopping-graceful-shutdown), so a stream that loops on `alive()` ends by itself and the server can stop. With status 204 or 304 only the head goes out, since no client reads a body after those, and `run` isn't called. Each stream holds its connection's process, which is cheap: thousands of open streams are fine.
 
 ### Failures: the right status by itself
 
@@ -573,7 +573,7 @@ Pings, and the other side's goodbye, are handled while a process is in `receive(
 | `close()`, `close_with(code, why)` | Says goodbye, waits for the other side's, and closes. Codes: 1000 normal, 1001 going away, 1008 not allowed, 3000 to 4999 your own |
 | `ws.protocol` | The protocol agreed on, `""` for none |
 
-**Many people in one room.** A process holds the list of connections, and the visitors' processes send it what happens: [`examples/servers/chat.bx`](../examples/servers/chat.bx) is a whole chat room, page included. Any process may send on a connection, and messages never mix; only one may receive.
+**Many people in one room.** A process holds the list of connections, and the visitors' processes send it what happens: [`examples/servers/chat.bx`](../examples/servers/chat.bx) is a whole chat room, page included. Any process may send on a connection or close it, and messages never mix. One at a time may receive: a second one that asks meanwhile gets a `Conflict`.
 
 **What it takes care of:** pings and pongs, the closing handshake, messages that come in pieces, and checking that text is valid UTF-8. A connection that goes quiet gets a ping, so a phone that lost its network is noticed. BinX fails none of the 517 cases of [Autobahn](https://github.com/crossbario/autobahn-testsuite), the test suite other implementations use, as a server and as a client; it declines the ones that ask for a smaller compression window, as the standard allows.
 
@@ -594,6 +594,8 @@ Pings, and the other side's goodbye, are handled while a process is in `receive(
 
 **Other sites' pages are refused.** A browser sends your visitor's cookies with a WebSocket, whichever site the page is from, so any page could speak in their name. BinX answers 403 unless the page is yours or listed in `origins`.
 
+**Several processes may send on one connection.** They take turns, in the order they asked, and each one's messages arrive in its order. While somebody waits, one that sends without a pause lets them through.
+
 **When the server stops**, it doesn't wait for open WebSockets, which could last for days: they're cut, and a page should connect again.
 
 ### WebSocket settings
@@ -603,7 +605,7 @@ Pings, and the other side's goodbye, are handled while a process is in `receive(
 | Setting | Default | What it is |
 |---|---|---|
 | `max_message` | 1 MB | The largest message taken, in bytes, also once unpacked: a longer one ends the connection. One that is still coming in counts as an upload, and must keep moving: [why, and how to change it](server-limits.md#web-servers) |
-| `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. `0`: never |
+| `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. A ping that had to wait for messages to go out first isn't held against the other side. `0`: never |
 | `write_within` | 10,000 ms | How long the other side may take to accept a message, and to answer when the connection closes |
 | `behind` | 256 KB | In a room, how many bytes a slow listener may be behind before it's closed. `send_to_all` never waits for it: what it didn't take yet waits in order, and the others go on. Without a limit, a listener that reads nothing would fill your memory with messages it never takes. Raise it when one burst of your messages is larger than that and your listeners are on slow lines |
 | `compress` | `false` | Packs messages of 32 bytes and more, when the other side can too: less traffic, more work |
@@ -689,7 +691,7 @@ fn main() {
 
 The errors say what's wrong: only one of the certificate and key given, a file that can't be read, a key that doesn't belong to its certificate, or a handshake that took too long.
 
-**Which authorities "the system's" means.** On Linux, the distribution's bundle (`/etc/ssl/certs/...`). On macOS, the Keychain's trusted roots, the ones Safari uses. `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` (a folder of them) replace them on both.
+**Which authorities "the system's" means.** On Linux, the distribution's bundle (`/etc/ssl/certs/...`). On macOS, the Keychain's trusted roots, the ones Safari uses. `SSL_CERT_FILE` (a PEM file) or `SSL_CERT_DIR` (a folder of them) replace them on both. When what they name can't be read or has no certificate, connecting fails and says so: the system's authorities don't come back without your knowing.
 
 **The certificate is always checked**, and there is no way to turn that off. It must be for the name you connected to (or the IP address), unexpired, and signed by a trusted authority. When it isn't, the error says which:
 
@@ -1664,7 +1666,7 @@ print(sorter.wait()?.output())     // Gatineau, Laval, Québec
 | `r.write(text)`, `r.write_bytes(b)` | Writes to its input: `Unavailable` once it doesn't read any more (just after it ends, the system may still take one write, which is then lost) |
 | `r.close_input()` | It reads the end of its input (most programs then finish) |
 | `r.running()` | Whether it still runs |
-| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid`. If the process that waits is stopped or crashes, the program is stopped with it; `run` is the same |
+| `r.wait() -> Output!` | Closes its input, and waits for it to end. Only once: again is `Invalid`. If the process that waits is stopped or crashes, the program is stopped with it; `run` is the same, from the moment the program starts |
 | `r.stop()` | SIGTERM, then SIGKILL a second later; waits until it ended |
 | `r.id()` | Its process id, as the system knows it |
 
@@ -1805,7 +1807,7 @@ A `Table[K, V]` has Int or String keys and any values. Give it to a `spawn` or s
 | `t.has(key) -> Bool` | Is it there? |
 | `t.put(key, value)` | Writes it, over the one that's there. |
 | `t.put_for(key, value, ms)` | The same, gone after `ms`. With 0 it's gone already, and so is the one that was there. |
-| `t.put_with(key, value, life)` | The same, with a `shared.Life(ms: 60_000, idle: 5_000)`: gone after a minute, or when nobody has read it for 5 seconds. |
+| `t.put_with(key, value, life)` | The same, with a `shared.Life(ms: 60_000, idle: 5_000)`: gone after a minute, or when nobody has read or written it for 5 seconds. |
 | `t.add(key, value) -> Bool` | Writes it only if there's none. Of several processes that try at once, one gets `true`. |
 | `t.update(key, change) -> V?` | Writes what `change(value)` gives, and gives it. `change` gets `none` when there's no value, and takes the entry out by giving `none`. No other process's change is lost: `change` may be asked again. The entry then has no end. |
 | `t.pull(key) -> V?` | Takes it out, and gives it. Only one process gets it. |
@@ -1868,7 +1870,7 @@ fn main() {
 | `t.look(key) -> Found[V]?` | As `find`, without counting as a read. |
 | `t.version_of(key) -> Int` | The version, `0` when there's no entry. It copies nothing. |
 | `t.write(key, value, life, was) -> Int` | Writes only over the version `was` (`0`: only if there's none; `-1`: over anything). Gives the new version, or `0` when it wrote nothing. |
-| `t.swap(key, value, was) -> Int` | The same over an entry of version `was`, which then ends when it would have ended. |
+| `t.swap(key, value, was) -> Int` | The same over an entry of version `was`, which then ends when it would have ended. An `idle` time begins again, as with every write. |
 | `t.touch(key, life) -> Bool` | Gives an entry other ends, from now on. The value and the version stay. |
 | `t.expires_in(key) -> Int?` | The milliseconds it has left: `-1` without an end, `none` when it isn't there. |
 | `t.take(key, was) -> V?` | Takes out the version `was`, and gives it. Unlike the other functions, it also finds an entry that has ended and isn't freed yet. |

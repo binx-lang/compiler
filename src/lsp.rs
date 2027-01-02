@@ -246,17 +246,26 @@ impl Server {
         self.fresh.clear();
         let mut all: Vec<String> = self.docs.keys().cloned().collect();
         all.sort();
+        let mut told = HashSet::new();
         for u in all {
-            self.check(&u);
+            told.extend(self.check(&u));
         }
         // A program that no open file is in any more.
         let old: Vec<String> = self.published.keys().cloned().collect();
         for entry in old {
             if !self.fresh.contains(&entry) {
                 let files = self.published.remove(&entry).unwrap_or_default();
-                files.keys().for_each(|f| self.show(f));
+                told.extend(files.into_keys());
             }
         }
+        self.show_all(told);
+    }
+
+    /// Each file once, when everything is known.
+    fn show_all(&mut self, files: HashSet<String>) {
+        let mut files: Vec<String> = files.into_iter().collect();
+        files.sort();
+        files.iter().for_each(|f| self.show(f));
     }
 
     /// Sends the editor all that its programs say of a file.
@@ -366,31 +375,59 @@ impl Server {
         (entry, edits)
     }
 
-    /// Checks the program `uri` is part of, and shows its errors.
+    /// Checks the program `uri` is part of. Gives the files it says something new about.
     #[allow(clippy::result_large_err)]
-    fn check(&mut self, uri: &str) {
+    fn check(&mut self, uri: &str) -> HashSet<String> {
         let file = uri_to_path(uri);
         let is_test = file.to_string_lossy().ends_with("_test.bx");
         let mut path = self.entry_for(&file);
         let mut edits = self.edits();
-        if is_test || path == file {
+        let by_itself = is_test || path == file;
+        if by_itself {
             (path, edits) = self.alone(&file);
         }
-        let text = self
-            .docs
-            .get(&path_to_uri(&path))
-            .cloned()
-            .unwrap_or_default();
         let load = |path: &Path, edits: &HashMap<PathBuf, String>| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| try_load(path, edits)))
         };
+        // A file checked by itself counts under its own name: its program may be one that several
+        // files of the folder have alike.
+        let mut entry = path_to_uri(if by_itself { &file } else { &path });
         let mut result = load(&path, &edits);
         // The project's program doesn't use this file (yet).
         let has_it = |l: &Loaded| l.sm.files.iter().any(|f| Path::new(&f.path) == file);
         if path != file && matches!(&result, Ok(Ok(l)) if !has_it(l)) {
             (path, edits) = self.alone(&file);
             result = load(&path, &edits);
+            entry = path_to_uri(&file);
         }
+        // Neither does a program with an error of its own, as far as it was read.
+        let without = match &result {
+            Ok(Err(LoadError::Diag(sm, _) | LoadError::Reserved(sm, ..))) => {
+                !sm.files.iter().any(|f| Path::new(&f.path) == file)
+            }
+            _ => false,
+        };
+        let mut touched = HashSet::new();
+        if without && !by_itself {
+            let (own, edits) = self.alone(&file);
+            let result = load(&own, &edits);
+            touched = self.publish(uri, &own, path_to_uri(&file), result);
+        }
+        touched.extend(self.publish(uri, &path, entry, result));
+        touched
+    }
+
+    /// Keeps what the program `path` says of its files, as `entry`'s. Gives the files it says
+    /// something new about.
+    fn publish(
+        &mut self,
+        uri: &str,
+        path: &Path,
+        entry: String,
+        result: std::thread::Result<Result<Loaded, LoadError>>,
+    ) -> HashSet<String> {
+        let text = self.docs.get(&path_to_uri(path)).cloned();
+        let text = text.unwrap_or_default();
         // (file uri → diagnostics)
         let mut by_file: HashMap<String, Vec<J>> = HashMap::new();
         // kind: 0 an error, 1 an unused name, 2 a warning.
@@ -473,16 +510,11 @@ impl Server {
         }
         let mut touched: HashSet<String> = by_file.keys().cloned().collect();
         touched.insert(uri.to_string());
-        let entry = path_to_uri(&path);
         self.fresh.insert(entry.clone());
         if let Some(before) = self.published.insert(entry, by_file) {
             touched.extend(before.into_keys());
         }
-        let mut touched: Vec<String> = touched.into_iter().collect();
-        touched.sort();
-        for file in touched {
-            self.show(&file);
-        }
+        touched
     }
 
     /// The last analysis of `uri` that compiled, and the source-map offset
@@ -559,7 +591,8 @@ impl Server {
                     d.get("text").and_then(J::str),
                 ) {
                     self.docs.insert(uri.to_string(), text.to_string());
-                    self.check(uri);
+                    // (Others import it: what the editor has may not be what's saved.)
+                    self.check_all();
                 }
             }
             "textDocument/didChange" => {
@@ -588,7 +621,8 @@ impl Server {
                     .and_then(|d| d.get("uri"))
                     .and_then(J::str)
                 {
-                    self.check(uri);
+                    let told = self.check(uri);
+                    self.show_all(told);
                 }
             }
             "textDocument/didClose" => {

@@ -1,0 +1,4 @@
+a loop to 1000: kept 10
+a loop to 1000000: kept 10
+a loop to 100000000: kept 10
+the one that holds too much is stopped

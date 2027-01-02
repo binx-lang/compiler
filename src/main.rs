@@ -54,6 +54,7 @@ mod memory;
 mod moves;
 mod native;
 mod new;
+mod nulls;
 mod official;
 mod outline;
 mod owntext;
@@ -263,6 +264,8 @@ packages (binx.json and binx.lock, in your project's folder):
   binx init [name]                                            start a project: create binx.json
   binx add [--exact] <repository>[@version] [--as name]       add a package, e.g.
                                                               binx add github.com/acme/money
+  binx install                                                get what binx.json lists: after changing
+                                                              it by hand, or on a new computer
   binx allow [name...]                                        let packages use what they need (the
                                                               network, files...), in binx.json
   binx remove <name>                                          remove a package
@@ -680,6 +683,10 @@ struct Loaded {
     no_c: bool,
     /// binx.json's `"permissions"`: what each package may reach.
     allowed: Option<HashMap<String, Vec<String>>>,
+    /// Names there that were given to another package: name -> that one's address.
+    anothers: HashMap<String, String>,
+    /// The same of `"allow_unchecked"`.
+    unchecked_anothers: HashMap<String, String>,
     /// binx.json's `"processes": {"channels": "sized"}`.
     sized_channels: bool,
     /// What stops it from being a critical program, when binx.json asks for
@@ -730,7 +737,12 @@ fn enforce_rules(l: &Loaded) {
                     .collect::<Vec<_>>()
                     .join(", ")
             });
-            let help = if allowed.contains_key(owner) {
+            let help = if let Some(first) = l.anothers.get(owner) {
+                format!(
+                    "the {owner} in binx.json's \"permissions\" is another package, {first}: run `binx allow {owner}` if this one should reach {} too",
+                    permissions::meaning(u.kind)
+                )
+            } else if allowed.contains_key(owner) {
                 format!(
                     "if {owner} should reach {}, run `binx allow {owner}`, or add it in binx.json: \"permissions\": {{\"{owner}\": [{}{}\"{}\"]}}",
                     permissions::meaning(u.kind),
@@ -1159,6 +1171,12 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -
     }
     for (span, pkg) in &l.ignored {
         let (file, line) = l.sm.file_line(span.start);
+        if let Some(first) = l.unchecked_anothers.get(pkg) {
+            lines.push(format!(
+                "  @unchecked in package `{pkg}` ignored ({file}:{line}): the {pkg} in binx.json's \"allow_unchecked\" is another package, {first}; to allow this one too, add its address there (`binx install` shows it)"
+            ));
+            continue;
+        }
         lines.push(format!(
             "  @unchecked in package `{pkg}` ignored ({file}:{line}): to allow it, add \"build\": {{\"allow_unchecked\": [\"{pkg}\"]}} to binx.json"
         ));
@@ -1642,6 +1660,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         only_generic: false,
         named: HashMap::new(),
         named_unused: Vec::new(),
+        left_out: Vec::new(),
         open_privates: HashSet::new(),
         mark_fns: Vec::new(),
         implements: Vec::new(),
@@ -1773,13 +1792,16 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         // dependency can't quietly turn off your program's checks.
         if let (Some(i), Some(p)) = (ctx, &project) {
             let pkg = &p.pkgs[i].name;
-            for a in module.funcs.iter().filter_map(|f| f.attr("trusted")) {
+            // (The functions it gives with a mark of its own count like the others.)
+            let its = || {
+                let of_marks = module.mark_fns.iter().flat_map(|m| &m.funcs);
+                module.funcs.iter().chain(of_marks)
+            };
+            for a in its().filter_map(|f| f.attr("trusted")) {
                 vouched.push((a.span, pkg.clone()));
             }
             their_hints.extend(
-                module
-                    .funcs
-                    .iter()
+                its()
                     .flat_map(|f| {
                         f.attrs
                             .iter()
@@ -1788,7 +1810,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                     .map(|a| a.span),
             );
             if !p.allow_unchecked.contains(pkg) {
-                for f in &mut module.funcs {
+                let of_marks = module.mark_fns.iter_mut().flat_map(|m| &mut m.funcs);
+                for f in module.funcs.iter_mut().chain(of_marks) {
                     if let Some(a) = f.attr("unchecked") {
                         ignored.push((a.span, pkg.clone()));
                         f.attrs.retain(|a| a.name != "unchecked");
@@ -1893,7 +1916,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 }
                 Some((
                     p.name.clone(),
-                    p.dir.join(format!("{}.bx", p.name)),
+                    p.dir.join(format!("{}.bx", p.entry)),
                     Some(j),
                 ))
             } else {
@@ -1907,8 +1930,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 let global = match (known, ctx) {
                     (Some(known), _) => known,
                     (None, Some(i)) => {
-                        let pname = &project.as_ref().expect("in a package").pkgs[i].name;
-                        if own == *pname {
+                        let p = &project.as_ref().expect("in a package").pkgs[i];
+                        let pname = &p.name;
+                        if own == p.entry {
                             pname.clone()
                         } else {
                             format!("{pname}${own}")
@@ -1930,13 +1954,15 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                                     .help(format!("to use it yourself, add it to binx.json's \"dependencies\" as the other package has it: `binx add` and its address (it is in {})", p.dir.display())),
                                 ));
                             }
-                            return Err(LoadError::Diag(sm, diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
-                                    .help(format!("rename {imp}.bx, or add the package to binx.json to use it (it is in {})", p.dir.display()))),
-                            );
                         }
-                        // src/order.bx and order.bx in one program.
+                        // src/order.bx and order.bx in one program, or a file of yours
+                        // that's called like a package which another package needs.
+                        let of_package = |n: &str| {
+                            let all = project.iter().flat_map(|p| &p.pkgs);
+                            all.into_iter().any(|p| p.name == n)
+                        };
                         let mut name = own;
-                        while files.values().any(|t| *t == name) {
+                        while of_package(&name) || files.values().any(|t| *t == name) {
                             name = format!("top{}{name}", imports::IN_FOLDER);
                         }
                         name
@@ -2237,6 +2263,14 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         no_c: project.as_ref().is_some_and(|p| p.c.forbidden),
         natives,
         allowed: project.as_ref().and_then(|p| p.permissions.clone()),
+        unchecked_anothers: project
+            .as_ref()
+            .map(|p| p.unchecked_anothers.clone())
+            .unwrap_or_default(),
+        anothers: project
+            .as_ref()
+            .map(|p| p.anothers.clone())
+            .unwrap_or_default(),
         sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
         sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
         hosts: project.as_ref().and_then(|p| p.hosts.clone()),
@@ -2643,7 +2677,9 @@ fn check_fix(path: &Path, yes: bool) {
     // What's left is what this command can't do: it doesn't say it can.
     for u in &mut left.unused {
         if let Some(h) = &mut u.diag.help {
-            *h = h.replace(" (`binx check --fix` can do this)", "");
+            *h = h
+                .replace(" (`binx check --fix` can do this)", "")
+                .replace(" (`binx check --fix` removes it)", "");
         }
         u.fix = check::Fix::Manual;
     }
@@ -3525,6 +3561,7 @@ fn sqlite_objects(scratch: &Path) -> Vec<PathBuf> {
         "-DSQLITE_ENABLE_FTS5",
         "-DSQLITE_ENABLE_RTREE",
         "-DSQLITE_ENABLE_MATH_FUNCTIONS",
+        "-DSQLITE_ENABLE_PREUPDATE_HOOK",
         "-DSQLITE_USE_URI=1",
         "-w", // SQLite's code, not ours: its warnings aren't ours to fix
     ]);
@@ -4194,12 +4231,13 @@ fn work() {
                 fail(e)
             }
         }
-        "init" | "add" | "allow" | "remove" | "update" => {
+        "init" | "add" | "allow" | "install" | "remove" | "update" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {
                 "init" => pkg::init(rest),
                 "add" => pkg::add(rest),
                 "allow" => pkg::allow(rest),
+                "install" => pkg::install(rest),
                 "remove" => pkg::remove(rest),
                 _ => pkg::update(rest),
             };

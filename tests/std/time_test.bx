@@ -17,6 +17,44 @@ fn test_a_fixed_offset_has_no_name() {
   assert_eq(t.with_offset(-18_000).is_dst(), false)
 }
 
+// A later moment had its days and months counted in the other time's zone.
+fn test_from_now_in_its_own_zone() -> ! {
+  let z = time.zone("America/Montreal")?
+
+  // Noon on Saturday and on Sunday, with the clocks an hour ahead in between.
+  let saturday = z.date_time_in(2026, 3, 7, 12, 0, 0)
+  let sunday = z.date_time_in(2026, 3, 8, 12, 0, 0)
+  assert_eq(sunday.relative_to(saturday), "1 day from now")
+  assert_eq(sunday.relative_to(saturday.utc()), "1 day from now")
+  assert_eq(saturday.relative_to(sunday.utc()), "1 day ago")
+  assert_eq(sunday.utc().relative_to(saturday), "23 hours from now")
+  let january = z.date_time_in(2026, 1, 31, 22, 0, 0)
+  assert_eq(z.date_time_in(2026, 2, 28, 22, 0, 0).relative_to(january.utc()), "4 weeks from now")
+  assert_eq(z.date_time_in(2026, 3, 31, 22, 0, 0).relative_to(january.utc()), "2 months from now")
+}
+
+private fn cut(zone: String, utc: String, minutes: Int) -> String! {
+  time.parse(utc)?.in_zone(time.zone(zone)?).truncate(time.minutes(minutes)).iso()
+}
+
+// Where the clocks go back by half an hour, or not at a full hour, the second time of an
+// hour was cut to the first one's beginning, 75 minutes before.
+fn test_the_second_time_of_an_hour_stays_in_it() -> ! {
+  // From 2:00 to 1:30.
+  assert_eq(cut("Australia/Lord_Howe", "2024-04-06T14:45:00Z", 60)?, "2024-04-07T01:00:00+11:00")
+  assert_eq(cut("Australia/Lord_Howe", "2024-04-06T15:15:00Z", 60)?, "2024-04-07T01:30:00+10:30")
+  assert_eq(cut("Australia/Lord_Howe", "2024-04-06T15:00:00Z", 60)?, "2024-04-07T01:30:00+10:30")
+  assert_eq(cut("Australia/Lord_Howe", "2024-04-06T15:15:00Z", 30)?, "2024-04-07T01:30:00+10:30")
+  assert_eq(cut("Australia/Lord_Howe", "2024-04-06T15:45:00Z", 60)?, "2024-04-07T02:00:00+10:30")
+  assert_eq(cut("Australia/Lord_Howe", "2024-04-06T15:15:00Z", 360)?, "2024-04-07T00:00:00+11:00")
+
+  // From 0:01 to 23:01.
+  assert_eq(cut("America/St_Johns", "2006-10-29T01:35:00Z", 15)?, "2006-10-28T23:00:00-02:30")
+  assert_eq(cut("America/St_Johns", "2006-10-29T02:35:00Z", 15)?, "2006-10-28T23:01:00-03:30")
+  assert_eq(cut("America/Montreal", "2026-11-01T05:05:00Z", 60)?, "2026-11-01T01:00:00-04:00")
+  assert_eq(cut("America/Montreal", "2026-11-01T06:05:00Z", 60)?, "2026-11-01T01:00:00-05:00")
+}
+
 fn test_neighbours() {
   let t = day("2026-02-28T10:30:00Z")
   assert_eq(t.next_day().format("YYYY-MM-DD HH:mm"), "2026-03-01 10:30")

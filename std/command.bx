@@ -26,17 +26,21 @@ import fs
 import process
 import time
 
-extern fn bx_cmd_start(program: String, args: List[String], vars: List[String], inherit: Int, dir: String) -> List[Int]
+extern fn bx_cmd_ticket() -> Int
+extern fn bx_cmd_start(ticket: Int, program: String, args: List[String], vars: List[String], inherit: Int, dir: String) -> List[Int]
 extern fn bx_cmd_write(id: Int, data: Bytes, off: Int) -> Int
 extern fn bx_cmd_close_input(id: Int)
 extern fn bx_cmd_read(id: Int, fd: Int) -> Bytes?
-extern fn bx_cmd_enough(id: Int, fd: Int)
-extern fn bx_cmd_close_output(fd: Int)
+extern fn bx_cmd_take_output(id: Int, fd: Int) -> Bool
+extern fn bx_cmd_enough(id: Int) -> Bool
+extern fn bx_cmd_close_output(id: Int, fd: Int)
 extern fn bx_cmd_alone(id: Int) -> Bool
 extern fn bx_proc_chan(p: Process) -> Channel[String]
 extern fn bx_cmd_status(id: Int) -> Int
 extern fn bx_cmd_pid(id: Int) -> Int
-extern fn bx_cmd_claim(id: Int) -> Bool
+extern fn bx_cmd_claim(id: Int, ticket: Int) -> Bool
+extern fn bx_cmd_given(id: Int)
+extern fn bx_cmd_lost(id: Int, ticket: Int) -> Bool
 extern fn bx_cmd_signal(id: Int, sig: Int)
 extern fn bx_cmd_release(id: Int)
 extern fn bx_cmd_reason(err: Int) -> String
@@ -150,13 +154,34 @@ type Command {
     stopped).
   */
   fn run(self) -> Output! {
-    let r = self.start()?
+    self.can_start()?
+    let ticket = bx_cmd_ticket()
+    let done = watched(ticket, ticket)
+    let output: Output! = self.to_the_end(ticket)
+    done.close()
+    output
+  }
+
+  private fn to_the_end(self, ticket: Int) -> Output! {
+    var r = self.begin(ticket)?
+    r.ticket = ticket
     r.wait()
   }
 
   // Starts it, and gives it back while it runs: write to it, wait for it,
   // or stop it. The input given with `input` is written first.
   fn start(self) -> Running! {
+    self.can_start()?
+    let ticket = bx_cmd_ticket()
+    let done = watched(ticket, ticket)
+    let r: Running! = self.begin(ticket)
+    bx_cmd_given(ticket)
+    done.close()
+    r
+  }
+
+  // What can be said before anything is started.
+  private fn can_start(self) -> ! {
     if self.program == "" {
       return Invalid("command: no program to run")
     }
@@ -167,8 +192,12 @@ type Command {
     if self.folder != "" and not fs.is_dir(self.folder) {
       return NotFound("command: there is no folder \"{self.folder}\" to run {self.program} in", {"folder": self.folder})
     }
+  }
 
-    let started = bx_cmd_start(self.program, self.arguments, self.vars, if self.inherit { 1 } else { 0 }, self.folder)
+  // Starts it, with the number `ticket`. This process may be stopped after any of these
+  // lines: `goes_with` watches over them.
+  private fn begin(self, ticket: Int) -> Running! {
+    let started = bx_cmd_start(ticket, self.program, self.arguments, self.vars, if self.inherit { 1 } else { 0 }, self.folder)
     if started.len() == 1 {
       return start_failure(self.program, -started[0])
     }
@@ -180,7 +209,7 @@ type Command {
     let from_out = spawn collect(self.program, self.most, started[0], started[1], "output", outs)
     let from_errs = spawn collect(self.program, self.most, started[0], started[2], "errors", errs)
 
-    let r = Running(self.program, started[0], outs, errs, from_out, from_errs, self.limit, time.now_ms(), self.stdin.len() > 0, started[1], started[2])
+    let r = Running(self.program, started[0], outs, errs, from_out, from_errs, self.limit, time.now_ms(), self.stdin.len() > 0)
     if self.stdin.len() > 0 {
       // By a process of its own: a program that doesn't read it all can't
       // hold this one past its time limit.
@@ -244,9 +273,8 @@ type Running {
   started: Int
   // Its input was given with `input`: `feed` writes it, then closes it.
   fed: Bool
-  // Its outputs' files.
-  private out_fd: Int
-  private err_fd: Int
+  // The ticket it's watched with already (`run`), or 0.
+  private ticket: Int = 0
 
   // Its process id, as the system knows it (-1 once it was waited for).
   fn id(self) -> Int {
@@ -289,11 +317,15 @@ type Running {
   // It doesn't wait for another program that this one left behind, nor
   // keep what that one writes later: give it outputs of its own (a file).
   fn wait(self) -> Output! {
-    if not bx_cmd_claim(self.cid) {
+    if self.ticket > 0 and bx_cmd_claim(self.cid, self.ticket) {
+      return self.finish()
+    }
+    let ticket = bx_cmd_ticket()
+    let done = watched(self.cid, ticket)
+    if not bx_cmd_claim(self.cid, ticket) {
+      done.close()
       return Invalid("command: {self.program} was already waited for")
     }
-    let done: Channel[Bool] = channel()
-    spawn goes_with(self, process.current(), done)
     let output: Output! = self.finish()
     done.close()
     output
@@ -325,26 +357,7 @@ type Running {
   // Stops it: asks it to (SIGTERM), then after a second makes it (SIGKILL),
   // and waits until it ended. Nothing once it ended.
   fn stop(self) {
-    self.close_input()
-    bx_cmd_signal(self.cid, 15)
-    let asked = time.now_ms()
-    while bx_cmd_status(self.cid) == -1 {
-      if time.now_ms() - asked > 1_000 {
-        bx_cmd_signal(self.cid, 9)
-      }
-      time.sleep(5)
-    }
-
-    // Another program that it left behind may hold its outputs: nobody reads on for that
-    // one. (Said again until they heard it: they may have looked just before.)
-    for _ in 0..50 {
-      if self.from_out.ended() and self.from_errs.ended() {
-        return
-      }
-      bx_cmd_enough(self.cid, self.out_fd)
-      bx_cmd_enough(self.cid, self.err_fd)
-      time.sleep(1)
-    }
+    stop_program(self.cid)
   }
 
   // All one of its outputs, within the time left.
@@ -364,8 +377,7 @@ type Running {
         if over_at == 0 {
           over_at = time.now_ms()
         } else if time.now_ms() - over_at >= LEFT_BEHIND {
-          bx_cmd_enough(self.cid, self.out_fd)
-          bx_cmd_enough(self.cid, self.err_fd)
+          let _ = bx_cmd_enough(self.cid)
         }
       } else if self.limit > 0 and left <= 0 {
         return Unavailable(self.too_long(), {"program": self.program, "timeout": "yes"})
@@ -407,13 +419,42 @@ type Running {
   }
 }
 
-// Stops `r` when `who`, which waits for it, is stopped or crashes before `done`.
-private fn goes_with(r: Running, who: Process, done: Channel[Bool]) {
+private fn stop_program(cid: Int) {
+  bx_cmd_close_input(cid)
+  bx_cmd_signal(cid, 15)
+  let asked = time.now_ms()
+  while bx_cmd_status(cid) == -1 {
+    if time.now_ms() - asked > 1_000 {
+      bx_cmd_signal(cid, 9)
+    }
+    time.sleep(5)
+  }
+
+  // Another program that it left behind may hold its outputs: nobody reads on for that
+  // one. (Said again until they heard it: they may have looked just before.)
+  for _ in 0..50 {
+    if bx_cmd_enough(cid) {
+      return
+    }
+    time.sleep(1)
+  }
+}
+
+// From now on the program `cid`, which may not have started yet, is stopped when this
+// process is stopped or crashes while it starts it or waits for it with `ticket`. Until
+// the channel that this gives is closed.
+private fn watched(cid: Int, ticket: Int) -> Channel[Bool] {
+  let done: Channel[Bool] = channel()
+  spawn goes_with(cid, ticket, process.current(), done)
+  done
+}
+
+private fn goes_with(cid: Int, ticket: Int, who: Process, done: Channel[Bool]) {
   select {
     done.receive() -> {}
-    bx_proc_chan(who).receive() -> {
-      r.stop()
-      bx_cmd_release(r.cid)
+    bx_proc_chan(who).receive() -> if bx_cmd_lost(cid, ticket) {
+      stop_program(cid)
+      bx_cmd_release(cid)
     }
   }
 }
@@ -441,13 +482,17 @@ private fn write_all(cid: Int, data: Bytes) -> Int {
 // Reads one of its outputs to the end, and sends all of it. Past the limit it kills the
 // program, and sends that instead.
 fn collect(program: String, most: Int, cid: Int, fd: Int, name: String, to: Channel[Bytes!]) {
+  if not bx_cmd_take_output(cid, fd) {
+    to.send("".to_bytes())  // it was stopped, and its outputs are closed
+    return
+  }
   var all: List[Byte] = []
   var reading = true
   while reading {
     match bx_cmd_read(cid, fd) {
       some(chunk) -> if all.len() + chunk.len() > most {
         bx_cmd_signal(cid, 9)
-        bx_cmd_close_output(fd)
+        bx_cmd_close_output(cid, fd)
         let lost: Bytes! = Failed("command: {program} wrote more than {most} bytes ({name}), and was stopped: output_limit allows more", {"program": program, "limit": "{most}"})
         to.send(lost)
         return
@@ -461,7 +506,7 @@ fn collect(program: String, most: Int, cid: Int, fd: Int, name: String, to: Chan
       }
     }
   }
-  bx_cmd_close_output(fd)
+  bx_cmd_close_output(cid, fd)
   to.send(all.to_bytes())
 
   // It's about to end. If nobody waits for it, this asks how it ended, so that

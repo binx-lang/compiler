@@ -1,0 +1,117 @@
+// native
+// A streamed answer that other processes write on too: each part goes out whole, one that
+// is stopped in the middle of a part ends the connection, and once the answer is over they
+// write nothing. Their bytes went into the connection's next answer, which behind a proxy
+// is another visitor's.
+import http
+import net
+import process
+import shared
+import time
+
+let PART = 300_000
+
+fn late(s: http.Stream, said: shared.Number) {
+  time.sleep(200)
+  if s.alive() or s.data("Ana's balance is 1,200 $") {
+    said.add(1)
+  }
+}
+
+fn letters(s: http.Stream, letter: String) {
+  for _ in 0..10 {
+    s.write(letter.repeat(PART))
+  }
+}
+
+fn big(s: http.Stream) {
+  s.write("x".repeat(20_000_000))
+}
+
+fn routes(said: shared.Number) -> http.Routes {
+  http.routes().get("/over", fn(_) => http.events(fn(s: http.Stream) {
+    s.data("hello Ana")
+    spawn late(s, said)
+  })).get("/two", fn(_) => http.stream("text/plain", fn(s: http.Stream) {
+    let a = spawn letters(s, "a")
+    let b = spawn letters(s, "b")
+    let _ = a.wait()
+    let _ = b.wait()
+  })).get("/stopped", fn(_) => http.stream("text/plain", fn(s: http.Stream) {
+    let p = spawn big(s)
+    time.sleep(200)
+    p.stop()
+    let _ = p.wait()
+    if s.alive() or s.write("the end") {
+      said.add(1)
+    }
+  })).get("/next", fn(_) {
+    time.sleep(400)
+    http.text("the page of Bruno")
+  })
+}
+
+// All that comes, until nothing does for two seconds or the server closes.
+fn all(c: net.Conn, until: String) -> String {
+  var got: List[String] = []
+  while true {
+    match c.read_within(2_000) {
+      some(text) -> {
+        got.push(text)
+        if until != "" and text.ends_with(until) {
+          break
+        }
+      }
+      none -> break
+    }
+  }
+  got.join("")
+}
+
+fn ask(c: net.Conn, path: String) {
+  let _ = c.write("GET {path} HTTP/1.1\r\nHost: a\r\n\r\n")
+}
+
+fn main() -> ! {
+  let said = shared.number(0)
+  let free = net.listen_on("127.0.0.1", 0)
+  let port = free.port
+  free.close_listener()
+  let server = spawn serve(port, said)
+  time.sleep(300)
+
+  let c = net.connect("127.0.0.1", port)
+  ask(c, "/over")
+  print(all(c, "\r\n0\r\n\r\n").contains("hello Ana"))
+  ask(c, "/next")
+  let next = all(c, "Bruno")
+  print("{next.starts_with("HTTP/1.1 200")} {next.contains("Ana")} {said.get()}")
+
+  // Slower than the two that write: they have to wait in the middle of their parts.
+  let two = http.request().timeout(30_000).get("http://127.0.0.1:{port}/two")
+  var turns = 0
+  var at = 0
+  while at < two.body.len() {
+    let part = two.body.slice(at, at + PART)
+    if part == "a".repeat(PART) or part == "b".repeat(PART) {
+      turns += 1
+    }
+    at += PART
+  }
+  print("{two.body.len()} bytes, {turns} parts are whole")
+
+  let d = net.connect("127.0.0.1", port)
+  ask(d, "/stopped")
+  time.sleep(600)
+  ask(d, "/next")
+  let cut = all(d, "")
+  print("{cut.len() < 20_000_000} {cut.contains("the end")} {cut.contains("Bruno")} {said.get()}")
+  server.stop()
+}
+
+fn serve(port: Int, said: shared.Number) {
+  let app = routes(said)
+  http.serve_at("127.0.0.1", port, fn(req) => app.answer(req), http.Immediate) catch e {
+    print("serve: {e.message}")
+  }
+}

@@ -175,10 +175,343 @@ fn test_a_second_connection_that_cant_open() -> ! {
   let answers: Channel[String] = channel()
   spawn hold(db, holds, leave)
   holds.receive()
-  // The first connection has its file open; a new one finds no file to open.
+  // The first connection has its file open; a new one finds no file to open. That isn't
+  // NotFound, which whoever asks for one row takes for "there's no such row".
   fs.rename("{dir}/in", "{dir}/moved")
   spawn ask(db, answers)
-  assert_eq(answers.receive(), "NotFound")
+  assert_eq(answers.receive(), "Unavailable")
   leave.send(true)
+  db.close()
+}
+
+// ---------------------------------------------------------------- rows that are half read
+
+type Who {
+  who: String
+}
+
+// Rows without end, each of them slow to make.
+private fn endless(db: sqlite.Conn) {
+  let _ = db.query("""
+    with recursive n(i) as (select 1 union all select i + 1 from n)
+    select i, (with recursive c(x) as (select i union all select x + 1 from c where x < i + 100) select count(*) from c) from n
+    """, []) catch _ { [] }
+}
+
+// Why `work` failed on a connection where another process reads for ever.
+private fn beside_a_reader(path: String, work: fn(sqlite.Conn) -> Int!) -> Error! {
+  let db = sqlite.open(path)
+  db.run("create table if not exists t (n integer)")
+  let reader = spawn endless(db)
+  time.sleep(100)
+  let got: Int! = work(db)
+  reader.stop()
+  let _ = reader.wait()
+  match got {
+    ok(n) -> Failed("it gave {n}")
+    err(e) -> e
+  }
+}
+
+fn test_who_waits_for_a_reader_is_told() -> ! {
+  let waited = beside_a_reader(":memory:?busy_timeout=50", fn(db) => db.exec("insert into t values (1)", []))
+  assert(waited.message.starts_with("sqlite: other processes were reading many rows on this connection, and its turn didn't come in 50 ms"), waited.message)
+  assert_eq(waited.fields["timeout"], none)
+  let late = beside_a_reader(":memory:", fn(db) => db.with_timeout(50).run("insert into t values (1)"))
+  assert_eq(late.message, "sqlite: the statement took longer than 50 ms, waiting for the rows that another process reads on this connection")
+  assert_eq(late.fields["timeout"], "yes")
+  let path = "{fs.temp_dir()}/copy.db"
+  let copy = beside_a_reader(":memory:?busy_timeout=50", fn(db) -> Int! {
+    db.backup_to(path)
+    0
+  })
+  assert(copy.message.contains("were reading many rows"), copy.message)
+}
+
+// Reads for ever with somebody's transaction.
+private fn help(tx: sqlite.Conn, started: Channel[Process]) {
+  started.send(process.current())
+  started.send(process.current())
+  endless(tx)
+}
+
+// A transaction that failed stayed open when somebody who helped with it read for longer
+// than the rollback waits: what was saved after it went with it.
+fn test_a_failed_transaction_never_stays_open() -> ! {
+  let path = "{fs.temp_dir()}/left.db"
+  let db = sqlite.open("{path}?busy_timeout=50")
+  db.run("create table log (who text)")
+  let started: Channel[Process] = channel()
+  let out: ! = db.transaction(fn(tx) -> ! {
+    tx.exec("insert into log values ('inside')", [])
+    spawn help(tx, started)
+    let _ = started.receive()
+    time.sleep(50)
+    return Invalid("the work failed")
+  })
+  match out {
+    ok -> assert(false, "it was saved")
+    err(e) -> assert_eq(e.message, "the work failed")
+  }
+  assert_eq(db.in_transaction(), false)
+  match started.receive() {
+    some(helper) -> {
+      helper.stop()
+      let _ = helper.wait()
+    }
+    none -> {}
+  }
+  db.exec("insert into log values ('after')", [])
+  db.transaction(fn(tx) -> ! {
+    tx.exec("insert into log values ('second')", [])
+  })
+  let other = sqlite.open(path)
+  let who: List[Who] = other.query("select who from log order by rowid")
+  assert_eq(who, [Who("after"), Who("second")])
+}
+
+// The transaction of `work` was over already, and another process had begun its own on the
+// same connection: what failed here must leave that one alone.
+fn test_a_failed_transaction_undoes_only_its_own() -> ! {
+  for by in ["by hand", "its time"] {
+    let db = sqlite.open(":memory:")
+    db.run("create table log (who text); create table big (x integer)")
+    let go: Channel[Bool] = channel()
+    let begun: Channel[Bool] = channel()
+    let told: Channel[String] = channel()
+    spawn saves_two(db, go, begun, told)
+    let out: ! = db.transaction(fn(tx) -> ! {
+      tx.exec("insert into log values ('nobody')", [])
+      if by == "by hand" {
+        tx.rollback()
+      } else {
+        tx.with_timeout(20).run("insert into big with recursive n(x) as (select 1 union all select x + 1 from n where x < 50000000) select x from n") catch _ {}
+      }
+      go.send(true)
+      let _ = begun.receive()
+      return Invalid("the work failed")
+    })
+    match out {
+      ok -> assert(false, "it was saved")
+      err(e) -> assert_eq(e.message, "the work failed")
+    }
+    assert_eq(told.receive(), "saved")
+    let who: List[Who] = db.query("select who from log order by rowid")
+    assert_eq(who, [Who("Ana"), Who("Rui")])
+  }
+}
+
+private fn saves_two(db: sqlite.Conn, go: Channel[Bool], begun: Channel[Bool], told: Channel[String]) {
+  let _ = go.receive()
+  let out: ! = db.transaction(fn(tx) -> ! {
+    tx.exec("insert into log values ('Ana')", [])
+    begun.send(true)
+    time.sleep(50)
+    tx.exec("insert into log values ('Rui')", [])
+  })
+  match out {
+    ok -> told.send("saved")
+    err(e) -> told.send(e.message)
+  }
+}
+
+// A row that only a trigger added isn't the statement's: no id, never an older one.
+fn test_the_id_isnt_a_triggers() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table people (id integer primary key, email text unique, visits integer)")
+  db.run("create table audit (id integer primary key, what text)")
+  db.run("create trigger seen after update on people begin insert into audit (what) values ('visit'); end")
+  db.run("create trigger came after insert on people begin insert into audit (what) values ('new'); end")
+  for i in 1..43 {
+    assert_eq(db.insert("insert into people (email, visits) values (?, 1)", ["p{i}"]), i)
+  }
+  let again = "insert into people (email, visits) values ('p1', 1) on conflict (email) do update set visits = visits + 1"
+  assert_eq(db.insert(again, []), 0)
+  assert_eq(db.insert("with p as (select 'p1' as e) insert into people (email, visits) select e, 1 from p where true on conflict (email) do update set visits = visits + 1", []), 0)
+  assert_eq(db.insert("update people set visits = 9 where id = 1", []), 0)
+  assert_eq(db.insert("replace into people (id, email) values (7, 'p7')", []), 7)
+  assert_eq(db.insert("insert into people (email) select 'x' || id from people where id < 3", []), 44)
+  // The audit's own row may have the number of the last one.
+  db.run("delete from audit")
+  db.run("insert into audit (id, what) values (43, 'x')")
+  db.run("insert into people (id, email) values (44, 'last') on conflict do nothing")
+  assert_eq(db.insert(again, []), 0)
+}
+
+fn test_without_patience_a_lock_is_a_lock() -> ! {
+  let path = "{fs.temp_dir()}/now.db"
+  let one = sqlite.open(path)
+  one.run("create table t (n integer); begin immediate")
+  let other = sqlite.open("{path}?busy_timeout=0")
+  match other.exec("insert into t values (1)", []) {
+    ok(n) -> assert(false, "it changed {n}")
+    err(e) -> {
+      assert_eq(e.message, "sqlite: database is locked [5]")
+      assert_eq(e.fields["timeout"], none)
+    }
+  }
+}
+
+fn test_a_backup_that_cant_be_written() -> ! {
+  let path = "{fs.temp_dir()}/not_a_database"
+  fs.write(path, "only text, and quite a lot of it. ".repeat(50))
+  let db = sqlite.open(":memory:")
+  db.run("create table t (n integer)")
+  db.backup_to(path) catch e {
+    assert(e.message.contains("file is not a database"), e.message)
+    return
+  }
+  assert(false, "it was written")
+}
+
+fn test_a_statement_goes_with_its_connection() -> ! {
+  let db = sqlite.open(":memory:")
+  let st = db.prepare("select 1 as n")
+  assert_eq(st.fetch([])?.len(), 1)
+  db.close()
+  match st.fetch([]) {
+    ok -> assert(false, "it ran")
+    err(e) -> assert_eq(e.message, "sqlite: the statement's connection is closed")
+  }
+}
+
+fn asks_until_refused(db: sqlite.Conn, out: Channel[Bool]) {
+  while true {
+    let done: Int! = db.exec("insert into turns values (1)", [])
+    match done {
+      ok(_) -> {}
+      err(_) -> {
+        out.send(true)
+        return
+      }
+    }
+  }
+}
+
+// Somebody who gave up waiting for a shared connection kept the place in the line for a
+// tenth of a second, and everybody else was refused meanwhile, though nobody read.
+fn test_who_gives_up_leaves_the_line() -> ! {
+  let db = sqlite.open("{fs.temp_dir()}/turns.db?busy_timeout=0")
+  db.run("create table turns (n int); create table big (n int)")
+  db.run("with recursive c(n) as (select 1 union all select n + 1 from c where n < 200000) insert into big select n from c")
+  let out: Channel[Bool] = channel(1)
+  let p = spawn asks_until_refused(db, out)
+  var refused = false
+  for _ in 0..200 {
+    let _ = db.query("select n from big", []) catch _ { [] }
+    if out.receive_within(0).value() ?? false {
+      refused = true
+      break
+    }
+  }
+  assert(refused, "nobody was refused: the test shows nothing")
+  assert_eq(db.exec("insert into turns values (2)", []), 1)
+  p.wait()
+  db.close()
+}
+
+// `begin` on a pool is refused, and `savepoint` said "ok" and did nothing: what came after
+// it was saved for good.
+fn test_a_pool_has_no_transaction_of_its_own() -> ! {
+  let db = sqlite.pool("{fs.temp_dir()}/shop.db", 2)
+  let asks: List[fn(sqlite.Conn) -> !] = [
+    fn(c) => c.begin(),
+    fn(c) => c.commit(),
+    fn(c) => c.rollback(),
+    fn(c) => c.savepoint("a"),
+    fn(c) => c.rollback_to("a"),
+    fn(c) => c.release_savepoint("a"),
+  ]
+  for ask in asks {
+    match ask(db) {
+      err(Invalid) -> {}
+      _ -> panic("it was taken")
+    }
+  }
+  db.close()
+}
+
+// Without an end to the wait for a connection, the statement's own limit holds.
+fn test_a_limit_counts_in_a_pool_that_waits_for_ever() -> ! {
+  let db = sqlite.pool("{fs.temp_dir()}/wait.db?pool_timeout=0&timeout=200", 1)
+  let only = db.acquire()
+  let began = time.now_ms()
+  match db.exec("select 1") {
+    err(Unavailable) -> {}
+    _ -> panic("there was a second one")
+  }
+  let took = time.now_ms() - began
+  assert(took >= 190 and took < 2_000, "{took} ms")
+  only.close()
+  db.close()
+}
+
+private fn asks(db: sqlite.Conn, answers: Channel[String]) {
+  let began = time.now_ms()
+  let n: Int = db.one("select count(*) from t", []) catch e {
+    answers.send("{time.now_ms() - began < 1_000} {e.message}")
+    return
+  }
+  answers.send("{n}")
+}
+
+// The pool itself waited for the lock to open one more, for each who asked in turn: six with
+// 300 ms were told so after 0.3, 2, 4, 6, 8 and 10 seconds.
+fn test_a_locked_database_doesnt_hold_up_the_pool() -> ! {
+  let path = "{fs.temp_dir()}/locked.db?journal_mode=delete"
+  let db = sqlite.pool("{path}&busy_timeout=2000&timeout=300", 8)
+  db.run("create table t (id integer primary key)")
+  let other = sqlite.open(path)
+  other.run("begin exclusive")
+  let answers: Channel[String] = channel()
+  for _ in 0..6 {
+    spawn asks(db, answers)
+  }
+  var others = 0
+  for _ in 0..6 {
+    let said = answers.receive() ?? ""
+    assert(said.starts_with("true sqlite: "), said)
+    if said.contains("one more wasn't open within 300 ms: is the database locked?") {
+      others += 1
+    }
+  }
+  // (The one connection may come back just in time for one more of them.)
+  assert(others >= 4, "{others}")
+  other.run("rollback")
+  let all: Int = db.one("select count(*) from t", [])
+  assert_eq(all, 0)
+  db.close()
+}
+
+// An environment variable that isn't set gave a database that was gone when it was closed,
+// and in a pool one for each connection.
+fn test_a_path_of_settings_alone() {
+  for path in ["", "?busy_timeout=1000", "?mode=rwc", "file:", "file:?mode=rwc", "file:#a", "file://?mode=rwc"] {
+    assert_eq("{path} {why_open(path)}", "{path} sqlite: no database path (use \":memory:\" for one in memory)")
+  }
+}
+
+private fn why_open(path: String) -> String {
+  match sqlite.open(path) {
+    ok(c) -> {
+      c.close()
+      "opened"
+    }
+    err(e) -> e.message
+  }
+}
+
+// SQLite takes these for a database in memory: it said that the copy was made.
+fn test_a_backup_that_would_be_gone() -> ! {
+  let db = sqlite.open(":memory:")
+  let dir = fs.temp_dir()
+  for path in ["file:", "file::memory:", "file:{dir}/gone.db?mode=memory", "file:?mode=rwc"] {
+    match db.backup_to(path) {
+      ok -> panic("{path} was taken")
+      err(e) -> assert(e.message.starts_with("sqlite: a backup needs the path of a file"), e.message)
+    }
+  }
+  db.backup_to("file:{dir}/kept.db")
+  assert(fs.exists("{dir}/kept.db"))
   db.close()
 }

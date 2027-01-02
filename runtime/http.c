@@ -57,6 +57,28 @@ int64_t bx_http_head_end(const BxStr *buf) {
     return -1;
 }
 
+/*
+  The lines after the last chunk of a body: where what comes after them begins; -1, they
+  aren't all here; -2, they're no header lines. A line feed alone is the end of a line for
+  some proxies: they'd see the next request where this server sees one more of these lines.
+*/
+static inline int is_token(unsigned char c);
+int64_t bx_http_trailer(const BxStr *buf, int64_t from) {
+    const char *p = buf->data + from, *e = buf->data + buf->len;
+    for (;;) {
+        if (p == e || (e - p == 1 && *p == '\r')) return -1;
+        if (e - p >= 2 && p[0] == '\r' && p[1] == '\n') return (int64_t)(p - buf->data) + 2;
+        const char *c = p;
+        while (c < e && is_token((unsigned char)*c)) c++;
+        if (c == e) return -1;
+        if (c == p || *c != ':') return -2;
+        while (c < e && *c != '\r' && *c != '\n' && *c) c++;
+        if (c == e || (*c == '\r' && c + 1 == e)) return -1;
+        if (*c != '\r' || c[1] != '\n') return -2;
+        p = c + 2;
+    }
+}
+
 // HTTP token characters (RFC 9110): visible ASCII except separators.
 static const unsigned char TOKEN[256] = {
     ['!'] = 1, ['#'] = 1, ['$'] = 1, ['%'] = 1, ['&'] = 1, ['\''] = 1, ['*'] = 1, ['+'] = 1,
@@ -406,10 +428,12 @@ enum {
 };
 
 // "Date: Fri, 01 Jan 2027 07:15:00 GMT\r\n", made once a second by each thread.
+int64_t bx_time_wall_ns(void); // sched.c
+
 static const char *date_line(void) {
     static _Thread_local char line[40];
     static _Thread_local time_t at = -1;
-    time_t now = time(NULL);
+    time_t now = (time_t)(bx_time_wall_ns() / 1000000000); // (a seeded test's own clock)
     if (now != at) {
         static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
         struct tm t;

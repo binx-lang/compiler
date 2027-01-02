@@ -900,5 +900,50 @@ fn main() -> ! {
             ("BINX_HOME", home.to_str().unwrap()),
         ],
     );
-    assert!(text(&o).ends_with("everybody heard it\n"), "{}", text(&o));
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(said.ends_with("everybody heard it\n"), "{}", text(&o));
+}
+
+/// What kind of failure it was stayed with the thread, not with the process: one that lost its
+/// turn before it asked heard about somebody else's. (The C does what std/net.bx does, in two
+/// steps, so that the turn can be lost between them each time.)
+#[test]
+fn each_process_hears_of_its_own_failure() {
+    let d = Dir::new("kinds");
+    fs::create_dir_all(d.0.join("c")).unwrap();
+    fs::write(d.0.join("binx.json"), "{\"name\": \"kinds\"}").unwrap();
+    fs::write(
+        d.0.join("c/ask.c"),
+        r#"#include "binx.h"
+void *bx_udp_lookup(const void *host, int64_t port);
+int64_t bx_udp_code(void);
+int64_t lose(int64_t port) { return bx_udp_lookup(0, port) == 0; }
+int64_t why(void) { return bx_udp_code(); }
+"#,
+    )
+    .unwrap();
+    let src = r#"import net
+import time
+
+extern fn lose(port: Int) -> Int
+extern fn why() -> Int
+
+fn another() {
+  match net.peer("two words", 53) {
+    ok(_) -> print("?")
+    err(_) -> {}
+  }
+}
+
+fn main() {
+  let _ = lose(0)
+  let first = why()
+  let _ = lose(0)
+  spawn another()
+  time.sleep(20)
+  print(first == why())
+}
+"#;
+    let exe = build(&d, src, true);
+    assert_eq!(run(&exe, &[("BINX_WORKERS", "1")]), "true\n");
 }

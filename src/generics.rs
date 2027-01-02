@@ -679,7 +679,7 @@ pub fn is_default(e: &Expr) -> bool {
 }
 
 /// The name of a type's function inside the type: `map` of `Page$map`,
-/// `number$default` of `Page$number$default`.
+/// `number$0default` of `Page$number$0default`.
 pub fn inner(f: &Func) -> &str {
     match &f.method {
         Some(m) => &m.name,

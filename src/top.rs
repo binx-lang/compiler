@@ -282,11 +282,14 @@ fn harmless(text: &[u8]) -> String {
 
 /// `fetch`, for a program that may have started just now.
 fn fetch_patiently(pid: i32) -> Option<Snapshot> {
+    let from = std::time::Instant::now();
     for _ in 0..10 {
         if let Some(s) = fetch(pid, Ask::Biggest) {
             return Some(s);
         }
-        if !alive(pid) {
+        // (A program gives a viewer that never reads ten seconds: whoever comes after
+        // that one waits longer than that.)
+        if !alive(pid) || from.elapsed() > Duration::from_secs(12) {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -592,7 +595,7 @@ fn summary(s: &Snapshot, room: &Room) -> String {
     if !s.answers.is_empty() {
         out += &format!(
             "\n{:<24}  {:>10}  {:>10}  {:>10}  {:>10}  {:>10}\n",
-            "ANSWERS", "HOW MANY", "HALF IN", "95% IN", "99% IN", "SLOWEST"
+            "ANSWERS", "HOW MANY", "50% IN", "95% IN", "99% IN", "SLOWEST"
         );
         for a in &s.answers {
             let when = if a.ms >= s.uptime_ms {

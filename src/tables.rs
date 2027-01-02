@@ -203,7 +203,7 @@ mod tests {
         let loops = crate::llvm::outlines(&t.prog, &l.checked, &compute);
         let mut all: Vec<String> = compute
             .into_iter()
-            .filter(|s| !s.ends_with("$let"))
+            .filter(|s| !s.ends_with("$0let"))
             .collect();
         all.extend(loops.funcs.iter().map(|f| f.name.clone()));
         all.sort();

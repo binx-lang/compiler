@@ -207,6 +207,29 @@ fn broken_proto_files_say_what_and_where() {
         ("syntax = \"proto3\";\nmessage A { int32 x = 1abc; }", "a number with letters straight after it"),
         ("syntax = \"proto2\";\nmessage A { optional int32 x = 1 [default = \"a\"]; }", "the default of x isn't a valid value"),
         ("syntax = \"proto2\";\nenum E { A = 1; }\nmessage M { optional E e = 1 [default = B]; }", "the default of e isn't a valid value"),
+        // A number or a name that was used once, and another message would be read as something else.
+        ("syntax = \"proto3\";\nmessage A { reserved 2, 5 to 7; string s = 7; }", "a.proto:2: `s` has the number 7, which is reserved in A"),
+        ("syntax = \"proto3\";\nmessage A { reserved \"s\"; string s = 7; }", "a.proto:2: `s` is a reserved name in A"),
+        ("syntax = \"proto3\";\nenum E { A = 0; B = 8; reserved 8 to max; }", "a.proto:2:17: `B` has the number 8, which is reserved in E"),
+        ("syntax = \"proto3\";\nenum E { reserved \"B\"; A = 0; B = 8; }", "a.proto:2:31: `B` is a reserved name in E"),
+        ("syntax = \"proto2\";\nmessage A { extensions 100 to 199; optional int32 s = 100; }", "`s` has the number 100, which is kept for extensions in A"),
+        // One name for two things.
+        ("syntax = \"proto3\";\nmessage A { int32 s = 1; string s = 2; }", "a.proto:2:33: `s` is already the name of a field here"),
+        ("syntax = \"proto3\";\nmessage A { int32 s = 1; oneof p { string s = 2; } }", "a.proto:2:43: `s` is already the name of a field here"),
+        ("syntax = \"proto3\";\nmessage A { int32 s = 1; oneof s { string t = 2; } }", "`s` is already the name of a field here"),
+        ("syntax = \"proto3\";\nmessage A { int32 s = 1; map<string, int32> s = 2; }", "`s` is already the name of a field here"),
+        ("syntax = \"proto3\";\nmessage A { A Status = 1; enum Status { Z = 0; } }", "a.proto:2:32: `Status` is already the name of a field here"),
+        ("syntax = \"proto2\";\nmessage A { optional int32 g = 1; optional group G = 2 {} }", "`g` is already the name of a field here"),
+        ("syntax = \"proto3\";\nenum E { Z = 0; }\nenum F { Z = 0; }", "a.proto:3:10: `Z` is already the name of a value of an enum here (an enum's values have"),
+        ("syntax = \"proto3\";\nmessage A { int32 fooBar = 1; int32 foo_bar = 2; }", "`foo_bar` and `fooBar` are both called `fooBar` in JSON"),
+        // Defaults that the type can't hold.
+        ("syntax = \"proto2\";\nmessage A { optional int32 d = 1 [default = 2147483648]; }", "the default of d isn't a valid value"),
+        ("syntax = \"proto2\";\nmessage A { optional sint32 d = 1 [default = -2147483649]; }", "the default of d isn't a valid value"),
+        ("syntax = \"proto2\";\nmessage A { optional uint32 d = 1 [default = -1]; }", "the default of d isn't a valid value"),
+        ("syntax = \"proto2\";\nmessage A { optional fixed32 d = 1 [default = 4294967296]; }", "the default of d isn't a valid value"),
+        ("syntax = \"proto2\";\nmessage A { optional uint64 d = 1 [default = 18446744073709551616]; }", "the default of d isn't a valid value"),
+        ("syntax = \"proto2\";\nmessage A { optional int64 d = 1 [default = 9223372036854775808]; }", "the default of d isn't a valid value"),
+        ("syntax = \"proto2\";\nmessage A { optional double d = 1 [default = 089]; }", "the default of d isn't a valid value"),
     ];
     for (text, want) in cases {
         let (ok, said, d) = protoc(&[("a.proto", text)]);
@@ -214,6 +237,50 @@ fn broken_proto_files_say_what_and_where() {
         assert!(said.contains(want), "{text}:\nwant {want}\ngot  {said}");
         let _ = fs::remove_dir_all(d);
     }
+}
+
+/// One beyond what a float holds stopped the compiler; those in octal were read as decimal.
+#[test]
+fn defaults_at_the_edge() {
+    let text = "syntax = \"proto2\";
+message A {
+  optional float a = 1 [default = 1e39];
+  optional float b = 2 [default = -1e39];
+  optional double c = 3 [default = 1e400];
+  optional double d = 4 [default = 1e39];
+  optional double e = 5 [default = 010];
+  optional float f = 6 [default = -0x10];
+  optional double g = 7 [default = 0.5];
+  optional double h = 8 [default = 0];
+  optional uint64 i = 9 [default = 18446744073709551615];
+  optional int32 j = 10 [default = -2147483648];
+  optional uint32 k = 11 [default = 0xffffffff];
+  // The same number and name as in another message, and aliases.
+  enum E { option allow_alias = true; X = 0; Y = 0; }
+  enum F { Z = 0; }
+  reserved 12 to 20, \"l\";
+}
+message B { optional int32 a = 12; enum E { X = 0; } }";
+    let (ok, said, d) = protoc(&[("a.proto", text)]);
+    assert!(ok, "{said}");
+    let code = fs::read_to_string(d.join("out/a_pb.bx")).unwrap();
+    for (field, want) in [
+        ("a", "math.float_from_bits(9218868437227405312)"),
+        ("b", "math.float_from_bits(-4503599627370496)"),
+        ("c", "math.float_from_bits(9218868437227405312)"),
+        ("d", "1e39"),
+        ("e", "8.0"),
+        ("f", "-16.0"),
+        ("g", "0.5"),
+        ("h", "0.0"),
+        ("i", "-1"),
+        ("j", "-2147483648"),
+        ("k", "4294967295"),
+    ] {
+        let line = format!("    self.{field} ?? {want}\n");
+        assert!(code.contains(&line), "{line}\n{code}");
+    }
+    let _ = fs::remove_dir_all(d);
 }
 
 #[test]
@@ -379,7 +446,7 @@ fn set_file(set: &[u8]) -> Vec<u8> {
 
 #[test]
 fn descriptors_match_protoc_byte_for_byte() {
-    let cases: [(&str, &[&str], &str, &str); 9] = [
+    let cases: [(&str, &[&str], &str, &str); 10] = [
         (".", &["shop.proto"], "shop_pb.bx", "shop.desc"),
         (".", &["all.proto"], "all_pb.bx", "all.desc"),
         (".", &["old.proto"], "old_pb.bx", "old.desc"),
@@ -403,6 +470,12 @@ fn descriptors_match_protoc_byte_for_byte() {
             &["desc/old_options.proto"],
             "old_options_pb.bx",
             "desc/old_options.desc",
+        ),
+        (
+            "desc",
+            &["desc/defaults.proto"],
+            "defaults_pb.bx",
+            "desc/defaults.desc",
         ),
     ];
     for (include, files, module, desc) in cases {
@@ -523,12 +596,10 @@ fn a_typed_client_calls_a_typed_server() {
             .current_dir(&out)
             .output()
             .unwrap();
-        let text = format!(
-            "{}{}",
-            String::from_utf8_lossy(&r.stdout),
-            String::from_utf8_lossy(&r.stderr)
-        );
-        assert!(r.status.success(), "BINX_LLVM={llvm}:\n{text}");
+        // (A busy computer also says that it's still compiling, on stderr.)
+        let text = String::from_utf8_lossy(&r.stdout);
+        let wrong = String::from_utf8_lossy(&r.stderr);
+        assert!(r.status.success(), "BINX_LLVM={llvm}:\n{text}{wrong}");
         assert_eq!(text, want, "BINX_LLVM={llvm}");
     }
 }
@@ -600,6 +671,50 @@ fn some_int(n: Int) -> common_pb.Int_ {
     );
 }
 
+/// Right files gave code that doesn't compile: a method called like a word or a function of
+/// BinX, or like a name that the written code uses itself, a message called `Failed`, and a
+/// default that is no number.
+#[test]
+fn methods_and_defaults_with_names_of_their_own() {
+    let methods = [
+        "Print", "Panic", "Assert", "Dump", "Channel", "Select", "Where", "Is", "Const", "Match",
+        "C", "B", "S", "St", "H", "Out",
+    ];
+    let mut shop = String::from(
+        "syntax = \"proto3\";\npackage shop;\nmessage Doc { string text = 1; int32 select = 2; int32 where = 3; }\nmessage Failed { string why = 1; }\nmessage is { int32 n = 1; }\nservice Shop {\n  rpc Up(stream Doc) returns (Failed);\n",
+    );
+    for m in methods {
+        shop +=
+            &format!("  rpc {m}(Doc) returns (Doc);\n  rpc Each{m}(Doc) returns (stream Doc);\n");
+    }
+    shop += "}\n";
+    let odd = "syntax = \"proto2\";\nmessage Odd { optional double x = 1 [default = -nan]; optional double y = 2 [default = nan]; }\n";
+    shop = shop.replacen("message Doc", "import \"odd.proto\";\nmessage Doc", 1);
+    let (ok, said, d) = protoc(&[("shop.proto", &shop), ("odd.proto", odd)]);
+    assert!(ok, "{said}");
+    let ran = run_app(
+        &d,
+        "import odd_pb
+import shop_pb
+
+fn main() {
+  let doc = shop_pb.Doc(text: \"roof\", select: 4, where: 5)
+  print(\"{doc.select} {doc.where} {shop_pb.is_(n: 3).n} {shop_pb.Failed_(why: \"no\").why}\")
+  let odd = odd_pb.Odd()
+  print(\"{odd.get_x().is_nan()} {odd.get_y().is_nan()}\")
+}
+",
+    );
+    assert_eq!(ran, "4 5 3 no\ntrue true\n");
+
+    let clash = "syntax = \"proto2\";\nmessage Doc { optional int32 a = 1 [default = 3]; optional int32 get_a = 2; }\n";
+    let (ok, said, _) = protoc(&[("x.proto", clash)]);
+    assert!(
+        !ok && said.contains("x.proto:2: the function that gives Doc.a or its default, and the field get_a, would both be called `get_a` in BinX"),
+        "{said}"
+    );
+}
+
 /// Runs `app.bx`, whose text is `app`, next to the code `protoc` wrote in `d`.
 fn run_app(d: &Path, app: &str) -> String {
     let out = d.join("out");
@@ -612,6 +727,180 @@ fn run_app(d: &Path, app: &str) -> String {
         .unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     String::from_utf8_lossy(&r.stdout).into_owned()
+}
+
+/// Each unknown field copied all those before it, and each part of a message field read
+/// the whole message again: 800 KB took 5 seconds, 4 MB would take minutes.
+#[test]
+fn many_small_fields_take_time_only_by_their_number() {
+    let (ok, said, d) = protoc(&[(
+        "big.proto",
+        "syntax = \"proto3\"; message Inner { repeated int32 n = 1; } message Small { int32 id = 1; Inner inner = 2; repeated int32 list = 3; }",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        r#"import big_pb
+import time
+
+fn many(field: Bytes) -> Bytes {
+  let list: List[Byte] = []
+  var all = list
+  for _ in 0..1_000_000 {
+    all.append(field)
+  }
+  all.to_bytes()
+}
+
+fn main() -> ! {
+  // A field that Small doesn't have, one it knows in another shape, and its message in parts.
+  let begin = time.now_ms()
+  let a = big_pb.decode_small(many("\u{38}\u{1}".to_bytes()))
+  let b = big_pb.decode_small(many("\u{10}\u{1}".to_bytes()))
+  let c = big_pb.decode_small(many("\u{12}\u{2}\u{8}\u{5}".to_bytes()))
+  let inner = c.inner ?? big_pb.Inner()
+  print("{a.unknown_fields.len()} {b.unknown_fields.len()} {inner.n.len()}")
+  print("{a.encode().len()} {c.encode().len()}")
+  let took = time.now_ms() - begin
+  print(took < 20_000 ? "in time" : "{took} ms")
+}
+"#,
+    );
+    assert_eq!(said, "2000000 2000000 1000000\n2000000 1000008\nin time\n");
+}
+
+/// As Google's protoc: a number that a proto2 enum doesn't list is an unknown field, also
+/// in a `oneof`, where it used to throw away what was set, or be lost itself.
+#[test]
+fn a_oneof_keeps_what_was_set_beside_an_unlisted_number() {
+    let (ok, said, d) = protoc(&[(
+        "pay.proto",
+        "syntax = \"proto2\"; enum Kind { CASH = 1; CARD = 2; } message Pay { oneof how { Kind kind = 1; string coupon = 2; } }",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        r#"import pay_pb
+
+fn show(data: String) -> ! {
+  let p = pay_pb.decode_pay(data.to_bytes())
+  match p.how {
+    some(PayHowKind(k)) -> print("kind {k.number()}, kept {p.unknown_fields.hex()}, sent on {p.encode().hex()}")
+    some(PayHowCoupon(c)) -> print("coupon {c}, kept {p.unknown_fields.hex()}, sent on {p.encode().hex()}")
+    _ -> print("nothing, kept {p.unknown_fields.hex()}")
+  }
+}
+
+fn main() -> ! {
+  show("\u{12}\u{2}AB\u{8}\u{9}")?
+  show("\u{8}\u{9}\u{12}\u{2}AB")?
+  show("\u{12}\u{2}AB\u{8}\u{2}")?
+  show("\u{8}\u{9}")?
+}
+"#,
+    );
+    assert_eq!(
+        said,
+        "coupon AB, kept 0809, sent on 120241420809\ncoupon AB, kept 0809, sent on 120241420809\n\
+         kind 2, kept , sent on 0802\nnothing, kept 0809\n"
+    );
+}
+
+/// A `oneof` whose fields stand around another one: each is written at the place of its own
+/// number, as Google's does (bytes that are signed or compared).
+#[test]
+fn a_oneof_around_another_field_is_written_in_order() {
+    let (ok, said, d) = protoc(&[(
+        "m.proto",
+        "syntax = \"proto3\"; message M { oneof u { int32 a = 1; int32 c = 3; int32 d = 4; } int32 b = 2; oneof v { int32 e = 5; int32 f = 6; } }",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        r#"import m_pb
+
+fn show(u: m_pb.MU?, v: m_pb.MV?) {
+  let sent = m_pb.M(b: 5, u: u, v: v).encode()
+  let again = m_pb.decode_m(sent) catch _ { panic("decode") }
+  print("{sent.hex()} {again.encode() == sent}")
+}
+
+fn main() {
+  show(m_pb.MUA(7), none)
+  show(m_pb.MUC(7), m_pb.MVE(1))
+  show(m_pb.MUD(7), m_pb.MVF(1))
+  show(none, none)
+}
+"#,
+    );
+    assert_eq!(
+        said,
+        "08071005 true\n100518072801 true\n100520073001 true\n1005 true\n"
+    );
+}
+
+/// Names that the code written here uses itself: it didn't compile.
+#[test]
+fn messages_named_like_what_the_code_uses() {
+    let (ok, said, d) = protoc(&[(
+        "names.proto",
+        "syntax = \"proto3\"; package names; message Byte { int32 a = 1; } message data { Byte b = 1; } message print { data d = 1; }",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        "import names_pb\n\nfn main() {\n  let p = names_pb.print_(d: names_pb.data_(b: names_pb.Byte_(a: 5)))\n  print(p.encode().hex())\n}\n",
+    );
+    assert_eq!(said, "0a040a020805\n");
+    let (ok, said, _) = protoc(&[(
+        "twice.proto",
+        "syntax = \"proto2\"; message A { optional int32 type = 1; optional int32 type_ = 2; }",
+    )]);
+    assert!(!ok && said.contains("would both be `type_`"), "{said}");
+}
+
+/// `.shop.Money`, with the dot that says it's the whole name, as tools write it.
+#[test]
+fn a_type_can_begin_with_a_dot() {
+    let (ok, said, _) = protoc(&[(
+        "shop.proto",
+        "syntax = \"proto3\"; package shop; message Money { int64 cents = 1; } message Order { .shop.Money total = 1; oneof more { .shop.Money tip = 2; } repeated .shop.Money parts = 3; }",
+    )]);
+    assert!(ok, "{said}");
+}
+
+/// A message called like a failure of BinX that the code written here gives.
+#[test]
+fn a_message_can_be_called_invalid() {
+    let (ok, said, d) = protoc(&[(
+        "x.proto",
+        "syntax = \"proto2\"; message Invalid { required string why = 1; optional Invalid inner = 2; }",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        r#"import x_pb
+
+fn main() {
+  match x_pb.decode_invalid_("".to_bytes()) {
+    ok(_) -> print("read")
+    err(e) -> print(e.message)
+  }
+}
+"#,
+    );
+    assert_eq!(
+        said,
+        "protobuf: Invalid is missing its required field why\n"
+    );
+    // Where nothing clashes, the name stays what it was.
+    let (ok, said, d) = protoc(&[(
+        "y.proto",
+        "syntax = \"proto3\"; message Invalid { int32 a = 1; }",
+    )]);
+    assert!(ok, "{said}");
+    let code = fs::read_to_string(d.join("out/y_pb.bx")).unwrap();
+    assert!(code.contains("type Invalid {"), "{code}");
 }
 
 #[test]

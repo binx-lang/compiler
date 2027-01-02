@@ -379,11 +379,12 @@ The runtime cleans up after it, so nothing leaks, whether the process crashed or
 | Values (strings, lists, maps, ...) | released |
 | Its stack | freed |
 | Sockets, and database connections (they're sockets) | closed |
-| TLS (HTTPS) connections | closed, and their encryption state freed |
+| [SQLite](sqlite.md) databases that it opened, and statements that it prepared | closed, unless another process used them last |
+| TLS (HTTPS) connections | closed, and their encryption state freed, with the certificates that they or a server were given |
 | Files | what it wrote is flushed to disk, then the file is closed |
 | Its timers (`time.sleep`) | dropped |
 
-**What goes with a process that crashes or is stopped**, wherever it was: the connections and files it used last; a query it was in the middle of, and its transaction, which is undone; a program it was waiting for (`command.run`, `wait`); the unfinished file of a download (`http.sink`). A connection that `http.serve` gave it, or a WebSocket that it receives from, is its own whoever else writes on it: in a chat, the one process that sends to everybody doesn't keep a visitor's connection open once the visitor's process is gone.
+**What goes with a process that crashes or is stopped**, wherever it was: the connections and files it used last; a query it was in the middle of, and its transaction, which is undone; a program it was starting or waiting for (`command.run`, `start`, `wait`); the unfinished file of a download (`http.sink`). A connection that `http.serve` gave it, or a WebSocket that it receives from, is its own whoever else writes on it: in a chat, the one process that sends to everybody doesn't keep a visitor's connection open once the visitor's process is gone.
 
 **A process that ends normally** has closed what it opened and forgot: `let f = fs.open(path)`, an early `return`, and the file closes with the process, what was written to it included. Only what is certainly its own closes: what it opened itself, used last, and never handed on, by a channel or a `spawn`, alone or inside another value. A connection it was *given* (`spawn handle(conn)`) stays open, since the one who gave it may still use it: `handle` closes it. Closing at once is still better: the process may go on for a long time.
 

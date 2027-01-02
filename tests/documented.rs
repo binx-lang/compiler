@@ -10,8 +10,10 @@ use std::fs;
 /// BinX's own, calls them. Not for programs, so no page explains them.
 const INSIDE: &[&str] = &[
     "crypto.Phc",
+    "sqlite.OPENING",
     "crypto.Jwk",
     "env.settings_json",
+    "fs.create_like",
     "command.NO_TIME",
     "time.LONGEST",
     "time.end_of",
@@ -75,6 +77,7 @@ const INSIDE: &[&str] = &[
     "sqlite.LATE",
     "sqlite.UNDONE",
     "sqlite.AFTER_YOU",
+    "sqlite.HALF_READ",
     "time.RuleDay",
     "time.RuleDay.rule_local",
     "time.utc_moment",
@@ -86,6 +89,8 @@ const INSIDE: &[&str] = &[
     "websocket.WRITING",
     "websocket.READING",
     "websocket.SAID_CLOSE",
+    "websocket.MINE",
+    "websocket.BEHIND",
     "websocket.BINARY",
     "websocket.CLOSE",
     "websocket.PONG",

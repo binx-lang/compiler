@@ -143,7 +143,7 @@ if r.failed() {
 }
 ```
 
-- **The file is whole, or it isn't there.** Until the download is complete, it's in a file beside it whose name ends in `.part`, removed if the download fails, or if the process that downloads is stopped. A file that was already there is replaced only then.
+- **The file is whole, or it isn't there.** Until the download is complete, it's in a file beside it whose name ends in `.part`, removed if the download fails, or if the process that downloads is stopped. A file that was already there is replaced only then, and the new one has its permissions: a file that only you could read stays so.
 - Only a successful answer (2xx) is written. Any other is a normal answer, with its text in `r.body`, and touches no file.
 - `timeout` is how long the server may stay silent, not how long the whole download may take.
 - There's no size limit, unless you set `max_size`.
@@ -277,7 +277,7 @@ let balance = bank.get("/accounts/123/balance")?.or_fail()?
 
 ## Proxies
 
-The `HTTP_PROXY` and `HTTPS_PROXY` environment variables (or lowercase) send requests through a proxy, `https://` ones through a tunnel (`CONNECT`), so the proxy never sees what's inside. `NO_PROXY` lists hosts to reach directly: `NO_PROXY=localhost,.internal.example`, and networks: `10.0.0.0/8`. A proxy that asks who you are has it in its address, `HTTP_PROXY=http://user:password@proxy.example:3128`: BinX signs in with it, and no message shows it.
+The `HTTP_PROXY` and `HTTPS_PROXY` environment variables (or lowercase) send requests through a proxy, `https://` ones through a tunnel (`CONNECT`), so the proxy never sees what's inside. `NO_PROXY` lists hosts to reach directly: `NO_PROXY=localhost,.internal.example`, and networks: `10.0.0.0/8`. A proxy that asks who you are has it in its address, `HTTP_PROXY=http://user:password@proxy.example:3128`: BinX signs in with it, and no message shows it. The proxy's own address starts with `http://`: one with `https://` is refused, since BinX can't encrypt the way to the proxy itself yet, and your password for it would be readable there.
 
 ## Tracing follows every request
 

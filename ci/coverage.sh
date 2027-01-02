@@ -33,12 +33,13 @@ if [ "$(uname -s)" = Darwin ] && xcrun --find llvm-cov >/dev/null 2>&1; then
   # counters can't be merged into shared files as the compiler's are.
   export BINX_RUNTIME_PROFILE="$PWD/$dir/rtprof/%u.profraw"
 fi
-cargo test --release --quiet --no-fail-fast
+# BINX_PART=2/4: only the second of four parts, and its own numbers (ci/part.py).
+part=${BINX_PART:-1/1}
+ci/part.py "$part"
 "$tools/llvm-profdata" merge -sparse "$dir"/prof/*.profraw -o "$dir/all.profdata"
 # Every binary the tests ran: the compiler itself, and the one holding its
 # unit tests (`#[cfg(test)]` modules), which cargo builds separately.
-objects=$(cargo test --release --no-run --message-format=json 2>/dev/null |
-  sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | sed 's/^/-object=/')
+objects=$(ci/part.py "$part" --objects | sed 's/^/-object=/')
 "$tools/llvm-cov" export "$CARGO_TARGET_DIR/release/binx" $objects \
   -instr-profile="$dir/all.profdata" -format=lcov \
   -ignore-filename-regex='/\.cargo/|/rustc/|/tests/|/wasm/' > "$out"

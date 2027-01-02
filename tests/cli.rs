@@ -298,6 +298,45 @@ fn c_code_may_keep_large_buffers_for_each_thread() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A library's C may ignore the ends of other programs, or ask for them first. `command`
+/// waited for ever, whatever its time limit.
+#[test]
+fn a_program_ends_for_command_whatever_c_code_does() {
+    let d = temp("children");
+    fs::create_dir_all(d.join("c")).unwrap();
+    fs::write(
+        d.join("c/ends.c"),
+        "#include \"binx.h\"\n#include <errno.h>\n#include <signal.h>\n#include <sys/wait.h>\n\nint64_t ends_ignore(void) {\n    signal(SIGCHLD, SIG_IGN);\n    return 0;\n}\n\nint64_t ends_take(void) {\n    pid_t got;\n    do got = waitpid(-1, 0, 0);\n    while (got < 0 && errno == EINTR);\n    return got > 0 ? 1 : -errno;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("app.bx"),
+        "import command\n\nextern fn ends_ignore() -> Int\n\nextern fn ends_take() -> Int\n\nfn main() -> ! {\n  let _ = ends_ignore()\n  let out = command.new(\"echo\").arg(\"hello\").within(5_000).run()\n  print(out.code, \" \", out.output().trim())\n  let other = command.new(\"sleep\").arg(\"0.2\").within(5_000).start()\n  print(ends_take())\n  print(other.wait().code)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let mut run = Command::new(d.join("app"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if run.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = run.kill();
+    let o = run.wait_with_output().unwrap();
+    // Who asks first hears how it ended: the C code (1), or BinX (the C code finds no child).
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        said == "0 hello\n1\n255\n" || said == "0 hello\n-10\n0\n",
+        "{said}"
+    );
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn build_writes_a_program_and_its_assembly() {
     let d = temp("build");
@@ -2887,5 +2926,89 @@ fn a_case_of_another_files_enum() {
         let o = binx(&dir, &["check", "main.bx"]);
         assert!(!o.status.success(), "{written}");
         assert!(err(&o).contains(help), "{written}: {}", err(&o));
+    }
+}
+
+/// A failure kept in a variable passes up where the variable is read, and a number that
+/// doesn't fit in a `Byte` stops the program: `--fix` took both away, and it went on as if
+/// all was well.
+#[test]
+fn check_fix_keeps_a_failure_that_passes_up() {
+    let d = temp("fixpasses");
+    fs::write(
+        d.join("app.bx"),
+        "fn may(n: Int) -> Int! {
+  if n > 100 {
+    return Invalid(\"too large: {n}\")
+  }
+  n
+}
+
+fn save(n: Int) -> String! {
+  let r: Int! = may(n)
+  let checked: Int = r
+  let bytes: List[Byte] = [n, 0]
+  let copied = n
+  \"saved\"
+}
+
+fn main() {
+  print(save(500) catch e { \"refused: {e.message}\" })
+}
+",
+    )
+    .unwrap();
+    let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+    let after = fs::read_to_string(d.join("app.bx")).unwrap();
+    assert!(
+        after.contains("  let _checked: Int = r\n  let _bytes: List[Byte] = [n, 0]\n  \"saved\""),
+        "{}\n{after}",
+        err(&o)
+    );
+    let o = binx(&d, &["run", "app.bx"]);
+    assert_eq!(out(&o), "refused: too large: 500\n", "{}", err(&o));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A forgotten quote made the prompt wait for its end, and `:quit` was part of the text.
+#[test]
+fn a_command_gets_the_prompt_out_of_an_unfinished_line() {
+    let d = temp("repl-out");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("repl")
+        .current_dir(&d)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let typed =
+        "let n = 5\nprint(\"hello)\n:show\nn + 1\nprint((2\n  :reset\nprint('x\n:quit\nprint(9)\n";
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), typed.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(out(&o), "let n = 5\n6\nok: started over\n");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+/// Dead lines with a step of their own before them (`xs[n + 1] = 3`, `for i, x in xs`) stayed,
+/// every other dead line beside them too, and the message still promised that `--fix` removes them.
+#[test]
+fn check_fix_removes_every_dead_line() {
+    let d = temp("fix-dead");
+    for dead in [
+        "xs[n + 1] = 3",
+        "xs[n * 2]++",
+        "g[n - 1][n + 1] = 3",
+        "for i, x in xs {\n    print(i + x)\n  }",
+        "print(1)\n  xs[n + 1] = 3\n  for i, x in xs {\n    xs[i + x] = x\n  }\n  print(2)",
+    ] {
+        let top = "fn look(ys: List[Int], gs: List[List[Int]], n: Int) {\n  var xs = ys\n  xs[0] = n\n  var g = gs\n  g[0] = xs\n  print(g.len())\n  return\n";
+        let end = "}\n\nfn main() {\n  look([1, 2, 3], [[1]], 0)\n}\n";
+        fs::write(d.join("app.bx"), format!("{top}  {dead}\n{end}")).unwrap();
+        let o = binx(&d, &["check", "app.bx"]);
+        assert!(err(&o).contains("app.bx:8:3"), "{dead}: {}", err(&o));
+        let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+        assert!(o.status.success(), "{dead}: {}", err(&o));
+        let new = fs::read_to_string(d.join("app.bx")).unwrap();
+        assert_eq!(new, format!("{top}{end}"), "{dead}");
     }
 }

@@ -1,0 +1,16 @@
+0 stopped: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at index_before_argument.bx:19)
+1 stopped: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at index_before_argument.bx:20)
+2 stopped: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at index_before_argument.bx:21)
+3 stopped: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at index_before_argument.bx:22)
+4 stopped: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at index_before_argument.bx:23)
+5 stopped: division by zero (at index_before_argument.bx:24)
+6 stopped: integer overflow (at index_before_argument.bx:25)
+7 stopped: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at index_before_argument.bx:27)
+8 stopped: list index out of bounds: the index is 2, but the list has 2 items (indexes 0 to 1) (at index_before_argument.bx:29)
+say 3
+end 2
+9 finished
+say 0
+end 1
+fails
+a failure: away

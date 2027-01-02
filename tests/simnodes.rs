@@ -131,6 +131,14 @@ fn what_sim_refuses() {
             "waiting_for_a_port_nobody_opens",
             "sim: quiet never listened on port 9 (a minute went by)",
         ),
+        ("skewing_a_number", "sim: there is no node with the number 1000000000"),
+        ("slowing_a_number", "sim: there is no node with the number -1"),
+        ("asking_a_number", "sim: there is no node with the number 2"),
+        ("crashing_a_number", "sim: there is no node with the number 2"),
+        ("restarting_a_number", "sim: there is no node with the number 2"),
+        ("waiting_for_a_number", "sim: there is no node with the number 2"),
+        ("cutting_a_number", "sim: there is no node with the number 4294967297"),
+        ("healing_a_number", "sim: there is no node with the number -1"),
     ] {
         let o = binx(
             &d,
@@ -147,6 +155,15 @@ fn what_sim_refuses() {
     );
     assert!(
         text(&o).contains("sim.node needs a seeded run: `binx test --seed 1` or `--seeds 100`"),
+        "{}",
+        text(&o)
+    );
+    let o = binx(
+        &d,
+        &["test", "--filter", "skewing_a_number", "mistakes_test.bx"],
+    );
+    assert!(
+        text(&o).contains("sim: this needs a seeded run: `binx test --seed 1` or `--seeds 100`"),
         "{}",
         text(&o)
     );
@@ -169,6 +186,34 @@ fn what_sim_refuses() {
         "{}",
         text(&o)
     );
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The test itself can be asked and set before there is any other node: that was a crash.
+#[test]
+fn the_test_is_a_node_from_the_start() {
+    let d = temp("itself");
+    for (what, want) in [
+        ("sim.test().skew(5_000)", "true"),
+        ("sim.test().slow_disk(100)", "false"),
+        ("assert(sim.test().alive())", "false"),
+        ("sim.heal_all()", "false"),
+    ] {
+        fs::write(
+            d.join("main.bx"),
+            format!(
+                "import sim\nimport time\n\nfn main() {{\n  let before = time.now()\n  {what}\n  print(time.now().unix() - before.unix() >= 4)\n}}\n"
+            ),
+        )
+        .unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", "main.bx"])
+            .current_dir(&d)
+            .env("BINX_SEED", "1")
+            .output()
+            .unwrap();
+        assert_eq!(text(&o).trim(), want, "{what}");
+    }
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -233,5 +278,33 @@ fn faults_find_a_double_charge_and_replay_it() {
             "pay_test.bx",
         ],
     );
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The seed stops a node just as one of its processes sends over TLS. It was stopped with
+/// the session's lock in its hands, and its own cleanup waited for that lock for ever.
+#[test]
+fn a_node_may_crash_inside_tls() {
+    let d = temp("crashtls");
+    copy(&d, "tls_test.bx", "tls_test.bx");
+    let tls = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tls");
+    for f in ["ca.pem", "server.pem", "server.key"] {
+        fs::copy(tls.join(f), d.join(f)).unwrap();
+    }
+    for faults in ["crash:5", "all"] {
+        passes(
+            &d,
+            &[
+                "test",
+                "--seeds",
+                "60",
+                "--timeout",
+                "20",
+                "--faults",
+                faults,
+                "tls_test.bx",
+            ],
+        );
+    }
     let _ = fs::remove_dir_all(&d);
 }

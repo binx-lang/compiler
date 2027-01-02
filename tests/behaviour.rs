@@ -439,6 +439,65 @@ fn refuse_stops_it() {
 }
 
 /// Every kind, refused: each gives a failure the program can handle.
+/// Ways around the list: folders made on the way and taken back by `..`, a `.` at the end,
+/// and a link with `/` after it, which macOS takes for the folder it leads to.
+#[test]
+fn folders_beside_the_listed_ones_stay_as_they_are() {
+    let main = r#"import fs
+
+fn main() -> ! {
+  for path in ["storage/a/b", "storage/./c/", "outside1/../storage/d", "outside2/deep/../../storage/e", "storage/door/new", "storage/door/new/.", "storage/door/new/./"] {
+    match fs.make_dir(path) {
+      ok -> print("{path}: made")
+      err(e) -> print("{path}: {e.message.contains("binx.behaviour doesn't list it") ? "refused" : e.message}")
+    }
+  }
+  match fs.rename("storage/door/", "storage/moved") {
+    ok -> print("moved")
+    err(_) -> print("not moved")
+  }
+  match fs.remove("storage/empty/") {
+    ok -> print("removed")
+    err(_) -> print("not removed")
+  }
+  fs.remove("storage/door")?
+  fs.rename("storage/a/", "storage/z/")?
+  print("the link itself may go")
+}
+"#;
+    let d = project(
+        "folders",
+        ", \"behaviour\": \"refuse\"",
+        &[
+            ("app/main.bx", main),
+            (
+                "app/binx.behaviour",
+                "{\"app\": {\"read\": [\"storage/**\"], \"write\": [\"storage/**\"]}}",
+            ),
+        ],
+    );
+    for f in ["storage", "behind", "nothing"] {
+        fs::create_dir_all(d.join(f)).unwrap();
+    }
+    fs::write(d.join("behind/file.txt"), "precious").unwrap();
+    std::os::unix::fs::symlink("../behind", d.join("storage/door")).unwrap();
+    std::os::unix::fs::symlink("../nothing", d.join("storage/empty")).unwrap();
+    let o = binx(&d, &["run", "main.bx"]);
+    assert_eq!(
+        out(&o),
+        "storage/a/b: made\nstorage/./c/: made\noutside1/../storage/d: refused\n\
+         outside2/deep/../../storage/e: refused\nstorage/door/new: refused\n\
+         storage/door/new/.: refused\nstorage/door/new/./: refused\n\
+         not moved\nnot removed\nthe link itself may go\n",
+        "{}",
+        err(&o)
+    );
+    assert!(!d.join("outside1").exists() && !d.join("outside2").exists());
+    assert!(!d.join("behind/new").exists());
+    assert!(d.join("behind/file.txt").exists() && d.join("nothing").exists());
+    assert!(d.join("storage/z/b").exists());
+}
+
 #[test]
 fn each_refusal_is_a_failure() {
     let d = project(
@@ -779,4 +838,41 @@ fn look(path: String) -> Bool {
         "nobody said a word: {}",
         err(&o)
     );
+}
+
+/// The program's own temporary folder needs no line in the list. A path that leads out of
+/// it again does: `"{temp}/{name}"`, with a name that a visitor chose, read any file.
+#[test]
+fn a_way_out_of_the_temporary_folder_is_held_to_the_list() {
+    let main = r#"import fs
+import os
+
+fn main() -> ! {
+  let temp = fs.temp_dir()
+  fs.make_dir("{temp}/sub")
+  fs.write("{temp}/note.txt", "fine")
+  print(fs.read("{temp}/sub/../note.txt") catch e { e.message })
+  let up = "/..".repeat(40)
+  let here = os.args()[0]
+  print(fs.read("{temp}{up}{here}/secret.txt") catch _ { "refused" })
+  print(fs.read("{temp}/./{up}{here}/secret.txt") catch _ { "refused" })
+  fs.write("{temp}{up}{here}/outside.txt", "out") catch _ { print("refused") }
+}
+"#;
+    let app = project(
+        "tempout",
+        ", \"behaviour\": \"refuse\"",
+        &[("app/main.bx", main)],
+    );
+    let above = app.parent().unwrap();
+    fs::write(above.join("secret.txt"), "the secret").unwrap();
+    fs::write(app.join("binx.behaviour"), "{\"app\": {}}").unwrap();
+    let o = binx(&app, &["run", "main.bx", above.to_str().unwrap()]);
+    let said = out(&o);
+    assert!(
+        said.starts_with("fine\n") && !said.contains("secret"),
+        "{said}"
+    );
+    assert_eq!(said.matches("refused").count(), 3, "{said}{}", err(&o));
+    assert!(!above.join("outside.txt").exists());
 }

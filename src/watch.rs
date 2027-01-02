@@ -156,8 +156,7 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
         .find(|d| d.join(pkg::MANIFEST).is_file())
         .unwrap_or(&dir)
         .to_path_buf();
-    let me =
-        std::env::current_exe().unwrap_or_else(|e| fail(format!("cannot find this binx: {e}")));
+    let me = crate::update::me().unwrap_or_else(|e| fail(format!("cannot find this binx: {e}")));
     let out_dir = crate::temp_dir();
 
     let mut files = snapshot(&root);
@@ -206,6 +205,13 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
             .status()
             .is_ok_and(|s| s.success());
         // Ctrl+C while it was building: there's no mistake to fix, and nothing to start.
+        // It goes to the build too, which on a busy computer may be gone before we hear of it.
+        for _ in 0..10 {
+            if built || asked_to_stop() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         if asked_to_stop() {
             leave(&mut child, &out_dir);
         }

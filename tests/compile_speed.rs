@@ -85,6 +85,42 @@ fn nested_short_loops_compile_in_moments() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Three short loops inside each other, as for a picture: the one in the middle was copied
+/// whole for each of its turns, with the copies of the one inside. 17 lines took 13 to 33
+/// seconds, and the program ran slower for it.
+#[test]
+fn three_short_loops_compile_in_moments() {
+    let dir = std::env::temp_dir().join(format!("binx-compile-three-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (a, b, c) in [(24, 60, 60), (8, 16, 40), (24, 32, 32), (24, 64, 3)] {
+        let src = format!(
+            "fn count(start: Int) -> Int {{\n  var total = start\n  var odd = 0\n  for i in 0..{a} {{\n    for j in 0..{b} {{\n      for k in 0..{c} {{\n        total += i ^ j\n        odd += k & 1\n      }}\n    }}\n  }}\n  total + odd\n}}\n\nfn main() {{\n  print(count(1))\n}}\n"
+        );
+        let file = dir.join("three.bx");
+        std::fs::write(&file, src).unwrap();
+        let start = Instant::now();
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .arg("run")
+            .arg(&file)
+            .output()
+            .unwrap();
+        let took = start.elapsed();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let mut right = 1;
+        for i in 0..a {
+            for j in 0..b {
+                right += (0..c).map(|k| (i ^ j) + (k & 1)).sum::<i64>();
+            }
+        }
+        assert_eq!(String::from_utf8_lossy(&o.stdout), format!("{right}\n"));
+        assert!(
+            took < Duration::from_secs(5),
+            "{a} x {b} x {c} took {took:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A file that offers 3,000 names of another, as a package with a type for each kind of
 /// thing does: each message the compiler made, shown or not, was searched for every one of
 /// them, and a program that imported such a package took 19 seconds to check.

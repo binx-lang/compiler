@@ -287,6 +287,68 @@ fn main() -> ! {
     assert_eq!(String::from_utf8_lossy(&o.stdout), "closed\n");
 }
 
+/// A listener closes (new certificates, say) while clients come in, at any moment. The
+/// certificate was used after it was freed, and the whole program crashed: here, where the
+/// system writes over what is freed, in each of five runs.
+#[test]
+fn a_tls_listener_closes_while_clients_come_in() {
+    let d = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls");
+    let src = r#"import net
+import process
+import time
+import tls
+
+// What a listener's `serve` does with each client, in the client's own process.
+fn come_in(c: net.Conn, config: Int, go: Channel[Int]) {
+  let _ = go.receive()
+  match tls.wrap(c, config) {
+    some(secure) -> secure.close()
+    none -> {}
+  }
+}
+
+fn main() -> ! {
+  let tcp = net.listen(0) ?? panic("no port")
+  let end = time.now_ms() + 4_000
+  var rounds = 0
+  while time.now_ms() < end {
+    rounds += 1
+    let l = tls.listen_on("127.0.0.1", 0, "D/server.pem", "D/server.key")
+    let go: Channel[Int] = channel()
+    var all: List[Process] = []
+    for _ in 0..8 {
+      all.push(spawn come_in(net.connect("127.0.0.1", tcp.port), l.config, go))
+      let other = tcp.accept() ?? panic("nobody came")
+      other.close()
+    }
+    go.close()
+    // (Now a little later, now much: the clock is only asked to pass the time.)
+    for _ in 0..rounds % 50 * 20 {
+      let _ = time.now_ms()
+    }
+    l.close_listener()
+    for p in all {
+      let _ = p.wait()
+    }
+  }
+  print("nobody crashed")
+}
+"#
+    .replace("D/", &format!("{d}/"));
+    let exe = build("tlsclose", &src);
+    let o = Command::new(&exe)
+        .env("MallocScribble", "1") // macOS
+        .env("MALLOC_PERTURB_", "85") // Linux
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout),
+        "nobody crashed\n",
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
 #[test]
 fn a_crashed_handler_frees_its_tls_connection() {
     let d = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls");

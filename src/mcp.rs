@@ -273,7 +273,7 @@ pub fn serve(args: &[String]) {
             Err(_) => Err("the line isn't UTF-8".to_string()),
         };
         let reply = match msg {
-            Ok(msg) => handle(&msg, &mut tmp),
+            Ok(msg) => answer(&msg, &mut tmp),
             Err(e) => Some(error_reply(&J::Null, -32700, &format!("not JSON: {e}"))),
         };
         if let Some(r) = reply {
@@ -283,19 +283,44 @@ pub fn serve(args: &[String]) {
     }
 }
 
+/// The versions of the protocol that this server speaks. The tools need nothing newer than
+/// the first one.
+const VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
+
+/// What a line gets: several messages in a list, which one version has, get a list.
+fn answer(msg: &J, tmp: &mut Scratch) -> Option<J> {
+    match msg {
+        J::Arr(all) if !all.is_empty() => {
+            let replies: Vec<J> = all.iter().filter_map(|m| handle(m, tmp)).collect();
+            (!replies.is_empty()).then_some(J::Arr(replies))
+        }
+        one => handle(one, tmp),
+    }
+}
+
 /// One message: a reply for a request, none for a notification.
 fn handle(msg: &J, tmp: &mut Scratch) -> Option<J> {
-    let method = msg.get("method").and_then(J::str).unwrap_or("");
+    let Some(method) = msg.get("method").and_then(J::str) else {
+        // An answer to something: nothing was asked, so there's nothing to do with it.
+        if msg.get("result").is_some() || msg.get("error").is_some() {
+            return None;
+        }
+        // Without an answer, who asked would wait for ever.
+        let id = msg.get("id").cloned().unwrap_or(J::Null);
+        return Some(error_reply(
+            &id,
+            -32600,
+            "not a request: it has no `method`",
+        ));
+    };
     let id = msg.get("id")?.clone(); // no id: a notification, never answered
     let params = msg.get("params").cloned().unwrap_or(J::Obj(Vec::new()));
     let result = match method {
         "initialize" => {
-            // Speak the version the client asks for: the tools below need
-            // nothing newer than the first one.
-            let version = params
-                .get("protocolVersion")
-                .and_then(J::str)
-                .unwrap_or("2025-06-18");
+            // The version the client asks for, when it's one of ours.
+            let asked = params.get("protocolVersion").and_then(J::str);
+            let known = asked.filter(|v| VERSIONS.contains(v));
+            let version = known.unwrap_or("2025-06-18");
             obj(vec![
                 ("protocolVersion", s(version)),
                 (
@@ -640,13 +665,13 @@ impl Ran {
 
 /// Runs this binx with `args`.
 fn binx(args: &[String], stdin: Option<&str>, seconds: f64) -> Ran {
-    let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("binx"));
+    let me = crate::update::me().unwrap_or_else(|_| PathBuf::from("binx"));
     run(Command::new(me).args(args), stdin, seconds)
 }
 
 /// The same, from folder `cwd` when given.
 fn binx_in(cwd: Option<&Path>, args: &[String], seconds: f64) -> Ran {
-    let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("binx"));
+    let me = crate::update::me().unwrap_or_else(|_| PathBuf::from("binx"));
     let mut cmd = Command::new(me);
     if let Some(d) = cwd {
         cmd.current_dir(d);

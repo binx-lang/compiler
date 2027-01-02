@@ -2,6 +2,7 @@
 
 import fs
 import http
+import json
 import net
 import process
 import time
@@ -22,6 +23,14 @@ private fn a_file(name: String, data: String) -> String {
 
 private fn a_field(name: String, value: String) -> String {
   "--cut\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+}
+
+// Spaces around a `;` are allowed.
+fn test_a_boundary_with_a_space_after_it() {
+  for kind in ["multipart/form-data; boundary=cut ; charset=utf-8", "multipart/form-data; boundary=cut\t", "multipart/form-data ; boundary=\"cut\" ;x=1"] {
+    let req = http.incoming("POST", "/").with_body(a_field("city", "Laval") + "--cut--", kind)
+    assert_eq(req.form("city").text(), "Laval")
+  }
 }
 
 fn test_the_names_that_were_sent() {
@@ -277,6 +286,38 @@ fn test_a_stream_hears_that_its_server_was_stopped() {
   }
 }
 
+// Waits for news that never come, and says when it heard that its visitor left.
+private fn quiet(s: http.Stream, heard: Channel[Int]) {
+  s.write("begin\n")
+  let from = time.now_ms()
+  while s.alive() and time.now_ms() - from < 5_000 {
+    time.sleep(20)
+  }
+  heard.send(time.now_ms() - from)
+}
+
+// Who sent more after the request and then left was there for ever: each kept a place for
+// streams, with no connection of its own.
+fn test_a_quiet_stream_hears_that_its_visitor_left() -> ! {
+  let heard: Channel[Int] = channel(4)
+  let _server = spawn http.serve_with(23183, fn(_r) => http.stream("text/plain", fn(s) => quiet(s, heard)), http.Immediate)
+  time.sleep(200)
+  for more in ["", "\r\n", "GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n"] {
+    let c = net.connect("127.0.0.1", 23183)
+    c.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let _ = c.read()
+    c.write(more)
+
+    // Still here, whatever it sent.
+    time.sleep(300)
+    c.close()
+    match heard.receive_within(6_000) {
+      Message(ms) -> assert(ms >= 250 and ms < 4_000, "{ms} ms")
+      _ -> panic("it never ended")
+    }
+  }
+}
+
 fn two_lengths(l: net.Listener, second: String) {
   let c = l.accept() ?? panic("nobody")
   let _ = c.read()
@@ -306,4 +347,153 @@ fn test_a_header_holds_no_zero_byte() {
   assert_eq(res.to_bytes().find("\0".to_bytes()), none)
   assert(res.contains("X-Name: a b"))
   assert(not res.contains("\nX-Bad"))
+}
+
+// Browsers let only a secure site of that very name set a cookie that begins with
+// `__Host-`, and take `__%48ost-session` from anybody: a neighbour's page, or somebody on
+// the network. It answered for the real one.
+fn test_a_cookies_name_is_what_it_says() {
+  let ask = fn(cookies: String, name: String) -> String {
+    http.incoming("GET", "/").with_header("Cookie", cookies).cookie(name).text() ?? "none"
+  }
+  assert_eq(ask("__%48ost-session=evil; __Host-session=good", "__Host-session"), "good")
+  assert_eq(ask("%5f_Host-session=evil", "__Host-session"), "none")
+  assert_eq(ask("__Secure%2Did=evil", "__Secure-id"), "none")
+
+  // Codes where they're needed, as with_cookie writes them, are read.
+  assert_eq(ask("caf%C3%A9=latte", "café"), "latte")
+  assert_eq(ask("a%20b=c%41", "a b"), "cA")
+}
+
+// ================================================================ forms and types
+
+type Sold {
+  sku: String
+  boxes: Int = 1
+}
+
+type Sale {
+  city: String
+  lines: List[Sold] = []
+}
+
+type Comment {
+  text: String
+  replies: List[Comment] = []
+  best: Comment? = none
+  by_name: Map[String, Comment] = {}
+}
+
+type Thread {
+  title: String
+  first: Comment
+  last: Comment? = none
+}
+
+type Counts {
+  n: List[Int?] = []
+}
+
+private fn refused(got: !) -> Map[String, String] {
+  var fields: Map[String, String] = {}
+  match got {
+    ok -> {}
+    err(e) -> fields = e.fields
+  }
+  fields
+}
+
+// Rows without a number: an order was saved without its lines, and nobody heard of it.
+fn test_rows_without_a_number_are_refused() -> ! {
+  let sale: Sale = form("city=Laval&lines[7][sku]=b&lines[2][sku]=a&lines[2][boxes]=3").validated()
+  assert_eq(sale.lines, [Sold("b"), Sold("a", 3)])
+  for sent in ["lines[][sku]=a&lines[][sku]=b", "lines[x][sku]=a", "lines[0][sku]=a&lines[-1][sku]=b", "lines[99999999999999999999][sku]=a"] {
+    let got: ! = sell("city=Laval&{sent}")
+    assert_eq(refused(got), {"lines": "needs a number for each: lines[0]"})
+  }
+}
+
+// A Map without names, a list sent in two ways, and empty fields past the limit: each was
+// accepted, and what didn't fit was dropped.
+fn test_forms_drop_nothing_in_silence() -> ! {
+  for sent in ["rates=5", "rates[]=5&rates[]=6", "rates=5&rates[gst]=5"] {
+    let got: ! = price(sent)
+    assert_eq(refused(got), {"rates": "needs a name for each: rates[...]"})
+  }
+  let got: ! = price("tags=a&tags[0]=b")
+  assert_eq(refused(got), {"tags": "needs a number for each: tags[0]"})
+  let fine: Priced = form("rates=&rates[gst]=5&tags=a&tags=b").validated()
+  assert_eq(fine, Priced({"gst": 5}, ["a", "b"]))
+
+  let many: ! = price("&x=".repeat(1_001))
+  assert_eq(match many { ok -> "accepted", err(e) -> e.message }, "a form can have at most 1000 fields")
+}
+
+type Priced {
+  rates: Map[String, Int] = {}
+  tags: List[String] = []
+}
+
+private fn price(body: String) -> ! {
+  let _priced: Priced = form(body).validated()
+}
+
+private fn sell(body: String) -> ! {
+  let _sale: Sale = form(body).validated()
+}
+
+// As from JSON: a comment and its replies.
+fn test_a_form_fills_a_type_that_holds_itself() -> ! {
+  let c: Comment = form("text=a&replies[0][text]=b&replies[0][replies][0][text]=c&replies[1][text]=d&best[text]=e&best[best][text]=f&by_name[ana][text]=g&by_name[ana][replies][0][text]=h").validated()
+  let b = Comment("b", replies: [Comment("c")])
+  let e = Comment("e", best: Comment("f"))
+  let g = Comment("g", replies: [Comment("h")])
+  assert_eq(c, Comment("a", [b, Comment("d")], e, {"ana": g}))
+
+  let t: Thread = form("title=t&first[text]=a&first[best][text]=b&last[text]=c&last[replies][3][text]=d").validated()
+  assert_eq(t, Thread("t", Comment("a", best: Comment("b")), Comment("c", replies: [Comment("d")])))
+
+  let got: ! = comment("text=a&replies[0][replies][0][best][city]=x")
+  assert_eq(refused(got), {"replies.0.text": "required", "replies.0.replies.0.text": "required", "replies.0.replies.0.best.text": "required"})
+}
+
+private fn comment(body: String) -> ! {
+  let _c: Comment = form(body).validated()
+}
+
+fn test_names_inside_each_other_have_a_limit() -> ! {
+  let eight = "[replies][0]".repeat(7)
+  let deepest: Comment = form("text=a&replies[0][text]=b&replies[0]{eight}[text]=z" + between(7)).validated()
+  var c = deepest
+  for _ in 0..8 {
+    c = c.replies[0]
+  }
+  assert_eq(c.text, "z")
+  let got: ! = comment("text=a&replies[0]{eight}[replies][0][text]=z")
+  assert_eq(refused(got)["replies"], "has more than 16 names inside each other")
+  // What the type doesn't have is ignored, however deep.
+  let alone: Comment = form("text=a&x{"[y]".repeat(50)}=1").validated()
+  assert_eq(alone.text, "a")
+}
+
+// The texts of the comments between the first and the last.
+private fn between(n: Int) -> String {
+  var out = ""
+  for i in 1..n {
+    out += "&replies[0]{"[replies][0]".repeat(i)}[text]=m"
+  }
+  out
+}
+
+fn test_a_list_of_optionals_from_a_form() -> ! {
+  for sent in ["n=1&n=2", "n[]=1&n[]=2", "n[0]=1&n[1]=2", "n=1&n=&n=2"] {
+    let got: Counts = form(sent).validated()
+    assert_eq(json.encode(got.n), "[1,2]")
+  }
+  let got: ! = count("n=1&n=two")
+  assert_eq(refused(got), {"n.1": "must be a whole number"})
+}
+
+private fn count(body: String) -> ! {
+  let _c: Counts = form(body).validated()
 }

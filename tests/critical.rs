@@ -384,6 +384,12 @@ fn what_stops_and_what_turns_checks_off() {
         "leave the decision to stop to `main`",
     );
     p.one(
+        "import os\n\nfn run(f: fn()) {\n  f()\n}\n\nfn main() {\n  run(fn() { os.exit(1) })\n}\n",
+        8,
+        "this ends the whole program",
+        "leave the decision to stop to `main`",
+    );
+    p.one(
         "import process\n\nfn work() {\n  print(\"x\")\n}\n\nfn hold(f: fn(Process) -> process.Exit) {\n  let _ = f(spawn work())\n}\n\nfn main() {\n  hold(process.wait)\n}\n",
         12,
         "this waits for as long as it takes",

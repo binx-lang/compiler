@@ -182,7 +182,7 @@ void *bx_http_idle_take(const BxStr *key, int64_t secure) {
 void bx_http_idle_limits(int64_t n, int64_t ms) {
     pthread_mutex_lock(&lock);
     if (n >= 0) most = n;
-    if (ms >= 0) lasts = ms;
+    if (ms >= 0) lasts = ms < 1LL << 52 ? ms : 1LL << 52; // a time is added to it
     atomic_store(&next_end, oldest ? oldest->since + lasts : 0);
     pthread_mutex_unlock(&lock);
     sweep();

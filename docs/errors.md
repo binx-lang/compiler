@@ -7348,6 +7348,25 @@ error: no names between the braces of `import math.{}`
   = help: list what to use without `math.`, like `import math.{name}`, or write `import math`
 ```
 
+### a name in braces keeps its name
+
+```binx
+import base64.{encode as e64}
+
+fn main() {
+  print(e64("a".to_bytes()))
+}
+```
+
+```text
+error: a name in braces keeps its name
+ --> app.bx:1:23
+  |
+1 | import base64.{encode as e64}
+  |                       ^^
+  = help: give the file another one: `import base64 as other`, then write `other.encode` (when `encode` is a file in the folder `base64`: `import base64.encode as other`)
+```
+
 ### an import takes a list of names or a new name, not both
 
 ```binx
@@ -10979,6 +10998,94 @@ error: this is a fixed value, so it can't change
 7 |     Self.a = 3
   |     ^^^^^^
   = help: change a variable: `var copy = ...`, then `copy = ...`. This is what `#[M]` adds to `P`
+```
+
+### `f` is the field of this loop, and is named again inside it
+
+```binx
+#[Mark]
+type Model {
+}
+
+type Part {
+  name: String
+}
+
+extend #[Model] {
+  fn lines(parts: List[Part]) -> String {
+    var out: List[String] = []
+    for f in Self.fields {
+      out.push(f.name)
+      out.push(parts.map(fn(f) => f.name).join("+"))
+    }
+    out.join(" ")
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+}
+
+fn main() {
+  print(Order.lines([Part("wheel")]))
+}
+```
+
+```text
+error: `f` is the field of this loop, and is named again inside it
+  --> app.bx:12:5
+   |
+12 |     for f in Self.fields {
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   = help: the loop is written out once per field when the program compiles: give the inner variable another name
+```
+
+### the field `id` of `Order` has no `#[Label]`
+
+```binx
+#[Mark]
+type Label {
+  text: String = ""
+}
+
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn without_label(self) -> String {
+    var out = ""
+    for f in Self.fields {
+      if f.get(Label).text == "" {
+        out += f.name
+      }
+    }
+    out
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+
+  #[Label(text: "Total")]
+  cents: Int
+}
+
+fn main() {
+  print(Order(1, 525).without_label())
+}
+```
+
+```text
+error: the field `id` of `Order` has no `#[Label]`
+  --> app.bx:15:10
+   |
+15 |       if f.get(Label).text == "" {
+   |          ^^^^^^^^^^^^^^^^^
+   = help: ask first: `if f.has(Label) { ... }`
 ```
 
 ## methods

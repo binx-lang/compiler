@@ -68,3 +68,13 @@ fn test_ports_and_brackets_are_read_strictly() -> ! {
   assert_eq(url.parse("https://[::ffff:127.0.0.1]/").host, "::ffff:127.0.0.1")
   assert_eq(url.parse("https://shop.test:0443/").port, 443)
 }
+
+// Each name once, in order, and thousands of them are quick.
+fn test_thousands_of_names() {
+  assert_eq(url.names_in("b=1&a=2&b=3&c=4&a=5"), ["b", "a", "c"])
+  var all: List[String] = []
+  for i in 0..200_000 {
+    all.push("n{i}=1")
+  }
+  assert_eq(url.names_in(all.join("&")).len(), 200_000)
+}

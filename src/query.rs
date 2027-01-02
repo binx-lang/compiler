@@ -5,8 +5,11 @@
 //! anything else in it is left alone, whole: `check` gives None, and not a
 //! guess. That's what makes it safe to be on by default.
 
+use crate::nulls::{column, past, Facts, Place, Reader};
 use crate::schema::{same, Column, Holds, Schema};
 use crate::sql::{read, Dialect, Kind, Token};
+use std::collections::BTreeSet;
+use std::ops::Range;
 
 /// Something wrong in the query, and where (in bytes of its text).
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +30,8 @@ pub struct Given {
     pub null: Option<bool>,
     pub start: usize,
     pub end: usize,
+    /// The column of a table that it is, while its select is read.
+    from: Option<Place>,
 }
 
 /// What a query gives: its columns, or None when some aren't known
@@ -58,6 +63,7 @@ pub fn check(
         withs: Vec::new(),
         problem: None,
         deep: 0,
+        or: Or::Fail,
     };
     let gives = p.statement()?;
     if p.at < toks.len() {
@@ -99,6 +105,91 @@ struct Scope {
     rels: Vec<Rel>,
     /// `count(*) as total`: names given in the select list.
     named: Vec<String>,
+    joins: Vec<Join>,
+}
+
+impl Scope {
+    /// The columns of these tables that `name`, without a table, can mean. One, in a query that
+    /// is right; after `a full join b using (id)`, `id` is the one of the side that has a row.
+    fn columns(&self, tables: Range<usize>, name: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut n = tables.start;
+        while n < tables.end {
+            let here = |j: &&Join| j.first == n && j.end <= tables.end;
+            let Some(j) = self.joins.iter().filter(here).max_by_key(|j| j.end) else {
+                let mut columns = self.rels[n].columns.iter();
+                out.extend(columns.position(|c| same(&c.name, name)).map(|c| (n, c)));
+                n += 1;
+                continue;
+            };
+            n = j.end;
+            let mut left = self.columns(j.first..j.at, name);
+            let right = self.columns(j.at..j.end, name);
+            let merged = j.using.iter().any(|u| same(u, name));
+            out.extend(match (j.left, j.right) {
+                (true, false) if merged => right,
+                (false, _) if merged && !left.is_empty() => left,
+                _ => {
+                    left.extend(right);
+                    left
+                }
+            });
+        }
+        out
+    }
+}
+
+/// The tables `first..at` joined with the tables `at..end`.
+struct Join {
+    first: usize,
+    at: usize,
+    end: usize,
+    /// The left (or the right) ones may have no row for it.
+    left: bool,
+    right: bool,
+    /// The tokens of its condition.
+    on: Range<usize>,
+    using: Vec<String>,
+}
+
+/// What's known of the rows that a select reads, for each of its tables and their columns.
+struct Rows {
+    facts: Facts,
+    /// The sides of joins that a row may be without: all of a side's tables are there, or none.
+    absent: Vec<Range<usize>>,
+    /// When one of these tables has a row, this is true too: what an outer join was made on.
+    matched: Vec<(Range<usize>, Facts)>,
+}
+
+impl Rows {
+    fn learn(&mut self, facts: Facts) {
+        let mut todo = vec![facts];
+        while let Some(f) = todo.pop() {
+            for &(n, _) in f.sure.iter().filter(|p| p.1.is_none()) {
+                self.absent.retain(|side| !side.contains(&n));
+                let (now, later) = std::mem::take(&mut self.matched)
+                    .into_iter()
+                    .partition(|(tables, _)| tables.contains(&n));
+                self.matched = later;
+                let now: Vec<(Range<usize>, Facts)> = now;
+                todo.extend(now.into_iter().map(|(_, on)| on));
+            }
+            for &(n, _) in f.maybe.iter().filter(|p| p.1.is_none()) {
+                let of = |(tables, _): &&(Range<usize>, Facts)| tables.contains(&n);
+                let on: Vec<Facts> = self
+                    .matched
+                    .iter()
+                    .filter(of)
+                    .map(|m| m.1.clone())
+                    .collect();
+                // (Each once: learnt again, it would say nothing new.)
+                let known = |p: &Place| self.facts.sure.contains(p) || self.facts.maybe.contains(p);
+                let new = |f: &Facts| !f.maybe.iter().all(known);
+                todo.extend(on.into_iter().map(Facts::unsure).filter(new));
+            }
+            self.facts = std::mem::take(&mut self.facts).and(f);
+        }
+    }
 }
 
 /// What an expression is, when it's one simple thing.
@@ -126,6 +217,17 @@ struct Parser<'a> {
     withs: Vec<Rel>,
     problem: Option<Problem>,
     deep: usize,
+    /// What happens to a row that can't be stored: `insert or ignore`.
+    or: Or,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Or {
+    Fail,
+    /// It's left out, or MySQL puts something in the place of NULL.
+    Ignore,
+    /// SQLite puts the column's default in the place of NULL.
+    Replace,
 }
 
 /// The words that end an expression, or can't be a column's name alone.
@@ -394,21 +496,39 @@ impl<'a> Parser<'a> {
     fn select(&mut self) -> Option<Gives> {
         self.scopes.push(Scope::default());
         let mut gives = self.select_one()?;
-        while self.eat("union") || self.eat("intersect") || self.eat("except") {
+        let mut before = 0;
+        while let Some(word) = self.peek().filter(|t| {
+            let all = ["union", "intersect", "except"];
+            all.iter().any(|w| t.is(w))
+        }) {
+            self.at += 1;
+            let (except, both) = (word.is("except"), word.is("intersect"));
+            // (Elsewhere `intersect` belongs to the select right before it.)
+            let in_order = before == 0 || self.dialect == Dialect::Sqlite;
+            before += 1;
             if !self.eat("all") {
                 self.eat("distinct");
             }
-            // The first one names the columns; the rest may be empty where
-            // it isn't.
+            // The first one names the columns; those of a `union` may be empty where it isn't.
             let named = std::mem::take(&mut self.scopes.last_mut()?.named);
             self.scopes.last_mut()?.rels.clear();
+            self.scopes.last_mut()?.joins.clear();
             let next = self.select_one()?;
             self.scopes.last_mut()?.named = named;
             self.scopes.last_mut()?.rels.clear();
             gives = match (gives, next) {
+                // It only takes rows away.
+                (a, _) if except => a,
                 (Some(mut a), Some(b)) => {
                     for (x, y) in a.iter_mut().zip(&b) {
-                        x.null = (x.null == y.null).then_some(x.null).flatten();
+                        x.null = match (x.null, y.null) {
+                            // What's in both is as either of them says.
+                            (Some(false), _) | (_, Some(false)) if both && in_order => Some(false),
+                            (a, b) if both && a != b => None,
+                            (Some(true), _) | (_, Some(true)) => Some(true),
+                            (Some(false), Some(false)) => Some(false),
+                            _ => None,
+                        };
                         x.holds = (x.holds == y.holds).then_some(x.holds).flatten();
                     }
                     Some(a)
@@ -490,43 +610,210 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Does the `where` that starts at token `from` leave out the rows where the column
-    /// `g` is NULL: `where city is not null and ...`? (With an `or` it may let them in.)
-    fn never_null(&self, from: usize, g: &Given, alone: bool) -> bool {
-        let toks = &self.toks[from..self.at];
-        let mut depth = 0;
-        let mut loose = false;
-        for t in toks {
-            depth += i32::from(t.op("(")) - i32::from(t.op(")"));
-            loose |= depth == 0 && (t.is("or") || t.is("between") || t.is("case"));
+    /// The column of this select's tables that these tokens name, or a name given to one in
+    /// its list: `select o.city as town ... having town is not null`.
+    fn place(&self, toks: &[Token], gives: &[Given]) -> Option<Place> {
+        let name = toks.last()?.name()?;
+        let scope = self.scopes.last()?;
+        let mut all = scope.rels.iter().enumerate();
+        let column = |r: &Rel| r.columns.iter().position(|c| same(&c.name, name));
+        if let [.., table, _, _] = toks {
+            let table = table.name()?;
+            let (n, rel) = all.rfind(|(_, r)| same(&r.name, table))?;
+            return Some((n, column(rel)));
         }
-        if loose {
-            return false;
+        match scope.columns(0..scope.rels.len(), name)[..] {
+            [] => {
+                let named = |g: &&Given| g.name.as_deref().is_some_and(|n| same(n, name));
+                gives.iter().filter(named).find_map(|g| g.from)
+            }
+            [(n, c)] => Some((n, Some(c))),
+            // One or the other: see Scope::columns.
+            _ => None,
         }
-        let given = self.text[g.start..g.end].split_whitespace().next();
-        let whole = self.text[g.start..g.end].ends_with('*');
-        depth = 0;
-        for (i, t) in toks.iter().enumerate() {
-            depth += i32::from(t.op("(")) - i32::from(t.op(")"));
-            let asks = t.is("is")
-                && toks.get(i + 1).is_some_and(|t| t.is("not"))
-                && toks.get(i + 2).is_some_and(|t| t.is("null"))
-                && toks.get(i + 3).is_none_or(|t| t.is("and"));
-            if depth != 0 || !asks || i == 0 {
+    }
+
+    /// What the condition in the tokens `cond` says about NULL.
+    fn says(&self, cond: Range<usize>, gives: &[Given]) -> Facts {
+        let place = |t: &[Token]| self.place(t, gives);
+        self.reader(&place).when_true(&self.toks[cond])
+    }
+
+    fn reader<'p>(&self, place: &'p dyn Fn(&[Token]) -> Option<Place>) -> Reader<'p> {
+        Reader {
+            mysql: self.dialect == Dialect::MySql,
+            place,
+        }
+    }
+
+    /// What's known of this select's columns after its joins and its `where`.
+    fn known_rows(&self, cond: Range<usize>, gives: &[Given]) -> Option<Rows> {
+        let scope = self.scopes.last()?;
+        let mut rows = Rows {
+            facts: Facts::default(),
+            absent: Vec::new(),
+            matched: Vec::new(),
+        };
+        for j in &scope.joins {
+            let mut on = self.says(j.on.clone(), &[]);
+            for name in &j.using {
+                for side in [j.first..j.at, j.at..j.end] {
+                    if let [(n, c)] = scope.columns(side, name)[..] {
+                        on.is_there((n, Some(c)));
+                    }
+                }
+            }
+            // The side that may have no row has one, when something says so; then what the
+            // join was made on is true as well.
+            match (j.left, j.right) {
+                (false, false) => rows.learn(on),
+                (false, true) => rows.matched.push((j.at..j.end, on)),
+                (true, false) => rows.matched.push((j.first..j.at, on)),
+                (true, true) => {}
+            }
+            let sides = [(j.left, j.first..j.at), (j.right, j.at..j.end)];
+            for (_, side) in sides.into_iter().filter(|s| s.0) {
+                rows.absent.push(side);
+            }
+        }
+        rows.learn(self.says(cond, gives));
+        Some(rows)
+    }
+
+    /// Says of each column given whether it can be NULL.
+    fn settle(&self, gives: &mut [Given], rows: &Rows) {
+        let Some(scope) = self.scopes.last() else {
+            return;
+        };
+        for g in gives.iter_mut() {
+            let (Some((n, Some(c))), Some(_)) = (g.from, g.null) else {
+                continue;
+            };
+            let column = &scope.rels[n].columns[c];
+            let at = (n, Some(c));
+            let empty = column.null && !rows.facts.sure.contains(&at);
+            let maybe = |p| rows.facts.maybe.contains(&p);
+            let mut sides = rows
+                .absent
+                .iter()
+                .filter(|side| side.contains(&n))
+                .peekable();
+            let absent = sides.peek().is_some();
+            let gone = sides.any(|side| !side.clone().any(|t| maybe((t, None))));
+            // (`using (id)` gives the `id` of the side that has a row.)
+            let merged = |j: &&Join| j.left && j.using.iter().any(|u| same(u, &column.name));
+            g.null = if !empty && !absent {
+                Some(false)
+            } else if empty && !maybe(at) || gone {
+                let whole = self.toks.iter().any(|t| t.start == g.start && t.op("*"));
+                let alone = self.text[g.start..g.end].split_whitespace().next();
+                let alone = whole || alone.is_some_and(|w| !w.contains('.'));
+                (!(alone && scope.joins.iter().any(|j| merged(&j)))).then_some(true)
+            } else {
+                None
+            };
+        }
+    }
+
+    /// What's after `group by`: expressions, and `grouping sets ((city, age), city, ())`.
+    fn group_items(&mut self) -> Option<()> {
+        loop {
+            let next = |k: usize| self.toks.get(self.at + k);
+            if next(0)?.op("(") && next(1).is_some_and(|t| t.op(")")) {
+                self.at += 2;
+            } else if next(0)?.is("grouping") && next(1).is_some_and(|t| t.is("sets")) {
+                self.at += 2;
+                self.need_op("(")?;
+                self.group_items()?;
+                self.need_op(")")?;
+            } else {
+                self.expr()?;
+            }
+            if !self.op(",") {
+                return Some(());
+            }
+        }
+    }
+
+    /// The columns that are NULL in the rows with the totals of these `group by` items: those
+    /// of `rollup (...)` and its kind that don't also stand outside of it.
+    fn in_totals(&self, items: Range<usize>) -> BTreeSet<Place> {
+        let toks = &self.toks[items];
+        let place = |t: &[Token]| self.place(t, &[]);
+        let reader = self.reader(&place);
+        let (mut inside, mut outside) = (BTreeSet::new(), BTreeSet::new());
+        let (mut k, mut with) = (0, false);
+        while k < toks.len() {
+            let sets = ["rollup", "cube", "sets"].iter().any(|w| toks[k].is(w));
+            if sets && toks.get(k + 1).is_some_and(|t| t.op("(")) {
+                let end = past(toks, k + 1);
+                inside.extend(reader.speaks_of(&toks[k + 1..end]).maybe);
+                k = end;
                 continue;
             }
-            let mut first = i - 1;
-            while first >= 2 && toks[first - 1].op(".") {
-                first -= 2;
+            with |= toks[k].is("with");
+            // (A column by itself: `lower(city)` may be there where `city` isn't.)
+            let starts = k == 0 || toks[k - 1].op(",");
+            let end = (k..toks.len())
+                .find(|&e| toks[e].op(","))
+                .unwrap_or(toks.len());
+            let end = (k..end).find(|&e| toks[e].is("with")).unwrap_or(end);
+            if starts && toks[k].name().is_some() {
+                let name = column(&toks[k..end]).filter(|n| n.len() == end - k);
+                outside.extend(name.and_then(place));
             }
-            if first > 0 && !toks[first - 1].is("and") {
+            k += 1;
+        }
+        if with {
+            return reader.speaks_of(toks).maybe;
+        }
+        inside.retain(|p| !outside.contains(p));
+        inside
+    }
+
+    /// Does this select list make one row of all? `count(*)`, `max(total)`.
+    fn is_total(&self, list: Range<usize>) -> bool {
+        const TOTALS: &[&str] = &[
+            "count",
+            "sum",
+            "avg",
+            "min",
+            "max",
+            "total",
+            "group_concat",
+            "string_agg",
+            "json_group_array",
+            "json_group_object",
+            "json_arrayagg",
+            "json_objectagg",
+        ];
+        let toks = &self.toks[list];
+        let next = |k: usize, w: &str| toks.get(k).is_some_and(|t| t.op(w) || t.is(w));
+        let mut k = 0;
+        while k < toks.len() {
+            if next(k, "(") && (next(k + 1, "select") || next(k + 1, "with")) {
+                k = past(toks, k);
                 continue;
             }
-            let column = &self.text[toks[first].start..toks[i - 1].end];
-            let same = |a: &str| a.eq_ignore_ascii_case(column);
-            if given.is_some_and(same) || alone && whole && g.name.as_deref().is_some_and(same) {
-                return true;
+            if TOTALS.iter().any(|w| toks[k].is(w)) && next(k + 1, "(") {
+                let mut end = past(toks, k + 1);
+                // SQLite's `max(a, b)` is the larger of the two.
+                let two = (next(k, "min") || next(k, "max")) && {
+                    let inner = &toks[k + 2..(end - 1).max(k + 2)];
+                    let mut deep = 0;
+                    inner.iter().any(|t| {
+                        deep += i32::from(t.op("(")) - i32::from(t.op(")"));
+                        deep == 0 && t.op(",")
+                    })
+                };
+                if next(end, "filter") && next(end + 1, "(") {
+                    end = past(toks, end + 1);
+                }
+                if !two && !next(end, "over") {
+                    return true;
+                }
             }
+            k += 1;
         }
         false
     }
@@ -551,6 +838,20 @@ impl<'a> Parser<'a> {
         if !self.eat("distinct") {
             self.eat("all");
         }
+        if self.dialect == Dialect::MySql
+            && self.is_any(&[
+                "sql_calc_found_rows",
+                "sql_no_cache",
+                "sql_cache",
+                "sql_small_result",
+                "sql_big_result",
+                "sql_buffer_result",
+                "high_priority",
+                "distinctrow",
+            ])
+        {
+            return None; // its own words, in any order: left alone
+        }
         // The tables first: the list before them uses their columns.
         let list = self.at;
         let end = self.clause(&["from"]);
@@ -573,25 +874,71 @@ impl<'a> Parser<'a> {
             }
             self.at = after;
         }
+        let mut cond = self.at..self.at;
         if self.eat("where") {
             let from = self.at;
             self.expr()?;
-            let alone = self.scopes.last()?.rels.len() == 1;
-            for g in gives.iter_mut().flatten() {
-                if self.never_null(from, g, alone) {
-                    g.null = Some(false);
-                }
-            }
+            cond = from..self.at;
         }
+        let mut rows = self.known_rows(cond, gives.as_deref().unwrap_or_default())?;
+        if let Some(all) = &mut gives {
+            self.settle(all, &rows);
+        }
+        let mut totals = false;
         if self.eat("group") {
             self.need("by")?;
-            self.list()?;
+            let from = self.at;
+            self.group_items()?;
+            let sets = |k: usize| {
+                let (t, next) = (&self.toks[k], self.toks.get(k + 1));
+                (t.is("rollup") || t.is("cube")) && next.is_some_and(|n| n.op("("))
+                    || t.is("grouping") && next.is_some_and(|n| n.is("sets"))
+            };
+            totals = (from..self.at).any(sets);
             if self.eat("with") {
                 self.need("rollup")?;
+                totals = true;
+            }
+            // The row with the total of all cities has no city.
+            if totals {
+                let empty = self.in_totals(from..self.at);
+                let is = |g: &&mut Given| g.from.is_some_and(|p| empty.contains(&p));
+                for g in gives.iter_mut().flatten().filter(is) {
+                    g.null = Some(true);
+                }
+            }
+        } else if self.dialect != Dialect::Postgres && self.is_total(list..end.unwrap_or(list)) {
+            // `select count(*), name from users where id = 77`: one row, also of no users. (A
+            // `having` can leave it out. PostgreSQL refuses such a query.)
+            let having = self.is("having");
+            for g in gives
+                .iter_mut()
+                .flatten()
+                .filter(|g| g.null.is_some() && g.from.is_some())
+            {
+                g.null = (!having).then_some(true);
+                g.from = None;
             }
         }
         if self.eat("having") {
+            let from = self.at;
             self.expr()?;
+            let all = gives.as_deref().unwrap_or_default();
+            let says = self.says(from..self.at, all);
+            let is = |f: &BTreeSet<Place>, g: &Given| g.from.is_some_and(|p| f.contains(&p));
+            for g in gives.iter_mut().flatten().filter(|_| totals) {
+                if is(&says.sure, g) {
+                    g.null = Some(false);
+                } else if is(&says.maybe, g) {
+                    g.null = None;
+                }
+            }
+            if !totals {
+                rows.learn(says);
+                if let Some(all) = &mut gives {
+                    self.settle(all, &rows);
+                }
+            }
         }
         if self.eat("window") {
             loop {
@@ -602,6 +949,9 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
+        }
+        for g in gives.iter_mut().flatten() {
+            g.from = None;
         }
         Some(gives)
     }
@@ -651,7 +1001,7 @@ impl<'a> Parser<'a> {
         loop {
             let first = self.peek()?;
             let star = if self.op("*") {
-                Some(self.scopes.last()?.rels.clone())
+                Some((0, self.scopes.last()?.rels.clone()))
             } else if self.after(1).is_some_and(|t| t.op("."))
                 && self.after(2).is_some_and(|t| t.op("*"))
             {
@@ -659,8 +1009,10 @@ impl<'a> Parser<'a> {
                 self.at += 2;
                 let name = t.name()?.to_string();
                 let rel = self.rel(&name).cloned();
+                let of = |r: &Rel| same(&r.name, &name);
+                let n = self.scopes.last()?.rels.iter().rposition(of);
                 match rel {
-                    Some(r) => Some(vec![r]),
+                    Some(r) => Some((n.unwrap_or(usize::MAX), vec![r])),
                     None => {
                         self.no_such_rel(t);
                         None
@@ -669,24 +1021,26 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            if let Some(rels) = star {
+            if let Some((first_rel, rels)) = star {
                 let end = self.toks[self.at - 1].end;
                 if rels.iter().any(|r| r.open) || rels.is_empty() {
                     out = None;
                 }
-                for r in rels {
-                    let all = r.columns.iter().map(|c| Given {
+                for (n, r) in rels.iter().enumerate() {
+                    let all = r.columns.iter().enumerate().map(|(k, c)| Given {
                         name: Some(c.name.clone()),
                         holds: Some(c.holds),
                         null: Some(c.null || r.maybe),
                         start: first.start,
                         end,
+                        from: n.checked_add(first_rel).map(|n| (n, Some(k))),
                     });
                     if let Some(o) = &mut out {
                         o.extend(all);
                     }
                 }
             } else if self.problem.is_none() || !self.toks[self.at - 1].op("*") {
+                let from = self.at;
                 let seen = self.expr()?;
                 let end = self.toks[self.at - 1].end;
                 let mut one = Given {
@@ -695,13 +1049,22 @@ impl<'a> Parser<'a> {
                     null: None,
                     start: first.start,
                     end,
+                    from: None,
                 };
+                let path = column(&self.toks[from..self.at]);
                 match seen {
+                    // (`-price`, `not paid`: what a calculation gives isn't looked at.)
+                    Seen::Column(..) if path.is_none() => {}
                     Seen::Column(name, col) => {
+                        let scope = self.scopes.last()?;
+                        let alone = path.is_some_and(|p| p.len() == 1);
+                        let sides = scope.columns(0..scope.rels.len(), &name).len();
                         one.name = Some(name);
+                        one.from = self.place(path?, &[]);
                         if let Some(c) = col {
                             one.holds = Some(c.holds);
-                            one.null = Some(c.null);
+                            // (After a `full join ... using (id)`, the `id` of either side.)
+                            one.null = (!alone || sides < 2).then_some(c.null);
                         }
                     }
                     Seen::Call(f) => {
@@ -785,13 +1148,36 @@ impl<'a> Parser<'a> {
             for (i, r) in rels.iter_mut().enumerate().skip(first) {
                 r.maybe |= if i < at { left } else { right };
             }
+            let mut on = self.at..self.at;
+            let mut using = Vec::new();
             if self.eat("on") {
+                on.start = self.at;
                 self.expr()?;
+                on.end = self.at;
             } else if self.eat("using") {
-                self.names_after()??;
-            } else if !(natural || cross) && self.dialect == Dialect::Postgres {
+                using = self.names_after()??;
+            } else if natural {
+                let rels = &self.scopes.last()?.rels;
+                let names = |r: &[Rel]| -> Vec<String> {
+                    let all = r.iter().flat_map(|r| &r.columns);
+                    all.map(|c| c.name.to_lowercase()).collect()
+                };
+                let other = names(&rels[at..]);
+                using = names(&rels[first..at]);
+                using.retain(|n| other.contains(n));
+            } else if !cross && self.dialect == Dialect::Postgres {
                 return None;
             }
+            let scope = self.scopes.last_mut()?;
+            scope.joins.push(Join {
+                first,
+                at,
+                end: scope.rels.len(),
+                left,
+                right,
+                on,
+                using,
+            });
         }
     }
 
@@ -986,17 +1372,22 @@ impl<'a> Parser<'a> {
             // The whole row: `count(o)`.
             unsure |= s.rels.iter().any(|r| same(&r.name, &name));
         }
+        // SQLite takes a quoted name that's nobody's for a text.
+        let text = self.dialect == Dialect::Sqlite && matches!(t.kind, Kind::Name(_));
+        if !(unsure || text || self.own(&name)) {
+            self.no_such_column(t, None);
+        }
+        Seen::Column(name, None)
+    }
+
+    /// A column that every table of this database has.
+    fn own(&self, name: &str) -> bool {
         let own: &[&str] = match self.dialect {
             Dialect::Postgres => &["ctid", "xmin", "xmax", "tableoid", "oid"],
             Dialect::Sqlite => &["rowid", "oid", "_rowid_"],
             Dialect::MySql => &[],
         };
-        // SQLite takes a quoted name that's nobody's for a text.
-        let text = self.dialect == Dialect::Sqlite && matches!(t.kind, Kind::Name(_));
-        if !(unsure || text || own.contains(&name.as_str())) {
-            self.no_such_column(t, None);
-        }
-        Seen::Column(name, None)
+        own.iter().any(|o| same(o, name))
     }
 
     /// `o.city`.
@@ -1038,6 +1429,7 @@ impl<'a> Parser<'a> {
             return None;
         }
         let mut seen = self.value()?;
+        let mut several = false;
         loop {
             let from = self.at;
             let compares = self.peek().is_some_and(|t| {
@@ -1074,7 +1466,8 @@ impl<'a> Parser<'a> {
                 {
                     self.at = from;
                     self.deep -= 1;
-                    return Some(seen);
+                    // (`paid and city`: what it gives is neither.)
+                    return Some(if several { Seen::Other } else { seen });
                 }
             }
             let next = self.value()?;
@@ -1092,6 +1485,7 @@ impl<'a> Parser<'a> {
             }
             // `a = b and c = {d}`: the next comparison starts at `c`.
             seen = if self.toks[from].is("and") || self.toks[from].is("or") {
+                several = true;
                 next
             } else {
                 Seen::Other
@@ -1154,7 +1548,7 @@ impl<'a> Parser<'a> {
                 _ => "give a value of the column's type",
             };
             self.wrong(t.start, t.end, msg, help.into());
-        } else if stored && maybe && !c.null {
+        } else if stored && maybe && !(c.null || (c.numbered && !pg) || self.takes_null(c)) {
             // (dbcheck.rs names a case, for an enum.)
             let other = match holds {
                 Holds::Int => "0",
@@ -1274,6 +1668,19 @@ impl<'a> Parser<'a> {
                 self.expr()?;
                 self.need("as")?;
                 self.type_name()?;
+                self.need_op(")")?;
+                return Some(Seen::Other);
+            }
+            // `convert(age, char)`, `convert(name using utf8mb4)`: a type, or letters' name.
+            "convert" if paren && self.dialect == Dialect::MySql => {
+                self.at += 2;
+                self.expr()?;
+                if self.eat("using") {
+                    self.name_after_dot()?;
+                } else {
+                    self.need_op(",")?;
+                    self.type_name()?;
+                }
                 self.need_op(")")?;
                 return Some(Seen::Other);
             }
@@ -1504,12 +1911,31 @@ impl<'a> Parser<'a> {
 
     // ======================================================== changes
 
-    fn insert(&mut self) -> Option<Gives> {
-        self.at += 1;
-        if self.eat("or") {
-            self.at += 1; // `insert or ignore`
+    /// `or ignore`, `or replace`, `or abort`, after `insert` and `update`.
+    fn or_else(&mut self) -> Or {
+        if !self.eat("or") {
+            return Or::Fail;
         }
-        let _ = self.eat("ignore") || self.eat("low_priority");
+        let or = match (self.is("ignore"), self.is("replace")) {
+            (true, _) => Or::Ignore,
+            (_, true) => Or::Replace,
+            _ => Or::Fail,
+        };
+        self.at += 1;
+        or
+    }
+
+    fn insert(&mut self) -> Option<Gives> {
+        let whole = self.dialect == Dialect::Sqlite && self.is("replace");
+        self.at += 1;
+        self.or = self.or_else();
+        if whole {
+            self.or = Or::Replace;
+        }
+        self.eat("low_priority");
+        if self.eat("ignore") {
+            self.or = Or::Ignore;
+        }
         self.eat("into");
         let rel = self.changed()?;
         let start = self.at;
@@ -1526,7 +1952,7 @@ impl<'a> Parser<'a> {
                     .columns
                     .iter()
                     .find(|c| same(&c.name, t.name().unwrap_or_default()));
-                if col.is_none() && !rel.open {
+                if col.is_none() && !rel.open && !self.own(t.name().unwrap_or_default()) {
                     self.no_such_column(t, Some(&rel));
                 }
                 all.push((t.name()?.to_string(), col.cloned()));
@@ -1541,13 +1967,17 @@ impl<'a> Parser<'a> {
         };
         let end = self.toks[self.at.max(1) - 1].end;
         let order: Option<Vec<(String, Option<Column>)>> = listed.clone().or_else(|| {
+            // (SQLite leaves out those it works out itself.)
             let all = rel
                 .columns
                 .iter()
+                .filter(|c| !(c.computed && self.dialect == Dialect::Sqlite))
                 .map(|c| (c.name.clone(), Some(c.clone())));
             (!rel.open).then(|| all.collect())
         });
         let mut sets = Vec::new();
+        // How many columns get a value, when they aren't named.
+        let mut filled = 0;
         if self.eat("default") {
             self.need("values")?;
         } else if self.eat("values") || self.eat("value") {
@@ -1561,6 +1991,7 @@ impl<'a> Parser<'a> {
                 };
                 let close = self.peek()?;
                 self.need_op(")")?;
+                filled = filled.max(given.len());
                 if let Some(order) = &order {
                     let fewer = listed.is_none() && given.len() < order.len();
                     let fine = given.len() == order.len()
@@ -1593,13 +2024,16 @@ impl<'a> Parser<'a> {
             sets = self.assigns(&rel)?;
         } else {
             self.statement()?;
+            filled = usize::MAX;
         }
         // The columns it leaves out, that must have a value.
         let names = |n: &str| match &listed {
             Some(l) => l.iter().any(|(x, _)| same(x, n)),
             None => sets.iter().any(|x| same(x, n)),
         };
-        if !rel.open && !self.trigger(&rel) && (listed.is_some() || !sets.is_empty()) {
+        let leaves_out = self.or == Or::Ignore;
+        if !(rel.open || leaves_out || self.trigger(&rel)) && (listed.is_some() || !sets.is_empty())
+        {
             let left: Vec<&str> = rel
                 .columns
                 .iter()
@@ -1626,6 +2060,7 @@ impl<'a> Parser<'a> {
         self.scopes.push(Scope {
             rels: vec![rel.clone()],
             named: Vec::new(),
+            joins: Vec::new(),
         });
         if self.eat("as") {
             self.name()?;
@@ -1659,11 +2094,19 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        self.returning()
+        let named = listed.is_some();
+        let all = listed.or(order).into_iter().flatten().map(|l| l.0);
+        let names: Vec<String> = all.take(if named { usize::MAX } else { filled }).collect();
+        self.returning(0..0, if names.is_empty() { &sets } else { &names })
     }
 
     fn trigger(&self, rel: &Rel) -> bool {
         self.schema.table(&rel.table).is_some_and(|t| t.trigger)
+    }
+
+    /// Is a NULL for this column no failure, whatever the column says?
+    fn takes_null(&self, c: &Column) -> bool {
+        self.or == Or::Ignore || self.or == Or::Replace && c.made
     }
 
     /// A value stored in a column.
@@ -1671,24 +2114,46 @@ impl<'a> Parser<'a> {
         let Some(c) = col else { return };
         match seen {
             Seen::Hole(h) => self.goes(*h, name, c, true),
-            // (SQLite and MySQL number a key that's given NULL.)
-            Seen::Null if !c.optional() => self.wrong(
-                start,
-                end,
-                format!("`{name}` can't be empty (NULL)"),
-                "give it a value".into(),
-            ),
+            Seen::Null if self.takes_null(c) => {}
+            // (SQLite and MySQL number a key that's given NULL. A default isn't for it; outside
+            // SQLite a trigger may still fill it.)
+            Seen::Null
+                if !c.optional() || (self.dialect == Dialect::Sqlite && !c.null && !c.numbered) =>
+            {
+                self.wrong(
+                    start,
+                    end,
+                    format!("`{name}` can't be empty (NULL)"),
+                    "give it a value".into(),
+                )
+            }
             _ => {}
         }
     }
 
-    /// `returning id, city`, if it's there: what the statement gives.
-    fn returning(&mut self) -> Option<Gives> {
-        let gives = if self.eat("returning") {
+    /// `returning id, city`, if it's there: what the statement gives. `cond`: its `where`.
+    /// `sets`: the columns it changes, of its first table.
+    fn returning(&mut self, cond: Range<usize>, sets: &[String]) -> Option<Gives> {
+        let mut gives = if self.eat("returning") {
             self.given()?
         } else {
             Some(Vec::new())
         };
+        let rows = self.known_rows(cond, &[])?;
+        if let Some(all) = &mut gives {
+            self.settle(all, &rows);
+            for g in all {
+                // (By its own name, whatever `as` calls it.)
+                let columns = &self.scopes.last()?.rels[0].columns;
+                let of_it = g.from.filter(|f| f.0 == 0).and_then(|f| f.1);
+                let column = of_it.map(|c| &columns[c]);
+                let set = |c: &&Column| sets.iter().any(|n| same(n, &c.name));
+                if let (Some(_), Some(c)) = (g.null, column.filter(set)) {
+                    g.null = if c.null { None } else { Some(false) };
+                }
+                g.from = None;
+            }
+        }
         self.scopes.pop();
         Some(gives)
     }
@@ -1732,7 +2197,7 @@ impl<'a> Parser<'a> {
                 }
                 let name = t.name()?.to_string();
                 let col = rel.columns.iter().find(|c| same(&c.name, &name)).cloned();
-                if col.is_none() && !rel.open {
+                if col.is_none() && !rel.open && !self.own(&name) {
                     self.no_such_column(t, Some(rel));
                 }
                 self.need_op("=")?;
@@ -1749,14 +2214,15 @@ impl<'a> Parser<'a> {
     }
 
     fn update(&mut self) -> Option<Gives> {
-        if self.eat("or") {
-            self.at += 1;
+        self.or = self.or_else();
+        if self.eat("ignore") {
+            self.or = Or::Ignore;
         }
-        self.eat("ignore");
         let rel = self.changed()?;
         self.scopes.push(Scope {
             rels: vec![rel.clone()],
             named: Vec::new(),
+            joins: Vec::new(),
         });
         // (MySQL's `update a join b ... set` isn't read.)
         self.need("set")?;
@@ -1769,18 +2235,21 @@ impl<'a> Parser<'a> {
             after = Some(self.at);
             self.at = sets;
         }
-        self.assigns(&rel)?;
+        let changes = self.assigns(&rel)?;
         if let (Some(from), Some(after)) = (from, after) {
             if self.at != from {
                 return None;
             }
             self.at = after;
         }
+        let mut cond = self.at..self.at;
         if self.eat("where") {
+            cond.start = self.at;
             self.expr()?;
+            cond.end = self.at;
         }
         self.tail()?;
-        self.returning()
+        self.returning(cond, &changes)
     }
 
     fn delete(&mut self) -> Option<Gives> {
@@ -1789,15 +2258,19 @@ impl<'a> Parser<'a> {
         self.scopes.push(Scope {
             rels: vec![rel],
             named: Vec::new(),
+            joins: Vec::new(),
         });
         if self.eat("using") {
             self.tables()?;
         }
+        let mut cond = self.at..self.at;
         if self.eat("where") {
+            cond.start = self.at;
             self.expr()?;
+            cond.end = self.at;
         }
         self.tail()?;
-        self.returning()
+        self.returning(cond, &[])
     }
 }
 
@@ -1821,6 +2294,9 @@ fn filled(rel: &mut Rel, gives: Gives, names: Option<Vec<String>>) {
             holds: g.holds.unwrap_or(Holds::Other),
             null: g.null.unwrap_or(true),
             made: true,
+            numbered: false,
+            key: false,
+            computed: false,
         })
         .collect();
 }
@@ -1867,6 +2343,17 @@ mod tests {
     fn run(sql: &str, dialect: Dialect, holes: &[HoleType]) -> Option<Result<Gives, Problem>> {
         let text = sql.replace("{}", &HOLE.to_string());
         check(&text, dialect, &shop(dialect), holes)
+    }
+
+    /// Is this query fine with a schema of its own?
+    fn check_in(schema: &[&str], sql: &str, dialect: Dialect, holes: &[HoleType]) -> bool {
+        let files: Vec<(String, String)> = schema
+            .iter()
+            .map(|t| ("m/1.sql".to_string(), t.to_string()))
+            .collect();
+        let text = sql.replace("{}", &HOLE.to_string());
+        let s = Schema::from_files(&files, "m");
+        check(&text, dialect, &s, holes).expect("read").is_ok()
     }
 
     const TEXT: HoleType = Some((Holds::Text, false));
@@ -1952,6 +2439,15 @@ mod tests {
                 "select left(name, 1), replace(name, 'a', 'b'), coalesce(city, name) from users natural join orders cross join audit",
             ],
         );
+        for q in [
+            "select convert(age, char) as b from users",
+            "select convert(age, decimal(8, 2)), convert(name using utf8mb4) from users",
+        ] {
+            fine(Dialect::MySql, &[q]);
+        }
+        // Words of MySQL's own after `select`: left alone.
+        let odd = "select sql_calc_found_rows nmae from users";
+        assert!(run(odd, Dialect::MySql, &[]).is_none());
         fine(
             Dialect::MySql,
             &[
@@ -1970,6 +2466,8 @@ mod tests {
         fine(
             Dialect::Sqlite,
             &[
+                "insert into users (rowid, name) values (7, 'a')",
+                "update users set rowid = 8 where id = 7",
                 "select rowid, name as 'full name', \"text\" from users where name glob 'a*' or age isnull",
                 "insert or ignore into users (name) values (?1)",
                 "insert or replace into users (id, name) values (null, 'a')",
@@ -2029,6 +2527,419 @@ mod tests {
         ] {
             assert!(w(sql).contains("[totl] did you mean `total`?"), "{sql}");
         }
+    }
+
+    /// Right queries were refused, "`city` can be empty (NULL)", though no row with an empty
+    /// one can come back.
+    #[test]
+    fn what_a_where_says_about_null() {
+        let city = |sql: &str, d| match run(sql, d, &[None; 9]) {
+            Some(Ok(Some(all))) => all.last().expect("a column").null,
+            other => panic!("{sql}: {other:?}"),
+        };
+        let (pg, lite, my) = (Dialect::Postgres, Dialect::Sqlite, Dialect::MySql);
+        for when in [
+            "city = 'a'",
+            "city = {}",
+            "{} = city",
+            "city <> ''",
+            "city > {}",
+            "city like 'a%'",
+            "city not like 'a%'",
+            "city in ('a', 'b')",
+            "city between 'a' and 'b'",
+            "id = 1 and (city is not null)",
+            "(city is not null and id > 1)",
+            "not (city is null)",
+            "not city is null",
+            "lower(city) = 'laval'",
+            "length(users.city) > 2",
+            "city = 'a' or city = 'b'",
+            "(city = 'a' or city like 'b%') and id = 2",
+            "city not in ('a')",
+            "not (city = 'a' or id = 1)",
+            "not (city is null or id = 1)",
+            "city not between 'a' and 'b'",
+            "(city = 'a') = (id = 1)",
+        ] {
+            let sql = format!("select id, city from users where {when}");
+            for d in [pg, lite, my] {
+                assert_eq!(city(&sql, d), Some(false), "{when}");
+            }
+        }
+        assert_eq!(
+            city("select id, city from users where city notnull", lite),
+            Some(false)
+        );
+        let sql = "select id, city from users group by id, city having city is not null";
+        assert_eq!(city(sql, pg), Some(false));
+        for when in [
+            "city is null",
+            "id = 1",
+            "city = 'a' or id = 2",
+            "city is distinct from 'a'",
+            "not (city = 'a' and id = 1)",
+            "name = 'a'",
+            "id not between 1 and length(city)",
+            "not (id between length(city) and 9)",
+        ] {
+            let sql = format!("select id, city from users where {when}");
+            assert_eq!(city(&sql, pg), Some(true), "{when}");
+        }
+        // Not followed: nothing is said, in either direction.
+        for when in [
+            "coalesce(city, 'a') = 'a'",
+            "case when city = 'a' then true else true end",
+            "city not in (select note from orders)",
+        ] {
+            let sql = format!("select id, city from users where {when}");
+            assert_eq!(city(&sql, pg), None, "{when}");
+        }
+        assert_eq!(
+            city("select id, city from users where city <=> null", my),
+            None
+        );
+        assert_eq!(
+            city("select id, city from users where city = 'a' || id = 2", my),
+            None
+        );
+
+        // Joins: known to be empty, or not known at all.
+        let of = "select o.id, u.name from orders o left join users u on u.id = o.user_id";
+        for (rest, null) in [
+            ("", Some(true)),
+            (" where u.id is not null", Some(false)),
+            (" where u.age > 3", Some(false)),
+            (" where u.name = 'a'", Some(false)),
+            (" where o.total > 3", Some(true)),
+            (" where u.id is null", Some(true)),
+            (" join jobs j on j.done = u.paid", Some(false)),
+            (" left join jobs j on j.done = u.paid", Some(true)),
+        ] {
+            assert_eq!(city(&format!("{of}{rest}"), pg), null, "{rest}");
+        }
+        let sql = "select o.id, u.city from orders o join users u on u.city = o.note";
+        assert_eq!(city(sql, pg), Some(false));
+        // An empty city of `users` was hidden by an inner join, and a right program refused
+        // when the join or the `where` said that there's one.
+        let of = "orders o join users u on u.id = o.user_id";
+        for (sql, null) in [
+            (format!("select o.id, u.city from {of}"), Some(true)),
+            (format!("select o.id, u.city from {of} where u.city is not null"), Some(false)),
+            (format!("select o.id, city from {of} where u.city is not null"), Some(false)),
+            (format!("select o.id, u.city from {of} where city is not null"), Some(false)),
+            // (`data` is the last of them.)
+            (format!("select u.* from {of} where u.data is not null"), Some(false)),
+            (format!("select u.* from {of} where u.city is not null"), Some(true)),
+            // The left side's column says that the join found a row.
+            ("select o.id, u.city from orders o left join users u on u.id = o.user_id and u.city > 'a' where u.id > 0".into(), Some(false)),
+            ("select o.id, u.city from orders o left join users u on u.id = o.user_id and u.city > 'a'".into(), Some(true)),
+            ("select u.id, o.id from orders o right join users u on u.id = o.user_id".into(), Some(true)),
+            ("select o.id, u.id from orders o right join users u on u.id = o.user_id".into(), Some(false)),
+            ("select o.id, u.id from orders o full join users u on u.id = o.user_id".into(), Some(true)),
+            ("select id, name from users union select id, city from users".into(), Some(true)),
+            ("select id, city from users union select id, name from users".into(), Some(true)),
+            ("select id, name from users union select id, name from users".into(), Some(false)),
+        ] {
+            assert_eq!(city(&sql, pg), null, "{sql}");
+        }
+        // The row with the total of all names has no name.
+        for (d, by) in [
+            (my, "name with rollup"),
+            (pg, "rollup (name)"),
+            (pg, "cube (name)"),
+            (pg, "grouping sets ((name), ())"),
+        ] {
+            let sql = format!("select count(*) as n, name from users group by {by}");
+            assert_eq!(city(&sql, d), Some(true), "{by}");
+            let sql = format!("{sql} having name is not null");
+            assert_eq!(city(&sql, d), Some(false), "{by}");
+        }
+        let gone = "delete from users where city = 'a' returning id, city";
+        assert_eq!(city(gone, pg), Some(false));
+        let set = "update users set city = {} where city = 'a' returning id, city";
+        assert_eq!(city(set, pg), None);
+    }
+
+    /// SQLite puts the default in the place of a NULL, or leaves the row out.
+    /// What's known of each column that a query gives: `?` it can be NULL, `!` it can't, `-`
+    /// it isn't known. Every table has an `id` and a `name` that are never NULL.
+    fn nulls(sql: &str, dialect: Dialect) -> String {
+        let text = "create table a (id bigint primary key, name text not null, city text, date text, day text);
+             create table b (id bigint primary key, name text not null, city text, a_id bigint);
+             create table c (id bigint primary key, name text not null, city text);
+             create table n (id bigint, name text not null);";
+        let files = [("m/1.sql".to_string(), text.to_string())];
+        let s = Schema::from_files(&files, "m/");
+        match check(
+            &sql.replace("{}", &HOLE.to_string()),
+            dialect,
+            &s,
+            &[None; 9],
+        ) {
+            Some(Ok(Some(all))) => {
+                let one = |g: &Given| g.null.map_or('-', |n| if n { '?' } else { '!' });
+                all.iter().map(one).collect()
+            }
+            other => panic!("{sql}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn joins_that_share_a_column() {
+        for d in [Dialect::Postgres, Dialect::Sqlite, Dialect::MySql] {
+            for (sql, want) in [
+                // The second `using` speaks of a's id, and says nothing of b.
+                ("select b.name from a left join b using (id) join c using (id)", "?"),
+                ("select b.name from a left join b using (id) left join c using (id) where c.id > 0", "?"),
+                ("select b.name from a left join b using (id) join c using (id) where b.id > 0", "!"),
+                ("select a.name, b.name, c.name from a join b using (id) join c using (id)", "!!!"),
+                // `id` is b's.
+                ("select a.name from a right join b using (id) where id > 0", "?"),
+                ("select a.name, b.name, id from a right join b using (id) where id > 0", "?!!"),
+                ("select a.name, b.name, c.name from a right join b using (id) right join c using (id) where id > 0", "??!"),
+                // `id` is the one of either side.
+                ("select a.name from a full join b using (id) where id > 0", "?"),
+                ("select a.name from a full join b using (id) where a.id > 0", "!"),
+                ("select a.name, c.name from a full join b using (id) join c using (id)", "?!"),
+                // Who has one of two tables joined has the other.
+                ("select a.name from a join b on a.id = b.a_id right join c on c.id = b.id where b.id is not null", "!"),
+                ("select a.name from a join b on a.id = b.a_id right join c on c.id = b.id", "?"),
+                ("select b.name from a left join b on a.id = b.a_id right join c on c.id = a.id where a.id > 0", "?"),
+            ] {
+                assert_eq!(nulls(sql, d), want, "{d:?}: {sql}");
+            }
+        }
+        // (`name` and `city` are in all of them too.)
+        let lite = Dialect::Sqlite;
+        assert_eq!(
+            nulls(
+                "select a.name from a natural right join b where id > 0",
+                lite
+            ),
+            "?"
+        );
+        assert_eq!(
+            nulls(
+                "select a.name from a natural full join b where id > 0",
+                lite
+            ),
+            "?"
+        );
+    }
+
+    #[test]
+    fn what_a_calculation_gives_isnt_a_column() {
+        for d in [Dialect::Postgres, Dialect::Sqlite, Dialect::MySql] {
+            for (sql, want) in [
+                ("select city = 'Laval' and id as x from a", "-"),
+                (
+                    "select id = 1 and city is not null and city as x from a",
+                    "-",
+                ),
+                ("select id or city as x from a", "-"),
+                ("select not city as x, -id as y from a", "--"),
+                ("select (city) as x from a where city is not null", "!"),
+                ("select ((a.city)) as x from a where city is not null", "!"),
+                ("select (city) as x from a", "?"),
+                (
+                    "select city collate nocase as x from a where city > ''",
+                    "!",
+                ),
+                ("select (id + 1) as x, (city) || 'a' as y from a", "--"),
+            ] {
+                assert_eq!(nulls(sql, d), want, "{d:?}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn selects_put_together() {
+        for d in [Dialect::Postgres, Dialect::Sqlite, Dialect::MySql] {
+            for (sql, want) in [
+                ("select name from a except select city from b", "!"),
+                ("select city from a except select name from b", "?"),
+                ("select name from a intersect select city from b", "!"),
+                ("select city from a intersect select name from b", "!"),
+                ("select city from a intersect select city from b", "?"),
+                ("select name from a union select city from b", "?"),
+                (
+                    "select name from a except all select city from b union select name from c",
+                    "!",
+                ),
+            ] {
+                assert_eq!(nulls(sql, d), want, "{d:?}: {sql}");
+            }
+            // (`intersect` comes first, but in SQLite.)
+            let sql = "select city from a union select city from b intersect select name from c";
+            let want = if d == Dialect::Sqlite { "!" } else { "-" };
+            assert_eq!(nulls(sql, d), want, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn words_that_are_no_column() {
+        let (pg, my) = (Dialect::Postgres, Dialect::MySql);
+        for (sql, d, want) in [
+            (
+                "select date from a where name >= date '2026-01-01'",
+                pg,
+                "?",
+            ),
+            (
+                "select date from a where name >= date '2026-01-01'",
+                my,
+                "?",
+            ),
+            (
+                "select date from a where name >= date '2026-01-01' or id = 1",
+                pg,
+                "?",
+            ),
+            (
+                "select date from a where date >= date '2026-01-01'",
+                pg,
+                "!",
+            ),
+            (
+                "select day from a where name > now() - interval 7 day",
+                my,
+                "?",
+            ),
+            (
+                "select day from a where name > now() - interval (id + 1) day",
+                my,
+                "?",
+            ),
+            (
+                "select day from a where name > now() - interval {} day_hour",
+                my,
+                "?",
+            ),
+            (
+                "select day from a where name > now() - interval '7 days'",
+                pg,
+                "?",
+            ),
+            (
+                "select day from a where day > now() - interval 7 day",
+                my,
+                "!",
+            ),
+            (
+                "select day from a where name > now() - interval day day",
+                my,
+                "!",
+            ),
+            ("select date from a where date(name) > '2026'", my, "?"),
+            (
+                "select date from a where name at time zone 'America/Montreal' > '2026'",
+                pg,
+                "?",
+            ),
+        ] {
+            assert_eq!(nulls(sql, d), want, "{d:?}: {sql}");
+        }
+    }
+
+    #[test]
+    fn totals_beside_columns() {
+        let (pg, lite, my) = (Dialect::Postgres, Dialect::Sqlite, Dialect::MySql);
+        for d in [lite, my] {
+            for (sql, want) in [
+                ("select count(*) as n, name from a where id = 77", "!?"),
+                ("select name, max(id) from a", "?-"),
+                ("select name, count(*) from a group by name", "!!"),
+                ("select name, count(*) from a having count(*) > 0", "-!"),
+                ("select name, count(*) over () from a", "!!"),
+                ("select name, (select count(*) from b) from a", "!-"),
+                ("select name, lower(name) from a", "!-"),
+            ] {
+                assert_eq!(nulls(sql, d), want, "{d:?}: {sql}");
+            }
+        }
+        assert_eq!(nulls("select name, max(id, 5) from a", lite), "!-");
+        for (sql, want) in [
+            ("select id, name from a group by cube (id), name", "?!"),
+            ("select id, name from a group by name, rollup (id)", "?!"),
+            ("select id, name from a group by rollup (id, name)", "??"),
+            (
+                "select id, name from a group by grouping sets ((id, name), name)",
+                "??",
+            ),
+            (
+                "select id, name from a group by name, cube (id, name)",
+                "?!",
+            ),
+            (
+                "select id, name from a group by lower(name), cube (id, name)",
+                "??",
+            ),
+        ] {
+            assert_eq!(nulls(sql, pg), want, "{sql}");
+        }
+        assert_eq!(
+            nulls("select id, name from a group by id, name with rollup", my),
+            "??"
+        );
+    }
+
+    #[test]
+    fn what_returning_gives() {
+        for d in [Dialect::Postgres, Dialect::Sqlite] {
+            for (sql, want) in [
+                (
+                    "update a set city = null where city = 'Laval' returning city as x",
+                    "-",
+                ),
+                (
+                    "update a set city = null where city = 'Laval' returning city",
+                    "-",
+                ),
+                (
+                    "update a set name = {} where city = 'Laval' returning city as name",
+                    "!",
+                ),
+                (
+                    "insert into c (id, name, city) values (1, 'Ana', 'Laval') returning city as x",
+                    "-",
+                ),
+                (
+                    "insert into c values (1, 'Ana', 'Laval') returning city, name",
+                    "-!",
+                ),
+                (
+                    "insert into c (id, name) values (1, 'Ana') returning city",
+                    "?",
+                ),
+                (
+                    "insert into c select id, name, city from a returning city",
+                    "-",
+                ),
+            ] {
+                assert_eq!(nulls(sql, d), want, "{d:?}: {sql}");
+            }
+        }
+        // (PostgreSQL takes fewer values than columns.)
+        let sql = "insert into c values (1, 'Ana') returning city";
+        assert_eq!(nulls(sql, Dialect::Postgres), "?");
+    }
+
+    #[test]
+    fn a_row_that_replaces_or_is_left_out() {
+        let w = |sql: &str| run(sql, Dialect::Sqlite, &[None; 9]).and_then(|r| r.err());
+        let null = "insert into users (id, name) values (1, null)";
+        assert!(w(null).is_some());
+        for first in ["insert or ignore", "update or ignore"] {
+            let sql = match first.starts_with("insert") {
+                true => null.replace("insert", first),
+                false => format!("{first} users set name = null where id = 1"),
+            };
+            assert!(w(&sql).is_none(), "{sql}");
+        }
+        // Without a default there's nothing to put there.
+        assert!(w(&null.replace("insert", "insert or replace")).is_some());
+        assert!(w(&null.replace("insert", "insert or abort")).is_some());
     }
 
     #[test]
@@ -2122,6 +3033,24 @@ mod tests {
                 "{other}"
             );
         }
+        // SQLite and MySQL number a key that's given nothing; nothing else is filled so.
+        for (d, id, written) in [
+            (Dialect::Sqlite, true, false),
+            (Dialect::MySql, true, true),
+            (pg, false, true),
+        ] {
+            let sql = [
+                "create table items (id integer primary key auto_increment, n int not null default 0)",
+            ];
+            let fine = |q: &str| check_in(&sql, q, d, &[Some((Int, true))]);
+            assert_eq!(fine("insert into items (id) values ({})"), id, "{d:?}");
+            assert!(!fine("update items set n = {}"), "{d:?}");
+            assert_eq!(
+                fine("insert into items (n) values (null)"),
+                written,
+                "{d:?}"
+            );
+        }
         assert!(run("update users set city = {}", pg, &[MAYBE])
             .unwrap()
             .is_ok());
@@ -2190,7 +3119,7 @@ mod tests {
             ),
             (
                 "select city from users where age between 1 and city is not null",
-                "city:Text?",
+                "city:Text",
             ),
         ] {
             assert_eq!(gives(sql, pg), wanted, "{sql}");
@@ -2223,7 +3152,7 @@ mod tests {
         );
         assert_eq!(
             gives("select name from users union select note from orders", pg),
-            "name:Text"
+            "name:Text?"
         );
         assert_eq!(
             gives("select x.b from (select city as b from users) x", pg),

@@ -261,6 +261,7 @@ fn fs.opened(path: String, mode: Int) -> File!
 fn fs.open(path: String) -> File!
 fn fs.open_raw(path: String) -> File!
 fn fs.create(path: String) -> File!
+fn fs.create_like(path: String, old: String) -> File!
 fn fs.open_append(path: String) -> File!
 fn gzip.compress(data: Bytes) -> Bytes
 fn gzip.compress_level(data: Bytes, level: Int) -> Bytes
@@ -415,6 +416,7 @@ type http.Routes
   http.Routes.exact: Map[String, Int] = {}
   http.Routes.steps: List[Step] = []
   http.Routes.ordered: Bool = false
+  http.Routes.groups: Int = 0
 fn http.Routes.get(self, path: String, handler: fn(Request) -> Response!) -> Routes
 fn http.Routes.post(self, path: String, handler: fn(Request) -> Response!) -> Routes
 fn http.Routes.put(self, path: String, handler: fn(Request) -> Response!) -> Routes
@@ -1033,6 +1035,7 @@ let sqlite.GONE
 let sqlite.LATE
 let sqlite.UNDONE
 let sqlite.AFTER_YOU
+let sqlite.HALF_READ
 type sqlite.Statement
   sqlite.Statement.conn: Int
   sqlite.Statement.h: Int
@@ -1084,9 +1087,11 @@ fn sqlite.Block.missing(self, name: String, field: String) -> !
 fn sqlite.Block.columns_of(self) -> List[String]
 fn sqlite.time_text(t: time.Time) -> String
 fn sqlite.pool(path: String, size: Int) -> Conn!
+let sqlite.OPENING
 enum sqlite.Ask
   sqlite.Ask.Take(reply: Channel[Conn!], who: Process, ticket: Int)
   sqlite.Ask.Leave(ticket: Int)
+  sqlite.Ask.Opened(got: Int!)
   sqlite.Ask.Give(id: Int, healthy: Bool)
   sqlite.Ask.Lost(id: Int)
   sqlite.Ask.Shut
@@ -1377,8 +1382,9 @@ fn url.parse(text: String) -> Url!
 fn url.encode(text: String) -> String
 fn url.decode(text: String) -> String
 let websocket.WRITING
-let websocket.READING
 let websocket.SAID_CLOSE
+let websocket.MINE
+let websocket.BEHIND
 let websocket.TEXT
 let websocket.BINARY
 let websocket.CLOSE

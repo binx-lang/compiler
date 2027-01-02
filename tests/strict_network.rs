@@ -214,6 +214,12 @@ fn mistakes_are_explained() {
             "leave out what follows",
         ),
         ("bracket", r#"["[::1"]"#, "isn't closed"),
+        // It was let through, and allowed every port.
+        (
+            "colon",
+            r#"["[127.0.0.1]21001"]"#,
+            "after the `]` comes a `:` and the port",
+        ),
         ("name", r#"["https://:443"]"#, "no server name"),
         ("port", r#"["a.invalid:0"]"#, "`0` isn't a port"),
     ] {

@@ -1,0 +1,23 @@
+one that ends leaves 0 files open
+one that crashes leaves 0 files open
+one that is stopped leaves 0 files open
+a statement of one that ends: 0
+a statement of one that crashes: 0
+a statement of one that is stopped: 0
+a pool's, and a statement, of one that ends: 0
+a pool's, and a statement, of one that crashes: 0
+a pool's, and a statement, of one that is stopped: 0
+sqlite: the statement's connection was given back to its pool
+closed before its statement: 0
+sqlite: the statement's connection is closed
+stopped in a backup: 0
+sent: 2
+after another that used it crashed: 2
+inside a list: 2
+in a function: 2
+a statement: 2
+in a shared table: 2
+given to a process: 2
+taken over: 2
+a pool, made by one that ends: 2
+a pool, made by one that crashes: 2

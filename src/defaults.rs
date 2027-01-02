@@ -13,13 +13,13 @@
 //! of a function, so building a value runs no hidden code.
 //!
 //! How it works: each default becomes a hidden function of the type's
-//! module, `Order$city$default()`, checked there like any function (so
+//! module, `Order$city$0default()`, checked there like any function (so
 //! its names mean what they mean next to the type, and its type must be
 //! the field's). Then every construction by name that leaves a defaulted
-//! field out gets `city: Order$city$default()` added (without the name when
+//! field out gets `city: Order$city$0default()` added (without the name when
 //! it's in order), written the way the
 //! construction names the type: `shop.Order(...)` calls
-//! `shop.Order$city$default()`. `$` can't appear in a BinX name, so the
+//! `shop.Order$city$0default()`. `$` can't appear in a BinX name, so the
 //! function never clashes with one. It is `@inline`: a default costs what
 //! its value costs.
 
@@ -28,14 +28,15 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::*;
 use crate::diag::{Diag, Span};
 
-/// The hidden function holding a field's default.
+/// The hidden function holding a field's default. (The 0: as in consts.rs, no method's
+/// name begins with one.)
 pub fn hidden(ty: &str, field: &str) -> String {
-    format!("{ty}${field}$default")
+    format!("{ty}${field}$0default")
 }
 
 /// Is `name` (a function's name) a default's hidden function?
 pub fn is_hidden(name: &str) -> bool {
-    name.ends_with("$default")
+    name.ends_with("$0default")
 }
 
 /// Adds the hidden functions, and the left-out fields to constructions.
