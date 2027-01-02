@@ -246,17 +246,26 @@ impl Server {
         self.fresh.clear();
         let mut all: Vec<String> = self.docs.keys().cloned().collect();
         all.sort();
+        let mut told = HashSet::new();
         for u in all {
-            self.check(&u);
+            told.extend(self.check(&u));
         }
         // A program that no open file is in any more.
         let old: Vec<String> = self.published.keys().cloned().collect();
         for entry in old {
             if !self.fresh.contains(&entry) {
                 let files = self.published.remove(&entry).unwrap_or_default();
-                files.keys().for_each(|f| self.show(f));
+                told.extend(files.into_keys());
             }
         }
+        self.show_all(told);
+    }
+
+    /// Each file once, when everything is known.
+    fn show_all(&mut self, files: HashSet<String>) {
+        let mut files: Vec<String> = files.into_iter().collect();
+        files.sort();
+        files.iter().for_each(|f| self.show(f));
     }
 
     /// Sends the editor all that its programs say of a file.
@@ -366,9 +375,9 @@ impl Server {
         (entry, edits)
     }
 
-    /// Checks the program `uri` is part of, and shows its errors.
+    /// Checks the program `uri` is part of. Gives the files it says something new about.
     #[allow(clippy::result_large_err)]
-    fn check(&mut self, uri: &str) {
+    fn check(&mut self, uri: &str) -> HashSet<String> {
         let file = uri_to_path(uri);
         let is_test = file.to_string_lossy().ends_with("_test.bx");
         let mut path = self.entry_for(&file);
@@ -478,11 +487,7 @@ impl Server {
         if let Some(before) = self.published.insert(entry, by_file) {
             touched.extend(before.into_keys());
         }
-        let mut touched: Vec<String> = touched.into_iter().collect();
-        touched.sort();
-        for file in touched {
-            self.show(&file);
-        }
+        touched
     }
 
     /// The last analysis of `uri` that compiled, and the source-map offset
@@ -559,7 +564,8 @@ impl Server {
                     d.get("text").and_then(J::str),
                 ) {
                     self.docs.insert(uri.to_string(), text.to_string());
-                    self.check(uri);
+                    // (Others import it: what the editor has may not be what's saved.)
+                    self.check_all();
                 }
             }
             "textDocument/didChange" => {
@@ -588,7 +594,8 @@ impl Server {
                     .and_then(|d| d.get("uri"))
                     .and_then(J::str)
                 {
-                    self.check(uri);
+                    let told = self.check(uri);
+                    self.show_all(told);
                 }
             }
             "textDocument/didClose" => {

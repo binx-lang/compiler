@@ -116,6 +116,9 @@ fn run_source(src: &str) -> Outcome {
     }
 }
 
+/// Alone on a line, these are commands, whatever was begun before.
+const COMMANDS: &[&str] = &[":quit", ":q", ":exit", ":reset", ":show", ":help", ":h"];
+
 /// Whether braces, brackets and parentheses are all closed (outside strings
 /// and comments).
 fn complete(text: &str) -> bool {
@@ -427,6 +430,11 @@ pub fn run(args: &[String]) {
                 }
                 return;
             };
+            // A command gets through a forgotten quote or parenthesis.
+            if COMMANDS.contains(&line.trim()) {
+                input = line;
+                break;
+            }
             if !input.is_empty() {
                 input.push('\n');
             }

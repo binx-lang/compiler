@@ -1,0 +1,13 @@
+// native
+// St. John's went back from 00:01 on Sunday to 23:01 on Saturday: from the second 23:31, the
+// next Sunday had begun half an hour before.
+import time
+
+fn main() -> ! {
+  let z = time.zone("America/St_Johns")
+  for at in ["2010-11-07T02:01:00Z", "2010-11-07T02:30:30Z", "2010-11-07T03:01:00Z"] {
+    let t = time.parse(at).in_zone(z)
+    let n = t.next(time.Sunday)
+    print("{t.iso()} {n.iso()} {n.after(t)}")
+  }
+}

@@ -70,6 +70,16 @@ typedef struct Ws {
     // And the one that receives: what arrived has no lock of its own (bx_ws_reads).
     const BxProc *reader;
     uint64_t reads;
+    // Who waits to write, in the order they came: see `ask`.
+    struct Waits {
+        const BxProc *who; // NULL: what a slow listener is behind
+        uint64_t serial;
+        int64_t since;
+    } *line;
+    int waiting, line_cap;
+    const BxProc *catcher; // the process that writes what's behind, once it has asked
+    uint64_t catches;
+    int over;       // the goodbye went out: nothing may come after it
     int64_t stream; // the number of a streamed answer (std/http.bx), 0 for a WebSocket
     unsigned char *late;
     size_t llen, lcap;
@@ -89,6 +99,7 @@ static void destroy(Ws *w) {
     free(w->msg);
     free(w->kept);
     free(w->late);
+    free(w->line);
     if (w->ready) bx_release(w->ready);
     if (w->going) bx_release(w->going);
     free(w);
@@ -143,6 +154,67 @@ static void mine(Ws *w) {
     w->writes = w->writer->serial;
 }
 static int left_half(Ws *w) { return w->writes && atomic_load(&w->writing) && !bx_proc_is(w->writer, w->writes); }
+
+/*
+  The line of those who wait to write, all under kept_lock.
+
+  Whoever sends in a loop gives the connection back and takes it again within microseconds,
+  and who looks once a millisecond never finds it free. So who waits stands in a line. A
+  newcomer may still pass (two that send quickly would wait a millisecond for each message
+  otherwise), but not once the first has waited FAIR milliseconds, and never what waits for
+  a slow listener: a message sent after another one arrives after it.
+*/
+enum { FAIR = 5 };
+
+static int place_of(const Ws *w, const BxProc *who, uint64_t serial) {
+    for (int i = 0; i < w->waiting; i++)
+        if (w->line[i].who == who && w->line[i].serial == serial) return i;
+    return -1;
+}
+
+static void leave_line(Ws *w, int at) {
+    if (at < 0) return;
+    w->waiting--;
+    memmove(w->line + at, w->line + at + 1, (size_t)(w->waiting - at) * sizeof *w->line);
+}
+
+static void join_line(Ws *w, const BxProc *who, uint64_t serial) {
+    if (w->waiting == w->line_cap) {
+        w->line_cap = w->line_cap ? 2 * w->line_cap : 4;
+        w->line = realloc(w->line, (size_t)w->line_cap * sizeof *w->line);
+        if (!w->line) bx_fatal("out of memory");
+    }
+    w->line[w->waiting++] = (struct Waits){who, serial, bx_time_now_ms()};
+}
+
+// May somebody who isn't in the line write before those who are?
+static int may_pass(Ws *w) {
+    while (w->waiting && w->line[0].who && !bx_proc_is(w->line[0].who, w->line[0].serial)) leave_line(w, 0);
+    if (!w->waiting) return 1;
+    return place_of(w, NULL, 0) < 0 && bx_time_now_ms() - w->line[0].since < FAIR;
+}
+
+// This process wants to write; `behind`, what a slow listener is behind. 1: it may, and the
+// connection is marked; 0: not yet, ask again; -1: nothing may be written any more; -2:
+// whoever wrote has ended in the middle.
+static int ask(Ws *w, int behind) {
+    const BxProc *me = bx_tls_worker->current;
+    if (left_half(w) || (w->catches && !bx_proc_is(w->catcher, w->catches))) return -2;
+    if (w->over) return -1;
+    int first = may_pass(w); // (and those who ended have left)
+    int at = behind ? place_of(w, NULL, 0) : place_of(w, me, me->serial);
+    if (behind) {
+        w->catcher = me;
+        w->catches = me->serial;
+    }
+    if ((at == 0 || (at < 0 && first)) && !atomic_exchange(&w->writing, 1)) {
+        leave_line(w, at);
+        mine(w);
+        return 1;
+    }
+    if (at < 0) join_line(w, behind ? NULL : me, behind ? 0 : me->serial);
+    return 0;
+}
 
 static void let_go_at_exit(void) {
     if (bx_tls_worker) bx_ws_let_go(bx_tls_worker);
@@ -397,10 +469,13 @@ int64_t bx_ws_code(int64_t id) {
 
 /*
   Marks, so that several processes can use one connection: `which` 0, one
-  writes (a frame goes out whole); 1, one reads; 2, the close frame was
-  sent. Sets it to `on` and gives what it was; -1, the connection is gone.
-  For `which` 0 also -2: whoever wrote has ended in the middle, so the connection is of
-  no use; and `on` 2 takes over from the process that started this one.
+  writes (a frame goes out whole); 2, this side says goodbye. Sets it to `on` and gives
+  what it was; -1, the connection is gone.
+  For `which` 0, `on` is 1 to ask for a turn (again each time, until it's given: 0; see
+  `ask`), 3 the same for what a slow listener is behind, 4 to ask no more, 0 when done, 2 to
+  take over from the process that started this one, and 5 by who has the turn and says
+  goodbye: the last one.
+  -2: whoever wrote has ended in the middle, so the connection is of no use.
 */
 int64_t bx_ws_mark(int64_t id, int64_t which, int64_t on) {
     Ws *w = get(id);
@@ -410,10 +485,23 @@ int64_t bx_ws_mark(int64_t id, int64_t which, int64_t on) {
         was = atomic_exchange(&w->said_close, (int)on);
     } else {
         bx_lock(&w->kept_lock);
-        if (!on) w->writes = 0;
-        was = atomic_exchange(&w->writing, on != 0);
-        if (on == 2 || (on && !was)) mine(w);
-        else if (on && left_half(w)) was = -2;
+        was = 0;
+        if (on == 1 || on == 3) {
+            int r = ask(w, on == 3);
+            was = r < 0 ? r : !r;
+        } else if (on == 2) {
+            mine(w);
+            w->catcher = w->writer;
+            w->catches = w->writes;
+        } else if (on == 4) {
+            const BxProc *me = bx_tls_worker->current;
+            leave_line(w, place_of(w, me, me->serial));
+        } else if (on == 5) {
+            w->over = 1;
+        } else {
+            w->writes = 0;
+            atomic_store(&w->writing, 0);
+        }
         bx_unlock(&w->kept_lock);
     }
     put(w);
@@ -482,8 +570,7 @@ int64_t bx_stream_turn(int64_t sock, int64_t n) {
     Ws *w = stream(sock, n);
     if (!w) return -1;
     bx_lock(&w->kept_lock);
-    int64_t r = atomic_exchange(&w->writing, 1) ? left_half(w) ? -2 : 0 : 1;
-    if (r == 1) mine(w);
+    int64_t r = ask(w, 0);
     bx_unlock(&w->kept_lock);
     put(w);
     return r;
@@ -635,7 +722,7 @@ int64_t bx_ws_keep(int64_t id, const BxStr *frame) {
                 mine(w);
                 r = 2;
             }
-        } else if (!now && more && n <= KEEP_AT_MOST && !atomic_exchange(&w->writing, 1)) {
+        } else if (!now && more && n <= KEEP_AT_MOST && !w->over && may_pass(w) && !atomic_exchange(&w->writing, 1)) {
             room(&w->kept, &w->kcap, n);
             memcpy(w->kept, frame->data, n);
             w->klen = n;
@@ -688,11 +775,16 @@ int64_t bx_ws_later(int64_t id, const BxStr *frame, int64_t most) {
     if (!w) return -1;
     int64_t r = 0;
     bx_lock(&w->kept_lock);
-    if (w->behind || atomic_exchange(&w->writing, 1)) {
-        r = left_half(w) || !wait_behind(w, frame, most) ? -1 : w->behind ? 1 : 2;
-        if (r == 2) w->behind = 1;
-    } else {
+    if (left_half(w) || w->over) {
+        r = -1;
+    } else if (!w->behind && may_pass(w) && !atomic_exchange(&w->writing, 1)) {
         mine(w);
+    } else if (!wait_behind(w, frame, most)) {
+        r = -1;
+    } else {
+        r = w->behind ? 1 : 2;
+        w->behind = 1;
+        if (place_of(w, NULL, 0) < 0) join_line(w, NULL, 0);
     }
     bx_unlock(&w->kept_lock);
     put(w);
@@ -716,6 +808,7 @@ int64_t bx_ws_slow(int64_t id, const BxStr *frame, int64_t most) {
     }
     if (ok && w->behind) ok = 2;
     else if (ok) w->writes = 0; // until that process says it's the one (bx_ws_mark, 2)
+    if (ok == 2 && place_of(w, NULL, 0) < 0) join_line(w, NULL, 0);
     if (ok) w->behind = 1;
     bx_unlock(&w->kept_lock);
     put(w);
@@ -723,27 +816,45 @@ int64_t bx_ws_slow(int64_t id, const BxStr *frame, int64_t most) {
 }
 
 // All that waits for `id`, for the process that writes it; `wrote` is how much the last
-// piece was. "": nothing more, and anybody may write again.
+// piece was. "": nothing more for now, and others may write: see bx_ws_catches.
 BxStr *bx_ws_late(int64_t id, int64_t wrote) {
     if (wrote) bx_http_hold_less(id, 1, wrote);
     Ws *w = get(id);
     if (!w) return bx_str_from("", 0);
     bx_lock(&w->kept_lock);
-    BxStr *s = bx_str_from(w->llen ? (const char *)w->late : "", (int64_t)w->llen);
+    // Who came before the rest of it goes first.
+    int at = place_of(w, NULL, 0), now = w->llen && at <= 0;
+    BxStr *s = bx_str_from(now ? (const char *)w->late : "", now ? (int64_t)w->llen : 0);
+    if (!now) {
+        if (!w->llen) w->behind = 0, w->catches = 0;
+        w->writes = 0;
+        atomic_store(&w->writing, 0);
+        bx_unlock(&w->kept_lock);
+        put(w);
+        return s;
+    }
+    leave_line(w, at);
     w->llen = 0;
     if (w->lcap > 65536) { // it may be quiet for hours now
         free(w->late);
         w->late = NULL;
         w->lcap = 0;
     }
-    if (!s->len) {
-        w->behind = 0;
-        w->writes = 0;
-        atomic_store(&w->writing, 0);
-    }
     bx_unlock(&w->kept_lock);
     put(w);
     return s;
+}
+
+// Is there more that waits for `id`, and this process the one that writes it?
+int64_t bx_ws_catches(int64_t id) {
+    Ws *w = get(id);
+    if (!w) return 0;
+    const BxProc *me = bx_tls_worker->current;
+    bx_lock(&w->kept_lock);
+    int64_t yes = w->behind && w->catcher == me && w->catches == me->serial;
+    bx_unlock(&w->kept_lock);
+    put(w);
+    return yes;
 }
 
 int64_t bx_ws_is_open(int64_t id) {

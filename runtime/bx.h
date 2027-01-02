@@ -497,6 +497,8 @@ void *bx_err_get(BxProc *p);
 void bx_err_put(BxProc *p, void *s);
 // The same with words, which may have been cut anywhere: they become text.
 void bx_err_say(BxProc *p, const char *why, int64_t n);
+void bx_err_kind_put(BxProc *p, int64_t kind);
+int64_t bx_err_kind(const BxProc *p);
 int bx_utf8_valid(const unsigned char *p, int64_t n); // runtime.c
 BxStr *bx_text_from(const char *p, int64_t n); // url.c: what isn't text becomes U+FFFD
 

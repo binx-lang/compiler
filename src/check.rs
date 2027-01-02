@@ -5082,7 +5082,12 @@ impl Checker {
             }
             _ => {}
         }
-        match (&e.kind, self.result_of(want).unwrap_or(want).clone()) {
+        // What may be missing or may fail takes the same values.
+        let goal = match self.result_of(want).unwrap_or(want).clone() {
+            Type::Opt(x) => *x,
+            other => other,
+        };
+        match (&e.kind, goal) {
             (ExprKind::List(items), Type::List(item)) => {
                 items
                     .iter()
@@ -5094,7 +5099,6 @@ impl Checker {
                     .for_each(|(_, x)| self.into_interface(x, &v, false));
             }
             (_, want) => {
-                let want = if let Type::Opt(x) = want { *x } else { want };
                 if let Type::Enum(eid) = want {
                     if self.interfaces.contains_key(&eid) {
                         self.into.insert(e.id, (eid, returned));
@@ -5922,12 +5926,23 @@ impl Checker {
                     }
                     _ => "the statement above it, which never finishes (every branch returns, breaks or panics)",
                 };
+                // `xs[n + 1] = 3` and `for i, x in xs` have a step of their own before them,
+                // whose place is inside theirs.
+                let dead: Vec<Span> = block[i..].iter().map(|s| s.span).collect();
+                let holds = |a: &Span, b: &Span| {
+                    a.start <= b.start && b.end <= a.end && (a.start, a.end) != (b.start, b.end)
+                };
+                let whole: Vec<Span> = dead
+                    .iter()
+                    .filter(|s| !dead.iter().any(|o| holds(o, s)))
+                    .copied()
+                    .collect();
                 self.unused.push(Unused {
                     module: self.module.clone(),
-                    diag: Diag::new("this code never runs", stmt.span).help(format!(
+                    diag: Diag::new("this code never runs", whole[0]).help(format!(
                         "it comes after {ends}: remove it, or move it before (`binx check --fix` removes it)"
                     )),
-                    fix: Fix::Delete(block[i..].iter().map(|s| s.span).collect()),
+                    fix: Fix::Delete(whole),
                 });
             }
             if last && need_value && matches!(stmt.kind, StmtKind::Expr(_)) {

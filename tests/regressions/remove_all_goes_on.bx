@@ -1,0 +1,18 @@
+// native
+// The first folder that couldn't be emptied kept everything that came after it.
+import fs
+
+fn main() -> ! {
+  let d = "{fs.temp_dir()}/work"
+  fs.make_dir("{d}/a-readonly")
+  fs.write("{d}/a-readonly/x", "x")
+  fs.set_permissions("{d}/a-readonly", "555")
+  for i in 0..100 {
+    fs.write("{d}/f{i}", "x")
+  }
+  match fs.remove_all(d) {
+    ok -> print("?")
+    err(e) -> print(e.message.contains("permission denied"))
+  }
+  print(fs.list(d).join(" "))
+}

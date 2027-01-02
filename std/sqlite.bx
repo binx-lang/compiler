@@ -24,6 +24,7 @@ import time
 extern fn bx_sqlite_open(path: String, flags: Int) -> Int
 extern fn bx_sqlite_close(h: Int)
 extern fn bx_sqlite_opened(h: Int) -> Int
+extern fn bx_sqlite_no_files(h: Int) -> Bool
 extern fn bx_sqlite_pools(h: Int)
 extern fn bx_sqlite_why(code: Int) -> String
 extern fn bx_sqlite_exec(h: Int, sql: String, from: Int, tx: Int, until: Int) -> Int
@@ -152,8 +153,10 @@ private fn parse_path(path: String) -> Config! {
   no_zero_byte("the database's path", path)?
   if path.starts_with("file:") {
     cfg.flags = 6 | 64
-    cfg.memory = path.contains("mode=memory") or path.starts_with("file::memory:")
-    if path.contains("mode=ro") or path.contains("immutable=1") {
+    // (A folder may be called `mode=rose`.)
+    let asked = (path.split("#")[0] + "?").split("?")[1].split("&")
+    cfg.memory = asked.contains("mode=memory") or path.starts_with("file::memory:")
+    if asked.contains("mode=ro") or asked.contains("immutable=1") {
       cfg.flags = 1 | 64  // only reads: no journal to choose
     }
     if cfg.memory {
@@ -534,23 +537,28 @@ type Conn {
   }
 
   fn commit(self) -> ! {
+    self.on_own("commit")?
     let _ = self.run("commit")?
   }
 
   fn rollback(self) -> ! {
+    self.on_own("rollback")?
     let _ = self.run("rollback")?
   }
 
   // A point inside a transaction to roll back to.
   fn savepoint(self, name: String) -> ! {
+    self.on_own("savepoint")?
     let _ = self.run("savepoint {savepoint_name(name)?}")?
   }
 
   fn rollback_to(self, name: String) -> ! {
+    self.on_own("rollback_to")?
     let _ = self.run("rollback to {savepoint_name(name)?}")?
   }
 
   fn release_savepoint(self, name: String) -> ! {
+    self.on_own("release_savepoint")?
     let _ = self.run("release {savepoint_name(name)?}")?
   }
 
@@ -707,16 +715,22 @@ private fn connect(cfg: Config) -> Int! {
   let rc = bx_sqlite_opened(h)
   if rc != 0 {
     failure(rc, 0) catch e {
+      let crowded = bx_sqlite_no_files(h)
       bx_sqlite_close(h)
       // Which file, and for SQLITE_CANTOPEN the usual reasons.
       var said = e
       let why = if e.message.starts_with("sqlite: ") { e.message.slice(8, e.message.len()) } else { e.message }
       var hint = ""
-      if (rc & 255) == 14 {
+      if (rc & 255) == 14 and crowded {
+        hint = " (too many files are open)"
+      } else if (rc & 255) == 14 {
         // Read-only (flags 1) never makes the file; otherwise it's the folder.
         hint = if cfg.flags & 1 == 1 { " (is it there, and may this program read it?)" } else { " (is there a folder for it, and may this program write there?)" }
       }
       said.message = "sqlite: could not open \"{cfg.path}\": {why}{hint}"
+      if (rc & 255) == 14 and not crowded {
+        return NotFound(said.message, said.fields)
+      }
       return said
     }
   }
@@ -1391,7 +1405,9 @@ private fn failure(given: Int, timeout: Int) -> ! {
     }
     // Locked by another connection, or the disk is full: a later try may do.
     5, 6, 13 -> Unavailable(text, fields)
-    14 -> NotFound(text, fields)
+    // A file that can't be opened now, by a database that is open: no more files may be, its
+    // folder went. Never NotFound: that says that there's no such row (open has its own).
+    14 -> Unavailable(text, fields)
     3, 8, 23 -> Forbidden(text, fields)
     21 -> Unavailable("sqlite: the connection or statement is closed [21]", fields)
     1, 18, 20, 25 -> Invalid(text, fields)
@@ -1544,7 +1560,7 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
         conn = idle[oldest]
         idle.remove(oldest)
       } else if count < size {
-        match connect(cfg) {
+        match one_more(cfg) {
           ok(h) -> {
             bx_sqlite_pools(h)
             conn = Conn(Direct(h), cfg, -1, none)
@@ -1583,6 +1599,14 @@ private fn keep(box: Channel[Ask], cfg: Config, size: Int, first: Conn) {
   }
 }
 
+// The file was there when the pool was opened. Who asks for one row would take NotFound for
+// "there's no such row".
+private fn one_more(cfg: Config) -> Int! {
+  connect(cfg) catch NotFound(e) {
+    return Unavailable(e.message, e.fields)
+  }
+}
+
 private fn guard(who: Process, id: Int, box: Channel[Ask]) {
   let _ = who.wait()
   box.send(Lost(id))
@@ -1595,7 +1619,8 @@ private fn borrow(box: Channel[Ask], cfg: Config) -> Conn! {
   if bx_chan_over(box) {
     return Unavailable("sqlite: the pool is closed")
   }
-  let ms = patience(cfg.pool_timeout, cfg.timeout)
+  // (0 for the pool: without end, but for the statement's own limit.)
+  let ms = cfg.pool_timeout > 0 ? patience(cfg.pool_timeout, cfg.timeout) : cfg.timeout
   if ms <= 0 {
     return reply.receive() ?? Unavailable("sqlite: the pool is closed")
   }

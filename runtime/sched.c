@@ -2761,7 +2761,8 @@ typedef struct BxCRefs {
     // takes the process off that socket (stop_wait).
     _Atomic int64_t s_wait;
     // Why the last file or system call failed (runtime/fs.c), or NULL.
-    void *err; // a BxStr
+    void *err;
+    int64_t err_kind; // see bx_err_kind // a BxStr
     // process.limit_memory: at most this many bytes (0: no limit), and
     // whether it went over (it's being stopped).
     int64_t mem_limit;
@@ -3367,6 +3368,10 @@ void bx_err_put(BxProc *p, void *s) {
 void bx_err_say(BxProc *p, const char *why, int64_t n) {
     bx_err_put(p, bx_utf8_valid((const unsigned char *)why, n) ? bx_str_from(why, n) : bx_text_from(why, n));
 }
+
+// What kind of failure it was, where the code that asks needs more than the text.
+void bx_err_kind_put(BxProc *p, int64_t kind) { crefs_of(p)->err_kind = kind; }
+int64_t bx_err_kind(const BxProc *p) { return p && p->crefs ? p->crefs->err_kind : 0; }
 
 // ---------------------------------------------------------------- memory limits
 

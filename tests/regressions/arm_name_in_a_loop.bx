@@ -1,0 +1,56 @@
+// A loop in an arm of a `match` that stands inside a calculation took the function's own
+// `let` for the arm's name: 3 instead of 10.
+fn scaled(o: Int?, xs: List[Int]) -> Int {
+  let k = 3
+  var t = 0
+  t += match o {
+    some(k) -> {
+      var s = 0
+      for x in xs {
+        s += x * k
+      }
+      s
+    }
+    none -> k
+  }
+  t
+}
+
+fn twice(n: Int) -> Int {
+  n * 2
+}
+
+fn given(o: Int!, xs: List[Int]) -> Int {
+  let k = 3
+  twice(match o {
+    ok(k) -> {
+      var s = 0
+      for x in xs {
+        s += x * k
+      }
+      s
+    }
+    err(_) -> k
+  })
+}
+
+fn or_else(first: Int?, o: Int?, xs: List[Int]) -> Int {
+  let k = 2
+  first ?? match o {
+    some(k) -> {
+      var s = 0
+      for i in 0..xs.len() {
+        s += xs[i] * k + k
+      }
+      s
+    }
+    none -> k
+  }
+}
+
+fn main() {
+  let xs = [1, 2, 3]
+  print("{scaled(10, xs)} {scaled(none, xs)}")
+  print("{given(10, xs)} {given(error("no"), xs)}")
+  print("{or_else(none, 10, xs)} {or_else(none, none, xs)} {or_else(1, 10, xs)}")
+}

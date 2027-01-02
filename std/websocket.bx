@@ -52,6 +52,7 @@ extern fn bx_ws_is_open(id: Int) -> Bool
 extern fn bx_ws_later(id: Int, frame: Bytes, most: Int) -> Int
 extern fn bx_ws_slow(id: Int, frame: Bytes, most: Int) -> Int
 extern fn bx_ws_late(id: Int, wrote: Int) -> Bytes
+extern fn bx_ws_catches(id: Int) -> Bool
 extern fn bx_net_takes(sock: Int, bytes: Int) -> Bool
 extern fn bx_ws_frame(op: Int, data: Bytes, server: Bool, zips: Bool) -> Bytes
 extern fn bx_ws_closing(code: Int, why: String) -> Bytes
@@ -68,6 +69,11 @@ extern fn bx_http_waited(sock: Int) -> Bool
 // The marks of bx_ws_mark.
 let WRITING = 0
 let SAID_CLOSE = 2
+
+// What a process asks of WRITING: a turn for its own frame, or for what a slow listener is
+// behind.
+let MINE = 1
+let BEHIND = 3
 
 // How a message travels: its opcode.
 let TEXT = 1
@@ -230,8 +236,8 @@ type Socket {
           self.up.close()
           return Unavailable("the other side stopped answering")
         }
-        asked = true
-        let _ = self.put(PING, "".to_bytes(), false) catch _e {
+        // (Not asked when it didn't get a turn: the other side is still taking what others send.)
+        asked = self.put(PING, "".to_bytes(), false) catch _e {
           false
         }
         continue
@@ -396,8 +402,12 @@ private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
   if kept == 2 {
     out = bx_ws_kept(id) + frame
   }
-  if kept == 0 and not my_turn(s)? {
+  let what = frame.byte(0) & 15
+  if kept == 0 and not my_turn(s, MINE, what != PING)? {
     return false
+  }
+  if what == CLOSE {
+    let _ = bx_ws_mark(id, WRITING, 5)
   }
   let sent = s.up.write(out, ms) catch _e {
     s.up.close()
@@ -407,13 +417,14 @@ private fn write_whole(s: Socket, frame: Bytes) -> Bool! {
   sent
 }
 
-// Marks the connection as being written by this process, when nobody else does any more.
-// false when it's closed: also now, when whoever wrote was stopped in the middle of a frame.
-private fn my_turn(s: Socket) -> Bool! {
+// Marks the connection as being written by this process, when its turn comes: in the order
+// they asked. false when nothing can be sent any more: also now, when whoever wrote was
+// stopped in the middle of a frame. `needed`: without it, the connection is of no use.
+private fn my_turn(s: Socket, what: Int, needed: Bool) -> Bool! {
   let ms = s.settings.write_within
   let until = time.end_of(ms)
   while true {
-    let was = bx_ws_mark(s.up.sock, WRITING, 1)
+    let was = bx_ws_mark(s.up.sock, WRITING, what)
     if was == -2 {
       s.up.close()
     }
@@ -424,6 +435,10 @@ private fn my_turn(s: Socket) -> Bool! {
       break
     }
     time.sleep(1)
+  }
+  if not needed {
+    let _ = bx_ws_mark(s.up.sock, WRITING, 4)
+    return false
   }
   // A message that its sender knows lost, and others after it that arrive: so it closes.
   s.up.close()
@@ -488,24 +503,30 @@ private fn write_or_leave(s: Socket, frame: Bytes) -> Bool {
 private fn catch_up(s: Socket, mine: Bool) {
   let id = s.up.sock
   let ms = s.settings.write_within
-  let ready = if mine {
+  var sent = if mine {
     bx_ws_mark(id, WRITING, 2) >= 0
   } else {
-    my_turn(s) catch _e {
+    my_turn(s, BEHIND, true) catch _e {
       false
     }
   }
-  var sent = ready
   var wrote = 0
   while sent {
     let out = bx_ws_late(id, wrote)
-    if out.len() == 0 {
+    wrote = out.len()
+    if wrote > 0 {
+      sent = s.up.write(out, ms) catch _e {
+        false
+      }
+      continue
+    }
+    // Nothing more; or others were waiting before the rest came, and they go first.
+    if not bx_ws_catches(id) {
       return
     }
-    sent = s.up.write(out, ms) catch _e {
+    sent = my_turn(s, BEHIND, true) catch _e {
       false
     }
-    wrote = out.len()
   }
   s.up.close()
 }

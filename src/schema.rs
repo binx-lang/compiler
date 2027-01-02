@@ -252,14 +252,33 @@ impl Schema {
             return Some(name.to_string());
         }
         let last = name.rsplit('.').next().unwrap_or(name);
-        self.tables.contains_key(last).then(|| last.to_string())
+        if last != name {
+            return self.tables.contains_key(last).then(|| last.to_string());
+        }
+        // `shops`, made as `app.shops`: that one, when there's only one.
+        let end = format!(".{name}");
+        let mut all = self.tables.keys().filter(|k| k.ends_with(&end));
+        match (all.next(), all.next()) {
+            (Some(one), None) => Some(one.clone()),
+            _ => None,
+        }
+    }
+
+    /// `shops`, made in several schemas: which one a migration means can't be said.
+    fn one_of_many(&mut self, name: &str) {
+        let end = format!(".{name}");
+        if !name.contains('.') && self.key(name).is_none() {
+            let all = self.tables.iter_mut().filter(|(k, _)| k.ends_with(&end));
+            all.for_each(|(_, t)| t.open = true);
+        }
     }
 
     /// The table that a migration changes. Of `legacy.orders`, when only `orders` is known, it
     /// can't be said whether it's the same one: that one is open from here on.
     fn changes(&mut self, name: &str) -> Option<String> {
+        self.one_of_many(name);
         let key = self.key(name)?;
-        if key == name {
+        if key == name || !name.contains('.') {
             return Some(key);
         }
         self.tables.get_mut(&key).expect("a key").open = true;
@@ -279,7 +298,13 @@ impl Schema {
             }
             return;
         }
-        if let Some(t) = self.key(old).and_then(|k| self.tables.remove(&k)) {
+        let Some(key) = self.key(old) else { return };
+        if let Some(t) = self.tables.remove(&key) {
+            // It stays in its schema.
+            let new = match key.rsplit_once('.') {
+                Some((schema, _)) if !new.contains('.') => format!("{schema}.{new}"),
+                _ => new,
+            };
             self.tables.insert(new, t);
         }
     }
@@ -667,9 +692,28 @@ fn in_brackets(code: &str) -> bool {
     let lists = code.contains("array");
     code.match_indices('[').any(|(at, _)| {
         let before = code[..at].trim_end();
-        let of_a_table = ["table", "exists", "into", "update", "on", "references"]
-            .iter()
-            .any(|w| before.ends_with(w));
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let last = &before[before.trim_end_matches(word).len()..];
+        let of_a_table = [
+            "table",
+            "exists",
+            "into",
+            "update",
+            "on",
+            "references",
+            "to",
+            "column",
+            "add",
+            "drop",
+            "from",
+            "join",
+            "rename",
+            "select",
+            "index",
+            "view",
+            "trigger",
+        ]
+        .contains(&last);
         let first = before.ends_with('(') || before.ends_with(',');
         name(&code[at + 1..]) && (of_a_table || (first && !lists))
     })
@@ -733,14 +777,16 @@ impl<'a> Cursor<'a> {
         Some(n)
     }
 
-    /// `orders`, `billing.invoices`, in lowercase; `public.` left out.
+    /// `orders`, `billing.invoices`, in lowercase; `public.` and SQLite's `main.`
+    /// left out.
     fn table(&mut self) -> Option<String> {
         let mut n = self.name()?;
         while self.op(".") {
             n = format!("{n}.{}", self.name()?);
         }
         let n = n.to_lowercase();
-        Some(n.strip_prefix("public.").map(str::to_string).unwrap_or(n))
+        let own = ["public.", "main."].iter().find_map(|s| n.strip_prefix(s));
+        Some(own.map(str::to_string).unwrap_or(n))
     }
 
     /// The items up to the `)` that closes the `(` just read.
@@ -1019,6 +1065,10 @@ mod tests {
             "create table [pages] (id int not null, [key] text)",
             "create table if not exists [pages] (id int not null, key text)",
             "create table pages (\n  [id] int not null,\n  [key] text\n)",
+            "create table old (id int not null, key text); alter table old rename to [pages]",
+            "create table pages (id int not null, a text); alter table pages rename column a to [key]",
+            "create table pages (id int not null); alter table pages add column [key] text",
+            "create table pages (id int not null, key text, a int); alter table pages drop column [a]",
         ] {
             assert_eq!(
                 shown(&schema(&[text]), "pages"),
@@ -1156,6 +1206,24 @@ mod tests {
         }
         let s = schema(&[orders, "drop table orders"]);
         assert!(s.table("orders").is_none());
+
+        // Made with its schema's name, and changed without it.
+        for own in ["main", "app"] {
+            let made = format!("create table {own}.shops (id int not null)");
+            let s = schema(&[&made, "alter table shops add city text"]);
+            assert_eq!(shown(&s, "shops"), "id:Int! city:Text?", "{own}");
+            assert_eq!(shown(&s, &format!("{own}.shops")), "id:Int! city:Text?");
+            let s = schema(&[&made, "drop table shops"]);
+            assert!(s.table("shops").is_none(), "{own}");
+            let s = schema(&[&made, "alter table shops rename to stores"]);
+            assert!(s.table("shops").is_none() && s.table("stores").is_some());
+            assert!(s.table(&format!("{own}.stores")).is_some(), "{own}");
+        }
+        // In two schemas: which one is meant can't be said.
+        let two = "create table a.shops (id int not null); create table b.shops (id int not null)";
+        let s = schema(&[two, "alter table shops add city text"]);
+        assert_eq!(shown(&s, "a.shops"), "id:Int! open");
+        assert_eq!(shown(&s, "b.shops"), "id:Int! open");
     }
 
     /// Right programs didn't build: each of these was read as something else, or not at all.

@@ -2969,3 +2969,46 @@ fn main() {
     assert_eq!(out(&o), "refused: too large: 500\n", "{}", err(&o));
     let _ = fs::remove_dir_all(&d);
 }
+
+/// A forgotten quote made the prompt wait for its end, and `:quit` was part of the text.
+#[test]
+fn a_command_gets_the_prompt_out_of_an_unfinished_line() {
+    let d = temp("repl-out");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_binx"))
+        .arg("repl")
+        .current_dir(&d)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let typed =
+        "let n = 5\nprint(\"hello)\n:show\nn + 1\nprint((2\n  :reset\nprint('x\n:quit\nprint(9)\n";
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), typed.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(out(&o), "let n = 5\n6\nok: started over\n");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+/// Dead lines with a step of their own before them (`xs[n + 1] = 3`, `for i, x in xs`) stayed,
+/// every other dead line beside them too, and the message still promised that `--fix` removes them.
+#[test]
+fn check_fix_removes_every_dead_line() {
+    let d = temp("fix-dead");
+    for dead in [
+        "xs[n + 1] = 3",
+        "xs[n * 2]++",
+        "g[n - 1][n + 1] = 3",
+        "for i, x in xs {\n    print(i + x)\n  }",
+        "print(1)\n  xs[n + 1] = 3\n  for i, x in xs {\n    xs[i + x] = x\n  }\n  print(2)",
+    ] {
+        let top = "fn look(ys: List[Int], gs: List[List[Int]], n: Int) {\n  var xs = ys\n  xs[0] = n\n  var g = gs\n  g[0] = xs\n  print(g.len())\n  return\n";
+        let end = "}\n\nfn main() {\n  look([1, 2, 3], [[1]], 0)\n}\n";
+        fs::write(d.join("app.bx"), format!("{top}  {dead}\n{end}")).unwrap();
+        let o = binx(&d, &["check", "app.bx"]);
+        assert!(err(&o).contains("app.bx:8:3"), "{dead}: {}", err(&o));
+        let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+        assert!(o.status.success(), "{dead}: {}", err(&o));
+        let new = fs::read_to_string(d.join("app.bx")).unwrap();
+        assert_eq!(new, format!("{top}{end}"), "{dead}");
+    }
+}

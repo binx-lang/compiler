@@ -217,7 +217,14 @@ type Time {
   // The first moment of the day `n` days after `t`'s.
   private fn start_of_day_after(self, n: Int) -> Time {
     let day = self.local_day()
-    when_clocks_read((day + n) * 86400, 0, self)[0]
+    let midnights = when_clocks_read((day + n) * 86400, 0, self)
+
+    // The clocks went back over midnight, and the first one is over: a day to come
+    // begins with the second.
+    if n > 0 and midnights.len() == 2 and midnights[0].ns <= self.ns {
+      return midnights[1]
+    }
+    midnights[0]
   }
 
   // The last nanosecond before clocks read `local` (in seconds: see
@@ -1292,13 +1299,19 @@ fn zone(name: String) -> Zone! {
     return zone_from_file("Local", "/etc/localtime")
   }
   let custom = env.get("ZONEINFO") ?? ""
+  var why = ""
   for dir in [custom, "/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo"] {
-    if dir != "" {
+    if dir != "" and fs.is_dir(dir) {
       match official_name(dir, name) {
-        some(real) -> return zone_from_file(real, "{dir}/{real}")
-        none -> {}
+        ok(some(real)) -> return zone_from_file(real, "{dir}/{real}")
+        ok(none) -> {}
+        err(e) -> why = e.message
       }
     }
+  }
+  if why != "" {
+    // (Too many files open, say: whether there's such a zone isn't known.)
+    return Unavailable("can't look up the time zone \"{name}\": {why}")
   }
   return NotFound("no time zone \"{name}\" in this system's time zone files (/usr/share/zoneinfo)")
 }
@@ -1307,15 +1320,13 @@ fn zone(name: String) -> Zone! {
 // capitals ("america/sao_paulo" is "America/Sao_Paulo"), so a name works,
 // and comes back the same, on every system: macOS ignores capitals in file
 // names, Linux doesn't. An exact match wins when two differ only in capitals.
-private fn official_name(dir: String, name: String) -> String? {
+private fn official_name(dir: String, name: String) -> String?! {
   var path = dir
   var real = ""
   let parts = name.split("/")
   for i in 0..parts.len() {
     let part = parts[i]
-    let entries = fs.list(path) catch {
-      return none
-    }
+    let entries = fs.list(path)?
     var found = ""
     for e in entries {
       if e == part {

@@ -6,6 +6,8 @@ What changed in BinX, newest version first: what's new, what was repaired, and w
 
 Mistakes repaired, most of them found by looking for them on purpose, and updates that come by themselves.
 
+- **A package can't turn checks off without your yes, wherever it writes that** ([docs](docs/packages.md#safety)). `@unchecked` above a function of a mark wasn't seen: no `allow_unchecked` was asked for, and that function could read memory outside its list. If you use packages with marks from people you don't know, this is the reason to update.
+- **A loop in an arm of a `match` uses the arm's own name.** When the function had a `let` with the same name further up, and the `match` stood inside a calculation or an argument, the loop used that one: wrong numbers, without a message.
 - **Small new versions install themselves** ([docs](docs/cli.md#small-versions-install-themselves)): when only the last number changes, a day after its files came out, and the next command says so. They come over an encrypted connection only, and wait for their checks where nobody else can reach them. `BINX_NO_AUTO_UPDATE=1` turns it off. The line that says there's a newer version is red now, from the moment it's found, and `binx self-update` installs it at once.
 - **Two packages with the same name work together** ([docs](docs/packages.md#packages-with-the-same-name)): `binx add` calls the second one `rui_payments`, after its owner, and says so. They were refused, and so was a package called like a standard module. What one is allowed never counts for the other.
 - **`binx install`** ([docs](docs/packages.md#changing-binxjson-by-hand-binx-install)) gets what `binx.json` lists, after you changed it by hand or on a new computer.
@@ -67,6 +69,21 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **TLS starts again after a first failure**, as when every file that the program may have was open just then. It stayed off until the program ended. `tls.serve_with` with limits that can't be leaves the port free.
 - **A child of a supervisor that can't be started again** stops the supervisor and says why, where it was given up without a word.
 - **A form with more parts than `max_fields`** is refused also when it's read straight into a type (`validated()`).
+- **WebSockets: processes that send on the same connection take turns** ([docs](docs/stdlib.md#websocket-settings)). One that sent without a pause, to a listener slower than it, kept everybody else waiting until the connection was closed, and the server's own pings too. What one process sends arrives in its order, also when it uses `send_to_all` and `send` in turn, and nothing goes out after the goodbye.
+- **The lines after a request's last chunk** must be header lines, each with a whole line end. With a line feed alone, a proxy in front could see two requests where this server saw one. The HTTP client refuses such an answer too.
+- **"Couldn't open the file" is no longer "there's no such row"** ([docs](docs/sqlite.md#failures)): a database or a pool that is open and can't open a file it needs, because the program has too many open, fails with `Unavailable`. It was `NotFound`, which `db.one` into an optional gives as `none`. `time.zone` does the same when the computer's zone files can't be read.
+- **SQLite pools**: `savepoint`, `commit` and the like on the pool itself are refused, as `begin` was: they said "ok" and did nothing. With `pool_timeout=0`, a statement's own time limit counts while it waits for a connection. A folder called like a setting (`file:mode=ro/shop.db`) is a folder. And writing to an open database's file no longer keeps one more file open each time.
+- **The SQL check knows when a column can't be empty** ([docs](docs/databases.md#sql-checked-when-it-compiles)): conditions joined with `and`, `or` and `not`, joins, `union` and groups are followed as the database does. Some columns that could be empty were taken for never empty, and right queries were refused. Migrations that rename a table with its schema, or a table in two schemas, are understood.
+- **`fs.temp_dir()` leaves nothing behind** when it holds a folder that can't be written, or when a tool is still writing in it after your program was killed. `fs.remove_all` removes what it can, and then says what it couldn't.
+- **`next(time.Sunday)`** and the like, in the hour that comes twice, on a clock that goes back over midnight, always give a later moment.
+- **A UDP failure** is always the process's own. At an unlucky moment it had the kind of another process's.
+- **A list of a type where a list of its interface that may be missing is expected** (`List[Shape]?`) works. It didn't compile.
+- **`binx check --fix`** removes dead code also when it has `xs[n + 1] = 3` or `for i, x in xs` in it.
+- **`binx guard`** ends with 128 and the signal's number when the program was ended by one, as a shell does ([docs](docs/cli.md#binx-guard)). It ended with 0 or 1.
+- **`binx mcp`** answers several requests in one message, says which version of the protocol it speaks, and gives back large request numbers as they came.
+- **`binx sbom`** writes a license as an id only when it's one that the standard knows, and by its name otherwise: tools refused the whole file.
+- **`binx repl`**: `:quit` and the other commands work also in the middle of an unfinished line, which is dropped.
+- **Editors**: opening a file checks every open program it belongs to.
 - **`TZ` with the path of a zone's file**, and `UTC0`, are understood.
 - **A damaged deflate or gzip with codes left over** is refused, as everywhere else.
 - **`base_url` with an address in the query** (`/check?url=https://...`): the base goes before it.

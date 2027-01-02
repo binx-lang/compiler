@@ -16,6 +16,7 @@
 
 #include "bx.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -761,6 +762,15 @@ void bx_sqlite_close(int64_t h) {
 }
 
 // How opening `h` went: 0, or why not (and bx_sqlite_why has the words).
+// Could a file not be opened because the program, or the machine, has too many open?
+int64_t bx_sqlite_no_files(int64_t h) {
+    Obj *o = obj_get(h, 1, USE);
+    if (!o) return 0;
+    int e = sqlite3_system_errno(o->db);
+    obj_put(o);
+    return e == EMFILE || e == ENFILE;
+}
+
 int64_t bx_sqlite_opened(int64_t h) {
     Obj *o = obj_get(h, 1, USE);
     if (!o) return SQLITE_MISUSE;

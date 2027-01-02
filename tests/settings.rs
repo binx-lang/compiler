@@ -258,3 +258,66 @@ fn main() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// ATTACK: a package that puts `@unchecked` wherever a function can stand, to read behind the
+/// end of a list. Above a function of its own mark it was taken, without a word in binx.json.
+#[test]
+fn a_package_cannot_turn_checks_off_from_any_place() {
+    let root = std::env::temp_dir().join(format!("binx-places-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for dir in ["dep/more", "app"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let at = |head: &str| {
+        format!("  @unchecked\n  fn at({head}xs: List[Int], i: Int) -> Int {{\n    xs[i]\n  }}\n")
+    };
+    fs::write(root.join("dep/binx.json"), r#"{"name": "dep"}"#).unwrap();
+    let dep = format!(
+        "import more.box.{{Box}}\n\n#[Mark]\ntype Fast {{\n  on: Bool = true\n}}\n\nextend #[Fast] {{\n{}\n  @trusted\n  fn raw(self, text: String) -> String {{\n    text\n  }}\n}}\n\ntype Plain {{\n  id: Int = 0\n\n{}}}\n\nextend Box {{\n{}}}\n\ninterface Reads {{\n{}}}\n\n{}\nfn boxed(xs: List[Int], i: Int) -> Int {{\n  Box().at(xs, i)\n}}\n",
+        at("self, "), at("self, "), at("self, "), at("self, "), at("")
+    );
+    fs::write(root.join("dep/dep.bx"), dep).unwrap();
+    fs::write(
+        root.join("dep/more/box.bx"),
+        "type Box {\n  id: Int = 0\n}\n",
+    )
+    .unwrap();
+    let asks = [
+        "Order().at(xs, 9)",
+        "dep.Plain().at(xs, 9)",
+        "dep.boxed(xs, 9)",
+        "Shelf().at(xs, 9)",
+        "dep.at(xs, 9)",
+    ];
+    let mut main = String::from("import dep\nimport process\n\n#[dep.Fast]\ntype Order {\n  id: Int = 0\n}\n\ntype Shelf implements dep.Reads {\n  id: Int = 0\n}\n\n");
+    for (n, ask) in asks.iter().enumerate() {
+        main += &format!("fn ask{n}(xs: List[Int]) {{\n  print(\"READ {n}: {{{ask}}}\")\n}}\n\n");
+    }
+    main += "fn main() {\n  let xs = [1, 2, 3]\n";
+    for n in 0..asks.len() {
+        main += &format!("  let _ = process.wait(spawn ask{n}(xs))\n");
+    }
+    main += "}\n";
+    fs::write(root.join("app/main.bx"), main).unwrap();
+    fs::write(
+        root.join("app/binx.json"),
+        r#"{"name": "app", "dependencies": {"dep": "../dep"}}"#,
+    )
+    .unwrap();
+    let t = text(&binx(&root.join("app"), &["run", "main.bx"]));
+    assert_eq!(t.matches("the index is 9").count(), asks.len(), "{t}");
+    assert!(!t.contains("READ"), "{t}");
+    assert_eq!(
+        t.matches("in package `dep` ignored").count(),
+        asks.len(),
+        "{t}"
+    );
+
+    // And what it vouches for through the mark is listed.
+    let t = text(&binx(
+        &root.join("app"),
+        &["check", "--permissions", "main.bx"],
+    ));
+    assert!(t.contains("@trusted at") && t.contains("dep.bx:14"), "{t}");
+    let _ = fs::remove_dir_all(&root);
+}

@@ -40,7 +40,7 @@ void bx_net_close(int64_t h); // runtime.c
 //
 // SQLite says here which files it has open (sqlite.c). A descriptor of such a file isn't
 // closed but kept, until SQLite has closed the last of its own, and the next one to read
-// the file gets it: there are never more than read it at one time.
+// (or write) the file gets it: there are never more than do so at one time.
 typedef struct Held {
     dev_t dev;
     ino_t ino;
@@ -122,24 +122,29 @@ static int close_file(int fd) {
     return r;
 }
 
-// `open`, to read: one that was kept, if there is one.
-static int open_to_read(const char *path, int flags) {
+// `open`: one that was kept, if there is one for the same work.
+static int open_file(const char *path, int flags, int perms) {
     struct stat st;
-    if (atomic_load(&databases) && stat(path, &st) == 0 && access(path, R_OK) == 0) {
+    int how = flags & O_ACCMODE;
+    if (atomic_load(&databases) && stat(path, &st) == 0 && access(path, how == O_RDONLY ? R_OK : W_OK) == 0) {
         int fd = -1;
         bx_lock(&held_lock);
         Held *h = *held_at(&st);
         for (int i = 0; h && i < h->n && fd < 0; i++)
-            if ((fcntl(h->spare[i], F_GETFL) & O_ACCMODE) == O_RDONLY) {
+            if ((fcntl(h->spare[i], F_GETFL) & O_ACCMODE) == how) {
                 fd = h->spare[i];
                 h->spare[i] = h->spare[--h->n];
             }
         bx_unlock(&held_lock);
-        if (fd >= 0 && lseek(fd, 0, SEEK_SET) == 0) return fd;
+        if (fd >= 0 && lseek(fd, 0, SEEK_SET) == 0 && (how == O_RDONLY || fcntl(fd, F_SETFL, flags & O_APPEND) == 0) &&
+            (!(flags & O_TRUNC) || ftruncate(fd, 0) == 0))
+            return fd;
         if (fd >= 0) close_file(fd);
     }
-    return open(path, flags);
+    return open(path, flags, perms);
 }
+
+static int open_to_read(const char *path, int flags) { return open_file(path, flags, 0); }
 
 static const char *reason(int e) {
     // Refused by binx.json's sandbox (Linux says EACCES, macOS EPERM).
@@ -1238,7 +1243,7 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     const char *what = reading ? "open" : "create";
     if (!cpath(path, p, sizeof p, what)) return -1;
     int flags = reading ? O_RDONLY : mode == 1 ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY | O_CREAT | O_APPEND;
-    int fd = reading ? open_to_read(p, flags | O_CLOEXEC) : open(p, flags | O_CLOEXEC, perms);
+    int fd = open_file(p, flags | O_CLOEXEC, perms);
     if (fd < 0) {
         set_errno(what, p, errno);
         return -1;
@@ -1785,7 +1790,7 @@ int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append) {
     clear_err();
     char p[1024];
     if (!cpath(path, p, sizeof p, "write")) return 0;
-    int fd = open(p, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0644);
+    int fd = open_file(p, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0644);
     if (fd < 0) {
         set_errno("write", p, errno);
         return 0;
@@ -1881,23 +1886,84 @@ typedef struct {
     ino_t number;
 } FolderId;
 
+// What a removal couldn't take away: the folders that stay, by their number, so that it
+// goes past them, and the first reason.
+typedef struct {
+    FolderId *slots; // a hash table; a number 0 is an empty place
+    size_t room, n;
+    int why;
+    int own; // a folder of the program's own: it may give itself the permission
+} Stays;
+
+static FolderId *stays_at(const Stays *s, FolderId f) {
+    size_t i = (size_t)(f.number * 0x9E3779B97F4A7C15u) & (s->room - 1);
+    while (s->slots[i].number && (s->slots[i].number != f.number || s->slots[i].disk != f.disk)) i = (i + 1) & (s->room - 1);
+    return &s->slots[i];
+}
+
+static int stays(const Stays *s, dev_t disk, ino_t number) {
+    return s->n && stays_at(s, (FolderId){disk, number})->number != 0;
+}
+
+static void leave(Stays *s, dev_t disk, ino_t number, int why) {
+    if (!s->why) s->why = why;
+    if (number == 0 || stays(s, disk, number)) return;
+    if (s->n * 2 >= s->room) {
+        Stays more = {.room = s->room ? s->room * 2 : 64};
+        more.slots = calloc(more.room, sizeof(FolderId));
+        if (!more.slots) bx_fatal("out of memory");
+        for (size_t i = 0; i < s->room; i++)
+            if (s->slots[i].number) *stays_at(&more, s->slots[i]) = s->slots[i];
+        free(s->slots);
+        s->slots = more.slots, s->room = more.room;
+    }
+    *stays_at(s, (FolderId){disk, number}) = (FolderId){disk, number};
+    s->n++;
+}
+
 // Removes what it can from the open folder `d`, up to the first folder in it
-// that has something: gives that one, open, or -1. Then errno is 0 when
-// nothing is left in `d`, or the reason it couldn't go on.
-static int remove_names(DIR *d) {
+// that has something: gives that one, open, or -1. Then `*rest` says whether
+// something stayed in `d`.
+static int remove_names(DIR *d, Stays *s, int *rest) {
     struct dirent *e;
+    struct stat here, st;
+    *rest = 0;
+    if (fstat(dirfd(d), &here) < 0) {
+        if (!s->why) s->why = errno;
+        *rest = 1;
+        return -1;
+    }
     while (errno = 0, (e = readdir(d))) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (stays(s, here.st_dev, e->d_ino)) {
+            *rest = 1;
+            continue;
+        }
         int folder = e->d_type == DT_DIR;
-        struct stat st;
         // Some disks don't say it with the name.
         if (e->d_type == DT_UNKNOWN)
             folder = fstatat(dirfd(d), e->d_name, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
-        if (unlinkat(dirfd(d), e->d_name, folder ? AT_REMOVEDIR : 0) == 0 || errno == ENOENT) continue;
-        if (!folder || (errno != ENOTEMPTY && errno != EEXIST)) return -1;
-        // Never through a link that somebody put there meanwhile.
-        int inside = openat(dirfd(d), e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (inside >= 0 || errno != ENOENT) return inside;
+        int how = folder ? AT_REMOVEDIR : 0, r = unlinkat(dirfd(d), e->d_name, how);
+        if (r != 0 && errno == EACCES && s->own && fchmod(dirfd(d), 0700) == 0) r = unlinkat(dirfd(d), e->d_name, how);
+        if (r == 0 || errno == ENOENT) continue;
+        int why = errno, full = why == ENOTEMPTY || why == EEXIST, closed = why == EACCES || why == EPERM;
+        if (folder && (full || closed)) {
+            // Never through a link that somebody put there meanwhile.
+            int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, inside = openat(dirfd(d), e->d_name, flags);
+            if (inside < 0 && errno == EACCES && s->own && fchmodat(dirfd(d), e->d_name, 0700, 0) == 0)
+                inside = openat(dirfd(d), e->d_name, flags);
+            if (inside < 0 && errno == ENOENT) continue;
+            if (inside < 0) why = errno;
+            // It stays whatever is in it, and what's in it can go.
+            if (closed || inside < 0) leave(s, here.st_dev, e->d_ino, why);
+            if (inside >= 0) return inside;
+        }
+        if (!s->why) s->why = why;
+        *rest = 1;
+    }
+    if (errno) {
+        if (!s->why) s->why = errno;
+        *rest = 1;
     }
     return -1;
 }
@@ -1909,18 +1975,23 @@ static int remove_names(DIR *d) {
 // open folder, not by their whole path. However deep it goes, two folders are
 // open: the way back is `..`, when that's still the folder it came from.
 // There it reads the names again, and finds an empty folder where it was.
+//
+// What can't be removed doesn't keep the rest: it goes on, and says why at the end.
+// `own`: a folder of the program's own (temp.c), where a missing permission is given.
 void bx_trap_folder(const char *p); // traps.c
 
-int bx_remove_tree(const char *p); // temp.c too
-int bx_remove_tree(const char *p) {
+int bx_remove_tree(const char *p, int own); // temp.c too
+int bx_remove_tree(const char *p, int own) {
     struct stat st;
     if (lstat(p, &st) < 0) return errno == ENOENT ? 0 : -1;
     if (!S_ISDIR(st.st_mode)) return unlink(p) < 0 && errno != ENOENT ? -1 : 0;
     int here = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (here < 0 && errno == EACCES && own && chmod(p, 0700) == 0) here = open(p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (here < 0) return errno == ENOENT ? 0 : -1;
     FolderId *above = NULL, left = {0};
+    Stays s = {.own = own};
     size_t depth = 0, room = 0;
-    int err = 0, again = 0;
+    int err = 0, again = 0; // err: it can't go on at all
     for (;;) {
         DIR *d = fdopendir(here);
         if (!d) {
@@ -1928,14 +1999,18 @@ int bx_remove_tree(const char *p) {
             close(here);
             break;
         }
-        int next = remove_names(d);
-        err = next < 0 ? errno : 0;
-        if (next >= 0) {
-            // A folder that is emptied and never goes away (a file somebody
-            // has open on a network disk) isn't tried for ever.
+        int rest, next;
+        while ((next = remove_names(d, &s, &rest)) >= 0) {
+            // A folder that is emptied and never goes away (somebody writes into it, or has
+            // a file of it open on a network disk) isn't tried for ever.
             if (fstat(next, &st) < 0) err = errno;
             again = !err && st.st_dev == left.disk && st.st_ino == left.number ? again + 1 : 0;
-            if (again > 8) err = ENOTEMPTY;
+            if (err || (again <= 8 && !stays(&s, st.st_dev, st.st_ino))) break;
+            leave(&s, st.st_dev, st.st_ino, ENOTEMPTY);
+            close(next);
+            rest = 1;
+        }
+        if (next >= 0) {
             if (!err && depth == room) {
                 room = room * 2 + 64;
                 FolderId *more = realloc(above, room * sizeof *more);
@@ -1944,9 +2019,10 @@ int bx_remove_tree(const char *p) {
             }
             if (!err && fstat(dirfd(d), &st) < 0) err = errno;
             if (!err) above[depth++] = (FolderId){st.st_dev, st.st_ino};
-        } else if (!err && depth > 0) {
+        } else if (depth > 0) {
             if (fstat(dirfd(d), &st) < 0) err = errno;
             left = (FolderId){st.st_dev, st.st_ino};
+            if (!err && rest) leave(&s, st.st_dev, st.st_ino, s.why);
             next = openat(dirfd(d), "..", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
             if (next < 0 || fstat(next, &st) < 0) err = errno;
             // Somebody moved the folder while this was in it.
@@ -1958,6 +2034,8 @@ int bx_remove_tree(const char *p) {
         here = next;
     }
     free(above);
+    free(s.slots);
+    if (!err) err = s.why;
     if (!err && rmdir(p) < 0 && errno != ENOENT) err = errno;
     errno = err;
     return err ? -1 : 0;
@@ -1979,7 +2057,7 @@ int64_t bx_fs_remove_all(const BxStr *path) {
         return 0;
     }
     bx_trap_folder(p);
-    if (bx_remove_tree(p) < 0) {
+    if (bx_remove_tree(p, 0) < 0) {
         int e = errno;
         set_errno("remove", p, e);
         return 0;

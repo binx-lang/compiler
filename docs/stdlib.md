@@ -158,7 +158,7 @@ fn main() {
 | `fs.rename(from, to) -> !` | Gives a file or folder another name, on the same disk. A file already at `to` is replaced in one step: write to another name, then rename, and nobody reads half a file |
 | `fs.sync(path) -> !` | The same as `file.sync()`, for a file by its name; for a folder, the names in it are [really on the disk](#safe-from-a-power-cut-sync) |
 | `fs.remove(path) -> !` | Removes a file or an empty folder |
-| `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched, also when another program puts a link in the way meanwhile. `/` is refused, and so is a path that ends with `.` or `..`: `uploads/{name}` with the name `..` would be the folder above. |
+| `fs.remove_all(path) -> !` | Removes a file, or a folder and everything in it. Symbolic links are removed, never followed, so nothing outside the folder is touched, also when another program puts a link in the way meanwhile. `/` is refused, and so is a path that ends with `.` or `..`: `uploads/{name}` with the name `..` would be the folder above. What can't be removed stays, the rest goes, and the failure names it. |
 | `fs.temp_dir() -> String!` | A folder for temporary files: private to this program, and removed with everything in it when the program ends, even if it crashes or is killed. The same one every time it's asked for, made again if the system cleaned it away meanwhile (Linux and macOS remove what nobody used for some days). It's made in `TMPDIR` (or `/tmp`); in a [sandbox](sandbox.md#a-folder-for-temporary-files) it needs `"temp": true` |
 
 ### What a file is: `info`
@@ -594,6 +594,8 @@ Pings, and the other side's goodbye, are handled while a process is in `receive(
 
 **Other sites' pages are refused.** A browser sends your visitor's cookies with a WebSocket, whichever site the page is from, so any page could speak in their name. BinX answers 403 unless the page is yours or listed in `origins`.
 
+**Several processes may send on one connection.** They take turns, in the order they asked, and each one's messages arrive in its order. While somebody waits, one that sends without a pause lets them through.
+
 **When the server stops**, it doesn't wait for open WebSockets, which could last for days: they're cut, and a page should connect again.
 
 ### WebSocket settings
@@ -603,7 +605,7 @@ Pings, and the other side's goodbye, are handled while a process is in `receive(
 | Setting | Default | What it is |
 |---|---|---|
 | `max_message` | 1 MB | The largest message taken, in bytes, also once unpacked: a longer one ends the connection. One that is still coming in counts as an upload, and must keep moving: [why, and how to change it](server-limits.md#web-servers) |
-| `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. `0`: never |
+| `ping_every` | 30,000 ms | A ping goes out after this long without hearing anything; as long again without an answer, and the connection counts as lost. A ping that had to wait for messages to go out first isn't held against the other side. `0`: never |
 | `write_within` | 10,000 ms | How long the other side may take to accept a message, and to answer when the connection closes |
 | `behind` | 256 KB | In a room, how many bytes a slow listener may be behind before it's closed. `send_to_all` never waits for it: what it didn't take yet waits in order, and the others go on. Without a limit, a listener that reads nothing would fill your memory with messages it never takes. Raise it when one burst of your messages is larger than that and your listeners are on slow lines |
 | `compress` | `false` | Packs messages of 32 bytes and more, when the other side can too: less traffic, more work |

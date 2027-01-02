@@ -254,6 +254,8 @@ impl Server {
         let errors = program().join(format!("errors{n}.txt"));
         let mut child = Command::new(program().join("server"))
             .args(args)
+            // (When the tests are cut short, nobody is left to stop it.)
+            .env("BINX_PARENT", format!("{} kill", std::process::id()))
             .stdout(Stdio::piped())
             .stderr(fs::File::create(&errors).unwrap())
             .spawn()

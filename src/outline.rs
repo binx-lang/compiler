@@ -439,11 +439,19 @@ fn constants(f: &Func) -> HashMap<String, Expr> {
                 }
             }
         }
-        let mut blocks = Vec::new();
-        expr_blocks(e, &mut blocks);
-        for b in blocks {
-            stmts(b, decl, val);
-        }
+        // (`t += match o { some(k) -> ... }`: one further inside has names of its own too.)
+        let st = std::cell::RefCell::new((decl, val));
+        crate::ast::each_child(
+            e,
+            &mut |x| {
+                let (decl, val) = &mut *st.borrow_mut();
+                expr(x, decl, val)
+            },
+            &mut |b| {
+                let (decl, val) = &mut *st.borrow_mut();
+                stmts(b, decl, val)
+            },
+        );
     }
     let mut decl: HashMap<String, usize> = HashMap::new();
     let mut val = HashMap::new();

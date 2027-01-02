@@ -168,33 +168,37 @@ static int may_send(const char *host, int64_t port) {
     return 1;
 }
 
-// How bx_udp_lookup and bx_udp_connect failed, for net.bx's messages.
-static _Thread_local int64_t lookup_code;
-int64_t bx_udp_code(void) { return lookup_code; }
+// How bx_udp_lookup and bx_udp_connect failed, for net.bx's messages. Kept with the process,
+// as the reason is: it may go on in another thread before it asks.
+static void kind_is(int64_t code) {
+    BxProc *p = bx_current();
+    if (p) bx_err_kind_put(p, code);
+}
+int64_t bx_udp_code(void) { return bx_err_kind(bx_current()); }
 
 // Who `host` and `port` are: 22 bytes, or NULL with the reason recorded.
 // IPv4 first when a name has both, as Go does: every network has it.
 void *bx_udp_lookup(const BxStr *host, int64_t port) {
     char h[256];
     uint8_t peer[PEER_BYTES];
-    lookup_code = NOT_AN_ADDRESS;
+    kind_is(NOT_AN_ADDRESS);
     if (port < 1 || port > 65535) {
         why_is("the port must be between 1 and 65535");
         return NULL;
     }
-    lookup_code = FAILED;
+    kind_is(FAILED);
     if (!host_text(host, h, sizeof h)) {
         why_is("no such host");
         return NULL;
     }
-    lookup_code = REFUSED;
+    kind_is(REFUSED);
     if (!may_send(h, port)) return NULL;
     int64_t node = bx_simnet_udp_node(h, port, 0);
     if (node >= 0) {
         node_peer(node, port, peer);
         return bx_str_from((char *)peer, sizeof peer);
     }
-    lookup_code = FAILED;
+    kind_is(FAILED);
     struct sockaddr_storage addrs[16];
     socklen_t lens[16];
     const char *why = "no such host";
@@ -348,21 +352,21 @@ int64_t bx_udp_open(const BxStr *address, int64_t port, int64_t group) {
 // reason recorded and its kind in bx_udp_code.
 int64_t bx_udp_connect(const BxStr *host, int64_t port) {
     char h[256];
-    lookup_code = NOT_AN_ADDRESS;
+    kind_is(NOT_AN_ADDRESS);
     if (port < 1 || port > 65535) {
         why_is("the port must be between 1 and 65535");
         return -1;
     }
-    lookup_code = FAILED;
+    kind_is(FAILED);
     if (!host_text(host, h, sizeof h)) {
         why_is("no such host");
         return -1;
     }
-    lookup_code = REFUSED;
+    kind_is(REFUSED);
     if (!may_send(h, port)) return -1;
     int64_t node = bx_simnet_udp_node(h, port, 1);
     if (node >= 0) return bx_fd_opened(bx_simnet_udp_connect(node, port));
-    lookup_code = FAILED;
+    kind_is(FAILED);
     struct sockaddr_storage addrs[16];
     socklen_t lens[16];
     const char *why = "no such host";

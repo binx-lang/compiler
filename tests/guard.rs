@@ -278,3 +278,18 @@ fn mistakes_are_explained() {
     assert!(missing(&err(&o), "nothing"), "{}", err(&o));
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Killed by a signal, a program has no code of its own: the guard's was 1, as of a program
+/// that ended with 1.
+#[test]
+fn a_signal_is_told_as_a_shell_does() {
+    let dir = temp("signal");
+    build(&dir, "fn main() {\n  print(1)\n}\n");
+    for (signal, code) in [("KILL", 137), ("ABRT", 134)] {
+        let o = guard(&dir, &["/bin/sh", "-c", &format!("kill -{signal} $$")])
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(code), "{}", err(&o));
+    }
+    let _ = fs::remove_dir_all(&dir);
+}

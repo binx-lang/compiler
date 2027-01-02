@@ -5,8 +5,11 @@
 //! anything else in it is left alone, whole: `check` gives None, and not a
 //! guess. That's what makes it safe to be on by default.
 
+use crate::nulls::{Facts, Place, Reader};
 use crate::schema::{same, Column, Holds, Schema};
 use crate::sql::{read, Dialect, Kind, Token};
+use std::collections::BTreeSet;
+use std::ops::Range;
 
 /// Something wrong in the query, and where (in bytes of its text).
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +30,8 @@ pub struct Given {
     pub null: Option<bool>,
     pub start: usize,
     pub end: usize,
+    /// The column of a table that it is, while its select is read.
+    from: Option<Place>,
 }
 
 /// What a query gives: its columns, or None when some aren't known
@@ -58,6 +63,7 @@ pub fn check(
         withs: Vec::new(),
         problem: None,
         deep: 0,
+        or: Or::Fail,
     };
     let gives = p.statement()?;
     if p.at < toks.len() {
@@ -99,6 +105,60 @@ struct Scope {
     rels: Vec<Rel>,
     /// `count(*) as total`: names given in the select list.
     named: Vec<String>,
+    joins: Vec<Join>,
+}
+
+/// The tables `first..at` joined with the tables `at..end`.
+struct Join {
+    first: usize,
+    at: usize,
+    end: usize,
+    /// The left (or the right) ones may have no row for it.
+    left: bool,
+    right: bool,
+    /// The tokens of its condition.
+    on: Range<usize>,
+    using: Vec<String>,
+}
+
+/// What's known of the rows that a select reads, for each of its tables and their columns.
+struct Rows {
+    facts: Facts,
+    /// The tables that a row may be without.
+    absent: Vec<bool>,
+    /// When one of these tables has a row, this is true too: what an outer join was made on.
+    matched: Vec<(Range<usize>, Facts)>,
+}
+
+impl Rows {
+    fn learn(&mut self, facts: Facts) {
+        let mut todo = vec![facts];
+        while let Some(f) = todo.pop() {
+            for &(n, _) in f.sure.iter().filter(|p| p.1.is_none()) {
+                self.absent[n] = false;
+                let (now, later) = std::mem::take(&mut self.matched)
+                    .into_iter()
+                    .partition(|(tables, _)| tables.contains(&n));
+                self.matched = later;
+                let now: Vec<(Range<usize>, Facts)> = now;
+                todo.extend(now.into_iter().map(|(_, on)| on));
+            }
+            for &(n, _) in f.maybe.iter().filter(|p| p.1.is_none()) {
+                let of = |(tables, _): &&(Range<usize>, Facts)| tables.contains(&n);
+                let on: Vec<Facts> = self
+                    .matched
+                    .iter()
+                    .filter(of)
+                    .map(|m| m.1.clone())
+                    .collect();
+                // (Each once: learnt again, it would say nothing new.)
+                let known = |p: &Place| self.facts.sure.contains(p) || self.facts.maybe.contains(p);
+                let new = |f: &Facts| !f.maybe.iter().all(known);
+                todo.extend(on.into_iter().map(Facts::unsure).filter(new));
+            }
+            self.facts = std::mem::take(&mut self.facts).and(f);
+        }
+    }
 }
 
 /// What an expression is, when it's one simple thing.
@@ -126,6 +186,17 @@ struct Parser<'a> {
     withs: Vec<Rel>,
     problem: Option<Problem>,
     deep: usize,
+    /// What happens to a row that can't be stored: `insert or ignore`.
+    or: Or,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Or {
+    Fail,
+    /// It's left out, or MySQL puts something in the place of NULL.
+    Ignore,
+    /// SQLite puts the column's default in the place of NULL.
+    Replace,
 }
 
 /// The words that end an expression, or can't be a column's name alone.
@@ -402,13 +473,18 @@ impl<'a> Parser<'a> {
             // it isn't.
             let named = std::mem::take(&mut self.scopes.last_mut()?.named);
             self.scopes.last_mut()?.rels.clear();
+            self.scopes.last_mut()?.joins.clear();
             let next = self.select_one()?;
             self.scopes.last_mut()?.named = named;
             self.scopes.last_mut()?.rels.clear();
             gives = match (gives, next) {
                 (Some(mut a), Some(b)) => {
                     for (x, y) in a.iter_mut().zip(&b) {
-                        x.null = (x.null == y.null).then_some(x.null).flatten();
+                        x.null = match (x.null, y.null) {
+                            (Some(true), _) | (_, Some(true)) => Some(true),
+                            (Some(false), Some(false)) => Some(false),
+                            _ => None,
+                        };
                         x.holds = (x.holds == y.holds).then_some(x.holds).flatten();
                     }
                     Some(a)
@@ -490,187 +566,96 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Does the `where` that starts at token `from` leave out the rows where the column
-    /// `g` is NULL: `where city is not null`, or `where city = {city}`, which NULL never is?
-    fn never_null(&self, from: usize, g: &Given, alone: bool) -> bool {
-        let given = self.text[g.start..g.end].split_whitespace().next();
-        let whole = self.text[g.start..g.end].ends_with('*');
-        let last = |c: &str| c.rsplit('.').next().unwrap_or(c).to_lowercase();
-        let same = |column: &str| {
-            let is = |a: &str| a.eq_ignore_ascii_case(column) || alone && last(a) == last(column);
-            given.is_some_and(is) || alone && whole && g.name.as_deref().is_some_and(is)
-        };
-        self.leaves_out(&self.toks[from..self.at], &same)
-    }
-
-    /// Is the condition `toks` never true for a row where the column that `is` knows is NULL?
-    fn leaves_out(&self, toks: &[Token], is: &dyn Fn(&str) -> bool) -> bool {
-        let toks = bare(toks);
-        let outer = at_the_top(toks);
-        // (`||` and `&&` are `or` and `and` for MySQL.)
-        let odd = |t: &Token| t.is("xor") || t.is("case") || t.op("&&") || t.op("[") || t.op("<=>");
-        let mysql = self.dialect == Dialect::MySql;
-        if outer
-            .iter()
-            .any(|&k| odd(&toks[k]) || mysql && toks[k].op("||"))
-        {
-            return false;
+    /// The column of this select's tables that these tokens name, or a name given to one in
+    /// its list: `select o.city as town ... having town is not null`.
+    fn place(&self, toks: &[Token], gives: &[Given]) -> Option<Place> {
+        let name = toks.last()?.name()?;
+        let scope = self.scopes.last()?;
+        let all = scope.rels.iter().enumerate();
+        let column = |r: &Rel| r.columns.iter().position(|c| same(&c.name, name));
+        if let [.., table, _, _] = toks {
+            let table = table.name()?;
+            let (n, rel) = all.rev().find(|(_, r)| same(&r.name, table))?;
+            return Some((n, column(rel)));
         }
-        // `a or b` leaves them out when both do, `a and b` when one does.
-        let parts = |at: Vec<usize>| {
-            let mut from = 0;
-            let mut out = Vec::new();
-            for end in at.into_iter().chain([toks.len()]) {
-                out.push(&toks[from..end]);
-                from = end + 1;
-            }
-            out
-        };
-        let each = |word: &str| {
-            let at = outer.iter().copied();
-            at.filter(|&k| toks[k].is(word) && !(word == "and" && crate::sql::of_between(toks, k)))
-                .collect::<Vec<_>>()
-        };
-        let (ors, ands) = (each("or"), each("and"));
-        if !ors.is_empty() {
-            return parts(ors).into_iter().all(|p| self.leaves_out(p, is));
-        }
-        if !ands.is_empty() {
-            return parts(ands).into_iter().any(|p| self.leaves_out(p, is));
-        }
-
-        // The column that ends before token `end`, as it's written: `o.city`.
-        let column = |end: usize| {
-            let mut first = end - 1;
-            while first >= 2 && toks[first - 1].op(".") {
-                first -= 2;
-            }
-            toks[end - 1].name()?;
-            Some((first, &self.text[toks[first].start..toks[end - 1].end]))
-        };
-        let all = |end: usize| end > 0 && column(end).is_some_and(|(f, c)| f == 0 && is(c));
-        let ends = |words: &[&str]| {
-            toks.len() > words.len()
-                && toks[toks.len() - words.len()..]
-                    .iter()
-                    .zip(words)
-                    .all(|(t, w)| t.is(w))
-        };
-        if ends(&["is", "not", "null"]) {
-            return all(toks.len() - 3);
-        }
-        if ends(&["notnull"]) {
-            return all(toks.len() - 1);
-        }
-        if toks.first().is_some_and(|t| t.is("not")) {
-            let inner = bare(&toks[1..]);
-            let null = match inner {
-                [.., a, b] if a.is("is") && b.is("null") => &inner[..inner.len() - 2],
-                [.., a] if a.is("isnull") => &inner[..inner.len() - 1],
-                _ => return false,
-            };
-            let (Some(a), Some(z)) = (null.first(), null.last()) else {
-                return false;
-            };
-            return is(&self.text[a.start..z.end]);
-        }
-
-        // A comparison: it's NULL, which isn't true, as soon as one side is.
-        let mut compares = false;
-        for &k in &outer {
-            let t = &toks[k];
-            let next = |words: &[&str]| {
-                toks.get(k + 1)
-                    .is_some_and(|n| words.iter().any(|w| n.is(w)))
-            };
-            // (Nothing is in an empty list, so `null not in ()` is true.)
-            if t.is("is")
-                || t.is("exists")
-                || t.is("null")
-                || t.is("not") && !next(&["like", "ilike", "between", "glob", "regexp", "similar"])
-            {
-                return false;
-            }
-            let op = [
-                "=", "==", "<>", "!=", "<", ">", "<=", ">=", "~", "~*", "!~", "!~*",
-            ];
-            let word = [
-                "like", "ilike", "between", "in", "glob", "regexp", "similar",
-            ];
-            compares |= op.iter().any(|o| t.op(o)) || word.iter().any(|w| t.is(w));
-        }
-        if !compares {
-            return false;
-        }
-        // The column as it is, or in a function that gives NULL for NULL: `lower(email) = ...`.
-        let strict = [
-            "lower", "upper", "length", "trim", "ltrim", "rtrim", "abs", "date",
-        ];
-        (1..=toks.len()).any(|end| {
-            let after = toks.get(end);
-            if after.is_some_and(|t| t.op("(") || t.op(".")) {
-                return false;
-            }
-            let Some((first, c)) = column(end) else {
-                return false;
-            };
-            let top = |k: usize| outer.contains(&k);
-            let in_one = first >= 2
-                && toks[first - 1].op("(")
-                && after.is_some_and(|t| t.op(")"))
-                && strict.iter().any(|w| toks[first - 2].is(w))
-                && top(first - 2);
-            (top(first) || in_one) && is(c)
+        let of_one = |(n, r): (usize, &Rel)| column(r).map(|c| (n, Some(c)));
+        all.clone().find_map(of_one).or_else(|| {
+            let named = |g: &&Given| g.name.as_deref().is_some_and(|n| same(n, name));
+            gives.iter().filter(named).find_map(|g| g.from)
         })
     }
 
-    /// A join or a `where` says something about this column that isn't followed here, so it
-    /// isn't known whether it can be NULL: `join users u on v.email = u.name`, or
-    /// `where o.id is not null` after a `left join orders o`.
-    fn unsure_null(&self, tables: (usize, usize), cond: (usize, usize), g: &Given) -> bool {
-        let Some(given) = self.text[g.start..g.end].split_whitespace().next() else {
-            return false;
-        };
-        let name = match given.ends_with('*') {
-            true => g.name.clone().unwrap_or_default(),
-            false => given.rsplit('.').next().unwrap_or(given).to_string(),
-        };
-        let joins = &self.toks[tables.0..tables.1];
-        let from = joins.iter().position(|t| t.is("on") || t.is("using"));
-        let named = |t: &Token| t.name().is_some_and(|n| n.eq_ignore_ascii_case(&name));
-        if from.is_some_and(|k| joins[k..].iter().any(named)) {
-            return true;
+    /// What the condition in the tokens `cond` says about NULL.
+    fn says(&self, cond: Range<usize>, gives: &[Given]) -> Facts {
+        Reader {
+            mysql: self.dialect == Dialect::MySql,
+            place: &|t: &[Token]| self.place(t, gives),
         }
-        let Some((table, _)) = given.split_once('.') else {
-            return false;
+        .when_true(&self.toks[cond])
+    }
+
+    /// What's known of this select's columns after its joins and its `where`.
+    fn known_rows(&self, cond: Range<usize>, gives: &[Given]) -> Option<Rows> {
+        let scope = self.scopes.last()?;
+        let mut rows = Rows {
+            facts: Facts::default(),
+            absent: vec![false; scope.rels.len()],
+            matched: Vec::new(),
         };
-        let of_it = |c: &str| {
-            c.split_once('.')
-                .is_some_and(|(t, _)| t.eq_ignore_ascii_case(table))
-        };
-        // `join sales s on s.user_id = o.id` leaves out the rows without an `o` too.
-        let ends = |t: &Token| t.is("join") || t.is("where");
-        let inner = (0..joins.len()).filter(|&k| joins[k].is("join")).any(|k| {
-            let outer = ["left", "right", "full", "outer", "natural", "straight_join"];
-            if k >= 1 && outer.iter().any(|w| joins[k - 1].is(w)) {
-                return false;
+        for j in &scope.joins {
+            let mut on = self.says(j.on.clone(), &[]);
+            for name in &j.using {
+                for n in j.first..j.end {
+                    let column = |c: &Column| same(&c.name, name);
+                    if let Some(c) = scope.rels[n].columns.iter().position(column) {
+                        on.is_there((n, Some(c)));
+                    }
+                }
             }
-            let rest = &joins[k + 1..];
-            let end = rest.iter().position(ends).unwrap_or(rest.len());
-            let sides = ["left", "right", "full", "inner", "cross", "natural"];
-            let mut on = match rest[..end].iter().position(|t| t.is("on")) {
-                Some(on) => &rest[on + 1..end],
-                None => return false,
+            // The side that may have no row has one, when something says so; then what the
+            // join was made on is true as well.
+            match (j.left, j.right) {
+                (false, false) => rows.learn(on),
+                (false, true) => rows.matched.push((j.at..j.end, on)),
+                (true, false) => rows.matched.push((j.first..j.at, on)),
+                (true, true) => {}
+            }
+            let sides = [(j.left, j.first..j.at), (j.right, j.at..j.end)];
+            for (_, side) in sides.into_iter().filter(|s| s.0) {
+                rows.absent[side].fill(true);
+            }
+        }
+        rows.learn(self.says(cond, gives));
+        Some(rows)
+    }
+
+    /// Says of each column given whether it can be NULL.
+    fn settle(&self, gives: &mut [Given], rows: &Rows) {
+        let Some(scope) = self.scopes.last() else {
+            return;
+        };
+        for g in gives.iter_mut() {
+            let (Some((n, Some(c))), Some(_)) = (g.from, g.null) else {
+                continue;
             };
-            while on
-                .last()
-                .is_some_and(|t| t.is("outer") || sides.iter().any(|w| t.is(w)))
-            {
-                on = &on[..on.len() - 1];
-            }
-            self.leaves_out(on, &of_it)
-        });
-        inner || self.leaves_out(&self.toks[cond.0..cond.1], &of_it)
+            let column = &scope.rels[n].columns[c];
+            let (at, row) = ((n, Some(c)), (n, None));
+            let empty = column.null && !rows.facts.sure.contains(&at);
+            let absent = rows.absent[n];
+            let maybe = |p| rows.facts.maybe.contains(&p);
+            // (`using (id)` gives the `id` of the side that has a row.)
+            let merged = |j: &&Join| j.left && j.using.iter().any(|u| same(u, &column.name));
+            g.null = if !empty && !absent {
+                Some(false)
+            } else if empty && !maybe(at) || absent && !maybe(row) {
+                let whole = self.toks.iter().any(|t| t.start == g.start && t.op("*"));
+                let alone = self.text[g.start..g.end].split_whitespace().next();
+                let alone = whole || alone.is_some_and(|w| !w.contains('.'));
+                (!(alone && scope.joins.iter().any(|j| merged(&j)))).then_some(true)
+            } else {
+                None
+            };
+        }
     }
 
     fn select_one(&mut self) -> Option<Gives> {
@@ -729,39 +714,55 @@ impl<'a> Parser<'a> {
             }
             self.at = after;
         }
-        let mut cond = (self.at, self.at);
+        let mut cond = self.at..self.at;
         if self.eat("where") {
             let from = self.at;
             self.expr()?;
-            let alone = self.scopes.last()?.rels.len() == 1;
-            for g in gives.iter_mut().flatten() {
-                if self.never_null(from, g, alone) {
-                    g.null = Some(false);
-                }
-            }
-            cond = (from, self.at);
+            cond = from..self.at;
         }
-        if let Some(from) = end {
-            for g in gives.iter_mut().flatten() {
-                if g.null == Some(true) && self.unsure_null((from, after), cond, g) {
-                    g.null = None;
-                }
-            }
+        let mut rows = self.known_rows(cond, gives.as_deref().unwrap_or_default())?;
+        if let Some(all) = &mut gives {
+            self.settle(all, &rows);
         }
+        let mut totals = false;
         if self.eat("group") {
             self.need("by")?;
+            let from = self.at;
             self.list()?;
+            let sets = |k: usize| {
+                let (t, next) = (&self.toks[k], self.toks.get(k + 1));
+                (t.is("rollup") || t.is("cube")) && next.is_some_and(|n| n.op("("))
+                    || t.is("grouping") && next.is_some_and(|n| n.is("sets"))
+            };
+            totals = (from..self.at).any(sets);
             if self.eat("with") {
                 self.need("rollup")?;
+                totals = true;
+            }
+        }
+        // The row with the total of all cities has no city.
+        if totals {
+            for g in gives.iter_mut().flatten().filter(|g| g.from.is_some()) {
+                g.null = Some(true);
             }
         }
         if self.eat("having") {
             let from = self.at;
             self.expr()?;
-            let alone = self.scopes.last()?.rels.len() == 1;
-            for g in gives.iter_mut().flatten() {
-                if self.never_null(from, g, alone) {
+            let all = gives.as_deref().unwrap_or_default();
+            let says = self.says(from..self.at, all);
+            let is = |f: &BTreeSet<Place>, g: &Given| g.from.is_some_and(|p| f.contains(&p));
+            for g in gives.iter_mut().flatten().filter(|_| totals) {
+                if is(&says.sure, g) {
                     g.null = Some(false);
+                } else if is(&says.maybe, g) {
+                    g.null = None;
+                }
+            }
+            if !totals {
+                rows.learn(says);
+                if let Some(all) = &mut gives {
+                    self.settle(all, &rows);
                 }
             }
         }
@@ -774,6 +775,9 @@ impl<'a> Parser<'a> {
                     break;
                 }
             }
+        }
+        for g in gives.iter_mut().flatten() {
+            g.from = None;
         }
         Some(gives)
     }
@@ -823,7 +827,7 @@ impl<'a> Parser<'a> {
         loop {
             let first = self.peek()?;
             let star = if self.op("*") {
-                Some(self.scopes.last()?.rels.clone())
+                Some((0, self.scopes.last()?.rels.clone()))
             } else if self.after(1).is_some_and(|t| t.op("."))
                 && self.after(2).is_some_and(|t| t.op("*"))
             {
@@ -831,8 +835,10 @@ impl<'a> Parser<'a> {
                 self.at += 2;
                 let name = t.name()?.to_string();
                 let rel = self.rel(&name).cloned();
+                let of = |r: &Rel| same(&r.name, &name);
+                let n = self.scopes.last()?.rels.iter().rposition(of);
                 match rel {
-                    Some(r) => Some(vec![r]),
+                    Some(r) => Some((n.unwrap_or(usize::MAX), vec![r])),
                     None => {
                         self.no_such_rel(t);
                         None
@@ -841,24 +847,26 @@ impl<'a> Parser<'a> {
             } else {
                 None
             };
-            if let Some(rels) = star {
+            if let Some((first_rel, rels)) = star {
                 let end = self.toks[self.at - 1].end;
                 if rels.iter().any(|r| r.open) || rels.is_empty() {
                     out = None;
                 }
-                for r in rels {
-                    let all = r.columns.iter().map(|c| Given {
+                for (n, r) in rels.iter().enumerate() {
+                    let all = r.columns.iter().enumerate().map(|(k, c)| Given {
                         name: Some(c.name.clone()),
                         holds: Some(c.holds),
                         null: Some(c.null || r.maybe),
                         start: first.start,
                         end,
+                        from: n.checked_add(first_rel).map(|n| (n, Some(k))),
                     });
                     if let Some(o) = &mut out {
                         o.extend(all);
                     }
                 }
             } else if self.problem.is_none() || !self.toks[self.at - 1].op("*") {
+                let from = self.at;
                 let seen = self.expr()?;
                 let end = self.toks[self.at - 1].end;
                 let mut one = Given {
@@ -867,10 +875,12 @@ impl<'a> Parser<'a> {
                     null: None,
                     start: first.start,
                     end,
+                    from: None,
                 };
                 match seen {
                     Seen::Column(name, col) => {
                         one.name = Some(name);
+                        one.from = self.place(&self.toks[from..self.at], &[]);
                         if let Some(c) = col {
                             one.holds = Some(c.holds);
                             one.null = Some(c.null);
@@ -957,13 +967,36 @@ impl<'a> Parser<'a> {
             for (i, r) in rels.iter_mut().enumerate().skip(first) {
                 r.maybe |= if i < at { left } else { right };
             }
+            let mut on = self.at..self.at;
+            let mut using = Vec::new();
             if self.eat("on") {
+                on.start = self.at;
                 self.expr()?;
+                on.end = self.at;
             } else if self.eat("using") {
-                self.names_after()??;
-            } else if !(natural || cross) && self.dialect == Dialect::Postgres {
+                using = self.names_after()??;
+            } else if natural {
+                let rels = &self.scopes.last()?.rels;
+                let names = |r: &[Rel]| -> Vec<String> {
+                    let all = r.iter().flat_map(|r| &r.columns);
+                    all.map(|c| c.name.to_lowercase()).collect()
+                };
+                let other = names(&rels[at..]);
+                using = names(&rels[first..at]);
+                using.retain(|n| other.contains(n));
+            } else if !cross && self.dialect == Dialect::Postgres {
                 return None;
             }
+            let scope = self.scopes.last_mut()?;
+            scope.joins.push(Join {
+                first,
+                at,
+                end: scope.rels.len(),
+                left,
+                right,
+                on,
+                using,
+            });
         }
     }
 
@@ -1331,7 +1364,7 @@ impl<'a> Parser<'a> {
                 _ => "give a value of the column's type",
             };
             self.wrong(t.start, t.end, msg, help.into());
-        } else if stored && maybe && !(c.null || (c.numbered && !pg)) {
+        } else if stored && maybe && !(c.null || (c.numbered && !pg) || self.takes_null(c)) {
             // (dbcheck.rs names a case, for an enum.)
             let other = match holds {
                 Holds::Int => "0",
@@ -1694,12 +1727,31 @@ impl<'a> Parser<'a> {
 
     // ======================================================== changes
 
-    fn insert(&mut self) -> Option<Gives> {
-        self.at += 1;
-        if self.eat("or") {
-            self.at += 1; // `insert or ignore`
+    /// `or ignore`, `or replace`, `or abort`, after `insert` and `update`.
+    fn or_else(&mut self) -> Or {
+        if !self.eat("or") {
+            return Or::Fail;
         }
-        let _ = self.eat("ignore") || self.eat("low_priority");
+        let or = match (self.is("ignore"), self.is("replace")) {
+            (true, _) => Or::Ignore,
+            (_, true) => Or::Replace,
+            _ => Or::Fail,
+        };
+        self.at += 1;
+        or
+    }
+
+    fn insert(&mut self) -> Option<Gives> {
+        let whole = self.dialect == Dialect::Sqlite && self.is("replace");
+        self.at += 1;
+        self.or = self.or_else();
+        if whole {
+            self.or = Or::Replace;
+        }
+        self.eat("low_priority");
+        if self.eat("ignore") {
+            self.or = Or::Ignore;
+        }
         self.eat("into");
         let rel = self.changed()?;
         let start = self.at;
@@ -1791,7 +1843,9 @@ impl<'a> Parser<'a> {
             Some(l) => l.iter().any(|(x, _)| same(x, n)),
             None => sets.iter().any(|x| same(x, n)),
         };
-        if !rel.open && !self.trigger(&rel) && (listed.is_some() || !sets.is_empty()) {
+        let leaves_out = self.or == Or::Ignore;
+        if !(rel.open || leaves_out || self.trigger(&rel)) && (listed.is_some() || !sets.is_empty())
+        {
             let left: Vec<&str> = rel
                 .columns
                 .iter()
@@ -1818,6 +1872,7 @@ impl<'a> Parser<'a> {
         self.scopes.push(Scope {
             rels: vec![rel.clone()],
             named: Vec::new(),
+            joins: Vec::new(),
         });
         if self.eat("as") {
             self.name()?;
@@ -1851,11 +1906,17 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        self.returning()
+        let names: Vec<String> = listed.into_iter().flatten().map(|l| l.0).collect();
+        self.returning(0..0, if names.is_empty() { &sets } else { &names })
     }
 
     fn trigger(&self, rel: &Rel) -> bool {
         self.schema.table(&rel.table).is_some_and(|t| t.trigger)
+    }
+
+    /// Is a NULL for this column no failure, whatever the column says?
+    fn takes_null(&self, c: &Column) -> bool {
+        self.or == Or::Ignore || self.or == Or::Replace && c.made
     }
 
     /// A value stored in a column.
@@ -1863,6 +1924,7 @@ impl<'a> Parser<'a> {
         let Some(c) = col else { return };
         match seen {
             Seen::Hole(h) => self.goes(*h, name, c, true),
+            Seen::Null if self.takes_null(c) => {}
             // (SQLite and MySQL number a key that's given NULL. A default isn't for it; outside
             // SQLite a trigger may still fill it.)
             Seen::Null
@@ -1879,13 +1941,27 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// `returning id, city`, if it's there: what the statement gives.
-    fn returning(&mut self) -> Option<Gives> {
-        let gives = if self.eat("returning") {
+    /// `returning id, city`, if it's there: what the statement gives. `cond`: its `where`.
+    /// `sets`: the columns it changes, of its first table.
+    fn returning(&mut self, cond: Range<usize>, sets: &[String]) -> Option<Gives> {
+        let mut gives = if self.eat("returning") {
             self.given()?
         } else {
             Some(Vec::new())
         };
+        let rows = self.known_rows(cond, &[])?;
+        if let Some(all) = &mut gives {
+            self.settle(all, &rows);
+            for g in all {
+                let set = |n: &String| g.name.as_ref().is_some_and(|m| same(n, m));
+                if g.null.is_some() && g.from.is_some_and(|f| f.0 == 0) && sets.iter().any(set) {
+                    let column = &self.scopes.last()?.rels[0].columns;
+                    let may = g.from.and_then(|f| f.1).is_some_and(|c| column[c].null);
+                    g.null = if may { None } else { Some(false) };
+                }
+                g.from = None;
+            }
+        }
         self.scopes.pop();
         Some(gives)
     }
@@ -1946,14 +2022,15 @@ impl<'a> Parser<'a> {
     }
 
     fn update(&mut self) -> Option<Gives> {
-        if self.eat("or") {
-            self.at += 1;
+        self.or = self.or_else();
+        if self.eat("ignore") {
+            self.or = Or::Ignore;
         }
-        self.eat("ignore");
         let rel = self.changed()?;
         self.scopes.push(Scope {
             rels: vec![rel.clone()],
             named: Vec::new(),
+            joins: Vec::new(),
         });
         // (MySQL's `update a join b ... set` isn't read.)
         self.need("set")?;
@@ -1966,18 +2043,21 @@ impl<'a> Parser<'a> {
             after = Some(self.at);
             self.at = sets;
         }
-        self.assigns(&rel)?;
+        let changes = self.assigns(&rel)?;
         if let (Some(from), Some(after)) = (from, after) {
             if self.at != from {
                 return None;
             }
             self.at = after;
         }
+        let mut cond = self.at..self.at;
         if self.eat("where") {
+            cond.start = self.at;
             self.expr()?;
+            cond.end = self.at;
         }
         self.tail()?;
-        self.returning()
+        self.returning(cond, &changes)
     }
 
     fn delete(&mut self) -> Option<Gives> {
@@ -1986,15 +2066,19 @@ impl<'a> Parser<'a> {
         self.scopes.push(Scope {
             rels: vec![rel],
             named: Vec::new(),
+            joins: Vec::new(),
         });
         if self.eat("using") {
             self.tables()?;
         }
+        let mut cond = self.at..self.at;
         if self.eat("where") {
+            cond.start = self.at;
             self.expr()?;
+            cond.end = self.at;
         }
         self.tail()?;
-        self.returning()
+        self.returning(cond, &[])
     }
 }
 
@@ -2036,31 +2120,6 @@ fn count(n: usize, what: &str) -> String {
 fn ticked(names: &[&str]) -> String {
     let all: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
     all.join(", ")
-}
-
-/// Without the parentheses around all of it.
-fn bare(mut toks: &[Token]) -> &[Token] {
-    while let [open, inner @ .., _] = toks {
-        if !open.op("(") || !crate::sql::closes(toks, 0, toks.len() - 1) {
-            break;
-        }
-        toks = inner;
-    }
-    toks
-}
-
-/// Which tokens aren't inside parentheses.
-fn at_the_top(toks: &[Token]) -> Vec<usize> {
-    let mut depth = 0;
-    let mut out = Vec::new();
-    for (k, t) in toks.iter().enumerate() {
-        depth -= i32::from(t.op(")"));
-        if depth == 0 && !t.op("(") && !t.op(")") {
-            out.push(k);
-        }
-        depth += i32::from(t.op("("));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -2305,6 +2364,11 @@ mod tests {
             "length(users.city) > 2",
             "city = 'a' or city = 'b'",
             "(city = 'a' or city like 'b%') and id = 2",
+            "city not in ('a')",
+            "not (city = 'a' or id = 1)",
+            "not (city is null or id = 1)",
+            "city not between 'a' and 'b'",
+            "(city = 'a') = (id = 1)",
         ] {
             let sql = format!("select id, city from users where {when}");
             for d in [pg, lite, my] {
@@ -2321,42 +2385,106 @@ mod tests {
             "city is null",
             "id = 1",
             "city = 'a' or id = 2",
-            "city not in ('a')",
             "city is distinct from 'a'",
-            "coalesce(city, 'a') = 'a'",
             "not (city = 'a' and id = 1)",
-            "case when city = 'a' then true else true end",
             "name = 'a'",
-            "exists (select 1 from orders where city = 'a')",
+            "id not between 1 and length(city)",
+            "not (id between length(city) and 9)",
         ] {
             let sql = format!("select id, city from users where {when}");
             assert_eq!(city(&sql, pg), Some(true), "{when}");
         }
+        // Not followed: nothing is said, in either direction.
+        for when in [
+            "coalesce(city, 'a') = 'a'",
+            "case when city = 'a' then true else true end",
+            "city not in (select note from orders)",
+        ] {
+            let sql = format!("select id, city from users where {when}");
+            assert_eq!(city(&sql, pg), None, "{when}");
+        }
         assert_eq!(
             city("select id, city from users where city <=> null", my),
-            Some(true)
+            None
         );
         assert_eq!(
             city("select id, city from users where city = 'a' || id = 2", my),
-            Some(true)
+            None
         );
 
         // Joins: known to be empty, or not known at all.
         let of = "select o.id, u.name from orders o left join users u on u.id = o.user_id";
         for (rest, null) in [
             ("", Some(true)),
-            (" where u.id is not null", None),
-            (" where u.age > 3", None),
+            (" where u.id is not null", Some(false)),
+            (" where u.age > 3", Some(false)),
             (" where u.name = 'a'", Some(false)),
             (" where o.total > 3", Some(true)),
             (" where u.id is null", Some(true)),
-            (" join jobs j on j.done = u.paid", None),
+            (" join jobs j on j.done = u.paid", Some(false)),
             (" left join jobs j on j.done = u.paid", Some(true)),
         ] {
             assert_eq!(city(&format!("{of}{rest}"), pg), null, "{rest}");
         }
         let sql = "select o.id, u.city from orders o join users u on u.city = o.note";
-        assert_eq!(city(sql, pg), None);
+        assert_eq!(city(sql, pg), Some(false));
+        // An empty city of `users` was hidden by an inner join, and a right program refused
+        // when the join or the `where` said that there's one.
+        let of = "orders o join users u on u.id = o.user_id";
+        for (sql, null) in [
+            (format!("select o.id, u.city from {of}"), Some(true)),
+            (format!("select o.id, u.city from {of} where u.city is not null"), Some(false)),
+            (format!("select o.id, city from {of} where u.city is not null"), Some(false)),
+            (format!("select o.id, u.city from {of} where city is not null"), Some(false)),
+            // (`data` is the last of them.)
+            (format!("select u.* from {of} where u.data is not null"), Some(false)),
+            (format!("select u.* from {of} where u.city is not null"), Some(true)),
+            // The left side's column says that the join found a row.
+            ("select o.id, u.city from orders o left join users u on u.id = o.user_id and u.city > 'a' where u.id > 0".into(), Some(false)),
+            ("select o.id, u.city from orders o left join users u on u.id = o.user_id and u.city > 'a'".into(), Some(true)),
+            ("select u.id, o.id from orders o right join users u on u.id = o.user_id".into(), Some(true)),
+            ("select o.id, u.id from orders o right join users u on u.id = o.user_id".into(), Some(false)),
+            ("select o.id, u.id from orders o full join users u on u.id = o.user_id".into(), Some(true)),
+            ("select id, name from users union select id, city from users".into(), Some(true)),
+            ("select id, city from users union select id, name from users".into(), Some(true)),
+            ("select id, name from users union select id, name from users".into(), Some(false)),
+        ] {
+            assert_eq!(city(&sql, pg), null, "{sql}");
+        }
+        // The row with the total of all names has no name.
+        for (d, by) in [
+            (my, "name with rollup"),
+            (pg, "rollup (name)"),
+            (pg, "cube (name)"),
+            (pg, "grouping sets ((name), ())"),
+        ] {
+            let sql = format!("select count(*) as n, name from users group by {by}");
+            assert_eq!(city(&sql, d), Some(true), "{by}");
+            let sql = format!("{sql} having name is not null");
+            assert_eq!(city(&sql, d), Some(false), "{by}");
+        }
+        let gone = "delete from users where city = 'a' returning id, city";
+        assert_eq!(city(gone, pg), Some(false));
+        let set = "update users set city = {} where city = 'a' returning id, city";
+        assert_eq!(city(set, pg), None);
+    }
+
+    /// SQLite puts the default in the place of a NULL, or leaves the row out.
+    #[test]
+    fn a_row_that_replaces_or_is_left_out() {
+        let w = |sql: &str| run(sql, Dialect::Sqlite, &[None; 9]).and_then(|r| r.err());
+        let null = "insert into users (id, name) values (1, null)";
+        assert!(w(null).is_some());
+        for first in ["insert or ignore", "update or ignore"] {
+            let sql = match first.starts_with("insert") {
+                true => null.replace("insert", first),
+                false => format!("{first} users set name = null where id = 1"),
+            };
+            assert!(w(&sql).is_none(), "{sql}");
+        }
+        // Without a default there's nothing to put there.
+        assert!(w(&null.replace("insert", "insert or replace")).is_some());
+        assert!(w(&null.replace("insert", "insert or abort")).is_some());
     }
 
     #[test]
@@ -2536,7 +2664,7 @@ mod tests {
             ),
             (
                 "select city from users where age between 1 and city is not null",
-                "city:Text?",
+                "city:Text",
             ),
         ] {
             assert_eq!(gives(sql, pg), wanted, "{sql}");
@@ -2569,7 +2697,7 @@ mod tests {
         );
         assert_eq!(
             gives("select name from users union select note from orders", pg),
-            "name:Text"
+            "name:Text?"
         );
         assert_eq!(
             gives("select x.b from (select city as b from users) x", pg),

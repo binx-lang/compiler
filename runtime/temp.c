@@ -27,7 +27,7 @@
 
 #include "bx.h"
 
-int bx_remove_tree(const char *p); // fs.c
+int bx_remove_tree(const char *p, int own); // fs.c
 int bx_sandbox_on(void);                             // sandbox.c
 
 // The helper's name: what `ps` shows, and how it knows what it is.
@@ -64,7 +64,14 @@ void bx_temp_helper(int argc, char **argv) {
     ssize_t n;
     do n = read(0, &c, 1);
     while (n > 0 || (n < 0 && errno == EINTR));
-    _exit(bx_remove_tree(argv[1]) < 0);
+    // A program that it started may still be writing in there: a file that comes between the
+    // last look and the end keeps the folder. For ten minutes, more and more slowly.
+    int gone, pause = 20;
+    for (int waited = 0; (gone = bx_remove_tree(argv[1], 1) == 0) == 0 && waited < 600000; waited += pause) {
+        pause = pause < 5000 ? pause * 2 : 5000;
+        usleep((useconds_t)pause * 1000);
+    }
+    _exit(!gone);
 }
 
 static int start_helper(char *path) {
@@ -77,7 +84,8 @@ static int start_helper(char *path) {
     // there now may be anything. The system's shell does the same work.
     struct stat now;
     if (stat(self, &now) != 0 || now.st_dev != own_file.st_dev || now.st_ino != own_file.st_ino) {
-        static char flag[] = "-c", work[] = "trap '' INT TERM HUP; cd / && read -r _; exec /bin/rm -rf -- \"$0\"";
+        static char flag[] = "-c", work[] = "trap '' INT TERM HUP; cd / && read -r _; n=0; "
+                                      "until /bin/rm -rf -- \"$0\" || [ $n = 300 ]; do n=$((n + 1)); /bin/sleep 2; done";
         snprintf(self, sizeof self, "/bin/sh");
         args[1] = flag, args[2] = work, args[3] = path;
     }

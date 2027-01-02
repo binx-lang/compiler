@@ -1,0 +1,18 @@
+// native
+// A folder called like a setting of SQLite's addresses ("mode=rose") opened read-only, or a
+// database in memory that was gone at the end.
+import fs
+import sqlite
+
+fn main() -> ! {
+  let d = fs.temp_dir()
+  for name in ["plain", "mode=rose", "mode=memory-lane"] {
+    fs.make_dir("{d}/{name}")
+    for path in ["{d}/{name}/a.db", "file:{d}/{name}/b.db"] {
+      let db = sqlite.open(path)
+      db.run("create table t (a int)")
+      db.close()
+    }
+    print("{name}: {fs.list("{d}/{name}").join(" ")}")
+  }
+}

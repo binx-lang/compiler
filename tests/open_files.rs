@@ -446,8 +446,14 @@ fn main() -> ! {{
         .unwrap();
     assert!(pem.status.success(), "{}", text(&pem));
     let o = with_files(64, &d.build(""), &[]).output().unwrap();
+    // (Linux gives the random numbers that TLS starts with without a file.)
+    let said = text(&o).replacen(
+        "first: could not read the certificate \"cert.pem\":",
+        "first: TLS could not start:",
+        1,
+    );
     assert_eq!(
-        text(&o),
+        said,
         "first: TLS could not start: too many files are open
 then: could not read the certificate \"cert.pem\": too many files are open
 client: could not read the certificate authorities \"cert.pem\": too many files are open
@@ -455,4 +461,96 @@ server: http: can't listen for the signals that stop it: too many files are open
 one is free again
 "
     );
+}
+
+// ---------------------------------------------------------------- what "not found" means
+
+/// With no file left to open, a row that is there "wasn't found": `db.one` gave `none`, and a
+/// route its 404. So did a sort that needs a file for a moment, and a time zone.
+#[test]
+fn a_file_that_cant_be_opened_isnt_a_missing_row() {
+    let d = Dir::new("missing");
+    d.write(
+        "main.bx",
+        &format!(
+            r#"import fs
+import sqlite
+import time
+{FILL}
+type Customer {{
+  name: String
+}}
+
+fn said[T](got: T?!) -> String {{
+  match got {{
+    ok(some(_)) -> "there"
+    ok(none) -> "none"
+    err(Unavailable) -> "unavailable"
+    err(e) -> "{{e.message}}"
+  }}
+}}
+
+fn first(db: sqlite.Conn) -> Customer?! {{
+  db.one("select name from customers where id = 1")
+}}
+
+fn last(db: sqlite.Conn) -> Customer?! {{
+  db.one("select max(name) as name from (select name from customers order by name limit 100000 offset 10)")
+}}
+
+fn zone() -> time.Zone?! {{
+  let z = time.zone("America/Montreal")
+  z
+}}
+
+fn main() -> ! {{
+  let db = sqlite.pool("shop.db", 4)
+  db.exec("create table customers (id integer primary key, name text not null)")
+  db.exec("with recursive n(i) as (select 1 union all select i + 1 from n where i < 40000) insert into customers (name) select printf('%0200d', (i * 7919) % 40009) from n")
+  let one = db.acquire()
+  let held = fill()
+  print("{{said(first(db))}} {{said(last(one))}} {{said(zone())}}")
+  match sqlite.open("other.db") {{
+    ok(_) -> print("?")
+    err(Unavailable) -> print("unavailable")
+    err(e) -> print(e.message)
+  }}
+  let_go(held)
+  print("{{said(first(db))}} {{said(last(one))}} {{said(zone())}}")
+  one.close()
+}}
+"#
+        ),
+    );
+    let o = with_files(64, &d.build(""), &[]).output().unwrap();
+    assert_eq!(
+        text(&o),
+        "unavailable unavailable unavailable\nunavailable\nthere there there\n"
+    );
+}
+
+/// Every write to the file of an open database kept one more file open, until there was none.
+#[test]
+fn writing_to_a_database_s_file_keeps_none_open() {
+    let d = Dir::new("appends");
+    d.write(
+        "main.bx",
+        r#"import fs
+import os
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open("b.db")
+  db.run("create table t (x integer)")
+  let before = os.usage().open_files
+  for _ in 0..400 {
+    fs.append("b.db", "")
+  }
+  print(os.usage().open_files - before < 10)
+  db.close()
+}
+"#,
+    );
+    let o = with_files(64, &d.build(""), &[]).output().unwrap();
+    assert_eq!(text(&o), "true\n");
 }

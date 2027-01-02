@@ -254,7 +254,7 @@ It lists:
 - **BinX's standard library and runtime**, at the compiler's version;
 - **the C code of others that BinX can build in**, each with its version and license: Mbed TLS, Monocypher, mlkem-native, mldsa-native, the parts of fiat-crypto, secp256k1 and BoringSSL behind P-256 signatures, BoringSSL's encryption, s2n-bignum's X25519, and SQLite. They're listed even when your program doesn't use them: only what it uses is built in.
 
-It has no date and no random serial number, so the same project gives exactly the same file: an auditor can compare two of them, or keep one with each release. It reads only `binx.lock`, so it needs no network. A package's license comes from its binx.json's `"license"` (`"MIT"`), or else from its LICENSE file.
+It has no date and no random serial number, so the same project gives exactly the same file: an auditor can compare two of them, or keep one with each release. It reads only `binx.lock`, so it needs no network. A package's license comes from its binx.json's `"license"` (`"MIT"`), or else from its LICENSE file. One that isn't an identifier from the [SPDX list](https://spdx.org/licenses/) is written as a name.
 
 ## `binx sign` and `binx verify`
 
@@ -417,7 +417,7 @@ error: the value of `n` must be Int, but this is String
 - **An expression shows its value.** A statement (`let`, `var`, a loop, a call like `print(...)`) joins the session. `fn`, `type`, `enum` and `import` add a declaration.
 - **An unfinished line continues:** while a `{`, `(` or `[` is open, the prompt becomes `...`.
 - **A line with an error is left out,** so the session stays as it was. The errors are the compiler's own, with the same `help:` lines.
-- **Commands:** `:show` prints what you've typed so far (the lines that worked, ready to paste into a file), `:reset` starts over, `:help`, and `:quit` or Ctrl-D to leave.
+- **Commands:** `:show` prints what you've typed so far (the lines that worked, ready to paste into a file), `:reset` starts over, `:help`, and `:quit` or Ctrl-D to leave. On a line of their own, they work in an unfinished line too, and drop it.
 
 How it works: the session is a program, checked as a whole on every line and run again from the start on the interpreter the [playground](https://binx-lang.org/playground) uses; only the new output is shown. So something random, or the clock, can give a different value the second time, and a line that runs for more than 10 seconds is stopped.
 
@@ -764,7 +764,7 @@ Starts a built program and watches it from outside: a frozen program can't say t
 - `--tell <program>`: runs this program for each message, with the message as its only argument.
 - `--restart`: stops a frozen program and starts it again, and starts it again after a crash.
 
-It ends when the program ends, with the program's exit status when it failed. [When work gets stuck](stuck-work.md#binx-guard-the-watcher-outside) explains it all.
+It ends when the program ends, with the program's exit status, or 128 and the signal's number when a signal ended it (139 is a crash in C code). [When work gets stuck](stuck-work.md#binx-guard-the-watcher-outside) explains it all.
 
 ## `binx top`
 

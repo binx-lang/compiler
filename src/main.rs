@@ -54,6 +54,7 @@ mod memory;
 mod moves;
 mod native;
 mod new;
+mod nulls;
 mod official;
 mod outline;
 mod owntext;
@@ -1791,13 +1792,16 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         // dependency can't quietly turn off your program's checks.
         if let (Some(i), Some(p)) = (ctx, &project) {
             let pkg = &p.pkgs[i].name;
-            for a in module.funcs.iter().filter_map(|f| f.attr("trusted")) {
+            // (The functions it gives with a mark of its own count like the others.)
+            let its = || {
+                let of_marks = module.mark_fns.iter().flat_map(|m| &m.funcs);
+                module.funcs.iter().chain(of_marks)
+            };
+            for a in its().filter_map(|f| f.attr("trusted")) {
                 vouched.push((a.span, pkg.clone()));
             }
             their_hints.extend(
-                module
-                    .funcs
-                    .iter()
+                its()
                     .flat_map(|f| {
                         f.attrs
                             .iter()
@@ -1806,7 +1810,8 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                     .map(|a| a.span),
             );
             if !p.allow_unchecked.contains(pkg) {
-                for f in &mut module.funcs {
+                let of_marks = module.mark_fns.iter_mut().flat_map(|m| &mut m.funcs);
+                for f in module.funcs.iter_mut().chain(of_marks) {
                     if let Some(a) = f.attr("unchecked") {
                         ignored.push((a.span, pkg.clone()));
                         f.attrs.retain(|a| a.name != "unchecked");
@@ -2672,7 +2677,9 @@ fn check_fix(path: &Path, yes: bool) {
     // What's left is what this command can't do: it doesn't say it can.
     for u in &mut left.unused {
         if let Some(h) = &mut u.diag.help {
-            *h = h.replace(" (`binx check --fix` can do this)", "");
+            *h = h
+                .replace(" (`binx check --fix` can do this)", "")
+                .replace(" (`binx check --fix` removes it)", "");
         }
         u.fix = check::Fix::Manual;
     }

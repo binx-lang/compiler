@@ -137,9 +137,9 @@ Every failure comes back as its [kind](language.md#kinds-of-failure-notfound-inv
 |---|---|
 | `Conflict` | A UNIQUE, PRIMARY KEY or FOREIGN KEY constraint. |
 | `Invalid` | A NOT NULL or CHECK constraint, a value of the wrong type for the column, SQL that's wrong (`near "selct": syntax error`), a table that doesn't exist, the wrong number of values. |
-| `NotFound` | The file doesn't exist (with `mode=rw` or `ro`), its folder doesn't, or the program has no permission to open it; `one` found no row. |
+| `NotFound` | The file doesn't exist (with `mode=rw` or `ro`), its folder doesn't, or the program has no permission to open it; `one` found no row. All but the last only while you open it. |
 | `Forbidden` | Writing to a read-only database. |
-| `Unavailable` | Another connection keeps the database locked (after `busy_timeout`; a later try may do), the disk is full, the connection was closed, or a statement passed its time limit (`e.fields["timeout"]` is `"yes"`). |
+| `Unavailable` | Another connection keeps the database locked (after `busy_timeout`; a later try may do), the disk is full, the connection was closed, a file that an open database needs can't be opened (too many are open, say), or a statement passed its time limit (`e.fields["timeout"]` is `"yes"`). |
 | `Failed` | Anything else, like a file that isn't a database. |
 
 ```binx
@@ -259,7 +259,7 @@ for order in orders {
 }
 ```
 
-- `transaction` on a pool runs the whole transaction on one borrowed connection.
+- `transaction` on a pool runs the whole transaction on one borrowed connection. `begin`, `savepoint`, `commit` and the like on the pool itself fail with `Invalid`: the next call could be on another connection.
 - `acquire()` borrows one connection for you to keep, for prepared statements or `begin`/`commit` by hand; `close()` gives it back, and using it afterwards fails with `Unavailable`. On a single connection it fails with `Invalid`: that connection already is one. If a process ends while holding one, the pool gets it back and rolls back what it left open.
 - `close()` on the pool closes its connections (those lent out, when they come back); calls after that fail with `Unavailable`.
 - `:memory:` can't be pooled: each connection to it is a separate database.

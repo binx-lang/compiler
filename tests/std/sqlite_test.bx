@@ -175,10 +175,11 @@ fn test_a_second_connection_that_cant_open() -> ! {
   let answers: Channel[String] = channel()
   spawn hold(db, holds, leave)
   holds.receive()
-  // The first connection has its file open; a new one finds no file to open.
+  // The first connection has its file open; a new one finds no file to open. That isn't
+  // NotFound, which whoever asks for one row takes for "there's no such row".
   fs.rename("{dir}/in", "{dir}/moved")
   spawn ask(db, answers)
-  assert_eq(answers.receive(), "NotFound")
+  assert_eq(answers.receive(), "Unavailable")
   leave.send(true)
   db.close()
 }
@@ -406,5 +407,41 @@ fn test_who_gives_up_leaves_the_line() -> ! {
   assert(refused, "nobody was refused: the test shows nothing")
   assert_eq(db.exec("insert into turns values (2)", []), 1)
   p.wait()
+  db.close()
+}
+
+// `begin` on a pool is refused, and `savepoint` said "ok" and did nothing: what came after
+// it was saved for good.
+fn test_a_pool_has_no_transaction_of_its_own() -> ! {
+  let db = sqlite.pool("{fs.temp_dir()}/shop.db", 2)
+  let asks: List[fn(sqlite.Conn) -> !] = [
+    fn(c) => c.begin(),
+    fn(c) => c.commit(),
+    fn(c) => c.rollback(),
+    fn(c) => c.savepoint("a"),
+    fn(c) => c.rollback_to("a"),
+    fn(c) => c.release_savepoint("a"),
+  ]
+  for ask in asks {
+    match ask(db) {
+      err(Invalid) -> {}
+      _ -> panic("it was taken")
+    }
+  }
+  db.close()
+}
+
+// Without an end to the wait for a connection, the statement's own limit holds.
+fn test_a_limit_counts_in_a_pool_that_waits_for_ever() -> ! {
+  let db = sqlite.pool("{fs.temp_dir()}/wait.db?pool_timeout=0&timeout=200", 1)
+  let only = db.acquire()
+  let began = time.now_ms()
+  match db.exec("select 1") {
+    err(Unavailable) -> {}
+    _ -> panic("there was a second one")
+  }
+  let took = time.now_ms() - began
+  assert(took >= 190 and took < 2_000, "{took} ms")
+  only.close()
   db.close()
 }

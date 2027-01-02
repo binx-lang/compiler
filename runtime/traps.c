@@ -172,7 +172,7 @@ void bx_trap_folder(const char *p) {
         Trap *t = &traps[i];
         struct stat st;
         if (!t->file || lstat(t->full, &st) != 0) continue;
-        size_t n = strlen(full), m = there ? strlen(real) : 0;
+        size_t n = named ? strlen(full) : 0, m = there ? strlen(real) : 0;
         if ((named && !strncmp(t->full, full, n) && t->full[n] == '/') ||
             (there && realpath(t->full, own) && !strncmp(own, real, m) && own[m] == '/'))
             spring(t, "the program removed the folder with this file");

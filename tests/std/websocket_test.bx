@@ -354,3 +354,115 @@ fn test_a_lost_message_closes_the_connection() -> ! {
   assert(lost > 0, "nobody had to wait")
   assert_eq(after.receive_within(5_000).value() ?? true, false)
 }
+
+// ================================================================ several that write
+
+// A listener that takes `each` bytes every 10 ms, and answers pings as a browser does. Says
+// what the texts that came begin with, in the order they came.
+private fn takes_slowly(c: net.Conn, each: Int, heard: Channel[String]) {
+  var got: List[Byte] = []
+  while true {
+    match c.read_bytes_up_to(each) {
+      some(more) -> got.append(more)
+      none -> break
+    }
+    while true {
+      if got.len() < 4 {
+        break
+      }
+      let short = got[1]
+      let begins = short < 126 ? 2 : 4
+      let size = short < 126 ? short : got[2] * 256 + got[3]
+      if got.len() < begins + size {
+        break
+      }
+      let what = got[0] & 15
+      if what == 9 {
+        heard.send("ping")
+        c.write_bytes(frame(10, ""))
+      } else if what == 8 {
+        heard.send("goodbye")
+      } else {
+        let few = got.slice(begins, begins + (size < 12 ? size : 12)).to_bytes()
+        heard.send(few.to_string_lossy())
+      }
+      got = got.slice(begins + size, got.len())
+    }
+    time.sleep(10)
+  }
+  heard.close()
+}
+
+private fn sends_on_and_on(ws: websocket.Socket) {
+  let text = "x".repeat(20_000)
+  while ws.send(text) catch _ { false } {}
+}
+
+// One process sent without a pause, to a listener slower than it: nobody else ever got a turn.
+// Another one's message was "not taken in time", which closes the connection for everybody,
+// and so did the server's own ping.
+fn test_who_sends_on_and_on_lets_others_through() -> ! {
+  let here: Channel[websocket.Socket] = channel(1)
+  let port = room(websocket.Options(write_within: 1_000, ping_every: 500), here)
+  let c = raw(port)
+  let ws = come_in(here)
+  let heard: Channel[String] = channel(10_000)
+  spawn takes_slowly(c, 60_000, heard)
+  spawn sends_on_and_on(ws)
+  time.sleep(100)
+  for i in 0..10 {
+    assert_eq(ws.send("small {i}")?, true)
+    time.sleep(150)
+  }
+  assert(ws.is_open(), "it was closed")
+  c.close()
+  var small = 0
+  var pings = 0
+  for h in heard {
+    if h.starts_with("small") {
+      assert_eq(h, "small {small}")
+      small += 1
+    }
+    if h == "ping" {
+      pings += 1
+    }
+  }
+  // (The last ones may still be on their way when it hangs up.)
+  assert(small >= 5 and pings >= 1, "{small} small ones and {pings} pings came")
+}
+
+// What one process sends arrives in its order, whichever way it's sent, and nothing comes
+// after the goodbye (RFC 6455, 5.5.1): a browser throws that away.
+fn test_a_room_s_message_isnt_passed_by_the_next() -> ! {
+  let here: Channel[websocket.Socket] = channel(1)
+  let port = room(websocket.Options(write_within: 2_000), here)
+  for _ in 0..10 {
+    let c = raw(port)
+    let ws = come_in(here)
+    let heard: Channel[String] = channel(100_000)
+    spawn takes_slowly(c, 2_000_000, heard)
+    spawn sends_on_and_on(ws)
+    for i in 0..50 {
+      assert_eq(websocket.send_to_all([ws], "say {2 * i}").len(), 1)
+      assert_eq(ws.send("say {2 * i + 1}")?, true)
+    }
+    assert_eq(websocket.send_to_all([ws], "say 100").len(), 1)
+    spawn ws.close()
+    var next = 0
+    for h in heard {
+      if h.starts_with("say") {
+        assert_eq(h, "say {next}")
+        next += 1
+      }
+      if h == "goodbye" {
+        break
+      }
+    }
+    assert_eq(next, 101)
+    match heard.receive_within(30) {
+      Message(h) -> panic("after the goodbye: {h}")
+      _ -> {}
+    }
+    c.close()
+  }
+}

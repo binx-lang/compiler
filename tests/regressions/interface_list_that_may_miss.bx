@@ -1,0 +1,36 @@
+// A list or a Map as it's written is taken where one of an interface may be missing.
+interface Shape {
+  fn area(self) -> Int
+}
+
+type Sq implements Shape {
+  n: Int
+
+  fn area(self) -> Int {
+    self.n * self.n
+  }
+}
+
+fn may_fail() -> List[Shape]! {
+  [Sq(1), Sq(2)]
+}
+
+fn may_miss() -> List[Shape]? {
+  [Sq(1), Sq(2)]
+}
+
+fn may_both(here: Bool) -> List[Shape]?! {
+  if here { [Sq(1), Sq(2), Sq(3)] } else { none }
+}
+
+fn main() {
+  print((may_fail() ?? []).len())
+  print((may_miss() ?? []).len())
+  let named: Map[String, Shape]? = {"a": Sq(3)}
+  print((named ?? {}).len())
+  match may_both(true) {
+    ok(some(all)) -> print(all[2].area())
+    ok(none) -> print("none")
+    err(e) -> print(e.message)
+  }
+}

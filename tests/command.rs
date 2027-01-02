@@ -333,7 +333,13 @@ fn main() {
   }
   let r = command.new("sh").args(["-c", "sleep 8 & sleep 8"]).start() catch _ { panic("start") }
   r.stop()
-  time.sleep(300)
+  // (A busy machine takes its time. The ones left behind hold their ends for 8 seconds.)
+  for _ in 0..40 {
+    time.sleep(100)
+    if os.usage().open_files == files and process.stats().processes == processes {
+      break
+    }
+  }
   print("{os.usage().open_files - files} files, {process.stats().processes - processes} processes")
 }
 "#,
