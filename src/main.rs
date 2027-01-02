@@ -3525,6 +3525,7 @@ fn sqlite_objects(scratch: &Path) -> Vec<PathBuf> {
         "-DSQLITE_ENABLE_FTS5",
         "-DSQLITE_ENABLE_RTREE",
         "-DSQLITE_ENABLE_MATH_FUNCTIONS",
+        "-DSQLITE_ENABLE_PREUPDATE_HOOK",
         "-DSQLITE_USE_URI=1",
         "-w", // SQLite's code, not ours: its warnings aren't ours to fix
     ]);

@@ -2,6 +2,7 @@
 
 import fs
 import http
+import json
 import net
 import process
 import time
@@ -22,6 +23,14 @@ private fn a_file(name: String, data: String) -> String {
 
 private fn a_field(name: String, value: String) -> String {
   "--cut\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+}
+
+// Spaces around a `;` are allowed.
+fn test_a_boundary_with_a_space_after_it() {
+  for kind in ["multipart/form-data; boundary=cut ; charset=utf-8", "multipart/form-data; boundary=cut\t", "multipart/form-data ; boundary=\"cut\" ;x=1"] {
+    let req = http.incoming("POST", "/").with_body(a_field("city", "Laval") + "--cut--", kind)
+    assert_eq(req.form("city").text(), "Laval")
+  }
 }
 
 fn test_the_names_that_were_sent() {
@@ -322,4 +331,112 @@ fn test_a_cookies_name_is_what_it_says() {
   // Codes where they're needed, as with_cookie writes them, are read.
   assert_eq(ask("caf%C3%A9=latte", "café"), "latte")
   assert_eq(ask("a%20b=c%41", "a b"), "cA")
+}
+
+// ================================================================ forms and types
+
+type Sold {
+  sku: String
+  boxes: Int = 1
+}
+
+type Sale {
+  city: String
+  lines: List[Sold] = []
+}
+
+type Comment {
+  text: String
+  replies: List[Comment] = []
+  best: Comment? = none
+  by_name: Map[String, Comment] = {}
+}
+
+type Thread {
+  title: String
+  first: Comment
+  last: Comment? = none
+}
+
+type Counts {
+  n: List[Int?] = []
+}
+
+private fn refused(got: !) -> Map[String, String] {
+  var fields: Map[String, String] = {}
+  match got {
+    ok -> {}
+    err(e) -> fields = e.fields
+  }
+  fields
+}
+
+// Rows without a number: an order was saved without its lines, and nobody heard of it.
+fn test_rows_without_a_number_are_refused() -> ! {
+  let sale: Sale = form("city=Laval&lines[7][sku]=b&lines[2][sku]=a&lines[2][boxes]=3").validated()
+  assert_eq(sale.lines, [Sold("b"), Sold("a", 3)])
+  for sent in ["lines[][sku]=a&lines[][sku]=b", "lines[x][sku]=a", "lines[0][sku]=a&lines[-1][sku]=b", "lines[99999999999999999999][sku]=a"] {
+    let got: ! = sell("city=Laval&{sent}")
+    assert_eq(refused(got), {"lines": "needs a number for each: lines[0]"})
+  }
+}
+
+private fn sell(body: String) -> ! {
+  let _sale: Sale = form(body).validated()
+}
+
+// As from JSON: a comment and its replies.
+fn test_a_form_fills_a_type_that_holds_itself() -> ! {
+  let c: Comment = form("text=a&replies[0][text]=b&replies[0][replies][0][text]=c&replies[1][text]=d&best[text]=e&best[best][text]=f&by_name[ana][text]=g&by_name[ana][replies][0][text]=h").validated()
+  let b = Comment("b", replies: [Comment("c")])
+  let e = Comment("e", best: Comment("f"))
+  let g = Comment("g", replies: [Comment("h")])
+  assert_eq(c, Comment("a", [b, Comment("d")], e, {"ana": g}))
+
+  let t: Thread = form("title=t&first[text]=a&first[best][text]=b&last[text]=c&last[replies][3][text]=d").validated()
+  assert_eq(t, Thread("t", Comment("a", best: Comment("b")), Comment("c", replies: [Comment("d")])))
+
+  let got: ! = comment("text=a&replies[0][replies][0][best][city]=x")
+  assert_eq(refused(got), {"replies.0.text": "required", "replies.0.replies.0.text": "required", "replies.0.replies.0.best.text": "required"})
+}
+
+private fn comment(body: String) -> ! {
+  let _c: Comment = form(body).validated()
+}
+
+fn test_names_inside_each_other_have_a_limit() -> ! {
+  let eight = "[replies][0]".repeat(7)
+  let deepest: Comment = form("text=a&replies[0][text]=b&replies[0]{eight}[text]=z" + between(7)).validated()
+  var c = deepest
+  for _ in 0..8 {
+    c = c.replies[0]
+  }
+  assert_eq(c.text, "z")
+  let got: ! = comment("text=a&replies[0]{eight}[replies][0][text]=z")
+  assert_eq(refused(got)["replies"], "has more than 16 names inside each other")
+  // What the type doesn't have is ignored, however deep.
+  let alone: Comment = form("text=a&x{"[y]".repeat(50)}=1").validated()
+  assert_eq(alone.text, "a")
+}
+
+// The texts of the comments between the first and the last.
+private fn between(n: Int) -> String {
+  var out = ""
+  for i in 1..n {
+    out += "&replies[0]{"[replies][0]".repeat(i)}[text]=m"
+  }
+  out
+}
+
+fn test_a_list_of_optionals_from_a_form() -> ! {
+  for sent in ["n=1&n=2", "n[]=1&n[]=2", "n[0]=1&n[1]=2", "n=1&n=&n=2"] {
+    let got: Counts = form(sent).validated()
+    assert_eq(json.encode(got.n), "[1,2]")
+  }
+  let got: ! = count("n=1&n=two")
+  assert_eq(refused(got), {"n.1": "must be a whole number"})
+}
+
+private fn count(body: String) -> ! {
+  let _c: Counts = form(body).validated()
 }

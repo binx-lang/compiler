@@ -148,7 +148,7 @@ fn main() {
 | `fs.link_info(path) -> fs.Info!` | The same, but of a link it says what the link itself is |
 | `fs.list(path) -> List[String]!` | The names in a folder, sorted |
 | `fs.entries(path) -> List[fs.Entry]!` | The names in a folder, sorted, with the `kind` of each: `Entry(name, kind)`. Quicker than `is_dir` for each one |
-| `fs.copy(from, to) -> !` | Copies one file, as it is (a gzip file stays packed), replacing what `to` holds. A new file gets the same permissions; one that was there keeps its own |
+| `fs.copy(from, to) -> !` | Copies one file, as it is (a gzip file stays packed), replacing what `to` holds. A new file gets the same permissions, less what the system takes from every new file (`umask`; `fs.set_permissions` gives exactly what you say); one that was there keeps its own |
 | `fs.set_permissions(path, "755") -> !` | Who may read, write and run it, as `chmod` writes it. In a [sandbox](sandbox.md) on Linux it's refused |
 | `fs.set_changed(path, time.now()) -> !` | Changes when the file says it changed last. In a sandbox on Linux it's refused |
 | `fs.link(target, path) -> !` | Creates a symbolic link at `path` that leads to `target`. A `target` that doesn't start with `/` is looked for from the link's own folder |

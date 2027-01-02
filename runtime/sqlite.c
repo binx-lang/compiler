@@ -24,6 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#define SQLITE_ENABLE_PREUPDATE_HOOK // (it says how deep in triggers a row is added)
 #include "sqlite3.h"
 
 // Bytes that grow, in a small place of the caller's own to begin with.
@@ -61,6 +62,7 @@ typedef struct Obj {
     _Atomic int64_t deadline;
     _Atomic int timed_out;
     int inserted; // a connection's, under its mutex: the statement added a row
+    int depth;    // and how deep in triggers the last row is that's being added
     int asked; // a connection's, under its mutex: SQLite would have waited for a lock
     int more; // a statement's: the SQL it was made from goes on with another one
     int64_t total; // a statement's: the connection's total changes when it began
@@ -631,10 +633,18 @@ static int only_reads(void *arg, int what, const char *a, const char *b, const c
     return what == SQLITE_ATTACH ? SQLITE_DENY : SQLITE_OK;
 }
 
-// SQLite calls it for each row that changes.
+// SQLite calls it just before a row changes, while a statement adds rows: `depth` is 0 for
+// the statement itself, more for what its triggers do.
+static void how_deep(void *o, sqlite3 *db, int what, const char *base, const char *table, sqlite3_int64 was, sqlite3_int64 row) {
+    (void)what, (void)base, (void)table, (void)was, (void)row;
+    ((Obj *)o)->depth = sqlite3_preupdate_depth(db);
+}
+
+// SQLite calls it for each row that changes. (A row that a trigger adds isn't the statement's:
+// SQLite forgets its number again, and an older one would be given.)
 static void row_changed(void *o, int what, const char *base, const char *table, sqlite3_int64 row) {
     (void)base, (void)table, (void)row;
-    if (what == SQLITE_INSERT) ((Obj *)o)->inserted = 1;
+    if (what == SQLITE_INSERT && !((Obj *)o)->depth) ((Obj *)o)->inserted = 1;
 }
 
 /*
@@ -884,10 +894,14 @@ static void statements_of(uint64_t serial, int well) {
 }
 
 // Undoes what's open, whoever began it. 0: SQLite couldn't.
-static int undo(Obj *o) {
+// (`tx`: only the transaction with this number. It may be over, and another process's begun.)
+static int undo(Obj *o, int64_t tx) {
     take(o);
-    int rc = sqlite3_get_autocommit(o->db) ? SQLITE_OK : sqlite3_exec(o->db, "rollback", NULL, NULL, NULL);
-    settle(o, NULL);
+    int rc = SQLITE_OK;
+    if (!tx || o->tx == tx) {
+        if (!sqlite3_get_autocommit(o->db)) rc = sqlite3_exec(o->db, "rollback", NULL, NULL, NULL);
+        settle(o, NULL);
+    }
     leave(o);
     return rc == SQLITE_OK;
 }
@@ -918,7 +932,7 @@ static void process_gone(uint64_t serial, int well) {
         bx_unlock(&slot_lock);
         if (!more) return;
         if (!o) continue;
-        if (atomic_load(&o->inside) == serial + 1) undo(o);
+        if (atomic_load(&o->inside) == serial + 1) undo(o, 0);
         if (goes) {
             statements_from(o, h);
             obj_put(o); // the handle's
@@ -934,11 +948,11 @@ int64_t bx_sqlite_lend(int64_t h) {
     return o ? slot_add(o) : 0; // (it keeps the reference)
 }
 
-// Undoes the transaction left open there, if any. false: that failed.
-int64_t bx_sqlite_undo(int64_t h) {
+// Undoes the transaction left open there, if any: number `tx`, or any (0). false: that failed.
+int64_t bx_sqlite_undo(int64_t h, int64_t tx) {
     Obj *o = obj_get(h, 1, USE);
     if (!o) return 1;
-    int done = undo(o);
+    int done = undo(o, tx);
     obj_put(o);
     return done;
 }
@@ -1243,10 +1257,14 @@ void *bx_sqlite_fetch(int64_t h) {
         put64(own1, no);
         return bx_str_from(own1, HEAD);
     }
+    const char *sql = sqlite3_sql(st);
+    int adds = fresh && (first_word(sql, "insert") || first_word(sql, "replace") || first_word(sql, "with"));
     if (fresh) {
         s->total = sqlite3_total_changes64(db);
         s->owner->inserted = 0;
+        s->owner->depth = !adds; // (an `update` adds rows only by a trigger)
     }
+    if (adds) sqlite3_preupdate_hook(db, how_deep, s->owner);
     s->owner->timed_out = 0;
     s->owner->deadline = s->deadline;
 
@@ -1307,6 +1325,8 @@ void *bx_sqlite_fetch(int64_t h) {
         rows++;
         if (rows == ROWS || texts.len >= TEXTS) break;
     }
+
+    if (adds) sqlite3_preupdate_hook(db, NULL, NULL);
 
     int64_t changed = 0, wait = 0;
     if (rc == SQLITE_DONE) {

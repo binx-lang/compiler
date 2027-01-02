@@ -33,7 +33,7 @@ extern fn bx_sqlite_limit(st: Int, until: Int)
 extern fn bx_sqlite_interrupt(h: Int)
 extern fn bx_sqlite_info(h: Int, what: Int) -> Int
 extern fn bx_sqlite_lend(h: Int) -> Int
-extern fn bx_sqlite_undo(h: Int) -> Bool
+extern fn bx_sqlite_undo(h: Int, tx: Int) -> Bool
 extern fn bx_sqlite_leave_line(h: Int)
 extern fn bx_sqlite_backup(from: Int, to: Int, tx: Int) -> Int
 extern fn bx_sqlite_version() -> String
@@ -1615,10 +1615,11 @@ private fn borrow(box: Channel[Ask], cfg: Config) -> Conn! {
 
 // Undoes the transaction of `tx`, whatever happens. A helper may still be reading its rows
 // for longer than the rollback waits: left open, it would take along what is saved next, so
-// it's undone all the same. (The helper's rows go on.)
+// it's undone all the same. (The helper's rows go on.) Only its own: it may be over already,
+// and another process's begun on the same connection.
 private fn undo_all(tx: Conn, h: Int) {
   tx.rollback() catch _ {
-    let _ = bx_sqlite_undo(h)
+    let _ = bx_sqlite_undo(h, tx.cfg.tx)
   }
 }
 
@@ -1628,7 +1629,7 @@ private fn give_back(conn: Conn, box: Channel[Ask]) {
   var healthy = true
   match conn.link {
     Direct(h) -> {
-      healthy = bx_sqlite_undo(h)
+      healthy = bx_sqlite_undo(h, 0)
       bx_sqlite_close(h)
     }
     Pooled(_) -> {}

@@ -269,6 +269,74 @@ fn test_a_failed_transaction_never_stays_open() -> ! {
   assert_eq(who, [Who("after"), Who("second")])
 }
 
+// The transaction of `work` was over already, and another process had begun its own on the
+// same connection: what failed here must leave that one alone.
+fn test_a_failed_transaction_undoes_only_its_own() -> ! {
+  for by in ["by hand", "its time"] {
+    let db = sqlite.open(":memory:")
+    db.run("create table log (who text); create table big (x integer)")
+    let go: Channel[Bool] = channel()
+    let begun: Channel[Bool] = channel()
+    let told: Channel[String] = channel()
+    spawn saves_two(db, go, begun, told)
+    let out: ! = db.transaction(fn(tx) -> ! {
+      tx.exec("insert into log values ('nobody')", [])
+      if by == "by hand" {
+        tx.rollback()
+      } else {
+        tx.with_timeout(20).run("insert into big with recursive n(x) as (select 1 union all select x + 1 from n where x < 50000000) select x from n") catch _ {}
+      }
+      go.send(true)
+      let _ = begun.receive()
+      return Invalid("the work failed")
+    })
+    match out {
+      ok -> assert(false, "it was saved")
+      err(e) -> assert_eq(e.message, "the work failed")
+    }
+    assert_eq(told.receive(), "saved")
+    let who: List[Who] = db.query("select who from log order by rowid")
+    assert_eq(who, [Who("Ana"), Who("Rui")])
+  }
+}
+
+private fn saves_two(db: sqlite.Conn, go: Channel[Bool], begun: Channel[Bool], told: Channel[String]) {
+  let _ = go.receive()
+  let out: ! = db.transaction(fn(tx) -> ! {
+    tx.exec("insert into log values ('Ana')", [])
+    begun.send(true)
+    time.sleep(50)
+    tx.exec("insert into log values ('Rui')", [])
+  })
+  match out {
+    ok -> told.send("saved")
+    err(e) -> told.send(e.message)
+  }
+}
+
+// A row that only a trigger added isn't the statement's: no id, never an older one.
+fn test_the_id_isnt_a_triggers() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table people (id integer primary key, email text unique, visits integer)")
+  db.run("create table audit (id integer primary key, what text)")
+  db.run("create trigger seen after update on people begin insert into audit (what) values ('visit'); end")
+  db.run("create trigger came after insert on people begin insert into audit (what) values ('new'); end")
+  for i in 1..43 {
+    assert_eq(db.insert("insert into people (email, visits) values (?, 1)", ["p{i}"]), i)
+  }
+  let again = "insert into people (email, visits) values ('p1', 1) on conflict (email) do update set visits = visits + 1"
+  assert_eq(db.insert(again, []), 0)
+  assert_eq(db.insert("with p as (select 'p1' as e) insert into people (email, visits) select e, 1 from p where true on conflict (email) do update set visits = visits + 1", []), 0)
+  assert_eq(db.insert("update people set visits = 9 where id = 1", []), 0)
+  assert_eq(db.insert("replace into people (id, email) values (7, 'p7')", []), 7)
+  assert_eq(db.insert("insert into people (email) select 'x' || id from people where id < 3", []), 44)
+  // The audit's own row may have the number of the last one.
+  db.run("delete from audit")
+  db.run("insert into audit (id, what) values (43, 'x')")
+  db.run("insert into people (id, email) values (44, 'last') on conflict do nothing")
+  assert_eq(db.insert(again, []), 0)
+}
+
 fn test_without_patience_a_lock_is_a_lock() -> ! {
   let path = "{fs.temp_dir()}/now.db"
   let one = sqlite.open(path)

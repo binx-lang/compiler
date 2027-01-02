@@ -1,3 +1,4 @@
+import http
 import process
 import sim
 import time
@@ -43,4 +44,24 @@ fn test_a_node_starts_again_from_nothing() {
   time.sleep(100)
   a.restart()
   assert_eq(told.receive(), "nothing")
+}
+
+// Capitals don't count in a host's name, whoever writes them: http asks for "bank".
+fn test_a_node_with_capitals_is_reached() {
+  let told: Channel[String] = channel()
+  let _bank = sim.node("Bank", fn() {
+    http.serve(8080, fn(req) => http.text("hello")) catch _ {}
+  })
+  let _shop = sim.node("Shop", fn() {
+    time.sleep(100)
+    for name in ["Bank", "bank", "BANK"] {
+      match http.get("http://{name}:8080/") {
+        ok(res) -> told.send(res.body)
+        err(e) -> told.send(e.message)
+      }
+    }
+  })
+  for _ in 0..3 {
+    assert_eq(told.receive_within(5_000).value(), "hello")
+  }
 }

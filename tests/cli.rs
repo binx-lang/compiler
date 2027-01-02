@@ -298,6 +298,40 @@ fn c_code_may_keep_large_buffers_for_each_thread() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// A library's C may ignore the ends of other programs, or ask for them first. `command`
+/// waited for ever, whatever its time limit.
+#[test]
+fn a_program_ends_for_command_whatever_c_code_does() {
+    let d = temp("children");
+    fs::create_dir_all(d.join("c")).unwrap();
+    fs::write(
+        d.join("c/ends.c"),
+        "#include \"binx.h\"\n#include <errno.h>\n#include <signal.h>\n#include <sys/wait.h>\n\nint64_t ends_ignore(void) {\n    signal(SIGCHLD, SIG_IGN);\n    return 0;\n}\n\nint64_t ends_take(void) {\n    pid_t got;\n    do got = waitpid(-1, 0, 0);\n    while (got < 0 && errno == EINTR);\n    return got > 0 ? 1 : -errno;\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        d.join("app.bx"),
+        "import command\n\nextern fn ends_ignore() -> Int\n\nextern fn ends_take() -> Int\n\nfn main() -> ! {\n  let _ = ends_ignore()\n  let out = command.new(\"echo\").arg(\"hello\").within(5_000).run()\n  print(out.code, \" \", out.output().trim())\n  let other = command.new(\"true\").within(5_000).start()\n  print(ends_take())\n  print(other.wait().code)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", err(&o));
+    let mut run = Command::new(d.join("app"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if run.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let _ = run.kill();
+    let o = run.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "0 hello\n1\n255\n");
+    let _ = fs::remove_dir_all(&d);
+}
+
 #[test]
 fn build_writes_a_program_and_its_assembly() {
     let d = temp("build");

@@ -1011,6 +1011,11 @@ private fn few() -> Int {
   16
 }
 
+// How many names inside each other: eight comments, each the reply to the one before.
+private fn most_deep() -> Int {
+  16
+}
+
 /*
   Reads a type's short form (Checker::shape in src/check.rs) and writes JSON
   for it. A type in a type is sent as PHP reads it: `address[city]`,
@@ -1026,6 +1031,10 @@ private type Filler {
   places: Map[String, Int] = {}
   // The names with something inside: "lines" and "lines[0]" for lines[0][sku].
   groups: Map[String, Bool] = {}
+  // The fields with more names inside each other than `most_deep`.
+  deep: Map[String, Bool] = {}
+  // Where the types around this one start, the outermost first: `r0.` is the first again.
+  around: List[Int] = []
   out: List[String] = []
   wrong: Map[String, String] = {}
 
@@ -1043,15 +1052,16 @@ private type Filler {
     if not plain.contains("[") {
       return
     }
-    // Eight deep is more than any form needs.
     var depth = 0
-    var i = 1
-    while i < plain.len() and depth < 8 {
+    for i in 1..plain.len() {
       if plain.byte(i) == 91 {
+        if depth == most_deep() {
+          self.deep[plain.slice(0, plain.find("[") ?? 0)] = true
+          return
+        }
         self.groups[plain.slice(0, i)] = true
         depth += 1
       }
-      i += 1
     }
   }
 
@@ -1082,6 +1092,7 @@ private type Filler {
       91 -> self.fill_list(name)
       109 -> self.fill_map(name)
       110 -> self.fill_map(name)
+      114 -> self.fill_again(name)
       63 -> {
         self.at += 1
         if self.has(name) {
@@ -1127,8 +1138,22 @@ private type Filler {
     }
   }
 
+  // `r0.`: a type that holds itself (a comment with its replies). Only as deep as what was
+  // sent: `replies[0][replies][0][text]`.
+  private var fn fill_again(self, name: String) {
+    let after = past_type(self.shape, self.at)
+    let which = piece(self.shape, self.at + 1, after - 1).to_int() ?? 0
+    let around = self.around
+    self.at = around[which]
+    self.around = around.slice(0, which)
+    self.fill_fields(name)
+    self.around = around
+    self.at = after
+  }
+
   // `{!city s~page i}`.
   private var fn fill_fields(self, name: String) {
+    self.around.push(self.at)
     self.at += 1
     self.out.push("\{")
     var first = true
@@ -1138,6 +1163,9 @@ private type Filler {
       let field = piece(self.shape, self.at + 1, space)
       let key = if name == "" { field } else { "{name}[{field}]" }
       self.at = space + 1
+      if self.deep.has(key) {
+        self.wrong[key] = "has more than {most_deep()} names inside each other"
+      }
       if has_default and not self.has(key) {
         self.at = past_type(self.shape, self.at)
         continue
@@ -1148,6 +1176,7 @@ private type Filler {
       first = false
       self.fill(key)
     }
+    let _ = self.around.pop()
     self.at += 1
     self.out.push("}")
   }
@@ -1169,6 +1198,11 @@ private type Filler {
         i += 1
       }
     } else {
+      // (What came isn't empty: a `T?` has its value.)
+      var plain = item
+      while self.shape.byte(plain) == 63 {
+        plain += 1
+      }
       var i = 0
       for j in 0..self.sent.len() / 2 {
         if self.sent[2 * j] != name {
@@ -1177,7 +1211,7 @@ private type Filler {
         if i > 0 {
           self.out.push(",")
         }
-        self.one(item, "{name}[{i}]", self.sent[2 * j + 1])
+        self.one(plain, "{name}[{i}]", self.sent[2 * j + 1])
         i += 1
       }
     }
@@ -1185,16 +1219,19 @@ private type Filler {
     self.out.push("]")
   }
 
-  // The numbers in `name[0]...`, `name[2]...`, each once.
-  private fn numbers(self, name: String) -> List[String] {
+  // The numbers in `name[0]...`, `name[2]...`, each once. Without one, as in `lines[][sku]`,
+  // nobody could tell which values belong together: that's said, never skipped.
+  private var fn numbers(self, name: String) -> List[String] {
     let inside = "{name}["
     var done: Map[String, Bool] = {}
     for j in 0..self.sent.len() / 2 {
       let full = self.sent[2 * j]
       if full.starts_with(inside) {
         let key = full.slice(inside.len(), full.find("]", inside.len()) ?? inside.len())
-        if (digits(key) ?? -1) >= 0 {
+        if key != "" and (digits(key) ?? -1) >= 0 {
           done[key] = true
+        } else {
+          self.wrong[dotted(name)] = "needs a number for each: {name}[0]"
         }
       }
     }
@@ -1566,7 +1603,8 @@ private fn parameter(value: String, name: String) -> String? {
     }
     i += 1
     var text: List[Byte] = []
-    if i < b.len() and b.byte(i) == 34 {
+    let quoted = i < b.len() and b.byte(i) == 34
+    if quoted {
       i += 1
       while i < b.len() and b.byte(i) != 34 {
         if b.byte(i) == 92 and i + 1 < b.len() and b.byte(i + 1) == 34 {
@@ -1587,7 +1625,9 @@ private fn parameter(value: String, name: String) -> String? {
     }
     if found {
       // (An old program sends `café.jpg` in another alphabet than UTF-8.)
-      return text.to_bytes().to_string_lossy()
+      // (Without quotes, spaces before the next `;` aren't the value's.)
+      let whole = text.to_bytes().to_string_lossy()
+      return quoted ? whole : whole.trim_end()
     }
   }
   none

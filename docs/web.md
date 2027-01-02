@@ -223,6 +223,8 @@ fn index(req: http.Request) -> http.Response! {
 - **In a form or an address, a value left empty counts as not sent**, since browsers send every field of a form. In JSON, `""` is a text like another.
 - A `Bool` that a form doesn't send is `false`: that's how browsers send a box left unchecked. (With a default of `true`, add a hidden field with `0`.)
 - A type inside a type, and lists of them, are sent with brackets: `address[city]`, `lines[0][sku]`. A wrong one is named `lines.0.sku`.
+- **Each row of a list of types needs its number.** `lines[][sku]=a&lines[][boxes]=2` doesn't say which values belong together, so it's refused: `{"lines": "needs a number for each: lines[0]"}`. The numbers only keep a row together: they may have gaps. A list of plain values needs none: `tag[]=a&tag[]=b`, or `tag=a&tag=b`.
+- A type may hold itself, as a comment with its replies: `replies[0][replies][0][text]`. At most 16 names inside each other (eight comments); deeper, the field is refused.
 - Checks of your own come after, with the same kind of failure: `return Invalid("some values are missing or wrong", {"pallets": "at most 26 fit in a truck"})`.
 
 Fields can be text, numbers, `Bool`, `time.Time`, other types made of those, and lists, Maps and optionals of them.

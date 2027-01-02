@@ -446,7 +446,7 @@ fn entries(path: String) -> List[Entry]! {
 }
 
 // Copies one file, replacing what `to` holds. A new file gets the same
-// permissions; one that was there keeps its own.
+// permissions, less the system's `umask`; one that was there keeps its own.
 fn copy(from: String, to: String) -> ! {
   let source = info(from)
   if source.kind != Regular {

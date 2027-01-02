@@ -173,8 +173,10 @@ fn pairs_in(pairs: String) -> List[Pair] {
 fn names_in(pairs: String) -> List[String] {
   let all = bx_url_pairs(pairs)
   var out: List[String] = []
+  var seen: Map[String, Bool] = {}
   for i in 0..all.len() / 2 {
-    if not out.contains(all[2 * i]) {
+    if not seen.has(all[2 * i]) {
+      seen[all[2 * i]] = true
       out.push(all[2 * i])
     }
   }

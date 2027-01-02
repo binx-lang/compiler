@@ -139,6 +139,8 @@ static void refresh(Child *c) {
     do {
         r = waitpid(c->pid, &st, WNOHANG);
     } while (r < 0 && errno == EINTR);
+    // Something else in this program asked first (a library's C): it ended, nobody knows how.
+    if (r < 0 && errno == ECHILD) c->status = 255;
     if (r == c->pid) c->status = WIFSIGNALED(st) ? 1000 + WTERMSIG(st) : WEXITSTATUS(st);
 }
 
@@ -331,6 +333,9 @@ void *bx_cmd_start(int64_t ticket, const BxStr *program, const BxList *args, con
     // Writing to a program that ended must fail, not end this one (the
     // program itself starts with the default: see below).
     signal(SIGPIPE, SIG_IGN);
+    // And how a program ended must be there to ask for. (Who started this one may have
+    // chosen to ignore it: on Linux that's handed on.)
+    signal(SIGCHLD, SIG_DFL);
     look_after_others();
 
     BxList *out = bx_list_new(0, 0);

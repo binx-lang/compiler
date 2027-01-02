@@ -22,6 +22,11 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **An answer in tiny chunks** takes no more memory than one in large ones. It took forty times its size, past what `max_size` is there for.
 - **A download that is stopped just when it's whole** leaves no `.part` file.
 - **A host with a zero byte in it, or longer than a name can be**, leads nowhere. Its beginning was used: `127.0.0.1\0.example.com` connected to this computer, past a check of its ending.
+- **Forms that fill a type** ([docs](docs/web.md)): rows sent without a number (`lines[][sku]=a`) are refused and named; they were skipped without a word, and an order was saved with no lines. A type that holds itself (a comment with its replies) and a list of `T?` can be filled from a form, as from JSON. A space after a `boundary` no longer makes the whole form read as empty.
+- **`db.insert`** gives 0 when only a trigger added a row. It gave the number of an older row, somebody else's.
+- **A program started with `command`** is heard to end whatever else this program does with its children: one that ignored them made `run()` wait for ever, past its time limit.
+- **In tests with simulated machines**, capitals don't count in a machine's name, as in every host's name.
+- **`req.query_names()`** of thousands of names is quick.
 - **`binx top` says `50% IN`**, beside `95% IN` and `99% IN` ([docs](docs/cli.md#binx-top)). It was `HALF IN`.
 - **`binx top` answers again** after a moment in which every file that the program may have was open. Somebody who looks and never reads holds up the next one for ten seconds at most.
 - **A full disk**: a download or an uploaded file that doesn't fit leaves nothing behind, and a gzip whose end couldn't be written says so each time.

@@ -46,6 +46,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #define SIM_FD_BASE ((int64_t)1 << 24) // above every real descriptor (nfds <= 1 << 20)
 
@@ -282,10 +283,11 @@ static void must_be_node(int64_t id) {
     bx_panic_msg(msg);
 }
 
+// (Capitals don't count in a host's name: an address is written small by `http`.)
 static int64_t node_named(const BxStr *h) {
     nodes_ready();
     for (int64_t i = 1; i < nnodes; i++)
-        if ((int64_t)strlen(nodes[i].name) == h->len && !memcmp(nodes[i].name, h->data, (size_t)h->len)) return i;
+        if ((int64_t)strlen(nodes[i].name) == h->len && !strncasecmp(nodes[i].name, h->data, (size_t)h->len)) return i;
     return -1;
 }
 
