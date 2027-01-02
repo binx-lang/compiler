@@ -31,6 +31,17 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **A `Decimal` in a calculation in SQLite** keeps its cents ([docs](docs/databases.md)): `amount > {budget} / 4` with a budget of `10.00` compared with 2, not 2.5. And it's a number in a list of pairs, beside `case ... end`, `over w`, `(select {a})` and `values` too: there it was equal to nothing.
 - **`Self.rate ?? 0.2` of a mark's `Decimal?`** is a Decimal. It was a Float, with a Float's mistakes in the last digits.
 - **SQL that is checked when it compiles**: right queries aren't refused any more for a column called `period`, `exclude` or `key`, a `primary key (id desc)`, a computed column, a backtick in a comment of a migration, `rowid`, a name with capitals, or a value after `is distinct from` and in `order by city = {city} desc`.
+- **A permission stays with the package you gave it to.** When another one with its name came later, it got what the first was allowed, and nobody was asked. `binx.lock` notes the address now ([docs](docs/packages.md#packages-with-the-same-name)).
+- **A proxy at an `https://` address is refused** ([docs](docs/http-client.md)): your password for it, and plain requests, went out unencrypted. And an address with a password in it is refused without repeating the password in the message.
+- **`tls.upgrade` refuses a host with a zero byte**, as `tls.connect` does: the certificate was checked for the part before it.
+- **Forms**: a Map sent without names (`rates=5`), or a list sent in two ways at once, is refused and named. They were dropped without a word.
+- **Rows fill a type that has another in it** (`Page[Int]`): the compiler stopped in the middle.
+- **The SQL check** accepts an optional value for a key that SQLite or MySQL numbers by itself, and MySQL's `convert(age, char)`. In SQLite it refuses a written `null` for a column that can't have one.
+- **A disk that gets full in the middle of a large piece**: the rest is kept and written later, or `close` fails. The piece counted as refused though a part of it was in the file.
+- **Jobs that ask for `os.signals()` and end** give their place back: after 32 of them, no web server could start.
+- **`binx self-update`** ends whatever a new version started during its trial run, instead of waiting for it.
+- **Smaller ones**: a WebSocket connects when 100 or 103 comes before the answer; zeros at the end of a Decimal's text take no room; a `url.Url` made by hand without a port is written without one; `sort_with` no longer takes your own `len` for the built-in one.
+- **Seeded tests**: SQLite's turns and the `Date` of an answer follow the seed's clock, and a simulated machine can be restarted while it starts.
 - **A streamed answer hears that its visitor left** ([docs](docs/stdlib.md)) also when the visitor sent something more before leaving. `alive()` stayed true for ever, and each one kept a place.
 - **A memory limit counts what a process holds**, not the room that a loop over a big range made before it began.
 - **In a mark's function**, a name that only some of the fields need is no longer "never used".

@@ -128,7 +128,7 @@ fn signals() -> Channel[String] {
 // The same, for some of the signals: 1 HUP, 2 INT, 4 TERM (added together).
 fn listen_signals(mask: Int) -> Channel[String] {
   let ch: Channel[String] = channel()
-  let fd = bx_os_sig_listen(mask)
+  let fd = bx_os_sig_listen(mask | 8)
   if fd < 0 {
     panic("os.signals(): too many listeners (at most 32)")
   }
@@ -147,6 +147,14 @@ private fn forward_signals(fd: Int, ch: Channel[String], asker: Process) {
       // Who asked for them was stopped, or crashed.
       ch.close()
       return
+    }
+    let look = n == 255  // no signal: is anybody still there?
+    if look and bx_chan_alone(ch) and bx_proc_ended(asker) {
+      bx_net_close(fd)
+      return
+    }
+    if look {
+      continue
     }
     if not bx_chan_alone(ch) {
       ch.send(signal_name(n))

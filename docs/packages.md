@@ -75,6 +75,7 @@ fn main() {
 - **Their types never mix.** A `payments.Charge` isn't a `rui_payments.Charge`, and the error says which one it got.
 - **The packages you use can each bring their own `payments`.** You don't have to do anything: neither sees the other's.
 - **A permission belongs to one package.** When a second `disk` arrives, the name `disk` alone stands for neither: they become `ana_disk` and `eve_disk`, and the build stops until you allow each one. So a package can't use what another with its name was allowed.
+- **The next one with the name must ask too.** `binx.lock` notes the address of each package you allowed (`"allowed"`). Say `lib` stops using `ana/payments` and its next version brings `eve/payments`: the build stops and says that `payments` was given to another package. `binx allow payments` allows the new one. In `"permissions"` and `"allow_unchecked"`, the package's address can stand instead of its name.
 - **One version of each.** Two versions of the same package, 1.x and 2.x, can't be in one program.
 
 ## The shared store

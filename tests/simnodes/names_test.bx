@@ -65,3 +65,31 @@ fn test_a_node_with_capitals_is_reached() {
     assert_eq(told.receive_within(5_000).value(), "hello")
   }
 }
+
+// By a helper that stops machines by their name, just as one boots: it crashed in C code.
+fn test_a_node_restarted_while_it_starts() {
+  let out: Channel[Bool] = channel()
+  spawn restart_early(out)
+  time.sleep(0)
+  let up: Channel[Bool] = channel()
+  let _ = sim.node("early", fn() {
+    up.send(true)
+    time.sleep(1_000)
+  })
+  let _ = out.receive()
+  assert_eq(up.receive(), true)
+}
+
+private fn restart_early(out: Channel[Bool]) {
+  for _ in 0..200 {
+    match sim.named("early") {
+      some(n) -> {
+        n.restart()
+        out.send(true)
+        return
+      }
+      none -> time.sleep(0)
+    }
+  }
+  out.send(false)
+}

@@ -1,0 +1,41 @@
+// `f.has(Column) and f.get(Column).hidden`: the second half isn't asked of a field without
+// the mark. It was refused when that half is a Bool.
+#[Mark]
+type Column {
+  hidden: Bool = false
+  name: String = ""
+}
+
+#[Mark]
+type Model {
+}
+
+extend #[Model] {
+  fn shown(self) -> Int {
+    var n = 0
+    for f in Self.fields {
+      if f.has(Column) and f.get(Column).name == "x" {
+        n += 10
+      }
+      if f.has(Column) and f.get(Column).hidden {
+        n += 1
+      }
+      if not f.has(Column) or f.get(Column).hidden {
+        n += 100
+      }
+    }
+    n
+  }
+}
+
+#[Model]
+type User {
+  id: Int
+
+  #[Column(hidden: true)]
+  password: String
+}
+
+fn main() {
+  print(User(1, "secret").shown())
+}

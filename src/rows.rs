@@ -292,9 +292,24 @@ struct Code {
     text: String,
     types: Vec<Type>,
     mods: Vec<String>,
+    /// Names of types with types in them, `Page[Int]`: `_GG0_` in the code.
+    generics: Vec<String>,
 }
 
 impl Code {
+    /// A type's short name, as the code can have it.
+    fn short(&mut self, short: &str) -> String {
+        if !short.contains('[') {
+            return short.to_string();
+        }
+        let n = self.generics.iter().position(|x| x == short);
+        let n = n.unwrap_or_else(|| {
+            self.generics.push(short.to_string());
+            self.generics.len() - 1
+        });
+        format!("_GG{n}_")
+    }
+
     fn ty(&mut self, t: &Type) -> String {
         let n = self.types.iter().position(|x| x == t).unwrap_or_else(|| {
             self.types.push(t.clone());
@@ -319,6 +334,12 @@ impl Code {
 
 /// A `$` in a name, which the code written here can't have.
 const DOLLAR: &str = "_QQ_";
+
+/// `Page[shop.Order]` of `web.Page[shop.Order]`.
+fn short_name(name: &str) -> &str {
+    let own = name.find('[').unwrap_or(name.len());
+    &name[name[..own].rfind('.').map_or(0, |i| i + 1)..]
+}
 
 /// How the names of the functions made here start.
 pub const MADE: &str = "rows$";
@@ -406,6 +427,13 @@ impl Made<'_> {
         if let Some(t) = &mut f.ret {
             known(t);
         }
+        let plain = |name: &str| {
+            let mut out = name.replace(DOLLAR, "$");
+            for (i, g) in code.generics.iter().enumerate() {
+                out = out.replace(&format!("_GG{i}_"), g);
+            }
+            out
+        };
         each_expr_in_mut(&mut f.body, &mut |e| {
             e.span = span;
             match &mut e.kind {
@@ -416,7 +444,7 @@ impl Made<'_> {
                     ..
                 } => {
                     *name_span = span;
-                    *name = name.replace(DOLLAR, "$");
+                    *name = plain(name);
                     if let ExprKind::Var(v) = &mut recv.kind {
                         if let Some(m) = meant(v) {
                             *v = m;
@@ -441,7 +469,7 @@ impl Made<'_> {
                     name, name_span, ..
                 } => {
                     *name_span = span;
-                    *name = name.replace(DOLLAR, "$");
+                    *name = plain(name);
                 }
                 ExprKind::Field { name_span, .. } => *name_span = span,
                 _ => {}
@@ -578,13 +606,14 @@ impl Made<'_> {
             }
         };
         let ty = &self.chk.structs[sid];
-        let short = ty.name.rsplit('.').next().unwrap_or(&ty.name).to_string();
+        let short = short_name(&ty.name);
         let mut out = Vec::new();
         for (i, (name, t)) in ty.fields.iter().enumerate() {
             c.line(&format!("let c{i} = first.place({})", literal(name)));
             let default = defaults[i].then(|| {
                 let m = c.module(&ty.module);
-                format!("{m}.{short}{DOLLAR}{name}{DOLLAR}0default()")
+                let of = c.short(short);
+                format!("{m}.{of}{DOLLAR}{name}{DOLLAR}0default()")
             });
             if default.is_none() {
                 c.line(&format!(
@@ -638,14 +667,15 @@ impl Made<'_> {
             unreachable!("only a type has fields")
         };
         let ty = &self.chk.structs[*sid];
-        let short = ty.name.rsplit('.').next().unwrap_or(&ty.name).to_string();
+        let short = short_name(&ty.name);
         let mut given = Vec::new();
         for (i, (name, t, default)) in fields.iter().enumerate() {
             self.column(c, i, t, &format!("{short}.{name}"), default);
             given.push(format!("{name}: v{i}"));
         }
         let m = c.module(&ty.module);
-        format!("{m}.{short}({})", given.join(", "))
+        let of = c.short(short);
+        format!("{m}.{of}({})", given.join(", "))
     }
 
     /// `let v2 = ...`: column c2 of row `r`, as a `t`.

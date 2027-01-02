@@ -9,7 +9,7 @@ use ports::free_ports;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 fn binx() -> &'static str {
     env!("CARGO_BIN_EXE_binx")
@@ -29,6 +29,24 @@ fn temp(name: &str) -> PathBuf {
 /// Runs `src` with these arguments (and environment), checks it ended
 /// well, and gives its output.
 fn run(dir: &Path, src: &str, args: &[String], envs: &[(&str, &str)]) -> String {
+    let o = ended(dir, src, args, envs);
+    assert!(
+        o.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+
+/// The same for one that fails: what it says.
+fn refused(dir: &Path, src: &str, args: &[String], envs: &[(&str, &str)]) -> String {
+    let o = ended(dir, src, args, envs);
+    assert!(!o.status.success());
+    String::from_utf8_lossy(&o.stderr).to_string()
+}
+
+fn ended(dir: &Path, src: &str, args: &[String], envs: &[(&str, &str)]) -> Output {
     fs::write(dir.join("main.bx"), src).unwrap();
     let mut cmd = Command::new(binx());
     cmd.args(["run", "main.bx"]).args(args).current_dir(dir);
@@ -45,14 +63,7 @@ fn run(dir: &Path, src: &str, args: &[String], envs: &[(&str, &str)]) -> String 
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let o = cmd.output().unwrap();
-    assert!(
-        o.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&o.stdout),
-        String::from_utf8_lossy(&o.stderr)
-    );
-    String::from_utf8_lossy(&o.stdout).to_string()
+    cmd.output().unwrap()
 }
 
 /// Checks every expected line is in `out`, in order.
@@ -303,7 +314,10 @@ fn requests_answers_and_fakes() {
             "true",
             "GET q=Trois-Rivi%C3%A8res%20%26%20co Bearer abc - ",
             "GET  Basic YW5hOnMzY3JldA== - ",
-            &echo("POST", r#" - application/json {"name":"Laval","population":438366}"#),
+            &echo(
+                "POST",
+                r#" - application/json {"name":"Laval","population":438366}"#,
+            ),
             "PUT  - application/json [1,2]",
             r#"PATCH  - application/json "x""#,
             "POST  - application/x-www-form-urlencoded city=Qu%C3%A9bec&n=1",
@@ -336,7 +350,7 @@ fn requests_answers_and_fakes() {
             "retry refused: failed: could not connect to 127.0.0.1:1*",
             "failed: /relative isn't a full URL, and no base_url was set",
             "failed: not an http:// or https:// URL: ftp://example.com/",
-            "failed: put credentials in with_basic_auth, not in the URL: http://user:pw@example.com/",
+            "failed: put credentials in with_basic_auth, not in the URL: http://example.com/",
             "failed: the port in http://example.com:99999/ isn't a number from 1 to 65535",
             "failed: no host in http:///x",
             "200",
@@ -638,6 +652,18 @@ fn main() -> ! {{
     let out = run(&d, &src, &["proxy".into()], &[("HTTPS_PROXY", &via)]);
     expect(&out, &["through the proxy: secure /c 1"]);
 
+    // A proxy to be asked over TLS: refused, never asked in the clear with the password.
+    let out = refused(
+        &d,
+        &src,
+        &["proxy".into()],
+        &[("HTTPS_PROXY", "https://ana:secret@127.0.0.1:9")],
+    );
+    assert!(
+        out.contains("the proxy setting https://127.0.0.1:9 asks for an encrypted connection")
+            && !out.contains("secret"),
+        "{out}"
+    );
     // NO_PROXY lists the host: straight to it, no tunnel.
     let out = run(
         &d,

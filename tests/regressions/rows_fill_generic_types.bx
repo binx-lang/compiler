@@ -1,0 +1,33 @@
+// native
+// The compiler stopped in the middle with a type that has another in it: `Page[Int]`.
+import sqlite
+
+type Money {
+  cents: Int
+}
+
+type Page[T] {
+  v: T
+  n: Int = 5
+}
+
+type Pair[A, B] {
+  a: A
+  b: B?
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table t (v integer, name text)")
+  db.exec("insert into t values (1, 'Ana'), (2, null)", [])
+  let p: Page[Int] = db.one("select v from t where v = 1", [])
+  print("{p.v} {p.n}")
+  let named: List[Page[String?]] = db.query("select name as v, v as n from t order by v", [])
+  for x in named {
+    print("{x.v ?? "-"} {x.n}")
+  }
+  let pairs: List[Pair[Int, String]] = db.query("select v as a, name as b from t order by v", [])
+  for x in pairs {
+    print("{x.a} {x.b ?? "-"}")
+  }
+}

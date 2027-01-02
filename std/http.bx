@@ -1186,6 +1186,10 @@ private type Filler {
     let item = self.at
     self.out.push("[")
     if self.groups.has(name) {
+      if self.place(name) >= 0 {
+        // tags=1&tags[0]=5: one of them would be lost.
+        self.wrong[dotted(name)] = "needs a number for each: {name}[0]"
+      }
       // lines[0][sku]: in the order they came. A row that was taken out of the page
       // leaves its number free, and the ones after it count all the same.
       var i = 0
@@ -1244,6 +1248,10 @@ private type Filler {
     let item = self.at
     let inside = "{name}["
     var done: Map[String, Bool] = {}
+    if self.place(name) >= 0 {
+      // rates=5: of what? Said, never skipped.
+      self.wrong[dotted(name)] = "needs a name for each: {name}[...]"
+    }
     self.out.push("\{")
     for j in 0..self.sent.len() / 2 {
       let full = self.sent[2 * j]
@@ -3609,6 +3617,11 @@ type Pending {
         none -> break
       }
       end = bx_http_head_end(bx_http_raw(buf))
+      // (100 and 103 come before the answer itself, as many as the server likes.)
+      while end >= 0 and is_interim(status_of_head(bx_http_text(bx_http_raw(buf), 0, end))) {
+        buf = buf.slice(end, buf.len())
+        end = bx_http_head_end(bx_http_raw(buf))
+      }
     }
     if end < 0 {
       link.link_close()
@@ -3657,6 +3670,10 @@ type Pending {
     }
     let via = parse_url(without_sign_in(proxy)) catch _ {
       return Invalid("the proxy setting isn't a URL: {without_sign_in(proxy)}")
+    }
+    if via.https {
+      // (The password for the proxy, and plain requests, would leave unencrypted.)
+      return Invalid("the proxy setting {without_sign_in(proxy)} asks for an encrypted connection to the proxy, which BinX can't make yet: write http:// if its network is one you trust")
     }
     if self.security.public_only {
       return error("public_only can't check {u.host} behind the proxy {via.host}:{via.port}, which looks the name up itself: let the proxy refuse private addresses, or list the host in NO_PROXY")
@@ -4295,7 +4312,7 @@ fn parse_url(url: String) -> Url! {
     return Invalid("a URL can't have line breaks or other control characters: {one_line(url)}")
   }
   if not https and scheme != "http" {
-    return Invalid("not an http:// or https:// URL: {url}")
+    return Invalid("not an http:// or https:// URL: {without_sign_in(url)}")
   }
   let rest = without_fragment(url.slice(if https { 8 } else { 7 }, url.len()))
   let cut = rest.find("/") ?? rest.len()
@@ -4303,7 +4320,8 @@ fn parse_url(url: String) -> Url! {
   let end = if ask < cut { ask } else { cut }
   var authority = rest.slice(0, end)
   if authority.contains("@") {
-    return Invalid("put credentials in with_basic_auth, not in the URL: {url}")
+    // (Without them: messages end up in logs.)
+    return Invalid("put credentials in with_basic_auth, not in the URL: {without_sign_in(url)}")
   }
   var target = rest.slice(end, rest.len())
   if target == "" or target.starts_with("?") {
@@ -5049,11 +5067,15 @@ private fn final_code(data: Bytes) -> Int {
       return 0
     }
     let code = status_of_head(bx_http_text(bx_http_raw(data), at, at + end))
-    if code < 100 or code >= 200 or code == 101 {
+    if not is_interim(code) {
       return code
     }
     at += end + 4
   }
+}
+
+private fn is_interim(code: Int) -> Bool {
+  code >= 100 and code < 200 and code != 101
 }
 
 // How a request went out.

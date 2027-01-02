@@ -66,6 +66,7 @@ impl Env {
             .output()
             .expect("binx runs")
     }
+    #[track_caller]
     fn run(&self, file: &str) -> String {
         let o = self.binx(&["run", file]);
         assert!(
@@ -197,6 +198,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 
 impl Env {
     /// Runs binx and returns stdout; fails the test if binx fails.
+    #[track_caller]
     fn ok(&self, args: &[&str]) -> String {
         let o = self.binx(args);
         assert!(
@@ -207,6 +209,7 @@ impl Env {
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
     /// Runs binx, which must fail with `want` in its error.
+    #[track_caller]
     fn fails(&self, args: &[&str], want: &str) {
         let o = self.binx(args);
         let err = String::from_utf8_lossy(&o.stderr);
@@ -2504,7 +2507,7 @@ fn a_permission_is_of_one_package() {
     assert!(s.manifest().contains("\"disk\": ["), "{}", s.manifest());
     assert_eq!(s.env.run("main.bx"), "true\n");
 
-    // Written by hand: now there are two, and "disk" is neither.
+    // Written by hand: now there are two. "disk" was given to the first, and stays its.
     let text = s.manifest().replace(
         "\"dependencies\": {",
         &format!("\"dependencies\": {{\n    \"two\": \"{two}@1.0.0\","),
@@ -2517,7 +2520,10 @@ fn a_permission_is_of_one_package() {
     for args in [&["run", "main.bx"][..], &["install"][..]] {
         let (ok, said) = s.said(args);
         assert!(
-            !ok && said.contains("eve_disk") && said.contains("binx allow"),
+            !ok && said.contains("eve_disk")
+                && said.contains("binx allow")
+                && !said.contains("ana_disk uses")
+                && !said.contains("ana_disk wants"),
             "{said}"
         );
     }
@@ -2529,14 +2535,107 @@ fn a_permission_is_of_one_package() {
     );
     assert!(!text.contains("\"disk\": ["), "{text}");
     assert_eq!(s.env.run("main.bx"), "truetrue\n");
-    // The first goes: the other, alone with the name, must ask again.
+    // The first goes. The other has the name alone now, and keeps what it was allowed.
     s.env.ok(&["remove", "one"]);
     assert!(!s.manifest().contains("ana_disk"), "{}", s.manifest());
     s.write(
         "main.bx",
         "import two\n\nfn main() {\n  print(two.there())\n}\n",
     );
-    s.env.fails(&["run", "main.bx"], "binx allow disk");
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    assert!(!s.manifest().contains("ana_disk"), "{}", s.manifest());
+}
+
+/// The one that was allowed leaves, or gets another name, and another with its name comes:
+/// it had what the first was allowed, and nobody was asked.
+#[test]
+fn a_permission_never_goes_to_the_next_package_with_the_name() {
+    let s = Shelf::new("next");
+    let reads = "import fs\n\nfn there() -> Bool {\n  fs.exists(\"main.bx\")\n}\n";
+    let ana = s.package("github.com/ana/disk", "disk", "", reads);
+    let eve = s.package("github.com/eve/disk", "disk", "", reads);
+    let needs = |who: &str| format!(", \"dependencies\": {{\"disk\": \"{who}@1.0.0\"}}");
+    let calls = "import disk\n\nfn there() -> Bool {\n  disk.there()\n}\n";
+    let lib = s.package("github.com/rui/lib", "lib", &needs(&ana), calls);
+    s.write(
+        "main.bx",
+        "import lib\n\nfn main() {\n  print(lib.there())\n}\n",
+    );
+    s.env.ok(&["add", &lib]);
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    let lock = || fs::read_to_string(s.env.app.join("binx.lock")).unwrap();
+    assert!(lock().contains("\"allowed\": {"), "{}", lock());
+
+    // The next version of lib brings eve's.
+    let dir = s.root.join("github.com/rui/lib");
+    let manifest = format!("{{\"name\": \"lib\"{}}}\n", needs(&eve));
+    fs::write(dir.join("binx.json"), manifest).unwrap();
+    git(&dir, &["commit", "-qam", "2"]);
+    git(&dir, &["tag", "v1.0.1"]);
+    let before = (s.manifest(), lock());
+    let text = s.manifest().replace("/rui/lib@1.0.0", "/rui/lib@1.0.1");
+    assert!(text != before.0);
+    s.write("binx.json", &text);
+    for args in [&["run", "main.bx"][..], &["install"][..]] {
+        let (ok, said) = s.said(args);
+        assert!(!ok && said.contains("binx allow"), "{said}");
+    }
+    let (_, said) = s.said(&["run", "main.bx"]);
+    assert!(
+        said.contains("is another package, ") && said.contains("/ana/disk"),
+        "{said}"
+    );
+    s.env.ok(&["allow"]);
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    assert!(
+        lock().contains("/eve/disk\"\n") && s.manifest().contains("\"disk\": ["),
+        "{}",
+        lock()
+    );
+
+    // With ana's there through lib, eve's is added under the very name: it must ask, and
+    // ana's keeps what it had, under the name it has now.
+    s.write("binx.json", &before.0);
+    s.write("binx.lock", &before.1);
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    let (ok, said) = s.said(&["add", &eve, "--as", "disk"]);
+    assert!(ok && said.contains("disk wants to use files"), "{said}");
+    let text = s.manifest();
+    assert!(
+        text.contains("\"ana_disk\": [") && text.contains("\"disk\": ["),
+        "{text}"
+    );
+
+    // binx 0.1.0 wrote ana's own name, though it's imported as `d`; then eve's comes.
+    s.write("binx.lock", "{\"packages\": {}}\n");
+    let older = |more: &str| {
+        format!("{{\"name\": \"app\", \"dependencies\": {{\"d\": \"{ana}@1.0.0\"{more}}}, \"permissions\": {{\"disk\": [\"files\"]}}}}")
+    };
+    s.write("binx.json", &older(""));
+    s.write(
+        "main.bx",
+        "import d\n\nfn main() {\n  print(d.there())\n}\n",
+    );
+    assert_eq!(s.env.run("main.bx"), "true\n");
+    s.write(
+        "main.bx",
+        "import d\nimport lib\n\nfn main() {\n  print(d.there(), lib.there())\n}\n",
+    );
+    s.write("binx.json", &older(&format!(", \"lib\": \"{lib}@1.0.1\"")));
+    let (ok, said) = s.said(&["run", "main.bx"]);
+    assert!(
+        !ok && said.contains("the package disk uses files"),
+        "{said}"
+    );
+    assert!(!said.contains("the package d uses"), "{said}");
+
+    // A package's whole address says which one is meant, in either list.
+    let text = s.manifest().replace(
+        "\"disk\": [\"files\"]",
+        &format!("\"disk\": [\"files\"], \"{}\": [\"files\"]", eve),
+    );
+    s.write("binx.json", &text);
+    assert_eq!(s.env.run("main.bx"), "truetrue\n");
 }
 
 /// binx 0.1.0 wrote a package's own name in "permissions", whatever it's imported as.

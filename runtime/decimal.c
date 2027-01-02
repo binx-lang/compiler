@@ -379,7 +379,11 @@ void *bx_dec_parse(const char *p, int64_t n) {
             if (frac) scale++;
             continue;
         }
-        if (++nd > 38) return NULL;
+        if (++nd > 38) { // zeros at the end take no room either
+            while (frac && i < n && p[i] == '0') i++;
+            if (!frac || (i < n && p[i] != 'e' && p[i] != 'E')) return NULL;
+            break;
+        }
         c = c * 10 + (u128)(p[i] - '0');
         if (frac) scale++;
     }
@@ -400,6 +404,7 @@ void *bx_dec_parse(const char *p, int64_t n) {
         c *= 10;
         scale++;
     }
+    while (scale > 38 && c % 10 == 0) c /= 10, scale--;
     if (scale > 38 || c >= LIMIT) return NULL;
     return mk(with_sign(c, neg && c), scale);
 }

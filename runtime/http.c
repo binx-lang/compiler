@@ -406,10 +406,12 @@ enum {
 };
 
 // "Date: Fri, 01 Jan 2027 07:15:00 GMT\r\n", made once a second by each thread.
+int64_t bx_time_wall_ns(void); // sched.c
+
 static const char *date_line(void) {
     static _Thread_local char line[40];
     static _Thread_local time_t at = -1;
-    time_t now = time(NULL);
+    time_t now = (time_t)(bx_time_wall_ns() / 1000000000); // (a seeded test's own clock)
     if (now != at) {
         static const char days[] = "SunMonTueWedThuFriSat", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
         struct tm t;

@@ -87,6 +87,15 @@ static const char *cstr(const BxStr *s, char *buf, size_t n) {
     return buf;
 }
 
+// A name that the C library would read otherwise than it's written is refused: it ends at a
+// zero byte, and the rest was checked by nobody. 1, or 0 with the error set.
+static int whole(const BxStr *s, size_t room, const char *what) {
+    if (memchr(s->data, 0, (size_t)s->len)) set_err("%s can't have a zero byte in it", what);
+    else if ((size_t)s->len >= room) set_err("%s is too long: at most %zu bytes", what, room - 1);
+    else return 1;
+    return 0;
+}
+
 // ---------------------------------------------------------------- randomness
 
 static mbedtls_entropy_context entropy;
@@ -327,6 +336,7 @@ static void config_put(Config *c) {
 */
 static int own_pair(Config *c, mbedtls_x509_crt *crt, const BxStr *cert_path, const BxStr *key_path) {
     char cp[1024], kp[1024], e[200];
+    if (!whole(cert_path, sizeof cp, "the certificate's path") || !whole(key_path, sizeof kp, "the key's path")) return -1;
     cstr(cert_path, cp, sizeof cp);
     cstr(key_path, kp, sizeof kp);
     if (!may_read(cp) || !may_read(kp)) return -1;
@@ -376,6 +386,7 @@ int64_t bx_ssl_server(const BxStr *cert_path, const BxStr *key_path) {
 */
 static int64_t server_clients(Config *c, const BxStr *ca_file) {
     char p[1024], e[200];
+    if (!whole(ca_file, sizeof p, "the path of the certificate authorities")) return -1;
     cstr(ca_file, p, sizeof p);
     if (!may_read(p)) return -1;
     int r = mbedtls_x509_crt_parse_file(&c->other, p);
@@ -499,6 +510,7 @@ int64_t bx_ssl_client(const BxStr *ca_file) {
     if (!ready()) return 0;
     if (ca_file->len > 0) {
         char p[1024];
+        if (!whole(ca_file, sizeof p, "the path of the certificate authorities")) return 0;
         Config *c = client_config(cstr(ca_file, p, sizeof p));
         return c ? handle_new(c, 0) : 0;
     }
@@ -521,6 +533,7 @@ int64_t bx_ssl_client(const BxStr *ca_file) {
 int64_t bx_ssl_client_own(const BxStr *ca_file) {
     if (!ready()) return 0;
     char p[1024];
+    if (!whole(ca_file, sizeof p, "the path of the certificate authorities")) return 0;
     Config *c = client_config(ca_file->len > 0 ? cstr(ca_file, p, sizeof p) : NULL);
     return c ? handle_new(c, 0) : 0;
 }
@@ -781,6 +794,10 @@ int64_t bx_ssl_session(int64_t cfg, int64_t sock, const BxStr *host) {
     int64_t fd = bx_fd_of(sock);
     if (fd < 0) {
         set_err("the connection is closed");
+        config_put(c);
+        return 0;
+    }
+    if (!whole(host, sizeof ((Session *)0)->host, "the host")) {
         config_put(c);
         return 0;
     }

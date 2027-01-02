@@ -1112,13 +1112,22 @@ impl Copy<'_> {
                     let same = self.same_case(l, r) == Some(true);
                     ExprKind::Bool(same == (*op == BinOp::Eq))
                 }
+                // `f.has(Label) and f.get(Label).hidden`: the rest isn't asked.
+                ExprKind::Binary(BinOp::And, l, _)
+                    if matches!(l.kind, ExprKind::Bool(false)) && !self.waits(l.id) =>
+                {
+                    ExprKind::Bool(false)
+                }
+                ExprKind::Binary(BinOp::Or, l, _)
+                    if matches!(l.kind, ExprKind::Bool(true)) && !self.waits(l.id) =>
+                {
+                    ExprKind::Bool(true)
+                }
                 // (A missing mark is told, not compared.)
                 ExprKind::Binary(_, l, r) if self.waits(l.id) || self.waits(r.id) => return,
                 ExprKind::Binary(op, l, r) => match (&*op, &l.kind, &r.kind) {
                     (BinOp::Eq, ExprKind::Str(a), ExprKind::Str(b)) => ExprKind::Bool(a == b),
                     (BinOp::Ne, ExprKind::Str(a), ExprKind::Str(b)) => ExprKind::Bool(a != b),
-                    (BinOp::And, ExprKind::Bool(false), _) => ExprKind::Bool(false),
-                    (BinOp::Or, ExprKind::Bool(true), _) => ExprKind::Bool(true),
                     (BinOp::And, ExprKind::Bool(true), k) => k.clone(),
                     (BinOp::Or, ExprKind::Bool(false), k) => k.clone(),
                     _ => return,

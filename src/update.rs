@@ -28,7 +28,7 @@
 use std::fs;
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::jsonv::{self, J};
@@ -360,9 +360,14 @@ fn download(
 /// What a binx answers to `--version`, asked in its own folder, where no project is. One that
 /// says nothing for 20 seconds is stopped (macOS looks through a new program before its first
 /// run, which takes some).
+///
+/// It has a group of its own: what it may have started ends with it. (One of those that kept
+/// its output open made this wait for as long as it lived.)
 fn version_of(binx: &Path) -> String {
+    use std::os::unix::process::CommandExt;
     let run = Command::new(binx)
         .arg("--version")
+        .process_group(0)
         .current_dir(binx.parent().unwrap_or(Path::new("/")))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -371,15 +376,21 @@ fn version_of(binx: &Path) -> String {
     let Ok(mut run) = run else {
         return String::new();
     };
+    let end_all = |run: &Child| {
+        // SAFETY: a signal to the group that was just made for it.
+        unsafe { kill(-(run.id() as i32), 9) };
+    };
     let until = Instant::now() + patience();
     while matches!(run.try_wait(), Ok(None)) {
         if Instant::now() > until {
+            end_all(&run);
             let _ = run.kill();
             let _ = run.wait();
             return String::new();
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    end_all(&run);
     let mut says = [0; 200];
     let n = run.stdout.and_then(|mut o| o.read(&mut says).ok());
     String::from_utf8_lossy(&says[..n.unwrap_or(0)]).into_owned()
@@ -394,6 +405,7 @@ fn patience() -> Duration {
 #[cfg(unix)]
 extern "C" {
     fn geteuid() -> u32;
+    fn kill(pid: i32, signal: i32) -> i32;
 }
 
 /// Is this the administrator, whose updates reach everybody's computer?

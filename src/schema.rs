@@ -50,6 +50,8 @@ pub struct Column {
     pub null: bool,
     /// It has a default, or the database makes it.
     pub made: bool,
+    /// A key that SQLite or MySQL numbers by itself, also when it's given NULL.
+    pub numbered: bool,
     /// Worked out from the others (`as (price * qty)`): nobody gives it.
     pub computed: bool,
 }
@@ -357,7 +359,8 @@ impl Schema {
             if let Some(c) = t.columns.iter_mut().find(|c| same(&c.name, n)) {
                 c.null = false;
                 // SQLite numbers a key that's one integer by itself.
-                c.made |= names.len() == 1 && c.holds == Holds::Int;
+                c.numbered |= names.len() == 1 && c.holds == Holds::Int;
+                c.made |= c.numbered;
             }
         }
     }
@@ -685,9 +688,18 @@ fn column(toks: &[Token]) -> Option<Column> {
         .unwrap_or(rest.len());
     let kind = &rest[..end];
     let rules = &rest[end..];
+    // (Not the words in a condition: `check (tel is not null or mail is not null)`.)
+    let mut depth = 0;
+    let mut own: Vec<&Token> = Vec::new();
+    for t in rules {
+        depth -= i32::from(t.op(")"));
+        if depth == 0 {
+            own.push(t);
+        }
+        depth += i32::from(t.op("("));
+    }
     let has = |words: &[&str]| {
-        rules
-            .windows(words.len())
+        own.windows(words.len())
             .any(|w| w.iter().zip(words).all(|(t, x)| t.is(x)))
     };
     let serial = kind
@@ -711,6 +723,9 @@ fn column(toks: &[Token]) -> Option<Column> {
         holds: holds(kind),
         null,
         made: serial || numbered || made.iter().any(|w| has(&[w])),
+        numbered: (primary && holds(kind) == Holds::Int)
+            || has(&["auto_increment"])
+            || has(&["autoincrement"]),
         computed: rules.windows(2).any(|w| w[0].is("as") && w[1].op("(")),
     })
 }
@@ -843,6 +858,12 @@ mod tests {
         assert_eq!(shown(&s, "n"), "id:Int!+ name:Text!");
         assert_eq!(shown(&s, "d"), "id:Int!+");
         assert_eq!(shown(&s, "two"), "a:Int! b:Int!");
+        // The words of a condition aren't the column's own rules.
+        let s2 = schema(&["create table contact (id integer primary key, tel text check (tel is not null or mail is not null), mail text check (mail <> 'default') default 'x' not null, n int check ((n) in (select 1 as one)))"]);
+        assert_eq!(
+            shown(&s2, "contact"),
+            "id:Int!+ tel:Text? mail:Text!+ n:Int?"
+        );
         let computed = |c: &Column| c.computed;
         let all: Vec<bool> = s.table("g").unwrap().columns.iter().map(computed).collect();
         assert_eq!(all, [false, true, false]);

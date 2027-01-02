@@ -4952,7 +4952,8 @@ fn json_decode(r: &mut Rd, t: &Type, structs: &Structs, defaults: &Defaults) -> 
                             strict: false,
                         };
                         let n = kr.int()?;
-                        if kr.i != key.len() {
+                        // ("-0" would take the place of "0".)
+                        if kr.i != key.len() || (n == 0 && key.starts_with('-')) {
                             return None;
                         }
                         MKey::I(n)

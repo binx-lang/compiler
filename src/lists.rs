@@ -1128,6 +1128,7 @@ fn order_keys(chk: &Checked, params: &[String], body: &[Stmt]) -> Option<Vec<Key
             let (op, key) = compared(chk, params, cond)?;
             (op == BinOp::Ne).then_some(())?;
             first_key(
+                chk,
                 key,
                 value_keys(chk, params, v)?,
                 order_keys(chk, params, rest)?,
@@ -1148,8 +1149,8 @@ fn value_keys(chk: &Checked, params: &[String], e: &Expr) -> Option<Vec<Key>> {
         let then = order_keys(chk, params, then)?;
         let els = order_keys(chk, params, els)?;
         return match op {
-            BinOp::Eq => first_key(key, els, then),
-            BinOp::Ne => first_key(key, then, els),
+            BinOp::Eq => first_key(chk, key, els, then),
+            BinOp::Ne => first_key(chk, key, then, els),
             _ => None,
         };
     }
@@ -1183,7 +1184,7 @@ fn either_keys(chk: &Checked, params: &[String], e: &Expr) -> Option<Vec<Key>> {
         // As in `first_key`: worked out for every item now.
         let more = value_keys(chk, params, next)?;
         more.iter()
-            .all(|k| can_not_stop(&k.value))
+            .all(|k| can_not_stop(chk, &k.value))
             .then(|| keys.extend(more))?;
     }
     Some(keys)
@@ -1204,10 +1205,10 @@ fn spread<'a>(op: BinOp, e: &'a Expr, out: &mut Vec<&'a Expr>) {
 /// key; equal ones by `rest`. Those keys are now worked out for every item,
 /// where the function did it only for equal ones: they must be unable to
 /// stop the program.
-fn first_key(key: Key, mut by: Vec<Key>, rest: Vec<Key>) -> Option<Vec<Key>> {
+fn first_key(chk: &Checked, key: Key, mut by: Vec<Key>, rest: Vec<Key>) -> Option<Vec<Key>> {
     let none = |_: &str| None;
     let same = by.len() == 1 && same_code(&key.value, &by[0].value, &none);
-    if !same || !rest.iter().all(|k| can_not_stop(&k.value)) {
+    if !same || !rest.iter().all(|k| can_not_stop(chk, &k.value)) {
         return None;
     }
     by.extend(rest);
@@ -1294,18 +1295,25 @@ fn can_move(chk: &Checked, e: &Expr) -> bool {
 }
 
 /// Reading `e` can't overflow, divide by zero or miss an index.
-fn can_not_stop(e: &Expr) -> bool {
+fn can_not_stop(chk: &Checked, e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Var(_) | ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_) => true,
-        ExprKind::Field { base, .. } => can_not_stop(base),
-        ExprKind::Unary(UnOp::Not, x) => can_not_stop(x),
-        ExprKind::Coalesce(a, b) => can_not_stop(a) && can_not_stop(b),
+        ExprKind::Field { base, .. } => can_not_stop(chk, base),
+        ExprKind::Unary(UnOp::Not, x) => can_not_stop(chk, x),
+        ExprKind::Coalesce(a, b) => can_not_stop(chk, a) && can_not_stop(chk, b),
         ExprKind::Method {
             recv, name, args, ..
         } => {
             let known = ["len", "lower", "upper", "trim", "trim_start", "trim_end"]
                 .contains(&name.as_str());
-            known && args.is_empty() && can_not_stop(recv)
+            // (Not a method of the program's own with such a name.)
+            let built_in = matches!(
+                chk.callees.get(e.id),
+                Some(Some(
+                    Callee::Len | Callee::StrMethod(_) | Callee::BytesMethod(_)
+                ))
+            );
+            known && built_in && args.is_empty() && can_not_stop(chk, recv)
         }
         _ => false,
     }

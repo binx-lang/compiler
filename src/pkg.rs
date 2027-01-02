@@ -66,6 +66,11 @@ pub struct Project {
     /// use (src/permissions.rs). One it doesn't list may use nothing; None
     /// (no "permissions" in binx.json) lists nobody.
     pub permissions: Option<HashMap<String, Vec<String>>>,
+    /// Names in "permissions" that were given to another package than the one called so
+    /// today: name -> that other one's address (`Owners`).
+    pub anothers: HashMap<String, String>,
+    /// The same of "allow_unchecked".
+    pub unchecked_anothers: HashMap<String, String>,
     /// `"sandbox"`: what the program may do, enforced by the operating
     /// system from its first instruction (runtime/sandbox.c).
     pub sandbox: Option<Sandbox>,
@@ -320,6 +325,20 @@ fn relative(p: &Path, base: &Path) -> String {
         }
     }
     p.display().to_string()
+}
+
+/// `p` as seen from `base`, the same on every computer that has both: `../../eve/payments`.
+fn seen_from(p: &Path, base: &Path) -> String {
+    let same = p
+        .components()
+        .zip(base.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let up = base.components().count() - same;
+    let mut out = PathBuf::from(if up == 0 { "." } else { "" });
+    out.extend(std::iter::repeat_n("..", up));
+    out.extend(p.components().skip(same));
+    out.display().to_string()
 }
 
 pub fn is_ident(s: &str) -> bool {
@@ -689,7 +708,43 @@ fn read_lock(dir: &Path) -> Result<BTreeMap<String, Locked>, String> {
     Ok(out)
 }
 
+/// Whose each name was, when binx.json's "permissions" and "allow_unchecked" got it: name ->
+/// the package's address. A package of the same name that arrives later is another one, and
+/// what the first was allowed isn't for it. In binx.lock, as `"allowed"` (BinX 0.1.0 passes
+/// over it).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Owners {
+    permissions: BTreeMap<String, String>,
+    unchecked: BTreeMap<String, String>,
+}
+
+fn read_owners(dir: &Path) -> Owners {
+    let text = fs::read_to_string(dir.join(LOCK)).unwrap_or_default();
+    let json = jsonv::parse(&text).ok();
+    let list = |name: &str| {
+        let all = json
+            .as_ref()
+            .and_then(|j| j.get("allowed")?.get(name)?.obj());
+        all.unwrap_or(&[])
+            .iter()
+            .filter_map(|(n, a)| Some((n.clone(), a.str()?.to_string())))
+            .collect()
+    };
+    Owners {
+        permissions: list("permissions"),
+        unchecked: list("allow_unchecked"),
+    }
+}
+
 fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String> {
+    write_lock_of(dir, lock, &read_owners(dir))
+}
+
+fn write_lock_of(
+    dir: &Path,
+    lock: &BTreeMap<String, Locked>,
+    owners: &Owners,
+) -> Result<(), String> {
     let pkgs = lock
         .iter()
         .map(|(k, l)| {
@@ -712,13 +767,29 @@ fn write_lock(dir: &Path, lock: &BTreeMap<String, Locked>) -> Result<(), String>
             )
         })
         .collect();
-    let json = J::Obj(vec![
+    let mut json = J::Obj(vec![
         (
             "comment".into(),
             J::Str("Written by binx: the exact version of every package. Commit it.".into()),
         ),
         ("packages".into(), J::Obj(pkgs)),
     ]);
+    if *owners != Owners::default() {
+        let list = |all: &BTreeMap<String, String>| {
+            let each = all.iter().map(|(n, a)| (n.clone(), J::Str(a.clone())));
+            J::Obj(each.collect())
+        };
+        let mut both = J::Obj(Vec::new());
+        for (name, all) in [
+            ("permissions", &owners.permissions),
+            ("allow_unchecked", &owners.unchecked),
+        ] {
+            if !all.is_empty() {
+                both.set(name, list(all));
+            }
+        }
+        json.set("allowed", both);
+    }
     let path = dir.join(LOCK);
     crate::replace_file(&path, json.pretty())
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
@@ -1534,11 +1605,10 @@ fn as_name(address: &str) -> String {
 
 /// The names that the package `name` at the address `key` can have in a project, the best
 /// first: `payments`, `ana_payments`, `github_com_ana_payments`, and one with a few letters
-/// of its address's checksum. Each depends on the package alone, never on the others: what a
-/// name was allowed can't become another package's.
+/// of its address's checksum. Each depends on the package alone, never on the others.
 fn names_for(name: &str, key: &str, dir: &Path, root: &Path) -> Vec<String> {
     let address = if key.starts_with("path:") {
-        relative(dir, root)
+        seen_from(dir, root)
     } else {
         key.to_string()
     };
@@ -1615,23 +1685,144 @@ fn labels(
     Ok(all)
 }
 
-/// The package that `said`, a name in binx.json's "permissions" or "allow_unchecked", speaks
-/// of. binx 0.1.0 wrote a package's own name there, whatever you import it as: that still
-/// counts while only one package has it, and its name here isn't in the list (`listed`).
-fn meant<'a>(
-    said: &'a str,
-    names: &'a BTreeMap<String, String>,
+/// Each package's address, the same on every computer. One that "replace" takes from
+/// elsewhere keeps its own: it's still that package.
+fn addresses(
+    manifest: &Manifest,
     chosen: &BTreeMap<String, Chosen>,
-    listed: &dyn Fn(&str) -> bool,
-) -> &'a str {
-    if names.values().any(|n| n == said) {
-        return said;
+    root: &Path,
+) -> BTreeMap<String, String> {
+    let mut all: BTreeMap<String, String> = chosen
+        .iter()
+        .map(|(k, c)| {
+            let address = match k.starts_with("path:") {
+                true => seen_from(&c.dir, root),
+                false => k.clone(),
+            };
+            (k.clone(), address)
+        })
+        .collect();
+    let mut replaced: Vec<(&String, &String)> = manifest.replace.iter().collect();
+    replaced.sort();
+    for (from, to) in replaced {
+        if let Ok(to) = parse_spec(to, root) {
+            if let Some(address) = all.get_mut(&to.src.key()) {
+                *address = from.clone();
+            }
+        }
     }
-    let mut own = chosen.iter().filter(|(_, c)| c.manifest.name == said);
-    match (own.next(), own.next()) {
-        (Some((k, _)), None) if !listed(&names[k]) => &names[k],
-        _ => said,
+    all
+}
+
+/// The packages of a program, to find the one that a name in binx.json means.
+struct Known<'a> {
+    root: &'a Path,
+    names: &'a BTreeMap<String, String>,
+    chosen: &'a BTreeMap<String, Chosen>,
+    addresses: BTreeMap<String, String>,
+}
+
+impl Known<'_> {
+    /// The package (its key) that `said`, in binx.json's "permissions" or "allow_unchecked",
+    /// speaks of: the one with this address; else the one it was given to (`owners`); else,
+    /// said for the first time, the one called so. None: it isn't here (any more).
+    ///
+    /// binx 0.1.0 wrote a package's own name, whatever you import it as: that still counts
+    /// while only one package has it, and its name here isn't in the list too (`listed`).
+    fn meant(
+        &self,
+        said: &str,
+        owners: &BTreeMap<String, String>,
+        listed: &dyn Fn(&str) -> bool,
+    ) -> Option<&String> {
+        let at = |address: &str| {
+            let it = self.addresses.iter().find(|(_, a)| *a == address);
+            it.map(|(k, _)| k)
+        };
+        // An address, as in "dependencies" (no name has a `/`).
+        if said.contains('/') {
+            let key = parse_spec(said, self.root).ok()?.src.key();
+            return self.names.keys().find(|k| **k == key);
+        }
+        let free = |k: &&String| self.names[*k] == said || !listed(&self.names[*k]);
+        if let Some(address) = owners.get(said) {
+            return at(address).filter(free);
+        }
+        if let Some((k, _)) = self.names.iter().find(|(_, n)| *n == said) {
+            return Some(k);
+        }
+        let mut own = self
+            .chosen
+            .iter()
+            .filter(|(_, c)| c.manifest.name == said)
+            .map(|(k, _)| k);
+        match (own.next(), own.next()) {
+            (Some(k), None) => Some(k).filter(free),
+            _ => None,
+        }
     }
+
+    /// Whose each of these names is, to remember. One whose package is gone stays its: the
+    /// next with that name must ask.
+    fn owners<'n>(
+        &self,
+        said: impl Iterator<Item = &'n str> + Clone,
+        before: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        let listed = |n: &str| said.clone().any(|s| s == n);
+        said.clone()
+            .filter(|s| !s.contains('/'))
+            .filter_map(|s| {
+                let now = self.meant(s, before, &listed).map(|k| &self.addresses[k]);
+                Some((s.to_string(), now.or_else(|| before.get(s))?.clone()))
+            })
+            .collect()
+    }
+
+    /// The names that are one package's in the list and another's in the program.
+    fn anothers(&self, owners: &BTreeMap<String, String>) -> HashMap<String, String> {
+        let wrong = owners.iter().filter(|(name, address)| {
+            let today = self.names.iter().find(|(_, n)| n == name);
+            today.is_some_and(|(k, _)| self.addresses[k] != **address)
+        });
+        wrong.map(|(n, a)| (n.clone(), a.clone())).collect()
+    }
+}
+
+/// The names in binx.json's "permissions" that allow something, and in "allow_unchecked".
+fn said_in(json: &J) -> (Vec<&str>, Vec<&str>) {
+    let allowed = json.get("permissions").and_then(J::obj).unwrap_or(&[]);
+    let allowed = allowed
+        .iter()
+        .filter(|(_, v)| !matches!(v, J::Arr(xs) if xs.is_empty()));
+    let unchecked = match json.get("build").and_then(|b| b.get("allow_unchecked")) {
+        Some(J::Arr(xs)) => xs.iter().filter_map(J::str).collect(),
+        _ => Vec::new(),
+    };
+    (allowed.map(|(n, _)| n.as_str()).collect(), unchecked)
+}
+
+/// Notes in binx.lock whose each allowed name is, and gives it back.
+fn remember(root: &Path, json: &J, known: &Known) -> Owners {
+    let before = read_owners(root);
+    let (allowed, unchecked) = said_in(json);
+    let now = Owners {
+        permissions: known.owners(allowed.iter().copied(), &before.permissions),
+        unchecked: known.owners(unchecked.iter().copied(), &before.unchecked),
+    };
+    if now != before {
+        // (A folder that can't be written, as in a container: the build goes on.)
+        if let Ok(lock) = read_lock(root) {
+            let _ = write_lock_of(root, &lock, &now);
+        }
+    }
+    now
+}
+
+/// Before the packages change: whose each allowed name is today (a project of BinX 0.1.0
+/// hasn't noted it yet).
+fn remember_first(root: &Path) {
+    let _ = project_for(&root.join("main.bx"));
 }
 
 /// The project that `file` belongs to: the nearest folder above it with a
@@ -1663,6 +1854,13 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
     };
     let (manifest, chosen) = resolve(root, Mode::Locked)?;
     let names = labels(&manifest, &chosen, root)?;
+    let known = Known {
+        names: &names,
+        chosen: &chosen,
+        addresses: addresses(&manifest, &chosen, root),
+        root,
+    };
+    let owners = remember(root, &manifest.json, &known);
     let keys: Vec<&String> = chosen.keys().collect();
     let index = |dir: &Path, spec: &str| -> Result<usize, String> {
         let k = manifest.source(spec, dir, root)?.src.key();
@@ -1705,7 +1903,8 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                     for x in xs {
                         let said = x.str().ok_or_else(bad)?;
                         let listed = |n: &str| xs.iter().any(|x| x.str() == Some(n));
-                        allow_unchecked.push(meant(said, &names, &chosen, &listed).to_string());
+                        let it = known.meant(said, &owners.unchecked, &listed);
+                        allow_unchecked.extend(it.map(|k| names[k].clone()));
                     }
                 }
                 ("top", J::Bool(b)) => top = Some(*b),
@@ -1761,7 +1960,10 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                 kinds.push(k.to_string());
             }
             let listed = |n: &str| kv.iter().any(|(k, _)| k == n);
-            m.insert(meant(name, &names, &chosen, &listed).to_string(), kinds);
+            if let Some(k) = known.meant(name, &owners.permissions, &listed) {
+                let all: &mut Vec<String> = m.entry(names[k].clone()).or_default();
+                all.extend(kinds);
+            }
         }
         permissions = Some(m);
     }
@@ -1903,6 +2105,8 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         profile,
         top,
         permissions,
+        anothers: known.anothers(&owners.permissions),
+        unchecked_anothers: known.anothers(&owners.unchecked),
         sized_channels,
         critical,
     }))
@@ -2118,6 +2322,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
         }
     };
     let mut m = read_manifest(&root)?;
+    remember_first(&root);
     let key = spec.src.key();
     let direct = direct_keys(&m, &root)?;
     let held: HashMap<&str, &str> = direct
@@ -2210,8 +2415,9 @@ pub fn remove(args: &[String]) -> Result<(), String> {
     // What packages that are gone could use goes too: a later package with
     // the same name must ask again.
     let names = labels(&read_manifest(&root)?, &left, &root)?;
-    if only_of(&mut m, &names, &left) {
+    if tidy(&root, &mut m, &names, &left) {
         write_manifest(&root, &m)?;
+        remember_first(&root);
     }
     println!("removed `{alias}`");
     Ok(())
@@ -2228,6 +2434,7 @@ pub fn update(args: &[String]) -> Result<(), String> {
     let root = project_root()?;
     let only = args.first();
     let mut m = read_manifest(&root)?;
+    remember_first(&root);
     let old_lock = read_lock(&root)?;
     let mut ages = trust::Ages::load(&m.json)?;
     if let Some(o) = only {
@@ -2467,25 +2674,76 @@ fn meanings(kinds: &[&str]) -> String {
     }
 }
 
-/// Takes out of "permissions" what names no package of this program. Did anything go?
-fn only_of(
+/// Takes out of "permissions" what names no package of this program, and gives an allowed
+/// package the name it has now, when its old one is or could be another's. Did anything change?
+fn tidy(
+    root: &Path,
     m: &mut Manifest,
     names: &BTreeMap<String, String>,
     chosen: &BTreeMap<String, Chosen>,
 ) -> bool {
-    let J::Obj(kv) = &mut m.json else {
-        return false;
+    let known = Known {
+        names,
+        chosen,
+        addresses: addresses(m, chosen, root),
+        root,
     };
-    let Some((_, J::Obj(allowed))) = kv.iter_mut().find(|(k, _)| k == "permissions") else {
-        return false;
+    let mut owners = read_owners(root);
+    // What `said` should say: None when it's nobody's.
+    let now = |said: &str, whose: &BTreeMap<String, String>, all: &[String]| {
+        let listed = |n: &str| all.iter().any(|x| x == n);
+        let k = known.meant(said, whose, &listed)?;
+        let others = chosen.iter().filter(|(o, _)| *o != k);
+        let shared = others
+            .clone()
+            .any(|(o, c)| names[o] == said || c.manifest.name == said);
+        Some(match shared && !said.contains('/') {
+            true => names[k].clone(),
+            false => said.to_string(),
+        })
     };
-    let all: Vec<String> = allowed.iter().map(|(n, _)| n.clone()).collect();
-    let before = all.len();
-    allowed.retain(|(name, _)| {
-        let it = meant(name, names, chosen, &|n| all.iter().any(|x| x == n));
-        names.values().any(|n| n == it)
-    });
-    allowed.len() < before
+    let before = m.json.clone();
+    if let J::Obj(kv) = &mut m.json {
+        if let Some((_, J::Obj(allowed))) = kv.iter_mut().find(|(k, _)| k == "permissions") {
+            let all: Vec<String> = allowed.iter().map(|(n, _)| n.clone()).collect();
+            allowed.retain_mut(|(name, _)| {
+                let to = now(name, &owners.permissions, &all);
+                let stays = to.is_some();
+                *name = to.unwrap_or_default();
+                stays
+            });
+        }
+        let build = kv.iter_mut().find(|(k, _)| k == "build");
+        if let Some((_, J::Obj(build))) = build {
+            let list = build.iter_mut().find(|(k, _)| k == "allow_unchecked");
+            if let Some((_, J::Arr(xs))) = list {
+                let all: Vec<String> = xs
+                    .iter()
+                    .filter_map(|x| x.str().map(str::to_string))
+                    .collect();
+                for x in xs {
+                    if let Some(to) = x.str().and_then(|n| now(n, &owners.unchecked, &all)) {
+                        *x = J::Str(to);
+                    }
+                }
+            }
+        }
+    }
+    let changed = m.json != before;
+    if changed {
+        // A name that left is nobody's; one that came is the package's called so.
+        let (allowed, unchecked) = said_in(&m.json);
+        for (whose, said) in [
+            (&mut owners.permissions, allowed),
+            (&mut owners.unchecked, unchecked),
+        ] {
+            whose.retain(|n, _| said.contains(&n.as_str()));
+        }
+        if let Ok(lock) = read_lock(root) {
+            let _ = write_lock_of(root, &lock, &owners);
+        }
+    }
+    changed
 }
 
 /// Shows what packages want and writes it in binx.json's "permissions". In
@@ -2514,7 +2772,7 @@ fn grant(root: &Path, m: &mut Manifest, new: &Wants) -> Result<bool, String> {
     // (A name that no package has any more could be another one's later.)
     let (_, chosen) = resolve(root, Mode::Locked)?;
     let names = labels(m, &chosen, root)?;
-    only_of(m, &names, &chosen);
+    tidy(root, m, &names, &chosen);
     if let J::Obj(kv) = &mut m.json {
         if let Some((_, allowed)) = kv.iter_mut().find(|(k, _)| k == "permissions") {
             for (name, kinds) in new {
@@ -2528,6 +2786,15 @@ fn grant(root: &Path, m: &mut Manifest, new: &Wants) -> Result<bool, String> {
         }
     }
     write_manifest(root, m)?;
+    // These names are these packages' from now on, whoever had them before.
+    let all = addresses(m, &chosen, root);
+    let mut owners = read_owners(root);
+    for (name, _) in new {
+        if let Some((k, _)) = names.iter().find(|(_, n)| *n == name) {
+            owners.permissions.insert(name.clone(), all[k].clone());
+        }
+    }
+    write_lock_of(root, &read_lock(root)?, &owners)?;
     println!("allowed, in {MANIFEST}'s \"permissions\"");
     Ok(true)
 }

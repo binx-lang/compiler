@@ -1296,10 +1296,20 @@ static int64_t write_to(File *f, const BxStr *data) {
             if (b) f->buf = b, f->cap = BIG_WRITE; // else on with the small one
         }
         if ((size_t)data->len >= f->cap) {
-            if (write_all(f->fd, data->data, (size_t)data->len) < 0) {
-                set_errno("write to", f->path, errno);
+            size_t n = (size_t)data->len, done = write_some(f->fd, data->data, n);
+            if (done == n) return 1;
+            int why = errno;
+            // A disk that got full took a part. The rest waits in the buffer, as a small
+            // piece does: the next write, a flush or close writes it, or fails.
+            unsigned char *b = done ? realloc(f->buf, n - done > f->cap ? n - done : f->cap) : NULL;
+            if (!b) {
+                set_errno("write to", f->path, why);
                 return 0;
             }
+            f->buf = b;
+            if (n - done > f->cap) f->cap = n - done;
+            memcpy(b, data->data + done, n - done);
+            f->len = n - done;
             return 1;
         }
     }
@@ -2046,11 +2056,21 @@ BxStr *bx_fs_read_link(const BxStr *path) {
     return text_of(p, (unsigned char *)to, (size_t)n, "the name it leads to can't be a String");
 }
 
+char *bx_sandbox_getcwd(char *buf, size_t size); // sandbox.c
+
 BxStr *bx_fs_real_path(const BxStr *path) {
     clear_err();
     char p[1024], real[PATH_MAX];
     if (!cpath(path, p, sizeof p, "find")) return NULL;
-    if (!realpath(p, real)) {
+    // (macOS finds the folder we're in by reading it, which a sandbox may not allow: the
+    // start of a relative path is the one it noted.)
+    char whole[PATH_MAX];
+    const char *from = p;
+    if (p[0] != '/' && bx_sandbox_getcwd(whole, sizeof whole - strlen(p) - 1)) {
+        strcat(strcat(whole, "/"), p);
+        from = whole;
+    }
+    if (!realpath(from, real)) {
         set_errno("find", p, errno);
         return NULL;
     }

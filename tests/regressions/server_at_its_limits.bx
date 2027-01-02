@@ -26,20 +26,23 @@ fn serve(l: net.Listener) {
 fn talk(port: Int, parts: List[String], gap: Int) -> String {
   let began = time.now_ms()
   let c = net.connect_within("127.0.0.1", port, 2_000) catch e { return e.message }
-  var got = ""
+  var read: List[String] = []
   for p in parts {
     if not c.write(p) { break }
     if gap > 0 {
-      got = got + (c.read_within(gap) ?? "")
+      read.push(c.read_within(gap) ?? "")
     }
   }
   while true {
     match c.read_within(15_000) {
-      some(more) -> got = got + more
+      some(more) -> read.push(more)
       none -> break
     }
   }
   c.close()
+  // (Before the pieces are joined: 12 MB took longer than the server.)
+  let took = (time.now_ms() - began) / 1_000
+  let got = read.join("")
   var codes: List[String] = []
   let lines = got.replace("HTTP/1.1 ", "\r\nHTTP/1.1 ").split("\r\n")
   for line in lines {
@@ -47,7 +50,6 @@ fn talk(port: Int, parts: List[String], gap: Int) -> String {
   }
   let last = lines.last() ?? ""
   let body = last.len() > 40 ? "{last.len()} bytes" : last
-  let took = (time.now_ms() - began) / 1_000
   "{codes.join(" ")} | {body} | {took < 1 ? "at once" : took < 4 ? "in time" : "late"}"
 }
 

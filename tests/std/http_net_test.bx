@@ -197,6 +197,33 @@ fn test_a_server_that_doesnt_answer_an_upgrade() -> ! {
   l.close_listener()
 }
 
+// 100 and 103 may come first, in one piece or in several.
+fn test_an_upgrade_after_interim_answers() -> ! {
+  for pieces in [
+    ["HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\nHTTP/1.1 101 Switching Protocols\r\nUpgrade: echo\r\nConnection: Upgrade\r\n\r\nhello"],
+    ["HTTP/1.1 100 Continue\r\n\r\n", "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 101 Switch", "ing Protocols\r\nUpgrade: echo\r\nConnection: Upgrade\r\n\r\nhello"]
+  ] {
+    let l = net.listen(0) ?? panic("no port")
+    spawn piece_by_piece(l, pieces)
+    let up = http.request().timeout(5_000).upgrade("http://127.0.0.1:{l.port}/", "echo")
+    assert_eq(up.answer.code, 101)
+    assert_eq(up.rest.to_string_lossy(), "hello")
+    up.close()
+    l.close_listener()
+  }
+}
+
+private fn piece_by_piece(l: net.Listener, pieces: List[String]) {
+  let c = l.accept() ?? panic("nobody came")
+  let _ = c.read_within(5_000)
+  for p in pieces {
+    let _ = c.write(p)
+    time.sleep(30)
+  }
+  let _ = c.read_within(5_000)
+  c.close()
+}
+
 private fn through(proxy: String, url: String) -> String {
   env.set("HTTP_PROXY", proxy) catch _ {}
   env.set("HTTPS_PROXY", proxy) catch _ {}

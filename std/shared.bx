@@ -88,7 +88,7 @@ type Filled {
 // How long an entry stays, in milliseconds (0: no such end).
 type Life {
   ms: Int = 0    // from when it's written
-  idle: Int = 0  // from when it was last read
+  idle: Int = 0  // from when it was last read or written
   fresh: Int = 0 // after this it's still given, and `find` says that it's old
 }
 
@@ -257,7 +257,8 @@ type Table[K: Key, V] {
     write(self.inner, key, Found(value, was, false), length(life.ms), length(life.idle), length(life.fresh))
   }
 
-  // The same over an entry of version `was`, whose ends stay as they are.
+  // The same over an entry of version `was`, whose ends stay as they are. (Its idle time
+  // begins again, as with every write.)
   fn swap(self, key: K, value: V, was: Int) -> Int {
     was < 1 ? 0 : write(self.inner, key, Found(value, was, false), -1, 0, 0)
   }

@@ -598,6 +598,59 @@ fn commas(toks: &[Token], open: usize, k: usize) -> usize {
     n
 }
 
+/// Where the item number `nth` of the parenthesis at `open` ends: at its comma, or the `)`.
+fn item_end(toks: &[Token], open: usize, nth: usize) -> Option<usize> {
+    let (mut depth, mut n) = (0, 0);
+    for (k, t) in toks.iter().enumerate().skip(open + 1) {
+        if t.op("(") {
+            depth += 1;
+        } else if t.op(")") && depth == 0 {
+            return Some(k);
+        } else if t.op(")") {
+            depth -= 1;
+        } else if t.op(",") && depth == 0 {
+            if n == nth {
+                return Some(k);
+            }
+            n += 1;
+        }
+    }
+    None
+}
+
+/// The first `when` of the `case` at token `k` itself, past one inside it.
+fn first_when(toks: &[Token], k: usize) -> Option<usize> {
+    let mut inner = 0;
+    (k + 1..toks.len()).find(|&j| {
+        inner += i32::from(toks[j].is("case")) - i32::from(toks[j].is("end"));
+        inner == 0 && toks[j].is("when")
+    })
+}
+
+/// Is the `and` at token `k` the one of a `between low and`?
+fn of_between(toks: &[Token], k: usize) -> bool {
+    let mut inner = 0;
+    for t in toks[..k].iter().rev() {
+        if t.op(")") || t.is("end") {
+            inner += 1;
+        } else if t.op("(") || t.is("case") {
+            inner -= 1;
+            if inner < 0 {
+                return false;
+            }
+        } else if inner == 0 && t.is("between") {
+            return true;
+        } else if inner == 0
+            && ["and", "or", "where", "on", "having"]
+                .iter()
+                .any(|w| t.is(w))
+        {
+            return false;
+        }
+    }
+    false
+}
+
 /// Is the value at token `i` part of a calculation: `{budget} / 4`, `({a}) * 2`?
 fn beside_a_calculation(toks: &[Token], i: usize) -> bool {
     let (mut lo, mut hi) = (i, i);
@@ -696,7 +749,7 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
             }
             inner < 0
         });
-        let first = case.and_then(|k| Some((k, k + toks[k..].iter().position(|t| t.is("when"))?)));
+        let first = case.and_then(|k| Some((k, first_when(toks, k)?)));
         return first.is_some_and(|(k, when)| when > k + 1 && !column_before(when));
     }
     if before.is_some_and(|t| t.is("case")) {
@@ -706,14 +759,7 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     if before.is_some_and(|t| t.is("between")) || after.is_some_and(|t| t.is("between")) {
         return true;
     }
-    if before.is_some_and(|t| t.is("and"))
-        && lo >= 3
-        && toks[..lo - 1]
-            .iter()
-            .rev()
-            .take(12)
-            .any(|t| t.is("between"))
-    {
+    if before.is_some_and(|t| t.is("and")) && of_between(toks, lo - 1) {
         return true;
     }
     if before.is_some_and(|t| t.is("then") || t.is("else")) {
@@ -762,9 +808,7 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
             .map(|k| k + 2)
     };
     if let Some(other) = other {
-        let end = (other + 1..toks.len())
-            .find(|&k| closes(toks, other, k) || toks[k].op(",") && commas(toks, other, k) == nth);
-        return !end.is_some_and(column_before);
+        return !item_end(toks, other, nth).is_some_and(column_before);
     }
     match owner.name() {
         Some("max" | "min" | "sum" | "total" | "avg" | "abs" | "round") => true,
@@ -939,6 +983,12 @@ mod tests {
             "select 1 from t where price > {}",
             "select 1 from t where {} <= t.price",
             "select 1 from t where price * qty = {}",
+            "select 1 from t where (round(price, 2), qty) < ({}, 0)",
+            "select 1 from t where (qty, round(price, 2)) = (0, {})",
+            "select 1 from t where (coalesce(qty, 0), price * 1) = (0, {})",
+            "select 1 from t where price between round(coalesce(discount, 0) * 0.5 + 1 - 2 + 3, 2) and {}",
+            "select 1 from t where price between case when a and b then 1 else 2 end and {}",
+            "select case (case vip when 1 then price * 1 else 0 end) when {} then 1 end from t",
             "select 1 from t where {} = round(price, 2)",
             "select 1 from t where {} = price * qty",
             "select 1 from t where round(price, 2) in ({all})",

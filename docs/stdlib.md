@@ -1805,7 +1805,7 @@ A `Table[K, V]` has Int or String keys and any values. Give it to a `spawn` or s
 | `t.has(key) -> Bool` | Is it there? |
 | `t.put(key, value)` | Writes it, over the one that's there. |
 | `t.put_for(key, value, ms)` | The same, gone after `ms`. With 0 it's gone already, and so is the one that was there. |
-| `t.put_with(key, value, life)` | The same, with a `shared.Life(ms: 60_000, idle: 5_000)`: gone after a minute, or when nobody has read it for 5 seconds. |
+| `t.put_with(key, value, life)` | The same, with a `shared.Life(ms: 60_000, idle: 5_000)`: gone after a minute, or when nobody has read or written it for 5 seconds. |
 | `t.add(key, value) -> Bool` | Writes it only if there's none. Of several processes that try at once, one gets `true`. |
 | `t.update(key, change) -> V?` | Writes what `change(value)` gives, and gives it. `change` gets `none` when there's no value, and takes the entry out by giving `none`. No other process's change is lost: `change` may be asked again. The entry then has no end. |
 | `t.pull(key) -> V?` | Takes it out, and gives it. Only one process gets it. |
@@ -1868,7 +1868,7 @@ fn main() {
 | `t.look(key) -> Found[V]?` | As `find`, without counting as a read. |
 | `t.version_of(key) -> Int` | The version, `0` when there's no entry. It copies nothing. |
 | `t.write(key, value, life, was) -> Int` | Writes only over the version `was` (`0`: only if there's none; `-1`: over anything). Gives the new version, or `0` when it wrote nothing. |
-| `t.swap(key, value, was) -> Int` | The same over an entry of version `was`, which then ends when it would have ended. |
+| `t.swap(key, value, was) -> Int` | The same over an entry of version `was`, which then ends when it would have ended. An `idle` time begins again, as with every write. |
 | `t.touch(key, life) -> Bool` | Gives an entry other ends, from now on. The value and the version stay. |
 | `t.expires_in(key) -> Int?` | The milliseconds it has left: `-1` without an end, `none` when it isn't there. |
 | `t.take(key, was) -> V?` | Takes out the version `was`, and gives it. Unlike the other functions, it also finds an entry that has ended and isn't freed yet. |

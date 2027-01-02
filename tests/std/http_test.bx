@@ -413,6 +413,31 @@ fn test_rows_without_a_number_are_refused() -> ! {
   }
 }
 
+// A Map without names, a list sent in two ways, and empty fields past the limit: each was
+// accepted, and what didn't fit was dropped.
+fn test_forms_drop_nothing_in_silence() -> ! {
+  for sent in ["rates=5", "rates[]=5&rates[]=6", "rates=5&rates[gst]=5"] {
+    let got: ! = price(sent)
+    assert_eq(refused(got), {"rates": "needs a name for each: rates[...]"})
+  }
+  let got: ! = price("tags=a&tags[0]=b")
+  assert_eq(refused(got), {"tags": "needs a number for each: tags[0]"})
+  let fine: Priced = form("rates=&rates[gst]=5&tags=a&tags=b").validated()
+  assert_eq(fine, Priced({"gst": 5}, ["a", "b"]))
+
+  let many: ! = price("&x=".repeat(1_001))
+  assert_eq(match many { ok -> "accepted", err(e) -> e.message }, "a form can have at most 1000 fields")
+}
+
+type Priced {
+  rates: Map[String, Int] = {}
+  tags: List[String] = []
+}
+
+private fn price(body: String) -> ! {
+  let _priced: Priced = form(body).validated()
+}
+
 private fn sell(body: String) -> ! {
   let _sale: Sale = form(body).validated()
 }

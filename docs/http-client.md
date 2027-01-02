@@ -277,7 +277,7 @@ let balance = bank.get("/accounts/123/balance")?.or_fail()?
 
 ## Proxies
 
-The `HTTP_PROXY` and `HTTPS_PROXY` environment variables (or lowercase) send requests through a proxy, `https://` ones through a tunnel (`CONNECT`), so the proxy never sees what's inside. `NO_PROXY` lists hosts to reach directly: `NO_PROXY=localhost,.internal.example`, and networks: `10.0.0.0/8`. A proxy that asks who you are has it in its address, `HTTP_PROXY=http://user:password@proxy.example:3128`: BinX signs in with it, and no message shows it.
+The `HTTP_PROXY` and `HTTPS_PROXY` environment variables (or lowercase) send requests through a proxy, `https://` ones through a tunnel (`CONNECT`), so the proxy never sees what's inside. `NO_PROXY` lists hosts to reach directly: `NO_PROXY=localhost,.internal.example`, and networks: `10.0.0.0/8`. A proxy that asks who you are has it in its address, `HTTP_PROXY=http://user:password@proxy.example:3128`: BinX signs in with it, and no message shows it. The proxy's own address starts with `http://`: one with `https://` is refused, since BinX can't encrypt the way to the proxy itself yet, and your password for it would be readable there.
 
 ## Tracing follows every request
 

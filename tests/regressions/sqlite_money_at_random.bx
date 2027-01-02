@@ -1,0 +1,106 @@
+// native
+// Queries made at random (an idea of Gemini's): each with its Decimals as values, and with the
+// same numbers written in the SQL. Both must find the same rows. These are the ones of 250
+// that BinX 0.1.0 answered wrongly, without a word: SQLite puts every text after every number.
+import sqlite
+
+fn both(said: String, one: String!, other: String!) {
+  let a = one catch e { e.message }
+  let b = other catch e { e.message }
+  if a != b {
+    print("DIFFERENT {said}\n    values {a}   written {b}")
+  }
+}
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table t (id integer primary key, price numeric(12,2) not null, qty int not null, disc numeric(12,2), base real not null, data text not null)")
+  db.run('insert into t values (1, 10, 1, null, 10.0, \'{"p": 10}\'), (2, 10.05, 2, 0, 2.5, \'{"p": 10.05}\'), (3, 2.5, 4, 2.5, 7.0, \'{"p": 2.5}\'), (4, 0, 3, 7, 0.0, \'{"p": 0}\'), (5, -0.01, 1, null, -0.01, \'{"p": -0.01}\'), (6, 999999999999.99, 1, 5, 20.1, \'{"p": 999999999999.99}\'), (7, 7, 2, 10, 1.0, \'{"p": 7}\')')
+  let v0: Decimal = 10.00
+  let v1: Decimal = 10.05
+  let v2: Decimal = -0.01
+  let v3: Decimal = 0.00
+  let v4: Decimal = 999999999999.99
+  let v5: Decimal = 2.50
+  let v6: Decimal = 7.00
+  let v7: Decimal = 20.10
+  let v8: Decimal = 1.00
+  let v9: Decimal = 5.00
+
+  let a0: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where abs((select max(price) from t)) >= (select {v0}) order by id)")
+  let b0: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where abs((select max(price) from t)) >= (select 10.00) order by id)")
+  both('abs((select max(price) from t)) >= (select <10.00>)', a0, b0)
+
+  let a1: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where nullif((data ->> '$.p'), 7) <= (select {v5}) order by id)")
+  let b1: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where nullif((data ->> '$.p'), 7) <= (select 2.50) order by id)")
+  both('nullif((data ->> `$.p`), 7) <= (select <2.50>)', a1, b1)
+
+  let a2: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, ifnull(max(base, t.price), 0)) > (2, {v3}) order by id)")
+  let b2: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, ifnull(max(base, t.price), 0)) > (2, 0.00) order by id)")
+  both('(qty, ifnull(max(base, t.price), 0)) > (2, <0.00>)', a2, b2)
+
+  let a3: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, ifnull(base, 0)) > (2, {v8}) order by id)")
+  let b3: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, ifnull(base, 0)) > (2, 1.00) order by id)")
+  both('(qty, ifnull(base, 0)) > (2, <1.00>)', a3, b3)
+
+  let a4: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (coalesce(disc, base) - 5) > (select {v3}) order by id)")
+  let b4: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (coalesce(disc, base) - 5) > (select 0.00) order by id)")
+  both('(coalesce(disc, base) - 5) > (select <0.00>)', a4, b4)
+
+  let a5: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where max(-(price * qty), json_extract(data, '$.p')) > {v0} / 4 order by id)")
+  let b5: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where max(-(price * qty), json_extract(data, '$.p')) > 10.00 / 4 order by id)")
+  both('max(-(price * qty), json_extract(data, `$.p`)) > <10.00> / 4', a5, b5)
+
+  let a6: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, price * qty) > (2, {v6}) order by id)")
+  let b6: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, price * qty) > (2, 7.00) order by id)")
+  both('(qty, price * qty) > (2, <7.00>)', a6, b6)
+
+  let a7: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, case when qty > 2 then base else (data ->> '$.p') end) > (2, {v0}) order by id)")
+  let b7: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, case when qty > 2 then base else (data ->> '$.p') end) > (2, 10.00) order by id)")
+  both('(qty, case when qty > 2 then base else (data ->> `$.p`) end) > (2, <10.00>)', a7, b7)
+
+  let a8: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where id in (with c as (select id, (data ->> '$.p') as x from t) select id from c where x is not {v5}) order by id)")
+  let b8: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where id in (with c as (select id, (data ->> '$.p') as x from t) select id from c where x is not 2.50) order by id)")
+  both('id in (with c as (select id, (data ->> `$.p`) as x from t) select id from c where x is not <2.50>)', a8, b8)
+
+  let a9: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where nullif(json_extract(data, '$.p'), 7) <= (select {v2}) order by id)")
+  let b9: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where nullif(json_extract(data, '$.p'), 7) <= (select -0.01) order by id)")
+  both('nullif(json_extract(data, `$.p`), 7) <= (select <-0.01>)', a9, b9)
+
+  let a10: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where id in (select id from t group by id having sum((data ->> '$.p')) is not {v4}) order by id)")
+  let b10: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where id in (select id from t group by id having sum((data ->> '$.p')) is not 999999999999.99) order by id)")
+  both('id in (select id from t group by id having sum((data ->> `$.p`)) is not <999999999999.99>)', a10, b10)
+
+  let a11: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (data ->> '$.p') <= (select {v5}) order by id)")
+  let b11: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (data ->> '$.p') <= (select 2.50) order by id)")
+  both('(data ->> `$.p`) <= (select <2.50>)', a11, b11)
+
+  let a12: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, case qty when 1 then round(price * qty, 2) else round(price * qty, 2) end) > (2, {v0}) order by id)")
+  let b12: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, case qty when 1 then round(price * qty, 2) else round(price * qty, 2) end) > (2, 10.00) order by id)")
+  both('(qty, case qty when 1 then round(price * qty, 2) else round(price * qty, 2) end) > (2, <10.00>)', a12, b12)
+
+  let a13: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (json_extract(data, '$.p'), qty) = ({v1}, 2) order by id)")
+  let b13: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (json_extract(data, '$.p'), qty) = (10.05, 2) order by id)")
+  both('(json_extract(data, `$.p`), qty) = (<10.05>, 2)', a13, b13)
+
+  let a14: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, (select max(price) from t)) > (2, {v7}) order by id)")
+  let b14: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, (select max(price) from t)) > (2, 20.10) order by id)")
+  both('(qty, (select max(price) from t)) > (2, <20.10>)', a14, b14)
+
+  let a15: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where abs(price * qty) >= (select {v9}) order by id)")
+  let b15: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where abs(price * qty) >= (select 5.00) order by id)")
+  both('abs(price * qty) >= (select <5.00>)', a15, b15)
+
+  let a16: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, (select max(price) from t)) > (2, {v6}) order by id)")
+  let b16: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where (qty, (select max(price) from t)) > (2, 7.00) order by id)")
+  both('(qty, (select max(price) from t)) > (2, <7.00>)', a16, b16)
+
+  let a17: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where not (case when qty > 2 then price * qty else base end is not {v2}) and abs(price * qty) < {v6} order by id)")
+  let b17: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where not (case when qty > 2 then price * qty else base end is not -0.01) and abs(price * qty) < 7.00 order by id)")
+  both('not (case when qty > 2 then price * qty else base end is not <-0.01>) and abs(price * qty) < <7.00>', a17, b17)
+
+  let a18: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where price * qty <= (select {v9}) order by id)")
+  let b18: String! = db.one("select coalesce(group_concat(id), '') from (select id from t where price * qty <= (select 5.00) order by id)")
+  both('price * qty <= (select <5.00>)', a18, b18)
+  print("19 compared")
+}

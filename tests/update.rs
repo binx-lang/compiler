@@ -416,6 +416,26 @@ fn an_exchanged_or_stuck_download_is_not_installed() {
     fs::write(&sum, format!("{}  x\n", sha256(&file))).unwrap();
     assert_eq!(check("it never answers"), current);
 
+    // One that ends, and leaves a program behind that holds its output: asked for 60 seconds.
+    let left = f.dir.join("left");
+    fs::write(
+        &file,
+        format!("#!/bin/sh\nsleep 60 &\necho $! > '{}'\n", left.display()),
+    )
+    .unwrap();
+    fs::write(&sum, format!("{}  x\n", sha256(&file))).unwrap();
+    let began = std::time::Instant::now();
+    assert_eq!(check("it leaves a program behind"), current);
+    assert!(began.elapsed().as_secs() < 30, "{:?}", began.elapsed());
+    if !root() {
+        let pid = fs::read_to_string(&left).unwrap();
+        let there = Command::new("ps")
+            .args(["-p", pid.trim()])
+            .output()
+            .unwrap();
+        assert!(!text_of(&there).contains("sleep"), "it's still there");
+    }
+
     // An old version under a new one's name.
     fs::write(&file, "#!/bin/sh\necho \"binx 0.0.1 (edition 2027)\"\n").unwrap();
     fs::write(&sum, format!("{}  x\n", sha256(&file))).unwrap();
@@ -588,4 +608,8 @@ fn self_update_without_the_right_to_write() {
     }
     mode(0o755);
     let _ = fs::remove_dir_all(&f.dir);
+}
+
+fn text_of(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
 }

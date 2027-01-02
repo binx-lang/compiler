@@ -219,7 +219,7 @@ type Url {
       return ""
     }
     let host = if self.host.contains(":") { "[{self.host}]" } else { self.host }
-    let port = if self.port == usual_port(self.scheme) { "" } else { ":{self.port}" }
+    let port = if self.port == 0 or self.port == usual_port(self.scheme) { "" } else { ":{self.port}" }
     "{self.scheme}://{host}{port}"
   }
 

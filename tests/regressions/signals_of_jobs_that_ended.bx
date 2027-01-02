@@ -1,0 +1,22 @@
+// native
+// Each job that listened for a stop and ended kept a place, a process and two files: after 32
+// of them, no web server could start any more.
+import os
+import process
+import time
+
+fn job() {
+  let stop = os.signals()
+  let _ = stop.receive_within(1)
+}
+
+fn main() {
+  let mine = os.signals()
+  for _ in 0..100 {
+    process.wait(spawn job())
+    time.sleep(2)
+  }
+  time.sleep(50)
+  print("{process.stats().processes < 20} {os.usage().open_files < 60}")
+  print(mine.receive_within(0).value() ?? "nothing came")
+}

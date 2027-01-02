@@ -44,7 +44,9 @@ static void stretch(void) { usleep(3000); }
 enum { MAX_LISTENERS = 32 };
 
 // Bit masks: which signals a listener wants.
-enum { SIG_HUP = 1, SIG_INT = 2, SIG_TERM = 4 };
+// LOOKS: one of os.signals(), whose process may have ended and left it behind.
+enum { SIG_HUP = 1, SIG_INT = 2, SIG_TERM = 4, LOOKS = 8 };
+enum { MANY = 8, LOOK = 255 }; // from so many on, each new one asks those to look
 
 static int sig_bit(int signo) {
     return signo == SIGHUP ? SIG_HUP : signo == SIGINT ? SIG_INT : signo == SIGTERM ? SIG_TERM : 0;
@@ -156,6 +158,11 @@ int64_t bx_os_sig_listen(int64_t mask) {
     pthread_mutex_lock(&sig_lock);
     int n = atomic_load(&listeners), at = 0;
     while (at < n && bx_fd_of(atomic_load(&listener[at].reader)) >= 0) at++;
+    if (n >= MANY) {
+        for (int i = 0; i < n; i++)
+            if ((atomic_load(&listener[i].mask) & LOOKS) && bx_fd_of(atomic_load(&listener[i].reader)) >= 0)
+                tell(atomic_load(&listener[i].fd), LOOK);
+    }
     if (at == MAX_LISTENERS) {
         pthread_mutex_unlock(&sig_lock);
         close(p[0]);

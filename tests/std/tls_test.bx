@@ -98,8 +98,16 @@ fn test_a_connection_that_is_closed_already() -> ! {
     c.close()
     c
   }
+  let open = fn() -> net.Conn! {
+    net.connect("127.0.0.1", tcp.port)
+  }
   let until = time.now_ms() + 1_000
   assert_eq(why(tls.upgrade_with(gone(), "localhost", CA)), "the connection is closed")
+  // (The name was read up to the zero byte, and the certificate of another one accepted.)
+  for host in ["localhost\0.example.com", "a".repeat(256)] {
+    assert(why(tls.upgrade_with(open(), host, CA)).starts_with("the host "))
+  }
+  assert_eq(why(tls.upgrade_with(open(), "localhost", "{CA}\0.pem")), "the path of the certificate authorities can't have a zero byte in it")
   assert_eq(why(tls.upgrade_using(gone(), "localhost", tls.Client(CA, "", "", []), until)), "the connection is closed")
   assert(why(tls.upgrade_using(gone(), "localhost", tls.Client("{fs.temp_dir()}/none.pem", "", "", []), until)) != "ok")
   let l = tls.listen(0, CERT, KEY)

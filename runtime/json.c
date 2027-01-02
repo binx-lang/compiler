@@ -649,6 +649,7 @@ static int decode(Rd *r, const int64_t *d, int64_t *out) {
                 } else {
                     Rd kr = {(const unsigned char *)key.p, (const unsigned char *)key.p + key.len, 0, {0, 0}, 0};
                     if (!read_int(&kr, &k) || kr.p != kr.end) break; // "12" for an Int key
+                    if (!k && key.p[0] == '-') break;                // ("-0" would take the place of "0")
                 }
                 int64_t v;
                 int got = decode(r, vd, &v);

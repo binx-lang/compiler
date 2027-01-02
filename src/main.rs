@@ -682,6 +682,10 @@ struct Loaded {
     no_c: bool,
     /// binx.json's `"permissions"`: what each package may reach.
     allowed: Option<HashMap<String, Vec<String>>>,
+    /// Names there that were given to another package: name -> that one's address.
+    anothers: HashMap<String, String>,
+    /// The same of `"allow_unchecked"`.
+    unchecked_anothers: HashMap<String, String>,
     /// binx.json's `"processes": {"channels": "sized"}`.
     sized_channels: bool,
     /// What stops it from being a critical program, when binx.json asks for
@@ -732,7 +736,12 @@ fn enforce_rules(l: &Loaded) {
                     .collect::<Vec<_>>()
                     .join(", ")
             });
-            let help = if allowed.contains_key(owner) {
+            let help = if let Some(first) = l.anothers.get(owner) {
+                format!(
+                    "the {owner} in binx.json's \"permissions\" is another package, {first}: run `binx allow {owner}` if this one should reach {} too",
+                    permissions::meaning(u.kind)
+                )
+            } else if allowed.contains_key(owner) {
                 format!(
                     "if {owner} should reach {}, run `binx allow {owner}`, or add it in binx.json: \"permissions\": {{\"{owner}\": [{}{}\"{}\"]}}",
                     permissions::meaning(u.kind),
@@ -1161,6 +1170,12 @@ fn settings_lines(l: &Loaded, strict: bool, profile: Option<&str>, ship: bool) -
     }
     for (span, pkg) in &l.ignored {
         let (file, line) = l.sm.file_line(span.start);
+        if let Some(first) = l.unchecked_anothers.get(pkg) {
+            lines.push(format!(
+                "  @unchecked in package `{pkg}` ignored ({file}:{line}): the {pkg} in binx.json's \"allow_unchecked\" is another package, {first}; to allow this one too, add its address there (`binx install` shows it)"
+            ));
+            continue;
+        }
         lines.push(format!(
             "  @unchecked in package `{pkg}` ignored ({file}:{line}): to allow it, add \"build\": {{\"allow_unchecked\": [\"{pkg}\"]}} to binx.json"
         ));
@@ -2243,6 +2258,14 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
         no_c: project.as_ref().is_some_and(|p| p.c.forbidden),
         natives,
         allowed: project.as_ref().and_then(|p| p.permissions.clone()),
+        unchecked_anothers: project
+            .as_ref()
+            .map(|p| p.unchecked_anothers.clone())
+            .unwrap_or_default(),
+        anothers: project
+            .as_ref()
+            .map(|p| p.anothers.clone())
+            .unwrap_or_default(),
         sized_channels: project.as_ref().is_some_and(|p| p.sized_channels),
         sandbox: project.as_ref().and_then(|p| p.sandbox.clone()),
         hosts: project.as_ref().and_then(|p| p.hosts.clone()),

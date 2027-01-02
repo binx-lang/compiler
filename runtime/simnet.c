@@ -910,8 +910,10 @@ static void node_crash(int64_t id, int64_t restart_in) {
 // Node `id` starts: its start function, in a new process on it.
 static void node_start(int64_t id) {
     SimNode *n = &nodes[id];
-    n->alive = 1;
     n->restart_at = 0;
+    // (Named, and not booted yet: sim.node is starting it just now.)
+    if (!n->fn) return;
+    n->alive = 1;
     bx_retain(n->start);
     bx_retain(n->ready);
     bx_sim_node_spawn(n->fn, n->start, n->ready, id);

@@ -502,7 +502,7 @@ static int64_t not_my_turn(Obj *o, int64_t tx, const char *sql) {
 */
 static int64_t yields(Obj *o, const char *sql) {
     if (!o->again || (o->again != ANYBODY && o->again != bx_proc_now_serial() + 1) || !first_word(sql, "begin")) return 0;
-    if (now_ms() < o->again_from) return WAIT | AFTER_YOU | SQLITE_BUSY;
+    if (bx_time_now_ms() < o->again_from) return WAIT | AFTER_YOU | SQLITE_BUSY;
     o->again = 0;
     return 0;
 }
@@ -526,7 +526,7 @@ static void settle(Obj *o, const char *sql) {
         if (!sql || !(first_word(sql, "commit") || first_word(sql, "end") || first_word(sql, "release"))) o->undone = o->tx;
         o->tx = 0;
         o->again = o->refused & 2 ? ANYBODY : o->refused ? (uint64_t)o->inside : 0;
-        o->again_from = now_ms() + 4;
+        o->again_from = bx_time_now_ms() + 4; // (a seed's clock too: the same seed, the same turns)
     }
     o->inside = open ? bx_proc_now_serial() + 1 : 0;
     atomic_fetch_add(&transactions, open ? 1 : -1);

@@ -551,6 +551,20 @@ impl<'a> Parser<'a> {
         if !self.eat("distinct") {
             self.eat("all");
         }
+        if self.dialect == Dialect::MySql
+            && self.is_any(&[
+                "sql_calc_found_rows",
+                "sql_no_cache",
+                "sql_cache",
+                "sql_small_result",
+                "sql_big_result",
+                "sql_buffer_result",
+                "high_priority",
+                "distinctrow",
+            ])
+        {
+            return None; // its own words, in any order: left alone
+        }
         // The tables first: the list before them uses their columns.
         let list = self.at;
         let end = self.clause(&["from"]);
@@ -1159,7 +1173,7 @@ impl<'a> Parser<'a> {
                 _ => "give a value of the column's type",
             };
             self.wrong(t.start, t.end, msg, help.into());
-        } else if stored && maybe && !c.null {
+        } else if stored && maybe && !(c.null || (c.numbered && !pg)) {
             // (dbcheck.rs names a case, for an enum.)
             let other = match holds {
                 Holds::Int => "0",
@@ -1279,6 +1293,19 @@ impl<'a> Parser<'a> {
                 self.expr()?;
                 self.need("as")?;
                 self.type_name()?;
+                self.need_op(")")?;
+                return Some(Seen::Other);
+            }
+            // `convert(age, char)`, `convert(name using utf8mb4)`: a type, or letters' name.
+            "convert" if paren && self.dialect == Dialect::MySql => {
+                self.at += 2;
+                self.expr()?;
+                if self.eat("using") {
+                    self.name_after_dot()?;
+                } else {
+                    self.need_op(",")?;
+                    self.type_name()?;
+                }
                 self.need_op(")")?;
                 return Some(Seen::Other);
             }
@@ -1678,13 +1705,18 @@ impl<'a> Parser<'a> {
         let Some(c) = col else { return };
         match seen {
             Seen::Hole(h) => self.goes(*h, name, c, true),
-            // (SQLite and MySQL number a key that's given NULL.)
-            Seen::Null if !c.optional() => self.wrong(
-                start,
-                end,
-                format!("`{name}` can't be empty (NULL)"),
-                "give it a value".into(),
-            ),
+            // (SQLite and MySQL number a key that's given NULL. A default isn't for it; outside
+            // SQLite a trigger may still fill it.)
+            Seen::Null
+                if !c.optional() || (self.dialect == Dialect::Sqlite && !c.null && !c.numbered) =>
+            {
+                self.wrong(
+                    start,
+                    end,
+                    format!("`{name}` can't be empty (NULL)"),
+                    "give it a value".into(),
+                )
+            }
             _ => {}
         }
     }
@@ -1828,6 +1860,7 @@ fn filled(rel: &mut Rel, gives: Gives, names: Option<Vec<String>>) {
             holds: g.holds.unwrap_or(Holds::Other),
             null: g.null.unwrap_or(true),
             made: true,
+            numbered: false,
             computed: false,
         })
         .collect();
@@ -1875,6 +1908,17 @@ mod tests {
     fn run(sql: &str, dialect: Dialect, holes: &[HoleType]) -> Option<Result<Gives, Problem>> {
         let text = sql.replace("{}", &HOLE.to_string());
         check(&text, dialect, &shop(dialect), holes)
+    }
+
+    /// Is this query fine with a schema of its own?
+    fn check_in(schema: &[&str], sql: &str, dialect: Dialect, holes: &[HoleType]) -> bool {
+        let files: Vec<(String, String)> = schema
+            .iter()
+            .map(|t| ("m/1.sql".to_string(), t.to_string()))
+            .collect();
+        let text = sql.replace("{}", &HOLE.to_string());
+        let s = Schema::from_files(&files, "m");
+        check(&text, dialect, &s, holes).expect("read").is_ok()
     }
 
     const TEXT: HoleType = Some((Holds::Text, false));
@@ -1960,6 +2004,15 @@ mod tests {
                 "select left(name, 1), replace(name, 'a', 'b'), coalesce(city, name) from users natural join orders cross join audit",
             ],
         );
+        for q in [
+            "select convert(age, char) as b from users",
+            "select convert(age, decimal(8, 2)), convert(name using utf8mb4) from users",
+        ] {
+            fine(Dialect::MySql, &[q]);
+        }
+        // Words of MySQL's own after `select`: left alone.
+        let odd = "select sql_calc_found_rows nmae from users";
+        assert!(run(odd, Dialect::MySql, &[]).is_none());
         fine(
             Dialect::MySql,
             &[
@@ -2130,6 +2183,24 @@ mod tests {
                 wrong(sql, Dialect::Postgres, &[Some((hole, true))])
                     .contains(&format!("`{{value ?? {other}}}`")),
                 "{other}"
+            );
+        }
+        // SQLite and MySQL number a key that's given nothing; nothing else is filled so.
+        for (d, id, written) in [
+            (Dialect::Sqlite, true, false),
+            (Dialect::MySql, true, true),
+            (pg, false, true),
+        ] {
+            let sql = [
+                "create table items (id integer primary key auto_increment, n int not null default 0)",
+            ];
+            let fine = |q: &str| check_in(&sql, q, d, &[Some((Int, true))]);
+            assert_eq!(fine("insert into items (id) values ({})"), id, "{d:?}");
+            assert!(!fine("update items set n = {}"), "{d:?}");
+            assert_eq!(
+                fine("insert into items (n) values (null)"),
+                written,
+                "{d:?}"
             );
         }
         assert!(run("update users set city = {}", pg, &[MAYBE])

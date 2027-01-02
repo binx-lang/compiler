@@ -170,7 +170,7 @@ therefore never changes which one an existing call reaches.
 - A `var fn` with a result type gives its answer as well. The call must be what
   its statement evaluates first: the value of a `let`, an assignment, a
   `return` or a statement of its own, what an `if` or a `match` looks at, or a
-  `for`'s list, also as the left side of `??`, `catch` or an operator there.
+  `for`'s list, also as the left side of `??` or `catch` there.
   It's evaluated once, then the changed value is stored in `x`, then the rest
   of the statement is evaluated. Elsewhere (an argument, the right side of an
   operator, a `while` condition, `spawn`) it's an error. When the call fails,

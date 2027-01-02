@@ -302,12 +302,13 @@ BxStr *bx_url_flat(const BxStr *pairs, const BxStr *shape) {
     if (pairs->len > FLAT_BYTES || shape->len > FLAT_BYTES) return NULL;
     Sent sent[FLAT_PAIRS];
     char read[FLAT_BYTES];
-    int64_t used = 0, count = 0;
+    int64_t used = 0, count = 0, fields = 0;
     const char *at = pairs->data, *end = at + pairs->len;
     for (const char *stop; at < end; at = stop + 1) {
         stop = until(at, end, '&');
         if (stop == at) continue;
-        if (count == FLAT_PAIRS) return NULL;
+        // (Empty ones too: the limit on how many counts every one.)
+        if (fields++ == FLAT_PAIRS) return NULL;
         const char *eq = until(at, stop, '='), *from = eq < stop ? eq + 1 : stop;
         Sent *s = &sent[count];
         s->name = read + used;
