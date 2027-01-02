@@ -100,6 +100,8 @@ fn usage() -> Usage {
 }
 
 extern fn bx_os_sig_listen(mask: Int) -> Int
+extern fn bx_time_sleep_register(ms: Int)
+extern fn bx_time_sleep_done()
 extern fn bx_os_sig_next(fd: Int) -> Int
 extern fn bx_os_sig_unheard(fd: Int, signal: Int)
 extern fn bx_chan_alone(ch: Channel[String]) -> Bool
@@ -128,7 +130,17 @@ fn signals() -> Channel[String] {
 // The same, for some of the signals: 1 HUP, 2 INT, 4 TERM (added together).
 fn listen_signals(mask: Int) -> Channel[String] {
   let ch: Channel[String] = channel()
-  let fd = bx_os_sig_listen(mask | 8)
+  var fd = bx_os_sig_listen(mask | 8)
+
+  // All places taken: the ones whose process has ended were just asked to leave.
+  var tries = 0
+  while fd < 0 and tries < 20 {
+    bx_time_sleep_register(10)
+    bx_park()
+    bx_time_sleep_done()
+    fd = bx_os_sig_listen(mask | 8)
+    tries += 1
+  }
   if fd < 0 {
     panic("os.signals(): too many listeners (at most 32)")
   }

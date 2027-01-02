@@ -904,6 +904,8 @@ impl<'a> Parser<'a> {
             let (line, col) = (self.line, self.col);
             let word = match &self.tok {
                 Tok::Ident(s) => s.clone(),
+                // `.shop.Money total = 1;`: a type by its whole name.
+                Tok::Sym('.') => String::new(),
                 _ => return Err(self.error(format!("expected a field, found {}", self.describe()))),
             };
             match word.as_str() {
@@ -1953,7 +1955,12 @@ fn local_name(file: &File, full: &str) -> String {
             .unwrap_or(full)
     };
     let name = rest.split('.').collect::<String>();
-    if BUILT_IN_TYPES.contains(&name.as_str()) {
+    // (`Invalid` only where the code written here uses BinX's: it has always been free.)
+    let fails = || {
+        let required = |m: &Message| m.fields.iter().any(|f| f.label == Label::Required);
+        !file.services.is_empty() || file.messages.iter().any(required)
+    };
+    if BUILT_IN_TYPES.contains(&name.as_str()) || (name == "Invalid" && fails()) {
         format!("{name}_")
     } else {
         field_ident(&name)
@@ -2367,6 +2374,21 @@ impl Gen<'_> {
             &format!("fn decode_{snake_name}(data: Bytes) -> {name}! {{"),
         );
         self.line(1, &format!("var m = {name}()"));
+        self.line(1, "var unknown: List[Byte] = []");
+        // A message field may come in several parts, which are one message together. Read
+        // once, at the end: reading again for each part would take a stranger's message of
+        // many parts the square of their number.
+        let in_parts: Vec<(String, String)> = m
+            .fields
+            .iter()
+            .filter(|f| f.oneof.is_none() && f.label != Label::Repeated)
+            .filter(|f| matches!(f.kind, Kind::Message(_)))
+            .map(|f| (field_ident(&f.name), self.read_value(&f.kind, "f")))
+            .collect();
+        for (field, _) in &in_parts {
+            self.line(1, &format!("var first_{field}: Bytes? = none"));
+            self.line(1, &format!("var all_{field}: List[Byte] = []"));
+        }
         self.line(1, "for f in protobuf.fields(data) {");
         self.line(2, "match f.number {");
         for f in &m.fields {
@@ -2375,10 +2397,27 @@ impl Gen<'_> {
             self.line(3, "}");
         }
         self.line(3, "_ -> {");
-        self.line(4, "m.unknown_fields = m.unknown_fields + f.raw()");
+        self.line(4, "unknown.append(f.raw())");
         self.line(3, "}");
         self.line(2, "}");
         self.line(1, "}");
+        self.line(1, "m.unknown_fields = unknown.to_bytes()");
+        for (field, read) in &in_parts {
+            let of = |bytes: &str| read.replace("f.bytes()", bytes);
+            self.line(1, &format!("match first_{field} {{"));
+            self.line(2, "some(first) -> {");
+            self.line(3, &format!("if all_{field}.len() == 0 {{"));
+            self.line(4, &format!("m.{field} = {}", of("first")));
+            self.line(3, "} else {");
+            self.line(
+                4,
+                &format!("m.{field} = {}", of(&format!("all_{field}.to_bytes()"))),
+            );
+            self.line(3, "}");
+            self.line(2, "}");
+            self.line(2, "none -> {}");
+            self.line(1, "}");
+        }
         for f in m.fields.iter().filter(|f| f.label == Label::Required) {
             self.line(1, &format!("match m.{} {{", field_ident(&f.name)));
             self.line(2, "some(_) -> {}");
@@ -2580,11 +2619,38 @@ impl Gen<'_> {
         }
     }
 
+    /// `target = value`, in an arm of `decode_...`. A closed enum (proto2) that doesn't
+    /// list the number read stays as it is, and the number is an unknown field.
+    fn set_listed(
+        &mut self,
+        kind: &Kind,
+        read: &str,
+        target: &str,
+        value: impl Fn(&str) -> String,
+    ) {
+        let unlisted = match kind {
+            Kind::Enum(e) if self.enum_of(e).closed => unlisted_case(self.enum_of(e)),
+            _ => {
+                self.line(5, &format!("{target} = {}", value(read)));
+                return;
+            }
+        };
+        self.line(5, &format!("let x = {read}"));
+        self.line(5, "match x {");
+        self.line(6, &format!("{unlisted}(_) -> {{"));
+        self.line(7, "unknown.append(f.raw())");
+        self.line(6, "}");
+        self.line(6, "_ -> {");
+        self.line(7, &format!("{target} = {}", value("x")));
+        self.line(6, "}");
+        self.line(5, "}");
+    }
+
     /// One arm of `decode_...`: reads field `f` into `m`.
     fn decode_field(&mut self, msg: &Message, f: &Field, name: &str) {
         let me = format!("m.{}", field_ident(&f.name));
         let wire = wire_of(&f.kind, f.group);
-        let unknown = "m.unknown_fields = m.unknown_fields + f.raw()";
+        let unknown = "unknown.append(f.raw())";
         match (&f.kind, f.label) {
             (Kind::Map(k, v), _) => {
                 self.line(4, "if f.wire == protobuf.LENGTH {");
@@ -2651,32 +2717,22 @@ impl Gen<'_> {
                     let case = format!("{name}{}{}", camel(o), camel(&f.name));
                     let target = format!("m.{}", field_ident(o));
                     // The last field of a oneof read is the one set.
-                    self.line(5, &format!("{target} = {case}({r})"));
+                    self.set_listed(kind, &r, &target, |x| format!("{case}({x})"));
                 } else if let Kind::Message(_) = kind {
-                    self.line(5, &format!("match {me} {{"));
-                    let again = r.replace("f.bytes()", "prev.encode() + f.bytes()");
-                    self.line(6, "some(prev) -> {");
-                    self.line(7, &format!("{me} = {again}"));
+                    let field = field_ident(&f.name);
+                    self.line(5, &format!("match first_{field} {{"));
+                    self.line(6, "some(first) -> {");
+                    self.line(7, &format!("if all_{field}.len() == 0 {{"));
+                    self.line(8, &format!("all_{field}.append(first)"));
+                    self.line(7, "}");
+                    self.line(7, &format!("all_{field}.append(f.bytes())"));
                     self.line(6, "}");
                     self.line(6, "none -> {");
-                    self.line(7, &format!("{me} = {r}"));
-                    self.line(6, "}");
-                    self.line(5, "}");
-                } else if matches!(kind, Kind::Enum(e) if self.enum_of(e).closed) {
-                    // A closed enum (proto2): a number it doesn't list is an unknown field.
-                    let Kind::Enum(e) = kind else { unreachable!() };
-                    let unlisted = unlisted_case(self.enum_of(e));
-                    self.line(5, &format!("let x = {r}"));
-                    self.line(5, "match x {");
-                    self.line(6, &format!("{unlisted}(_) -> {{"));
-                    self.line(7, unknown);
-                    self.line(6, "}");
-                    self.line(6, "_ -> {");
-                    self.line(7, &format!("{me} = x"));
+                    self.line(7, &format!("first_{field} = f.bytes()"));
                     self.line(6, "}");
                     self.line(5, "}");
                 } else {
-                    self.line(5, &format!("{me} = {r}"));
+                    self.set_listed(kind, &r, &me, str::to_string);
                 }
                 self.line(4, "} else {");
                 self.line(5, unknown);
@@ -3065,6 +3121,27 @@ fn field_descriptor(
     out
 }
 
+/// C's `%.{digits}g`, which protoc writes numbers with: `1e+22`, `0.0001`, `1e-05`.
+fn shortest(v: f64, digits: usize) -> String {
+    let text = format!("{v:.*e}", digits - 1);
+    let (number, exponent) = text.split_once('e').expect("an exponent");
+    let exponent: i32 = exponent.parse().expect("a number");
+    let without_zeros = |t: &str| match t.contains('.') {
+        true => t.trim_end_matches('0').trim_end_matches('.').to_string(),
+        false => t.to_string(),
+    };
+    if exponent < -4 || exponent >= digits as i32 {
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!(
+            "{}e{sign}{:02}",
+            without_zeros(number),
+            exponent.unsigned_abs()
+        );
+    }
+    let places = (digits as i32 - 1 - exponent) as usize;
+    without_zeros(&format!("{v:.places$}"))
+}
+
 /// A proto2 default as protoc stores it: numbers in decimal, floats
 /// as `inf`, `-inf` and `nan` or their shortest form, strings as their
 /// text, bytes C-escaped, enums by value name.
@@ -3102,8 +3179,21 @@ fn default_text(_file: &File, f: &Field) -> Option<String> {
                 "nan".into()
             } else {
                 match t.parse::<f64>() {
-                    Ok(v) if f.kind == Kind::Scalar(Scalar::Float) => format!("{}", v as f32),
-                    Ok(v) => format!("{v}"),
+                    Ok(v) if f.kind == Kind::Scalar(Scalar::Float) => {
+                        let short = shortest(f64::from(v as f32), 6);
+                        match short.parse::<f32>() {
+                            // (C reads none of the tiniest without a complaint, so protoc writes those in full.)
+                            Ok(same) if same == v as f32 && !(v as f32).is_subnormal() => short,
+                            _ => shortest(f64::from(v as f32), 9),
+                        }
+                    }
+                    Ok(v) => {
+                        let short = shortest(v, 15);
+                        match short.parse::<f64>() {
+                            Ok(same) if same == v => short,
+                            _ => shortest(v, 17),
+                        }
+                    }
                     Err(_) => t.to_string(),
                 }
             }

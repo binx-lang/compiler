@@ -379,7 +379,7 @@ fn set_file(set: &[u8]) -> Vec<u8> {
 
 #[test]
 fn descriptors_match_protoc_byte_for_byte() {
-    let cases: [(&str, &[&str], &str, &str); 9] = [
+    let cases: [(&str, &[&str], &str, &str); 10] = [
         (".", &["shop.proto"], "shop_pb.bx", "shop.desc"),
         (".", &["all.proto"], "all_pb.bx", "all.desc"),
         (".", &["old.proto"], "old_pb.bx", "old.desc"),
@@ -403,6 +403,12 @@ fn descriptors_match_protoc_byte_for_byte() {
             &["desc/old_options.proto"],
             "old_options_pb.bx",
             "desc/old_options.desc",
+        ),
+        (
+            "desc",
+            &["desc/defaults.proto"],
+            "defaults_pb.bx",
+            "desc/defaults.desc",
         ),
     ];
     for (include, files, module, desc) in cases {
@@ -612,6 +618,127 @@ fn run_app(d: &Path, app: &str) -> String {
         .unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     String::from_utf8_lossy(&r.stdout).into_owned()
+}
+
+/// Each unknown field copied all those before it, and each part of a message field read
+/// the whole message again: 800 KB took 5 seconds, 4 MB would take minutes.
+#[test]
+fn many_small_fields_take_time_only_by_their_number() {
+    let (ok, said, d) = protoc(&[(
+        "big.proto",
+        "syntax = \"proto3\"; message Inner { repeated int32 n = 1; } message Small { int32 id = 1; Inner inner = 2; repeated int32 list = 3; }",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        r#"import big_pb
+import time
+
+fn many(field: Bytes) -> Bytes {
+  let list: List[Byte] = []
+  var all = list
+  for _ in 0..1_000_000 {
+    all.append(field)
+  }
+  all.to_bytes()
+}
+
+fn main() -> ! {
+  // A field that Small doesn't have, one it knows in another shape, and its message in parts.
+  let begin = time.now_ms()
+  let a = big_pb.decode_small(many("\u{38}\u{1}".to_bytes()))
+  let b = big_pb.decode_small(many("\u{10}\u{1}".to_bytes()))
+  let c = big_pb.decode_small(many("\u{12}\u{2}\u{8}\u{5}".to_bytes()))
+  let inner = c.inner ?? big_pb.Inner()
+  print("{a.unknown_fields.len()} {b.unknown_fields.len()} {inner.n.len()}")
+  print("{a.encode().len()} {c.encode().len()}")
+  let took = time.now_ms() - begin
+  print(took < 20_000 ? "in time" : "{took} ms")
+}
+"#,
+    );
+    assert_eq!(said, "2000000 2000000 1000000\n2000000 1000008\nin time\n");
+}
+
+/// As Google's protoc: a number that a proto2 enum doesn't list is an unknown field, also
+/// in a `oneof`, where it used to throw away what was set, or be lost itself.
+#[test]
+fn a_oneof_keeps_what_was_set_beside_an_unlisted_number() {
+    let (ok, said, d) = protoc(&[(
+        "pay.proto",
+        "syntax = \"proto2\"; enum Kind { CASH = 1; CARD = 2; } message Pay { oneof how { Kind kind = 1; string coupon = 2; } }",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        r#"import pay_pb
+
+fn show(data: String) -> ! {
+  let p = pay_pb.decode_pay(data.to_bytes())
+  match p.how {
+    some(PayHowKind(k)) -> print("kind {k.number()}, kept {p.unknown_fields.hex()}, sent on {p.encode().hex()}")
+    some(PayHowCoupon(c)) -> print("coupon {c}, kept {p.unknown_fields.hex()}, sent on {p.encode().hex()}")
+    _ -> print("nothing, kept {p.unknown_fields.hex()}")
+  }
+}
+
+fn main() -> ! {
+  show("\u{12}\u{2}AB\u{8}\u{9}")?
+  show("\u{8}\u{9}\u{12}\u{2}AB")?
+  show("\u{12}\u{2}AB\u{8}\u{2}")?
+  show("\u{8}\u{9}")?
+}
+"#,
+    );
+    assert_eq!(
+        said,
+        "coupon AB, kept 0809, sent on 120241420809\ncoupon AB, kept 0809, sent on 120241420809\n\
+         kind 2, kept , sent on 0802\nnothing, kept 0809\n"
+    );
+}
+
+/// `.shop.Money`, with the dot that says it's the whole name, as tools write it.
+#[test]
+fn a_type_can_begin_with_a_dot() {
+    let (ok, said, _) = protoc(&[(
+        "shop.proto",
+        "syntax = \"proto3\"; package shop; message Money { int64 cents = 1; } message Order { .shop.Money total = 1; oneof more { .shop.Money tip = 2; } repeated .shop.Money parts = 3; }",
+    )]);
+    assert!(ok, "{said}");
+}
+
+/// A message called like a failure of BinX that the code written here gives.
+#[test]
+fn a_message_can_be_called_invalid() {
+    let (ok, said, d) = protoc(&[(
+        "x.proto",
+        "syntax = \"proto2\"; message Invalid { required string why = 1; optional Invalid inner = 2; }",
+    )]);
+    assert!(ok, "{said}");
+    let said = run_app(
+        &d,
+        r#"import x_pb
+
+fn main() {
+  match x_pb.decode_invalid_("".to_bytes()) {
+    ok(_) -> print("read")
+    err(e) -> print(e.message)
+  }
+}
+"#,
+    );
+    assert_eq!(
+        said,
+        "protobuf: Invalid is missing its required field why\n"
+    );
+    // Where nothing clashes, the name stays what it was.
+    let (ok, said, d) = protoc(&[(
+        "y.proto",
+        "syntax = \"proto3\"; message Invalid { int32 a = 1; }",
+    )]);
+    assert!(ok, "{said}");
+    let code = fs::read_to_string(d.join("out/y_pb.bx")).unwrap();
+    assert!(code.contains("type Invalid {"), "{code}");
 }
 
 #[test]

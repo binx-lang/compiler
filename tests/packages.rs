@@ -2700,3 +2700,52 @@ fn install_gets_what_binx_json_lists() {
         "{said}"
     );
 }
+
+/// Trying a package from your own folder: its permission, given by its address, went missing.
+#[test]
+fn a_permission_by_address_holds_for_a_replaced_package() {
+    let root = std::env::temp_dir().join(format!("binx-replaced-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    for f in ["app", "disk"] {
+        fs::create_dir_all(root.join(f)).unwrap();
+    }
+    fs::write(root.join("disk/binx.json"), "{\"name\": \"disk\"}").unwrap();
+    fs::write(
+        root.join("disk/disk.bx"),
+        "import fs\n\nfn size(p: String) -> Int {\n  (fs.read(p) ?? \"\").len()\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app/main.bx"),
+        "import disk\n\nfn main() {\n  print(disk.size(\"binx.json\") > 0)\n}\n",
+    )
+    .unwrap();
+    let run = |permissions: &str| {
+        let _ = fs::remove_file(root.join("app/binx.lock"));
+        fs::write(
+            root.join("app/binx.json"),
+            format!(
+                "{{\"name\": \"app\", \"offline\": true, \"dependencies\": {{\"disk\": \"github.com/ana/disk@1.0.0\"}}, \"replace\": {{\"github.com/ana/disk\": \"../disk\"}}, \"permissions\": {permissions}}}\n"
+            ),
+        )
+        .unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_binx"))
+            .args(["run", "main.bx"])
+            .current_dir(root.join("app"))
+            .output()
+            .unwrap();
+        (
+            o.status.success(),
+            String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr),
+        )
+    };
+    for name in ["disk", "github.com/ana/disk"] {
+        let (ok, said) = run(&format!("{{\"{name}\": [\"files\"]}}"));
+        assert!(ok && said.contains("true"), "{name}: {said}");
+    }
+    for other in ["{}", "{\"github.com/rui/disk\": [\"files\"]}"] {
+        let (ok, said) = run(other);
+        assert!(!ok && !said.contains("true"), "{other}: {said}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}

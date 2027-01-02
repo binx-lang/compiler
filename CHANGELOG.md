@@ -39,8 +39,22 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **The SQL check** accepts an optional value for a key that SQLite or MySQL numbers by itself, and MySQL's `convert(age, char)`. In SQLite it refuses a written `null` for a column that can't have one.
 - **A disk that gets full in the middle of a large piece**: the rest is kept and written later, or `close` fails. The piece counted as refused though a part of it was in the file.
 - **Jobs that ask for `os.signals()` and end** give their place back: after 32 of them, no web server could start.
+- **On ARM processors, `-(x.multiply_add(y, z))` in a loop** gives -0.0 where the sum is exactly 0. It gave 0.0, so 1 divided by it was the wrong infinity, and `math.atan2` of it an angle with the wrong sign.
+- **A test that ends the program with `os.exit(0)` fails** ([docs](docs/testing.md#writing-tests)): it counted as passed, and the checks after it never ran.
+- **A server whose answer isn't text** where a number belongs (`HTTP/1.1 99é`), and a form with too many fields whose first byte isn't text, stopped the process that read them, also with a `catch`. They are failures, as every other broken answer.
+- **A text larger than the computer's memory** made with `replace` or `join` stops its own process, as with `repeat`. It ended the whole program.
+- **Protobuf** ([docs](docs/protobuf.md#reading-messages)): a message with many unknown fields, or a field sent in many parts, is read in a time that grows with its size, and not with the square of it: 800 KB could take 5 seconds. A number that a proto2 enum in a `oneof` doesn't list no longer throws away what was set there. A type can begin with a dot (`.shop.Money`), and a message can be called `Invalid`. Run `binx protoc` again to get this in your code.
+- **Migrations that were read wrongly** ([docs](docs/databases.md)): a column called `key` or `index` that is renamed or dropped, names in `[brackets]`, `alter view`, `alter foreign table`, `select ... into`. Right queries were refused after them.
+- **Downloads to the same path at the same moment** each have their own temporary file. They could fail, or give a mix of both.
+- **A landmark's alarms come in order** ([docs](docs/stuck-work.md)): `Moving` could be told before the `Stuck` it ends.
+- **Folders that `binx.behaviour` doesn't list** aren't made on the way to one that it does (`other/../storage/new`), and a `/` or `/.` after a link counts as the folder behind it.
+- **Crashes at the same moment** each write their message in one piece.
+- **`io.ask_secret` between keys** leaves the keys as they were: Ctrl+C after it ended the program. F1 to F5 are understood on a Linux console.
+- **`relative_to` of a later moment** counts days and months in its own time zone: a day with a clock change could be "23 hours from now".
+- **`binx repl`** takes an `interface`, an `extend`, a `private fn` and marks, and no longer waits for more after a bracket inside a text inside braces.
+- **`"permissions"` by a package's address** works also while `"replace"` takes it from a folder.
 - **`binx self-update`** ends whatever a new version started during its trial run, instead of waiting for it.
-- **Smaller ones**: a WebSocket connects when 100 or 103 comes before the answer; zeros at the end of a Decimal's text take no room; a `url.Url` made by hand without a port is written without one; `sort_with` no longer takes your own `len` for the built-in one.
+- **Smaller ones**: permissions of 22 digits or more are refused by `fs.set_permissions`, which stopped the process; `HTTP://` in capitals is understood in a proxy's address; `file_descriptor()` writes default numbers as Google's protoc does (`1e+22`); a WebSocket connects when 100 or 103 comes before the answer; zeros at the end of a Decimal's text take no room; a `url.Url` made by hand without a port is written without one; `sort_with` no longer takes your own `len` for the built-in one.
 - **Seeded tests**: SQLite's turns and the `Date` of an answer follow the seed's clock, and a simulated machine can be restarted while it starts.
 - **A streamed answer hears that its visitor left** ([docs](docs/stdlib.md)) also when the visitor sent something more before leaving. `alive()` stayed true for ever, and each one kept a place.
 - **A memory limit counts what a process holds**, not the room that a loop over a big range made before it began.

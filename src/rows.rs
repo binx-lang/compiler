@@ -341,6 +341,12 @@ fn short_name(name: &str) -> &str {
     &name[name[..own].rfind('.').map_or(0, |i| i + 1)..]
 }
 
+/// A name as people write it, for a message of the running program: `kinds.State` of
+/// `shop$$kinds.State` (diag.rs does it for the compiler's own).
+fn outer_name(name: &str) -> String {
+    crate::diag::without_folders(name.to_string(), "")
+}
+
 /// How the names of the functions made here start.
 pub const MADE: &str = "rows$";
 
@@ -749,8 +755,8 @@ impl Made<'_> {
         match t {
             Type::List(_) => "a List".into(),
             Type::Map(..) => "a Map".into(),
-            Type::Struct(sid) => format!("a {}", self.chk.structs[*sid].name),
-            Type::Enum(eid) => format!("a {}", self.chk.enums[*eid].name),
+            Type::Struct(sid) => format!("a {}", outer_name(&self.chk.structs[*sid].name)),
+            Type::Enum(eid) => format!("a {}", outer_name(&self.chk.enums[*eid].name)),
             _ => "that".into(),
         }
     }

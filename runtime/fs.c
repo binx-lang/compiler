@@ -1884,6 +1884,12 @@ int64_t bx_fs_make_dir(const BxStr *path) {
         if (p[i] != '/' && p[i] != 0) continue;
         char c = p[i];
         p[i] = 0;
+        // `new/../storage/c` makes `new` too: that's asked for itself.
+        struct stat is;
+        if (c && strstr(p + i + 1, "..") && stat(p, &is) < 0 && !bx_act(ACT_WRITE, p)) {
+            set_err("create the folder", p, bx_act_why());
+            return 0;
+        }
         if (mkdir(p, 0755) < 0 && errno != EEXIST) {
             set_errno("create the folder", p, errno);
             return 0;
@@ -2163,8 +2169,13 @@ void bx_main_failed(BxStr *msg, int64_t code) {
     exit((int)code);
 }
 
+extern int bx_in_test; // runtime.c
 void bx_os_exit(int64_t code) {
     fflush(stdout);
+    if (!code && bx_in_test) { // what comes after it never ran
+        fprintf(stderr, "os.exit(0) ended this test before it was over\n");
+        code = 1;
+    }
     if (!code) code = atomic_load(&bx_out_lost);
     // The system keeps the last 8 bits: 256 would be 0, a success.
     else if (!(code & 255)) code = 1;

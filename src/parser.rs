@@ -338,6 +338,12 @@ impl Parser {
                     break;
                 }
                 names.push(self.ident(&format!("to take from `{module}`"))?);
+                // `{encode as e64}`, as other languages have it.
+                if matches!(self.peek(), Tok::Ident(w) if w == "as") {
+                    let name = names.last().map(|n| n.0.as_str()).unwrap_or_default();
+                    return Err(Diag::new("a name in braces keeps its name", self.span())
+                        .help(format!("give the file another one: `import {module} as other`, then write `other.{name}` (when `{name}` is a file in the folder `{module}`: `import {module}.{name} as other`)")));
+                }
                 self.skip_newlines();
                 if !self.eat(&Tok::Comma) {
                     break;

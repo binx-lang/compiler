@@ -2397,7 +2397,15 @@ private fn serve_secure(server: tls.Listener, handler: fn(Request) -> Response, 
 // connections are refused while the ones in progress finish.
 fn serve_on(server: net.Listener, config: Int, handler: fn(Request) -> Response, shutdown: Shutdown, start: fn(net.Conn, Int, fn(Request) -> Response)) {
   // INT (2) and TERM (4); HUP keeps its usual meaning.
-  let signals = bx_os_sig_listen(6)
+  var signals = bx_os_sig_listen(6)
+
+  // (All places taken: listeners whose process has ended were just asked to leave.)
+  var tries = 0
+  while signals < 0 and tries < 20 {
+    time.sleep(10)
+    signals = bx_os_sig_listen(6)
+    tries += 1
+  }
   if signals < 0 {
     panic("http: too many servers and listeners for signals in one program (at most 32)")
   }
@@ -4227,7 +4235,8 @@ type Url {
         }
       }
     }
-    if proxy.starts_with("http://") or proxy.starts_with("https://") { proxy } else { "http://{proxy}" }
+    let scheme = proxy.slice(0, (proxy.find("://") ?? -3) + 3).lower()
+    if scheme == "http://" or scheme == "https://" { scheme + proxy.slice(scheme.len(), proxy.len()) } else { "http://{proxy}" }
   }
 
   // The request line's target: the path, or the whole URL for a proxy.
@@ -4679,7 +4688,8 @@ type Link {
         return part
       }
       Sink(path) -> {
-        let beside = "{path}.{time.now().ns}.part"
+        // (Two downloads to one path may begin in the same microsecond.)
+        let beside = "{path}.{crypto.random_bytes(8).hex()}.part"
         let file = fs.create(beside)?
         bx_fs_scrap(file.fd)  // should this process be stopped meanwhile
         var writing = job
@@ -5155,7 +5165,18 @@ private fn status_of_head(head: String) -> Int {
     return 0
   }
   match head.find(" ") {
-    some(i) -> if head.len() >= i + 4 { digits(head.slice(i + 1, i + 4)) ?? 0 } else { 0 }
+    some(i) -> {
+      // Byte by byte: what a server sends there may be anything, half a letter too.
+      var code = 0
+      for at in i + 1..i + 4 {
+        let c = if at < head.len() { head.byte(at) - 48 } else { -1 }
+        if c < 0 or c > 9 {
+          return 0
+        }
+        code = code * 10 + c
+      }
+      code
+    }
     none -> 0
   }
 }

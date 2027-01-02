@@ -487,16 +487,16 @@ private fn copy_all(input: File, output: File) -> ! {
     fs.set_permissions("secrets.env", "600")
 */
 fn set_permissions(path: String, permissions: String) -> ! {
-  var mode = 0
-  for i in 0..permissions.len() {
+  var mode = if permissions.len() == 3 or permissions.len() == 4 { 0 } else { -1 }
+  for i in 0..mode < 0 ? 0 : permissions.len() {
     let digit = permissions.byte(i) - 48
     if digit < 0 or digit > 7 {
-      mode = 0 - 1
+      mode = -1
       break
     }
     mode = mode * 8 + digit
   }
-  if mode < 0 or permissions.len() < 3 or permissions.len() > 4 {
+  if mode < 0 {
     return error("\"{permissions}\" aren't permissions: write three digits from 0 to 7, like \"644\"")
   }
   if not bx_fs_set_permissions(path, mode) {

@@ -119,6 +119,64 @@ fn run_source(src: &str) -> Outcome {
 /// Whether braces, brackets and parentheses are all closed (outside strings
 /// and comments).
 fn complete(text: &str) -> bool {
+    // (Looked at in both ways: a text with a lone `{` is a mistake to say, not one to wait for.)
+    // And what a mark belongs to stands on the next line.
+    let last = text.trim_end().lines().last().unwrap_or("").trim_start();
+    let marks_the_next = last.starts_with("#[") || last.starts_with('@');
+    !marks_the_next && (all_closed(text) || after_code(text, false).is_some())
+}
+
+/// What comes after this code, which ends at the end or (`inside`) at the `}` that closes
+/// a text's `{`. Here `"{xs.join("(")}"` is one text, with code in it.
+fn after_code(mut rest: &str, inside: bool) -> Option<&str> {
+    let mut depth = 0i32;
+    while let Some(c) = rest.chars().next() {
+        if rest.starts_with("//") {
+            rest = rest.find('\n').map_or("", |n| &rest[n..]);
+            continue;
+        }
+        if rest.starts_with("/*") {
+            rest = past(&rest[2..], "*/")?;
+            continue;
+        }
+        if c == '\'' {
+            rest = past(&rest[1..], "'")?;
+            continue;
+        }
+        if c == '"' {
+            let ends = if rest.starts_with("\"\"\"") {
+                "\"\"\""
+            } else {
+                "\""
+            };
+            rest = &rest[ends.len()..];
+            loop {
+                if let Some(after) = rest.strip_prefix(ends) {
+                    rest = after;
+                    break;
+                }
+                let c = rest.chars().next()?;
+                rest = &rest[c.len_utf8()..];
+                match c {
+                    '\\' => rest = &rest[rest.chars().next()?.len_utf8()..],
+                    '{' => rest = after_code(rest, true)?,
+                    _ => {}
+                }
+            }
+            continue;
+        }
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '}' if inside && depth == 0 => return Some(rest),
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            _ => {}
+        }
+    }
+    (!inside && depth <= 0).then_some(rest)
+}
+
+fn all_closed(text: &str) -> bool {
     let mut depth = 0i32;
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
@@ -163,11 +221,39 @@ fn past<'a>(mut rest: &'a str, ends: &str) -> Option<&'a str> {
     }
 }
 
+/// `fn` and `double`, of a declaration with whatever stands before it (`@inline`,
+/// `#[Model(table: "orders")]`, `private`).
+fn declared(item: &str) -> (&str, &str) {
+    let mut words = item
+        .split(|c: char| c == '(' || c == '{' || c.is_whitespace())
+        .filter(|w| !w.is_empty());
+    let kinds = [
+        "fn",
+        "type",
+        "enum",
+        "import",
+        "interface",
+        "extend",
+        "extern",
+    ];
+    let kind = words.find(|w| kinds.contains(w)).unwrap_or("");
+    (kind, words.next().unwrap_or(""))
+}
+
 fn is_item(text: &str) -> bool {
     let t = text.trim_start();
-    ["fn ", "type ", "enum ", "import ", "@"]
-        .iter()
-        .any(|k| t.starts_with(k))
+    let words = [
+        "fn ",
+        "type ",
+        "enum ",
+        "import ",
+        "interface ",
+        "extend ",
+        "private ",
+        "@",
+        "#[",
+    ];
+    words.iter().any(|k| t.starts_with(k))
 }
 
 /// The value part of a `dump` line: `  x = 42` → `42` (later lines of a
@@ -194,15 +280,8 @@ fn eval(s: &mut Session, input: &str) -> String {
             Outcome::Error(e) => e,
             Outcome::Ran { .. } => {
                 s.items.push(input.to_string());
-                let name = input
-                    .split(|c: char| c == '(' || c == '{' || c.is_whitespace())
-                    .filter(|w| !w.is_empty())
-                    .nth(1)
-                    .unwrap_or("");
-                format!(
-                    "ok: {} {name}\n",
-                    input.split_whitespace().next().unwrap_or("")
-                )
+                let (kind, name) = declared(input);
+                format!("ok: {kind} {name}\n")
             }
         };
     }
@@ -405,6 +484,35 @@ mod tests {
         assert!(e.contains("| [1][5]") || e.contains("  [1][5]"), "{e}");
         assert!(!e.contains("dump("), "{e}");
         assert!(show(&s).starts_with("fn double") && show(&s).contains("n += 5\n"));
+    }
+
+    /// The first waited for more for ever; the others were taken for statements.
+    #[test]
+    fn brackets_in_a_text_and_every_declaration() {
+        assert!(complete("print(\"{xs.join(\"(\")}\")"));
+        assert!(complete("print(\"\"\"{xs.join(\"{\")} )\"\"\")"));
+        assert!(complete("print(\"a { b\")"), "a mistake to say");
+        assert!(complete("f(')', \"\\{\") // ("));
+        assert!(!complete("fn f() { print(\"}\")"));
+        assert!(!complete("print(\"{xs.join(\"(\")}\", ["));
+        assert!(!complete("/* ("));
+        assert!(!complete("#[Mark]") && !complete("@inline\n"));
+        assert!(complete("#[Mark]\ntype T {\n  a: Int\n}"));
+        let mut s = Session::default();
+        for (code, said) in [
+            ("interface Named {\n  fn name(self) -> String\n}", "ok: interface Named\n"),
+            ("private fn two() -> Int { 2 }", "ok: fn two\n"),
+            ("#[Mark]\ntype Table { name: String = \"\" }", "ok: type Table\n"),
+            ("#[Table(name: \"orders\")]\ntype Order implements Named {\n  id: Int\n  fn name(self) -> String { \"order {self.id}\" }\n}", "ok: type Order\n"),
+            ("extend String { fn twice(self) -> String { self + self } }", "ok: extend String\n"),
+            ("@inline\nfn three() -> Int { two() + 1 }", "ok: fn three\n"),
+        ] {
+            assert_eq!(eval(&mut s, code), said, "{code}");
+        }
+        assert_eq!(
+            eval(&mut s, "\"{Order(4).name()} {\"a\".twice()} {three()}\""),
+            "\"order 4 aa 3\"\n"
+        );
     }
 
     /// Each of these gave a wrong answer, or ended the repl.

@@ -439,6 +439,65 @@ fn refuse_stops_it() {
 }
 
 /// Every kind, refused: each gives a failure the program can handle.
+/// Ways around the list: folders made on the way and taken back by `..`, a `.` at the end,
+/// and a link with `/` after it, which macOS takes for the folder it leads to.
+#[test]
+fn folders_beside_the_listed_ones_stay_as_they_are() {
+    let main = r#"import fs
+
+fn main() -> ! {
+  for path in ["storage/a/b", "storage/./c/", "outside1/../storage/d", "outside2/deep/../../storage/e", "storage/door/new", "storage/door/new/.", "storage/door/new/./"] {
+    match fs.make_dir(path) {
+      ok -> print("{path}: made")
+      err(e) -> print("{path}: {e.message.contains("binx.behaviour doesn't list it") ? "refused" : e.message}")
+    }
+  }
+  match fs.rename("storage/door/", "storage/moved") {
+    ok -> print("moved")
+    err(_) -> print("not moved")
+  }
+  match fs.remove("storage/empty/") {
+    ok -> print("removed")
+    err(_) -> print("not removed")
+  }
+  fs.remove("storage/door")?
+  fs.rename("storage/a/", "storage/z/")?
+  print("the link itself may go")
+}
+"#;
+    let d = project(
+        "folders",
+        ", \"behaviour\": \"refuse\"",
+        &[
+            ("app/main.bx", main),
+            (
+                "app/binx.behaviour",
+                "{\"app\": {\"read\": [\"storage/**\"], \"write\": [\"storage/**\"]}}",
+            ),
+        ],
+    );
+    for f in ["storage", "behind", "nothing"] {
+        fs::create_dir_all(d.join(f)).unwrap();
+    }
+    fs::write(d.join("behind/file.txt"), "precious").unwrap();
+    std::os::unix::fs::symlink("../behind", d.join("storage/door")).unwrap();
+    std::os::unix::fs::symlink("../nothing", d.join("storage/empty")).unwrap();
+    let o = binx(&d, &["run", "main.bx"]);
+    assert_eq!(
+        out(&o),
+        "storage/a/b: made\nstorage/./c/: made\noutside1/../storage/d: refused\n\
+         outside2/deep/../../storage/e: refused\nstorage/door/new: refused\n\
+         storage/door/new/.: refused\nstorage/door/new/./: refused\n\
+         not moved\nnot removed\nthe link itself may go\n",
+        "{}",
+        err(&o)
+    );
+    assert!(!d.join("outside1").exists() && !d.join("outside2").exists());
+    assert!(!d.join("behind/new").exists());
+    assert!(d.join("behind/file.txt").exists() && d.join("nothing").exists());
+    assert!(d.join("storage/z/b").exists());
+}
+
 #[test]
 fn each_refusal_is_a_failure() {
     let d = project(

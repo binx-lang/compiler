@@ -6929,6 +6929,28 @@ enum { LONGEST_REASON = 16 * 1024 };
 // All of a text to the error output. (`%.*s` would end at a zero byte in it.)
 static void err_out(const char *p, int64_t n) { fwrite(p, 1, (size_t)n, stderr); }
 
+// A message in pieces, written at once: processes that crash at the same moment
+// wrote theirs into each other, and a line named another one's place.
+typedef struct {
+    const char *p;
+    size_t n;
+} Piece;
+
+static void err_whole(const Piece *pieces, int count) {
+    char few[2048], *all = few;
+    size_t n = 0;
+    for (int i = 0; i < count; i++) n += pieces[i].n;
+    if (n > sizeof few && !(all = malloc(n))) { // no memory: in pieces, then
+        for (int i = 0; i < count; i++) err_out(pieces[i].p, (int64_t)pieces[i].n);
+        return;
+    }
+    n = 0;
+    for (int i = 0; i < count; i++) memcpy(all + n, pieces[i].p, pieces[i].n), n += pieces[i].n;
+    bx_out(2, all, n);
+    if (all != few) free(all);
+}
+#define PIECE(s) {s, sizeof(s) - 1}
+
 _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
     BxWorker *w = bx_tls_worker;
     BxProc *p = w ? w->current : NULL;
@@ -6960,7 +6982,7 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         if (!p->is_main) {
             BxStr *why = p->crefs->stop_reason;
             fflush(stdout);
-            fputs("process stopped: ", stderr), err_out(why->data, why->len), fputc('\n', stderr);
+            err_whole((Piece[]){PIECE("process stopped: "), {why->data, (size_t)why->len}, PIECE("\n")}, 3);
             top_crash("over its memory limit", 21, NULL, top);
         }
     }
@@ -6972,19 +6994,27 @@ _Noreturn void bx_crash(const char *msg, size_t len, const BxStr *where) {
         bx_exit_panic();
     }
     if (!stopping) {
-        fputs("panic: ", stderr), err_out(msg, (int64_t)len);
+        Piece said[8] = {PIECE("panic: "), {msg, len}};
+        int n = 2;
         if (where) {
             // "file.bx:line", then (after a newline) the code and how to fix it.
             const char *nl = memchr(where->data, '\n', (size_t)where->len);
-            int first = nl ? (int)(nl - where->data) : (int)where->len;
-            fprintf(stderr, " (at %.*s)\n", first, where->data);
-            if (nl) err_out(nl + 1, where->len - first - 1);
+            size_t first = nl ? (size_t)(nl - where->data) : (size_t)where->len;
+            said[n++] = (Piece)PIECE(" (at ");
+            said[n++] = (Piece){where->data, first};
+            said[n++] = (Piece)PIECE(")\n");
+            if (nl) said[n++] = (Piece){nl + 1, (size_t)where->len - first - 1};
+        } else if (top) {
+            said[n++] = (Piece)PIECE(" (in `");
+            said[n++] = (Piece){top->name, strlen(top->name)};
+            said[n++] = (Piece)PIECE("`)\n");
         } else {
-            if (top) fprintf(stderr, " (in `%s`)", top->name);
-            fputc('\n', stderr);
+            said[n++] = (Piece)PIECE("\n");
         }
-        if (!p || p->is_main) bx_exit_panic();
-        fprintf(stderr, "       this process stopped; the rest of the program goes on\n");
+        int ends = !p || p->is_main;
+        if (!ends) said[n++] = (Piece)PIECE("       this process stopped; the rest of the program goes on\n");
+        err_whole(said, n);
+        if (ends) bx_exit_panic();
         top_crash(msg, len, where, top);
     }
     if (stopping && proc_done(p)) {

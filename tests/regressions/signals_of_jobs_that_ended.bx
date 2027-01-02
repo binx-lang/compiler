@@ -19,4 +19,22 @@ fn main() {
   time.sleep(50)
   print("{process.stats().processes < 20} {os.usage().open_files < 60}")
   print(mine.receive_within(0).value() ?? "nothing came")
+
+  // As many as there are places, all at the same moment: the next one has to wait for
+  // theirs, and not give up.
+  var jobs: List[Process] = []
+  for _ in 0..31 {
+    jobs.push(spawn together())
+  }
+  for j in jobs { process.wait(j) }
+  match (spawn job()).wait() {
+    Finished -> print("one more")
+    Crashed(why) -> print("crashed: {why}")
+    Stopped(why) -> print("stopped: {why}")
+  }
+}
+
+fn together() {
+  let _ = os.signals()
+  time.sleep(200)
 }

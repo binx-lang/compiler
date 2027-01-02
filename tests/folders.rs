@@ -723,3 +723,17 @@ fn the_playground_has_no_folders() {
         "{said}"
     );
 }
+
+/// A message of the running program showed the compiler's inner name, `shop$$kinds.State`.
+#[test]
+fn a_message_calls_a_type_as_you_do() {
+    let d = Dir::new(&[
+        ("main.bx", "import shop.kinds.{State}\nimport sqlite\n\ntype Door {\n  state: State\n}\n\nfn main() -> ! {\n  let db = sqlite.open(\":memory:\")\n  let door: Door! = db.one(\"select 'ajar' as state\")\n  match door {\n    ok(_) -> print(\"read\")\n    err(e) -> print(e.message)\n  }\n}\n"),
+        ("shop/kinds.bx", "enum State {\n  Open = \"open\"\n  Shut = \"shut\"\n}\n"),
+    ]);
+    let said = d.ok(&["run", "main.bx"]);
+    assert!(
+        said.contains("can't be read as a kinds.State (open, shut), for Door.state"),
+        "{said}"
+    );
+}

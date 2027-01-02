@@ -45,6 +45,13 @@ fn main() {
   print(math.pi())
 }
 
+// case: a name in braces keeps its name
+import base64.{encode as e64}
+
+fn main() {
+  print(e64("a".to_bytes()))
+}
+
 // case: an import takes a list of names or a new name, not both
 import math.{pi} as m
 

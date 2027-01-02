@@ -186,6 +186,7 @@ static size_t key_size(const unsigned char *p, size_t n) {
             size_t letter = p[1] == 27 ? 1 : key_size(p + 1, n - 1);
             return letter ? 1 + letter : 0;
         }
+        if (p[1] == '[' && n > 2 && p[2] == '[') return n > 3 ? 4 : n; // F1 to F5 on Linux's own console
         for (size_t i = 2; i < n; i++)
             if (p[i] >= 0x40 && p[i] <= 0x7E) return i + 1;
         return n; // cut short: what there is of it

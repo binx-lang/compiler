@@ -640,10 +640,9 @@ type Time {
 
   // As `ago`, measured from `other` instead of now.
   fn relative_to(self, other: Time) -> String {
+    // Days and months are this time's own, also when it's the later one.
     let past = self.ns <= other.ns
-    let a = if past { self } else { other }
-    let b = if past { other } else { self }
-    let words = a.largest_unit(b)
+    let words = if past { self.largest_unit(other) } else { moment(other.ns, self).largest_unit(self) }
     if past { "{words} ago" } else { "{words} from now" }
   }
 

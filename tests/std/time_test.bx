@@ -17,6 +17,22 @@ fn test_a_fixed_offset_has_no_name() {
   assert_eq(t.with_offset(-18_000).is_dst(), false)
 }
 
+// A later moment had its days and months counted in the other time's zone.
+fn test_from_now_in_its_own_zone() -> ! {
+  let z = time.zone("America/Montreal")?
+
+  // Noon on Saturday and on Sunday, with the clocks an hour ahead in between.
+  let saturday = z.date_time_in(2026, 3, 7, 12, 0, 0)
+  let sunday = z.date_time_in(2026, 3, 8, 12, 0, 0)
+  assert_eq(sunday.relative_to(saturday), "1 day from now")
+  assert_eq(sunday.relative_to(saturday.utc()), "1 day from now")
+  assert_eq(saturday.relative_to(sunday.utc()), "1 day ago")
+  assert_eq(sunday.utc().relative_to(saturday), "23 hours from now")
+  let january = z.date_time_in(2026, 1, 31, 22, 0, 0)
+  assert_eq(z.date_time_in(2026, 2, 28, 22, 0, 0).relative_to(january.utc()), "4 weeks from now")
+  assert_eq(z.date_time_in(2026, 3, 31, 22, 0, 0).relative_to(january.utc()), "2 months from now")
+}
+
 fn test_neighbours() {
   let t = day("2026-02-28T10:30:00Z")
   assert_eq(t.next_day().format("YYYY-MM-DD HH:mm"), "2026-03-01 10:30")

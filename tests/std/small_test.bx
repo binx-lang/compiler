@@ -269,3 +269,18 @@ fn test_a_base_with_an_address_in_the_query() -> ! {
   }
   assert_eq(http.request().base_url("https://api.example.com").get("https://example.com/b")?.body, "https://example.com/b")
 }
+
+fn test_permissions_that_are_none() -> ! {
+  let file = "{fs.temp_dir()}/a.txt"
+  fs.write(file, "x")?
+  fs.set_permissions(file, "600")?
+  fs.set_permissions(file, "0644")?
+
+  // 30 digits stopped the process: the number was worked out before its length was looked at.
+  for wrong in ["", "64", "7".repeat(30), "00644", "888", "6é"] {
+    match fs.set_permissions(file, wrong) {
+      ok -> panic("{wrong} was accepted")
+      err(e) -> assert(e.message.contains("aren't permissions"), e.message)
+    }
+  }
+}

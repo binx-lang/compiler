@@ -7348,6 +7348,25 @@ error: no names between the braces of `import math.{}`
   = help: list what to use without `math.`, like `import math.{name}`, or write `import math`
 ```
 
+### a name in braces keeps its name
+
+```binx
+import base64.{encode as e64}
+
+fn main() {
+  print(e64("a".to_bytes()))
+}
+```
+
+```text
+error: a name in braces keeps its name
+ --> app.bx:1:23
+  |
+1 | import base64.{encode as e64}
+  |                       ^^
+  = help: give the file another one: `import base64 as other`, then write `other.encode` (when `encode` is a file in the folder `base64`: `import base64.encode as other`)
+```
+
 ### an import takes a list of names or a new name, not both
 
 ```binx

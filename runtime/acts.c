@@ -179,6 +179,20 @@ static void short_path(const char *p, char *out, size_t cap) {
     }
 }
 
+// `a/./b` is `a/b`, and `a/.` is `a/`.
+static void without_dots(char *p) {
+    char *to = p;
+    for (const char *at = p; *at;) {
+        if (at[0] == '/' && at[1] == '.' && (at[2] == '/' || !at[2])) {
+            at += 2;
+            if (!*at) *to++ = '/';
+        } else {
+            *to++ = *at++;
+        }
+    }
+    *to = 0;
+}
+
 /*
   Where `p` really is, with every link on the way followed, also when the file
   isn't there yet. `itself`: a link at its end isn't followed (for what's done to
@@ -190,6 +204,12 @@ static int real_path(const char *p, int itself, char *out, size_t cap) {
     int n = p[0] == '/' ? snprintf(path, sizeof path, "%s", p) : snprintf(path, sizeof path, "%s/%s", cwd, p);
     if (n < 0 || (size_t)n >= sizeof path) return 0;
     for (int links = 0; links < 40; links++) {
+        without_dots(path);
+        // With a `/` after it, a link stands for the folder it leads to (macOS
+        // moves and removes that one).
+        size_t end = strlen(path);
+        if (end > 1 && path[end - 1] == '/') itself = 0;
+        while (end > 1 && path[end - 1] == '/') path[--end] = 0;
         if (!itself && realpath(path, found)) return snprintf(out, cap, "%s", found) < (int)cap;
         // The nearest folder that is there, and the rest: a name, or more when
         // folders are missing too.

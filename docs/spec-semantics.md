@@ -162,7 +162,7 @@ therefore never changes which one an existing call reaches.
 - A method can't share its name with a field of its type.
 - In a plain method `self` is immutable.
 - A `private fn` method may be called only from methods of the same type.
-- A `private` field may be read, assigned or given a value only in the module that declares the type, in the methods of a part of the type (see `extend`), and in a test file of the same project. Elsewhere a value of the type may be built only when each private field has a default, which it then takes. Such a type isn't converted to or from JSON, nor filled from a form or a row. Equality, copies and `dump` include private fields.
+- A `private` field may be read, assigned or given a value only in the module that declares the type, in the methods of a part of the type (see `extend`), in the functions of a mark that the type or its field carries (who wrote the type put it there), and in a test file of the same project. Elsewhere a value of the type may be built only when each private field has a default, which it then takes. Such a type isn't converted to or from JSON, nor filled from a form or a row. Equality, copies and `dump` include private fields.
 - A `var fn` method may assign to `self`. It may be called only on a place
   rooted at a `var` local (or `self` in another `var fn`), through fields but
   no index. `x.f(a)` then stores the changed value back: it means

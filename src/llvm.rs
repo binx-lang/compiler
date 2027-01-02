@@ -3052,6 +3052,32 @@ fn two_ways(funcs: &str) -> String {
     out
 }
 
+/// For ARM: the sign of a Float changed in a way that LLVM can't join with a
+/// `multiply_add` before it. It makes one `fnmadd` of `-(x * y + z)`, and that
+/// counts `(-x * y) - z`: 0.0 where the sum is 0, and not -0.0 (then 1 divided
+/// by it is the wrong infinity). A bit that LLVM doesn't know keeps the two
+/// apart, and a loop may still do several items at once.
+fn signs_kept(funcs: &str) -> String {
+    if !funcs.contains("@llvm.fma.f64(") || !funcs.contains(" = fneg double ") {
+        return funcs.to_string();
+    }
+    let mut out = String::from("@bx_sign_bit = external global i64\n\n");
+    for line in funcs.split_inclusive('\n') {
+        let Some((t, x)) = line.trim().split_once(" = fneg double ") else {
+            out.push_str(line);
+            continue;
+        };
+        let _ = write!(
+            out,
+            "  {t}.n = bitcast double {x} to i64\n  \
+             {t}.s = load i64, ptr @bx_sign_bit, !invariant.load !{{}}\n  \
+             {t}.x = xor i64 {t}.n, {t}.s\n  \
+             {t} = bitcast i64 {t}.x to double\n"
+        );
+    }
+    out
+}
+
 /// A whole file of LLVM code around these functions.
 fn module(globals: &Globals, funcs: &str) -> String {
     let mut out = String::new();
@@ -3139,7 +3165,7 @@ fn module(globals: &Globals, funcs: &str) -> String {
         out.push_str("@bx_has_fma = external global i8\n\n");
         out.push_str(&two_ways(funcs));
     } else {
-        out.push_str(funcs);
+        out.push_str(&signs_kept(funcs));
     }
     // On ARM x27/x28 reserved (see the top of this file); frame records kept, so
     // a panic can walk back into the process's stack. TBAA: a list's
@@ -5976,6 +6002,24 @@ mod tests {
 
     fn with(body: &str) -> String {
         format!("fn f(xs: List[Int]) -> Int {{\n{body}\n}}\n\nfn main() {{\n  print(f([1, 2, 3]))\n}}\n")
+    }
+
+    #[test]
+    fn a_sign_changed_after_a_multiply_add_stays_apart() {
+        let sum = "  %t1 = call double @llvm.fma.f64(double %a, double %b, double %c)\n";
+        let minus = "  %t2 = fneg double %t1\n  ret double %t2\n";
+        let out = super::signs_kept(&format!("{sum}{minus}"));
+        assert!(!out.contains("fneg"), "{out}");
+        assert!(
+            out.contains("  %t2.n = bitcast double %t1 to i64\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  %t2 = bitcast i64 %t2.x to double\n  ret double %t2\n"),
+            "{out}"
+        );
+        assert_eq!(super::signs_kept(minus), minus);
+        assert_eq!(super::signs_kept(sum), sum);
     }
 
     #[test]

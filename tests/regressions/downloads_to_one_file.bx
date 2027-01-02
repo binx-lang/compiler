@@ -1,0 +1,47 @@
+// native
+// Two downloads to one path in the same microsecond shared their temporary file: one
+// failed, or the file was a mix of both.
+import fs
+import http
+import net
+import process
+import time
+
+fn whole(c: String) -> String {
+  c.repeat((c.byte(0) - 96) * 2_000)
+}
+
+fn letters(r: http.Request) -> http.Response {
+  http.text(whole(r.query("c").text() ?? "a"))
+}
+
+fn download(port: Int, c: String, answers: Channel[String]) {
+  match http.sink("one_path.txt").get("http://127.0.0.1:{port}/?c={c}") {
+    ok(_) -> answers.send("")
+    err(e) -> answers.send(e.message)
+  }
+}
+
+fn main() -> ! {
+  let l = net.listen_on("127.0.0.1", 0)?
+  let port = l.port
+  let server = spawn http.serve_on(l, 0, letters, http.Immediate, http.start_plain)
+  time.sleep(100)
+  let all = "abcdefghijklmnop"
+  let answers: Channel[String] = channel()
+  var mixed = 0
+  var failed = 0
+  for _ in 0..300 {
+    for i in 0..all.len() {
+      spawn download(port, all.slice(i, i + 1), answers)
+    }
+    for _ in 0..all.len() {
+      if (answers.receive() ?? "") != "" { failed += 1 }
+    }
+    let text = fs.read("one_path.txt")?
+    if text != whole(text.slice(0, 1)) { mixed += 1 }
+  }
+  server.stop()
+  fs.remove("one_path.txt")?
+  print("{failed} failed, {mixed} mixed")
+}

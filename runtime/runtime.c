@@ -1508,7 +1508,8 @@ int64_t bx_str_byte(const BxStr *s, int64_t i) {
 
 BxStr *bx_str_slice(const BxStr *s, int64_t start, int64_t end) {
     if (start < 0 || end < start || end > s->len) bx_panic_msg("string slice out of range");
-    if ((start < s->len && (s->data[start] & 0xC0) == 0x80) || (end < s->len && (s->data[end] & 0xC0) == 0x80))
+    // (Nothing comes before the first byte, whatever it is: a visitor's text may not be UTF-8.)
+    if ((start && start < s->len && (s->data[start] & 0xC0) == 0x80) || (end && end < s->len && (s->data[end] & 0xC0) == 0x80))
         bx_panic_msg("string slice would cut a character in half");
     if (end - start == s->len) return bx_retain((void *)s);
     return bx_str_from(s->data + start, end - start);
@@ -1572,7 +1573,11 @@ BxStr *bx_str_replace(const BxStr *s, const BxStr *from, const BxStr *to) {
     int64_t count = 0;
     for (int64_t i = str_index(s, from, 0); i >= 0; i = str_index(s, from, i + from->len)) count++;
     if (count == 0) return bx_retain((void *)s);
-    BxStr *r = bx_str_alloc(s->len + count * (to->len - from->len));
+    int64_t total;
+    if (__builtin_mul_overflow(count, to->len - from->len, &total) || __builtin_add_overflow(total, s->len, &total))
+        bx_panic_msg("this text would be too long");
+    bx_size_fits(total, "this text");
+    BxStr *r = bx_str_alloc(total);
     char *p = r->data;
     int64_t pos = 0;
     for (int64_t i = str_index(s, from, 0); i >= 0; i = str_index(s, from, pos)) {
@@ -2481,8 +2486,11 @@ void bx_panic_not_a_byte(const BxStr *msg, const BxStr *where, int64_t v) {
 BxStr *bx_list_join(const BxList *xs, const BxStr *sep) {
     int64_t n = xs->len, total = 0;
     BxStr **items = (BxStr **)xs->items;
-    for (int64_t i = 0; i < n; i++) total += items[i]->len;
-    if (n > 1) total += sep->len * (n - 1);
+    int64_t seps = 0;
+    int over = n > 1 && __builtin_mul_overflow(sep->len, n - 1, &seps);
+    for (int64_t i = 0; i < n; i++) over |= __builtin_add_overflow(total, items[i]->len, &total);
+    if (over || __builtin_add_overflow(total, seps, &total)) bx_panic_msg("this text would be too long");
+    bx_size_fits(total, "this text");
     BxStr *s = bx_str_alloc(total);
     char *p = s->data;
     for (int64_t i = 0; i < n; i++) {

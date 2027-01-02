@@ -1742,7 +1742,8 @@ impl Known<'_> {
         // An address, as in "dependencies" (no name has a `/`).
         if said.contains('/') {
             let key = parse_spec(said, self.root).ok()?.src.key();
-            return self.names.keys().find(|k| **k == key);
+            // (One that "replace" takes from a folder has the folder's key, and still its address.)
+            return self.names.keys().find(|k| **k == key).or_else(|| at(&key));
         }
         let free = |k: &&String| self.names[*k] == said || !listed(&self.names[*k]);
         if let Some(address) = owners.get(said) {

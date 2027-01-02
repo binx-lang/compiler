@@ -200,6 +200,8 @@ int64_t bx_float_max(int64_t a, int64_t b) { return B(fmax(F(a), F(b))); }
 // x * y + z, rounded once. An ARM processor has an instruction for it, and so
 // have Intel's since 2013; `fma` does the same in many steps on an older one.
 // What LLVM compiles asks `bx_has_fma` (two_ways in src/llvm.rs).
+// The bit of a Float's sign, for signs_kept there.
+const uint64_t bx_sign_bit = 1ull << 63;
 #if defined(__x86_64__)
 uint8_t bx_has_fma;
 

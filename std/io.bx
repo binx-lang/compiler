@@ -77,13 +77,15 @@ fn ask(question: String) -> String! {
 // The same for a password: what is typed isn't shown.
 fn ask_secret(question: String) -> String! {
   write(question)
+  // After keys_on the keys stay on.
+  let was = bx_io_mode_now()
   let hidden = bx_io_mode(1)
   let line = read_line() catch e {
-    let _ = bx_io_mode(0)
+    let _ = bx_io_mode(was)
     return e
   }
   if hidden {
-    let _ = bx_io_mode(0)
+    let _ = bx_io_mode(was)
   }
   answer(line)
 }
@@ -179,7 +181,9 @@ fn read_key() -> String?! {
     let _ = bx_io_mode(2)
   }
   let key = next_key() catch e {
-    let _ = bx_io_mode(0)
+    if alone {
+      let _ = bx_io_mode(0)
+    }
     return e
   }
   if alone {
@@ -250,6 +254,11 @@ private fn control_name(c: Int) -> String {
 // (2) and ctrl (4) were down, plus one, and a letter or ~.
 private fn sequence_name(key: Bytes) -> String {
   let last = key.byte(key.len() - 1)
+
+  // ESC [ [ A to E: F1 to F5 on Linux's own console.
+  if key.len() == 4 and key.byte(2) == 91 {
+    return last >= 65 and last <= 69 ? "f{last - 64}" : key.to_string() ?? "�"
+  }
   let inside = (key.slice(2, key.len() - 1).to_string() ?? "").split(";")
   let number = inside[0].to_int() ?? 0
   let held = if inside.len() > 1 { (inside[1].to_int() ?? 1) - 1 } else { 0 }

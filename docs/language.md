@@ -2040,7 +2040,7 @@ fn open(owner: String, first: Int) -> Account {
 In another file, `account.owner` and `account.balance()` work, and `account.cents` is an error, to read it as much as to change it. So nobody makes a balance that your functions wouldn't, and you can change how it's kept without breaking anyone.
 
 - **Making one**: another file can't give the field a value. If it has a default, `bank.Account("Ana")` works and takes it; if not, only the type's file makes such a value, so offer a function that does, like `open`.
-- **Who may use it**: the whole file that declares the type (its functions too, not only its methods), the files that are [a part of the type](#adding-methods-to-other-types-extend), and your project's tests.
+- **Who may use it**: the whole file that declares the type (its functions too, not only its methods), the files that are [a part of the type](#adding-methods-to-other-types-extend), the marks you put on the type or on its fields, and your project's tests.
 - **JSON, forms and rows don't fill it, and `json.encode` doesn't write it**: a type with a private field is refused there, when the program compiles. Write a type with what others may see (`type AccountView { owner: String  balance: Int }`), and make one from the other.
 - `==`, `dump` and copies take the whole value, private fields included. To keep a password out of logs, use [`#[Sensitive]`](attributes.md).
 

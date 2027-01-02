@@ -259,6 +259,36 @@ fn test_square() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// `os.exit(0)` under a test counted as a test that passed.
+#[test]
+fn a_test_that_ends_the_program_has_not_passed() {
+    let root = std::env::temp_dir().join(format!("binx-exit-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("shop_test.bx"),
+        "import os\nimport process\n\nfn pay(code: Int) -> Int {\n  os.exit(code)\n  1\n}\n\n\
+         fn test_zero() {\n  assert_eq(pay(0), 12345)\n}\n\n\
+         fn test_from_another_process() {\n  let _ = (spawn leaves()).wait()\n  assert_eq(1, 2)\n}\n\n\
+         fn leaves() {\n  os.exit(0)\n}\n\n\
+         fn test_three() {\n  assert_eq(pay(3), 1)\n}\n\n\
+         fn test_fine() {\n  assert_eq(1, 1)\n}\n",
+    )
+    .unwrap();
+    let o = binx(&root, &["test"]);
+    let said = text(&o);
+    assert!(said.contains("1 passed, 3 failed"), "{said}");
+    assert_eq!(
+        said.matches("os.exit(0) ended this test before it was over")
+            .count(),
+        2,
+        "{said}"
+    );
+    assert!(said.contains("exit status 3"), "{said}");
+    assert!(!o.status.success());
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// The end of a `var fn` is written by the compiler (it hands back the
 /// changed value): when every way out is a `return`, it is neither "code
 /// that never runs" nor a line coverage counts.
