@@ -48,6 +48,7 @@ pub fn load_in(name: &str, src: &str, ed: &str) -> Result<Loaded, (SourceMap, Di
         only_generic: false,
         named: HashMap::new(),
         named_unused: Vec::new(),
+        left_out: Vec::new(),
         open_privates: std::collections::HashSet::new(),
         mark_fns: Vec::new(),
         implements: Vec::new(),

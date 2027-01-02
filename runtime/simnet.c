@@ -541,12 +541,12 @@ int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max) {
     return got;
 }
 
-// Whether the other end of simulated connection `fd` has closed (with
-// nothing left to read) or the connection broke.
+// Whether the other end of simulated connection `fd` has closed (and all it sent has
+// arrived, read or not) or the connection broke.
 int bx_simnet_gone(int64_t fd) {
     if (!is_sim(fd) || sock(fd)->kind != CONN) return 1;
     SimSock *s = sock(fd);
-    return s->broken || (!s->in && s->peer_closed);
+    return s->broken || (s->peer_closed && (!s->in || s->in_tail->at <= bx_sim_ms()));
 }
 
 // Whether bx_simnet_recv on connection `fd` would return at once (data,

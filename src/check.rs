@@ -3330,6 +3330,13 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
     let mut unused = std::mem::take(&mut c.unused);
     let mut said = HashSet::new();
     unused.retain(|u| said.insert((u.diag.span, u.diag.msg.clone())));
+    // Nor is a name that only another copy of a mark's function uses.
+    unused.retain(|u| {
+        let at = u.diag.span.start;
+        !prog.left_out.iter().any(|(name, begins, read)| {
+            (*begins..*read).contains(&at) && u.diag.msg.starts_with(&format!("`{name}` "))
+        })
+    });
     Ok(Checked {
         asked: std::mem::take(&mut c.asked),
         used_imports: used,

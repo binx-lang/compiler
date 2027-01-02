@@ -144,11 +144,13 @@ fn test_a_side_that_never_reads() -> ! {
   var all = [told(heard), told(heard), told(heard)]
   all.sort()
 
-  // Two wait to write, for the same time. The first to give up says why and closes it, and
-  // the other hears that, or gives up in the same moment.
+  // Three wait to write, for the same time: these two, and the room's message, for which
+  // nobody waits. The first to give up closes it, and the others hear that, or give up in
+  // the same moment.
   assert_eq(all[0], "1 open")
-  assert(all[1] != "sent" and all[1] != "nothing", all[1])
-  assert_eq(all[2], "the message wasn't taken within 150 ms")
+  for said in [all[1], all[2]] {
+    assert(said == "closed" or said == "the message wasn't taken within 150 ms", said)
+  }
   c.close()
 }
 
