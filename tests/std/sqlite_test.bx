@@ -305,3 +305,38 @@ fn test_a_statement_goes_with_its_connection() -> ! {
     err(e) -> assert_eq(e.message, "sqlite: the statement's connection is closed")
   }
 }
+
+fn asks_until_refused(db: sqlite.Conn, out: Channel[Bool]) {
+  while true {
+    let done: Int! = db.exec("insert into turns values (1)", [])
+    match done {
+      ok(_) -> {}
+      err(_) -> {
+        out.send(true)
+        return
+      }
+    }
+  }
+}
+
+// Somebody who gave up waiting for a shared connection kept the place in the line for a
+// tenth of a second, and everybody else was refused meanwhile, though nobody read.
+fn test_who_gives_up_leaves_the_line() -> ! {
+  let db = sqlite.open("{fs.temp_dir()}/turns.db?busy_timeout=0")
+  db.run("create table turns (n int); create table big (n int)")
+  db.run("with recursive c(n) as (select 1 union all select n + 1 from c where n < 200000) insert into big select n from c")
+  let out: Channel[Bool] = channel(1)
+  let p = spawn asks_until_refused(db, out)
+  var refused = false
+  for _ in 0..200 {
+    let _ = db.query("select n from big", []) catch _ { [] }
+    if out.receive_within(0).value() ?? false {
+      refused = true
+      break
+    }
+  }
+  assert(refused, "nobody was refused: the test shows nothing")
+  assert_eq(db.exec("insert into turns values (2)", []), 1)
+  p.wait()
+  db.close()
+}

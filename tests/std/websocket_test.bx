@@ -286,3 +286,69 @@ fn test_a_silent_listener_is_closed_in_time() -> ! {
   assert_eq(websocket.send_to_all([ws], "late").len(), 0)
   c.close()
 }
+
+fn says_much(ws: websocket.Socket, out: Channel[String]) {
+  let said = ws.send("a".repeat(3_000_000)) catch e {
+    out.send(e.message)
+    return
+  }
+  out.send("{said}")
+}
+
+fn many_at_once(ws: websocket.Socket, out: Channel[String], after: Channel[Bool]) {
+  for _ in 0..4 {
+    spawn says_much(ws, out)
+  }
+  // Every one of them has ended before the connection is looked at.
+  time.sleep(1_500)
+  after.send(ws.is_open())
+}
+
+fn slow_server(port: Int, options: websocket.Options, out: Channel[String], after: Channel[Bool]) {
+  let answer = fn(r: http.Request) -> http.Response {
+    websocket.accept_with(r, options, fn(ws) => many_at_once(ws, out, after))
+  }
+  http.serve_at("127.0.0.1", port, answer, http.Immediate) catch _ {}
+}
+
+fn dial_soon(port: Int) -> net.Conn! {
+  for _ in 0..100 {
+    match net.connect("127.0.0.1", port) {
+      ok(c) -> return c
+      err(_) -> time.sleep(20)
+    }
+  }
+  net.connect("127.0.0.1", port)
+}
+
+fn reads_slowly(c: net.Conn) {
+  while true {
+    match c.read() {
+      some(_) -> time.sleep(40)
+      none -> return
+    }
+  }
+}
+
+// One that waited its turn for too long was told that its message is lost, and the
+// connection stayed open: the messages after it arrived, with a hole before them.
+fn test_a_lost_message_closes_the_connection() -> ! {
+  let out: Channel[String] = channel(10)
+  let after: Channel[Bool] = channel(1)
+  let l = net.listen(0) ?? panic("no free port")
+  let port = l.port
+  l.close_listener()
+  spawn slow_server(port, websocket.Options(write_within: 500), out, after)
+  let c = dial_soon(port)
+  c.write("GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+  spawn reads_slowly(c)
+  var lost = 0
+  for _ in 0..4 {
+    let said = out.receive_within(5_000).value() ?? "nothing"
+    if said.contains("wasn't taken within 500 ms") {
+      lost += 1
+    }
+  }
+  assert(lost > 0, "nobody had to wait")
+  assert_eq(after.receive_within(5_000).value() ?? true, false)
+}

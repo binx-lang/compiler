@@ -780,3 +780,33 @@ fn look(path: String) -> Bool {
         err(&o)
     );
 }
+
+/// The program's own temporary folder needs no line in the list. A path that leads out of
+/// it again does: `"{temp}/{name}"`, with a name that a visitor chose, read any file.
+#[test]
+fn a_way_out_of_the_temporary_folder_is_held_to_the_list() {
+    let main = r#"import fs
+
+fn main() -> ! {
+  let temp = fs.temp_dir()
+  fs.write("{temp}/note.txt", "fine")
+  print(fs.read("{temp}/sub/../note.txt") catch e { e.message })
+  let up = "/..".repeat(40)
+  print(fs.read("{temp}{up}/etc/hosts") catch e { "refused" })
+  print(fs.read("{temp}/./{up}/etc/hosts") catch e { "refused" })
+  let here = fs.real_path(".")
+  fs.write("{temp}{up}{here}/outside.txt", "out") catch _ { print("refused") }
+}
+"#;
+    let d = project(
+        "tempout",
+        ", \"behaviour\": \"refuse\"",
+        &[("app/main.bx", main)],
+    );
+    let app = d.join("app");
+    let o = binx(&app, &["run", "main.bx"]);
+    let said = out(&o);
+    assert!(!said.contains("localhost"), "{said}");
+    assert_eq!(said.matches("refused").count(), 3, "{said}{}", err(&o));
+    assert!(!app.join("outside.txt").exists() && !d.join("outside.txt").exists());
+}

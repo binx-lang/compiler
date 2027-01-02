@@ -1,0 +1,17 @@
+// A product worked out before a loop without checks, and wanted by a small function that
+// has them: the compiler stopped with a panic of its own.
+
+fn area(w: Int, h: Int) -> Int {
+  w * h
+}
+
+@unchecked(overflow)
+fn show(n: Int, m: Int) {
+  for i in 0..2 {
+    print(i + n * m + area(n, m))
+  }
+}
+
+fn main() {
+  show(3, 4)
+}

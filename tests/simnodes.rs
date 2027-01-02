@@ -280,3 +280,31 @@ fn faults_find_a_double_charge_and_replay_it() {
     );
     let _ = fs::remove_dir_all(&d);
 }
+
+/// The seed stops a node just as one of its processes sends over TLS. It was stopped with
+/// the session's lock in its hands, and its own cleanup waited for that lock for ever.
+#[test]
+fn a_node_may_crash_inside_tls() {
+    let d = temp("crashtls");
+    copy(&d, "tls_test.bx", "tls_test.bx");
+    let tls = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/tls");
+    for f in ["ca.pem", "server.pem", "server.key"] {
+        fs::copy(tls.join(f), d.join(f)).unwrap();
+    }
+    for faults in ["crash:5", "all"] {
+        passes(
+            &d,
+            &[
+                "test",
+                "--seeds",
+                "60",
+                "--timeout",
+                "20",
+                "--faults",
+                faults,
+                "tls_test.bx",
+            ],
+        );
+    }
+    let _ = fs::remove_dir_all(&d);
+}

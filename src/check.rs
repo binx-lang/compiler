@@ -5772,8 +5772,11 @@ impl Checker {
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
             | ExprKind::Str(_)
-            | ExprKind::None
-            | ExprKind::Var(_) => true,
+            | ExprKind::None => true,
+            // One that holds a failure passes it up here: it has another type then.
+            ExprKind::Var(name) => self
+                .lookup_quiet(name)
+                .is_none_or(|l| l.ty == self.types[e.id]),
             ExprKind::Unary(op, x) => (*op != UnOp::Neg || float) && self.simple(x),
             ExprKind::Binary(op, l, r) => {
                 let safe = match op {
@@ -5789,7 +5792,8 @@ impl Checker {
                 };
                 safe && self.simple(l) && self.simple(r)
             }
-            ExprKind::List(items) => items.iter().all(|x| self.simple(x)),
+            // A number that doesn't fit in a `Byte` stops the program.
+            ExprKind::List(items) => items.iter().all(|x| !self.to_byte[x.id] && self.simple(x)),
             ExprKind::Interp(parts) => parts.iter().all(|p| match p {
                 InterpPart::Expr(x) => self.simple(x),
                 _ => true,

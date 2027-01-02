@@ -2955,10 +2955,16 @@ void *bx_sim_proc_fn(void) {
 }
 
 // A runtime call by a process whose node crashed: it stops here, before
-// it touches the network again.
+// it touches the network again. Not while `bx_sim_held`: then it holds a TLS session's
+// lock, which its own cleanup would wait for. tls.c looks again once it let that go.
+int bx_sim_held;
 void bx_sim_check_stop(void) {
     BxProc *p = bx_current();
-    if (p && stop_asked(p)) stop_now();
+    if (p && !bx_sim_held && stop_asked(p)) stop_now();
+}
+int bx_sim_stopping(void) {
+    BxProc *p = bx_current();
+    return sim_on && p && stop_asked(p);
 }
 
 static int stop_locked(BxProc *p, BxStr *reason);
@@ -3457,7 +3463,7 @@ static int64_t parse_size(BxStr *text, const char *fn) {
     else if (!strcmp(unit, "K") || !strcmp(unit, "KB")) mul = 1024;
     else if (!strcmp(unit, "M") || !strcmp(unit, "MB")) mul = 1024 * 1024;
     else if (!strcmp(unit, "G") || !strcmp(unit, "GB")) mul = 1024 * 1024 * 1024;
-    if (!digits || s != e || !mul || n == 0 || n > (INT64_MAX >> 30)) {
+    if (!digits || s != e || !mul || n == 0 || n > INT64_MAX / mul) {
         char m[300];
         snprintf(m, sizeof m,
                  "process.%s: \"%.*s\" is not a memory size: write a number and B, KB, MB or GB, e.g. \"64 MB\"", fn,
@@ -5105,7 +5111,7 @@ static void loop_add(Loop *l, BxChan *c, int64_t found) {
         if (!l->v) bx_fatal("out of memory");
     }
     l->v[l->n++] = (LoopNode){c, found, 0};
-    c->seen = l->n;
+    __atomic_store_n(&c->seen, l->n, __ATOMIC_RELAXED);
 }
 
 static inline int64_t all_refs(int64_t w) { return w & (BX_INSIDE - 1); }
@@ -5252,8 +5258,11 @@ static int64_t loop_search(Loop *l, Pile *out) {
             bx_turn_move(-at->rsize);
             at->rn = at->rsize = 0;
         }
-        at->seen = 0;
         if (i < locked) bx_unlock(&at->lock);
+        // Last of all: once the channels before this one are unlocked, another process
+        // may take the message with this one and let go of it. It isn't freed while the
+        // search still has its place in it (bx_chan_free waits).
+        __atomic_store_n(&at->seen, 0, __ATOMIC_RELEASE);
     }
     free(live.v);
     return done ? alive : -1;
@@ -5366,7 +5375,8 @@ void bx_chan_free(void *o, int depth, BxDying *later) {
     }
     BxChan *c = o;
     if (c->loops) {
-        if (__atomic_load_n(&c->later, __ATOMIC_ACQUIRE)) {
+        // In `later`, or a search is at it right now.
+        if (__atomic_load_n(&c->later, __ATOMIC_ACQUIRE) || __atomic_load_n(&c->seen, __ATOMIC_ACQUIRE)) {
             bx_lock(&loop_lock);
             later_remove(c);
             bx_unlock(&loop_lock);

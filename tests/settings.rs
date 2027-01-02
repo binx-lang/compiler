@@ -216,3 +216,45 @@ fn a_misspelled_setting_stops_the_build() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+/// The list of settings never hides one: a method called like a hidden function of the
+/// compiler was left out.
+#[test]
+fn a_method_called_default_is_listed() {
+    let d = std::env::temp_dir().join(format!("binx-settings-default-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("main.bx"),
+        "type Table {
+  n: Int
+
+  @unchecked
+  fn default(i: Int) -> Int {
+    i * 2
+  }
+
+  @unchecked
+  fn let(i: Int) -> Int {
+    i * 3
+  }
+}
+
+fn main() {
+  print(Table.default(1) + Table.let(2))
+}
+",
+    )
+    .unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_binx"))
+        .args(["check", "main.bx"])
+        .current_dir(&d)
+        .output()
+        .unwrap();
+    let said =
+        String::from_utf8_lossy(&o.stderr).into_owned() + &String::from_utf8_lossy(&o.stdout);
+    assert!(
+        said.contains("`Table.default` (main.bx:4)") && said.contains("`Table.let` (main.bx:9)"),
+        "{said}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}

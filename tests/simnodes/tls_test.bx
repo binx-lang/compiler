@@ -1,0 +1,46 @@
+import net
+import sim
+import time
+import tls
+
+fn answer(c: tls.Conn) {
+  while true {
+    match c.read() {
+      some(t) -> c.write("ok {t}")
+      none -> return
+    }
+  }
+}
+
+fn bank() {
+  let l = tls.listen(8443, "server.pem", "server.key") catch e { panic("no listener: {e.message}") }
+  while true {
+    match l.accept() {
+      some(c) -> spawn answer(c)
+      none -> return
+    }
+  }
+}
+
+fn ask(text: String) -> String {
+  let tcp = net.connect_within("bank", 8443, 2_000) catch e { return e.message }
+  let c = tls.upgrade_with(tcp, "localhost", "ca.pem") catch e { return e.message }
+  c.write(text)
+  // With a limit: a network that is cut says nothing at all.
+  let got = c.read_within(2_000) ?? "nothing"
+  c.close()
+  got
+}
+
+// The bank may crash at any message, and starts again some seconds later.
+fn test_the_bank_answers_in_the_end() {
+  let b = sim.node("bank", bank)
+  b.wait_for(8443)
+  for _i in 0..200 {
+    if ask("hello") == "ok hello" {
+      return
+    }
+    time.sleep(500)
+  }
+  panic("the bank never answered")
+}

@@ -34,6 +34,7 @@ extern fn bx_sqlite_interrupt(h: Int)
 extern fn bx_sqlite_info(h: Int, what: Int) -> Int
 extern fn bx_sqlite_lend(h: Int) -> Int
 extern fn bx_sqlite_undo(h: Int) -> Bool
+extern fn bx_sqlite_leave_line(h: Int)
 extern fn bx_sqlite_backup(from: Int, to: Int, tx: Int) -> Int
 extern fn bx_sqlite_version() -> String
 extern fn bx_sqlite_prepare(h: Int, sql: String, tx: Int) -> Int
@@ -366,7 +367,7 @@ type Conn {
             turn.wait()
           }
           if turn.over {
-            locked(rc, turn.limit, self.cfg.timeout)?
+            locked(h, rc, turn.limit, self.cfg.timeout)?
           }
           rc = bx_sqlite_exec(h, sql, rc >> 32, self.cfg.tx, until)
         }
@@ -465,7 +466,7 @@ type Conn {
           rc = bx_sqlite_backup(h, to, self.cfg.tx)
         }
         if rc != 0 {
-          let why: ! = if rc & WAIT != 0 { locked(rc, turn.limit, 0) } else { failure(rc, 0) }
+          let why: ! = if rc & WAIT != 0 { locked(h, rc, turn.limit, 0) } else { failure(rc, 0) }
           why catch e {
             bx_sqlite_close(to)
             return e
@@ -813,10 +814,14 @@ private fn patience(busy_timeout: Int, timeout: Int) -> Int {
 }
 
 // The failure when the lock didn't come free in time.
-private fn locked(rc: Int, waited: Int, timeout: Int) -> ! {
+private fn locked(h: Int, rc: Int, waited: Int, timeout: Int) -> ! {
   let code = rc & 65_535
   let others = rc & OTHERS != 0
   let reading = rc & HALF_READ != 0
+  if reading {
+    // Who asks next doesn't wait behind one that has gone.
+    bx_sqlite_leave_line(h)
+  }
   if timeout > 0 and waited == timeout {
     let who = others ? "for a transaction that another process has open on this connection" : reading ? "for the rows that another process reads on this connection" : "for a lock another connection has"
     return Unavailable("sqlite: the statement took longer than {timeout} ms, waiting {who}", {"code": "{code}", "timeout": "yes"})
@@ -841,7 +846,7 @@ private fn prepare_one(h: Int, sql: String, limit: Int, timeout: Int, tx: Int) -
   while st == WAIT or st == WAIT | OTHERS or st == WAIT | HALF_READ {
     turn.wait()
     if turn.over {
-      locked(st | 5, limit, timeout)?
+      locked(h, st | 5, limit, timeout)?
     }
     st = bx_sqlite_prepare(h, sql, tx)
   }
@@ -905,7 +910,7 @@ private fn run_prepared(st: Int, values: List[Value], limit: Int, timeout: Int) 
         continue
       }
       bx_sqlite_reset(st)
-      locked(rc, limit, timeout)?
+      locked(st, rc, limit, timeout)?
     }
     if rc != ROW and rc != DONE {
       failure(rc, timeout) catch e {

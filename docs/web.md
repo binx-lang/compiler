@@ -263,7 +263,7 @@ http.text("Saved").set_cookie(http.Cookie(name: "theme", value: "dark", days: 30
 http.text("Bye").without_cookie("theme")
 ```
 
-A cookie is safe unless you say otherwise: scripts in the page can't read it (`HttpOnly`), it only travels over HTTPS (`Secure`; browsers take it on `localhost` too, except Safari), and forms on other sites don't send it (`SameSite=Lax`). Its name and value are written with `%` codes, and `req.cookie` reads them back, so nothing in a value can change the cookie.
+A cookie is safe unless you say otherwise: scripts in the page can't read it (`HttpOnly`), it only travels over HTTPS (`Secure`; browsers take it on `localhost` too, except Safari), and forms on other sites don't send it (`SameSite=Lax`). Its name and value are written with `%` codes, and `req.cookie` reads them back, so nothing in a value can change the cookie. A name that hides a plain letter behind a `%` code isn't read back: `__%48ost-session` is never `__Host-session`, which browsers take only from your own site.
 
 `http.Cookie` has `name`, `value`, `days` and `seconds` (added together; less than 0 removes it), `path` (`"/"`), `domain`, `secure`, `http_only`, and `same_site`: `http.Lax`, `http.Strict` (not even when following a link) or `http.AnySite` (for a page shown inside other sites).
 

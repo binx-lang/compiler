@@ -1,0 +1,62 @@
+// native
+// Channels that hold channels: one process lets go of the last handle to `root`, so BinX
+// looks whether a dead loop is left. At the same moment another process takes a channel
+// out of `x`, which the search is looking at, and lets go of it: that one is freed. The
+// search may not touch it any more. (It did: macOS ended the program, without a word.)
+
+type Link { id: Int, to: Channel[Link] }
+
+fn link(id: Int) -> Link {
+  let c: Channel[Link] = channel()
+  Link(id, c)
+}
+
+// root -> y -> many others, root -> x -> one: the one is the last that the search leaves.
+fn round(door: Channel[Link]) {
+  let root = link(0)
+  let y = link(1)
+  let x = link(2)
+  for i in 0..25 { y.to.send(link(i)) }
+  x.to.send(link(7))
+  x.to.send(root)
+  root.to.send(y)
+  root.to.send(x)
+  door.send(x)
+}
+
+fn reader(door: Channel[Link], done: Channel[Int]) {
+  var n = 0
+  for x in door {
+    n += take(x)
+    // In the memory of the one that was just freed.
+    let again: Channel[Link] = channel()
+    again.send(Link(0, door))
+    n += take(Link(0, again))
+  }
+  done.send(n)
+}
+
+fn take(x: Link) -> Int {
+  match x.to.receive() {
+    some(l) -> l.id
+    none -> 0
+  }
+}
+
+fn maker(door: Channel[Link], rounds: Int, made: Channel[Int]) {
+  for _ in 0..rounds { round(door) }
+  made.send(rounds)
+}
+
+fn main() {
+  let door: Channel[Link] = channel(8)
+  let made: Channel[Int] = channel()
+  let done: Channel[Int] = channel()
+  for _ in 0..3 { spawn maker(door, 20_000, made) }
+  for _ in 0..3 { spawn reader(door, done) }
+  for _ in 0..3 { let _ = made.receive() }
+  door.close()
+  var sum = 0
+  for _ in 0..3 { sum += done.receive() ?? 0 }
+  print(sum)
+}

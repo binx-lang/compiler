@@ -318,6 +318,13 @@ int bx_act_itself(int kind, const char *path) {
     return act(kind, path, NULL) && through_links(kind, path, 1);
 }
 
+// In the program's own temporary folder? A `..` in the path may lead out of it again.
+static int in_temp(const char *path) {
+    if (!bx_temp_has(path)) return 0;
+    char full[PATH_MAX];
+    return !strstr(path, "/..") || (bx_full_path(path, full, sizeof full) && bx_temp_has(full));
+}
+
 // `by`: the path as the program wrote it, when `value` is where its links lead.
 static int act(int kind, const char *value, const char *by) {
     int64_t owner, through;
@@ -336,7 +343,7 @@ static int act(int kind, const char *value, const char *by) {
     if (!refused && own) return 1;
     // Its own temporary folder is as much inside the program as its memory.
     // (Where a link in it leads is asked next, by through_links.)
-    if (!refused && (kind == ACT_READ || kind == ACT_WRITE) && bx_temp_has(value)) return 1;
+    if (!refused && (kind == ACT_READ || kind == ACT_WRITE) && in_temp(value)) return 1;
     char what[PATH_MAX * 2 + 8], line[1400];
     if (kind == ACT_READ || kind == ACT_WRITE) short_path(value, what, sizeof what);
     else snprintf(what, sizeof what, "%s", value);

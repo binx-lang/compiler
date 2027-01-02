@@ -3709,7 +3709,8 @@ type Pending {
       }
       err(e) -> {
         l.link_close()
-        if unavailable(e) and (e.message == "closed" or sent.closed) {
+        // (What `each_part` gave its first pieces of has begun: it never goes again.)
+        if unavailable(e) and not e.fields.has("partial") and (e.message == "closed" or sent.closed) {
           return Stale
         }
         Done(e)

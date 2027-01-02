@@ -307,3 +307,19 @@ fn test_a_header_holds_no_zero_byte() {
   assert(res.contains("X-Name: a b"))
   assert(not res.contains("\nX-Bad"))
 }
+
+// Browsers let only a secure site of that very name set a cookie that begins with
+// `__Host-`, and take `__%48ost-session` from anybody: a neighbour's page, or somebody on
+// the network. It answered for the real one.
+fn test_a_cookies_name_is_what_it_says() {
+  let ask = fn(cookies: String, name: String) -> String {
+    http.incoming("GET", "/").with_header("Cookie", cookies).cookie(name).text() ?? "none"
+  }
+  assert_eq(ask("__%48ost-session=evil; __Host-session=good", "__Host-session"), "good")
+  assert_eq(ask("%5f_Host-session=evil", "__Host-session"), "none")
+  assert_eq(ask("__Secure%2Did=evil", "__Secure-id"), "none")
+
+  // Codes where they're needed, as with_cookie writes them, are read.
+  assert_eq(ask("caf%C3%A9=latte", "café"), "latte")
+  assert_eq(ask("a%20b=c%41", "a b"), "cA")
+}

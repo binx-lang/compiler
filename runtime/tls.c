@@ -70,7 +70,12 @@ static void set_err(const char *fmt, ...) {
 
 // mbedTLS's own description of an error code, without its prefix noise.
 static const char *why(int code, char *buf, size_t n) {
-    mbedtls_strerror(code, buf, n);
+    // The connection's own failures: its module for sockets isn't in the build, and neither
+    // are its texts for them.
+    if (code == MBEDTLS_ERR_NET_RECV_FAILED || code == MBEDTLS_ERR_NET_SEND_FAILED || code == MBEDTLS_ERR_NET_CONN_RESET)
+        snprintf(buf, n, "the connection broke off");
+    else
+        mbedtls_strerror(code, buf, n);
     return buf;
 }
 
@@ -683,8 +688,23 @@ int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max);
 int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
 int bx_simnet_ready(int64_t fd);
 
+
+// A node of theirs can crash at any of these, and the process that runs be one of its:
+// it stops when the session's lock is free again (session_left).
+extern int bx_sim_held;      // sched.c
+int bx_sim_stopping(void);   // sched.c
+void bx_sim_check_stop(void); // sched.c
+
+static void session_left(Session *s) {
+    session_done(s);
+    bx_sim_check_stop();
+}
+
 static int sim_send(Session *s, const unsigned char *buf, size_t len) {
+    if (bx_sim_stopping()) return MBEDTLS_ERR_NET_SEND_FAILED;
+    bx_sim_held = 1;
     int64_t n = bx_simnet_send(s->fd, (const char *)buf, (int64_t)len);
+    bx_sim_held = 0;
     return n < 0 ? MBEDTLS_ERR_NET_SEND_FAILED : (int)n;
 }
 
@@ -719,7 +739,10 @@ static int bio_send(void *ctx, const unsigned char *buf, size_t len) {
 
 static int recv_held(Session *s, unsigned char *buf, size_t len) {
     if (bx_simnet_is(s->fd)) {
+        if (bx_sim_stopping()) return MBEDTLS_ERR_NET_RECV_FAILED;
+        bx_sim_held = 1;
         int64_t n = bx_simnet_recv(s->fd, (char *)buf, (int64_t)len);
+        bx_sim_held = 0;
         if (n >= 0) return (int)n;
         return n == -2 ? MBEDTLS_ERR_SSL_WANT_READ : MBEDTLS_ERR_NET_RECV_FAILED;
     }
@@ -843,7 +866,7 @@ int64_t bx_ssl_handshake(int64_t sess) {
         set_err("the TLS handshake with \"%s\" failed (%s)", s->host, why(r, e, sizeof e));
     else
         set_err("the TLS handshake with a client failed (%s)", why(r, e, sizeof e));
-    session_done(s);
+    session_left(s);
     int gone = r == MBEDTLS_ERR_SSL_CONN_EOF || r == MBEDTLS_ERR_NET_CONN_RESET || r == MBEDTLS_ERR_NET_RECV_FAILED ||
                r == MBEDTLS_ERR_NET_SEND_FAILED || r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
     return gone ? -3 : -1;
@@ -887,7 +910,8 @@ void *bx_ssl_read(int64_t sess, int64_t max) {
         bx_current()->io_broken = n != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY; // 0: closed without it
         break;
     }
-    session_done(s);
+    if (out) session_done(s);
+    else session_left(s);
     return out;
 }
 
@@ -954,7 +978,7 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
     if (s->waits.who && !goes_on) {
         int n = mbedtls_ssl_flush_output(&s->ssl);
         if (n) {
-            session_done(s);
+            session_left(s);
             return n == MBEDTLS_ERR_SSL_WANT_WRITE ? done : -1;
         }
         paid_add(s, s->waits);
@@ -975,7 +999,7 @@ int64_t bx_ssl_write(int64_t sess, const BxStr *data, int64_t from) {
         break;
     }
     if (done == data->len) bx_fd_took_all(s->fd);
-    session_done(s);
+    session_left(s);
     return done;
 }
 

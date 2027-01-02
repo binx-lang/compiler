@@ -1,0 +1,11 @@
+// The place to read at, plus the size, passed the largest Int: the stop had no line.
+
+fn read(b: Bytes, at: Int) -> Int {
+  b.int32_le(at)
+}
+
+fn main() {
+  let b = "abcdefghi".to_bytes()
+  print(read(b, 0))
+  print(read(b, 9223372036854775804))
+}

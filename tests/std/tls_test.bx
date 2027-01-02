@@ -338,3 +338,34 @@ fn test_write_some_goes_on_in_another_value() -> ! {
     l.close_listener()
   }
 }
+
+// The other side goes away with our first message unread: a reset, not a goodbye.
+// (Several times: the first greeting of a program is slow, and may come too late.)
+fn test_a_greeting_cut_off_says_so_in_words() -> ! {
+  let l = net.listen_on("127.0.0.1", 0)
+  let port = l.port
+  let gone = spawn hang_up(l)
+  for _ in 0..4 {
+    let c = net.connect("127.0.0.1", port)
+    let got = match tls.upgrade(c, "localhost") {
+      ok(_) -> "a connection"
+      err(e) -> e.message
+    }
+    assert(got.contains("the TLS handshake with \"localhost\" failed"), got)
+    assert(not got.contains("UNKNOWN"), got)
+  }
+  let _ = gone.wait()
+}
+
+private fn hang_up(l: net.Listener) {
+  for _ in 0..4 {
+    match l.accept() {
+      some(c) -> {
+        time.sleep(20)
+        c.close()
+      }
+      none -> {}
+    }
+  }
+  l.close_listener()
+}

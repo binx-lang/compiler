@@ -434,6 +434,9 @@ pub const COV_INTO: &str = "bx-cov-into";
 
 /// From how many numbers, and texts, a `match` finds its arm (`find_arm`)
 /// instead of asking each in turn: measured where both take as long.
+/// In place of its bit: a product worked out before a loop, without a look at overflow.
+const UNCHECKED: u8 = u8::MAX;
+
 const MANY_NUMBERS: usize = 5;
 const MANY_TEXTS: usize = 5;
 
@@ -3614,7 +3617,7 @@ impl<'a> Gen<'a> {
             };
             self.emit(format!("mul x{v}, {ra}, {rb}"));
             if !self.checks {
-                self.invariants.push((a, b, v, bit));
+                self.invariants.push((a, b, v, UNCHECKED));
                 continue;
             }
             self.emit(format!("smulh x3, {ra}, {rb}"));
@@ -3637,6 +3640,10 @@ impl<'a> Gen<'a> {
             .invariants
             .iter()
             .find(|(x, y, _, _)| *x == a && *y == b)?;
+        // A small function written out here may check what this one doesn't.
+        if self.checks && bit == UNCHECKED {
+            return None;
+        }
         if self.checks {
             let f = self.flags_reg.expect("invariants have a flags register");
             let t = self.trap(Trap::Overflow, at);
@@ -4560,8 +4567,9 @@ impl<'a> Gen<'a> {
                         self.emit("ldr x2, [x1, #16]");
                         self.emit("cmp x0, #0");
                         self.emit(format!("b.lt {t}"));
-                        self.emit(format!("add x3, x0, #{w}"));
-                        self.emit("cmp x3, x2");
+                        // From the length: `at + w` would pass the largest Int.
+                        self.emit(format!("sub x3, x2, #{w}"));
+                        self.emit("cmp x0, x3");
                         self.emit(format!("b.gt {t}"));
                     }
                     self.emit("mov x2, x0");

@@ -2889,3 +2889,44 @@ fn a_case_of_another_files_enum() {
         assert!(err(&o).contains(help), "{written}: {}", err(&o));
     }
 }
+
+/// A failure kept in a variable passes up where the variable is read, and a number that
+/// doesn't fit in a `Byte` stops the program: `--fix` took both away, and it went on as if
+/// all was well.
+#[test]
+fn check_fix_keeps_a_failure_that_passes_up() {
+    let d = temp("fixpasses");
+    fs::write(
+        d.join("app.bx"),
+        "fn may(n: Int) -> Int! {
+  if n > 100 {
+    return Invalid(\"too large: {n}\")
+  }
+  n
+}
+
+fn save(n: Int) -> String! {
+  let r: Int! = may(n)
+  let checked: Int = r
+  let bytes: List[Byte] = [n, 0]
+  let copied = n
+  \"saved\"
+}
+
+fn main() {
+  print(save(500) catch e { \"refused: {e.message}\" })
+}
+",
+    )
+    .unwrap();
+    let o = binx(&d, &["check", "--fix", "--yes", "app.bx"]);
+    let after = fs::read_to_string(d.join("app.bx")).unwrap();
+    assert!(
+        after.contains("  let _checked: Int = r\n  let _bytes: List[Byte] = [n, 0]\n  \"saved\""),
+        "{}\n{after}",
+        err(&o)
+    );
+    let o = binx(&d, &["run", "app.bx"]);
+    assert_eq!(out(&o), "refused: too large: 500\n", "{}", err(&o));
+    let _ = fs::remove_dir_all(&d);
+}

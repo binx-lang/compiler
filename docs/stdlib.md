@@ -124,7 +124,7 @@ fn main() {
 | `fs.open_raw(path) -> fs.File!` | `fs.open`, but a gzip file is read as it is on the disk, still packed |
 | `fs.create(path) -> fs.File!` | Creates a file to write, or empties an existing one |
 | `fs.open_append(path) -> fs.File!` | Opens a file to add to its end, creating it if needed |
-| `file.read_line() -> String?!` | The next line without its `\n` or `\r\n`; `none` at the end. Fails if the line isn't text (UTF-8); the next call gives the line after it |
+| `file.read_line() -> String?!` | The next line without its `\n` or `\r\n` (and the last one without a `\r` at its end); `none` at the end. Fails if the line isn't text (UTF-8); the next call gives the line after it |
 | `file.read_chunk(max) -> String?!` | Up to `max` bytes; `none` at the end. A letter is never cut in two: it comes whole, with the next chunk if needed. Fails if the bytes aren't text (UTF-8) |
 | `file.read_block(count) -> Bytes?!` | The next `count` bytes: exactly `count`, fewer only at the end of the file; `none` at the end. For files of fixed-size records |
 | `file.write_text(text) -> !` | Writes `text` (buffered) |

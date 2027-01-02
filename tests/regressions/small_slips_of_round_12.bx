@@ -1,0 +1,24 @@
+// A JSON time with a fraction right after its minutes was half a second, not a mistake;
+// and a memory limit of 8 GB or more, written in bytes, stopped the program.
+
+import json
+import process
+import time
+
+type Event {
+  at: time.Time
+}
+
+fn read(text: String) -> String {
+  let e: Event = json.decode("\{\"at\": \"{text}\"\}") catch _ { return "refused" }
+  e.at.iso()
+}
+
+fn main() {
+  print(read("2026-12-17T14:30.5"))
+  print(read("2026-12-17T14:30"))
+  print(read("2026-12-17T14:30:00.5"))
+  process.limit_memory("17179869184 B")
+  process.limit_memory("8589934592 B")
+  print("limits set")
+}

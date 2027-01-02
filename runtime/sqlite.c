@@ -453,6 +453,28 @@ static int64_t half_read(Obj *o, int free) {
     return WAIT | HALF_READ | SQLITE_BUSY;
 }
 
+// This process waits no longer: its place in the line is free at once. (One that was
+// stopped leaves it after GIVES_UP.)
+void bx_sqlite_leave_line(int64_t h);
+void bx_sqlite_leave_line(int64_t h) {
+    // `h` is the connection, or a statement of it.
+    Obj *st = NULL, *o = obj_get(h, 1, USE);
+    if (!o) {
+        st = obj_get(h, 2, USE);
+        if (!st) return;
+        o = st->owner;
+    }
+    uint64_t me = bx_proc_now_serial() + 1;
+    take(o);
+    for (int i = 0; i < o->nwaiters; i++)
+        if (o->waiters[i].who == me) {
+            o->waiters[i] = o->waiters[--o->nwaiters];
+            break;
+        }
+    leave(o);
+    obj_put(st ? st : o);
+}
+
 // Takes the connection's mutex. 0: another process, whose rows are half read, is making
 // the next of them, so nothing can run yet. Waiting here would keep the thread.
 static int go_in(Obj *o) {

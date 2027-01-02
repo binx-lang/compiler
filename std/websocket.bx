@@ -425,6 +425,8 @@ private fn my_turn(s: Socket) -> Bool! {
     }
     time.sleep(1)
   }
+  // A message that its sender knows lost, and others after it that arrive: so it closes.
+  s.up.close()
   Unavailable("the message wasn't taken within {ms} ms")
 }
 
@@ -585,13 +587,16 @@ fn accept_with(req: http.Request, options: Options, run: fn(Socket) -> !) -> htt
   }
 
   let protocol = choose(options.protocols, req.header("Sec-WebSocket-Protocol") ?? "")
-  let zips = options.compress and offers_deflate(req.header("Sec-WebSocket-Extensions") ?? "")
+  let offered = req.header("Sec-WebSocket-Extensions") ?? ""
+  let zips = options.compress and offers_deflate(offered)
   var res = http.upgrade("websocket", fn(up: http.Upgraded) { serve(up, options, zips, protocol, run) }).with_header("Sec-WebSocket-Accept", proof(key.trim()))
   if protocol != "" {
     res = res.with_header("Sec-WebSocket-Protocol", protocol)
   }
   if zips {
-    res = res.with_header("Sec-WebSocket-Extensions", "permessage-deflate; server_no_context_takeover; client_no_context_takeover")
+    // Who asks for a window hears which one it gets (RFC 7692, 7.1.2.1).
+    let window = offered.lower().contains("server_max_window_bits") ? "; server_max_window_bits=15" : ""
+    res = res.with_header("Sec-WebSocket-Extensions", "permessage-deflate; server_no_context_takeover; client_no_context_takeover{window}")
   }
   res
 }
