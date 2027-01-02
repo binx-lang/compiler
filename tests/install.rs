@@ -362,6 +362,10 @@ fn a_version_says_what_changed() {
     assert!(page.contains("install.sh | sh"), "{page}");
     for text in [&tag, &page] {
         assert!(!text.contains("](docs/"), "{text}");
-        assert!(text.len() < 120_000, "GitHub takes 125,000 characters");
+        assert!(
+            !text.contains("### Everything"),
+            "a tag's message is short:\n{text}"
+        );
+        assert!(text.len() < 5_000, "{} characters", text.len());
     }
 }
