@@ -463,10 +463,10 @@ fn by_itself(r: &Release) {
     }
 }
 
-/// A line about versions, in yellow where there are colors.
-fn say(text: &str) {
+/// A line about versions, in this color (31: red, 33: yellow) where there are colors.
+fn say(color: u8, text: &str) {
     if crate::in_color(&std::io::stderr()) {
-        eprintln!("\x1b[33m{text}\x1b[0m");
+        eprintln!("\x1b[{color}m{text}\x1b[0m");
     } else {
         eprintln!("{text}");
     }
@@ -495,7 +495,7 @@ pub fn notice() {
             .strip_suffix(&format!("\n{VERSION}\n"))
             .filter(|v| parse_version(v).is_some())
         {
-            say(&format!(
+            say(33, &format!(
                 "note: binx updated itself, {before} → {VERSION}. What's new: {} (BINX_NO_AUTO_UPDATE=1 turns this off)",
                 whats_new(VERSION)
             ));
@@ -505,9 +505,16 @@ pub fn notice() {
     let mut lines = text.lines();
     let checked: u64 = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
     if let Some(l) = lines.next().filter(|l| newer(l, VERSION)) {
-        say(&format!(
-            "note: binx {l} is out (you have {VERSION}): run `binx self-update`"
-        ));
+        let alone = small_step(l, VERSION) && !root() && !env("BINX_NO_AUTO_UPDATE");
+        let now = if alone {
+            " to have it now (it installs itself a day after it came out)"
+        } else {
+            ""
+        };
+        say(
+            31,
+            &format!("note: binx {l} is out (you have {VERSION}): run `binx self-update`{now}"),
+        );
     }
     if now().saturating_sub(checked) > DAY {
         // Marked now, so two commands at once don't both check.

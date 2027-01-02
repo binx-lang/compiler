@@ -330,3 +330,99 @@ fn main() {
         }
     }
 }
+
+/// A message that comes at the moment the time runs out woke its process twice: once for
+/// each. The second one ended that process's next wait at once, and when that was a plain
+/// `receive()`, the process stood twice in the channel's line: a later message then woke the
+/// one that was gone, and who really waited stayed there for ever, beside its message.
+#[test]
+fn a_message_as_the_time_runs_out_wakes_once() {
+    let src = r#"import process
+import shared
+import time
+
+fn first(a: Channel[Int], b: Channel[Int]) {
+  while true {
+    match a.receive_within(1) {
+      Message(_) -> break
+      _ -> {}
+    }
+  }
+  let _ = b.receive()
+}
+
+fn second(b: Channel[Int]) {
+  let _ = b.receive()
+}
+
+fn round(stop: shared.Number, lost: shared.Number) {
+  while stop.get() == 0 {
+    let a: Channel[Int] = channel()
+    let b: Channel[Int] = channel()
+    let p = spawn first(a, b)
+    time.sleep(5)
+    a.send(1)
+    time.sleep(5)
+    b.send(1)
+    let _ = p.wait()
+    let q = spawn second(b)
+    time.sleep(5)
+    b.send(2)
+    match q.wait_within(3_000) {
+      some(_) -> {}
+      none -> {
+        let _ = lost.add(1)
+        q.stop()
+      }
+    }
+  }
+}
+
+// The same after send_within and wait_within: their next sleep is a whole one.
+fn sender(stop: shared.Number, short: shared.Number) {
+  while stop.get() == 0 {
+    let c: Channel[Int] = channel(1)
+    c.send(1)
+    let taker = spawn take(c)
+    while c.send_within(2, 1) == false {}
+    let start = time.now_ns()
+    time.sleep(3)
+    if time.now_ns() - start < 2_900_000 {
+      let _ = short.add(1)
+    }
+    c.send(3)
+    let _ = taker.wait()
+  }
+}
+
+fn take(c: Channel[Int]) {
+  time.sleep(4)
+  for _ in 0..3 {
+    let _ = c.receive()
+  }
+}
+
+fn main() {
+  let stop = shared.number(0)
+  let lost = shared.number(0)
+  let short = shared.number(0)
+  var all: List[Process] = []
+  for _ in 0..2000 {
+    all.push(spawn round(stop, lost))
+    all.push(spawn sender(stop, short))
+  }
+  time.sleep(6_000)
+  stop.set(1)
+  for p in all {
+    p.wait()
+  }
+  print("{lost.get()} left waiting, {short.get()} short sleeps")
+}
+"#;
+    let exe = build(&file("wakes_once", src));
+    let (out, err) = text(&Command::new(exe).output().unwrap());
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        ("0 left waiting, 0 short sleeps\n", "")
+    );
+}

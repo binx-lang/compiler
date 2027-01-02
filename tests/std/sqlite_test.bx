@@ -185,6 +185,10 @@ fn test_a_second_connection_that_cant_open() -> ! {
 
 // ---------------------------------------------------------------- rows that are half read
 
+type Who {
+  who: String
+}
+
 // Rows without end, each of them slow to make.
 private fn endless(db: sqlite.Conn) {
   let _ = db.query("""
@@ -221,6 +225,48 @@ fn test_who_waits_for_a_reader_is_told() -> ! {
     0
   })
   assert(copy.message.contains("were reading many rows"), copy.message)
+}
+
+// Reads for ever with somebody's transaction.
+private fn help(tx: sqlite.Conn, started: Channel[Process]) {
+  started.send(process.current())
+  started.send(process.current())
+  endless(tx)
+}
+
+// A transaction that failed stayed open when somebody who helped with it read for longer
+// than the rollback waits: what was saved after it went with it.
+fn test_a_failed_transaction_never_stays_open() -> ! {
+  let path = "{fs.temp_dir()}/left.db"
+  let db = sqlite.open("{path}?busy_timeout=50")
+  db.run("create table log (who text)")
+  let started: Channel[Process] = channel()
+  let out: ! = db.transaction(fn(tx) -> ! {
+    tx.exec("insert into log values ('inside')", [])
+    spawn help(tx, started)
+    let _ = started.receive()
+    time.sleep(50)
+    return Invalid("the work failed")
+  })
+  match out {
+    ok -> assert(false, "it was saved")
+    err(e) -> assert_eq(e.message, "the work failed")
+  }
+  assert_eq(db.in_transaction(), false)
+  match started.receive() {
+    some(helper) -> {
+      helper.stop()
+      let _ = helper.wait()
+    }
+    none -> {}
+  }
+  db.exec("insert into log values ('after')", [])
+  db.transaction(fn(tx) -> ! {
+    tx.exec("insert into log values ('second')", [])
+  })
+  let other = sqlite.open(path)
+  let who: List[Who] = other.query("select who from log order by rowid")
+  assert_eq(who, [Who("after"), Who("second")])
 }
 
 fn test_without_patience_a_lock_is_a_lock() -> ! {

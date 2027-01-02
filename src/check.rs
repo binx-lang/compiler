@@ -3912,7 +3912,7 @@ impl Checker {
             .sigs
             .iter()
             .filter(|(k, s)| {
-                // `city$default` is a field's default, not a method.
+                // `city$0default` is a field's default, not a method.
                 k.strip_prefix(&prefix).is_some_and(|n| !n.contains('$'))
                     && s.method.as_ref().is_none_or(|m| !m.private && !m.on_type)
             })
@@ -5418,9 +5418,12 @@ impl Checker {
 
         self.finish_body(
             &f.body,
-            &match (f.name.strip_suffix("$let"), f.name.strip_suffix("$default")) {
+            &match (
+                f.name.strip_suffix("$0let"),
+                f.name.strip_suffix("$0default"),
+            ) {
                 (Some(c), _) => format!("the constant `{c}`"),
-                // `Order$city$default`: the default of field `city` of `Order`.
+                // `Order$city$0default`: the default of field `city` of `Order`.
                 (_, Some(d)) => match d.split_once('$') {
                     Some((ty, field)) => format!("the default of `{ty}.{field}`"),
                     None => format!("`{d}`"),

@@ -507,7 +507,37 @@ fn an_update_is_told_once() {
     let _ = fs::remove_dir_all(&f.dir);
 }
 
-/// In a terminal the note is yellow, unless the person wants no colors.
+/// A new version is told from the moment it's known, also a small one that will install
+/// itself; and who asks for it has it at once.
+#[test]
+fn a_small_version_can_be_had_at_once() {
+    let (small, _) = next();
+    let f = Fake::new("at-once", &small);
+    fs::write(f.dir.join("a.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let today = Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .unwrap();
+    f.published(String::from_utf8_lossy(&today.stdout).trim());
+    assert!(f.binx(&["__update-check"]).status.success());
+    let note = |envs: &[(&str, &str)]| {
+        let mut all = vec![("BINX_UPDATE_CHECK", "1")];
+        all.extend(envs);
+        err(&f.run(&f.bin, &["check", "a.bx"], &all))
+    };
+    let (told, alone) = (note(&[]), "installs itself a day after");
+    assert!(told.contains(&format!("binx {small} is out")), "{told}");
+    assert!(told.contains("run `binx self-update`"), "{told}");
+    assert_eq!(told.contains(alone), !root(), "{told}");
+    let told = note(&[("BINX_NO_AUTO_UPDATE", "1")]);
+    assert!(told.contains("is out") && !told.contains(alone), "{told}");
+    let o = f.binx(&["self-update"]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(f.version(), small);
+    let _ = fs::remove_dir_all(&f.dir);
+}
+
+/// In a terminal the note is red, unless the person wants no colors.
 #[test]
 fn the_note_has_a_color_in_a_terminal() {
     let f = Fake::new("color", "99.0.0");
@@ -528,12 +558,12 @@ fn the_note_has_a_color_in_a_terminal() {
     };
     let text = see(&[("TERM", "xterm"), ("NO_COLOR", "")]);
     assert!(
-        text.contains("\x1b[33mnote: binx 99.0.0 is out"),
+        text.contains("\x1b[31mnote: binx 99.0.0 is out"),
         "{text:?}"
     );
     let text = see(&[("TERM", "xterm"), ("NO_COLOR", "1")]);
     assert!(
-        text.contains("note: binx 99.0.0 is out") && !text.contains("\x1b[33m"),
+        text.contains("note: binx 99.0.0 is out") && !text.contains("\x1b[3"),
         "{text:?}"
     );
     let _ = fs::remove_dir_all(&f.dir);

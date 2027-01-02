@@ -584,7 +584,7 @@ impl Made<'_> {
             c.line(&format!("let c{i} = first.place({})", literal(name)));
             let default = defaults[i].then(|| {
                 let m = c.module(&ty.module);
-                format!("{m}.{short}{DOLLAR}{name}{DOLLAR}default()")
+                format!("{m}.{short}{DOLLAR}{name}{DOLLAR}0default()")
             });
             if default.is_none() {
                 c.line(&format!(

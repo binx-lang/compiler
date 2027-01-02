@@ -7,7 +7,7 @@
 //! (`let SHOP = Address("Montreal", "H2X")`). No function calls: `let STARTED = time.now()` is an error, since that
 //! is only known while the program runs.
 //!
-//! How it works: each constant becomes a hidden function `NAME$let()` that
+//! How it works: each constant becomes a hidden function `NAME$0let()` that
 //! returns its value (`$` can't appear in a BinX name, so it never clashes),
 //! and the checker turns each use of `NAME` (or `module.NAME`) into a call
 //! of it, after checking the name isn't a local variable. Once everything is
@@ -30,14 +30,15 @@ use crate::defaults::Names;
 use crate::diag::{Diag, Span};
 use crate::generics::ABSOLUTE;
 
-/// The hidden function holding constant `name`.
+/// The hidden function holding constant `name`. (The 0: no method is called `0let`, and
+/// one of type `T` called `let` is `T$let`.)
 pub fn hidden(name: &str) -> String {
-    format!("{name}$let")
+    format!("{name}$0let")
 }
 
 /// Is `name` (a function's name) a constant's hidden function?
 pub fn is_hidden(name: &str) -> bool {
-    name.ends_with("$let")
+    name.ends_with("$0let")
 }
 
 /// Puts simple constants' values where they're used (see the top of this
@@ -413,9 +414,11 @@ fn endless(prog: &Program) -> Result<(), Diag> {
 
 type Name = (String, String);
 
-/// `MAX$let` is `MAX`, and `Order$city$default` is `Order.city`.
+/// `MAX$0let` is `MAX`, and `Order$city$0default` is `Order.city`.
 fn shown(hidden: &str) -> String {
-    let name = hidden.trim_end_matches("$let").trim_end_matches("$default");
+    let name = hidden
+        .trim_end_matches("$0let")
+        .trim_end_matches("$0default");
     name.replace('$', ".")
 }
 

@@ -26,7 +26,7 @@ use crate::lexer::{lex, Tok, Token};
 
 /// Is `name` one of these hidden functions?
 pub fn is_hidden(name: &str) -> bool {
-    // `$list3`, or `shop.$list3`: `Order$list$default` is the default of a
+    // `$list3`, or `shop.$list3`: `Order$list$0default` is the default of a
     // field somebody called `list`.
     name.match_indices("$list").any(|(i, w)| {
         (i == 0 || name.as_bytes()[i - 1] == b'.')

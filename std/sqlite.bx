@@ -510,11 +510,11 @@ type Conn {
         tx.cfg.tx = bx_sqlite_info(h, 4)
         let out: T! = work(tx)
         match out {
-          err(_) -> tx.rollback() catch _ {}
+          err(_) -> undo_all(tx, h)
           // A commit can fail (a deferred foreign key, a busy database)
           // and leave the transaction open: undo it.
           _ -> tx.commit() catch e {
-            tx.rollback() catch _ {}
+            undo_all(tx, h)
             return e
           }
         }
@@ -1605,6 +1605,15 @@ private fn borrow(box: Channel[Ask], cfg: Config) -> Conn! {
   match late {
     ok(c) -> c
     err(_) -> Unavailable("sqlite: every connection of the pool was in use for {ms} ms (pool_timeout). In a transaction, use `tx`: `db` asks for another connection", {"timeout": "yes"})
+  }
+}
+
+// Undoes the transaction of `tx`, whatever happens. A helper may still be reading its rows
+// for longer than the rollback waits: left open, it would take along what is saved next, so
+// it's undone all the same. (The helper's rows go on.)
+private fn undo_all(tx: Conn, h: Int) {
+  tx.rollback() catch _ {
+    let _ = bx_sqlite_undo(h)
   }
 }
 

@@ -153,7 +153,7 @@ fn expr_at<'p>(l: &Loaded<'p>, at: usize) -> Option<&'p Expr> {
 /// `Order(1)` has a call for each field it leaves out (defaults.rs), with the
 /// whole construction's place.
 fn fills_in(e: &Expr) -> bool {
-    matches!(&e.kind, ExprKind::Call { name, .. } | ExprKind::Method { name, .. } if name.ends_with("$default"))
+    matches!(&e.kind, ExprKind::Call { name, .. } | ExprKind::Method { name, .. } if name.ends_with("$0default"))
 }
 
 /// `$env.rate`, which a closure's function starts with.
@@ -436,7 +436,7 @@ fn callee_func<'p>(l: &Loaded<'p>, c: &Callee) -> Option<&'p Func> {
 /// `fn name(a: Int) -> Int`, as written.
 fn signature(l: &Loaded, f: &Func) -> String {
     // A constant, kept as a hidden function (consts.rs).
-    if let Some(name) = f.name.strip_suffix("$let") {
+    if let Some(name) = f.name.strip_suffix("$0let") {
         let module = if f.module.is_empty() || f.module.contains('$') {
             String::new()
         } else {
@@ -688,7 +688,7 @@ pub fn hover(l: &Loaded, at: usize) -> Option<(Span, String)> {
 
 fn shown_at(l: &Loaded, at: usize) -> Option<(Span, String)> {
     // Declarations: a function's or type's name, a parameter.
-    let written = |f: &&Func| !crate::enums::is_hidden(&f.name) && !f.name.ends_with("$default");
+    let written = |f: &&Func| !crate::enums::is_hidden(&f.name) && !f.name.ends_with("$0default");
     for c in closures_at(l, at) {
         let own = c.params.iter().filter(|p| !p.name.starts_with('$'));
         if let Some(p) = own.into_iter().find(|p| contains(p.span, at)) {
@@ -972,7 +972,7 @@ pub fn definition(l: &Loaded, at: usize) -> Option<Span> {
 
 fn declared_at(l: &Loaded, at: usize) -> Option<Span> {
     // On a declaration already: itself (editors then show its uses).
-    let written = |f: &&Func| !is_closure(f) && !f.name.ends_with("$default");
+    let written = |f: &&Func| !is_closure(f) && !f.name.ends_with("$0default");
     for f in l.prog.funcs.iter().filter(written) {
         if contains(f.name_span, at) && is_named(l, f) {
             return Some(f.name_span);
@@ -1221,7 +1221,7 @@ fn means(l: &Loaded, base: usize, module: Option<&str>, name: &str) -> Option<Sp
             None => break,
         }
     }
-    let constant = format!("{name}$let");
+    let constant = format!("{name}$0let");
     let func = funcs_written(l)
         .filter(|f| f.module == of && f.method.is_none())
         .find(|f| f.name == name || f.name == constant || f.name == format!("{name}$"))
@@ -1269,7 +1269,7 @@ fn brought(l: &Loaded, import: &crate::ast::Import, name: &str, own: &str) -> Op
     };
     let declared = |base: Option<usize>| {
         let its = |s: Span| base.is_none_or(|b| l.sm.file_at(s.start).base == b);
-        let constant = format!("{name}$let");
+        let constant = format!("{name}$0let");
         let funcs = funcs_written(l).filter(|f| f.method.is_none() && its(f.name_span));
         let types = types_written(l).filter(|t| t.name == name && its(t.name_span));
         let func = { funcs }.find(|f| f.name == name || f.name == constant);
@@ -1460,7 +1460,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                 .unwrap_or_else(|| r.to_string());
             for g in funcs_written(l) {
                 // (Names with a `$` are the closures the compiler made functions.)
-                let made = g.name.contains('$') && !g.name.ends_with("$let");
+                let made = g.name.contains('$') && !g.name.ends_with("$0let");
                 if g.module == real && !g.is_extern && !g.private && g.method.is_none() && !made {
                     out.push(name_item(l, g));
                 }
@@ -1494,7 +1494,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
                     continue;
                 };
                 for g in funcs_written(l) {
-                    let name = g.name.strip_suffix("$let").unwrap_or(&g.name);
+                    let name = g.name.strip_suffix("$0let").unwrap_or(&g.name);
                     if g.module == *home && g.method.is_none() && names.contains(&name) {
                         out.push(name_item(l, g));
                     }
@@ -1603,7 +1603,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
         }
     }
     for g in funcs_written(l) {
-        let made = g.name.contains('$') && !g.name.ends_with("$let");
+        let made = g.name.contains('$') && !g.name.ends_with("$0let");
         if g.module == module && g.method.is_none() && !made && seen.insert(g.name.clone()) {
             out.push(name_item(l, g));
         }
@@ -1649,7 +1649,7 @@ pub fn completions(l: &Loaded, at: usize, recv: Option<&str>) -> Vec<Item> {
             continue;
         }
         let g = real(written);
-        let konst = format!("{name}$let");
+        let konst = format!("{name}$0let");
         let wanted =
             |f: &&Func| f.module == g && f.method.is_none() && (f.name == *name || f.name == konst);
         if let Some(f) = funcs_written(l).find(wanted) {
@@ -1730,7 +1730,7 @@ fn type_item(l: &Loaded, t: &crate::ast::TypeDecl) -> Item {
 /// A function of a module as completion offers it, or a constant (kept
 /// as a hidden function, consts.rs) under its own name.
 fn name_item(l: &Loaded, g: &Func) -> Item {
-    match g.name.strip_suffix("$let") {
+    match g.name.strip_suffix("$0let") {
         Some(name) => Item {
             label: name.to_string(),
             kind: 21,

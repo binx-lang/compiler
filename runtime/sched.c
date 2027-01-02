@@ -5516,6 +5516,16 @@ static int deadline_end(BxProc *p) {
     return a == 2;
 }
 
+// The running process has what it waited for, or gave up: it's on no list any more, so
+// nobody can wake it. A second wake-up that came meanwhile (the time ran out just as the
+// message came, before it parked) would end its next wait at once; and a wait that ends so
+// stands twice in its channel's line, where a later message wakes the one that is gone.
+// (process.stop's wake-up goes too, but that is seen by its flag, which was there before.)
+static void woken_once(BxProc *cur) {
+    uint8_t twice = ST_NOTIFIED;
+    atomic_compare_exchange_strong(&cur->state, &twice, ST_RUNNING);
+}
+
 static void deadline_clear(BxProc *p) {
     deadline_end(p);
     p->crefs->t_active = 0;
@@ -5981,9 +5991,10 @@ static void unwait(BxChan *c, BxProc *p) {
 // like bx_chan_recv; the process's crefs remember the deadline meanwhile.
 BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
     BxProc *cur = bx_current();
-    int first = 0;
+    int first = 0, parked = 0;
     BxCRefs *cr = crefs_of(cur);
     if (cr->t_active) { // back from parking
+        parked = 1;
         deadline_end(cur);
         chan_lock(c);
         unwait(c, cur);
@@ -5999,6 +6010,7 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
     BxRecv r = bx_chan_recv(c, box);
     if (r.status != 1) {
         cr->t_active = 0;
+        if (parked) woken_once(cur);
         return r;
     }
     if (first) cr->t_at = ms_from_now(ms);
@@ -6017,6 +6029,7 @@ BxRecv bx_chan_recv_within(BxChan *c, int64_t box, int64_t ms) {
         bx_unlock(&c->lock);
         SET(cur->chan_wait, 0);
         cr->t_active = 0;
+        woken_once(cur);
         r.status = 3;
         r.value = 0;
         return r;
@@ -6061,12 +6074,8 @@ static uint64_t select_leave(BxProc *cur, const int64_t *of, int64_t n, int64_t 
         c->nwait = k;
         bx_unlock(&c->lock);
     }
-    // Nobody can wake it any more. A second wake-up that came meanwhile would
-    // end its next wait at once. (process.stop's too, but that is seen by its
-    // flag, which was there before.)
     SET(cur->chan_wait, 0);
-    uint8_t twice = ST_NOTIFIED;
-    atomic_compare_exchange_strong(&cur->state, &twice, ST_RUNNING);
+    woken_once(cur);
     return chosen;
 }
 
@@ -6189,9 +6198,10 @@ BxRecv bx_select(const int64_t *of, int64_t n, int64_t ms) {
 // stays.
 int64_t bx_chan_send_within(BxChan *c, int64_t v, int64_t refs, int64_t ms) {
     BxProc *cur = bx_current();
-    int first = 0;
+    int first = 0, parked = 0;
     BxCRefs *cr = crefs_of(cur);
     if (cr->t_active) { // back from parking
+        parked = 1;
         deadline_end(cur);
     } else {
         cr->t_active = 1;
@@ -6202,6 +6212,7 @@ int64_t bx_chan_send_within(BxChan *c, int64_t v, int64_t refs, int64_t ms) {
     int64_t r = bx_chan_send(c, v, refs);
     if (r != 1) {
         cr->t_active = 0;
+        if (parked) woken_once(cur);
         return r;
     }
     if (first) cr->t_at = ms_from_now(ms);
@@ -6215,6 +6226,7 @@ int64_t bx_chan_send_within(BxChan *c, int64_t v, int64_t refs, int64_t ms) {
         bx_unlock(&c->lock);
         SET(cur->chan_wait, 0);
         cr->t_active = 0;
+        woken_once(cur);
         return 3;
     }
     deadline_set(cur, cr->t_at, -1, 0);
