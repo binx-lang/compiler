@@ -307,6 +307,8 @@ security: the trap "OLD_ADMIN_KEY" was touched: the program read this variable
 security: the trap "config/passwords.txt" was touched: the program used this file
 ```
 
+Removing the folder that a fake file is in counts too.
+
 To get it on your phone, start the program with [`binx guard --tell`](stuck-work.md#binx-guard-the-watcher-outside): the program you give it receives the message.
 
 **A fake key somebody tries on you.** If `.env` leaks, the thief will try its keys. `traps.caught` knows the fake ones:

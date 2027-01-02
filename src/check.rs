@@ -1490,7 +1490,7 @@ pub struct Checked {
     /// Calls ending a `-> !` function whose value is dropped: a `return`
     /// goes after each (see `lower_failures`).
     pub drop_tails: Vec<usize>,
-    /// Calls on a value (`q.where("a")`) of a function or a method named with
+    /// Calls on a value or a type (`q.where("a")`, `Query.select(4)`) of what's named with
     /// a reserved word: where the name is, and the function's full name
     /// (`shop.Query$where`). For `binx upgrade`, which renames both.
     pub reserved_calls: Vec<(Span, String)>,
@@ -1536,6 +1536,8 @@ pub struct Checked {
     /// inside the SQL, by expression: `rows::lower` rewrites both.
     pub rows: HashMap<usize, crate::rows::Filled>,
     pub valued: HashMap<usize, crate::rows::Valued>,
+    /// SQL with numbers written into it, by expression: what each of them needs around it.
+    pub joined: HashMap<usize, Vec<crate::sql::Joined>>,
     /// Where names brought by an `import` with braces are declared.
     pub brought: Brought,
     /// What `extend` added: the functions of each type and method name.
@@ -2251,6 +2253,8 @@ struct Local {
     stmt: Option<(Span, bool)>,
     /// A `let` that holds this Int, whatever the program does.
     known: Option<i64>,
+    /// A `let` of a text with values in it: that text, for the SQL it may be.
+    text: Option<Expr>,
     /// A `Json` parameter: its text is JSON already.
     is_json: bool,
     /// Plain assignments `x = value`: (statement, value is simple).
@@ -2266,6 +2270,7 @@ impl Local {
             used: std::cell::Cell::new(false),
             stmt: None,
             known: None,
+            text: None,
             is_json: false,
             assigns: Default::default(),
         }
@@ -2425,6 +2430,7 @@ struct Checker {
     speaks: HashMap<Type, crate::sql::Dialect>,
     rows: HashMap<usize, crate::rows::Filled>,
     valued: HashMap<usize, crate::rows::Valued>,
+    joined: HashMap<usize, Vec<crate::sql::Joined>>,
     /// The interfaces among `enums`, and what each needs.
     interfaces: HashMap<usize, Vec<String>>,
     /// (type, interface, where it says so) (interfaces.rs).
@@ -2680,6 +2686,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         takes_values: HashMap::new(),
         rows: HashMap::new(),
         valued: HashMap::new(),
+        joined: HashMap::new(),
         queries: Vec::new(),
         sql_params: HashMap::new(),
         speaks: HashMap::new(),
@@ -3370,6 +3377,7 @@ pub fn check(prog: &Program, nexprs: usize) -> R<Checked> {
         queries: c.queries,
         rows: c.rows,
         valued: c.valued,
+        joined: c.joined,
         brought: c.brought,
         extended: c.extended,
         parts: c.parts,
@@ -5454,12 +5462,9 @@ impl Checker {
         need_value: bool,
     ) -> R<()> {
         // `fn lost(host: String) -> Error { Unavailable("...") }`
-        let error = Type::Struct(self.error_sid);
-        if self.ret == error || self.ret == Type::Opt(Box::new(error.clone())) {
-            let made = body_ty == Type::Enum(self.err_any);
-            if made && tail_of(body).is_some_and(|e| self.error_value(e)) {
-                body_ty = error;
-            }
+        if let Some(e) = tail_of(body).filter(|_| need_value && body_ty != Type::Never) {
+            let ret = self.ret.clone();
+            body_ty = self.settled(e, body_ty, &ret);
         }
         if self.result_of(&self.ret) == Some(&Type::Unit) {
             // `-> !`: the body may end with nothing (success), or with a
@@ -5882,6 +5887,9 @@ impl Checker {
                 if matches!(e.kind, ExprKind::Closure { .. }) {
                     self.closure_want = self.function_in(w);
                 }
+                if matches!(e.kind, ExprKind::List(_)) {
+                    self.item_want = self.function_in_items(w);
+                }
                 if fill_call(e) || self.decodes_json(e) {
                     self.fill_want = Some(self.result_of(w).unwrap_or(w).clone());
                 }
@@ -6059,6 +6067,9 @@ impl Checker {
                 let known = if *mutable { None } else { self.known(value) };
                 if let Some(l) = self.scopes.last_mut().unwrap().get_mut(name) {
                     l.known = known;
+                    if !*mutable && matches!(value.kind, ExprKind::Interp(_)) {
+                        l.text = Some(value.clone());
+                    }
                     l.is_json = is_json;
                     l.stmt = Some((s.span, removable));
                 }
@@ -6574,8 +6585,8 @@ impl Checker {
             self.closure_want = self.function_in(want);
         }
         // `let checks: List[fn(Int) -> Bool] = [fn(x) => x > 0, ...]`.
-        if let (ExprKind::List(_), Type::List(item)) = (&e.kind, want) {
-            self.item_want = self.function_in(item);
+        if matches!(e.kind, ExprKind::List(_)) {
+            self.item_want = self.function_in_items(want);
         }
         if let (Some(args), Type::Opt(x)) = (self.json_decode_call(e), want) {
             if !matches!(**x, Type::Opt(_) | Type::Never) {
@@ -6600,34 +6611,94 @@ impl Checker {
         matches!(inner, Type::Func(..)).then(|| inner.clone())
     }
 
-    /// The rest of `coerce`, for an expression already checked: `t` is its
-    /// type. An expression is checked once: checking it again to compare its
-    /// type would double the work at every level of `-(-(-x))`.
-    fn fits(&mut self, e: &Expr, mut t: Type, want: &Type, what: &str) -> R<()> {
+    /// The type of `e`, which is `t` so far, where a `want` goes: some values learn from
+    /// their place what they are. It's the same for an argument, a `return` and the last
+    /// value of a function, and for a `want` that may be missing or may fail.
+    fn settled(&mut self, e: &Expr, t: Type, want: &Type) -> Type {
+        let result = self.result_of(want).cloned();
+        let want = result.as_ref().unwrap_or(want);
+        let into = if let Type::Opt(x) = want { x } else { want };
         // `channel_named(...)` takes its item type from here.
         if let (Some(Callee::ChanNamed(Type::Never)), Type::Chan(item)) =
-            (&self.callees[e.id], want)
+            (&self.callees[e.id], into)
         {
             if !contains_never(item) {
                 self.callees[e.id] = Some(Callee::ChanNamed((**item).clone()));
-                t = want.clone();
-                self.types[e.id] = t.clone();
+                self.types[e.id] = into.clone();
+                return into.clone();
             }
         }
         // So does `channel()`: is it one that could hold itself?
-        if let Some(Callee::ChanNew(made)) = &mut self.callees[e.id] {
-            let chan = if let Type::Opt(t) = want { t } else { want };
-            if let Type::Chan(item) = chan {
-                *made = (**item).clone();
+        if let (Some(Callee::ChanNew(made)), Type::Chan(item)) = (&mut self.callees[e.id], into) {
+            *made = (**item).clone();
+        }
+        // `let why: Error = Unavailable("...")`: a failure kept as a value. (Where a result
+        // goes, it's the failure itself.)
+        let error = Type::Struct(self.error_sid);
+        let kept = result.is_none() && *into == error || *into == Type::List(Box::new(error));
+        if kept && self.error_value(e) {
+            return into.clone();
+        }
+        // `let scores: List[Int?] = [3, 5]`, and a function that can't fail.
+        if self.holds_optionals(e, into) {
+            self.make_optional(e, into);
+            return into.clone();
+        }
+        if self.fits_function(e, &t, into) {
+            return into.clone();
+        }
+        t
+    }
+
+    /// Is `e` a list as it's written, of plain values where a `List[Int?]` goes, or of such
+    /// lists? An Int, a Float and a Bool take another form when they may be missing.
+    fn holds_optionals(&self, e: &Expr, want: &Type) -> bool {
+        let (ExprKind::List(items), Type::List(x), Type::List(has)) =
+            (&e.kind, want, &self.types[e.id])
+        else {
+            return false;
+        };
+        match &**x {
+            Type::Opt(inner) => needs_box(inner) && *has == *inner,
+            Type::List(_) => {
+                let fits = |i: &Expr| compat(&self.types[i.id], x) == Some(false);
+                let some = items.iter().any(|i| self.holds_optionals(i, x));
+                some && items.iter().all(|i| fits(i) || self.holds_optionals(i, x))
+            }
+            _ => false,
+        }
+    }
+
+    fn make_optional(&mut self, e: &Expr, want: &Type) {
+        let (ExprKind::List(items), Type::List(x)) = (&e.kind, want) else {
+            return;
+        };
+        for i in items {
+            match &**x {
+                Type::Opt(_) => self.wrap[i.id] = true,
+                _ if self.holds_optionals(i, x) => self.make_optional(i, x),
+                _ => {}
             }
         }
-        // `let why: Error = Unavailable("...")`: a failure kept as a value.
-        let into = if let Type::Opt(x) = want { x } else { want };
-        let error = Type::Struct(self.error_sid);
-        if (*into == error || *into == Type::List(Box::new(error))) && self.error_value(e) {
-            t = into.clone();
+        self.types[e.id] = want.clone();
+    }
+
+    /// The function type that the items of a list have, where a `want` goes.
+    fn function_in_items(&self, want: &Type) -> Option<Type> {
+        let want = self.result_of(want).unwrap_or(want);
+        let inner = if let Type::Opt(x) = want { x } else { want };
+        match inner {
+            Type::List(item) => self.function_in(item),
+            _ => None,
         }
-        if self.fit_result(&t, want, Some(e.id)) || self.fits_function(e, &t, want) {
+    }
+
+    /// The rest of `coerce`, for an expression already checked: `t` is its
+    /// type. An expression is checked once: checking it again to compare its
+    /// type would double the work at every level of `-(-(-x))`.
+    fn fits(&mut self, e: &Expr, t: Type, want: &Type, what: &str) -> R<()> {
+        let t = self.settled(e, t, want);
+        if self.fit_result(&t, want, Some(e.id)) {
             return Ok(());
         }
         if self.result_of(&t).is_some_and(contains_never) && self.result_becomes(e, want) {
@@ -8028,8 +8099,12 @@ impl Checker {
                 let unit = inner == Type::Unit;
                 // `price(id) catch _ { 0.5 }`: a Decimal, like the price.
                 self.num_want = num.or_else(|| self.number_in(&inner));
-                let bt = self.block(body, need_value && !unit)?;
+                let mut bt = self.block(body, need_value && !unit)?;
                 self.end_scope();
+                // `rule(1) catch twice`, which can't fail where one that may is wanted.
+                if let Some(x) = tail_of(body).filter(|_| matches!(bt, Type::Func(..))) {
+                    bt = self.settled(x, bt, &inner);
+                }
                 self.catches.push((e.id, unit));
                 if unit && !matches!(bt, Type::Unit | Type::Never) {
                     let last = body.last().map_or(e.span, |s| s.span);
@@ -9342,6 +9417,32 @@ impl Checker {
 
     // ------------------------------------------------ database queries (rows.rs)
 
+    /// `db.run("... {n} ...")`: no values are sent apart there, and a number is written into
+    /// the SQL itself. `rows::lower` puts a space or quotes around the ones that need it.
+    fn numbers_in_sql(&mut self, sql: &Expr, dialect: crate::sql::Dialect) {
+        let ExprKind::Interp(parts) = &sql.kind else {
+            return;
+        };
+        let mut text = String::new();
+        let mut holes = Vec::new();
+        for p in parts {
+            match p {
+                InterpPart::Lit(s) => text.push_str(&s.replace(crate::sql::HOLE, " ")),
+                InterpPart::Expr(x) => {
+                    text.push(crate::sql::HOLE);
+                    holes.push(match self.types[x.id] {
+                        Type::Decimal => crate::sql::Hole::Exact,
+                        _ => crate::sql::Hole::One,
+                    });
+                }
+            }
+        }
+        let needs = crate::sql::joined(&text, dialect, &holes);
+        if needs.iter().any(|n| *n != crate::sql::Joined::AsItIs) {
+            self.joined.insert(sql.id, needs);
+        }
+    }
+
     /// Keeps the SQL written in a call of a driver, to check it.
     fn query_written(&mut self, e: &Expr, key: &str, recv: &Expr, args: &[Arg]) {
         let Some(&at) = self.sql_params.get(key) else {
@@ -9352,6 +9453,14 @@ impl Checker {
             return;
         };
         let Some(sql) = args.get(at) else { return };
+        if !self.valued.contains_key(&e.id) {
+            // (`let sql = "... {n} ..."` before it: the same.)
+            let kept = match &sql.value.kind {
+                ExprKind::Var(name) => self.lookup_quiet(name).and_then(|l| l.text.clone()),
+                _ => None,
+            };
+            self.numbers_in_sql(kept.as_ref().unwrap_or(&sql.value), dialect);
+        }
         let mut text = String::new();
         let mut holes = Vec::new();
         match &sql.value.kind {
@@ -9962,7 +10071,7 @@ impl Checker {
     }
 
     /// The function `name` of type `t`, for `Order.find`.
-    fn type_fn(&self, t: &Type, shown: &str, name: &str, span: Span) -> R<String> {
+    fn type_fn(&mut self, t: &Type, shown: &str, name: &str, span: Span) -> R<String> {
         let found = self.any_key(t, name, span)?;
         let method = found.as_ref().and_then(|k| self.sigs[k].method.as_ref());
         if let (Some(key), Some(m)) = (&found, method.filter(|m| m.on_type)) {
@@ -9976,7 +10085,11 @@ impl Checker {
                     m.owner
                 )));
             }
-            return Ok(key.clone());
+            let key = key.clone();
+            if crate::edition::reserved(name).is_some() {
+                self.reserved_calls.push((span, key.clone()));
+            }
+            return Ok(key);
         }
         let value = bare(shown).to_lowercase();
         if method.is_some() {

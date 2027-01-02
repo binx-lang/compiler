@@ -1743,6 +1743,15 @@ fn field_ident(name: &str) -> String {
     }
 }
 
+/// The same for a function or a type, which can't have a name that BinX keeps for later
+/// either (a field can): `rpc Select` becomes `select_`.
+fn declared_ident(name: &str) -> String {
+    match crate::edition::reserved(name) {
+        Some(_) => format!("{name}_"),
+        None => field_ident(name),
+    }
+}
+
 /// `SHIPPING_FREE` -> `ShippingFree`, `line_item` -> `LineItem`.
 fn camel(s: &str) -> String {
     let mut out = String::new();
@@ -1955,15 +1964,23 @@ fn local_name(file: &File, full: &str) -> String {
             .unwrap_or(full)
     };
     let name = rest.split('.').collect::<String>();
-    // (`Invalid` only where the code written here uses BinX's: it has always been free.)
+    // (`Invalid` and `Failed` only where the code written here uses BinX's: they have always
+    // been free.)
     let fails = || {
         let required = |m: &Message| m.fields.iter().any(|f| f.label == Label::Required);
         !file.services.is_empty() || file.messages.iter().any(required)
     };
-    if BUILT_IN_TYPES.contains(&name.as_str()) || (name == "Invalid" && fails()) {
+    let one_answer = || {
+        let mut methods = file.services.iter().flat_map(|s| &s.methods);
+        methods.any(|m| m.client_streams && !m.server_streams)
+    };
+    let taken = BUILT_IN_TYPES.contains(&name.as_str())
+        || name == "Invalid" && fails()
+        || name == "Failed" && one_answer();
+    if taken {
         format!("{name}_")
     } else {
-        field_ident(&name)
+        declared_ident(&name)
     }
 }
 
@@ -2156,7 +2173,7 @@ pub fn generate(set: &Set, file: &File) -> Result<String, String> {
         claim(format!("add_{}", snake(&n)), what.clone())?;
         let mut methods = std::collections::HashSet::new();
         for m in &sv.methods {
-            let mn = field_ident(&snake(&camel(&m.name)));
+            let mn = declared_ident(&snake(&camel(&m.name)));
             if ["with_timeout", "with_metadata", "with_call", "call"].contains(&mn.as_str()) {
                 return Err(format!(
                     "{}: method {}.{} would be `{mn}`, which the generated client uses for its settings: rename the method",
@@ -2173,6 +2190,20 @@ pub fn generate(set: &Set, file: &File) -> Result<String, String> {
                 let mw = format!("method {}.{}", sv.name, m.name);
                 claim(format!("{n}{}Stream", camel(&m.name)), mw.clone())?;
                 claim(format!("{n}{}ServerStream", camel(&m.name)), mw)?;
+            }
+        }
+    }
+    // A default gives its field a function, `get_a`: no other field can be called so.
+    for m in &file.messages {
+        let alone = m.fields.iter().filter(|f| f.oneof.is_none());
+        let fields: Vec<&str> = alone.map(|f| f.name.as_str()).collect();
+        for f in m.fields.iter().filter(|f| f.default.is_some()) {
+            let get = format!("get_{}", f.name);
+            if fields.contains(&get.as_str()) || m.oneofs.contains(&get) {
+                return Err(format!(
+                    "{}:{}: the function that gives {}.{} or its default, and the field {get}, would both be called `{get}` in BinX: rename one of them",
+                    file.name, f.line, m.full, f.name
+                ));
             }
         }
     }
@@ -2463,6 +2494,10 @@ impl Gen<'_> {
                 "-inf" => {
                     self.uses_math = true;
                     "math.float_from_bits(-4503599627370496)".into()
+                }
+                "-nan" => {
+                    self.uses_math = true;
+                    "math.float_from_bits(-2251799813685248)".into()
                 }
                 "nan" => {
                     self.uses_math = true;
@@ -3392,7 +3427,7 @@ impl Gen<'_> {
         self.line(2, &format!("{n}Client(call)"));
         self.line(1, "}");
         for m in &sv.methods {
-            let mn = field_ident(&snake(&camel(&m.name)));
+            let mn = declared_ident(&snake(&camel(&m.name)));
             let input = self.name(&m.input);
             let output = self.name(&m.output);
             let decode = self.decoder(&m.output);
@@ -3524,7 +3559,7 @@ impl Gen<'_> {
         self.line(0, "*/");
         self.line(0, &format!("type {n}Server {{"));
         for m in &sv.methods {
-            let mn = field_ident(&snake(&camel(&m.name)));
+            let mn = declared_ident(&snake(&camel(&m.name)));
             let input = self.name(&m.input);
             let output = self.name(&m.output);
             let sst = format!("{n}{}ServerStream", camel(&m.name));
@@ -3546,12 +3581,13 @@ impl Gen<'_> {
             ),
         );
         for m in &sv.methods {
-            let mn = field_ident(&snake(&camel(&m.name)));
-            self.line(1, &format!("let {mn} = h.{mn}"));
+            let mn = declared_ident(&snake(&camel(&m.name)));
+            // (A name of its own: `print` and `c` mean something else in what follows.)
+            self.line(1, &format!("let on_{mn} = h.{mn}"));
         }
         self.line(1, "s");
         for m in &sv.methods {
-            let mn = field_ident(&snake(&camel(&m.name)));
+            let mn = declared_ident(&snake(&camel(&m.name)));
             let decode_in = self.decoder(&m.input);
             let sst = format!("{n}{}ServerStream", camel(&m.name));
             match (m.client_streams, m.server_streams) {
@@ -3563,7 +3599,7 @@ impl Gen<'_> {
                             path(m)
                         ),
                     );
-                    self.line(3, &format!("let out = {mn}(c, {decode_in}(b)?)?"));
+                    self.line(3, &format!("let out = on_{mn}(c, {decode_in}(b)?)?"));
                     self.line(3, "out.encode()");
                     self.line(2, "})");
                 }
@@ -3575,7 +3611,7 @@ impl Gen<'_> {
                     self.line(3, "match st.receive()? {");
                     self.line(
                         4,
-                        &format!("some(b) -> {mn}(st.context, {decode_in}(b)?, {sst}(st))"),
+                        &format!("some(b) -> on_{mn}(st.context, {decode_in}(b)?, {sst}(st))"),
                     );
                     self.line(4, "none -> Invalid(\"the call has no request\")");
                     self.line(3, "}");
@@ -3586,7 +3622,7 @@ impl Gen<'_> {
                         2,
                         &format!(".stream(\"{}\", fn(st: grpc.ServerStream) -> ! {{", path(m)),
                     );
-                    self.line(3, &format!("let out = {mn}({sst}(st))?"));
+                    self.line(3, &format!("let out = on_{mn}({sst}(st))?"));
                     self.line(3, "st.send(out.encode())?");
                     self.line(2, "})");
                 }
@@ -3595,7 +3631,7 @@ impl Gen<'_> {
                         2,
                         &format!(".stream(\"{}\", fn(st: grpc.ServerStream) -> ! {{", path(m)),
                     );
-                    self.line(3, &format!("{mn}({sst}(st))?"));
+                    self.line(3, &format!("on_{mn}({sst}(st))?"));
                     self.line(2, "})");
                 }
             }

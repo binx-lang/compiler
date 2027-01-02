@@ -1,0 +1,26 @@
+// native
+// A Decimal that a query first gives a name to was compared as a text with what SQLite works
+// out: `price * qty >= x.v` never held, and a `delete` with `<` took every row.
+
+import sqlite
+
+fn main() -> ! {
+  let db = sqlite.open(":memory:")
+  db.run("create table orders (id integer primary key, qty integer not null, price numeric not null)")
+  db.run("insert into orders (id, qty, price) values (1, 2, 4.5), (2, 3, 10), (3, 1, 0.75)")
+  let limit: Decimal = 9
+
+  // price * qty is 9, 30 and 0.75.
+  let a: Int = db.one("with x as (select {limit} as v) select count(*) from orders, x where price * qty >= x.v")
+  let b: Int = db.one("with x(v) as (values ({limit})) select count(*) from orders, x where price * qty >= x.v")
+  let c: Int = db.one("select count(*) from orders, (select {limit} as v) x where price * qty >= x.v")
+  let d: Int = db.one("select count(*) from orders join (select {limit} as v) x on price * qty < x.v")
+  let e: Int = db.one("select count(*) from orders, (values ({limit})) x where price * qty >= x.column1")
+  let f: Int = db.one("select count(*) from orders, (select {limit} as v) x where price * qty = x.v")
+  let g: Int = db.one("select count(*) from orders, (select {limit} as v) x where price >= x.v")
+  print("{a} {b} {c} {d} {e} {f} {g}")
+
+  db.exec("delete from orders where id in (select o.id from orders o, (select {limit} as v) x where o.price * o.qty < x.v)")
+  let left: Int = db.one("select count(*) from orders")
+  print(left)
+}

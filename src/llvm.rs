@@ -3058,12 +3058,29 @@ fn two_ways(funcs: &str) -> String {
 /// by it is the wrong infinity). A bit that LLVM doesn't know keeps the two
 /// apart, and a loop may still do several items at once.
 fn signs_kept(funcs: &str) -> String {
-    if !funcs.contains("@llvm.fma.f64(") || !funcs.contains(" = fneg double ") {
+    // (`x * -1.0` and `x / -1.0` too: LLVM makes an `fneg` of them by itself.)
+    fn changed(line: &str) -> Option<(&str, &str)> {
+        let (t, what) = line.trim().split_once(" = ")?;
+        if let Some(x) = what.strip_prefix("fneg double ") {
+            return Some((t, x));
+        }
+        let (times, both) = match what.strip_prefix("fmul double ") {
+            Some(both) => (true, both),
+            None => (false, what.strip_prefix("fdiv double ")?),
+        };
+        let less = |x: &str| x.parse::<f64>() == Ok(-1.0) || x == "0xBFF0000000000000";
+        match both.split_once(", ")? {
+            (x, y) if less(y) => Some((t, x)),
+            (y, x) if times && less(y) => Some((t, x)),
+            _ => None,
+        }
+    }
+    if !funcs.contains("@llvm.fma.f64(") || !funcs.lines().any(|l| changed(l).is_some()) {
         return funcs.to_string();
     }
     let mut out = String::from("@bx_sign_bit = external global i64\n\n");
     for line in funcs.split_inclusive('\n') {
-        let Some((t, x)) = line.trim().split_once(" = fneg double ") else {
+        let Some((t, x)) = changed(line) else {
             out.push_str(line);
             continue;
         };
@@ -6018,6 +6035,22 @@ mod tests {
             out.contains("  %t2 = bitcast i64 %t2.x to double\n  ret double %t2\n"),
             "{out}"
         );
+        // `x * -1.0` and `x / -1.0` are the same for LLVM, and `-1.0 / x` isn't.
+        for (line, kept) in [
+            ("fmul double %t1, -1.0", true),
+            ("fmul double 0xBFF0000000000000, %t1", true),
+            ("fdiv double %t1, -1.0", true),
+            ("fdiv double -1.0, %t1", false),
+            ("fmul double %t1, -2.0", false),
+        ] {
+            let out = super::signs_kept(&format!("{sum}  %t2 = {line}\n"));
+            assert_eq!(
+                out.contains("  %t2.n = bitcast double %t1 to i64\n"),
+                kept,
+                "{out}"
+            );
+            assert_eq!(out.contains(line), !kept, "{out}");
+        }
         assert_eq!(super::signs_kept(minus), minus);
         assert_eq!(super::signs_kept(sum), sum);
     }

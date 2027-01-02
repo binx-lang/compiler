@@ -82,7 +82,7 @@ Values go as a `{value}` in the SQL, or as `?` with a list, and are passed separ
 | `db.one(sql, values) -> Row!` | The only row: `NotFound` when there's none, `Conflict` when there are more. |
 | `db.exec(sql, values) -> Int!` | How many rows an UPDATE, DELETE or INSERT changed; 0 for a statement that changes none, like `create index`. |
 | `db.insert(sql, values) -> Int!` | The rowid (the `integer primary key`) an INSERT made; 0 when it added no row, as `insert or ignore` may. |
-| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. Gives how many rows the last one changed. |
+| `db.run(sql) -> Int!` | Several statements separated by `;`, without values: creating tables, migrations. (A number in braces is written into the SQL as it is, a `Decimal` in quotes, which keeps its digits. For values, use `exec`.) Gives how many rows the last one changed. |
 | `db.execute(sql, values) -> Outcome!` | All three at once: `.rows`, `.affected`, `.insert_id`. |
 
 You can leave out `values` when they are in the SQL: `db.exec("update orders set cents = {cents} where id = {id}")`. Each then goes with its own type.

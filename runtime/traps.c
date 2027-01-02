@@ -163,6 +163,22 @@ void bx_trap_file(const char *p) {
     }
 }
 
+// The folder `p` is removed with all that's in it: the traps in there go too.
+void bx_trap_folder(const char *p) {
+    if (nfiles == 0) return;
+    char full[PATH_MAX * 2], real[PATH_MAX], own[PATH_MAX];
+    int named = bx_full_path(p, full, sizeof full), there = realpath(p, real) != NULL;
+    for (int i = 0; i < ntraps; i++) {
+        Trap *t = &traps[i];
+        struct stat st;
+        if (!t->file || lstat(t->full, &st) != 0) continue;
+        size_t n = strlen(full), m = there ? strlen(real) : 0;
+        if ((named && !strncmp(t->full, full, n) && t->full[n] == '/') ||
+            (there && realpath(t->full, own) && !strncmp(own, real, m) && own[m] == '/'))
+            spring(t, "the program removed the folder with this file");
+    }
+}
+
 // traps.caught: does `text`, from outside, hold a trap variable's value?
 int64_t bx_trap_caught(const BxStr *text) {
     int found = -1;

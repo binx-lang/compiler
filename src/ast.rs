@@ -825,6 +825,31 @@ pub fn each_expr_mut(prog: &mut Program, f: &mut impl FnMut(&mut Expr)) {
     }
 }
 
+/// Does `name` get a `let` or a `var` in this block itself?
+pub fn declares(b: &Block, name: &str) -> bool {
+    b.iter()
+        .any(|s| matches!(&s.kind, StmtKind::Let { name: n, .. } if n == name))
+}
+
+/// A block with names of its own, as a line of another one: `match 0 { _ -> { ... } }`.
+pub fn inner_block(body: Block, node: &mut dyn FnMut(ExprKind, Span) -> Expr) -> Stmt {
+    let span = match (body.first(), body.last()) {
+        (Some(a), Some(z)) => a.span.to(z.span),
+        _ => Span::new(0, 0),
+    };
+    let scrut = Box::new(node(ExprKind::Int(0), span));
+    let arms = vec![Arm {
+        pat: Pattern::Wildcard,
+        pat_span: span,
+        body,
+        as_next: false,
+    }];
+    Stmt {
+        kind: StmtKind::Expr(node(ExprKind::Match { scrut, arms }, span)),
+        span,
+    }
+}
+
 /// Every expression in a block, outer ones first.
 pub fn each_expr_in_mut(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {
     fn block(b: &mut Block, f: &mut impl FnMut(&mut Expr)) {

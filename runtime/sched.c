@@ -6871,7 +6871,7 @@ static void close_what_it_used(BxProc *p) {
 // hold what the program works with.
 typedef struct {
     int64_t at, times; // the last one, in ms (steady_ns)
-    const BxStr *where; // written in the program, or NULL
+    char where[200];    // "file.bx:7", or "". A copy: the text may be the process's own, and go with it
     const char *in;     // the function, when there's no line
     char what[64];
 } TopCrash;
@@ -6905,14 +6905,16 @@ static void crash_kind(char *out, size_t cap, const char *msg, size_t len) {
 
 static void top_crash(const char *msg, size_t len, const BxStr *where, const FrameInfo *in) {
     if (!bx_opt_top) return;
-    TopCrash c = {steady_ns() / 1000000, 1, where, in ? in->name : NULL, ""};
+    TopCrash c = {steady_ns() / 1000000, 1, "", in ? in->name : NULL, ""};
+    size_t n = 0;
+    while (where && n < (size_t)where->len && n + 1 < sizeof c.where && where->data[n] != '\n') c.where[n] = where->data[n], n++;
     crash_kind(c.what, sizeof c.what, msg, len);
     bx_lock(&top_crash_lock);
     // The same one again, or in place of the one that's longest ago.
     TopCrash *to = &top_crashes[0];
     for (int i = 0; i < TOP_CRASHES; i++) {
         TopCrash *t = &top_crashes[i];
-        if (t->times && t->where == c.where && t->in == c.in && !strcmp(t->what, c.what)) {
+        if (t->times && !strcmp(t->where, c.where) && t->in == c.in && !strcmp(t->what, c.what)) {
             c.times += t->times;
             to = t;
             break;
@@ -7590,12 +7592,8 @@ static void top_tell_crashes(TopBuf *b, int64_t now) {
         top_printf(b, "crash\t%lld\t%lld\t", (long long)(now - c[i].at), (long long)c[i].times);
         top_field(b, c[i].what, strlen(c[i].what));
         top_put(b, "\t", 1);
-        if (c[i].where) {
-            const char *nl = memchr(c[i].where->data, '\n', (size_t)c[i].where->len);
-            top_field(b, c[i].where->data, nl ? (size_t)(nl - c[i].where->data) : (size_t)c[i].where->len);
-        } else if (c[i].in) {
-            top_field(b, c[i].in, strlen(c[i].in));
-        }
+        const char *at = c[i].where[0] ? c[i].where : c[i].in ? c[i].in : "";
+        top_field(b, at, strlen(at));
         top_put(b, "\n", 1);
     }
 }

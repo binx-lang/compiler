@@ -1,0 +1,55 @@
+// native
+/*
+  A download over a file that only its owner may read left one that everybody on the computer
+  may read. And a name of more than 233 letters, which the system takes, was refused.
+*/
+import fs
+import http
+import net
+import os
+import time
+
+// The permissions of the file that the download is in until it's complete.
+fn beside(dir: String) -> String {
+  for _ in 0..500 {
+    for name in fs.list(dir) catch _ { [] } {
+      if name.ends_with(".part") {
+        match fs.info("{dir}/{name}") {
+          ok(i) -> return i.permissions()
+          err(e) -> return e.message
+        }
+      }
+    }
+    time.sleep(10)
+  }
+  "no file came"
+}
+
+fn main() -> ! {
+  let dir = fs.temp_dir()?
+  let l = net.listen_on("127.0.0.1", 0)?
+  let secret = "{dir}/secret.txt"
+  let handler = fn(_req: http.Request) -> http.Response {
+    http.stream("text/plain", fn(s) {
+      s.write("new ")
+      print("on its way: {beside(dir)}")
+      s.write("text")
+    })
+  }
+  spawn http.serve_on(l, 0, handler, http.Immediate, http.start_plain)
+  let from = "http://127.0.0.1:{l.port}/"
+
+  for mode in ["600", "664", "400"] {
+    fs.write(secret, "old")?
+    fs.set_permissions(secret, mode)?
+    let _ = http.sink(secret).get(from)?
+    print("{fs.info(secret)?.permissions()} {fs.read(secret)?}")
+    fs.remove(secret)?
+  }
+
+  let long = "{dir}/{"a".repeat(255)}"
+  let _ = http.sink(long).get(from)?
+  print(fs.read(long)?)
+  print(fs.list(dir)?.len())
+  os.exit(0)
+}

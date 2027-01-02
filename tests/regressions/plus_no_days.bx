@@ -1,0 +1,20 @@
+// native
+// No days, months or years more gave another moment, an hour before, in the second pass of an
+// hour that comes twice.
+
+import time
+
+fn main() -> ! {
+  let montreal = time.zone("America/Montreal")?
+  let t = time.date_time(2026, 11, 1, 6, 30, 0).in_zone(montreal)
+  print(t.iso())
+  let same = [
+    t.add_days(0), t.add_weeks(0), t.add_months(0), t.add_years(0), t.add_date(0, 0, 0),
+    t.add_date(1, -12, 0), t.add_months_no_overflow(0), t.add_weekdays(0), t.add_hours(0)
+  ]
+  for s in same {
+    print(s.same(t))
+  }
+  print(t.add_days(1).iso())
+  print(t.add_days(-1).iso())
+}

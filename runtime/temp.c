@@ -37,10 +37,21 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char dir[PATH_MAX]; // "" until there is one
 static size_t dir_len;
 
+#if defined(__APPLE__)
+static struct stat own_file; // this program's file, as it was at the start
+#endif
+
 // First thing in main: when this is the helper, it never returns.
 void bx_temp_helper(int argc, char **argv);
 void bx_temp_helper(int argc, char **argv) {
-    if (argc != 2 || strcmp(argv[0], HELPER) != 0) return;
+    if (argc != 2 || strcmp(argv[0], HELPER) != 0) {
+#if defined(__APPLE__)
+        char self[PATH_MAX];
+        uint32_t size = sizeof self;
+        if (_NSGetExecutablePath(self, &size) == 0) stat(self, &own_file);
+#endif
+        return;
+    }
     // Ctrl+C, a closed terminal or `kill` aimed at the whole group is for
     // the program; this one still has to clean up after it.
     setsid();
@@ -58,9 +69,18 @@ void bx_temp_helper(int argc, char **argv) {
 
 static int start_helper(char *path) {
     char self[PATH_MAX];
+    char *args[] = {HELPER, path, NULL, NULL, NULL, NULL}, *none[] = {NULL};
 #if defined(__APPLE__)
     uint32_t size = sizeof self;
     if (_NSGetExecutablePath(self, &size) != 0) return ENAMETOOLONG;
+    // An update replaced this program's file while it runs, or took it away: what is
+    // there now may be anything. The system's shell does the same work.
+    struct stat now;
+    if (stat(self, &now) != 0 || now.st_dev != own_file.st_dev || now.st_ino != own_file.st_ino) {
+        static char flag[] = "-c", work[] = "trap '' INT TERM HUP; cd / && read -r _; exec /bin/rm -rf -- \"$0\"";
+        snprintf(self, sizeof self, "/bin/sh");
+        args[1] = flag, args[2] = work, args[3] = path;
+    }
 #else
     snprintf(self, sizeof self, "/proc/self/exe");
 #endif
@@ -75,9 +95,16 @@ static int start_helper(char *path) {
     posix_spawn_file_actions_adddup2(&files, ends[0], 0);
     posix_spawn_file_actions_addopen(&files, 1, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addopen(&files, 2, "/dev/null", O_WRONLY, 0);
-    char *args[] = {HELPER, path, NULL}, *none[] = {NULL};
+    posix_spawnattr_t how;
+    posix_spawnattr_init(&how);
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    // macOS: only the three files above. A connection that the helper kept open would
+    // never end for the client, whatever this program closes.
+    posix_spawnattr_setflags(&how, POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
     pid_t pid;
-    int e = posix_spawn(&pid, self, &files, NULL, args, none);
+    int e = posix_spawn(&pid, self, &files, &how, args, none);
+    posix_spawnattr_destroy(&how);
     posix_spawn_file_actions_destroy(&files);
     close(ends[0]);
     if (e) close(ends[1]);

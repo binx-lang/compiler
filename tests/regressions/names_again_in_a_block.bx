@@ -1,0 +1,64 @@
+// A block that begins with a `let` of its own variable's name was refused, "`x` is already
+// declared in this block", where the compiler writes a `let` of that name itself.
+
+fn bad(n: Int) -> Int! {
+  if n > 1 {
+    return Conflict("no {n}")
+  }
+  n
+}
+
+fn main() {
+  for i, x in [5, 6] {
+    let x = x + 1
+    print("{i} {x}")
+  }
+  for k, v in ({"a": 1}) {
+    let v = v + 1
+    print("{k} {v}")
+  }
+
+  // Leaving and going on still mean the loop.
+  for i, x in [1, 2, 3, 4] {
+    let x = x * 10
+    if x == 20 {
+      continue
+    }
+    if i == 3 {
+      break
+    }
+    print(x)
+  }
+  for rec in "abcd".to_bytes().records(2) {
+    let rec = rec.slice(0, 1).hex()
+    print(rec)
+  }
+
+  let out: Channel[Int] = channel(1)
+  out.send(4)
+  select {
+    x = out.receive() -> {
+      let x = x ?? 9
+      print(x)
+    }
+  }
+
+  // An arm after a more particular one, and its value.
+  let next = match "12".to_int() {
+    some(5) -> 0
+    some(n) -> {
+      let n = n + 1
+      n
+    }
+    none -> -1
+  }
+  print(next)
+  match bad(3) {
+    ok(v) -> print(v)
+    err(Invalid) -> print("invalid")
+    err(e) -> {
+      let e = e.message
+      print(e)
+    }
+  }
+}

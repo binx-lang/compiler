@@ -63,6 +63,51 @@ fn main() {
 
 const OUTPUT: &str = "found at 10, job pack picks 2\n12\n";
 
+/// `q.where` without a call became `where_`, the name of another function: the program
+/// compiled, and gave something else. `Query.select(4)` kept its old name.
+#[test]
+fn upgrade_keeps_which_function_is_meant() {
+    let d = temp("meant");
+    let home = d.join("home");
+    let src = "type Query {
+  step: Int
+
+  fn where(self, n: Int) -> Int {
+    n + self.step
+  }
+
+  fn select(n: Int) -> Int {
+    n * 2
+  }
+}
+
+fn where(n: Int) -> Int {
+  n * 1000
+}
+
+fn twice(f: fn(Int) -> Int) -> Int {
+  f(f(1))
+}
+
+fn main() {
+  let q = Query(1)
+  print(twice(q.where))
+  print(where(2) + q.where(0))
+  print(Query.select(4))
+  print(twice(Query.select))
+}
+";
+    fs::write(d.join("app.bx"), src).unwrap();
+    ok(&binx(&d, &home, &["upgrade", "--fix", "--yes", "app.bx"]));
+    assert_eq!(
+        fs::read_to_string(d.join("app.bx")).unwrap(),
+        src.replace("where", "where_").replace("select", "select_")
+    );
+    let r = binx(&d, &home, &["run", "app.bx"]);
+    ok(&r);
+    assert_eq!(out(&r), "3\n2001\n8\n4\n");
+}
+
 #[test]
 fn upgrade_renames_reserved_words_in_a_project() {
     let d = temp("upgrade");

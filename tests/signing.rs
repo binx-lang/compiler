@@ -397,12 +397,65 @@ fn required_and_pinned_signatures() {
             format!(",\n  \"signers\": {{\"{pkg}\": []}}"),
             "lists no key: give at least one, or remove it",
         ),
+        // By its name, or with a version, it would protect nothing.
+        (
+            format!(",\n  \"signers\": {{\"money\": [\"{author_fp}\"]}}"),
+            "\"signers\" takes a package's address, not its name: write \"",
+        ),
+        (
+            format!(",\n  \"signers\": {{\"{url}@1.1.0\": [\"{author_fp}\"]}}"),
+            "\"signers\" takes a package's address without a version: write \"",
+        ),
     ] {
         let app = lab.app(&url, "1.1.0", &extra);
         let o = lab.binx(&app, &["run", "main.bx"]);
         assert!(!o.status.success(), "{extra}");
         assert!(text(&o).contains(msg), "{extra}: {}", text(&o));
     }
+}
+
+/// A key listed for `https://github.com/acme/money.git` counted for nothing, without a word:
+/// only the address exactly as BinX writes it was looked at.
+#[test]
+fn a_listed_key_counts_however_the_address_is_written() {
+    let lab = Lab::new("spelled");
+    let (author, author_fp) = lab.key("author");
+    let (_, other_fp) = lab.key("other");
+    let (url, src) = lab.package();
+    let pkg = key_of(&url);
+    lab.release(&src, "1.1.0", 3, Some(&author));
+    for written in [
+        pkg.clone(),
+        url.clone(),
+        format!("{url}/"),
+        url.trim_end_matches(".git").to_string(),
+    ] {
+        for (fp, fine) in [(&other_fp, false), (&author_fp, true)] {
+            let extra = format!(",\n  \"signers\": {{\"{written}\": [\"{fp}\"]}}");
+            let app = lab.app(&url, "1.1.0", &extra);
+            let o = lab.binx(&app, &["run", "main.bx"]);
+            assert_eq!(o.status.success(), fine, "{written}: {}", text(&o));
+            let refused = text(&o).contains("which isn't one of the keys binx.json lists for it");
+            assert_eq!(refused, !fine, "{written}: {}", text(&o));
+        }
+        let v = lab.binx(&lab.dir.join("app"), &["verify"]);
+        assert!(
+            text(&v).contains("(a signer binx.json lists)"),
+            "{written}: {}",
+            text(&v)
+        );
+    }
+
+    // One that the program doesn't have: said, and nothing stops.
+    let extra = format!(",\n  \"signers\": {{\"example.com/acme/monye\": [\"{author_fp}\"]}}");
+    let app = lab.app(&url, "1.1.0", &extra);
+    let o = lab.binx(&app, &["run", "main.bx"]);
+    let said = "warning: binx.json: \"signers\" names example.com/acme/monye, and this program has no such package: it does nothing";
+    assert!(
+        o.status.success() && text(&o).contains(said),
+        "{}",
+        text(&o)
+    );
 }
 
 #[test]

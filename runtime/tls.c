@@ -28,6 +28,7 @@ static int may_read(const char *path) {
 }
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -79,6 +80,16 @@ static const char *why(int code, char *buf, size_t n) {
     return buf;
 }
 
+// Why the file `p` can't be opened now, or NULL: it can, so what it holds is wrong.
+static const char *unreadable(const char *p) {
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        close(fd);
+        return NULL;
+    }
+    return errno == ENOENT ? "no such file" : errno == EMFILE || errno == ENFILE ? "too many files are open" : strerror(errno);
+}
+
 // A BinX String as a C string (NUL-terminated copy), in `buf`.
 static const char *cstr(const BxStr *s, char *buf, size_t n) {
     size_t len = (size_t)s->len < n - 1 ? (size_t)s->len : n - 1;
@@ -123,7 +134,8 @@ static int ready(void) {
         pthread_mutex_unlock(&init_lock);
     }
     if (!atomic_load(&started)) {
-        set_err("TLS could not start: the system gave no random numbers to make keys with");
+        const char *no = unreadable("/dev/null");
+        set_err("TLS could not start: %s", no ? no : "the system gave no random numbers to make keys with");
         return 0;
     }
     return 1;
@@ -342,18 +354,18 @@ static int own_pair(Config *c, mbedtls_x509_crt *crt, const BxStr *cert_path, co
     if (!may_read(cp) || !may_read(kp)) return -1;
     int r = mbedtls_x509_crt_parse_file(crt, cp);
     if (r != 0) {
-        struct stat st;
-        if (stat(cp, &st) != 0)
-            set_err("could not read the certificate \"%s\": %s", cp, errno == ENOENT ? "no such file" : strerror(errno));
+        const char *no = unreadable(cp);
+        if (no)
+            set_err("could not read the certificate \"%s\": %s", cp, no);
         else
             set_err("the certificate \"%s\" is not a valid PEM certificate (%s)", cp, why(r, e, sizeof e));
         return -1;
     }
     r = mbedtls_pk_parse_keyfile(&c->key, kp, NULL, mbedtls_ctr_drbg_random, &drbg);
     if (r != 0) {
-        struct stat st;
-        if (stat(kp, &st) != 0)
-            set_err("could not read the private key \"%s\": %s", kp, errno == ENOENT ? "no such file" : strerror(errno));
+        const char *no = unreadable(kp);
+        if (no)
+            set_err("could not read the private key \"%s\": %s", kp, no);
         else if (r == MBEDTLS_ERR_PK_PASSWORD_REQUIRED)
             set_err("the private key \"%s\" is encrypted with a password: give the key without one", kp);
         else
@@ -391,8 +403,8 @@ static int64_t server_clients(Config *c, const BxStr *ca_file) {
     if (!may_read(p)) return -1;
     int r = mbedtls_x509_crt_parse_file(&c->other, p);
     if (r < 0) {
-        struct stat st;
-        if (stat(p, &st) != 0) set_err("could not read the certificate authorities \"%s\": no such file", p);
+        const char *no = unreadable(p);
+        if (no) set_err("could not read the certificate authorities \"%s\": %s", p, no);
         else set_err("\"%s\" has no valid PEM certificates (%s)", p, why(r, e, sizeof e));
         return -1;
     }
@@ -470,9 +482,9 @@ static Config *client_config(const char *ca_file) {
         }
         int r = mbedtls_x509_crt_parse_file(&c->cert, ca_file);
         if (r < 0) {
-            struct stat st;
-            if (stat(ca_file, &st) != 0)
-                set_err("could not read the certificate authorities \"%s\": no such file", ca_file);
+            const char *no = unreadable(ca_file);
+            if (no)
+                set_err("could not read the certificate authorities \"%s\": %s", ca_file, no);
             else
                 set_err("\"%s\" has no valid PEM certificates (%s)", ca_file, why(r, e, sizeof e));
             config_put(c);

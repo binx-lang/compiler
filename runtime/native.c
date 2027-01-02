@@ -375,6 +375,9 @@ void bx_c_helper_start(void) {
 
 // ---- the program
 
+// No helper could be had for the last call of this thread: its C never ran.
+static _Thread_local int no_file;
+
 // A line to a new helper for `lib`, or -1.
 static int new_helper(const BxCLib *lib) {
     int fd = -1;
@@ -393,6 +396,11 @@ static int new_helper(const BxCLib *lib) {
         while ((k = recvmsg(launcher, &m, 0)) < 0 && errno == EINTR) {}
         struct cmsghdr *h = k > 0 ? CMSG_FIRSTHDR(&m) : NULL;
         if (h && h->cmsg_type == SCM_RIGHTS) memcpy(&fd, CMSG_DATA(h), sizeof fd);
+        // No number free for its line. macOS then leaves the answer's byte where it is,
+        // and the next one to ask, for another package's C perhaps, would take it for
+        // its own: every helper after that would be the one before.
+        if (k < 0) read_all(launcher, &byte, 1);
+        no_file = fd < 0;
     }
     bx_unlock(&launcher_lock);
     if (fd >= 0) quiet(fd);
@@ -401,6 +409,7 @@ static int new_helper(const BxCLib *lib) {
 
 // Sends the call in `w`, and reads its answer into it. 0: the helper ended.
 int bx_c_ask(BxCLib *lib, int *fd, BxWire *w) {
+    no_file = 0;
     if (!lib->parallel) bx_lock(&lib->lock);
     if (*fd < 0) *fd = new_helper(lib);
     int ok = *fd >= 0 && send_wire(*fd, w) && read_wire(*fd, w);
@@ -414,5 +423,6 @@ int bx_c_ask(BxCLib *lib, int *fd, BxWire *w) {
 
 void bx_c_crashed(BxWire *w, const char *who) {
     bx_wire_done(w);
+    if (no_file) wrong(who, "can't be called now: too many files are open to start the program it runs in");
     wrong(who, "crashed: it runs in a program of its own, so only this process stops");
 }

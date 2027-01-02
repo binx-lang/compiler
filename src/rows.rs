@@ -34,7 +34,7 @@ use crate::ast::*;
 use crate::check::{is_time_struct, Checked, Type};
 use crate::closures::rewritten;
 use crate::diag::Span;
-use crate::sql::{Dialect, Hole, Sent};
+use crate::sql::{Dialect, Hole, Joined, Sent};
 
 /// The SQL in one call of a database driver.
 #[derive(Clone, Debug)]
@@ -242,7 +242,7 @@ fn writer(chk: &Checked, v: &Valued, name: &str, c: &mut Code) -> String {
 
 /// Rewrites both; true if anything changed.
 pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
-    if chk.rows.is_empty() && chk.valued.is_empty() {
+    if chk.rows.is_empty() && chk.valued.is_empty() && chk.joined.is_empty() {
         return false;
     }
     let mut made = Made {
@@ -260,6 +260,9 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
             if let Some(r) = chk.rows.get(&e.id) {
                 made.fill(e, r);
             }
+            if let (Some(needs), ExprKind::Interp(parts)) = (chk.joined.get(&e.id), &mut e.kind) {
+                join_numbers(parts, needs);
+            }
         });
     }
     *next_id = made.next_id;
@@ -273,6 +276,25 @@ pub fn lower(prog: &mut Program, chk: &Checked, next_id: &mut usize) -> bool {
         aliases.insert(name, target);
     }
     true
+}
+
+/// `age > 30 -{n}` is `age > 30 - {n}`, and `values ({price})` is `values ('{price}')`.
+fn join_numbers(parts: &mut Vec<InterpPart>, needs: &[Joined]) {
+    let mut needs = needs.iter();
+    for p in std::mem::take(parts) {
+        let need = match p {
+            InterpPart::Lit(_) => Joined::AsItIs,
+            InterpPart::Expr(_) => *needs.next().unwrap_or(&Joined::AsItIs),
+        };
+        let (before, after) = match need {
+            Joined::AsItIs => (None, None),
+            Joined::Apart => (Some(" "), None),
+            Joined::Quoted => (Some("'"), Some("'")),
+        };
+        parts.extend(before.map(|s| InterpPart::Lit(s.into())));
+        parts.push(p);
+        parts.extend(after.map(|s| InterpPart::Lit(s.into())));
+    }
 }
 
 struct Made<'a> {

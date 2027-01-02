@@ -519,6 +519,9 @@ impl Lower<'_> {
             self.subst_block(&mut body, &var, &v);
         } else {
             let copy = self.copy_of(&v, var_span);
+            if declares(&body, &var) {
+                body = vec![inner_block(body, &mut |kind, span| self.node(kind, span))];
+            }
             inner.push(Self::stmt(
                 StmtKind::Let {
                     name: var.clone(),

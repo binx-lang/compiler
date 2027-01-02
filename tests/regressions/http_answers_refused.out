@@ -58,7 +58,7 @@ after the same length twice: the same connection
 after a line that can't be read: a new one
 after a space before the colon: a new one
 after more than its length: a new one
-after more after its chunks: the same connection
+after more after its chunks: a new one
 after a 204 with a body: a new one
 after a 204: the same connection
 after a 204 that says it has a body: a new one

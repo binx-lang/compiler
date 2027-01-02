@@ -261,6 +261,7 @@ fn fs.opened(path: String, mode: Int) -> File!
 fn fs.open(path: String) -> File!
 fn fs.open_raw(path: String) -> File!
 fn fs.create(path: String) -> File!
+fn fs.create_like(path: String, old: String) -> File!
 fn fs.open_append(path: String) -> File!
 fn gzip.compress(data: Bytes) -> Bytes
 fn gzip.compress_level(data: Bytes, level: Int) -> Bytes
@@ -415,6 +416,7 @@ type http.Routes
   http.Routes.exact: Map[String, Int] = {}
   http.Routes.steps: List[Step] = []
   http.Routes.ordered: Bool = false
+  http.Routes.groups: Int = 0
 fn http.Routes.get(self, path: String, handler: fn(Request) -> Response!) -> Routes
 fn http.Routes.post(self, path: String, handler: fn(Request) -> Response!) -> Routes
 fn http.Routes.put(self, path: String, handler: fn(Request) -> Response!) -> Routes

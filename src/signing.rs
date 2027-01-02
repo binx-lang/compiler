@@ -67,6 +67,18 @@ pub struct Policy {
     pub signers: HashMap<String, Vec<String>>,
 }
 
+impl Policy {
+    /// The keys listed for the package at `address`. GitHub and its like take it in any
+    /// capitals, so these do too: else a capital would switch the protection off.
+    pub fn keys_of(&self, address: &str) -> Option<&Vec<String>> {
+        let mut all = self.signers.iter();
+        self.signers.get(address).or_else(|| {
+            all.find(|(k, _)| k.eq_ignore_ascii_case(address))
+                .map(|(_, keys)| keys)
+        })
+    }
+}
+
 pub fn policy(json: &J, file: &Path) -> Result<Policy, String> {
     let rule = match json.get("signatures") {
         None => Rule::Checked,
@@ -261,7 +273,7 @@ pub fn decide(
         Signer::Signed(fp) => Some(fp.as_str()),
         Signer::Unsigned => None,
     };
-    if let Some(listed) = policy.signers.get(key) {
+    if let Some(listed) = policy.keys_of(key) {
         return match got {
             Some(fp) if listed.iter().any(|l| l == fp) => Ok(Some(fp.to_string())),
             Some(fp) => Err(format!(

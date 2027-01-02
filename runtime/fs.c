@@ -31,6 +31,116 @@ int bx_sandbox_on(void);
 int bx_sim_on(void);         // sched.c
 void bx_net_close(int64_t h); // runtime.c
 
+// ---------------------------------------------------------------- files that a database has open
+//
+// SQLite's locks belong to the whole program, and the system drops all of a file's
+// locks as soon as the program closes ANY descriptor of it (POSIX, fcntl). So a copy of
+// the folder with the database in it, made while a transaction is open, would let
+// another program write in the middle of that one, and a row told as saved would be lost.
+//
+// SQLite says here which files it has open (sqlite.c). A descriptor of such a file isn't
+// closed but kept, until SQLite has closed the last of its own, and the next one to read
+// the file gets it: there are never more than read it at one time.
+typedef struct Held {
+    dev_t dev;
+    ino_t ino;
+    int used; // by SQLite
+    int *spare;
+    int n, cap;
+    struct Held *next;
+} Held;
+static Held *held;
+static bx_lock_t held_lock = BX_LOCK_INIT;
+static atomic_int databases; // one was opened, ever
+
+static Held **held_at(const struct stat *st) {
+    Held **h = &held;
+    while (*h && ((*h)->dev != st->st_dev || (*h)->ino != st->st_ino)) h = &(*h)->next;
+    return h;
+}
+
+// SQLite's own `open` and `close`.
+int bx_fs_db_open(const char *path, int flags, int mode);
+int bx_fs_db_open(const char *path, int flags, int mode) {
+    atomic_store(&databases, 1);
+    int fd = open(path, flags, mode);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) != 0) return fd;
+    int why = errno;
+    bx_lock(&held_lock);
+    Held **at = held_at(&st);
+    if (!*at) {
+        *at = calloc(1, sizeof(Held));
+        if (!*at) bx_fatal("out of memory");
+        (*at)->dev = st.st_dev;
+        (*at)->ino = st.st_ino;
+    }
+    (*at)->used++;
+    bx_unlock(&held_lock);
+    errno = why;
+    return fd;
+}
+
+int bx_fs_db_close(int fd);
+int bx_fs_db_close(int fd) {
+    struct stat st;
+    int known = fstat(fd, &st) == 0;
+    bx_lock(&held_lock);
+    Held **at = known ? held_at(&st) : NULL, *h = at ? *at : NULL;
+    if (h && --h->used == 0) {
+        *at = h->next;
+        for (int i = 0; i < h->n; i++) close(h->spare[i]);
+        free(h->spare);
+        free(h);
+    }
+    int r = close(fd), why = errno;
+    bx_unlock(&held_lock);
+    errno = why;
+    return r;
+}
+
+// `close`, for a file that may be a database's.
+static int close_file(int fd) {
+    struct stat st;
+    if (!atomic_load(&databases) || fstat(fd, &st) != 0) return close(fd);
+    bx_lock(&held_lock);
+    Held *h = *held_at(&st);
+    int r = 0, why = 0;
+    if (!h) {
+        r = close(fd); // in here: SQLite can't have opened it meanwhile, and locked it
+        why = errno;
+    } else {
+        if (h->n == h->cap) {
+            h->cap = h->cap ? h->cap * 2 : 4;
+            h->spare = realloc(h->spare, (size_t)h->cap * sizeof(int));
+            if (!h->spare) bx_fatal("out of memory");
+        }
+        h->spare[h->n++] = fd;
+    }
+    bx_unlock(&held_lock);
+    errno = why;
+    return r;
+}
+
+// `open`, to read: one that was kept, if there is one.
+static int open_to_read(const char *path, int flags) {
+    struct stat st;
+    if (atomic_load(&databases) && stat(path, &st) == 0 && access(path, R_OK) == 0) {
+        int fd = -1;
+        bx_lock(&held_lock);
+        Held *h = *held_at(&st);
+        for (int i = 0; h && i < h->n && fd < 0; i++)
+            if ((fcntl(h->spare[i], F_GETFL) & O_ACCMODE) == O_RDONLY) {
+                fd = h->spare[i];
+                h->spare[i] = h->spare[--h->n];
+            }
+        bx_unlock(&held_lock);
+        if (fd >= 0 && lseek(fd, 0, SEEK_SET) == 0) return fd;
+        if (fd >= 0) close_file(fd);
+    }
+    return open(path, flags);
+}
+
 static const char *reason(int e) {
     // Refused by binx.json's sandbox (Linux says EACCES, macOS EPERM).
     if ((e == EACCES || e == EPERM) && bx_sandbox_on())
@@ -1069,7 +1179,7 @@ static void close_owned(uint64_t p) {
             else if (f->writing) flush(f);
             __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
             bx_fd_retire(fd);
-            close(f->fd);
+            close_file(f->fd);
             file_free(f);
         }
         bx_unlock(&file_locks[fd]);
@@ -1128,19 +1238,19 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
     const char *what = reading ? "open" : "create";
     if (!cpath(path, p, sizeof p, what)) return -1;
     int flags = reading ? O_RDONLY : mode == 1 ? O_WRONLY | O_CREAT | O_TRUNC : O_WRONLY | O_CREAT | O_APPEND;
-    int fd = open(p, flags | O_CLOEXEC, perms);
+    int fd = reading ? open_to_read(p, flags | O_CLOEXEC) : open(p, flags | O_CLOEXEC, perms);
     if (fd < 0) {
         set_errno(what, p, errno);
         return -1;
     }
     struct stat st;
     if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
-        close(fd);
+        close_file(fd);
         set_errno(what, p, EISDIR);
         return -1;
     }
     if (fd >= MAX_FILES) {
-        close(fd);
+        close_file(fd);
         set_errno(what, p, EMFILE);
         return -1;
     }
@@ -1159,7 +1269,7 @@ int64_t bx_fs_open(const BxStr *path, int64_t mode) {
         while (n < 0 && errno == EINTR);
         if (n < 0) {
             set_errno("read", p, errno);
-            close(fd);
+            close_file(fd);
             file_free(f);
             return -1;
         }
@@ -1372,7 +1482,7 @@ int64_t bx_fs_close(int64_t h) {
     int ok = 1;
     if (f->writing && flush(f) < 0) ok = 0;
     __atomic_store_n(&files[fd], NULL, __ATOMIC_RELAXED);
-    if (close(f->fd) < 0 && ok) {
+    if (close_file(f->fd) < 0 && ok) {
         set_errno("close", f->path, errno);
         ok = 0;
     }
@@ -1417,7 +1527,7 @@ static void *sync_thread(void *arg) {
     // without a signal: see sync_start.
     ssize_t n = write(s->answer, &why, sizeof why);
     (void)n;
-    close(s->fd);
+    close_file(s->fd);
     close(s->answer);
     free(s);
     return NULL;
@@ -1430,7 +1540,7 @@ static int64_t sync_start(int fd, const char *path) {
     if (!s) bx_fatal("out of memory");
     if (fd < 0 || pipe(p) < 0) {
         set_errno("sync", path, errno);
-        if (fd >= 0) close(fd);
+        if (fd >= 0) close_file(fd);
         free(s);
         return -1;
     }
@@ -1475,7 +1585,7 @@ int64_t bx_fs_sync_path(const BxStr *path) {
     clear_err();
     char p[1024];
     if (!cpath(path, p, sizeof p, "sync")) return -1;
-    return sync_start(open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK), p);
+    return sync_start(open_to_read(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK), p);
 }
 
 // The disk's answer: 1 it's there, 0 it isn't, -1 not yet: park, and ask
@@ -1538,7 +1648,7 @@ static BxStr *read_whole(const BxStr *path, int64_t mode, int text) {
         s = NULL;
     }
     files[fd] = NULL;
-    close(f->fd);
+    close_file(f->fd);
     file_free(f);
     return s;
 }
@@ -1682,7 +1792,7 @@ int64_t bx_fs_write(const BxStr *path, const BxStr *data, int64_t append) {
     }
     int ok = write_all(fd, data->data, (size_t)data->len) == 0;
     if (!ok) set_errno("write", p, errno);
-    if (close(fd) < 0 && ok) {
+    if (close_file(fd) < 0 && ok) {
         set_errno("write", p, errno);
         ok = 0;
     }
@@ -1799,6 +1909,8 @@ static int remove_names(DIR *d) {
 // open folder, not by their whole path. However deep it goes, two folders are
 // open: the way back is `..`, when that's still the folder it came from.
 // There it reads the names again, and finds an empty folder where it was.
+void bx_trap_folder(const char *p); // traps.c
+
 int bx_remove_tree(const char *p); // temp.c too
 int bx_remove_tree(const char *p) {
     struct stat st;
@@ -1866,6 +1978,7 @@ int64_t bx_fs_remove_all(const BxStr *path) {
         set_err("remove", p, "refusing to remove this path");
         return 0;
     }
+    bx_trap_folder(p);
     if (bx_remove_tree(p) < 0) {
         int e = errno;
         set_errno("remove", p, e);

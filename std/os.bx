@@ -142,7 +142,7 @@ fn listen_signals(mask: Int) -> Channel[String] {
     tries += 1
   }
   if fd < 0 {
-    panic("os.signals(): too many listeners (at most 32)")
+    panic(fd == -2 ? "os.signals(): too many files are open" : "os.signals(): too many listeners (at most 32)")
   }
   spawn forward_signals(fd, ch, bx_proc_self())
   ch

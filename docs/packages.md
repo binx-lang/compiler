@@ -161,7 +161,7 @@ Offline, nothing else downloads either: no cross-build kits, no daily "newer bin
   ```
 
   `binx init` writes the version you have. A package can have one too: then `binx add` and every build name the package that needs a newer binx. Raise it when you start using something a newer binx added.
-- **`license`**: for a package, its license as an [SPDX id](https://spdx.org/licenses/), like `"MIT"` or `"Apache-2.0"`. [`binx sbom`](cli.md#binx-sbom) lists it; without it, the package's LICENSE file is read.
+- **`license`**: for a package, its license as an [SPDX id](https://spdx.org/licenses/), like `"MIT"`, `"Apache-2.0"`, or `"MIT OR Apache-2.0"` when people can choose. [`binx sbom`](cli.md#binx-sbom) lists it; without it, the package's LICENSE file is read.
 - **`permissions`**: what each package may reach (the network, files, environment variables). See [Permissions](#permissions-what-a-package-can-reach).
 - **`tasks`**: the project's own commands, like Composer's `scripts`: `"tasks": {"deploy": ["binx test", "binx build --target linux-x86_64 server.bx -o build/server"]}`, run with `binx task deploy`. See [`binx task`](cli.md#binx-task).
 - **`replace`**: takes a package from somewhere else, for your project and for every package that asks for it. See [Your own copy of a package](#your-own-copy-of-a-package-replace).
@@ -308,7 +308,7 @@ From then on:
 - `"signatures": "checked"` is the default: unsigned packages are allowed, signed ones keep their signer.
 - `"signatures": "required"`: every downloaded package must be signed.
 - `"signatures": "pinned"`: every downloaded package must be signed by a key listed for it in `"signers"`. This is the strictest: nothing is trusted on first use.
-- `"signers"` lists, for each package, the keys allowed to sign it, by fingerprint. A listed package must be signed by one of them, whatever `"signatures"` says. Listing two keys lets an author move to a new key.
+- `"signers"` lists, for each package, the keys allowed to sign it, by fingerprint. A listed package must be signed by one of them, whatever `"signatures"` says. Listing two keys lets an author move to a new key. The package goes by its address, as in `"replace"`: its short name stops the build, and an address that your program doesn't use is a warning, so a typing mistake can't leave you without the protection.
 
 A copy in `vendor/` follows the same rules. It holds no signature of its own, so `binx.lock` says who signed it when it was downloaded; without a signer there, it counts as not signed.
 

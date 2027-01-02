@@ -143,7 +143,7 @@ if r.failed() {
 }
 ```
 
-- **The file is whole, or it isn't there.** Until the download is complete, it's in a file beside it whose name ends in `.part`, removed if the download fails, or if the process that downloads is stopped. A file that was already there is replaced only then.
+- **The file is whole, or it isn't there.** Until the download is complete, it's in a file beside it whose name ends in `.part`, removed if the download fails, or if the process that downloads is stopped. A file that was already there is replaced only then, and the new one has its permissions: a file that only you could read stays so.
 - Only a successful answer (2xx) is written. Any other is a normal answer, with its text in `r.body`, and touches no file.
 - `timeout` is how long the server may stay silent, not how long the whole download may take.
 - There's no size limit, unless you set `max_size`.

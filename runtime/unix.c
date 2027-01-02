@@ -203,18 +203,18 @@ void bx_unix_closed(int64_t fd) {
     free(m);
 }
 
-// Does a program answer at `a`? 1 yes, 0 no: the one that made it has ended.
+// Does a program have the socket at `a`? 1 yes, 0 no: the one that made it has ended,
+// -1: can't ask (errno).
+//
+// Asked with a socket for single messages, which nobody here listens with: the system
+// answers "another kind" as long as the program lives, and "refused" once it has ended.
+// A usual connection is also refused, on macOS, by a server whose queue is full.
 static int answers(const struct sockaddr_un *a) {
-    for (int i = 0; i < 3; i++) {
-        int fd = unix_socket();
-        if (fd < 0) return 1;
-        int r = connect(fd, (const struct sockaddr *)a, sizeof *a), e = errno;
-        close(fd);
-        if (r == 0 || e != ECONNREFUSED) return 1;
-        // macOS also says this of a server that is only very busy.
-        usleep(10000);
-    }
-    return 0;
+    int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+    int r = connect(fd, (const struct sockaddr *)a, sizeof *a), e = errno;
+    close(fd);
+    return r == 0 || e != ECONNREFUSED;
 }
 
 // Two programs that start at once must not each take the file the other has
@@ -235,7 +235,9 @@ static int64_t bound(int fd, const struct sockaddr_un *a, const char *full, int6
     struct stat s;
     if (lstat(full, &s) == 0) {
         if (!S_ISSOCK(s.st_mode)) return because(NOT_A_PATH, "there is a file with that name already, and it isn't a socket");
-        if (answers(a)) return because(IN_USE, "another program listens there");
+        int there = answers(a);
+        if (there < 0) return because(FAILED, strerror(errno));
+        if (there) return because(IN_USE, "another program listens there");
         unlink(full); // left by one that was stopped at once
     }
     if (bind(fd, (const struct sockaddr *)a, sizeof *a) < 0) {

@@ -113,7 +113,7 @@ What it answers:
 | `.group(prefix, routes)` | Every route of `routes`, under a prefix, with the checks that go with them |
 | `.before(check)` | Runs `check(req)` before every route here. If it fails, that's the answer |
 | `.around(wrap)` | Runs `wrap(req, next)` around every route here, and around the answers to requests that no route takes: a 404, a 405, and the 204 to a browser that asks first (`OPTIONS`) |
-| `.in_order()` | The first route that fits wins, instead of the fixed ones |
+| `.in_order()` | The first route that fits wins, instead of the fixed ones. Put into others with `.group`, these routes keep their order among themselves |
 | `.serve(port)` | Serves them, as [`http.serve`](stdlib.md#serving) does |
 | `.answer(req)` | The answer to one request: for tests, and for the other ways to serve: `http.serve_tls(443, cert, key, app.answer)` |
 | `.describe()` | Each route as text, `"GET /orders/{id}"` |
@@ -122,7 +122,7 @@ What it answers:
 
 **Paths.** `{id}` takes one part of a path, whatever it is, and `{path...}`, at the end, everything that's left. A path with either goes in **single quotes**: in double quotes, `{id}` would put a variable called `id` there. To put a value in a path on purpose, join it, `prefix + '/orders/{id}'`, keep the part with a backslash, `"{prefix}/orders/\{id}"`, or use `group(prefix, orders())`. When a path in double quotes has filled in `{id}` and the function still reads `req.param("id")`, the program doesn't compile. A `/` at the end of an address changes nothing.
 
-**Which one wins.** A fixed path wins over one with `{id}`, whatever the order they're written in: `/orders/new` works even after `/orders/{id}`. That is among the routes that take the method: with `/login` for a POST and `/{name}` for a GET, `GET /login` is the second one. An address that has routes, and none for the method, gets a `405` that says which it has. With `.in_order()`, the first one written wins. Two routes that would answer exactly the same requests stop the program when it starts, and so does a path that can't work.
+**Which one wins.** A fixed path wins over one with `{id}`, whatever the order they're written in: `/orders/new` works even after `/orders/{id}`. That is among the routes that take the method: with `/login` for a POST and `/{name}` for a GET, `GET /login` is the second one. An address that has routes, and none for the method, gets a `405` that says which it has. With `.in_order()`, the first one written wins; a group of routes made with it keeps its own order, and among the others the usual rule holds. Two routes that would answer exactly the same requests stop the program when it starts, and so does a path that can't work.
 
 **Before and around.** `before` is for a yes or no:
 

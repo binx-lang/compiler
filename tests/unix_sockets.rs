@@ -606,3 +606,26 @@ fn main() {
         "{said}"
     );
 }
+
+/// A server too busy to take the next visitor (its queue is full) is still there: macOS refuses
+/// connections to it, and a second program took its socket away.
+#[test]
+fn a_busy_server_keeps_its_socket() {
+    let d = Dir::new("full");
+    let listener = UnixListener::bind(d.at("s.sock")).unwrap();
+    // Until it's full, or as many as macOS lets wait.
+    let waiting: Vec<_> = (0..128)
+        .map_while(|_| UnixStream::connect(d.at("s.sock")).ok())
+        .collect();
+    assert!(!waiting.is_empty());
+    let exe = build(
+        &d,
+        "import net\n\nfn main() {\n  match net.listen_unix(\"s.sock\", net.OnlyMe) {\n    ok(_) -> print(\"took it\")\n    err(Unavailable) -> print(\"there is one\")\n    err(e) -> print(e.message)\n  }\n}\n",
+        true,
+    );
+    let run = || text(&Command::new(&exe).current_dir(&d.0).output().unwrap());
+    assert_eq!(run(), "there is one\n");
+    // And once it has ended, its file is taken over, as before.
+    drop((waiting, listener));
+    assert_eq!(run(), "took it\n");
+}

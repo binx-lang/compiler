@@ -606,6 +606,50 @@ fn some_int(n: Int) -> common_pb.Int_ {
     );
 }
 
+/// Right files gave code that doesn't compile: a method called like a word or a function of
+/// BinX, or like a name that the written code uses itself, a message called `Failed`, and a
+/// default that is no number.
+#[test]
+fn methods_and_defaults_with_names_of_their_own() {
+    let methods = [
+        "Print", "Panic", "Assert", "Dump", "Channel", "Select", "Where", "Is", "Const", "Match",
+        "C", "B", "S", "St", "H", "Out",
+    ];
+    let mut shop = String::from(
+        "syntax = \"proto3\";\npackage shop;\nmessage Doc { string text = 1; int32 select = 2; int32 where = 3; }\nmessage Failed { string why = 1; }\nmessage is { int32 n = 1; }\nservice Shop {\n  rpc Up(stream Doc) returns (Failed);\n",
+    );
+    for m in methods {
+        shop +=
+            &format!("  rpc {m}(Doc) returns (Doc);\n  rpc Each{m}(Doc) returns (stream Doc);\n");
+    }
+    shop += "}\n";
+    let odd = "syntax = \"proto2\";\nmessage Odd { optional double x = 1 [default = -nan]; optional double y = 2 [default = nan]; }\n";
+    shop = shop.replacen("message Doc", "import \"odd.proto\";\nmessage Doc", 1);
+    let (ok, said, d) = protoc(&[("shop.proto", &shop), ("odd.proto", odd)]);
+    assert!(ok, "{said}");
+    let ran = run_app(
+        &d,
+        "import odd_pb
+import shop_pb
+
+fn main() {
+  let doc = shop_pb.Doc(text: \"roof\", select: 4, where: 5)
+  print(\"{doc.select} {doc.where} {shop_pb.is_(n: 3).n} {shop_pb.Failed_(why: \"no\").why}\")
+  let odd = odd_pb.Odd()
+  print(\"{odd.get_x().is_nan()} {odd.get_y().is_nan()}\")
+}
+",
+    );
+    assert_eq!(ran, "4 5 3 no\ntrue true\n");
+
+    let clash = "syntax = \"proto2\";\nmessage Doc { optional int32 a = 1 [default = 3]; optional int32 get_a = 2; }\n";
+    let (ok, said, _) = protoc(&[("x.proto", clash)]);
+    assert!(
+        !ok && said.contains("x.proto:2: the function that gives Doc.a or its default, and the field get_a, would both be called `get_a` in BinX"),
+        "{said}"
+    );
+}
+
 /// Runs `app.bx`, whose text is `app`, next to the code `protoc` wrote in `d`.
 fn run_app(d: &Path, app: &str) -> String {
     let out = d.join("out");

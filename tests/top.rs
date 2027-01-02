@@ -648,6 +648,75 @@ fn shows_crashes_and_the_biggest_functions() {
     let _ = fs::remove_dir_all(&d);
 }
 
+/// The place of a crash in a function that only computes was a text that had been freed: what
+/// another process wrote there since was shown in its place, and it went on counting wrongly.
+#[test]
+fn the_place_of_a_crash_stays_what_it_was() {
+    let d = dir("place");
+    fs::write(
+        d.join("till.bx"),
+        r#"import process
+import time
+
+fn total(xs: List[Int], n: Int) -> Int {
+  var sum = 0
+  for i in 0..n {
+    sum += xs[i] * 3
+  }
+  sum
+}
+
+fn job(n: Int) {
+  print(total([1, 2, 3], n))
+}
+
+fn cards(n: Int) -> List[String] {
+  var all: List[String] = []
+  for i in 0..n {
+    all.push("the card of customer {i} is 4111-1111-1111-1111 ".repeat(1 + i % 8))
+  }
+  all
+}
+
+fn holder() {
+  let mine = cards(4_000)
+  time.sleep(60_000)
+  print(mine.len())
+}
+
+fn main() {
+  for _ in 0..5 {
+    (spawn job(10)).wait()
+  }
+  for _ in 0..16 {
+    spawn holder()
+  }
+  let mine = cards(4_000)
+  time.sleep(1_000)
+  print("started")
+  time.sleep(60_000)
+  print(mine.len())
+}
+"#,
+    )
+    .unwrap();
+    let o = binx(&d, &["build", "till.bx", "-o", "till"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = start(&d.join("till"));
+    let t = snapshot(&d, run.0.id());
+    assert!(
+        t.lines().any(|l| l
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .starts_with("list index out of bounds 5 ")),
+        "{t}"
+    );
+    assert!(t.contains("till.bx:7") && !t.contains("4111"), "{t}");
+    drop(run);
+    let _ = fs::remove_dir_all(&d);
+}
+
 /// A program busy with a viewer that never reads leaves it after ten seconds. Who comes
 /// after that one waits for its turn: it gave up after five.
 #[test]

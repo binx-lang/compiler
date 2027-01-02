@@ -102,6 +102,45 @@ fn stop_ends_the_program_before_it_gets_the_value() {
     assert!(!o.status.success());
 }
 
+/// Removing the folder with the file took it away without a word.
+#[test]
+fn a_folder_removed_with_the_file_in_it_counts() {
+    let main = r#"import fs
+import traps
+
+fn main() -> ! {
+  fs.make_dir("config/empty")
+  fs.remove_all("config/empty")
+  print(traps.count())
+  fs.remove_all("./PLACE")
+  print("{traps.count()} {fs.is_dir("config")}")
+}
+"#;
+    for (name, place) in [
+        ("folder", "config"),
+        ("above", "../binx-traps-above/config/../config"),
+        ("link", "link/config"),
+    ] {
+        for (then, count) in [("warn", "0\n1 false\n"), ("stop", "0\n")] {
+            let d = project(
+                name,
+                &format!(r#""traps": {{"files": ["config/passwords.txt"], "then": "{then}"}}"#),
+                &main.replace("PLACE", place),
+            );
+            let place = match name {
+                "above" => format!("../{}/config", d.file_name().unwrap().to_string_lossy()),
+                _ => place.to_string(),
+            };
+            fs::write(d.join("main.bx"), main.replace("PLACE", &place)).unwrap();
+            std::os::unix::fs::symlink(".", d.join("link")).unwrap();
+            let o = run(&d, &["run", "main.bx"]);
+            assert_eq!(out(&o), count, "{name} {then}: {:?}", warnings(&o));
+            assert_eq!(warnings(&o).len(), 1, "{name} {then}");
+            assert_eq!(d.join("config/passwords.txt").is_file(), then == "stop");
+        }
+    }
+}
+
 /// A link, a longer way to write the path, looking without reading, and a
 /// database: all are the same file.
 #[test]

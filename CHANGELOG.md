@@ -95,6 +95,29 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **`@unchecked` beside a small function that checks** builds: a loop with a product in both stopped the compiler.
 - **Small ones**: a JSON time with a fraction right after its minutes is refused (`14:30.5` was half a second); `process.limit_memory` takes 8 GB and more in bytes; a read near the largest `Int` names its line; a TLS connection that is cut off in its greeting says so in words; a simulated machine may crash in the middle of TLS.
 - **Security: `binx.lock` covers every file of a package** ([docs](docs/packages.md#binxlock)): its code in all its folders, its tests, its README. Before, only the code beside its `binx.json`, in `c/` and in the folders it uses as packages counted, so a change to `parts/send.bx` in the download cache or in `vendor/` went unnoticed. A `binx.lock` written by 0.1.0 renews itself on the next build, which downloads your packages once more: commit it. Both versions read the renewed one. With a `vendor/` folder, run `binx vendor` once.
+- **Every request sent ahead gets its answer** ([docs](docs/web.md)). Somebody who sends several requests without waiting for the answers lost those that were ready, when a later one stopped its process or left the server.
+- **A key listed under `"signers"` counts however the package is written** ([docs](docs/packages.md#signed-packages)): with `https://`, with `.git`, or in capitals. It counted for nothing, without a word. Its short name stops the build now, and an address that the program doesn't use is a warning; also in `"replace"`.
+- **Copying a SQLite database's file with `fs` while the program has it open** ([docs](docs/sqlite.md)) took the database's locks away: another program could then write at the same moment, and what one of them wrote was lost.
+- **`http.sink` keeps the permissions of the file it replaces** ([docs](docs/http-client.md#large-downloads)): a file that only you could read could be read by everybody afterwards.
+- **A negative number right after a `-` in SQL that isn't given its values apart**, `db.run("... age > 30 -{n} and owner = 7")`, began a comment, and the rest of the line was gone: everybody's rows went. And a `Decimal` in `db.run` keeps its digits in SQLite ([docs](docs/sqlite.md)).
+- **A `Decimal` that a SQLite query first gives a name to**, `from orders, (select {limit} as v) x`, is a number beside a calculation. `delete ... where price * qty < x.v` took every row.
+- **SQL that is checked when it compiles** ([docs](docs/databases.md)): a column that the `where` leaves no empty ones of (`where email = {email}`) isn't "can be empty" any more. Views as `mysqldump` writes them, `modify` of a key, `rename orders`, marks with an option (`-- migrate:down transaction:false`), sequences, and tables of another schema (`drop table legacy.orders` took `orders` away) are read as the database does.
+- **Routes made with `.in_order()` keep their order in a `.group`** ([docs](docs/web.md)). They lost it, and another function answered.
+- **A function's last value can be what `return` can give**: a named channel, a function that can't fail where one that may is wanted, a list of failures or of functions. And `let scores: List[Int?] = [3, 5]` is right.
+- **A block can begin with a `let` of its own variable's name** in every loop, `select` and `match`: `for i, x in list { let x = x + 1`.
+- **`binx upgrade --fix`** renames `q.where` given as a value, and `Query.select(4)`, as what they are. The first could become another function with that name.
+- **Many files open at once**: a C library, a listener and `os.signals()` say that no more files can be opened, and work again afterwards. A web server whose place was taken like that kept its port and never answered.
+- **A server on a unix socket** whose queue was full was taken for a dead one: the next server to start took its socket away.
+- **A temporary folder goes with its program** also when the program's file was replaced while it ran, as an update does.
+- **Traps** ([docs](docs/security-guide.md#8-set-traps)): removing the folder that a fake file is in counts.
+- **`"strict_network": ["[::1]8080"]`**, without the `:`, is refused. It allowed every port.
+- **`binx sbom`** writes two licenses (`MIT OR Apache-2.0`), or one that isn't in the list, where the format has them.
+- **Protobuf** ([docs](docs/protobuf.md)): methods called `Print`, `Select` or `C`, a message called `Failed`, and a default of `-nan` give code that compiles.
+- **`add_days(0)`**, and no months or years, give the same moment also in the second time of an hour that comes twice.
+- **An answer in chunks with more bytes after its end**: the HTTP client no longer uses that connection again. The next request could have taken them for the beginning of its own answer.
+- **`Authorization` and cookies follow a redirect** between `https://a.example` and `https://a.example:443`, which are the same place.
+- **`net.is_public`** says no to `012.0.0.1` and `02606:4700::1` on macOS too: other programs read them as other addresses.
+- **Small ones of the last days**: `env.get` and `env.set` take names of any length; `io.pretend` understands lines that end as on Windows; `start_of_hour` and `truncate` stay in the second time of an hour also where clocks go back by half an hour; a key with an impossible number in its code is simply that key; `x.multiply_add(y, z) * -1.0` in a loop gives -0.0 on ARM processors; `http.respond_to` passes over an empty line first; and a certificate's file that can't be read says why.
 
 ## 0.1.0 (January 2027)
 

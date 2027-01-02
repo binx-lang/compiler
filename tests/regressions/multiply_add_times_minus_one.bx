@@ -1,0 +1,26 @@
+// On ARM the code made by LLVM gave 0.0 for the opposite of a sum that is exactly 0, when it
+// was written `* -1.0` or `/ -1.0` in a loop: it's -0.0, and 1 divided by it is -inf.
+
+fn opposite(xs: List[Float], y: Float, z: Float) -> List[Float] {
+  var out: List[Float] = []
+  for x in xs {
+    out.push(x.multiply_add(y, z) * -1.0)
+  }
+  out
+}
+
+fn divided(xs: List[Float], y: Float, z: Float) -> List[Float] {
+  var out: List[Float] = []
+  for x in xs {
+    out.push(x.multiply_add(y, z) / -1.0)
+  }
+  out
+}
+
+fn main() {
+  // 2 * 3 - 6 is 0.0, and its opposite is -0.0
+  let a = opposite([2.0], 3.0, -6.0)[0]
+  let b = divided([2.0], 3.0, -6.0)[0]
+  print("{a} {1.0 / a}")
+  print("{b} {1.0 / b}")
+}

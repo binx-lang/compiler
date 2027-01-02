@@ -562,6 +562,23 @@ fn create(path: String) -> File! {
   opened(path, 1)
 }
 
+// `create`, for a file that will take the place of `old`: with its permissions, if it's
+// there. So what only its owner could read isn't open to others meanwhile, nor afterwards.
+fn create_like(path: String, old: String) -> File! {
+  let was: Info? = info(old) catch _ { none }
+  let mode = match was {
+    some(i) -> i.kind == Regular ? i.mode % 512 : -1
+    none -> -1
+  }
+  if mode < 0 {
+    return create(path)
+  }
+  let file = opened(path, (mode + 512) * 8 + 1)
+  // The system's `umask` may have taken some away.
+  let _ = bx_fs_set_permissions(path, mode)
+  file
+}
+
 // Opens a file to add to its end, creating it if needed.
 fn open_append(path: String) -> File! {
   opened(path, 2)

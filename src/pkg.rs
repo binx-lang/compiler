@@ -1318,6 +1318,62 @@ fn choose(
     }
 }
 
+/// `"signatures"` and `"signers"`, with each package by its address as BinX writes it:
+/// `https://github.com/acme/money.git` is `github.com/acme/money`. A key listed for a name
+/// that no package can have would protect nothing, and nobody would know.
+fn signing_policy(manifest: &Manifest, root: &Path) -> Result<crate::signing::Policy, String> {
+    let file = root.join(MANIFEST);
+    let mut policy = crate::signing::policy(&manifest.json, &file)?;
+    let mut signers: HashMap<String, Vec<String>> = HashMap::new();
+    for (written, keys) in std::mem::take(&mut policy.signers) {
+        let say = |why: String| format!("{}: \"signers\" {why}", file.display());
+        if let Some((_, whole)) = manifest.deps.iter().find(|(name, _)| *name == written) {
+            let address = parse_spec(whole, root).map(|s| s.src.key());
+            return Err(say(format!(
+                "takes a package's address, not its name: write \"{}\", not \"{written}\"",
+                address.unwrap_or_else(|_| whole.clone())
+            )));
+        }
+        // (A `file://` package is known by its path.)
+        if written.starts_with('/') {
+            signers.entry(written).or_default().extend(keys);
+            continue;
+        }
+        let spec = parse_spec(&written, root).map_err(say)?;
+        if spec.req.is_some() {
+            return Err(say(format!(
+                "takes a package's address without a version: write \"{}\", not \"{written}\"",
+                spec.src.key()
+            )));
+        }
+        signers.entry(spec.src.key()).or_default().extend(keys);
+    }
+    policy.signers = signers;
+    Ok(policy)
+}
+
+/// What binx.json says about a package that this program doesn't have: a name with a
+/// mistake in it, or one that isn't used any more.
+fn says_who_is_unknown(
+    policy: &crate::signing::Policy,
+    manifest: &Manifest,
+    chosen: &BTreeMap<String, Chosen>,
+    root: &Path,
+) {
+    let has = |k: &String| chosen.keys().any(|c| c.eq_ignore_ascii_case(k));
+    // (A replaced package is known by its new place.)
+    let used = |to: &String| parse_spec(to, root).is_ok_and(|s| has(&s.src.key()));
+    let signers = policy.signers.keys();
+    let signers = signers.filter(|k| !has(k) && !manifest.replace.contains_key(*k));
+    let replaced = manifest.replace.iter().filter(|(_, to)| !used(to));
+    let mut unknown: Vec<(&str, &String)> = signers.map(|k| ("signers", k)).collect();
+    unknown.extend(replaced.map(|(from, _)| ("replace", from)));
+    unknown.sort();
+    for (setting, k) in unknown {
+        eprintln!("warning: {MANIFEST}: \"{setting}\" names {k}, and this program has no such package: it does nothing");
+    }
+}
+
 /// Resolves every package the project at `root` needs. Downloads what is
 /// missing and rewrites binx.lock if the choice changed.
 fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen>), String> {
@@ -1325,7 +1381,7 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
     if offline_setting(&manifest.json, &root.join(MANIFEST))? {
         set_offline();
     }
-    let policy = crate::signing::policy(&manifest.json, &root.join(MANIFEST))?;
+    let policy = signing_policy(&manifest, root)?;
     // Who signed each package before: kept even when choosing versions
     // again (`binx update`), so a new version can't drop its signature.
     let history = read_lock(root)?;
@@ -1514,6 +1570,7 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
             if new_lock != read_lock(root).unwrap_or_default() {
                 write_lock(root, &new_lock)?;
             }
+            says_who_is_unknown(&policy, &manifest, &chosen, root);
             if !renewed.is_empty() {
                 eprintln!("binx: {LOCK} was written by an older binx and now covers every file of your packages: commit it");
             }
@@ -2886,6 +2943,38 @@ pub fn allow(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    /// However the package is written, its keys are found: one that is missed protects nothing.
+    #[test]
+    fn signers_by_any_way_to_write_an_address() {
+        let root = std::env::temp_dir().join(format!("binx-signers-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let policy = |written: &str| {
+            let app = format!(
+                r#"{{"name": "app", "dependencies": {{"money": "github.com/acme/money@1.0.0"}}, "signers": {{"{written}": ["SHA256:{}"]}}}}"#,
+                "a".repeat(43)
+            );
+            fs::write(root.join(MANIFEST), app).unwrap();
+            signing_policy(&read_manifest(&root).unwrap(), &root)
+        };
+        for written in [
+            "github.com/acme/money",
+            "https://github.com/acme/money",
+            "https://github.com/acme/money.git",
+            "github.com/acme/money/",
+            "GitHub.com/Acme/Money",
+        ] {
+            let p = policy(written).unwrap();
+            let keys = p.keys_of("github.com/acme/money").map(|k| k.len());
+            assert_eq!(keys, Some(1), "{written}");
+            assert!(p.keys_of("github.com/acme/other").is_none(), "{written}");
+        }
+        for written in ["money", "github.com/acme/money@1.0.0"] {
+            let why = policy(written).err().unwrap();
+            assert!(why.contains("write \"github.com/acme/money\""), "{why}");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
     /// A lock of BinX 0.1.0, which covers a package's code alone, is told apart from
     /// changed files, and doesn't say more than it knows.
     #[test]
@@ -3383,7 +3472,7 @@ pub fn verify(args: &[String]) -> Result<(), String> {
     }
     let root = project_root()?;
     let (manifest, chosen) = resolve(&root, Mode::Locked)?;
-    let policy = crate::signing::policy(&manifest.json, &root.join(MANIFEST))?;
+    let policy = signing_policy(&manifest, &root)?;
     let rule = match policy.rule {
         crate::signing::Rule::Checked => "checked: a signer, once seen, can't change",
         crate::signing::Rule::Required => "required: every package must be signed",
@@ -3397,7 +3486,7 @@ pub fn verify(args: &[String]) -> Result<(), String> {
         let Some(l) = &c.lock else { continue };
         any = true;
         let how = match &l.signer {
-            Some(fp) if policy.signers.get(key).is_some_and(|s| s.contains(fp)) => {
+            Some(fp) if policy.keys_of(key).is_some_and(|s| s.contains(fp)) => {
                 format!("signed by {fp} (a signer binx.json lists)")
             }
             Some(fp) => format!("signed by {fp} (recorded in binx.lock)"),
@@ -3935,6 +4024,11 @@ fn host_entry(text: &str) -> Result<Host, String> {
     // [::1]:8080, host:8080, host
     let (host, port) = if let Some(r) = place.strip_prefix('[') {
         let (h, after) = r.split_once(']').ok_or("the `[` isn't closed")?;
+        if !after.is_empty() && !after.starts_with(':') {
+            return Err(format!(
+                "after the `]` comes a `:` and the port, as in [::1]:8080, not `{after}`"
+            ));
+        }
         (h, after.strip_prefix(':'))
     } else {
         match place.split_once(':') {

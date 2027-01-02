@@ -12,6 +12,7 @@ const INSIDE: &[&str] = &[
     "crypto.Phc",
     "crypto.Jwk",
     "env.settings_json",
+    "fs.create_like",
     "command.NO_TIME",
     "time.LONGEST",
     "time.end_of",

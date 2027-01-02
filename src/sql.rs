@@ -89,11 +89,28 @@ pub fn read(text: &str, dialect: Dialect) -> Vec<Token> {
     let mut holes = 0;
     let mut i = 0;
     let at = |i: usize| b.get(i).copied().unwrap_or(b' ');
+    // In MySQL's `/*!50001 ... */`, which isn't a comment: it runs what's in there.
+    // (mysqldump writes every view like that.)
+    let mut run = false;
     while i < b.len() {
         let start = i;
         let c = b[i];
         if c.is_ascii_whitespace() {
             i += 1;
+            continue;
+        }
+        if dialect == Dialect::MySql && (b[i..].starts_with(b"/*!") || b[i..].starts_with(b"/*M!"))
+        {
+            run = true;
+            i += if at(i + 2) == b'M' { 4 } else { 3 };
+            while at(i).is_ascii_digit() {
+                i += 1;
+            }
+            continue;
+        }
+        if run && c == b'*' && at(i + 1) == b'/' {
+            run = false;
+            i += 2;
             continue;
         }
         if (c == b'-' && at(i + 1) == b'-') || (c == b'#' && dialect == Dialect::MySql) {
@@ -201,6 +218,20 @@ pub fn read(text: &str, dialect: Dialect) -> Vec<Token> {
                     let (end, _, hole) = quoted(b, i, b'\'', word == "e", &mut holes);
                     i = end;
                     hole.map_or(Kind::Text, Kind::HoleInText)
+                } else if dialect == Dialect::Postgres
+                    && word == "u"
+                    && at(i) == b'&'
+                    && matches!(at(i + 1), b'\'' | b'"')
+                {
+                    // U&'\0041', and a name written like that.
+                    let close = at(i + 1);
+                    let (end, name, hole) = quoted(b, i + 1, close, false, &mut holes);
+                    i = end;
+                    match hole {
+                        Some(n) => Kind::HoleInText(n),
+                        None if close == b'"' => Kind::Name(name),
+                        None => Kind::Text,
+                    }
                 } else {
                     Kind::Word(word)
                 }
@@ -568,7 +599,7 @@ fn is_column(toks: &[Token], from: usize, to: usize, worked_out: &[&str]) -> boo
 }
 
 /// Does token `k` close the parenthesis at `open`?
-fn closes(toks: &[Token], open: usize, k: usize) -> bool {
+pub fn closes(toks: &[Token], open: usize, k: usize) -> bool {
     let mut depth = 0;
     for (n, t) in toks.iter().enumerate().take(k + 1).skip(open) {
         if t.op("(") {
@@ -628,7 +659,7 @@ fn first_when(toks: &[Token], k: usize) -> Option<usize> {
 }
 
 /// Is the `and` at token `k` the one of a `between low and`?
-fn of_between(toks: &[Token], k: usize) -> bool {
+pub fn of_between(toks: &[Token], k: usize) -> bool {
     let mut inner = 0;
     for t in toks[..k].iter().rev() {
         if t.op(")") || t.is("end") {
@@ -659,6 +690,19 @@ fn beside_a_calculation(toks: &[Token], i: usize) -> bool {
     }
     let works = |t: &Token| ["*", "/", "+", "-", "%"].iter().any(|o| t.op(o));
     (lo >= 1 && works(&toks[lo - 1])) || toks.get(hi + 1).is_some_and(works)
+}
+
+/// Is the parenthesis at `open`, after a comma, one of the tables of a `from`?
+fn among_tables(toks: &[Token], open: usize) -> bool {
+    let begins = [
+        "select", "from", "set", "values", "by", "where", "on", "having",
+    ];
+    let mut depth = 0;
+    let list = toks[..open].iter().rev().find(|t| {
+        depth += i32::from(t.op(")")) - i32::from(t.op("("));
+        depth < 0 || depth == 0 && begins.iter().any(|w| t.is(w))
+    });
+    list.is_some_and(|t| t.is("from") || t.is("on"))
 }
 
 /// Does SQLite need the Decimal at token `i` as a number? It gets one as text, which keeps
@@ -781,10 +825,24 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     if (exactly(owner) || orders(owner)) && toks[open + 1].is("select") {
         return !column_before(open - 1);
     }
+    // `from orders, (select {a} as v) x`: a column with a name, which the query compares with
+    // whatever it likes. (After `as`, `from` and `join`: below.)
+    if owner.op(",") && toks[open + 1].is("select") && among_tables(toks, open) {
+        return true;
+    }
     // `(qty, price) in ((1, {a}), (2, {b}))`, `price in (values ({a}))`.
     if owner.is("values") || owner.op(",") || owner.op("(") {
         if let Some(up) = around(toks, open).filter(|&up| up >= 1) {
             let asks = &toks[up - 1];
+            // `with x(v) as (values ({a}))` and `from orders, (values ({a})) x`: the same.
+            let tables = asks.op(",") && among_tables(toks, up);
+            if tables
+                || ["as", "materialized", "from", "join"]
+                    .iter()
+                    .any(|w| asks.is(w))
+            {
+                return true;
+            }
             if asks.is("in") || exactly(asks) || orders(asks) {
                 let not = up >= 2 && toks[up - 2].is("not");
                 return !column_before(up - 1 - usize::from(not));
@@ -819,6 +877,44 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
         | None => false,
         Some(_) => !stored,
     }
+}
+
+/// What a number put into SQL text that the program wrote needs there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Joined {
+    /// As it is.
+    AsItIs,
+    /// A space before it: `-{n}` with a number below 0 is `--1`, and the database takes the
+    /// rest of the line for a comment.
+    Apart,
+    /// Quotes around it: SQLite reads `12345678901234567890.25` as a Float, and only a text
+    /// keeps its digits.
+    Quoted,
+}
+
+/// For a text that isn't given its values apart (`db.run("... {n} ...")`): what each number
+/// in it needs.
+pub fn joined(text: &str, dialect: Dialect, holes: &[Hole]) -> Vec<Joined> {
+    let toks = read(text, dialect);
+    let mut out = vec![Joined::AsItIs; holes.len()];
+    let worked_out = match dialect {
+        Dialect::Sqlite => worked_out(&toks),
+        _ => Vec::new(),
+    };
+    for (i, t) in toks.iter().enumerate() {
+        let Kind::Hole(n) = t.kind else { continue };
+        let minus = i >= 1 && toks[i - 1].op("-") && toks[i - 1].end == t.start;
+        if minus {
+            out[n] = Joined::Apart;
+        } else if dialect == Dialect::Sqlite
+            && holes[n] == Hole::Exact
+            && !beside_a_calculation(&toks, i)
+            && !needs_a_number(&toks, i, &worked_out)
+        {
+            out[n] = Joined::Quoted;
+        }
+    }
+    out
 }
 
 /// The SQL with a placeholder for each value, and which value goes to each.
@@ -976,6 +1072,60 @@ mod tests {
 
     /// SQLite gets a Decimal as a number (N) beside what is worked out, and as text (?)
     /// where it's kept or where a column is asked for exactly this.
+    /// `db.run("... {n} ...")`: the numbers are written into the SQL itself.
+    #[test]
+    fn numbers_written_into_the_text() {
+        use Joined::*;
+        let one = |sql: &str, d, hole| joined(&sql.replace("{}", &HOLE.to_string()), d, &[hole])[0];
+        for d in [Dialect::Sqlite, Dialect::Postgres, Dialect::MySql] {
+            for hole in [Hole::One, Hole::Exact] {
+                assert_eq!(
+                    one("select 1 from t where age > 30 -{} and b", d, hole),
+                    Apart
+                );
+                assert_eq!(one("select -{}", d, hole), Apart);
+            }
+            assert_eq!(one("select 30 - {}", d, Hole::One), AsItIs);
+            assert_eq!(one("select 30 /*-*/{}", d, Hole::One), AsItIs);
+            assert_eq!(one("insert into t (a) values ({})", d, Hole::One), AsItIs);
+        }
+        let price = |sql, d| one(sql, d, Hole::Exact);
+        assert_eq!(
+            price("insert into t (a) values ({})", Dialect::Sqlite),
+            Quoted
+        );
+        assert_eq!(price("update t set a = {}", Dialect::Sqlite), Quoted);
+        assert_eq!(
+            price("insert into t (a) values ({})", Dialect::Postgres),
+            AsItIs
+        );
+        assert_eq!(
+            price("select 1 from t where a * 2 > {}", Dialect::Sqlite),
+            AsItIs
+        );
+        assert_eq!(
+            price("select 1 from t where a > {} * 2", Dialect::Sqlite),
+            AsItIs
+        );
+    }
+
+    /// mysqldump writes every view in `/*!50001 ... */`, which MySQL runs.
+    #[test]
+    fn comments_that_mysql_runs() {
+        let words = |sql, d| read(sql, d).len();
+        assert_eq!(words("/*!50001 create view v */;", Dialect::MySql), 4);
+        assert_eq!(words("/*M!100100 create view v */;", Dialect::MySql), 4);
+        assert_eq!(words("/*!create */ /* no */ view", Dialect::MySql), 2);
+        assert_eq!(words("select 2 * /* no */ 3", Dialect::MySql), 4);
+        assert_eq!(words("/*!50001 create view v */;", Dialect::Sqlite), 1);
+        // A text by the numbers of its letters, in PostgreSQL.
+        assert_eq!(
+            words("select U&'\\0041', u&\"d\\0061ta\"", Dialect::Postgres),
+            4
+        );
+        assert_eq!(words("select u & 'a'", Dialect::Postgres), 4);
+    }
+
     #[test]
     fn a_decimal_is_a_number_beside_a_calculation() {
         for number in [
@@ -990,6 +1140,11 @@ mod tests {
             "select 1 from t where price between case when a and b then 1 else 2 end and {}",
             "select case (case vip when 1 then price * 1 else 0 end) when {} then 1 end from t",
             "select 1 from t where {} = round(price, 2)",
+            "select 1 from t, (select {} as v) x where price * qty < x.v",
+            "select 1 from t join s on s.id = t.id, (select {} as v) x where price * qty < x.v",
+            "select 1 from t, (values ({})) x where price * qty < x.column1",
+            "with x(v) as (values ({})) select 1 from t, x where price * qty < x.v",
+            "with x(v) as materialized (values ({})) select 1 from t, x where price * qty < x.v",
             "select 1 from t where {} = price * qty",
             "select 1 from t where round(price, 2) in ({all})",
             "select 1 from t where price * qty not in ({all})",

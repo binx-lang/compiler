@@ -442,6 +442,26 @@ fn a_secret_leaves_the_keys_on() {
     t.child.wait().unwrap();
 }
 
+/// A pasted text can hold what looks like an arrow with shift or ctrl, and a number that no
+/// keyboard sends. Reading it stopped the program: "integer overflow".
+#[test]
+fn a_key_with_a_huge_number() {
+    let mut c = Command::new(build("huge_number"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(b"a\x1b[1;-9223372036854775808Ab\x1b[1;5A")
+        .unwrap();
+    let o = c.wait_with_output().unwrap();
+    assert_eq!(text(&o.stderr), "");
+    assert_eq!(text(&o.stdout), "a\nup\nb\nctrl+up\nend\n");
+}
+
 /// macOS can't watch this name, so the program asks again and again.
 #[test]
 fn the_terminal_by_its_name() {

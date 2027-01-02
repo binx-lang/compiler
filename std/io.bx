@@ -261,7 +261,9 @@ private fn sequence_name(key: Bytes) -> String {
   }
   let inside = (key.slice(2, key.len() - 1).to_string() ?? "").split(";")
   let number = inside[0].to_int() ?? 0
-  let held = if inside.len() > 1 { (inside[1].to_int() ?? 1) - 1 } else { 0 }
+  // (A pasted text may say any number there.)
+  let keys = if inside.len() > 1 { inside[1].to_int() ?? 1 } else { 1 }
+  let held = keys > 0 and keys <= 256 ? keys - 1 : 0
   if last == 90 {
     return "shift+tab"
   }

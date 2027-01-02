@@ -591,6 +591,8 @@ static void lock_leave(sqlite3_mutex *m) {
 }
 
 void bx_trap_file(const char *path); // runtime/traps.c
+int bx_fs_db_open(const char *path, int flags, int mode); // runtime/fs.c
+int bx_fs_db_close(int fd);
 
 // Every database SQLite opens comes through here: the program's own, and those
 // that its SQL names (`attach`, `vacuum into`). So the list of what the program
@@ -622,6 +624,9 @@ static void set_up(void) {
     sqlite3_vfs *v = sqlite3_vfs_find(NULL);
     if (!v) return;
     v->xSetSystemCall(v, "getcwd", (sqlite3_syscall_ptr)bx_sandbox_getcwd);
+    // So that reading a database's file with `fs` doesn't drop its locks.
+    v->xSetSystemCall(v, "open", (sqlite3_syscall_ptr)bx_fs_db_open);
+    v->xSetSystemCall(v, "close", (sqlite3_syscall_ptr)bx_fs_db_close);
     system_open = v->xOpen;
     v->xOpen = open_file;
 }

@@ -566,6 +566,15 @@ impl Parser {
         Some(copy)
     }
 
+    /// `body`, which goes after a `let` of `name` that the compiler writes. When it has one of
+    /// its own, `for i, x in xs { let x = x + 1`, it's a block inside the other.
+    fn under(&mut self, name: &str, body: Block) -> Block {
+        if !declares(&body, name) {
+            return body;
+        }
+        vec![inner_block(body, &mut |kind, span| self.node(kind, span))]
+    }
+
     fn node(&mut self, kind: ExprKind, span: Span) -> Expr {
         let id = self.next_id;
         self.next_id += 1;
@@ -2403,6 +2412,7 @@ impl Parser {
         let iter = ForIter::Range(self.node(ExprKind::Int(0), span), self.node(len, span));
         let mut body = self.braced_block("`for`")?;
         if second != "_" {
+            body = self.under(&second, body);
             let base = Box::new(self.node(ExprKind::Var(pairs), span));
             let index = Box::new(self.node(ExprKind::Var(first.clone()), first_span));
             let value = self.node(ExprKind::Index { base, index }, second_span);
@@ -3578,7 +3588,7 @@ impl Parser {
             let got = call(self, &line.held, "$select_got", Vec::new(), at);
             let (name, name_span) = line.name.unwrap_or(("_".into(), at));
             let mut body = vec![keep(&name, name_span, got)];
-            body.extend(line.body);
+            body.extend(self.under(&name, line.body));
             // The last one is what's left when there's no time limit.
             let last = i + 1 == count && after.is_none();
             arms.push(Arm {
@@ -3772,6 +3782,8 @@ impl Parser {
             if arm.pat == Pattern::Wildcard && name != "_" {
                 let span = arm.pat_span;
                 let value = self.node(ExprKind::Var(value.clone()), span);
+                let body = std::mem::take(&mut arm.body);
+                arm.body = self.under(&name, body);
                 let kind = StmtKind::Let {
                     name,
                     name_span: span,

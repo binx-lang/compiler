@@ -491,44 +491,186 @@ impl<'a> Parser<'a> {
     }
 
     /// Does the `where` that starts at token `from` leave out the rows where the column
-    /// `g` is NULL: `where city is not null and ...`? (With an `or` it may let them in.)
+    /// `g` is NULL: `where city is not null`, or `where city = {city}`, which NULL never is?
     fn never_null(&self, from: usize, g: &Given, alone: bool) -> bool {
-        let toks = &self.toks[from..self.at];
-        let mut depth = 0;
-        let mut loose = false;
-        for t in toks {
-            depth += i32::from(t.op("(")) - i32::from(t.op(")"));
-            loose |= depth == 0 && (t.is("or") || t.is("between") || t.is("case"));
-        }
-        if loose {
-            return false;
-        }
         let given = self.text[g.start..g.end].split_whitespace().next();
         let whole = self.text[g.start..g.end].ends_with('*');
-        depth = 0;
-        for (i, t) in toks.iter().enumerate() {
-            depth += i32::from(t.op("(")) - i32::from(t.op(")"));
-            let asks = t.is("is")
-                && toks.get(i + 1).is_some_and(|t| t.is("not"))
-                && toks.get(i + 2).is_some_and(|t| t.is("null"))
-                && toks.get(i + 3).is_none_or(|t| t.is("and"));
-            if depth != 0 || !asks || i == 0 {
-                continue;
+        let last = |c: &str| c.rsplit('.').next().unwrap_or(c).to_lowercase();
+        let same = |column: &str| {
+            let is = |a: &str| a.eq_ignore_ascii_case(column) || alone && last(a) == last(column);
+            given.is_some_and(is) || alone && whole && g.name.as_deref().is_some_and(is)
+        };
+        self.leaves_out(&self.toks[from..self.at], &same)
+    }
+
+    /// Is the condition `toks` never true for a row where the column that `is` knows is NULL?
+    fn leaves_out(&self, toks: &[Token], is: &dyn Fn(&str) -> bool) -> bool {
+        let toks = bare(toks);
+        let outer = at_the_top(toks);
+        // (`||` and `&&` are `or` and `and` for MySQL.)
+        let odd = |t: &Token| t.is("xor") || t.is("case") || t.op("&&") || t.op("[") || t.op("<=>");
+        let mysql = self.dialect == Dialect::MySql;
+        if outer
+            .iter()
+            .any(|&k| odd(&toks[k]) || mysql && toks[k].op("||"))
+        {
+            return false;
+        }
+        // `a or b` leaves them out when both do, `a and b` when one does.
+        let parts = |at: Vec<usize>| {
+            let mut from = 0;
+            let mut out = Vec::new();
+            for end in at.into_iter().chain([toks.len()]) {
+                out.push(&toks[from..end]);
+                from = end + 1;
             }
-            let mut first = i - 1;
+            out
+        };
+        let each = |word: &str| {
+            let at = outer.iter().copied();
+            at.filter(|&k| toks[k].is(word) && !(word == "and" && crate::sql::of_between(toks, k)))
+                .collect::<Vec<_>>()
+        };
+        let (ors, ands) = (each("or"), each("and"));
+        if !ors.is_empty() {
+            return parts(ors).into_iter().all(|p| self.leaves_out(p, is));
+        }
+        if !ands.is_empty() {
+            return parts(ands).into_iter().any(|p| self.leaves_out(p, is));
+        }
+
+        // The column that ends before token `end`, as it's written: `o.city`.
+        let column = |end: usize| {
+            let mut first = end - 1;
             while first >= 2 && toks[first - 1].op(".") {
                 first -= 2;
             }
-            if first > 0 && !toks[first - 1].is("and") {
-                continue;
-            }
-            let column = &self.text[toks[first].start..toks[i - 1].end];
-            let same = |a: &str| a.eq_ignore_ascii_case(column);
-            if given.is_some_and(same) || alone && whole && g.name.as_deref().is_some_and(same) {
-                return true;
-            }
+            toks[end - 1].name()?;
+            Some((first, &self.text[toks[first].start..toks[end - 1].end]))
+        };
+        let all = |end: usize| end > 0 && column(end).is_some_and(|(f, c)| f == 0 && is(c));
+        let ends = |words: &[&str]| {
+            toks.len() > words.len()
+                && toks[toks.len() - words.len()..]
+                    .iter()
+                    .zip(words)
+                    .all(|(t, w)| t.is(w))
+        };
+        if ends(&["is", "not", "null"]) {
+            return all(toks.len() - 3);
         }
-        false
+        if ends(&["notnull"]) {
+            return all(toks.len() - 1);
+        }
+        if toks.first().is_some_and(|t| t.is("not")) {
+            let inner = bare(&toks[1..]);
+            let null = match inner {
+                [.., a, b] if a.is("is") && b.is("null") => &inner[..inner.len() - 2],
+                [.., a] if a.is("isnull") => &inner[..inner.len() - 1],
+                _ => return false,
+            };
+            let (Some(a), Some(z)) = (null.first(), null.last()) else {
+                return false;
+            };
+            return is(&self.text[a.start..z.end]);
+        }
+
+        // A comparison: it's NULL, which isn't true, as soon as one side is.
+        let mut compares = false;
+        for &k in &outer {
+            let t = &toks[k];
+            let next = |words: &[&str]| {
+                toks.get(k + 1)
+                    .is_some_and(|n| words.iter().any(|w| n.is(w)))
+            };
+            // (Nothing is in an empty list, so `null not in ()` is true.)
+            if t.is("is")
+                || t.is("exists")
+                || t.is("null")
+                || t.is("not") && !next(&["like", "ilike", "between", "glob", "regexp", "similar"])
+            {
+                return false;
+            }
+            let op = [
+                "=", "==", "<>", "!=", "<", ">", "<=", ">=", "~", "~*", "!~", "!~*",
+            ];
+            let word = [
+                "like", "ilike", "between", "in", "glob", "regexp", "similar",
+            ];
+            compares |= op.iter().any(|o| t.op(o)) || word.iter().any(|w| t.is(w));
+        }
+        if !compares {
+            return false;
+        }
+        // The column as it is, or in a function that gives NULL for NULL: `lower(email) = ...`.
+        let strict = [
+            "lower", "upper", "length", "trim", "ltrim", "rtrim", "abs", "date",
+        ];
+        (1..=toks.len()).any(|end| {
+            let after = toks.get(end);
+            if after.is_some_and(|t| t.op("(") || t.op(".")) {
+                return false;
+            }
+            let Some((first, c)) = column(end) else {
+                return false;
+            };
+            let top = |k: usize| outer.contains(&k);
+            let in_one = first >= 2
+                && toks[first - 1].op("(")
+                && after.is_some_and(|t| t.op(")"))
+                && strict.iter().any(|w| toks[first - 2].is(w))
+                && top(first - 2);
+            (top(first) || in_one) && is(c)
+        })
+    }
+
+    /// A join or a `where` says something about this column that isn't followed here, so it
+    /// isn't known whether it can be NULL: `join users u on v.email = u.name`, or
+    /// `where o.id is not null` after a `left join orders o`.
+    fn unsure_null(&self, tables: (usize, usize), cond: (usize, usize), g: &Given) -> bool {
+        let Some(given) = self.text[g.start..g.end].split_whitespace().next() else {
+            return false;
+        };
+        let name = match given.ends_with('*') {
+            true => g.name.clone().unwrap_or_default(),
+            false => given.rsplit('.').next().unwrap_or(given).to_string(),
+        };
+        let joins = &self.toks[tables.0..tables.1];
+        let from = joins.iter().position(|t| t.is("on") || t.is("using"));
+        let named = |t: &Token| t.name().is_some_and(|n| n.eq_ignore_ascii_case(&name));
+        if from.is_some_and(|k| joins[k..].iter().any(named)) {
+            return true;
+        }
+        let Some((table, _)) = given.split_once('.') else {
+            return false;
+        };
+        let of_it = |c: &str| {
+            c.split_once('.')
+                .is_some_and(|(t, _)| t.eq_ignore_ascii_case(table))
+        };
+        // `join sales s on s.user_id = o.id` leaves out the rows without an `o` too.
+        let ends = |t: &Token| t.is("join") || t.is("where");
+        let inner = (0..joins.len()).filter(|&k| joins[k].is("join")).any(|k| {
+            let outer = ["left", "right", "full", "outer", "natural", "straight_join"];
+            if k >= 1 && outer.iter().any(|w| joins[k - 1].is(w)) {
+                return false;
+            }
+            let rest = &joins[k + 1..];
+            let end = rest.iter().position(ends).unwrap_or(rest.len());
+            let sides = ["left", "right", "full", "inner", "cross", "natural"];
+            let mut on = match rest[..end].iter().position(|t| t.is("on")) {
+                Some(on) => &rest[on + 1..end],
+                None => return false,
+            };
+            while on
+                .last()
+                .is_some_and(|t| t.is("outer") || sides.iter().any(|w| t.is(w)))
+            {
+                on = &on[..on.len() - 1];
+            }
+            self.leaves_out(on, &of_it)
+        });
+        inner || self.leaves_out(&self.toks[cond.0..cond.1], &of_it)
     }
 
     fn select_one(&mut self) -> Option<Gives> {
@@ -587,6 +729,7 @@ impl<'a> Parser<'a> {
             }
             self.at = after;
         }
+        let mut cond = (self.at, self.at);
         if self.eat("where") {
             let from = self.at;
             self.expr()?;
@@ -594,6 +737,14 @@ impl<'a> Parser<'a> {
             for g in gives.iter_mut().flatten() {
                 if self.never_null(from, g, alone) {
                     g.null = Some(false);
+                }
+            }
+            cond = (from, self.at);
+        }
+        if let Some(from) = end {
+            for g in gives.iter_mut().flatten() {
+                if g.null == Some(true) && self.unsure_null((from, after), cond, g) {
+                    g.null = None;
                 }
             }
         }
@@ -605,7 +756,14 @@ impl<'a> Parser<'a> {
             }
         }
         if self.eat("having") {
+            let from = self.at;
             self.expr()?;
+            let alone = self.scopes.last()?.rels.len() == 1;
+            for g in gives.iter_mut().flatten() {
+                if self.never_null(from, g, alone) {
+                    g.null = Some(false);
+                }
+            }
         }
         if self.eat("window") {
             loop {
@@ -1861,6 +2019,7 @@ fn filled(rel: &mut Rel, gives: Gives, names: Option<Vec<String>>) {
             null: g.null.unwrap_or(true),
             made: true,
             numbered: false,
+            key: false,
             computed: false,
         })
         .collect();
@@ -1877,6 +2036,31 @@ fn count(n: usize, what: &str) -> String {
 fn ticked(names: &[&str]) -> String {
     let all: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
     all.join(", ")
+}
+
+/// Without the parentheses around all of it.
+fn bare(mut toks: &[Token]) -> &[Token] {
+    while let [open, inner @ .., _] = toks {
+        if !open.op("(") || !crate::sql::closes(toks, 0, toks.len() - 1) {
+            break;
+        }
+        toks = inner;
+    }
+    toks
+}
+
+/// Which tokens aren't inside parentheses.
+fn at_the_top(toks: &[Token]) -> Vec<usize> {
+    let mut depth = 0;
+    let mut out = Vec::new();
+    for (k, t) in toks.iter().enumerate() {
+        depth -= i32::from(t.op(")"));
+        if depth == 0 && !t.op("(") && !t.op(")") {
+            out.push(k);
+        }
+        depth += i32::from(t.op("("));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2092,6 +2276,87 @@ mod tests {
         ] {
             assert!(w(sql).contains("[totl] did you mean `total`?"), "{sql}");
         }
+    }
+
+    /// Right queries were refused, "`city` can be empty (NULL)", though no row with an empty
+    /// one can come back.
+    #[test]
+    fn what_a_where_says_about_null() {
+        let city = |sql: &str, d| match run(sql, d, &[None; 9]) {
+            Some(Ok(Some(all))) => all.last().expect("a column").null,
+            other => panic!("{sql}: {other:?}"),
+        };
+        let (pg, lite, my) = (Dialect::Postgres, Dialect::Sqlite, Dialect::MySql);
+        for when in [
+            "city = 'a'",
+            "city = {}",
+            "{} = city",
+            "city <> ''",
+            "city > {}",
+            "city like 'a%'",
+            "city not like 'a%'",
+            "city in ('a', 'b')",
+            "city between 'a' and 'b'",
+            "id = 1 and (city is not null)",
+            "(city is not null and id > 1)",
+            "not (city is null)",
+            "not city is null",
+            "lower(city) = 'laval'",
+            "length(users.city) > 2",
+            "city = 'a' or city = 'b'",
+            "(city = 'a' or city like 'b%') and id = 2",
+        ] {
+            let sql = format!("select id, city from users where {when}");
+            for d in [pg, lite, my] {
+                assert_eq!(city(&sql, d), Some(false), "{when}");
+            }
+        }
+        assert_eq!(
+            city("select id, city from users where city notnull", lite),
+            Some(false)
+        );
+        let sql = "select id, city from users group by id, city having city is not null";
+        assert_eq!(city(sql, pg), Some(false));
+        for when in [
+            "city is null",
+            "id = 1",
+            "city = 'a' or id = 2",
+            "city not in ('a')",
+            "city is distinct from 'a'",
+            "coalesce(city, 'a') = 'a'",
+            "not (city = 'a' and id = 1)",
+            "case when city = 'a' then true else true end",
+            "name = 'a'",
+            "exists (select 1 from orders where city = 'a')",
+        ] {
+            let sql = format!("select id, city from users where {when}");
+            assert_eq!(city(&sql, pg), Some(true), "{when}");
+        }
+        assert_eq!(
+            city("select id, city from users where city <=> null", my),
+            Some(true)
+        );
+        assert_eq!(
+            city("select id, city from users where city = 'a' || id = 2", my),
+            Some(true)
+        );
+
+        // Joins: known to be empty, or not known at all.
+        let of = "select o.id, u.name from orders o left join users u on u.id = o.user_id";
+        for (rest, null) in [
+            ("", Some(true)),
+            (" where u.id is not null", None),
+            (" where u.age > 3", None),
+            (" where u.name = 'a'", Some(false)),
+            (" where o.total > 3", Some(true)),
+            (" where u.id is null", Some(true)),
+            (" join jobs j on j.done = u.paid", None),
+            (" left join jobs j on j.done = u.paid", Some(true)),
+        ] {
+            assert_eq!(city(&format!("{of}{rest}"), pg), null, "{rest}");
+        }
+        let sql = "select o.id, u.city from orders o join users u on u.city = o.note";
+        assert_eq!(city(sql, pg), None);
     }
 
     #[test]

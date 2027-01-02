@@ -52,6 +52,8 @@ pub struct Column {
     pub made: bool,
     /// A key that SQLite or MySQL numbers by itself, also when it's given NULL.
     pub numbered: bool,
+    /// A part of the primary key, which MySQL never lets be NULL again.
+    pub key: bool,
     /// Worked out from the others (`as (price * qty)`): nobody gives it.
     pub computed: bool,
 }
@@ -94,6 +96,8 @@ pub struct Schema {
     pub open: bool,
     /// Where it was read: `migrations/`.
     pub from: String,
+    /// The columns of each index, by its name.
+    pub indexes: BTreeMap<String, Vec<String>>,
 }
 
 impl Schema {
@@ -163,6 +167,20 @@ impl Schema {
     }
 
     fn statement(&mut self, toks: &[Token], text: &str, dialect: Dialect, file: &str) {
+        let Some(first) = toks.first() else { return };
+        // SQLite takes a table's name in single quotes too, and its full text search writes
+        // the tables of its own like that.
+        let mut named = toks.to_vec();
+        if first.is("create") || first.is("drop") {
+            for k in 1..named.len() {
+                let before = ["table", "exists"].iter().any(|w| toks[k - 1].is(w));
+                if before && toks[k].kind == Kind::Text {
+                    let name = text[toks[k].start..toks[k].end].trim_matches('\'');
+                    named[k].kind = Kind::Name(name.replace("''", "'"));
+                }
+            }
+        }
+        let toks = &named[..];
         let Some(first) = toks.first() else { return };
         let mut c = Cursor { toks, at: 1 };
         if first.is("create") {
@@ -237,13 +255,30 @@ impl Schema {
         self.tables.contains_key(last).then(|| last.to_string())
     }
 
+    /// The table that a migration changes. Of `legacy.orders`, when only `orders` is known, it
+    /// can't be said whether it's the same one: that one is open from here on.
+    fn changes(&mut self, name: &str) -> Option<String> {
+        let key = self.key(name)?;
+        if key == name {
+            return Some(key);
+        }
+        self.tables.get_mut(&key).expect("a key").open = true;
+        None
+    }
+
     fn forget(&mut self, name: &str) {
-        if let Some(k) = self.key(name) {
+        if let Some(k) = self.changes(name) {
             self.tables.remove(&k);
         }
     }
 
     fn rename(&mut self, old: &str, new: String) {
+        if self.changes(old).is_none() {
+            if let Some(t) = self.key(old).map(|k| self.tables[&k].clone()) {
+                self.tables.insert(new, t);
+            }
+            return;
+        }
         if let Some(t) = self.key(old).and_then(|k| self.tables.remove(&k)) {
             self.tables.insert(new, t);
         }
@@ -272,6 +307,41 @@ impl Schema {
                 }
                 return;
             }
+            if c.eat("sequence") {
+                // `select last_value from orders_seq`
+                c.if_not_exists();
+                if let Some(name) = c.table() {
+                    self.put(name, true, file);
+                }
+                return;
+            }
+            if c.eat("index") {
+                // `create unique index by_city on orders (city)`: a key may be made of it.
+                c.eat("concurrently");
+                c.if_not_exists();
+                let Some(name) = c.table() else { return };
+                while c.at < c.toks.len() && !c.op("(") {
+                    c.at += 1;
+                }
+                let columns = c.items();
+                let columns = columns.iter().filter_map(|i| i.first()?.name());
+                let columns = columns.map(str::to_string).collect();
+                self.indexes.insert(name, columns);
+                return;
+            }
+            // MySQL's `algorithm=merge definer='shop'@'%' sql security definer view ...`.
+            if c.eat("algorithm") || c.eat("definer") {
+                let goes_on = ["definer", "sql", "view", "trigger", "table"];
+                while c.peek().is_some_and(|t| !goes_on.iter().any(|w| t.is(w))) {
+                    c.at += 1;
+                }
+                continue;
+            }
+            if c.eat("sql") {
+                c.eat("security");
+                let _ = c.eat("definer") || c.eat("invoker");
+                continue;
+            }
             open |= c.peek().is_some_and(|t| t.is("virtual"));
             let before = [
                 "or",
@@ -286,6 +356,7 @@ impl Schema {
                 "materialized",
                 "recursive",
                 "constraint",
+                "unique",
             ];
             if !before.iter().any(|w| c.eat(w)) {
                 return;
@@ -389,9 +460,21 @@ impl Schema {
             let begins = depth == 1 && (item[k - 1].op("(") || item[k - 1].op(","));
             names.extend(t.name().filter(|_| begins));
         }
+        // PostgreSQL's `primary key using index orders_idx`.
+        let index = match &item[at + 2..] {
+            [using, index, name, ..] if using.is("using") && index.is("index") => name.name(),
+            _ => None,
+        };
+        if let Some(index) = index {
+            match self.indexes.get(&index.to_lowercase()) {
+                Some(columns) => names.extend(columns.iter().map(String::as_str)),
+                None => t.open = true,
+            }
+        }
         for n in &names {
             if let Some(c) = t.columns.iter_mut().find(|c| same(&c.name, n)) {
                 c.null = false;
+                c.key = true;
                 // SQLite numbers a key that's one integer by itself.
                 c.numbered |= names.len() == 1 && c.holds == Holds::Int;
                 c.made |= c.numbered;
@@ -403,7 +486,7 @@ impl Schema {
         c.eat("if");
         c.eat("exists");
         c.eat("only");
-        let Some(key) = c.table().and_then(|n| self.key(&n)) else {
+        let Some(key) = c.table().and_then(|n| self.changes(&n)) else {
             return;
         };
         let mut new_name = None;
@@ -445,7 +528,9 @@ impl Schema {
                     None => t.open = true,
                 }
             } else if a.eat("rename") {
-                if a.eat("to") || a.eat("as") {
+                // (MySQL leaves `to` out as it likes.)
+                let alone = a.rest().len() == 1 || a.rest().get(1).is_some_and(|t| t.op("."));
+                if a.eat("to") || a.eat("as") || alone {
                     new_name = a.table();
                     continue;
                 }
@@ -499,7 +584,15 @@ impl Schema {
                 };
                 let place = old.and_then(|o| t.columns.iter().position(|c| same(&c.name, &o)));
                 match (place, column(a.rest())) {
-                    (Some(i), Some(col)) => t.columns[i] = col,
+                    (Some(i), Some(mut col)) => {
+                        // What a key is stays, though it isn't said again.
+                        if t.columns[i].key {
+                            col.key = true;
+                            col.null = false;
+                            col.numbered |= col.holds == Holds::Int && t.columns[i].numbered;
+                        }
+                        t.columns[i] = col;
+                    }
                     _ => t.open = true,
                 }
             }
@@ -515,8 +608,9 @@ fn version(name: &str) -> u128 {
     name[..digits].parse().unwrap_or(u128::MAX)
 }
 
-/// The part of a migration that applies it. The marks are migrate's, goose's
-/// and dbmate's: `-- migrate: down`, `-- +goose Down`, `-- migrate:down`.
+/// The part of a migration that applies it. The marks are migrate's, goose's, dbmate's and
+/// sql-migrate's: `-- migrate: down`, `-- +goose Down`, `-- migrate:down transaction:false`,
+/// `-- +migrate Down notransaction`.
 fn up_part(text: &str) -> String {
     let mut up = true;
     let mut out = String::new();
@@ -526,8 +620,13 @@ fn up_part(text: &str) -> String {
             let mark = mark.trim();
             let mark = mark
                 .strip_prefix("migrate:")
-                .or(mark.strip_prefix("+goose"));
-            match mark.map(str::trim) {
+                .or(mark.strip_prefix("+goose"))
+                .or(mark.strip_prefix("+migrate"));
+            let mut words = mark.unwrap_or_default().split_whitespace();
+            let way = words.next();
+            // (`-- migrate: down below, the other tables` is a remark.)
+            let options = words.all(|w| w.contains(':') || w == "notransaction");
+            match way.filter(|_| options) {
                 Some("up") => up = true,
                 Some("down") => up = false,
                 _ => {}
@@ -778,6 +877,7 @@ fn column(toks: &[Token]) -> Option<Column> {
         name,
         holds: holds(kind),
         null,
+        key: primary,
         made: serial || numbered || made.iter().any(|w| has(&[w])),
         numbered: (primary && holds(kind) == Holds::Int)
             || has(&["auto_increment"])
@@ -1021,6 +1121,15 @@ mod tests {
             ("-- migrate: up", "-- migrate: down"),
             ("-- migrate:up", "-- migrate:down"),
             ("-- +goose Up", "-- +goose Down"),
+            ("-- +migrate Up", "-- +migrate Down"),
+            (
+                "-- migrate:up transaction:false",
+                "-- migrate:down transaction:false",
+            ),
+            (
+                "-- +migrate Up notransaction",
+                "-- +migrate Down notransaction",
+            ),
         ] {
             let s = schema(&[&format!(
                 "{up}\ncreate table a (id int);\n{down}\ndrop table a;"
@@ -1034,6 +1143,68 @@ mod tests {
         let s = schema(&["create table billing.invoices (id int); create table orders (id int);"]);
         assert!(s.table("invoices").is_some() && s.table("billing.invoices").is_some());
         assert!(s.table("public.orders").is_some() && s.table("nope.nope").is_none());
+
+        // One of another schema isn't this one: `orders` lost its column, or went.
+        let orders = "create table orders (id int not null, city text);";
+        for change in [
+            "drop table if exists legacy.orders",
+            "alter table if exists legacy.orders drop column city",
+            "alter table legacy.orders rename to old_orders",
+        ] {
+            let s = schema(&[orders, change]);
+            assert_eq!(shown(&s, "orders"), "id:Int! city:Text? open", "{change}");
+        }
+        let s = schema(&[orders, "drop table orders"]);
+        assert!(s.table("orders").is_none());
+    }
+
+    /// Right programs didn't build: each of these was read as something else, or not at all.
+    #[test]
+    fn what_dumps_and_mysql_write() {
+        let s = schema(&[
+            "create table `orders` (`id` int not null auto_increment, `n` int, primary key (`id`));
+            /*!50001 CREATE ALGORITHM=UNDEFINED */
+            /*!50013 DEFINER=`shop`@`%` SQL SECURITY DEFINER */
+            /*!50001 VIEW `big_orders` AS select `orders`.`id` AS `id` from `orders` */;
+            create algorithm = merge definer = current_user view plain as select 1;",
+        ]);
+        assert!(s.table("big_orders").unwrap().open && s.table("plain").unwrap().open);
+
+        // A key is never NULL, though the change doesn't say so.
+        for (change, now) in [
+            ("modify id bigint auto_increment", "id:Int!+ n:Int?"),
+            ("change id id bigint auto_increment", "id:Int!+ n:Int?"),
+            ("change id num bigint", "num:Int! n:Int?"),
+            ("modify n bigint", "id:Int!+ n:Int?"),
+        ] {
+            let s = schema(&[
+                "create table `t` (id int not null auto_increment, n int, primary key (id)) engine=InnoDB;",
+                &format!("alter table t {change}"),
+            ]);
+            assert_eq!(shown(&s, "t"), now, "{change}");
+        }
+        let s = schema(&[
+            "create table `old` (id int not null);",
+            "alter table old rename orders",
+        ]);
+        assert_eq!(shown(&s, "orders"), "id:Int!");
+        assert!(s.table("old").is_none());
+
+        // PostgreSQL's key over an index, and a sequence, which `select` reads.
+        let s = schema(&["create table t (a int, b int, c int); create unique index concurrently by_ab on t using btree (a, b desc);
+            alter table t add constraint t_key primary key using index by_ab; create sequence t_seq start 5;"]);
+        assert_eq!(shown(&s, "t"), "a:Int! b:Int! c:Int?");
+        assert!(s.table("t_seq").unwrap().open);
+        let s = schema(&[
+            "create table t (a int);",
+            "alter table t add primary key using index elsewhere",
+        ]);
+        assert!(s.table("t").unwrap().open);
+
+        // SQLite's own, for its text search.
+        let s =
+            schema(&["create table if not exists 'docs_data'(id integer primary key, block blob)"]);
+        assert_eq!(shown(&s, "docs_data"), "id:Int!+ block:Bytes?");
     }
 
     #[test]

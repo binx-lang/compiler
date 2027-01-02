@@ -144,10 +144,10 @@ static void on_signal(int signo, siginfo_t *from, void *context) {
 }
 
 // Starts delivering the signals in `mask` to a new pipe. Returns the pipe's
-// read end, or -1 if too many listeners exist.
+// read end, -1 if too many listeners exist, or -2 when no file is free for the pipe.
 int64_t bx_os_sig_listen(int64_t mask) {
     int p[2];
-    if (pipe(p) < 0) return -1;
+    if (pipe(p) < 0) return -2;
     for (int i = 0; i < 2; i++) {
         fcntl(p[i], F_SETFL, fcntl(p[i], F_GETFL) | O_NONBLOCK);
         fcntl(p[i], F_SETFD, FD_CLOEXEC);

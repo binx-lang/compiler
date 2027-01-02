@@ -96,10 +96,40 @@ fn s(v: &str) -> J {
     J::Str(v.to_string())
 }
 
-fn license(id: &str) -> J {
+/// One of SPDX's names, several of them (`MIT OR Apache-2.0`), or the words of a license
+/// that isn't in its list: CycloneDX has a place for each, and readers refuse a file that
+/// mixes them up.
+fn license(text: &str) -> J {
+    let plain = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b".-+:".contains(&c))
+    };
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c == '(' || c == ')')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let joins = |w: &str| matches!(w, "OR" | "AND" | "WITH");
+    let several = words.len() % 2 == 1
+        && words.len() > 1
+        && words.iter().enumerate().all(|(i, w)| {
+            if i % 2 == 1 {
+                joins(w)
+            } else {
+                plain(w) && !joins(w)
+            }
+        });
+    if several {
+        return J::Arr(vec![J::Obj(vec![("expression".into(), s(text))])]);
+    }
+    let what = if plain(text) && !text.starts_with("LicenseRef") {
+        "id"
+    } else {
+        "name"
+    };
     J::Arr(vec![J::Obj(vec![(
         "license".into(),
-        J::Obj(vec![("id".into(), s(id))]),
+        J::Obj(vec![(what.into(), s(text))]),
     )])])
 }
 
@@ -402,6 +432,31 @@ mod tests {
             )),
             "update MBEDTLS in src/sbom.rs"
         );
+    }
+
+    /// Two licenses in one text were written as the identifier of one, which strict readers
+    /// of the format refuse.
+    #[test]
+    fn a_license_goes_where_cyclonedx_has_it() {
+        for (text, json) in [
+            ("Apache-2.0", r#"[{"license":{"id":"Apache-2.0"}}]"#),
+            (
+                "MIT OR Apache-2.0",
+                r#"[{"expression":"MIT OR Apache-2.0"}]"#,
+            ),
+            (
+                "(MIT AND BSD-3-Clause) OR GPL-2.0-only WITH Classpath-exception-2.0",
+                r#"[{"expression":"(MIT AND BSD-3-Clause) OR GPL-2.0-only WITH Classpath-exception-2.0"}]"#,
+            ),
+            ("Acme internal", r#"[{"license":{"name":"Acme internal"}}]"#),
+            ("MIT OR", r#"[{"license":{"name":"MIT OR"}}]"#),
+            (
+                "LicenseRef-acme",
+                r#"[{"license":{"name":"LicenseRef-acme"}}]"#,
+            ),
+        ] {
+            assert_eq!(super::license(text).compact(), json);
+        }
     }
 
     /// The same for ML-KEM and ML-DSA: the version their README.md says.

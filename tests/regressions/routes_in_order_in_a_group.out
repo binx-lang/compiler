@@ -1,0 +1,13 @@
+200 first got GET /new
+200 first got GET /shop/new
+200 about got GET /about
+200 first got GET /v1/shop/new
+200 about got GET /v1/about
+200 first got GET /a/new
+200 other got GET /b/new
+200 sale got GET /a/sale
+405 Method Not Allowed
+200 one got GET /x
+200 one got GET /t/x
+HTTP/1.1 200 OK
+HTTP/1.1 200 OK
