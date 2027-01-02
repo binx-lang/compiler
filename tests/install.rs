@@ -88,8 +88,11 @@ impl Fake {
         let Ok(all) = fs::read_dir(self.home(".binx/bin")) else {
             return Vec::new();
         };
-        all.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect()
+        let mut names: Vec<String> = all
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
     }
 }
 
@@ -113,7 +116,7 @@ fn installs_binx_and_adds_it_to_the_path_once() {
     }
     let mode = fs::metadata(f.installed()).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o755);
-    assert_eq!(f.left_in_bin(), ["binx"]);
+    assert_eq!(f.left_in_bin(), ["b", "binx"]);
     let rc = fs::read_to_string(f.home(".zshrc")).unwrap();
     assert_eq!(rc.matches("/.binx/bin:$PATH").count(), 1, "{rc}");
 
@@ -127,6 +130,35 @@ fn installs_binx_and_adds_it_to_the_path_once() {
         .output()
         .unwrap();
     assert!(all(&o).starts_with("binx 9.8.7"), "{}", all(&o));
+}
+
+/// `b` is a short name for binx, unless the computer has a `b` already: then that one
+/// stays what it is.
+#[test]
+fn the_short_name_never_replaces_another_program() {
+    let f = Fake::new("short");
+    let o = f.install(&[]);
+    assert!(all(&o).contains("Its short name is b"), "{}", all(&o));
+    let o = Command::new(f.home(".binx/bin/b")).output().unwrap();
+    assert!(all(&o).starts_with("binx 9.8.7"), "{}", all(&o));
+
+    // Somewhere else in the PATH.
+    let f = Fake::new("short-taken");
+    let other = f.dir.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("b"), "#!/bin/sh\necho mine\n").unwrap();
+    fs::set_permissions(other.join("b"), fs::Permissions::from_mode(0o755)).unwrap();
+    let o = f.install(&[("PATH", &format!("{}:/usr/bin:/bin", other.display()))]);
+    assert!(o.status.success(), "{}", all(&o));
+    assert!(!all(&o).contains("short name"), "{}", all(&o));
+    assert_eq!(f.left_in_bin(), ["binx"]);
+
+    // In the very folder (BINX_INSTALL).
+    let f = Fake::new("short-there");
+    fs::create_dir_all(f.home(".binx/bin")).unwrap();
+    fs::write(f.home(".binx/bin/b"), "mine").unwrap();
+    assert!(f.install(&[]).status.success());
+    assert_eq!(fs::read_to_string(f.home(".binx/bin/b")).unwrap(), "mine");
 }
 
 #[test]
@@ -168,7 +200,7 @@ fn a_changed_download_installs_nothing() {
     fs::write(f.dir.join("rel").join(asset() + ".sha256"), "").unwrap();
     assert_eq!(f.install(&[]).status.code(), Some(1));
     assert_eq!(fs::read(f.installed()).unwrap(), before);
-    assert_eq!(f.left_in_bin(), ["binx"]);
+    assert_eq!(f.left_in_bin(), ["b", "binx"]);
 }
 
 #[test]
@@ -188,7 +220,7 @@ fn a_binx_that_does_not_run_here_replaces_nothing() {
         assert_eq!(o.status.code(), Some(1));
         assert!(all(&o).contains(want), "{}", all(&o));
         assert_eq!(fs::read(f.installed()).unwrap(), before);
-        assert_eq!(f.left_in_bin(), ["binx"]);
+        assert_eq!(f.left_in_bin(), ["b", "binx"]);
     }
 }
 

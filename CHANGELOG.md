@@ -10,7 +10,7 @@ BinX is still in development: some features may change before 1.0. When one does
 
 ### Installing BinX
 
-- **One command installs it** ([docs](docs/getting-started.md#installing)): `curl -fsSL https://binx-lang.org/install.sh | sh`. It downloads one file, checks it against the release's checksum, and puts it in `~/.binx/bin`. The same files are on [GitHub](https://github.com/binx-lang/compiler/releases/latest).
+- **One command installs it** ([docs](docs/getting-started.md#installing)): `curl -fsSL https://binx-lang.org/install.sh | sh`. It downloads one file, checks it against the release's checksum, and puts it in `~/.binx/bin`. `b` is a short name for it: `b run app.bx`. The same files are on [GitHub](https://github.com/binx-lang/compiler/releases/latest).
 
 ### Repaired: text that isn't text, limited authorities, and programs that run for months
 

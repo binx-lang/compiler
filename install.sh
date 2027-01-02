@@ -7,7 +7,8 @@
 # https://github.com/binx-lang/compiler/releases, checks that it's the file the
 # release says (SHA-256) and that it runs here, and puts it in ~/.binx/bin. Then
 # it adds that folder to your PATH, in your shell's own file, and says which.
-# It never asks for a password, and changes nothing else.
+# It never asks for a password, and changes nothing else. `b` is a short name for
+# binx, unless this computer has a `b` already.
 #
 #   BINX_VERSION=0.1.0       that version, instead of the newest
 #   BINX_INSTALL=~/tools     another folder: binx goes to ~/tools/bin
@@ -77,6 +78,14 @@ add_to_path() {
   fi
 }
 
+# `b run app.bx` is `binx run app.bx`. Somebody else's `b` stays what it is.
+short_name() {
+  if [ ! -e "$bin/b" ] && [ ! -L "$bin/b" ] && ! has b; then
+    ln -s binx "$bin/b" 2>/dev/null || return 0
+  fi
+  if [ "$(readlink "$bin/b" 2>/dev/null)" = binx ]; then say "Its short name is b:  b run app.bx"; fi
+}
+
 main() {
   has curl || stop "this needs curl, which isn't installed. To install it: sudo apt install curl (Debian, Ubuntu), sudo dnf install curl (Fedora)"
   [ -n "${HOME:-}" ] || stop "HOME isn't set, so there's no folder to install in: try  HOME=/root  before sh, or your own folder"
@@ -130,6 +139,7 @@ main() {
   fi
   mv -f "$new/binx" "$bin/binx"
   say "Installed $(printf '%s' "$says" | head -n 1) in $bin/binx"
+  short_name
 
   if ! has cc; then
     say ""

@@ -38,6 +38,8 @@ You can [read the script](https://binx-lang.org/install.sh) before you run it. I
 | `BINX_NO_PATH=1` | Leaves your shell's file alone, and says what to add |
 | `BINX_DOWNLOADS=url` | A mirror with the files of a release, inside a company for example |
 
+**`b` is a short name for `binx`:** `b run app.bx` is `binx run app.bx`. The installer leaves it out when your computer has a command called `b` already.
+
 **By hand:** download the file for your computer from [the releases](https://github.com/binx-lang/compiler/releases/latest), then `chmod +x binx-linux-x86_64` and move it to a folder of your `PATH`, named `binx`. On a Mac, a file that the browser downloaded also needs `xattr -d com.apple.quarantine binx-macos-arm64`.
 
 **To remove it:** delete the folder `~/.binx` and the line with `.binx/bin` in your shell's file.
