@@ -7751,6 +7751,8 @@ static void top_cleanup(void) {
     if (top_path[0]) unlink(top_path);
 }
 
+#define TOP_PATIENCE 10 // seconds for a viewer to read an answer
+
 static void *top_loop(void *arg) {
     int s = (int)(intptr_t)arg;
     if (!frames_sorted) bx_frames_check();
@@ -7779,8 +7781,10 @@ static void *top_loop(void *arg) {
             continue;
         }
         // One that doesn't read what it asked for is left, after a while: the
-        // look every minute goes on.
-        struct timeval patience = {10, 0};
+        // look every minute goes on, and so do the others who ask. The while is for
+        // the whole answer: macOS gives each part that fits its own.
+        struct timeval patience = {TOP_PATIENCE, 0};
+        int64_t until = bx_time_now_ms() + TOP_PATIENCE * 1000;
         setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &patience, sizeof patience);
         // What it asks for: "all" of the processes, the biggest ("top"), or
         // these and "one" more, by its number.
@@ -7796,7 +7800,7 @@ static void *top_loop(void *arg) {
 #else
             ssize_t n = send(c, b.s + at, b.len - at, MSG_NOSIGNAL);
 #endif
-            if (n <= 0) break;
+            if (n <= 0 || bx_time_now_ms() >= until) break;
             at += (size_t)n;
         }
         free(b.s);

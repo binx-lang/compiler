@@ -3,7 +3,7 @@
 //! /tmp/binx-<user id>/ with its processes; a plain `binx build` has none.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -122,7 +122,6 @@ fn start(exe: &Path) -> Running {
     // Wait for "started": every process exists by then.
     let mut out = c.stdout.take().unwrap();
     let mut buf = [0u8; 8];
-    use std::io::Read;
     let _ = out.read(&mut buf);
     Running(c)
 }
@@ -361,7 +360,6 @@ fn main() {
         .unwrap();
     let mut out = c.stdout.take().unwrap();
     let mut said = [0u8; 5];
-    use std::io::Read;
     out.read_exact(&mut said).unwrap();
     let p = Running(c);
     assert_eq!(&said, b"safe\n");
@@ -641,8 +639,45 @@ fn shows_crashes_and_the_biggest_functions() {
     let from = Instant::now();
     let o = binx(&d, &["top", "--once", &pid]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(from.elapsed() < Duration::from_secs(30));
+    assert!(
+        from.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        from.elapsed()
+    );
     drop(stuck);
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// A program busy with a viewer that never reads leaves it after ten seconds. Who comes
+/// after that one waits for its turn: it gave up after five.
+#[test]
+fn waits_longer_than_a_viewer_that_never_reads() {
+    let d = dir("patient");
+    fs::write(d.join("app.bx"), PROGRAM).unwrap();
+    let o = binx(&d, &["build", "app.bx", "-o", "app"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let run = start(&d.join("app"));
+    snapshot(&d, run.0.id()); // (its socket is there)
+    let mut real = UnixStream::connect(socket(run.0.id())).unwrap();
+    real.write_all(b"top\n").unwrap();
+    let mut says = Vec::new();
+    real.read_to_end(&mut says).unwrap();
+
+    // A program that says nothing to the first who asks, and then what a real one says.
+    let busy = Running(Command::new("sleep").arg("60").starts().unwrap());
+    let place = socket(busy.0.id());
+    let door = std::os::unix::net::UnixListener::bind(&place).unwrap();
+    let answers = std::thread::spawn(move || {
+        let _first = door.accept().unwrap();
+        loop {
+            let (mut next, _) = door.accept().unwrap();
+            let _ = next.write_all(&says);
+        }
+    });
+    let o = binx(&d, &["top", "--once", &busy.0.id().to_string()]);
+    let _ = fs::remove_file(&place);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!answers.is_finished());
     let _ = fs::remove_dir_all(&d);
 }
 

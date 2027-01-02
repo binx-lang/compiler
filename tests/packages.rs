@@ -1815,7 +1815,8 @@ fn a_package_cannot_reach_files_outside_it() {
 
 /// BinX 0.1.0's binx.lock covered only part of a package's files. It goes on working: the
 /// package is downloaded once more and the lock renewed, and nothing that was changed in
-/// the meantime gets into it.
+/// the meantime gets into it. And 0.1.0 still reads the renewed one: it has what that
+/// version looks for.
 #[test]
 fn a_lock_of_0_1_0_renews_itself() {
     // What 0.1.0 wrote for these very files.
@@ -1852,11 +1853,15 @@ fn a_lock_of_0_1_0_renews_itself() {
     assert_eq!(env.run("main.bx"), "5\n");
     let lock = env.app.join("binx.lock");
     let whole = fs::read_to_string(&lock).unwrap();
-    let sum = whole
-        .split('"')
-        .find(|w| w.len() == 64 && w.bytes().all(|b| b.is_ascii_hexdigit()))
-        .unwrap();
-    let old = whole.replace(sum, BEFORE);
+    assert!(
+        whole.contains(&format!("\"sha256\": \"{BEFORE}\",\n")),
+        "{whole}"
+    );
+    let files = whole
+        .find(",\n      \"files\": \"")
+        .expect("every file's sum");
+    let end = files + whole[files..].find("\"\n").unwrap() + 1;
+    let old = format!("{}{}", &whole[..files], &whole[end..]);
     let run = |args: &[&str]| {
         let o = env.binx(args);
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();

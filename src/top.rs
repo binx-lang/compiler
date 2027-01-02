@@ -287,8 +287,9 @@ fn fetch_patiently(pid: i32) -> Option<Snapshot> {
         if let Some(s) = fetch(pid, Ask::Biggest) {
             return Some(s);
         }
-        // (One that is there and says nothing was given its time by `fetch`.)
-        if !alive(pid) || from.elapsed() > Duration::from_secs(5) {
+        // (A program gives a viewer that never reads ten seconds: whoever comes after
+        // that one waits longer than that.)
+        if !alive(pid) || from.elapsed() > Duration::from_secs(12) {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));

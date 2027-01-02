@@ -22,7 +22,7 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **An answer in tiny chunks** takes no more memory than one in large ones. It took forty times its size, past what `max_size` is there for.
 - **A download that is stopped just when it's whole** leaves no `.part` file.
 - **A host with a zero byte in it, or longer than a name can be**, leads nowhere. Its beginning was used: `127.0.0.1\0.example.com` connected to this computer, past a check of its ending.
-- **`binx top` answers again** after a moment in which every file that the program may have was open.
+- **`binx top` answers again** after a moment in which every file that the program may have was open. Somebody who looks and never reads holds up the next one for ten seconds at most.
 - **A full disk**: a download or an uploaded file that doesn't fit leaves nothing behind, and a gzip whose end couldn't be written says so each time.
 - **Files**: `fs.lines` of a file that isn't text, or that can't be read to its end, leaves nothing open; a file that one process begins to write and another closes keeps none of its memory; what `fs.sync` says when it fails ends with the path, and no longer goes on with other text of the program.
 - **TLS starts again after a first failure**, as when every file that the program may have was open just then. It stayed off until the program ended. `tls.serve_with` with limits that can't be leaves the port free.
@@ -43,7 +43,7 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **A number that BinX never gave is refused**, in `tls.Conn`, `sim.Node`, `process.Landmark` and `command.collect`: it was used as a place in memory, or as the number of a file. `sim.test()` can be asked and set before there is any other node, which crashed.
 - **A landmark's watcher ends with the process that made it** ([docs](docs/stuck-work.md)), also when the landmark still had time: a thousand jobs with a landmark of an hour left a thousand processes.
 - **A process that is stopped just as `command.run` or `start` starts a program** takes the program with it ([docs](docs/stdlib.md#command-run-other-programs)). It went on with nobody waiting for it, and its files stayed open.
-- **Security: `binx.lock` covers every file of a package** ([docs](docs/packages.md#binxlock)): its code in all its folders, its tests, its README. Before, only the code beside its `binx.json`, in `c/` and in the folders it uses as packages counted, so a change to `parts/send.bx` in the download cache or in `vendor/` went unnoticed. A `binx.lock` written by 0.1.0 renews itself on the next build, which downloads your packages once more: commit it. With a `vendor/` folder, run `binx vendor` once.
+- **Security: `binx.lock` covers every file of a package** ([docs](docs/packages.md#binxlock)): its code in all its folders, its tests, its README. Before, only the code beside its `binx.json`, in `c/` and in the folders it uses as packages counted, so a change to `parts/send.bx` in the download cache or in `vendor/` went unnoticed. A `binx.lock` written by 0.1.0 renews itself on the next build, which downloads your packages once more: commit it. Both versions read the renewed one. With a `vendor/` folder, run `binx vendor` once.
 
 ## 0.1.0 (January 2027)
 

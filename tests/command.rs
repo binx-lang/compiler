@@ -426,7 +426,9 @@ fn main() -> ! {
     .unwrap();
     for llvm in ["1", "0"] {
         let o = Command::new(env!("CARGO_BIN_EXE_binx"))
-            .args(["run", "main.bx"])
+            // (Without binx top: its socket is a file that opens when a program has lived
+            // for a moment, on a slow computer after the files were counted.)
+            .args(["run", "--no-top", "main.bx"])
             .current_dir(&d)
             .env("BINX_LLVM", llvm)
             .output()

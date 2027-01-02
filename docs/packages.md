@@ -205,7 +205,7 @@ A package marked "via a package" stays at the version the package that needs it 
 
 ## `binx.lock`
 
-`binx.lock` records the exact version of every package your program uses, directly or through other packages: the git commit, and a SHA-256 checksum of all its files. **Commit it**, as you would `composer.lock`.
+`binx.lock` records the exact version of every package your program uses, directly or through other packages: the git commit, and a SHA-256 checksum of all its files (`files`; `sha256` is of its code alone, for BinX 0.1.0, which knows no other). **Commit it**, as you would `composer.lock`.
 
 - **Builds are reproducible.** Every build, on every computer, uses the commits in the lock, until you run `binx add`, `binx remove` or `binx update`, or raise a version in `binx.json` yourself.
 - **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked, and `binx update` stops and tells you the tag moved.
