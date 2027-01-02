@@ -18,5 +18,5 @@ binx=${CARGO_TARGET_DIR:-target}/release/binx
   printf '\nfn main() {\n}\n'
 } > "$dir/everything.bx"
 BINX_STD_COVERAGE=$dir/counts BINX_STD_COVERAGE_ALL=1 "$binx" build "$dir/everything.bx" -o "$dir/everything"
-BINX_STD_COVERAGE=$dir/counts cargo test --release --quiet --no-fail-fast || echo "some tests failed (see above)"
+BINX_STD_COVERAGE=$dir/counts ci/part.py "${BINX_PART:-1/1}" || echo "some tests failed (see above)"
 python3 ci/std-coverage.py "$dir/counts" "$out"

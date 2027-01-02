@@ -11,6 +11,9 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+#[path = "share/mod.rs"]
+mod share;
+
 fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("binx-owner-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -79,6 +82,7 @@ fn all_of(folder: &str) {
     }
     names.sort();
     assert!(names.len() > 50, "only {} programs", names.len());
+    let names = share::mine(names);
     let next = AtomicUsize::new(0);
     let wrong = Mutex::new(Vec::new());
     std::thread::scope(|s| {
