@@ -786,27 +786,34 @@ fn look(path: String) -> Bool {
 #[test]
 fn a_way_out_of_the_temporary_folder_is_held_to_the_list() {
     let main = r#"import fs
+import os
 
 fn main() -> ! {
   let temp = fs.temp_dir()
+  fs.make_dir("{temp}/sub")
   fs.write("{temp}/note.txt", "fine")
   print(fs.read("{temp}/sub/../note.txt") catch e { e.message })
   let up = "/..".repeat(40)
-  print(fs.read("{temp}{up}/etc/hosts") catch e { "refused" })
-  print(fs.read("{temp}/./{up}/etc/hosts") catch e { "refused" })
-  let here = fs.real_path(".")
+  let here = os.args()[0]
+  print(fs.read("{temp}{up}{here}/secret.txt") catch _ { "refused" })
+  print(fs.read("{temp}/./{up}{here}/secret.txt") catch _ { "refused" })
   fs.write("{temp}{up}{here}/outside.txt", "out") catch _ { print("refused") }
 }
 "#;
-    let d = project(
+    let app = project(
         "tempout",
         ", \"behaviour\": \"refuse\"",
         &[("app/main.bx", main)],
     );
-    let app = d.join("app");
-    let o = binx(&app, &["run", "main.bx"]);
+    let above = app.parent().unwrap();
+    fs::write(above.join("secret.txt"), "the secret").unwrap();
+    fs::write(app.join("binx.behaviour"), "{\"app\": {}}").unwrap();
+    let o = binx(&app, &["run", "main.bx", above.to_str().unwrap()]);
     let said = out(&o);
-    assert!(!said.contains("localhost"), "{said}");
+    assert!(
+        said.starts_with("fine\n") && !said.contains("secret"),
+        "{said}"
+    );
     assert_eq!(said.matches("refused").count(), 3, "{said}{}", err(&o));
-    assert!(!app.join("outside.txt").exists() && !d.join("outside.txt").exists());
+    assert!(!above.join("outside.txt").exists());
 }

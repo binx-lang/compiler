@@ -1,3 +1,4 @@
+// native
 // A JSON time with a fraction right after its minutes was half a second, not a mistake;
 // and a memory limit of 8 GB or more, written in bytes, stopped the program.
 

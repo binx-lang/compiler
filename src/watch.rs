@@ -205,6 +205,13 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
             .status()
             .is_ok_and(|s| s.success());
         // Ctrl+C while it was building: there's no mistake to fix, and nothing to start.
+        // It goes to the build too, which on a busy computer may be gone before we hear of it.
+        for _ in 0..10 {
+            if built || asked_to_stop() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         if asked_to_stop() {
             leave(&mut child, &out_dir);
         }

@@ -1176,6 +1176,8 @@ fn client_from(from: [u8; 4], port: u16) -> TcpStream {
 fn honest_visitors_get_the_page_that_many_addresses_keep_asking_for() {
     let port = free_port().to_string();
     let s = Server::start(&["web_pages", &port]);
+    // It listens from here on: `client_from` asks only once.
+    drop(s.client());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let attack = |_: &AtomicBool| {
         let from = [127, 0, 0, 10 + (next.fetch_add(1, Relaxed) % 8) as u8];
