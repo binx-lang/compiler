@@ -74,7 +74,7 @@ impl Fake {
         fs::write(
             rel.join("latest.json"),
             format!(
-                "{{\"tag_name\": \"v{version}\", \"assets\": [{{\"name\": \"{a}\", \"browser_download_url\": \"{}\"}}, {{\"name\": \"{a}.sha256\", \"browser_download_url\": \"{}\"}}]}}",
+                "{{\"tag_name\": \"v{version}\", \"assets\": [{{\"name\": \"{a}\", \"updated_at\": \"2026-01-01T00:00:00Z\", \"browser_download_url\": \"{}\"}}, {{\"name\": \"{a}.sha256\", \"updated_at\": \"2026-01-01T00:00:00Z\", \"browser_download_url\": \"{}\"}}]}}",
                 url(&a),
                 url(&format!("{a}.sha256"))
             ),
@@ -339,6 +339,11 @@ fn a_small_version_installs_itself() {
     assert!(!updated.exists());
 
     fs::write(&sum, good).unwrap();
+    if root() {
+        assert_eq!(check(&f, &[]), current);
+        let _ = fs::remove_dir_all(&f.dir);
+        return;
+    }
     assert_eq!(check(&f, &[]), small);
     assert_eq!(
         fs::read_to_string(&updated).unwrap(),
@@ -350,6 +355,122 @@ fn a_small_version_installs_itself() {
     let f = Fake::new("middle", &middle);
     f.published("2026-01-01T00:00:00Z");
     assert_eq!(check(&f, &[]), current);
+    let _ = fs::remove_dir_all(&f.dir);
+}
+
+/// Is this run an administrator's, as in a container?
+fn root() -> bool {
+    let o = Command::new("id").arg("-u").output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim() == "0"
+}
+
+/// What somebody could do who gets at the release's files, or stands between.
+#[test]
+fn an_exchanged_or_stuck_download_is_not_installed() {
+    let current = env!("CARGO_PKG_VERSION");
+    let (small, _) = next();
+    let f = Fake::new("attacked", &small);
+    f.published("2026-01-01T00:00:00Z");
+    let list = f.dir.join("rel/latest.json");
+    let good = fs::read_to_string(&list).unwrap();
+    let check = |why: &str| {
+        let start = std::time::Instant::now();
+        let o = f.run(
+            &f.bin,
+            &["__update-check"],
+            &[("BINX_UPDATE_PATIENCE_MS", "1500")],
+        );
+        assert!(o.status.success(), "{why}: {}", err(&o));
+        assert!(start.elapsed().as_secs() < 20, "{why}");
+        let left = fs::read_dir(f.dir.join("bin")).unwrap().count();
+        assert_eq!(left, 1, "{why}");
+        f.version()
+    };
+
+    // A file of an old release, exchanged today: its day counts, and not the release's.
+    let today = Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .unwrap();
+    let today = String::from_utf8_lossy(&today.stdout).trim().to_string();
+    let old = "\"updated_at\": \"2026-01-01T00:00:00Z\"";
+    let new = format!("\"updated_at\": \"{today}\"");
+    fs::write(&list, good.replacen(old, &new, 1)).unwrap();
+    assert_eq!(check("the program was exchanged"), current);
+    let (first, second) = good.rsplit_once(old).unwrap();
+    fs::write(&list, format!("{first}{new}{second}")).unwrap();
+    assert_eq!(check("the checksum was exchanged"), current);
+    fs::write(&list, good.replace(&format!("{old}, "), "")).unwrap();
+    assert_eq!(check("nobody says when"), current);
+
+    // From an address without encryption, nothing comes by itself.
+    fs::write(&list, good.replace("file://", "http://127.0.0.1:1")).unwrap();
+    assert_eq!(check("no encryption"), current);
+
+    // A program that never answers is stopped.
+    fs::write(&list, &good).unwrap();
+    let file = f.dir.join("rel").join(asset());
+    let sum = f.dir.join("rel").join(format!("{}.sha256", asset()));
+    let fine = fs::read(&file).unwrap();
+    fs::write(&file, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    fs::write(&sum, format!("{}  x\n", sha256(&file))).unwrap();
+    assert_eq!(check("it never answers"), current);
+
+    // An old version under a new one's name.
+    fs::write(&file, "#!/bin/sh\necho \"binx 0.0.1 (edition 2027)\"\n").unwrap();
+    fs::write(&sum, format!("{}  x\n", sha256(&file))).unwrap();
+    assert_eq!(check("an old version"), current);
+
+    // And the real one, where nobody else can reach it until it's in its place.
+    let seen = f.dir.join("seen");
+    let text = String::from_utf8(fine).unwrap().replace(
+        "#!/bin/sh\n",
+        &format!(
+            "#!/bin/sh\n[ -e '{0}' ] || (pwd; ls -ld . | cut -c1-10) > '{0}'\n",
+            seen.display()
+        ),
+    );
+    fs::write(&file, text).unwrap();
+    fs::write(&sum, format!("{}  x\n", sha256(&file))).unwrap();
+    // An administrator decides: it reaches everybody.
+    let after = if root() { current } else { small.as_str() };
+    assert_eq!(check("the real one"), after);
+    if !root() {
+        let seen = fs::read_to_string(&seen).unwrap();
+        assert!(seen.contains("/bin/.binx-update-"), "{seen}");
+        assert!(seen.contains("drwx------"), "{seen}");
+    }
+    let _ = fs::remove_dir_all(&f.dir);
+}
+
+/// What begins encrypted stays encrypted: curl is told to follow no other kind of address.
+#[test]
+fn a_redirect_never_leaves_encryption() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fake::new("redirect", "99.0.0");
+    let tools = f.dir.join("tools");
+    fs::create_dir_all(&tools).unwrap();
+    let curl = tools.join("curl");
+    fs::write(&curl, "#!/bin/sh\necho \"$*\" > \"$0.asked\"\nexit 1\n").unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", tools.display(), std::env::var("PATH").unwrap());
+    let asked = |url: &str| {
+        let o = f.run(
+            &f.bin,
+            &["self-update", "--check"],
+            &[("PATH", path.as_str()), ("BINX_RELEASES_URL", url)],
+        );
+        assert!(!o.status.success());
+        fs::read_to_string(tools.join("curl.asked")).unwrap()
+    };
+    let https = asked("https://example.com/latest");
+    assert!(https.contains("--proto =https --tlsv1.2"), "{https}");
+    assert!(
+        https.contains("--url https://example.com/latest"),
+        "{https}"
+    );
+    // (a mirror of your own may be a folder)
+    assert!(!asked("file:///nowhere").contains("--proto"));
     let _ = fs::remove_dir_all(&f.dir);
 }
 

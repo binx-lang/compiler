@@ -16,8 +16,9 @@
 //! A small new version (the last number: 0.1.1 after 0.1.0) changes nothing that a
 //! program uses, so that same check installs it by itself, a day after it came out,
 //! and the next command says so. That day is there for a release that's wrong, or that
-//! somebody else made: there's time to take it back. Not with BINX_NO_AUTO_UPDATE=1,
-//! and never where there's no note.
+//! somebody else made: there's time to take it back. It counts from the day of the files
+//! too, since a file of an old release can be exchanged. Not with BINX_NO_AUTO_UPDATE=1,
+//! not for an administrator (root), and never where there's no note.
 //!
 //! Only a release build (`ci/release.sh` builds with BINX_RELEASE=1) ever
 //! replaces itself: any other binx is a build from source, wherever it is.
@@ -25,10 +26,10 @@
 //! self-update.
 
 use std::fs;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::jsonv::{self, J};
 use crate::sha256::Sha256;
@@ -91,6 +92,11 @@ pub fn fetch(url: &str, out: Option<&Path>, timeout: u32) -> Result<Vec<u8>, Str
     }
     let _w = waiting::on(format!("downloading {}", waiting::address(url)));
     let mut c = Command::new("curl");
+    // What begins encrypted stays so: no redirect leads to an address that anybody on
+    // the way could answer for.
+    if url.starts_with("https://") {
+        c.args(["--proto", "=https", "--tlsv1.2"]);
+    }
     c.args(["-fsSL", "--max-time", &timeout.to_string()])
         .args(["-H", "Accept: application/vnd.github+json"])
         .args(["-H", &format!("User-Agent: binx/{VERSION}")]);
@@ -98,7 +104,7 @@ pub fn fetch(url: &str, out: Option<&Path>, timeout: u32) -> Result<Vec<u8>, Str
         c.arg("-o").arg(o);
     }
     let o = c
-        .arg(url)
+        .args(["--url", url])
         .stdin(Stdio::null())
         .output()
         .map_err(|_| "downloading needs `curl`, which isn't installed (`sudo apt install curl`, `apk add curl`)".to_string())?;
@@ -145,15 +151,17 @@ fn seconds(text: &str) -> Option<u64> {
 
 struct Release {
     version: String,
-    /// When it came out, in seconds since 1970.
+    /// When it came out, or one of this computer's files was put there, whichever was
+    /// later, in seconds since 1970.
     out: Option<u64>,
     /// This computer's file, and its checksum file.
     urls: Option<(String, String)>,
 }
 
 fn latest(timeout: u32) -> Result<Release, String> {
-    let url = std::env::var("BINX_RELEASES_URL").unwrap_or_else(|_| RELEASES.to_string());
-    let body = fetch(&url, None, timeout)?;
+    let mirror = std::env::var("BINX_RELEASES_URL").ok();
+    let url = mirror.as_deref().unwrap_or(RELEASES);
+    let body = fetch(url, None, timeout)?;
     let j = jsonv::parse(&String::from_utf8_lossy(&body))
         .map_err(|e| format!("the release list from {url} isn't valid JSON: {e}"))?;
     let tag = j.get("tag_name").and_then(J::str).unwrap_or_default();
@@ -163,18 +171,34 @@ fn latest(timeout: u32) -> Result<Release, String> {
             "the latest release's version (`{tag}`) isn't like 1.2.3"
         ));
     }
-    let url_of = |name: &str| -> Option<String> {
-        let J::Arr(assets) = j.get("assets")? else {
+    let file = |name: &str| -> Option<&J> {
+        let J::Arr(files) = j.get("assets")? else {
             return None;
         };
-        assets
+        files
             .iter()
             .find(|a| a.get("name").and_then(J::str) == Some(name))
-            .and_then(|a| a.get("browser_download_url").and_then(J::str))
-            .map(str::to_string)
     };
-    let urls = asset().and_then(|a| Some((url_of(&a)?, url_of(&format!("{a}.sha256"))?)));
-    let out = j.get("published_at").and_then(J::str).and_then(seconds);
+    let files = asset().and_then(|a| Some((file(&a)?, file(&format!("{a}.sha256"))?)));
+    let day = |j: &J, name: &str| j.get(name).and_then(J::str).and_then(seconds);
+    let out = files.and_then(|(bin, sum)| {
+        Some(
+            day(&j, "published_at")?
+                .max(day(bin, "updated_at")?)
+                .max(day(sum, "updated_at")?),
+        )
+    });
+    let urls = files.and_then(|(bin, sum)| {
+        let of = |a: &J| Some(a.get("browser_download_url").and_then(J::str)?.to_string());
+        Some((of(bin)?, of(sum)?))
+    });
+    if let (None, Some((bin, sum))) = (&mirror, &urls) {
+        if let Some(odd) = [bin, sum].iter().find(|u| !u.starts_with("https://")) {
+            return Err(format!(
+                "the release's file isn't at an https address: {odd}"
+            ));
+        }
+    }
     Ok(Release { version, out, urls })
 }
 
@@ -239,27 +263,47 @@ fn install(
     exe: &Path,
     tell: bool,
 ) -> Result<(), String> {
-    // Downloaded next to this binx, so the swap is one rename. Under a name of its own:
-    // two updates at once don't write in each other's file.
-    let new = exe.with_file_name(format!(".binx-update-{}", std::process::id()));
+    // Downloaded next to this binx, so the swap is one rename. In a folder of its own, that
+    // wasn't there before and only this user can open: between the check and the swap nobody
+    // else puts another file there, and two updates at once don't write in each other's.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let room = exe.with_file_name(format!(".binx-update-{}-{nanos}", std::process::id()));
     forget_old_downloads(exe);
-    let done = download(version, bin_url, sum_url, exe, &new, tell);
-    if done.is_err() {
-        let _ = fs::remove_file(&new);
-    }
+    private_folder(&room).map_err(|e| {
+        format!(
+            "cannot write in {} ({e}): if it's a system folder, run `sudo binx self-update`",
+            exe.parent().unwrap_or(Path::new("/")).display()
+        )
+    })?;
+    let done = download(version, bin_url, sum_url, exe, &room.join("binx"), tell);
+    let _ = fs::remove_dir_all(&room);
     done
+}
+
+/// Makes a folder that only this user can open. Fails when the name is taken, also by a link.
+fn private_folder(at: &Path) -> std::io::Result<()> {
+    let mut b = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        b.mode(0o700);
+    }
+    b.create(at)
 }
 
 /// Downloads that were cut short (the computer was turned off) and left their file.
 fn forget_old_downloads(exe: &Path) {
     let inside = exe.parent().and_then(|d| fs::read_dir(d).ok());
     for e in inside.into_iter().flatten().flatten() {
+        // (the folder's own day, or that of a link, never of what it leads to)
         let old = e
             .metadata()
             .and_then(|m| m.modified())
             .is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > DAY));
         if old && e.file_name().to_string_lossy().starts_with(".binx-update") {
-            let _ = fs::remove_file(e.path());
+            let _ = fs::remove_file(e.path()).or_else(|_| fs::remove_dir_all(e.path()));
         }
     }
 }
@@ -272,13 +316,6 @@ fn download(
     new: &Path,
     tell: bool,
 ) -> Result<(), String> {
-    // Asked before the download: curl only says "failure writing output".
-    if let Err(e) = fs::write(new, "") {
-        return Err(format!(
-            "cannot write in {} ({e}): if it's a system folder, run `sudo binx self-update`",
-            exe.parent().unwrap_or(Path::new("/")).display()
-        ));
-    }
     if tell {
         eprintln!("downloading {bin_url}");
     }
@@ -305,10 +342,7 @@ fn download(
     }
     // It must run, and be the version the release says, before it replaces
     // the binx you have.
-    let v = Command::new(new).arg("--version").output();
-    let says = v
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
+    let says = version_of(new);
     if !says.starts_with(&format!("binx {version} ")) {
         return Err(format!(
             "the downloaded binx doesn't run here (it said {:?}): nothing was changed",
@@ -321,6 +355,53 @@ fn download(
             exe.display()
         )
     })
+}
+
+/// What a binx answers to `--version`, asked in its own folder, where no project is. One that
+/// says nothing for 20 seconds is stopped (macOS looks through a new program before its first
+/// run, which takes some).
+fn version_of(binx: &Path) -> String {
+    let run = Command::new(binx)
+        .arg("--version")
+        .current_dir(binx.parent().unwrap_or(Path::new("/")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut run) = run else {
+        return String::new();
+    };
+    let until = Instant::now() + patience();
+    while matches!(run.try_wait(), Ok(None)) {
+        if Instant::now() > until {
+            let _ = run.kill();
+            let _ = run.wait();
+            return String::new();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut says = [0; 200];
+    let n = run.stdout.and_then(|mut o| o.read(&mut says).ok());
+    String::from_utf8_lossy(&says[..n.unwrap_or(0)]).into_owned()
+}
+
+/// How long a new binx may take to say its version: 20 seconds, or less for the tests.
+fn patience() -> Duration {
+    let ms = std::env::var("BINX_UPDATE_PATIENCE_MS").ok();
+    Duration::from_millis(ms.and_then(|t| t.parse().ok()).unwrap_or(20_000))
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn geteuid() -> u32;
+}
+
+/// Is this the administrator, whose updates reach everybody's computer?
+fn root() -> bool {
+    #[cfg(unix)]
+    return unsafe { geteuid() } == 0;
+    #[cfg(not(unix))]
+    false
 }
 
 fn cache() -> PathBuf {
@@ -366,13 +447,17 @@ pub fn background_check() {
 /// tomorrow: the note goes on saying that there's a newer one.
 fn by_itself(r: &Release) {
     let waited = r.out.is_some_and(|t| now().saturating_sub(t) >= DAY);
-    if env("BINX_NO_AUTO_UPDATE") || !waited || !small_step(&r.version, VERSION) {
+    if env("BINX_NO_AUTO_UPDATE") || root() || !waited || !small_step(&r.version, VERSION) {
         return;
     }
     let (exe, from_source) = this_exe();
     let Some((bin_url, sum_url)) = r.urls.as_ref().filter(|_| !from_source) else {
         return;
     };
+    // A mirror may be anywhere: unencrypted, a person installs from it, and no program.
+    if [bin_url, sum_url].iter().any(|u| u.starts_with("http://")) {
+        return;
+    }
     if install(&r.version, bin_url, sum_url, &exe, false).is_ok() {
         let _ = fs::write(updated(), format!("{VERSION}\n{}\n", r.version));
     }
@@ -392,6 +477,8 @@ pub fn notice() {
     let forced = env("BINX_UPDATE_CHECK");
     if env("BINX_NO_UPDATE_CHECK")
         || env("CI")
+        // (with `sudo`, what it remembers would belong to root, in this person's folder)
+        || (root() && std::env::var_os("SUDO_UID").is_some())
         || (!forced && !std::io::stderr().is_terminal())
         || pkg::offline()
         || pkg::project_offline()

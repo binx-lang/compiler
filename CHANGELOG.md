@@ -6,7 +6,7 @@ What changed in BinX, newest version first: what's new, what was repaired, and w
 
 Mistakes repaired, most of them found by looking for them on purpose, and updates that come by themselves.
 
-- **Small new versions install themselves** ([docs](docs/cli.md#small-versions-install-themselves)): when only the last number changes, a day after it came out, and the next command says so. `BINX_NO_AUTO_UPDATE=1` turns it off. The line that says there's a newer version is yellow now.
+- **Small new versions install themselves** ([docs](docs/cli.md#small-versions-install-themselves)): when only the last number changes, a day after its files came out, and the next command says so. They come over an encrypted connection only, and wait for their checks where nobody else can reach them. `BINX_NO_AUTO_UPDATE=1` turns it off. The line that says there's a newer version is yellow now.
 - **`b` is a short name for `binx`** ([docs](docs/getting-started.md#installing)): `b run app.bx`. The installer leaves it out when your computer has a `b` already.
 - **Every read in a list is checked again** in a loop that goes through a file or a message by fixed steps (`while at + 20 <= b.len()`). That loop proves where it is in `b`; another list read at the same place lost its check too, and could give what lies behind it in memory.
 - **A loop inside `for f in Self.fields`** ran the last field's code for every field: wrong sums, and lists read as lists of another kind. A name given again to something else inside that loop is now a mistake that the compiler names ([docs](docs/attributes.md)).

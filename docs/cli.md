@@ -647,9 +647,9 @@ When only the last number changes (0.1.0 to 0.1.1), the new version repairs mist
 note: binx updated itself, 0.1.0 → 0.1.1. What's new: https://github.com/binx-lang/compiler/releases/tag/v0.1.1 (BINX_NO_AUTO_UPDATE=1 turns this off)
 ```
 
-- **It waits a day after the version came out.** If a release turns out to be wrong, or somebody else's work, there's time to take it back before it reaches you. `binx self-update` doesn't wait.
-- **It's checked as `self-update` checks it**: the checksum, and that it runs here. If anything fails, your binx stays as it was.
-- **It never happens where there's no note**: in CI, in scripts, offline, with a binx built from source. A binx in a folder that you can't write to isn't updated either: you see the note instead.
+- **It waits a day after the version came out.** If a release turns out to be wrong, or somebody else's work, there's time to take it back before it reaches you. The day counts from the newest of its files, so a file that somebody exchanges in an old release waits too. `binx self-update` doesn't wait.
+- **It's checked as `self-update` checks it**: it comes over an encrypted connection only, its checksum is right, and it runs here and says the version it should. Until then it's in a folder that only you can open. If anything fails, your binx stays as it was.
+- **It never happens where there's no note**: in CI, in scripts, offline, with a binx built from source. A binx in a folder that you can't write to isn't updated either, nor one that an administrator (root) runs, since it may be everybody's: you see the note instead.
 - **To decide yourself**, set `BINX_NO_AUTO_UPDATE=1`: you still see the note. To be sure of the version a project builds with, say so in its `binx.json` (`"binx": ">= 0.1.1"`).
 
 When the middle or the first number changes, you decide, with `binx self-update`.
