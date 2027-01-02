@@ -790,7 +790,10 @@ impl Copy<'_> {
         let TypeExpr::Opt(inside, _) = &v.ty else {
             return None;
         };
+        let plain = matches!(&**inside, TypeExpr::Named(n, _) if matches!(n.as_str(), "String" | "Bool" | "Int"));
         let value = match v.value.kind {
+            // `Self.rate ?? 0.2`: with the mark's type, so that 0.2 is a Decimal too.
+            ExprKind::None if v.texts.is_none() && !plain => return None,
             ExprKind::None => other,
             _ => &v.value,
         };
@@ -799,6 +802,11 @@ impl Copy<'_> {
             (Some(texts), ExprKind::Str(s)) if texts.contains(s) => {
                 let mut one = v.clone();
                 one.value = value.clone();
+                one.ty = (**inside).clone();
+                self.typed(&one, span)
+            }
+            _ if !plain && !matches!(v.value.kind, ExprKind::None) => {
+                let mut one = v.clone();
                 one.ty = (**inside).clone();
                 self.typed(&one, span)
             }
@@ -1104,6 +1112,8 @@ impl Copy<'_> {
                     let same = self.same_case(l, r) == Some(true);
                     ExprKind::Bool(same == (*op == BinOp::Eq))
                 }
+                // (A missing mark is told, not compared.)
+                ExprKind::Binary(_, l, r) if self.waits(l.id) || self.waits(r.id) => return,
                 ExprKind::Binary(op, l, r) => match (&*op, &l.kind, &r.kind) {
                     (BinOp::Eq, ExprKind::Str(a), ExprKind::Str(b)) => ExprKind::Bool(a == b),
                     (BinOp::Ne, ExprKind::Str(a), ExprKind::Str(b)) => ExprKind::Bool(a != b),

@@ -319,6 +319,33 @@ pub enum Misplaced {
     Comment(usize),
 }
 
+/// Is the `from` at token `k` one that a value follows: `is distinct from {city}`,
+/// `extract(year from {at})`, `substring({name} from {n})`, `trim(both {x} from {y})`?
+fn compares_from(toks: &[Token], k: usize) -> bool {
+    if k >= 2 && toks[k - 1].is("distinct") && (toks[k - 2].is("is") || toks[k - 2].is("not")) {
+        return true;
+    }
+    around(toks, k).is_some_and(|open| {
+        open >= 1
+            && ["extract", "substring", "trim", "overlay"]
+                .iter()
+                .any(|w| toks[open - 1].is(w))
+    })
+}
+
+/// The parenthesis that token `k` is in.
+fn around(toks: &[Token], k: usize) -> Option<usize> {
+    let mut depth = 0;
+    (0..k).rev().find(|&j| {
+        if toks[j].op(")") {
+            depth += 1;
+        } else if toks[j].op("(") {
+            depth -= 1;
+        }
+        depth < 0
+    })
+}
+
 /// Looks for values where the database takes none.
 pub fn misplaced(text: &str, dialect: Dialect) -> Option<Misplaced> {
     let toks = read(text, dialect);
@@ -348,11 +375,17 @@ pub fn misplaced(text: &str, dialect: Dialect) -> Option<Misplaced> {
                     }
                 } else if picks {
                     "where the columns go"
-                } else if after_word(&["from", "join", "into", "update", "table"]) {
+                } else if after_word(&["join", "into", "update", "table"])
+                    || (after_word(&["from"]) && !compares_from(&toks, i - 1))
+                {
                     "where a table's name goes"
                 } else if touches || around {
                     "as part of a name"
-                } else if after_word(&["as"]) || after.is_some_and(|a| a.is("asc") || a.is("desc"))
+                } else if after_word(&["as"])
+                    || (after.is_some_and(|a| a.is("asc") || a.is("desc"))
+                        && !before.is_some_and(
+                            |b| matches!(b.kind, Kind::Op(o) if ![",", "(", "."].contains(&o)),
+                        ))
                 {
                     "where a name goes"
                 } else {
@@ -519,8 +552,17 @@ fn is_column(toks: &[Token], from: usize, to: usize, worked_out: &[&str]) -> boo
         .iter()
         .any(|o| t.op(o))
     };
+    // `price collate nocase` is the column; `sum(price) over w` isn't one.
+    if from >= 2 && toks[from - 1].is("collate") {
+        return is_column(toks, name_start(toks, from - 1), from - 1, worked_out);
+    }
     !worked_out.iter().any(|w| w.eq_ignore_ascii_case(name))
+        && !is_keyword(&toks[to - 1])
         && !["end", "null", "true", "false"].contains(&name)
+        // `"price * 1"`, the name of a calculation that got none; `column2` of `values`.
+        && !name.contains(['*', '/', '+', '|', '%', '('])
+        && !(name.starts_with("column") && toks.iter().any(|t| t.is("values")))
+        && !(from >= 1 && toks[from - 1].is("over"))
         && !(from >= 1 && works(&toks[from - 1]))
         && !toks.get(to).is_some_and(|t| t.op("(") || works(t))
 }
@@ -554,6 +596,16 @@ fn commas(toks: &[Token], open: usize, k: usize) -> usize {
         }
     }
     n
+}
+
+/// Is the value at token `i` part of a calculation: `{budget} / 4`, `({a}) * 2`?
+fn beside_a_calculation(toks: &[Token], i: usize) -> bool {
+    let (mut lo, mut hi) = (i, i);
+    while lo >= 1 && toks[lo - 1].op("(") && toks.get(hi + 1).is_some_and(|t| t.op(")")) {
+        (lo, hi) = (lo - 1, hi + 1);
+    }
+    let works = |t: &Token| ["*", "/", "+", "-", "%"].iter().any(|o| t.op(o));
+    (lo >= 1 && works(&toks[lo - 1])) || toks.get(hi + 1).is_some_and(works)
 }
 
 /// Does SQLite need the Decimal at token `i` as a number? It gets one as text, which keeps
@@ -628,7 +680,10 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     let at = hi + 1 + usize::from(after.is_some_and(|t| t.is("not")));
     if toks.get(at).is_some_and(|t| t.is("in")) {
         let chosen = at + 3 + usize::from(toks.get(at + 3).is_some_and(|t| t.is("distinct")));
-        return !(toks.get(at + 2).is_some_and(|t| t.is("select")) && column_after(chosen));
+        let one = !toks[at..]
+            .iter()
+            .any(|t| ["union", "except", "intersect"].iter().any(|w| t.is(w)));
+        return !(one && toks.get(at + 2).is_some_and(|t| t.is("select")) && column_after(chosen));
     }
     // `case price when {a}` and `case {a} when price`: compared as with `=`.
     if before.is_some_and(|t| t.is("when")) {
@@ -666,22 +721,29 @@ fn needs_a_number(toks: &[Token], i: usize, worked_out: &[&str]) -> bool {
     }
 
     // What the nearest open parenthesis belongs to.
-    let mut depth = 0;
-    let open = (0..i).rev().find(|&k| {
-        if toks[k].op(")") {
-            depth += 1;
-        } else if toks[k].op("(") {
-            depth -= 1;
-        }
-        depth < 0
-    });
-    let Some(open) = open else { return false };
+    let Some(open) = around(toks, i) else {
+        return false;
+    };
     let Some(owner) = open.checked_sub(1).map(|k| &toks[k]) else {
         return false;
     };
     if owner.is("in") {
         let not = open >= 2 && toks[open - 2].is("not");
         return !column_before(open - 1 - usize::from(not));
+    }
+    // `price * 1 > (select {a})`.
+    if (exactly(owner) || orders(owner)) && toks[open + 1].is("select") {
+        return !column_before(open - 1);
+    }
+    // `(qty, price) in ((1, {a}), (2, {b}))`, `price in (values ({a}))`.
+    if owner.is("values") || owner.op(",") || owner.op("(") {
+        if let Some(up) = around(toks, open).filter(|&up| up >= 1) {
+            let asks = &toks[up - 1];
+            if asks.is("in") || exactly(asks) || orders(asks) {
+                let not = up >= 2 && toks[up - 2].is("not");
+                return !column_before(up - 1 - usize::from(not));
+            }
+        }
     }
     // `(city, price) = ({b}, {a})`: each with the one in the same place.
     let close = (i..toks.len()).find(|&k| closes(toks, open, k));
@@ -813,6 +875,13 @@ pub fn placeholders(
                     now.push_str(&format!("unhex({mark})"));
                 } else if dialect == Dialect::Sqlite
                     && holes[n] == Hole::Exact
+                    && toks.iter().any(|t| t.op("/"))
+                    && (beside_a_calculation(&toks, i) || needs_a_number(&toks, i, &worked_out))
+                {
+                    // 10.00 as a number is the whole number 10 there, and 10 / 4 is 2.
+                    now.push_str(&format!("cast({mark} as real)"));
+                } else if dialect == Dialect::Sqlite
+                    && holes[n] == Hole::Exact
                     && needs_a_number(&toks, i, &worked_out)
                 {
                     now.push_str(&format!("cast({mark} as numeric)"));
@@ -857,6 +926,7 @@ mod tests {
         };
         out.replace("cast(? as numeric)", "N")
             .replace("cast(value as numeric)", "N")
+            .replace("cast(? as real)", "R")
             .replace("json_each(?)", "list")
     }
 
@@ -1067,6 +1137,21 @@ mod tests {
         assert_eq!(at("select 1 from t_\0"), name(0, "as part of a name"));
         assert_eq!(at("select t.\0"), name(0, "as part of a name"));
         assert_eq!(at("select 1 as \0"), name(0, "where a name goes"));
+        let by = name(0, "where a name goes");
+        assert_eq!(at("select 1 from t order by a, \0 desc"), by);
+        // Places for a value, each refused once.
+        for right in [
+            "select 1 from t order by city = \0 desc, name",
+            "select 1 from t where city is distinct from \0",
+            "select 1 from t where city is not distinct from \0",
+            "select extract(year from \0)",
+            "select substring(a from \0)",
+            "select trim(both 'x' from \0)",
+        ] {
+            assert_eq!(at(right), None, "{right}");
+        }
+        assert!(at("select distinct a from \0").is_some());
+        assert!(at("select extract(year from b) from \0").is_some());
         assert_eq!(at("a = \0 -- \0\n and b = \0"), Some(Misplaced::Comment(1)));
         assert_eq!(at("a = \0 /* \0 */"), Some(Misplaced::Comment(1)));
         // In a comment nobody reads it, and it still counts.

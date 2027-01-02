@@ -50,6 +50,8 @@ pub struct Column {
     pub null: bool,
     /// It has a default, or the database makes it.
     pub made: bool,
+    /// Worked out from the others (`as (price * qty)`): nobody gives it.
+    pub computed: bool,
 }
 
 impl Column {
@@ -336,7 +338,21 @@ impl Schema {
         else {
             return;
         };
-        let names: Vec<&str> = item[at + 2..].iter().filter_map(|t| t.name()).collect();
+        // `(id desc)`, `(id autoincrement)`, `(a, b)`: the first word of each.
+        let mut names: Vec<&str> = Vec::new();
+        let mut depth = 0;
+        for (k, t) in item.iter().enumerate().skip(at + 2) {
+            if t.op("(") {
+                depth += 1;
+            } else if t.op(")") {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            let begins = depth == 1 && (item[k - 1].op("(") || item[k - 1].op(","));
+            names.extend(t.name().filter(|_| begins));
+        }
         for n in &names {
             if let Some(c) = t.columns.iter_mut().find(|c| same(&c.name, n)) {
                 c.null = false;
@@ -484,14 +500,44 @@ fn up_part(text: &str) -> String {
 
 /// Which database's SQL it is, for how texts and names are quoted.
 fn dialect_of(text: &str) -> Dialect {
-    let t = text.to_lowercase();
-    if t.contains('`') || t.contains("auto_increment") || t.contains("engine=") {
+    let t = only_code(&text.to_lowercase());
+    if t.contains("auto_increment") || t.contains("engine=") {
         Dialect::MySql
     } else if t.contains("autoincrement") || t.contains("without rowid") {
         Dialect::Sqlite
+    } else if t.contains('`') {
+        // SQLite takes names in both quotes; for MySQL, `"a"` is a text.
+        let both = t.contains("table \"") || t.contains("table if not exists \"");
+        if both {
+            Dialect::Sqlite
+        } else {
+            Dialect::MySql
+        }
     } else {
         Dialect::Postgres
     }
+}
+
+/// The SQL without its comments and its texts.
+fn only_code(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = ["--", "/*", "'"].iter().filter_map(|w| rest.find(w)).min() {
+        out.push_str(&rest[..at]);
+        let (skip, end) = match &rest[at..at + 1] {
+            "-" => (2, "\n"),
+            "/" => (2, "*/"),
+            _ => (1, "'"),
+        };
+        let inside = &rest[at + skip..];
+        rest = match inside.find(end) {
+            Some(n) => &inside[n + end.len()..],
+            None => "",
+        };
+        out.push(' ');
+    }
+    out.push_str(rest);
+    out
 }
 
 struct Cursor<'a> {
@@ -574,18 +620,28 @@ fn is_rule(item: &[Token]) -> bool {
     };
     // `key text`, `index int`: columns with those names; `key by_city (city)`
     // is MySQL's index.
-    let lists_columns = item
-        .windows(2)
-        .any(|w| w[0].op("(") && w[1].name().is_some());
-    let rules = [
-        "constraint",
-        "foreign",
-        "unique",
-        "check",
-        "exclude",
-        "period",
-    ];
+    // (`key text check (length(key) < 9)` is a column all the same.)
+    let mut at = 1;
+    if first.is("fulltext") || first.is("spatial") {
+        at += usize::from(item.get(1).is_some_and(|t| t.is("key") || t.is("index")));
+    }
+    at += usize::from(item.get(at).is_some_and(|t| t.name().is_some()));
+    if item.get(at).is_some_and(|t| t.is("using")) {
+        at += 2;
+    }
+    let lists_columns = item.get(at).is_some_and(|t| t.op("("))
+        && item
+            .get(at + 1)
+            .is_some_and(|t| t.op("(") || t.name().is_some());
+    // `period for system_time (...)`, `exclude using gist (...)`; else they are columns.
+    let next = |words: &[&str]| {
+        item.get(1)
+            .is_some_and(|t| t.op("(") || words.iter().any(|w| t.is(w)))
+    };
+    let rules = ["constraint", "foreign", "unique", "check"];
     rules.iter().any(|r| first.is(r))
+        || (first.is("period") && next(&["for"]))
+        || (first.is("exclude") && next(&["using"]))
         || (first.is("primary") && item.get(1).is_some_and(|t| t.is("key")))
         || (["key", "index", "fulltext", "spatial"]
             .iter()
@@ -655,6 +711,7 @@ fn column(toks: &[Token]) -> Option<Column> {
         holds: holds(kind),
         null,
         made: serial || numbered || made.iter().any(|w| has(&[w])),
+        computed: rules.windows(2).any(|w| w[0].is("as") && w[1].op("(")),
     })
 }
 
@@ -767,6 +824,40 @@ mod tests {
             "rename table a to b; alter table b rename index x to y, engine = InnoDB; alter table b alter column count drop default",
         ]);
         assert_eq!(shown(&s, "b"), "id:Int!+ count:Int! p:Int? q:Text?");
+    }
+
+    /// Each of these was lost or misread, and right queries were refused.
+    #[test]
+    fn columns_with_odd_names_and_keys() {
+        let s = schema(&["create table plans (id int not null, period text, exclude int, key text check (length(key) < 100), \"index\" int);
+            create table k (a int, key by_a (a), key (a), fulltext key f (a), index i using btree (a), key e ((lower(a))), period for system_time (a, a), exclude using gist (a with =));
+            create table n (id integer, name text not null, primary key (id autoincrement));
+            create table d (id integer, primary key (id desc));
+            create table two (a integer, b integer, primary key (a, b desc));
+            create table g (name text, size int as (length(name)) stored, n int generated always as identity)"]);
+        assert_eq!(
+            shown(&s, "plans"),
+            "id:Int! period:Text? exclude:Int? key:Text? index:Int?"
+        );
+        assert_eq!(shown(&s, "k"), "a:Int?");
+        assert_eq!(shown(&s, "n"), "id:Int!+ name:Text!");
+        assert_eq!(shown(&s, "d"), "id:Int!+");
+        assert_eq!(shown(&s, "two"), "a:Int! b:Int!");
+        let computed = |c: &Column| c.computed;
+        let all: Vec<bool> = s.table("g").unwrap().columns.iter().map(computed).collect();
+        assert_eq!(all, [false, true, false]);
+        for (text, want) in [
+            ("-- a `b`\ncreate table \"c\" (x int)", Dialect::Postgres),
+            ("/* `b` */ insert into c values ('`')", Dialect::Postgres),
+            (
+                "create table \"a\" (x int); create table `b` (x int)",
+                Dialect::Sqlite,
+            ),
+            ("create table `b` (x text default \"c\")", Dialect::MySql),
+            ("-- never ends `", Dialect::Postgres),
+        ] {
+            assert_eq!(dialect_of(text), want, "{text}");
+        }
     }
 
     #[test]

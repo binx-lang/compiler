@@ -28,6 +28,9 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **`db.insert`** gives 0 when only a trigger added a row. It gave the number of an older row, somebody else's.
 - **A program started with `command`** is heard to end whatever else this program does with its children: one that ignored them made `run()` wait for ever, past its time limit.
 - **In tests with simulated machines**, capitals don't count in a machine's name, as in every host's name.
+- **A `Decimal` in a calculation in SQLite** keeps its cents ([docs](docs/databases.md)): `amount > {budget} / 4` with a budget of `10.00` compared with 2, not 2.5. And it's a number in a list of pairs, beside `case ... end`, `over w`, `(select {a})` and `values` too: there it was equal to nothing.
+- **`Self.rate ?? 0.2` of a mark's `Decimal?`** is a Decimal. It was a Float, with a Float's mistakes in the last digits.
+- **SQL that is checked when it compiles**: right queries aren't refused any more for a column called `period`, `exclude` or `key`, a `primary key (id desc)`, a computed column, a backtick in a comment of a migration, `rowid`, a name with capitals, or a value after `is distinct from` and in `order by city = {city} desc`.
 - **A streamed answer hears that its visitor left** ([docs](docs/stdlib.md)) also when the visitor sent something more before leaving. `alive()` stayed true for ever, and each one kept a place.
 - **A memory limit counts what a process holds**, not the room that a loop over a big range made before it began.
 - **In a mark's function**, a name that only some of the fields need is no longer "never used".

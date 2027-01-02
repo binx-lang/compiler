@@ -609,3 +609,38 @@ type Order {
 fn main() {
   print(Order.lines([Part("wheel")]))
 }
+
+// case: the field `id` of `Order` has no `#[Label]`
+#[Mark]
+type Label {
+  text: String = ""
+}
+
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn without_label(self) -> String {
+    var out = ""
+    for f in Self.fields {
+      if f.get(Label).text == "" {
+        out += f.name
+      }
+    }
+    out
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+
+  #[Label(text: "Total")]
+  cents: Int
+}
+
+fn main() {
+  print(Order(1, 525).without_label())
+}

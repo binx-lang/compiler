@@ -1,3 +1,4 @@
+// native
 // A loop over a big range made room for all of it before it began, and that counted as what
 // the process holds: one that kept ten numbers was stopped for going over its limit.
 import process

@@ -1,0 +1,20 @@
+// The interpreter (the playground too) gave other answers than a built program to odd web
+// requests: a control character in the address, several words in Connection, a tab in Cookie.
+import http
+
+fn show(req: http.Request) -> http.Response {
+  http.text("path {req.path.len()}")
+}
+
+fn main() {
+  // A control character in the address is refused.
+  print(http.respond_to("GET /a\u{1b}[31m HTTP/1.1\r\nHost: h\r\n\r\n", show).replace("\r\n", "$"))
+  // `close` among others in Connection: the connection closes.
+  print(http.respond_to("GET / HTTP/1.1\r\nHost: h\r\nConnection: close, x\r\n\r\n", show).replace("\r\n", "$"))
+  // And keep-alive among others, with HTTP/1.0.
+  print(http.respond_to("GET / HTTP/1.0\r\nConnection: keep-alive, x\r\n\r\n", show).replace("\r\n", "$"))
+  // Two Connection lines: both count.
+  print(http.respond_to("GET / HTTP/1.1\r\nHost: h\r\nConnection: keep-alive\r\nConnection: close\r\n\r\n", show).replace("\r\n", "$"))
+  // After a tab, the name is another one.
+  print(http.respond_to("GET / HTTP/1.1\r\nHost: h\r\nCookie: a=1;\tid=7\r\n\r\n", fn(req) => http.text(req.cookie("id").text() ?? "none")).replace("\r\n", "$"))
+}

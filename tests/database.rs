@@ -214,6 +214,9 @@ fn what_cant_fill_a_type_or_be_a_value_is_said() {
         let got = p.says(body);
         assert!(got.starts_with(says), "{body}\n  {got}\n  wanted {says}");
     }
+    // A name with capitals gives its field, as the database does: `name as userName`.
+    let camel = "  let r: List[Camel] = db.query(\"select id as userId from anything\")\n  print(\"{r.len()}\")\n}\n\ntype Camel {\n  userId: Int\n}\n\nfn unused() {";
+    assert_eq!(p.says(camel), "");
     // Without migrations, only what the query itself names is compared.
     assert_eq!(p.says(&query("select id, name from anything")), "");
     assert_eq!(p.says(&query("select * from anything")), "");

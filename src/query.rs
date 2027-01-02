@@ -986,17 +986,22 @@ impl<'a> Parser<'a> {
             // The whole row: `count(o)`.
             unsure |= s.rels.iter().any(|r| same(&r.name, &name));
         }
+        // SQLite takes a quoted name that's nobody's for a text.
+        let text = self.dialect == Dialect::Sqlite && matches!(t.kind, Kind::Name(_));
+        if !(unsure || text || self.own(&name)) {
+            self.no_such_column(t, None);
+        }
+        Seen::Column(name, None)
+    }
+
+    /// A column that every table of this database has.
+    fn own(&self, name: &str) -> bool {
         let own: &[&str] = match self.dialect {
             Dialect::Postgres => &["ctid", "xmin", "xmax", "tableoid", "oid"],
             Dialect::Sqlite => &["rowid", "oid", "_rowid_"],
             Dialect::MySql => &[],
         };
-        // SQLite takes a quoted name that's nobody's for a text.
-        let text = self.dialect == Dialect::Sqlite && matches!(t.kind, Kind::Name(_));
-        if !(unsure || text || own.contains(&name.as_str())) {
-            self.no_such_column(t, None);
-        }
-        Seen::Column(name, None)
+        own.iter().any(|o| same(o, name))
     }
 
     /// `o.city`.
@@ -1526,7 +1531,7 @@ impl<'a> Parser<'a> {
                     .columns
                     .iter()
                     .find(|c| same(&c.name, t.name().unwrap_or_default()));
-                if col.is_none() && !rel.open {
+                if col.is_none() && !rel.open && !self.own(t.name().unwrap_or_default()) {
                     self.no_such_column(t, Some(&rel));
                 }
                 all.push((t.name()?.to_string(), col.cloned()));
@@ -1541,9 +1546,11 @@ impl<'a> Parser<'a> {
         };
         let end = self.toks[self.at.max(1) - 1].end;
         let order: Option<Vec<(String, Option<Column>)>> = listed.clone().or_else(|| {
+            // (SQLite leaves out those it works out itself.)
             let all = rel
                 .columns
                 .iter()
+                .filter(|c| !(c.computed && self.dialect == Dialect::Sqlite))
                 .map(|c| (c.name.clone(), Some(c.clone())));
             (!rel.open).then(|| all.collect())
         });
@@ -1732,7 +1739,7 @@ impl<'a> Parser<'a> {
                 }
                 let name = t.name()?.to_string();
                 let col = rel.columns.iter().find(|c| same(&c.name, &name)).cloned();
-                if col.is_none() && !rel.open {
+                if col.is_none() && !rel.open && !self.own(&name) {
                     self.no_such_column(t, Some(rel));
                 }
                 self.need_op("=")?;
@@ -1821,6 +1828,7 @@ fn filled(rel: &mut Rel, gives: Gives, names: Option<Vec<String>>) {
             holds: g.holds.unwrap_or(Holds::Other),
             null: g.null.unwrap_or(true),
             made: true,
+            computed: false,
         })
         .collect();
 }
@@ -1970,6 +1978,8 @@ mod tests {
         fine(
             Dialect::Sqlite,
             &[
+                "insert into users (rowid, name) values (7, 'a')",
+                "update users set rowid = 8 where id = 7",
                 "select rowid, name as 'full name', \"text\" from users where name glob 'a*' or age isnull",
                 "insert or ignore into users (name) values (?1)",
                 "insert or replace into users (id, name) values (null, 'a')",

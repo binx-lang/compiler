@@ -11022,6 +11022,53 @@ error: `f` is the field of this loop, and is named again inside it
    = help: the loop is written out once per field when the program compiles: give the inner variable another name
 ```
 
+### the field `id` of `Order` has no `#[Label]`
+
+```binx
+#[Mark]
+type Label {
+  text: String = ""
+}
+
+#[Mark]
+type Model {
+  table: String = ""
+}
+
+extend #[Model] {
+  fn without_label(self) -> String {
+    var out = ""
+    for f in Self.fields {
+      if f.get(Label).text == "" {
+        out += f.name
+      }
+    }
+    out
+  }
+}
+
+#[Model]
+type Order {
+  id: Int
+
+  #[Label(text: "Total")]
+  cents: Int
+}
+
+fn main() {
+  print(Order(1, 525).without_label())
+}
+```
+
+```text
+error: the field `id` of `Order` has no `#[Label]`
+  --> app.bx:15:10
+   |
+15 |       if f.get(Label).text == "" {
+   |          ^^^^^^^^^^^^^^^^^
+   = help: ask first: `if f.has(Label) { ... }`
+```
+
 ## methods
 
 ### `P` has a field named `timeout` already
