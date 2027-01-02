@@ -989,6 +989,14 @@ fn main() -> ! {
     assert!(of("slowest_ns") >= of("p99_ns"), "{j}");
     let t = snapshot(&d, run.0.id());
     assert!(t.contains("\nANSWERS "), "{t}");
+    let head = t.lines().find(|l| l.starts_with("ANSWERS ")).unwrap();
+    assert_eq!(
+        head.split("  ")
+            .filter(|w| !w.is_empty())
+            .map(str::trim)
+            .collect::<Vec<_>>(),
+        ["ANSWERS", "HOW MANY", "50% IN", "95% IN", "99% IN", "SLOWEST"]
+    );
     assert!(t.contains("\nsince the start  "), "{t}");
     let _ = fs::remove_dir_all(&d);
 }

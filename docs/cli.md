@@ -800,7 +800,7 @@ web server, port 8080         41,190      49,152      41,190            0  NEARL
 uploads in memory             1.2 MB     4.00 GB
 answers on their way         84.0 KB     4.00 GB
 
-ANSWERS                     HOW MANY     HALF IN      95% IN      99% IN     SLOWEST
+ANSWERS                     HOW MANY      50% IN      95% IN      99% IN     SLOWEST
 last minute                   12,400      1.2 ms      8.4 ms       21 s        21 s
 last 30 minutes              371,200      1.1 ms      3.1 ms       12 ms       21 s
 
@@ -829,7 +829,7 @@ Read it from the top. **What changed** in the last half hour says whether this i
 - **Last 30 minutes**: the program takes a look at itself every minute and keeps the last 30. This part appears once there's a minute to compare with.
 - **Crashed**: processes that stopped on a panic, on a failure nothing handled, or over their memory limit. The same one on the same line counts up. The last 16 different ones are kept.
 - **Places**: the connections inside each server (`http.serve`, `net.serve`, `tls.serve`), the most it lets in, the most there ever were, and how many it turned away because one visitor had enough. For web servers also what the bodies of requests take in memory, and the answers that visitors haven't taken yet. `NEARLY FULL` is from 80%, and at `FULL` whoever comes next waits outside. [Limits of servers](server-limits.md) says how to change them.
-- **Answers**: how long the functions of your web servers take, from when the whole request is here until the answer is ready; not the time that the network needs. `HALF IN` is what a usual visitor gets (p50, the median), `95% IN` (p95) what 5 of 100 have to wait longer than, and `99% IN` (p99) 1 of 100. An average hides those: with 98 answers in 1 ms and 2 in 5 seconds, it says 101 ms, which nobody ever saw. Here, half of the visitors notice nothing, and 1 of 100 waits for 21 seconds. The numbers are right to an eighth, and for all routes together.
+- **Answers**: how long the functions of your web servers take, from when the whole request is here until the answer is ready; not the time that the network needs. `50% IN` is what a usual visitor gets (p50, the median): half of them wait no longer, `95% IN` (p95) what 5 of 100 have to wait longer than, and `99% IN` (p99) 1 of 100. An average hides those: with 98 answers in 1 ms and 2 in 5 seconds, it says 101 ms, which nobody ever saw. Here, half of the visitors notice nothing, and 1 of 100 waits for 21 seconds. The numbers are right to an eighth, and for all routes together.
 - **Waiting for a server**: which servers outside the processes wait for now, how many wait for each, how long the one that waits longest has heard nothing, and which process that is. Is this program slow, or the database, or the payment service? Here, 38 processes wait for `pay.example`, one for 21 seconds, so that's where to call. It counts every connection that the program made, whatever speaks over it: HTTP, a database, a queue. A process that listens for news all day waits long too, and that's fine.
 - **Started in**: the processes together, by the function they started in, the most memory first.
 - **Named channels** (`channel_named`): how many messages wait in each. A number that keeps growing means nothing is keeping up with it.

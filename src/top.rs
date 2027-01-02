@@ -595,7 +595,7 @@ fn summary(s: &Snapshot, room: &Room) -> String {
     if !s.answers.is_empty() {
         out += &format!(
             "\n{:<24}  {:>10}  {:>10}  {:>10}  {:>10}  {:>10}\n",
-            "ANSWERS", "HOW MANY", "HALF IN", "95% IN", "99% IN", "SLOWEST"
+            "ANSWERS", "HOW MANY", "50% IN", "95% IN", "99% IN", "SLOWEST"
         );
         for a in &s.answers {
             let when = if a.ms >= s.uptime_ms {

@@ -22,6 +22,7 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **An answer in tiny chunks** takes no more memory than one in large ones. It took forty times its size, past what `max_size` is there for.
 - **A download that is stopped just when it's whole** leaves no `.part` file.
 - **A host with a zero byte in it, or longer than a name can be**, leads nowhere. Its beginning was used: `127.0.0.1\0.example.com` connected to this computer, past a check of its ending.
+- **`binx top` says `50% IN`**, beside `95% IN` and `99% IN` ([docs](docs/cli.md#binx-top)). It was `HALF IN`.
 - **`binx top` answers again** after a moment in which every file that the program may have was open. Somebody who looks and never reads holds up the next one for ten seconds at most.
 - **A full disk**: a download or an uploaded file that doesn't fit leaves nothing behind, and a gzip whose end couldn't be written says so each time.
 - **Files**: `fs.lines` of a file that isn't text, or that can't be read to its end, leaves nothing open; a file that one process begins to write and another closes keeps none of its memory; what `fs.sync` says when it fails ends with the path, and no longer goes on with other text of the program.
