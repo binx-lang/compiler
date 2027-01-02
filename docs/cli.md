@@ -8,6 +8,7 @@ binx fmt [--check] [files or folders...]
 binx new [none|web|cli|lib] <name>
 binx init [name]
 binx add [--exact] <repository or folder>[@version] [--as name]
+binx install
 binx remove <name>
 binx update [name]
 binx allow [name]
@@ -1017,7 +1018,8 @@ These work on the `binx.json` and `binx.lock` of the project you're in (the near
 | `binx add github.com/acme/money` | Adds the newest version of a package (one that's [out for a week](packages.md#new-versions-wait), if the index knows it) and writes it into `binx.json` and `binx.lock`. If it (or a package it needs) uses the network, files, environment variables or other programs, it says so and asks first; without a terminal, it writes the permissions and prints them. |
 | `binx add github.com/acme/money@1.2.0` | Adds version 1.2.0 or a newer 1.x. `@main` or `@<commit>` pins exactly. |
 | `binx add ../money` | Adds a package from a folder on your computer. |
-| `binx add ... --as cash` | Imports it as `cash` instead of its own name. |
+| `binx add ... --as cash` | Imports it as `cash` instead of its own name. Without it, a name that's taken becomes [another one](packages.md#packages-with-the-same-name). |
+| `binx install` | Gets what `binx.json` lists, at `binx.lock`'s versions: after [changing it by hand](packages.md#changing-binxjson-by-hand-binx-install), or on a new computer. |
 | `binx remove money` | Removes a dependency, its permissions, and, from the lock, what only it needed. |
 | `binx update` | Moves every dependency to its newest version with the same major version. A version that wants more than `binx.json` allows is announced, not allowed: the build stops until `binx allow`. |
 | `binx update money` | The same, for one dependency. |

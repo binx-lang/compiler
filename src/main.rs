@@ -263,6 +263,8 @@ packages (binx.json and binx.lock, in your project's folder):
   binx init [name]                                            start a project: create binx.json
   binx add [--exact] <repository>[@version] [--as name]       add a package, e.g.
                                                               binx add github.com/acme/money
+  binx install                                                get what binx.json lists: after changing
+                                                              it by hand, or on a new computer
   binx allow [name...]                                        let packages use what they need (the
                                                               network, files...), in binx.json
   binx remove <name>                                          remove a package
@@ -1893,7 +1895,7 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 }
                 Some((
                     p.name.clone(),
-                    p.dir.join(format!("{}.bx", p.name)),
+                    p.dir.join(format!("{}.bx", p.entry)),
                     Some(j),
                 ))
             } else {
@@ -1907,8 +1909,9 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                 let global = match (known, ctx) {
                     (Some(known), _) => known,
                     (None, Some(i)) => {
-                        let pname = &project.as_ref().expect("in a package").pkgs[i].name;
-                        if own == *pname {
+                        let p = &project.as_ref().expect("in a package").pkgs[i];
+                        let pname = &p.name;
+                        if own == p.entry {
                             pname.clone()
                         } else {
                             format!("{pname}${own}")
@@ -1930,13 +1933,15 @@ fn try_load(path: &Path, edits: &HashMap<PathBuf, String>) -> Result<Loaded, Loa
                                     .help(format!("to use it yourself, add it to binx.json's \"dependencies\" as the other package has it: `binx add` and its address (it is in {})", p.dir.display())),
                                 ));
                             }
-                            return Err(LoadError::Diag(sm, diag::Diag::new(format!("`{imp}` is a package another package needs, so `{imp}.bx` can't be a module of yours"), span)
-                                    .help(format!("rename {imp}.bx, or add the package to binx.json to use it (it is in {})", p.dir.display()))),
-                            );
                         }
-                        // src/order.bx and order.bx in one program.
+                        // src/order.bx and order.bx in one program, or a file of yours
+                        // that's called like a package which another package needs.
+                        let of_package = |n: &str| {
+                            let all = project.iter().flat_map(|p| &p.pkgs);
+                            all.into_iter().any(|p| p.name == n)
+                        };
                         let mut name = own;
-                        while files.values().any(|t| *t == name) {
+                        while of_package(&name) || files.values().any(|t| *t == name) {
                             name = format!("top{}{name}", imports::IN_FOLDER);
                         }
                         name
@@ -4195,12 +4200,13 @@ fn work() {
                 fail(e)
             }
         }
-        "init" | "add" | "allow" | "remove" | "update" => {
+        "init" | "add" | "allow" | "install" | "remove" | "update" => {
             let rest = &args[1..];
             let r = match args[0].as_str() {
                 "init" => pkg::init(rest),
                 "add" => pkg::add(rest),
                 "allow" => pkg::allow(rest),
+                "install" => pkg::install(rest),
                 "remove" => pkg::remove(rest),
                 _ => pkg::update(rest),
             };

@@ -322,6 +322,8 @@ Unlike an exception, a BinX failure can't be forgotten: it is in the function's 
 | `json_encode($user)` | `json.encode(user)` (after `import json`) |
 | `json_decode($text)` | `let a: Address = json.decode(text)`: an error names the wrong fields if the text doesn't match the type (`Address?` gives `none` instead). `json.decode_strict` also refuses names the type doesn't have |
 | `composer require vendor/package` | `binx add github.com/vendor/package`, which also asks before a package may use the network, files... (see [packages](packages.md#permissions-what-a-package-can-reach)) |
+| `composer install` | `binx install`; every build also gets what's missing |
+| `use Ana\Payments;` and `use Rui\Payments;` | `import payments` and `import rui_payments`: `binx add` gives [each its own name](packages.md#packages-with-the-same-name) |
 | `composer outdated` / `composer why vendor/package` / `composer show --tree` | `binx outdated` / `binx why package` / `binx deps` |
 | `composer audit` | `binx audit` (see [`binx audit`](cli.md#binx-audit)) |
 | `composer run deploy` (`"scripts"` in `composer.json`) | `binx task deploy` (`"tasks"` in `binx.json`, see [`binx task`](cli.md#binx-task)) |

@@ -55,10 +55,14 @@ struct Env {
 
 impl Env {
     fn binx(&self, args: &[&str]) -> Output {
+        self.with(args, &[])
+    }
+    fn with(&self, args: &[&str], vars: &[(&str, &str)]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_binx"))
             .args(args)
             .current_dir(&self.app)
             .env("BINX_HOME", &self.home)
+            .envs(vars.iter().copied())
             .output()
             .expect("binx runs")
     }
@@ -424,21 +428,22 @@ fn package_commands_and_errors() {
     );
     let e = Env::project(&root, "users");
     e.ok(&["init", "users"]);
+    // Its own name would be a standard module's: it gets another by itself.
+    e.ok(&["add", &format!("{jsonpkg}@1.0.0")]);
+    e.ok(&["remove", "repos_json"]);
     e.fails(
-        &["add", &format!("{jsonpkg}@1.0.0")],
+        &["add", &format!("{jsonpkg}@1.0.0"), "--as", "json"],
         "`json` is a standard module",
-    );
-    e.fails(
-        &["add", &format!("{jsonpkg}@1.0.0"), "--as", "myjson"],
-        "like a standard module",
     );
     e.fails(&["add", &format!("{nofile}@1.0.0")], "has no nofile.bx");
     e.fails(&["add", &format!("{needy}@1.0.0")], "needs a version");
     e.ok(&["add", &format!("{tax}@1.0.0")]);
     e.fails(
-        &["add", &format!("{twin}@1.0.0"), "--as", "other"],
-        "two packages are both named `tax`",
+        &["add", &format!("{twin}@1.0.0"), "--as", "tax"],
+        "already: choose another name",
     );
+    e.ok(&["add", &format!("{twin}@1.0.0"), "--as", "other"]);
+    e.ok(&["remove", "other"]);
     e.fails(
         &["add", &format!("{tax}@main"), "--as", "pinned"],
         "keep one of the two in binx.json",
@@ -2329,4 +2334,270 @@ fn each_module_asks_for_its_permission() {
         );
     }
     let _ = fs::remove_dir_all(&root);
+}
+
+/// A project, and packages of several owners and sites in git repositories on this disk.
+struct Shelf {
+    root: PathBuf,
+    env: Env,
+}
+
+impl Shelf {
+    fn new(name: &str) -> Shelf {
+        let root = std::env::temp_dir().join(format!("binx-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let env = Env::project(&root, "app");
+        env.ok(&["init", "app"]);
+        Shelf { root, env }
+    }
+
+    /// A package at `place` ("github.com/ana/payments"), called `name`, and its address.
+    fn package(&self, place: &str, name: &str, more: &str, code: &str) -> String {
+        let dir = self.root.join(place);
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = format!("{{\"name\": \"{name}\"{more}}}\n");
+        fs::write(dir.join("binx.json"), manifest).unwrap();
+        fs::write(dir.join(format!("{name}.bx")), code).unwrap();
+        fs::write(
+            dir.join("fee.bx"),
+            format!("fn of() -> String {{\n  \"fee of {place}\"\n}}\n"),
+        )
+        .unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-qm", "1"]);
+        git(&dir, &["tag", "v1.0.0"]);
+        format!("file://{}", dir.display())
+    }
+
+    fn payments(&self, place: &str) -> String {
+        self.package(
+            place,
+            "payments",
+            "",
+            "import fee\n\ntype Charge {\n  cents: Int\n}\n\nfn who() -> String {\n  fee.of()\n}\n\nfn charge(cents: Int) -> Charge {\n  Charge(cents)\n}\n",
+        )
+    }
+
+    fn manifest(&self) -> String {
+        fs::read_to_string(self.env.app.join("binx.json")).unwrap()
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        fs::write(self.env.app.join(file), text).unwrap();
+    }
+
+    fn said(&self, args: &[&str]) -> (bool, String) {
+        let o = self.env.binx(args);
+        let text = String::from_utf8_lossy(&o.stdout) + String::from_utf8_lossy(&o.stderr);
+        (o.status.success(), text.into_owned())
+    }
+}
+
+impl Drop for Shelf {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Packages with one name: each gets one of its own, and keeps its types. Before, a second
+/// one was refused, whatever name it was given.
+#[test]
+fn packages_with_one_name_are_used_together() {
+    let s = Shelf::new("one-name");
+    for (place, name) in [
+        ("github.com/ana/payments", "payments"),
+        ("github.com/rui/payments", "rui_payments"),
+        ("github.io/ana/payments", "ana_payments"),
+    ] {
+        let address = s.payments(place);
+        let (ok, said) = s.said(&["add", &address]);
+        let want = format!("use it with `import {name}`");
+        assert!(ok && said.contains(&want), "{said}");
+    }
+    // The next of the same owner has more of its address, and can be given a shorter name.
+    let third = s.payments("github.xyz/ana/payments");
+    let (ok, said) = s.said(&["add", &third]);
+    assert!(ok && said.contains("_github_xyz_ana_payments`"), "{said}");
+    assert!(said.contains("--as your_name"), "{said}");
+    let long = said.split("use it with `import ").nth(1).unwrap();
+    s.env.ok(&["remove", long.split('`').next().unwrap()]);
+    s.env.ok(&["add", &third, "--as", "xyz"]);
+    // One that's called like a standard module.
+    let http = s.package(
+        "github.com/rui/http",
+        "http",
+        "",
+        "fn who() -> String {\n  \"rui's http\"\n}\n",
+    );
+    s.env.ok(&["add", &http]);
+
+    s.write(
+        "main.bx",
+        "import ana_payments\nimport http\nimport payments\nimport rui_http\nimport rui_payments\nimport xyz\n\nfn main() {\n  print(payments.who())\n  print(rui_payments.who())\n  print(ana_payments.who())\n  print(xyz.who(), \", \", xyz.charge(5).cents)\n  print(rui_http.who(), \", \", http.text(\"ours\").body)\n}\n",
+    );
+    for llvm in ["1", "0"] {
+        let o = s.env.with(&["run", "main.bx"], &[("BINX_LLVM", llvm)]);
+        let said = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert_eq!(
+            said,
+            "fee of github.com/ana/payments\nfee of github.com/rui/payments\nfee of github.io/ana/payments\nfee of github.xyz/ana/payments, 5\nrui's http, ours\n",
+            "{}",
+            String::from_utf8_lossy(&o.stderr)
+        );
+    }
+    // A charge of one isn't a charge of the other.
+    s.write(
+        "main.bx",
+        "import payments\nimport xyz\n\nfn pay(c: payments.Charge) -> Int {\n  c.cents\n}\n\nfn main() {\n  print(pay(xyz.charge(5)))\n}\n",
+    );
+    let (ok, said) = s.said(&["check", "main.bx"]);
+    assert!(
+        !ok && said.contains("must be payments.Charge, but this is xyz.Charge"),
+        "{said}"
+    );
+}
+
+/// Another version of a package that's there goes under the name it has; a name that's taken
+/// is never given to another package, with what the first was allowed.
+#[test]
+fn a_name_stays_with_its_package() {
+    let s = Shelf::new("stays");
+    let ana = s.payments("github.com/ana/payments");
+    let rui = s.payments("github.com/rui/payments");
+    s.env.ok(&["add", &format!("{ana}@1.0.0"), "--as", "pay"]);
+    git(
+        Path::new(ana.trim_start_matches("file://")),
+        &["tag", "v1.1.0"],
+    );
+    s.env.ok(&["add", &format!("{ana}@1.1.0")]);
+    assert!(s.manifest().contains("\"pay\": ") && s.manifest().contains("@1.1.0"));
+    assert!(!s.manifest().contains("\"payments\": "), "{}", s.manifest());
+    let before = s.manifest();
+    s.env.fails(
+        &["add", &rui, "--as", "pay"],
+        "already: choose another name",
+    );
+    assert_eq!(s.manifest(), before);
+    // A file of the project has the name already.
+    s.write("payments.bx", "fn mine() -> Int {\n  1\n}\n");
+    let (ok, said) = s.said(&["add", &rui]);
+    assert!(ok && said.contains("`import rui_payments`"), "{said}");
+}
+
+/// What one was allowed never counts for another with its name, whoever brings it.
+#[test]
+fn a_permission_is_of_one_package() {
+    let s = Shelf::new("whose");
+    let reads = "import fs\n\nfn there() -> Bool {\n  fs.exists(\"main.bx\")\n}\n";
+    let ana = s.package("github.com/ana/disk", "disk", "", reads);
+    let eve = s.package("github.com/eve/disk", "disk", "", reads);
+    let uses = |who: &str| format!(", \"dependencies\": {{\"disk\": \"{who}@1.0.0\"}}");
+    let calls = "import disk\n\nfn there() -> Bool {\n  disk.there()\n}\n";
+    let one = s.package("github.com/ana/one", "one", &uses(&ana), calls);
+    let two = s.package("github.com/eve/two", "two", &uses(&eve), calls);
+    s.write(
+        "main.bx",
+        "import one\n\nfn main() {\n  print(one.there())\n}\n",
+    );
+    s.env.ok(&["add", &one]);
+    assert!(s.manifest().contains("\"disk\": ["), "{}", s.manifest());
+    assert_eq!(s.env.run("main.bx"), "true\n");
+
+    // Written by hand: now there are two, and "disk" is neither.
+    let text = s.manifest().replace(
+        "\"dependencies\": {",
+        &format!("\"dependencies\": {{\n    \"two\": \"{two}@1.0.0\","),
+    );
+    s.write("binx.json", &text);
+    s.write(
+        "main.bx",
+        "import one\nimport two\n\nfn main() {\n  print(one.there(), two.there())\n}\n",
+    );
+    for args in [&["run", "main.bx"][..], &["install"][..]] {
+        let (ok, said) = s.said(args);
+        assert!(
+            !ok && said.contains("eve_disk") && said.contains("binx allow"),
+            "{said}"
+        );
+    }
+    s.env.ok(&["allow"]);
+    let text = s.manifest();
+    assert!(
+        text.contains("\"ana_disk\": [") && text.contains("\"eve_disk\": ["),
+        "{text}"
+    );
+    assert!(!text.contains("\"disk\": ["), "{text}");
+    assert_eq!(s.env.run("main.bx"), "truetrue\n");
+    // The first goes: the other, alone with the name, must ask again.
+    s.env.ok(&["remove", "one"]);
+    assert!(!s.manifest().contains("ana_disk"), "{}", s.manifest());
+    s.write(
+        "main.bx",
+        "import two\n\nfn main() {\n  print(two.there())\n}\n",
+    );
+    s.env.fails(&["run", "main.bx"], "binx allow disk");
+}
+
+/// binx 0.1.0 wrote a package's own name in "permissions", whatever it's imported as.
+#[test]
+fn a_permission_written_by_an_older_binx_still_counts() {
+    let s = Shelf::new("older");
+    let disk = s.package(
+        "github.com/ana/disk",
+        "disk",
+        "",
+        "import fs\n\nfn there() -> Bool {\n  fs.exists(\"main.bx\")\n}\n",
+    );
+    s.write(
+        "binx.json",
+        &format!("{{\"name\": \"app\", \"dependencies\": {{\"d\": \"{disk}@1.0.0\"}}, \"permissions\": {{\"disk\": [\"files\"]}}}}"),
+    );
+    s.write(
+        "main.bx",
+        "import d\n\nfn main() {\n  print(d.there())\n}\n",
+    );
+    assert_eq!(s.env.run("main.bx"), "true\n");
+}
+
+/// `binx install`: after binx.json was changed by hand, or on a new computer.
+#[test]
+fn install_gets_what_binx_json_lists() {
+    let s = Shelf::new("install");
+    let (ok, said) = s.said(&["install"]);
+    assert!(ok && said.contains("no packages in binx.json"), "{said}");
+    let ana = s.payments("github.com/ana/payments");
+    let calls = "import payments\n\nfn who() -> String {\n  payments.who()\n}\n";
+    let needs = format!(", \"dependencies\": {{\"payments\": \"{ana}@1.0.0\"}}");
+    let bank = s.package("github.com/ana/bank", "bank", &needs, calls);
+    let list = |deps: &str| format!("{{\"name\": \"app\", \"dependencies\": {{{deps}}}}}");
+    s.write("binx.json", &list(&format!("\"bank\": \"{bank}@1.0.0\"")));
+    let (ok, said) = s.said(&["install"]);
+    assert!(ok, "{said}");
+    for want in [
+        "bank v1.0.0 (",
+        ", new)",
+        "payments v1.0.0 (",
+        ", for another package, new)",
+    ] {
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    let lock = fs::read_to_string(s.env.app.join("binx.lock")).unwrap();
+    let (ok, said) = s.said(&["install"]);
+    assert!(ok && !said.contains("new"), "{said}");
+    assert_eq!(
+        fs::read_to_string(s.env.app.join("binx.lock")).unwrap(),
+        lock
+    );
+    s.write(
+        "binx.json",
+        &list(&format!("\"payments\": \"{ana}@1.0.0\"")),
+    );
+    let (ok, said) = s.said(&["install"]);
+    assert!(ok && said.contains("github.com/ana/bank is gone"), "{said}");
+    let (ok, said) = s.said(&["install", "github.com/ana/bank"]);
+    assert!(
+        !ok && said.contains("binx add github.com/ana/bank"),
+        "{said}"
+    );
 }

@@ -156,8 +156,10 @@ pub fn memory_size(text: &str) -> Option<i64> {
 }
 
 pub struct Pkg {
-    /// From its binx.json; also its entry module's name in the program.
+    /// What it's called in this program, its entry module's name too (`labels`).
     pub name: String,
+    /// Its own name, from its binx.json: its code begins in `entry.bx`.
+    pub entry: String,
     pub dir: PathBuf,
     /// Its own dependencies: import name -> index in `Project::pkgs`.
     pub deps: HashMap<String, usize>,
@@ -1423,34 +1425,9 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
             });
         chosen = next;
         if same {
-            // Two different packages may not share a name: it is their module name.
-            let mut names: HashMap<&str, &str> = HashMap::new();
+            one_copy_each(&manifest, &chosen, root)?;
             for (k, c) in &chosen {
                 let n = c.manifest.name.as_str();
-                if STD.iter().any(|(s, _)| *s == n) {
-                    return Err(format!(
-                        "package {k} is named `{n}`, like a standard module"
-                    ));
-                }
-                if let Some(other) = names.insert(n, k) {
-                    // Often one's own copy of a package that another
-                    // package asks for by its address.
-                    let (mine, theirs) = if k.starts_with("path:") {
-                        (k.as_str(), other)
-                    } else {
-                        (other, k.as_str())
-                    };
-                    let help = match mine.strip_prefix("path:") {
-                        Some(p) if !theirs.starts_with("path:") => format!(
-                            ". If the first is your copy of the second, say so in {MANIFEST}: \"replace\": {{\"{theirs}\": \"{}\"}}",
-                            relative(Path::new(p), root)
-                        ),
-                        _ => String::new(),
-                    };
-                    return Err(format!(
-                        "two packages are both named `{n}`: {mine} and {theirs}{help}"
-                    ));
-                }
                 // Its code is in <name>.bx: checked here, so `binx add`
                 // refuses a package that has none.
                 if !c.dir.join(format!("{n}.bx")).is_file() {
@@ -1496,6 +1473,167 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
     Err("package versions didn't settle; check for packages that depend on each other".into())
 }
 
+/// One package twice, by two addresses that mean the same: its types would be two kinds, and
+/// nobody would understand the errors. Two packages that only share a name are fine.
+fn one_copy_each(
+    manifest: &Manifest,
+    chosen: &BTreeMap<String, Chosen>,
+    root: &Path,
+) -> Result<(), String> {
+    let mut small: HashMap<String, &String> = HashMap::new();
+    for k in chosen.keys().filter(|k| !k.starts_with("path:")) {
+        if let Some(other) = small.insert(k.to_lowercase(), k) {
+            return Err(format!(
+                "{other} and {k} are one address, written with other capitals: write it the same way everywhere"
+            ));
+        }
+    }
+    // Your own copy of a package that another package asks for by its address.
+    let direct = direct_keys(manifest, root)?;
+    for (alias, k) in &direct {
+        let c = &chosen[k];
+        if !k.starts_with("path:") || *alias != c.manifest.name {
+            continue;
+        }
+        let theirs = chosen.iter().find(|(o, d)| {
+            !o.starts_with("path:")
+                && d.manifest.name == *alias
+                && !direct.iter().any(|(_, mine)| mine == *o)
+        });
+        if let Some((theirs, _)) = theirs {
+            let folder = relative(&c.dir, root);
+            return Err(format!(
+                "two packages are both named `{alias}`: {k} and {theirs}. If the first is your copy of the second, say so in {MANIFEST}: \"replace\": {{\"{theirs}\": \"{folder}\"}}. If it's another package, give it another name there: \"my_{alias}\": \"{folder}\""
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The project's dependencies, in the order of binx.json: import name, package key.
+fn direct_keys(manifest: &Manifest, root: &Path) -> Result<Vec<(String, String)>, String> {
+    let each = manifest.deps.iter();
+    each.map(|(alias, s)| Ok((alias.clone(), manifest.source(s, root, root)?.src.key())))
+        .collect()
+}
+
+/// Letters, digits and `_` of an address: `github.com/Ana/my-pay` is `github_com_ana_my_pay`.
+fn as_name(address: &str) -> String {
+    let plain: String = address
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let plain = plain.trim_matches('_');
+    if plain.starts_with(|c: char| c.is_ascii_lowercase()) {
+        plain.to_string()
+    } else {
+        format!("by_{plain}")
+    }
+}
+
+/// The names that the package `name` at the address `key` can have in a project, the best
+/// first: `payments`, `ana_payments`, `github_com_ana_payments`, and one with a few letters
+/// of its address's checksum. Each depends on the package alone, never on the others: what a
+/// name was allowed can't become another package's.
+fn names_for(name: &str, key: &str, dir: &Path, root: &Path) -> Vec<String> {
+    let address = if key.starts_with("path:") {
+        relative(dir, root)
+    } else {
+        key.to_string()
+    };
+    let mut parts: Vec<&str> = address
+        .split('/')
+        .filter(|p| !p.is_empty() && !p.starts_with('.'))
+        .collect();
+    // (The repository's own name says nothing new when it's the package's.)
+    let repository = parts.pop();
+    let mut out = vec![name.to_string()];
+    if let Some(owner) = parts.last() {
+        out.push(format!("{}_{name}", as_name(owner)));
+        parts.extend(repository.filter(|r| as_name(r) != name));
+        out.push(format!("{}_{name}", as_name(&parts.join("_"))));
+    }
+    let mut sum = Sha256::new();
+    sum.update(address.as_bytes());
+    let hex = sum.hex();
+    out.push(format!("{}_{}", out[out.len() - 1], &hex[..8]));
+    out.dedup();
+    out
+}
+
+fn is_std(name: &str) -> bool {
+    STD.iter().any(|(s, _)| *s == name)
+}
+
+/**
+  What each package is called in this program: in its modules' names, in messages and in
+  binx.json's "permissions". Key -> name.
+
+  The project's own dependencies have the name that binx.json gives them, and can't share
+  one. Another has its own name when nobody else wants it; of several that do, none has it.
+*/
+fn labels(
+    manifest: &Manifest,
+    chosen: &BTreeMap<String, Chosen>,
+    root: &Path,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut all: BTreeMap<String, String> = BTreeMap::new();
+    let mut given: HashSet<String> = HashSet::new();
+    for (alias, key) in direct_keys(manifest, root)? {
+        given.insert(alias.clone());
+        // (Twice under two names: its own, else the first.)
+        if !all.contains_key(&key) || alias == chosen[&key].manifest.name {
+            all.insert(key, alias);
+        }
+    }
+    let mut others: Vec<(&String, Vec<String>, usize)> = chosen
+        .iter()
+        .filter(|(k, _)| !all.contains_key(*k))
+        .map(|(k, c)| (k, names_for(&c.manifest.name, k, &c.dir, root), 0))
+        .collect();
+    loop {
+        let mut wanted: HashMap<&str, usize> = HashMap::new();
+        for (_, names, at) in &others {
+            *wanted.entry(&names[*at]).or_default() += 1;
+        }
+        let taken = |n: &str| wanted[n] > 1 || given.contains(n) || is_std(n);
+        let more: Vec<bool> = others
+            .iter()
+            .map(|(_, names, at)| *at + 1 < names.len() && taken(&names[*at]))
+            .collect();
+        if !more.contains(&true) {
+            break;
+        }
+        for (o, more) in others.iter_mut().zip(more) {
+            o.2 += usize::from(more);
+        }
+    }
+    for (k, names, at) in others {
+        all.insert(k.clone(), names[at].clone());
+    }
+    Ok(all)
+}
+
+/// The package that `said`, a name in binx.json's "permissions" or "allow_unchecked", speaks
+/// of. binx 0.1.0 wrote a package's own name there, whatever you import it as: that still
+/// counts while only one package has it, and its name here isn't in the list (`listed`).
+fn meant<'a>(
+    said: &'a str,
+    names: &'a BTreeMap<String, String>,
+    chosen: &BTreeMap<String, Chosen>,
+    listed: &dyn Fn(&str) -> bool,
+) -> &'a str {
+    if names.values().any(|n| n == said) {
+        return said;
+    }
+    let mut own = chosen.iter().filter(|(_, c)| c.manifest.name == said);
+    match (own.next(), own.next()) {
+        (Some((k, _)), None) if !listed(&names[k]) => &names[k],
+        _ => said,
+    }
+}
+
 /// The project that `file` belongs to: the nearest folder above it with a
 /// binx.json. None if there is none (a program without packages).
 pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
@@ -1524,19 +1662,21 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
         return Ok(None);
     };
     let (manifest, chosen) = resolve(root, Mode::Locked)?;
+    let names = labels(&manifest, &chosen, root)?;
     let keys: Vec<&String> = chosen.keys().collect();
     let index = |dir: &Path, spec: &str| -> Result<usize, String> {
         let k = manifest.source(spec, dir, root)?.src.key();
         Ok(keys.iter().position(|x| **x == k).expect("resolved"))
     };
     let mut pkgs = Vec::new();
-    for c in chosen.values() {
+    for (key, c) in &chosen {
         let mut deps = HashMap::new();
         for (alias, s) in &c.manifest.deps {
             deps.insert(alias.clone(), index(&c.dir, s)?);
         }
         pkgs.push(Pkg {
-            name: c.manifest.name.clone(),
+            name: names[key].clone(),
+            entry: c.manifest.name.clone(),
             dir: c.dir.clone(),
             deps,
             edition: c.manifest.edition,
@@ -1563,7 +1703,9 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
             match (k.as_str(), v) {
                 ("allow_unchecked", J::Arr(xs)) => {
                     for x in xs {
-                        allow_unchecked.push(x.str().ok_or_else(bad)?.to_string());
+                        let said = x.str().ok_or_else(bad)?;
+                        let listed = |n: &str| xs.iter().any(|x| x.str() == Some(n));
+                        allow_unchecked.push(meant(said, &names, &chosen, &listed).to_string());
                     }
                 }
                 ("top", J::Bool(b)) => top = Some(*b),
@@ -1618,7 +1760,8 @@ pub fn project_for(file: &Path) -> Result<Option<Project>, String> {
                 }
                 kinds.push(k.to_string());
             }
-            m.insert(name.clone(), kinds);
+            let listed = |n: &str| kv.iter().any(|(k, _)| k == n);
+            m.insert(meant(name, &names, &chosen, &listed).to_string(), kinds);
         }
         permissions = Some(m);
     }
@@ -1859,6 +2002,41 @@ pub fn new_manifest(name: &str) -> String {
     json.pretty()
 }
 
+/// A name for a package being added, that nothing of this project has yet: `payments`, else
+/// `rui_payments`, and so on (`names_for`).
+fn free_name(
+    root: &Path,
+    m: &Manifest,
+    name: &str,
+    src: &Source,
+    held: &HashMap<&str, &str>,
+) -> Result<String, String> {
+    let (_, chosen) = resolve(root, Mode::Locked)?;
+    let key = src.key();
+    // (One that another package brought is the same package, and keeps its name.)
+    let others: HashSet<String> = labels(m, &chosen, root)?
+        .into_iter()
+        .filter(|(k, _)| *k != key)
+        .map(|(_, n)| n)
+        .collect();
+    let dir = match src {
+        Source::Path(p) => p.clone(),
+        Source::Git { .. } => PathBuf::new(),
+    };
+    let names = names_for(name, &key, &dir, root);
+    let free = |n: &String| {
+        !held.contains_key(n.as_str())
+            && !others.contains(n)
+            && !is_std(n)
+            && !root.join(format!("{n}.bx")).is_file()
+    };
+    Ok(names
+        .iter()
+        .find(|n| free(n))
+        .unwrap_or(&names[names.len() - 1])
+        .clone())
+}
+
 /// `binx add <source>[@version] [--as name]`.
 pub fn add(args: &[String]) -> Result<(), String> {
     let root = project_root()?;
@@ -1939,11 +2117,32 @@ pub fn add(args: &[String]) -> Result<(), String> {
                 .name
         }
     };
-    let alias = alias.unwrap_or(name.clone());
+    let mut m = read_manifest(&root)?;
+    let key = spec.src.key();
+    let direct = direct_keys(&m, &root)?;
+    let held: HashMap<&str, &str> = direct
+        .iter()
+        .map(|(a, k)| (a.as_str(), k.as_str()))
+        .collect();
+    let alias = match alias {
+        Some(a) => {
+            if let Some(other) = held.get(a.as_str()).filter(|k| **k != key) {
+                return Err(format!(
+                    "`{a}` is {} in {MANIFEST} already: choose another name for {text}, or take that one out first (`binx remove {a}`)",
+                    other.trim_start_matches("path:")
+                ));
+            }
+            a
+        }
+        // Another version of one that's there already: under the name it has.
+        None => match direct.iter().find(|(_, k)| *k == key) {
+            Some((a, _)) => a.clone(),
+            None => free_name(&root, &m, &name, &spec.src, &held)?,
+        },
+    };
     if !is_ident(&alias) {
         return Err(format!("`{alias}` can't be imported: use a lowercase name"));
     }
-    let mut m = read_manifest(&root)?;
     let shown = match &req {
         Some(r) => spec_text(&spec.src, r, &root),
         None => match &spec.src {
@@ -1972,6 +2171,12 @@ pub fn add(args: &[String]) -> Result<(), String> {
                 format!(" as `{alias}`")
             };
             println!("added {shown}{how}: use it with `import {alias}`");
+            if let Some(other) = direct.iter().find(|(a, k)| *a == name && *k != key) {
+                println!(
+                    "(`{name}` is {} here. Another name: binx remove {alias}, then binx add {text} --as your_name)",
+                    other.1.trim_start_matches("path:")
+                );
+            }
             Ok(())
         }
         Err(e) => {
@@ -2004,11 +2209,9 @@ pub fn remove(args: &[String]) -> Result<(), String> {
     let (_, left) = resolve(&root, Mode::Locked)?;
     // What packages that are gone could use goes too: a later package with
     // the same name must ask again.
-    if let J::Obj(kv) = &mut m.json {
-        if let Some((_, J::Obj(allowed))) = kv.iter_mut().find(|(k, _)| k == "permissions") {
-            allowed.retain(|(name, _)| left.values().any(|c| c.manifest.name == *name));
-            write_manifest(&root, &m)?;
-        }
+    let names = labels(&read_manifest(&root)?, &left, &root)?;
+    if only_of(&mut m, &names, &left) {
+        write_manifest(&root, &m)?;
     }
     println!("removed `{alias}`");
     Ok(())
@@ -2183,7 +2386,7 @@ fn missing(root: &Path, m: &Manifest, only: Option<&str>) -> Result<Wants, Strin
         return Ok(Vec::new());
     };
     // A package's own file, named after it.
-    let first = |i: usize| (i, p.pkgs[i].dir.join(format!("{}.bx", p.pkgs[i].name)));
+    let first = |i: usize| (i, p.pkgs[i].dir.join(format!("{}.bx", p.pkgs[i].entry)));
     let mut queue: Vec<(usize, PathBuf)> = Vec::new();
     for (alias, _) in &m.deps {
         if only.is_none_or(|o| o == alias) {
@@ -2264,6 +2467,27 @@ fn meanings(kinds: &[&str]) -> String {
     }
 }
 
+/// Takes out of "permissions" what names no package of this program. Did anything go?
+fn only_of(
+    m: &mut Manifest,
+    names: &BTreeMap<String, String>,
+    chosen: &BTreeMap<String, Chosen>,
+) -> bool {
+    let J::Obj(kv) = &mut m.json else {
+        return false;
+    };
+    let Some((_, J::Obj(allowed))) = kv.iter_mut().find(|(k, _)| k == "permissions") else {
+        return false;
+    };
+    let all: Vec<String> = allowed.iter().map(|(n, _)| n.clone()).collect();
+    let before = all.len();
+    allowed.retain(|(name, _)| {
+        let it = meant(name, names, chosen, &|n| all.iter().any(|x| x == n));
+        names.values().any(|n| n == it)
+    });
+    allowed.len() < before
+}
+
 /// Shows what packages want and writes it in binx.json's "permissions". In
 /// a terminal it asks first: false when the answer is no. Without one (a
 /// script, an assistant), the command itself is the answer.
@@ -2287,6 +2511,10 @@ fn grant(root: &Path, m: &mut Manifest, new: &Wants) -> Result<bool, String> {
     if m.json.get("permissions").is_none() {
         m.json.set("permissions", J::Obj(Vec::new()));
     }
+    // (A name that no package has any more could be another one's later.)
+    let (_, chosen) = resolve(root, Mode::Locked)?;
+    let names = labels(m, &chosen, root)?;
+    only_of(m, &names, &chosen);
     if let J::Obj(kv) = &mut m.json {
         if let Some((_, allowed)) = kv.iter_mut().find(|(k, _)| k == "permissions") {
             for (name, kinds) in new {
@@ -2304,13 +2532,71 @@ fn grant(root: &Path, m: &mut Manifest, new: &Wants) -> Result<bool, String> {
     Ok(true)
 }
 
+/// `binx install`: what binx.json lists is here, as binx.lock has it, and may do what it
+/// needs. (Every build gets the packages too; this is for before one, and says what came.)
+pub fn install(args: &[String]) -> Result<(), String> {
+    if let Some(a) = args.first() {
+        crate::mistyped(format!(
+            "`binx install` takes no arguments: it gets what {MANIFEST} lists. A new package: binx add {a}"
+        ));
+    }
+    let root = project_root()?;
+    let before = read_lock(&root).unwrap_or_default();
+    let (mut m, chosen) = resolve(&root, Mode::Locked)?;
+    let names = labels(&m, &chosen, &root)?;
+    let direct = direct_keys(&m, &root)?;
+    for (key, c) in &chosen {
+        let (version, how) = match &c.lock {
+            None => ("local folder".to_string(), ""),
+            Some(l) => (
+                l.version.clone(),
+                match before.get(key) {
+                    None => ", new",
+                    Some(b) if b.commit != l.commit => ", changed",
+                    _ => "",
+                },
+            ),
+        };
+        let whose = if direct.iter().any(|(_, k)| k == key) {
+            ""
+        } else {
+            ", for another package"
+        };
+        let address = key.trim_start_matches("path:");
+        println!("{} {version} ({address}{whose}{how})", names[key]);
+    }
+    for key in before.keys().filter(|k| !chosen.contains_key(*k)) {
+        println!("{key} is gone: nothing needs it");
+    }
+    if chosen.is_empty() {
+        println!("no packages in {MANIFEST}: `binx add` and an address adds one");
+        return Ok(());
+    }
+    let new = missing(&root, &m, None)?;
+    use std::io::IsTerminal;
+    let asks = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    // A script can't answer for you: on a build server it would let anything in.
+    if !new.is_empty() && !(asks && grant(&root, &mut m, &new)?) {
+        let each: Vec<String> = new
+            .iter()
+            .map(|(name, kinds)| format!("{name} wants to use {}", meanings(kinds)))
+            .collect();
+        return Err(format!(
+            "{}, which {MANIFEST} doesn't allow: if it should, run `binx allow`",
+            each.join("; ")
+        ));
+    }
+    Ok(())
+}
+
 /// `binx allow [package...]`: lets packages use what their code uses today.
 pub fn allow(args: &[String]) -> Result<(), String> {
     let root = project_root()?;
     let mut m = read_manifest(&root)?;
     let (_, chosen) = resolve(&root, Mode::Locked)?;
+    let names = labels(&m, &chosen, &root)?;
     for a in args {
-        if !chosen.values().any(|c| c.manifest.name == *a) {
+        if !names.values().any(|n| n == a) {
             return Err(format!(
                 "`{a}` isn't a package of this project (`binx deps` lists them)"
             ));

@@ -10,6 +10,7 @@ binx add github.com/acme/money              # the newest version
 binx add github.com/acme/money@1.2.0        # 1.2.0 or a newer 1.x
 binx add ../money                           # a folder next to your project
 binx add github.com/acme/money --as cash    # import it as `cash`
+binx install                                # get what binx.json lists, after changing it by hand
 binx update                                 # newest versions, same major version
 binx update money                           # only that one
 binx remove money
@@ -30,6 +31,51 @@ fn main() {
 ```
 
 `binx build` and `binx run` download whatever is missing. Downloads are kept in `~/.binx/packages` (or `$BINX_HOME/packages`) and shared by all your projects.
+
+## Changing `binx.json` by hand: `binx install`
+
+You can write a dependency in `binx.json` yourself, or take a line out. `binx install` gets what's listed, at the versions in [`binx.lock`](#binxlock), and says what came and what went:
+
+```
+$ binx install
+money v1.2.0 (github.com/acme/money, new)
+fmtx v1.0.3 (github.com/acme/fmtx, for another package, new)
+```
+
+The next build would do it too: `binx install` is for doing it now, on a new computer or in a build server's first step. It changes no version that `binx.lock` has (that's `binx update`). When a package wants to use something that `binx.json` doesn't allow, it asks; in a script, where nobody can answer, it stops with an error.
+
+## Packages with the same name
+
+A package is its whole address, so two that are both called `payments` are two packages, and a project can use both. The name you `import` is the one in your `binx.json`, and each name is there once. `binx add` finds a free one and tells you which:
+
+```
+$ binx add github.com/ana/payments
+added github.com/ana/payments@1.2.0: use it with `import payments`
+$ binx add github.com/rui/payments
+added github.com/rui/payments@2.0.1 as `rui_payments`: use it with `import rui_payments`
+```
+
+```
+import payments
+import rui_payments
+
+fn main() {
+  print(payments.who(), ", ", rui_payments.who())
+}
+```
+
+| The package, when the names before it are taken | Its name |
+|---|---|
+| `github.com/ana/payments` | `payments` |
+| `github.com/rui/payments` | `rui_payments`: its owner first |
+| `gitlab.com/rui/payments` | `gitlab_com_rui_payments`: its whole address |
+| `github.com/rui/http`, called like a standard module | `rui_http` |
+
+- **You can choose the name:** `binx add github.com/rui/payments --as pay`, or change the name on the left in `binx.json`.
+- **Their types never mix.** A `payments.Charge` isn't a `rui_payments.Charge`, and the error says which one it got.
+- **The packages you use can each bring their own `payments`.** You don't have to do anything: neither sees the other's.
+- **A permission belongs to one package.** When a second `disk` arrives, the name `disk` alone stands for neither: they become `ana_disk` and `eve_disk`, and the build stops until you allow each one. So a package can't use what another with its name was allowed.
+- **One version of each.** Two versions of the same package, 1.x and 2.x, can't be in one program.
 
 ## The shared store
 
@@ -136,7 +182,7 @@ Sources:
 
 ### Your own copy of a package: `replace`
 
-You found a bug in `protobuf` and want to try your fix. But you also use `grpc`, which asks for the published `protobuf`: with a folder in your `"dependencies"`, there would be two packages of that name. `"replace"` settles it for everyone at once:
+You found a bug in `protobuf` and want to try your fix. But you also use `grpc`, which asks for the published `protobuf`: with a folder in your `"dependencies"`, there would be two of them, and `grpc` would go on with the published one. The build stops and asks which you mean. `"replace"` settles it for everyone at once:
 
 ```json
 {
@@ -284,7 +330,7 @@ signatures: checked: a signer, once seen, can't change
 - **Packages can't call the operating system themselves**, unless you let them bring C code (the `"c"` permission: [Using C libraries](c-libraries.md)). Without it, a package reaches files, the network or other programs only through the standard library's checked functions, and one that tries anything else is rejected when it's compiled. `"c": "forbidden"` in `binx.json` refuses C from every package.
 - **Packages get the same safety checks as your code**: overflow, list bounds, no `null`, no data races between processes. `--unchecked` applies to them too.
 - **A package can't break your build with unused code.** Unused imports and variables are errors only in your own files.
-- **No name clashes.** A package's own modules (its other `.bx` files) are private to it: your `util.bx` and a package's `util.bx` never meet. If a package and one of your files have the same name, the build says so instead of picking one.
+- **No name clashes.** A package's own modules (its other `.bx` files) are private to it: your `util.bx` and a package's `util.bx` never meet. [Packages with the same name](#packages-with-the-same-name) work together. If a dependency of yours and one of your files have the same name, the build says so instead of picking one.
 
 ## Bad packages: what stops them
 

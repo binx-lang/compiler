@@ -1111,10 +1111,12 @@ fn a_package_that_only_another_one_lists() {
         ) && said.contains("binx.json's \"dependencies\""),
         "{said}"
     );
-    // With such a file, it's about the file.
+    // With such a file, it's yours, and the other package keeps its own.
     d.write("app/ink.bx", "fn black() -> Int {\n  1\n}\n");
-    let (ok, said) = d.binx("app", "1", &["check", "main.bx"]);
-    assert!(!ok && said.contains("rename ink.bx"), "{said}");
+    for llvm in ["1", "0"] {
+        let (ok, said) = d.binx("app", llvm, &["run", "main.bx"]);
+        assert!(ok && said.ends_with("6\n"), "{said}");
+    }
     // Listed, it's used.
     let _ = fs::remove_file(d.0.join("app/ink.bx"));
     d.write(
