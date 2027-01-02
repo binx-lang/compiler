@@ -307,3 +307,29 @@ fn a_download_that_fails_says_why() {
     assert!(says.contains("curl: ("), "{says}");
     assert_eq!(f.left_in_bin(), Vec::<String>::new());
 }
+
+/// A version says what changed in it: on its tag, and on its release's page, where the links
+/// have to work outside the repository.
+#[test]
+fn a_version_says_what_changed() {
+    let notes = |args: &[&str]| {
+        let o = Command::new("/bin/sh")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/ci/release-notes.sh"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", all(&o));
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let tag = notes(&["--tag"]);
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(tag.starts_with(&format!("BinX {version}\n\n")), "{tag}");
+    assert!(tag.lines().count() > 2, "it says nothing:\n{tag}");
+    assert!(!tag.contains("\n## "), "another version's changes:\n{tag}");
+    let page = notes(&[]);
+    assert!(page.contains("install.sh | sh"), "{page}");
+    for text in [&tag, &page] {
+        assert!(!text.contains("](docs/"), "{text}");
+        assert!(text.len() < 120_000, "GitHub takes 125,000 characters");
+    }
+}
