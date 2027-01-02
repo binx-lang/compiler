@@ -46,6 +46,10 @@ pub struct Program {
     /// Names listed in braces that the file never uses: (module, name,
     /// where it's listed). Reported with the other unused code.
     pub named_unused: Vec<(String, String, Span)>,
+    /// Names read in a part of a mark's function that one type or field leaves out
+    /// (`if f.optional`): (name, where the function begins, where it's read). They are
+    /// used in the source, whatever a copy does.
+    pub left_out: Vec<(String, usize, usize)>,
     /// When the program is a test file (`*_test.bx`): your own modules,
     /// next to it, whose `private fn`s it may call, as Go's tests can call
     /// their package's unexported functions. Never a package's or the

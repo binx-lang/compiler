@@ -1,0 +1,38 @@
+// A loop over a big range made room for all of it before it began, and that counted as what
+// the process holds: one that kept ten numbers was stopped for going over its limit.
+import process
+
+fn few(up_to: Int) {
+  process.limit_memory("5 MB")
+  var found: List[Int] = []
+  for i in 0..up_to {
+    found.push(i)
+    if found.len() == 10 {
+      break
+    }
+  }
+  print("a loop to {up_to}: kept {found.len()}")
+}
+
+// What it really holds still counts.
+fn many() {
+  process.limit_memory("5 MB")
+  var found: List[Int] = []
+  for i in 0..10_000_000 {
+    found.push(i)
+  }
+  print("kept {found.len()}")
+}
+
+fn main() {
+  for up_to in [1_000, 1_000_000, 100_000_000] {
+    match (spawn few(up_to)).wait() {
+      Finished -> {}
+      _ -> print("stopped")
+    }
+  }
+  match (spawn many()).wait() {
+    Finished -> print("it went on")
+    _ -> print("the one that holds too much is stopped")
+  }
+}

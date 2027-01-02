@@ -687,6 +687,7 @@ int bx_simnet_is(int64_t fd);
 int64_t bx_simnet_recv(int64_t fd, char *buf, int64_t max);
 int64_t bx_simnet_send(int64_t fd, const char *data, int64_t len);
 int bx_simnet_ready(int64_t fd);
+int64_t bx_net_peer_gone_fd(int64_t fd);
 
 
 // A node of theirs can crash at any of these, and the process that runs be one of its:
@@ -1067,6 +1068,11 @@ int64_t bx_tls_gone(int64_t h) {
         } else {
             gone = n != MBEDTLS_ERR_SSL_WANT_READ;
         }
+    }
+    // Who sent more and then left is gone too.
+    if (s->early) {
+        gone = bx_net_peer_gone_fd(bx_fd_hold(s->sock));
+        bx_fd_let();
     }
     session_done(s);
     return gone;

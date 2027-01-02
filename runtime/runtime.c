@@ -1118,6 +1118,14 @@ void bx_list_reserve(BxList *l, int64_t extra, int64_t kind) {
     if (extra <= 0 || l->h.rc != 1) return;
     int64_t want = l->len + (extra < RESERVE_MAX ? extra : RESERVE_MAX);
     if (want <= l->cap) return;
+    // Room that may never be used doesn't stop a process with a memory limit: at most an
+    // eighth of what it has left.
+    SmallCache *k = cache_get();
+    if (k && k->budget != INT64_MAX) {
+        int64_t left = k->budget - (k->bytes - k->start);
+        int64_t each = (int64_t)(kind == LIST_BYTES ? 1 : sizeof(void *));
+        if ((want - l->cap) * each > left / 8) return;
+    }
     if (l->len == 0) l->h.desc = &LIST_DESCS[kind];
     l->items = bx_realloc(l->items, bx_item_size(l) * (size_t)want);
     l->cap = want;
@@ -1987,11 +1995,15 @@ int64_t bx_net_write(int64_t h, const BxStr *data, int64_t from) {
     return done;
 }
 
+#ifdef POLLRDHUP
+#define PEER_CLOSED POLLRDHUP
+#else
+#define PEER_CLOSED POLLHUP // macOS says it only when asked
+#endif
 int bx_simnet_gone(int64_t fd);
 // Whether the other side of socket `fd` has gone: it closed the connection
-// (a read would find its end) or reset it. Looks without taking anything,
-// and without waiting: bytes it sent and nobody read yet mean it's still
-// there. For long answers (Server-Sent Events) to stop when the client
+// (a read would find its end) or reset it, also behind bytes that nobody read
+// yet. Looks without taking anything, and without waiting. For long answers (Server-Sent Events) to stop when the client
 // leaves, as Go's request context does.
 int64_t bx_net_peer_gone_fd(int64_t fd) {
     if (fd < 0) return 1;
@@ -1999,7 +2011,11 @@ int64_t bx_net_peer_gone_fd(int64_t fd) {
     char c;
     for (;;) {
         ssize_t n = recv((int)fd, &c, 1, MSG_PEEK | MSG_DONTWAIT);
-        if (n > 0) return 0;
+        // Behind bytes that nobody read, the end isn't seen: the system knows it.
+        if (n > 0) {
+            struct pollfd p = {.fd = (int)fd, .events = PEER_CLOSED};
+            return poll(&p, 1, 0) > 0 && (p.revents & (PEER_CLOSED | POLLHUP | POLLERR | POLLNVAL));
+        }
         if (n == 0) return 1;
         if (errno == EINTR) continue;
         return errno != EAGAIN && errno != EWOULDBLOCK;

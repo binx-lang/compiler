@@ -134,6 +134,7 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     let mut marked = Vec::new();
     let mut aliases = Vec::new();
     let mut twins = Vec::new();
+    let mut left_out = Vec::new();
     let mut holders = Vec::new();
     for (t, m, values, fields, blocks) in made {
         for (field, span) in t.fields.iter().map(|f| (&f.name, f.span)) {
@@ -184,6 +185,8 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
                     next_id,
                     wrong: None,
                     later: Vec::new(),
+                    left_out: &mut left_out,
+                    begins: f.name_span.start,
                     twins: &mut twins,
                     holders: &mut holders,
                     cases: HashMap::new(),
@@ -204,6 +207,9 @@ pub fn lower(prog: &mut Program, next_id: &mut usize) -> Result<(), Diag> {
     prog.funcs.append(&mut holders);
     prog.marked = marked;
     prog.used_by_marks = used;
+    left_out.sort();
+    left_out.dedup();
+    prog.left_out = left_out;
     prog.twins.extend(twins);
     for (module, name, target) in aliases {
         let imports = prog.imports.entry(module.clone()).or_default();
@@ -563,6 +569,9 @@ struct Copy<'a> {
     wrong: Option<Diag>,
     /// Wrong unless it's in a branch that this type never takes.
     later: Vec<(usize, Diag)>,
+    /// `Program::left_out`, and where this function begins.
+    left_out: &'a mut Vec<(String, usize, usize)>,
+    begins: usize,
     twins: &'a mut Vec<(usize, usize)>,
     /// Hidden functions with the values that need their type said.
     holders: &'a mut Vec<Func>,
@@ -888,6 +897,9 @@ impl Copy<'_> {
                 );
                 return;
             }
+            if self.fields.is_empty() {
+                note_names(&mut body.clone(), self.begins, self.left_out);
+            }
             for i in 0..self.fields.len() {
                 // Each round has expressions of its own: a value can be of
                 // another type in each.
@@ -1105,7 +1117,9 @@ impl Copy<'_> {
                 // a `match`: nothing of the other is checked.
                 ExprKind::If { cond, then, els } => match (&cond.kind, els) {
                     (ExprKind::Bool(yes), Some(els)) => {
-                        let body = std::mem::take(if *yes { then } else { els });
+                        let (body, other) = if *yes { (then, els) } else { (els, then) };
+                        note_names(other, self.begins, self.left_out);
+                        let body = std::mem::take(body);
                         let scrut = Expr {
                             id: cond.id,
                             kind: ExprKind::Bool(true),
@@ -1122,6 +1136,7 @@ impl Copy<'_> {
                         }
                     }
                     (ExprKind::Bool(false), None) if !then.is_empty() => {
+                        note_names(then, self.begins, self.left_out);
                         then.clear();
                         changed = true;
                         return;
@@ -1142,6 +1157,15 @@ impl Copy<'_> {
     fn waits(&self, id: usize) -> bool {
         self.later.iter().any(|(i, _)| *i == id)
     }
+}
+
+/// Notes the names read in a part that isn't in this copy.
+fn note_names(part: &mut Block, begins: usize, out: &mut Vec<(String, usize, usize)>) {
+    each_expr_in_mut(part, &mut |e| {
+        if let ExprKind::Var(n) = &e.kind {
+            out.push((n.clone(), begins, e.span.start));
+        }
+    });
 }
 
 fn is_var(e: &Expr, name: &str) -> bool {

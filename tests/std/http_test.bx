@@ -286,6 +286,38 @@ fn test_a_stream_hears_that_its_server_was_stopped() {
   }
 }
 
+// Waits for news that never come, and says when it heard that its visitor left.
+private fn quiet(s: http.Stream, heard: Channel[Int]) {
+  s.write("begin\n")
+  let from = time.now_ms()
+  while s.alive() and time.now_ms() - from < 5_000 {
+    time.sleep(20)
+  }
+  heard.send(time.now_ms() - from)
+}
+
+// Who sent more after the request and then left was there for ever: each kept a place for
+// streams, with no connection of its own.
+fn test_a_quiet_stream_hears_that_its_visitor_left() -> ! {
+  let heard: Channel[Int] = channel(4)
+  let _server = spawn http.serve_with(23183, fn(_r) => http.stream("text/plain", fn(s) => quiet(s, heard)), http.Immediate)
+  time.sleep(200)
+  for more in ["", "\r\n", "GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n"] {
+    let c = net.connect("127.0.0.1", 23183)
+    c.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    let _ = c.read()
+    c.write(more)
+
+    // Still here, whatever it sent.
+    time.sleep(300)
+    c.close()
+    match heard.receive_within(6_000) {
+      Message(ms) -> assert(ms >= 250 and ms < 4_000, "{ms} ms")
+      _ -> panic("it never ended")
+    }
+  }
+}
+
 fn two_lengths(l: net.Listener, second: String) {
   let c = l.accept() ?? panic("nobody")
   let _ = c.read()

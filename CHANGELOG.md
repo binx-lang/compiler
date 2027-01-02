@@ -11,7 +11,7 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **Every read in a list is checked again** in a loop that goes through a file or a message by fixed steps (`while at + 20 <= b.len()`). That loop proves where it is in `b`; another list read at the same place lost its check too, and could give what lies behind it in memory.
 - **A loop inside `for f in Self.fields`** ran the last field's code for every field: wrong sums, and lists read as lists of another kind. A name given again to something else inside that loop is now a mistake that the compiler names ([docs](docs/attributes.md)).
 - **Two functions whose names differ only in where an underscore stands**, `cart._size` and `cart_.size`, were one, and a call of one ran the other.
-- **In `lists[i].push(f())` the index is looked at first**: with one outside the list, `f()` ran before the program stopped.
+- **In `g[xs[k]].push(f())` the index `xs[k]` is worked out first**, also when it stops the program: `f()` ran before that.
 - **A `Decimal` beside a calculation in SQLite** is a number also in parentheses, after `is not`, in `case ... when`, in front of `in (select ...)` and in pairs. `delete ... where price * qty is not {d}` took every row.
 - **A full server hears that it should stop.** It waited for a place to come free first ([docs](docs/server-limits.md#web-servers)). Three ways to keep a place on a full server are closed: a request's head letter by letter, an upload of which nothing comes, and waiting for the next request where that has no limit.
 - **A streamed answer that other processes write too** ([docs](docs/stdlib.md)): their parts are never mixed, and who still writes after its end gets `false`. Those bytes went in front of the connection's next answer, which behind a proxy can be another visitor's. A writer that is stopped in the middle of a part ends the connection.
@@ -26,6 +26,9 @@ Mistakes repaired, most of them found by looking for them on purpose, and update
 - **`db.insert`** gives 0 when only a trigger added a row. It gave the number of an older row, somebody else's.
 - **A program started with `command`** is heard to end whatever else this program does with its children: one that ignored them made `run()` wait for ever, past its time limit.
 - **In tests with simulated machines**, capitals don't count in a machine's name, as in every host's name.
+- **A streamed answer hears that its visitor left** ([docs](docs/stdlib.md)) also when the visitor sent something more before leaving. `alive()` stayed true for ever, and each one kept a place.
+- **A memory limit counts what a process holds**, not the room that a loop over a big range made before it began.
+- **In a mark's function**, a name that only some of the fields need is no longer "never used".
 - **`req.query_names()`** of thousands of names is quick.
 - **`binx top` says `50% IN`**, beside `95% IN` and `99% IN` ([docs](docs/cli.md#binx-top)). It was `HALF IN`.
 - **`binx top` answers again** after a moment in which every file that the program may have was open. Somebody who looks and never reads holds up the next one for ten seconds at most.
