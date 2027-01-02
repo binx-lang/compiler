@@ -374,10 +374,23 @@ mod url {
         })
     }
 
+    /// A name with a `%` code for a letter, a digit or one of `-_.~`, which needs none:
+    /// it's only what it says (runtime/url.c, `disguised`).
+    fn disguised(name: &[u8]) -> bool {
+        name.windows(3).any(|w| {
+            let code = std::str::from_utf8(&w[1..])
+                .ok()
+                .filter(|_| w[0] == b'%' && w[1] != b'+')
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
+            code.is_some_and(|c| c.is_ascii_alphanumeric() || b"-_.~".contains(&c))
+        })
+    }
+
     pub fn cookie<'a>(b: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
         b.split(|c| *c == b';').find_map(|p| {
             let (n, v) = cut(p.trim_ascii_start(), b'=');
-            let v = v.filter(|_| decoded(n, false).as_bytes() == name)?;
+            let v =
+                v.filter(|_| n == name || (!disguised(n) && decoded(n, false).as_bytes() == name))?;
             let quoted = v.strip_prefix(b"\"").and_then(|v| v.strip_suffix(b"\""));
             Some(quoted.unwrap_or(v))
         })

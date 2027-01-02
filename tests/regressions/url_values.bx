@@ -38,6 +38,9 @@ fn main() {
     print("{t}: [{url.cookie_in(t, "id").text() ?? "none"}]")
   }
 
+  // Asked for just as it was sent.
+  print(url.cookie_in("%69d=2", "%69d").text() ?? "none")
+
   let long = "%C3%A9".repeat(400)
   print(url.decode(long) == "é".repeat(400))
   print((url.value_in("a={long}%", "a").text() ?? "none") == "é".repeat(400) + "%")
