@@ -261,6 +261,7 @@ For the compiler:
 | `BINX_LLD=path` | A linker of your own (`ld.lld`) for `--target`, instead of the kit's |
 | `BINX_LLVM=0` | Compile everything with BinX's own back end, without LLVM |
 | `BINX_NO_UPDATE_CHECK=1` / `BINX_UPDATE_CHECK=1` | Never / always show the "newer version" note |
+| `BINX_NO_AUTO_UPDATE=1` | Small new versions don't [install themselves](cli.md#small-versions-install-themselves) |
 | `BINX_RELEASES_URL=url` | Where `self-update` looks for releases (a company mirror) |
 | `BINX_IR_FILE=path` | For compiler work: link this LLVM file instead of the generated one |
 | `BINX_RUNTIME_COVERAGE=1` | For compiler work (`ci/coverage.sh`): build programs with a runtime that counts which of its C lines run, to measure the runtime's test coverage. Needs clang (macOS) |

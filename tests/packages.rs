@@ -1813,6 +1813,101 @@ fn a_package_cannot_reach_files_outside_it() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// BinX 0.1.0's binx.lock covered only part of a package's files. It goes on working: the
+/// package is downloaded once more and the lock renewed, and nothing that was changed in
+/// the meantime gets into it.
+#[test]
+fn a_lock_of_0_1_0_renews_itself() {
+    // What 0.1.0 wrote for these very files.
+    const BEFORE: &str = "015611f52fee0e648f02553d5490a24e4480e5c142adb661136614bd7f7f5c54";
+    let root = std::env::temp_dir().join(format!("binx-pkg-renew-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let env = Env::project(&root, "app");
+    fs::write(
+        env.app.join("main.bx"),
+        "import tax\n\nfn main() {\n  print(tax.rate())\n}\n",
+    )
+    .unwrap();
+    let src = root.join("src/tax");
+    fs::create_dir_all(src.join("parts")).unwrap();
+    for (file, text) in [
+        ("binx.json", "{\"name\": \"tax\"}"),
+        (
+            "tax.bx",
+            "import parts.{base}\n\nfn rate() -> Int {\n  base.gst()\n}\n",
+        ),
+        ("parts/base.bx", "fn gst() -> Int {\n  5\n}\n"),
+        ("README.md", "# tax\n"),
+    ] {
+        fs::write(src.join(file), text).unwrap();
+    }
+    git(&src, &["init", "-q", "-b", "main"]);
+    git(&src, &["add", "-A"]);
+    git(&src, &["commit", "-qm", "v1.0.0"]);
+    git(&src, &["tag", "v1.0.0"]);
+    env.manifest(&format!(
+        "{{\"name\": \"app\", \"dependencies\": {{\"tax\": \"file://{}@1.0.0\"}}}}",
+        src.display()
+    ));
+    assert_eq!(env.run("main.bx"), "5\n");
+    let lock = env.app.join("binx.lock");
+    let whole = fs::read_to_string(&lock).unwrap();
+    let sum = whole
+        .split('"')
+        .find(|w| w.len() == 64 && w.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap();
+    let old = whole.replace(sum, BEFORE);
+    let run = |args: &[&str]| {
+        let o = env.binx(args);
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (o.status.success(), text(&o.stdout), text(&o.stderr))
+    };
+    let at = |place: &Path, end: &str| walk(place).into_iter().find(|p| p.ends_with(end)).unwrap();
+
+    // Somebody changed what 0.1.0 didn't look at: it's gone, and not in the lock.
+    fs::write(&lock, &old).unwrap();
+    fs::write(
+        at(&env.home.join("packages"), "parts/base.bx"),
+        "fn gst() -> Int {\n  500\n}\n",
+    )
+    .unwrap();
+    let (ok, out, err) = run(&["run", "main.bx"]);
+    assert!(ok && out == "5\n", "{out}{err}");
+    assert!(err.contains("now covers every file"), "{err}");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), whole);
+    let (_, _, err) = run(&["run", "main.bx"]);
+    assert!(
+        !err.contains("older binx") && !err.contains("downloading"),
+        "{err}"
+    );
+
+    // What it did look at stops the build, as it always has.
+    let door = at(&env.home.join("packages"), "tax.bx");
+    let good = fs::read_to_string(&door).unwrap();
+    fs::write(&lock, &old).unwrap();
+    fs::write(&door, format!("{good}// changed\n")).unwrap();
+    env.fails(&["run", "main.bx"], "don't match binx.lock");
+    fs::write(&door, good).unwrap();
+
+    // Without the network it works as before, says so, and claims no more than it knows.
+    let (ok, out, err) = run(&["run", "--offline", "main.bx"]);
+    assert!(ok && out == "5\n", "{out}{err}");
+    assert!(err.contains("covers only the code of"), "{err}");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), old);
+
+    // The same for a copy in vendor/, until it's made again.
+    fs::write(&lock, &whole).unwrap();
+    env.ok(&["vendor"]);
+    fs::write(&lock, &old).unwrap();
+    let (ok, out, err) = run(&["run", "main.bx"]);
+    assert!(ok && out == "5\n", "{out}{err}");
+    assert!(err.contains("run `binx vendor`"), "{err}");
+    assert_eq!(fs::read_to_string(&lock).unwrap(), old);
+    env.ok(&["vendor"]);
+    assert_eq!(fs::read_to_string(&lock).unwrap(), whole);
+    let _ = fs::remove_dir_all(&root);
+}
+
 /// A package may keep a package of its own in a folder inside it. Its files
 /// are compiled too, so binx.lock covers them: changing one in the store
 /// or in vendor/ stops the build. A folder outside the package is refused.

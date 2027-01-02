@@ -919,8 +919,8 @@ fn checksum(key: &str, dir: &Path) -> Result<String, String> {
     Ok(h.hex())
 }
 
-/// What `checksum` was before 0.1.0: the code in the package's own folder and in those that
-/// it uses as packages, and nothing of the rest. A binx.lock that has it must be renewed.
+/// What `checksum` was in 0.1.0: the code in the package's own folder and in those that
+/// it uses as packages, and nothing of the rest. A binx.lock that has it renews itself.
 fn checksum_before(key: &str, dir: &Path) -> Result<String, String> {
     let mut h = Sha256::new();
     hash_folder(&mut h, dir, "")?;
@@ -1050,9 +1050,10 @@ fn fetch(
     url: &str,
     version: &str,
     commit: &str,
+    again: bool,
 ) -> Result<(PathBuf, Signer), String> {
     let rel = store_path(key, commit)?;
-    if let Some(l) = locked.filter(|l| l.commit == commit) {
+    if let Some(l) = locked.filter(|l| l.commit == commit && !again) {
         let v = root.join("vendor").join(&rel);
         // `binx vendor` copies again what was changed there.
         let whole = || {
@@ -1064,7 +1065,7 @@ fn fetch(
         }
     }
     let dir = home().join("packages").join(&rel);
-    if dir.join(".binx-complete").exists() {
+    if dir.join(".binx-complete").exists() && !again {
         if let Ok(s) = fs::read_to_string(dir.join(".binx-signer")) {
             return Ok((dir, Signer::from_file(&s)));
         }
@@ -1253,6 +1254,10 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
         }
     }
     let mut first_signed: BTreeSet<(String, String, String)> = BTreeSet::new();
+    // Packages whose files a lock of an older binx covered only in part: what they come
+    // to now, downloaded again, and those that couldn't be.
+    let mut renewed: BTreeMap<String, String> = BTreeMap::new();
+    let mut not_renewed: BTreeSet<String> = BTreeSet::new();
     let mut chosen: BTreeMap<String, Chosen> = BTreeMap::new();
     // Repeat until the choice is stable: each round collects the
     // requirements of the project and of the packages chosen so far.
@@ -1322,8 +1327,46 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                             ));
                         }
                     }
-                    let (dir, got) = fetch(root, history.get(key), key, url, &version, &commit)?;
-                    let sum = checksum(key, &dir)?;
+                    let locked = history.get(key);
+                    let (mut dir, mut got) =
+                        fetch(root, locked, key, url, &version, &commit, false)?;
+                    let mut sum = checksum(key, &dir)?;
+                    // Before binx.lock covered every file, it held the sum of the
+                    // code in some folders. Nothing vouches for the rest of what is
+                    // here, so it's downloaded once more: git knows a commit's files.
+                    let older = |dir: &Path, l: &Locked| -> Result<bool, String> {
+                        let mut own = Sha256::new();
+                        hash_folder(&mut own, dir, "")?;
+                        Ok(own.hex() == l.sha256 || checksum_before(key, dir)? == l.sha256)
+                    };
+                    if let Some(l) = locked {
+                        if l.commit == commit
+                            && l.sha256 != sum
+                            && renewed.get(key) != Some(&sum)
+                            && older(&dir, l)?
+                        {
+                            let fresh = if dir.starts_with(root.join("vendor")) || offline() {
+                                None
+                            } else {
+                                fetch(root, locked, key, url, &version, &commit, true).ok()
+                            };
+                            match fresh {
+                                Some((d, g)) => {
+                                    sum = checksum(key, &d)?;
+                                    if older(&d, l)? {
+                                        renewed.insert(key.clone(), sum.clone());
+                                    }
+                                    (dir, got) = (d, g);
+                                }
+                                // As good as before, and no better: the lock keeps
+                                // saying what it covers.
+                                None => {
+                                    sum = l.sha256.clone();
+                                    not_renewed.insert(key.clone());
+                                }
+                            }
+                        }
+                    }
                     let seen = history.get(key).and_then(|l| l.signer.as_deref());
                     let signer = crate::signing::decide(key, &version, &got, seen, &policy)?;
                     if let (Some(fp), None) = (&signer, seen) {
@@ -1332,31 +1375,17 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                     // Against what binx.lock had, also when versions are chosen
                     // again: a changed cache must not get into a new lock.
                     if let Some(l) = history.get(key) {
-                        if l.commit == commit && l.sha256 != sum {
-                            // Before binx.lock covered every file, it held the
-                            // sum of the code in some folders.
-                            let mut own = Sha256::new();
-                            hash_folder(&mut own, &dir, "")?;
-                            let older =
-                                own.hex() == l.sha256 || checksum_before(key, &dir)? == l.sha256;
-                            if older && mode == Mode::Locked {
-                                return Err(format!(
-                                    "binx.lock was written by an older binx, and doesn't cover every file of {key} {version}: delete {} and run `binx update`",
-                                    dir.display()
-                                ));
-                            }
-                            if !older {
-                                let fix = if dir.starts_with(root.join("vendor")) {
-                                    "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
-                                } else {
-                                    format!("the download cache in {} was changed. Delete that folder to download it again", dir.display())
-                                };
-                                return Err(format!(
+                        if l.commit == commit && l.sha256 != sum && renewed.get(key) != Some(&sum) {
+                            let fix = if dir.starts_with(root.join("vendor")) {
+                                "the copy in vendor/ was changed. Run `binx vendor` to copy it again".to_string()
+                            } else {
+                                format!("the download cache in {} was changed. Delete that folder to download it again", dir.display())
+                            };
+                            return Err(format!(
                                 "the files of {key} {version} don't match binx.lock (checksum {} instead of {}): {fix}.",
                                 short(&sum),
                                 short(&l.sha256),
                             ));
-                            }
                         }
                     }
                     let manifest =
@@ -1425,6 +1454,16 @@ fn resolve(root: &Path, mode: Mode) -> Result<(Manifest, BTreeMap<String, Chosen
                 .collect();
             if new_lock != read_lock(root).unwrap_or_default() {
                 write_lock(root, &new_lock)?;
+            }
+            if !renewed.is_empty() {
+                eprintln!("binx: {LOCK} was written by an older binx and now covers every file of your packages: commit it");
+            }
+            if !not_renewed.is_empty() {
+                let names: Vec<&str> = not_renewed.iter().map(String::as_str).collect();
+                eprintln!(
+                    "warning: {LOCK} was written by an older binx, and covers only the code of {}: run `binx vendor` (or `binx update`, without vendor/) once with the network, and commit what changes",
+                    names.join(", ")
+                );
             }
             // A package signed for the first time: say whose key it is now
             // bound to, as SSH does for a new server.
@@ -1884,7 +1923,7 @@ pub fn add(args: &[String]) -> Result<(), String> {
         Source::Path(p) => read_manifest(p)?.name,
         Source::Git { key, url } => {
             let (version, commit) = choose(key, url, req.as_ref().expect("set above"), None)?;
-            read_manifest(&fetch(&root, None, key, url, &version, &commit)?.0)
+            read_manifest(&fetch(&root, None, key, url, &version, &commit, false)?.0)
                 .map_err(|e| format!("package {key}: {e}"))?
                 .name
         }
@@ -2030,7 +2069,7 @@ pub fn update(args: &[String]) -> Result<(), String> {
         let (Some(c), Some(Source::Git { url, .. })) = (g.chosen.get(k), g.sources.get(k)) else {
             return;
         };
-        match fetch(&root, Some(o), k, url, &o.version, &o.commit) {
+        match fetch(&root, Some(o), k, url, &o.version, &o.commit, false) {
             Ok((old, _)) => {
                 for line in trust::changes(&old, &c.dir) {
                     println!("  {line}");
@@ -2315,13 +2354,20 @@ mod tests {
         assert_eq!(lock(checksum("tax", &dir).unwrap()), "");
         let mut own = Sha256::new();
         hash_folder(&mut own, &dir, "").unwrap();
-        let old = lock(own.hex());
-        assert!(old.contains("was written by an older binx"), "{old}");
+        let kept = |sha256: String| {
+            assert_eq!(lock(sha256.clone()), "");
+            // A copy in vendor/ can't be downloaded again: the lock doesn't say more
+            // than it knows.
+            assert_eq!(
+                read_lock(&root).unwrap()["github.com/acme/tax"].sha256,
+                sha256
+            );
+        };
+        kept(own.hex());
         // And one from before every file was.
         fs::create_dir_all(dir.join("parts")).unwrap();
         write(dir.join("parts/names.bx"), "");
-        let old = lock(checksum_before("tax", &dir).unwrap());
-        assert!(old.contains("was written by an older binx"), "{old}");
+        kept(checksum_before("tax", &dir).unwrap());
         assert_eq!(lock(checksum("tax", &dir).unwrap()), "");
         let changed = lock("0".repeat(64));
         assert!(changed.contains("don't match binx.lock"), "{changed}");

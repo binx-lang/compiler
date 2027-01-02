@@ -141,7 +141,7 @@ fn self_update_replaces_binx_after_checking_it() {
         err(&o)
     );
     assert!(
-        !f.dir.join("bin/.binx-update").exists(),
+        fs::read_dir(f.dir.join("bin")).unwrap().count() == 1,
         "the download is removed"
     );
     let v = f.binx(&["--version"]);
@@ -264,6 +264,156 @@ fn commands_mention_a_newer_version() {
     assert!(
         known.ends_with("\n99.0.0\n") && !known.starts_with("0\n"),
         "{known:?}"
+    );
+    let _ = fs::remove_dir_all(&f.dir);
+}
+
+/// The version after this one, when only the last number changes, and the one after that
+/// by the middle number.
+fn next() -> (String, String) {
+    let v: Vec<u32> = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .map(|n| n.parse().unwrap())
+        .collect();
+    (
+        format!("{}.{}.{}", v[0], v[1], v[2] + 1),
+        format!("{}.{}.0", v[0], v[1] + 1),
+    )
+}
+
+impl Fake {
+    /// Says when the release came out.
+    fn published(&self, day: &str) {
+        let list = self.dir.join("rel/latest.json");
+        let text = fs::read_to_string(&list).unwrap();
+        let (_, rest) = text.split_once("\"tag_name\"").unwrap();
+        fs::write(
+            &list,
+            format!("{{\"published_at\": \"{day}\", \"tag_name\"{rest}"),
+        )
+        .unwrap();
+    }
+
+    fn version(&self) -> String {
+        let o = self.binx(&["--version"]);
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        text.split(' ').nth(1).unwrap_or_default().to_string()
+    }
+}
+
+/// A small new version comes by itself, a day after it came out.
+#[test]
+fn a_small_version_installs_itself() {
+    let current = env!("CARGO_PKG_VERSION");
+    let (small, middle) = next();
+    let check = |f: &Fake, envs: &[(&str, &str)]| {
+        let o = f.run(&f.bin, &["__update-check"], envs);
+        assert!(o.status.success() && err(&o).is_empty(), "{}", err(&o));
+        f.version()
+    };
+    let f = Fake::new("small", &small);
+    let updated = f.dir.join("home/updated");
+
+    // Without a day, or on its first one: not yet.
+    assert_eq!(check(&f, &[]), current);
+    let today = Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .unwrap();
+    f.published(String::from_utf8_lossy(&today.stdout).trim());
+    assert_eq!(check(&f, &[]), current);
+    f.published("2999-01-01T00:00:00Z");
+    assert_eq!(check(&f, &[]), current);
+
+    // Not when it was turned off, and not in the place of a build from source.
+    f.published("2026-01-01T00:00:00Z");
+    assert_eq!(check(&f, &[("BINX_NO_AUTO_UPDATE", "1")]), current);
+    assert_eq!(check(&f, &[("BINX_SELF_UPDATE_ANY", "0")]), current);
+
+    // A download that isn't what the release says changes nothing, and leaves nothing.
+    let sum = f.dir.join("rel").join(format!("{}.sha256", asset()));
+    let good = fs::read_to_string(&sum).unwrap();
+    fs::write(&sum, "00ff  x\n").unwrap();
+    assert_eq!(check(&f, &[]), current);
+    assert_eq!(fs::read_dir(f.dir.join("bin")).unwrap().count(), 1);
+    assert!(!updated.exists());
+
+    fs::write(&sum, good).unwrap();
+    assert_eq!(check(&f, &[]), small);
+    assert_eq!(
+        fs::read_to_string(&updated).unwrap(),
+        format!("{current}\n{small}\n")
+    );
+    let _ = fs::remove_dir_all(&f.dir);
+
+    // The middle number is for the person to decide.
+    let f = Fake::new("middle", &middle);
+    f.published("2026-01-01T00:00:00Z");
+    assert_eq!(check(&f, &[]), current);
+    let _ = fs::remove_dir_all(&f.dir);
+}
+
+/// The next command says, once, that binx updated itself. What somebody else wrote in
+/// that file isn't shown.
+#[test]
+fn an_update_is_told_once() {
+    let current = env!("CARGO_PKG_VERSION");
+    let f = Fake::new("told", current);
+    fs::write(f.dir.join("a.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    fs::create_dir_all(f.dir.join("home")).unwrap();
+    let updated = f.dir.join("home/updated");
+    let say = |text: &str| {
+        fs::write(&updated, text).unwrap();
+        let o = f.run(&f.bin, &["check", "a.bx"], &[("BINX_UPDATE_CHECK", "1")]);
+        err(&o)
+    };
+    let told = say(&format!("0.0.9\n{current}\n"));
+    assert!(
+        told.contains(&format!("note: binx updated itself, 0.0.9 → {current}."))
+            && told.contains("BINX_NO_AUTO_UPDATE=1"),
+        "{told}"
+    );
+    // Colors are for terminals.
+    assert!(!told.contains('\x1b'), "{told:?}");
+    assert!(!updated.exists());
+    for odd in [
+        "0.0.9\n0.0.10\n".to_string(),
+        format!("\x1b[2J\n{current}\n"),
+        String::new(),
+    ] {
+        assert!(!say(&odd).contains("updated itself"), "{odd:?}");
+    }
+    let _ = fs::remove_dir_all(&f.dir);
+}
+
+/// In a terminal the note is yellow, unless the person wants no colors.
+#[test]
+fn the_note_has_a_color_in_a_terminal() {
+    let f = Fake::new("color", "99.0.0");
+    fs::write(f.dir.join("a.bx"), "fn main() {\n  print(1)\n}\n").unwrap();
+    let cache = f.dir.join("home/update-check");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    fs::write(&cache, "99999999999\n99.0.0\n").unwrap();
+    // `script` gives the command a terminal.
+    let line = format!("{} check a.bx", f.bin.display());
+    let args: Vec<&str> = if cfg!(target_os = "macos") {
+        vec!["-q", "/dev/null", "sh", "-c", &line]
+    } else {
+        vec!["-qec", &line, "/dev/null"]
+    };
+    let see = |envs: &[(&str, &str)]| {
+        let o = f.run(Path::new("script"), &args, envs);
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let text = see(&[("TERM", "xterm"), ("NO_COLOR", "")]);
+    assert!(
+        text.contains("\x1b[33mnote: binx 99.0.0 is out"),
+        "{text:?}"
+    );
+    let text = see(&[("TERM", "xterm"), ("NO_COLOR", "1")]);
+    assert!(
+        text.contains("note: binx 99.0.0 is out") && !text.contains("\x1b[33m"),
+        "{text:?}"
     );
     let _ = fs::remove_dir_all(&f.dir);
 }

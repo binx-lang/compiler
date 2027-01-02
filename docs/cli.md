@@ -622,7 +622,7 @@ $ binx self-update
 binx 0.2.0 is out (you have 0.1.0)
 downloading https://github.com/binx-lang/compiler/releases/download/v0.2.0/binx-macos-arm64
 updated binx 0.1.0 → 0.2.0 (/usr/local/bin/binx)
-what's new: https://github.com/binx-lang/compiler/blob/main/CHANGELOG.md
+what's new: https://github.com/binx-lang/compiler/releases/tag/v0.2.0
 ```
 
 `binx self-update --check` only says whether there's a newer one. BinX is one file (the runtime and the standard library are inside), so updating replaces one file. Before replacing it, the download must match the release's SHA-256 checksum and must run and say the version it's released as; if anything fails, the binx you have stays as it was. Until 1.0, some features may change when the middle number goes up (0.1 to 0.2): [what to expect](stability.md). From 1.0 on, a new version never breaks your code: changes that would are kept for a new [edition](language.md#editions), which you move to when you choose, with [`binx upgrade`](#binx-upgrade).
@@ -637,7 +637,22 @@ When a newer BinX is out, `build`, `run`, `check`, `test`, `fmt` and `upgrade` s
 note: binx 0.2.0 is out (you have 0.1.0): run `binx self-update`
 ```
 
-It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`.
+It never slows a command down: a command reads what the last check found, and at most once a day it starts a new check in the background, for next time. There's no note (and no check) in CI, when the output isn't a terminal (scripts, pipes), for a binx built from source, or with `BINX_NO_UPDATE_CHECK=1`. Where the terminal has colors, the line is yellow.
+
+### Small versions install themselves
+
+When only the last number changes (0.1.0 to 0.1.1), the new version repairs mistakes and changes nothing that your programs use. The daily check installs it in the background, and the next command says so:
+
+```
+note: binx updated itself, 0.1.0 → 0.1.1. What's new: https://github.com/binx-lang/compiler/releases/tag/v0.1.1 (BINX_NO_AUTO_UPDATE=1 turns this off)
+```
+
+- **It waits a day after the version came out.** If a release turns out to be wrong, or somebody else's work, there's time to take it back before it reaches you. `binx self-update` doesn't wait.
+- **It's checked as `self-update` checks it**: the checksum, and that it runs here. If anything fails, your binx stays as it was.
+- **It never happens where there's no note**: in CI, in scripts, offline, with a binx built from source. A binx in a folder that you can't write to isn't updated either: you see the note instead.
+- **To decide yourself**, set `BINX_NO_AUTO_UPDATE=1`: you still see the note. To be sure of the version a project builds with, say so in its `binx.json` (`"binx": ">= 0.1.1"`).
+
+When the middle or the first number changes, you decide, with `binx self-update`.
 
 ## `binx explain`
 
@@ -1047,6 +1062,7 @@ If `binx add` fails (a repository it can't reach, a version that doesn't exist),
 | `BINX_STILL_AFTER=seconds` | A download, a build step or a test that takes long says so: `binx: still waiting for https://example.com/shop (10 s)`, again at 30 and 60 seconds, then every minute. This changes when the first note comes (10 by default); `0` turns them off. |
 | `BINX_OFFLINE=1` | Same as `--offline` on every command: nothing is downloaded (packages, kits, the update check). See [Building offline](packages.md#building-offline---offline). |
 | `BINX_NO_UPDATE_CHECK=1` | No "binx X is out" note, and no check for one. It's also off when `CI` is set and when the output isn't a terminal. |
+| `BINX_NO_AUTO_UPDATE=1` | Small new versions don't [install themselves](#small-versions-install-themselves): you only see the note. |
 | `BINX_UPDATE_CHECK=1` | Checks and shows the note even when the output isn't a terminal (not in CI). |
 | `BINX_RELEASES_URL=url` | Where `binx self-update` and the note look for releases, instead of GitHub: a mirror inside a company network, for example. It answers like GitHub's "latest release" API. A release from there is trusted as GitHub's would be, so point it only at a server you control. |
 | `CC=path` | The C compiler that compiles BinX's runtime and links programs, instead of `cc` (on a Mac it also compiles the compute functions, unless `BINX_CLANG` says otherwise). For example Homebrew's LLVM, `CC=/opt/homebrew/opt/llvm/bin/clang`, whose sanitizers work where Xcode's don't. `binx report --info` shows which one is used. |

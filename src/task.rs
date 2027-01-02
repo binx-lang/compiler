@@ -178,7 +178,7 @@ pub fn command(args: &[String]) {
         }
     }
     // `binx` inside a task is this binx, wherever it's installed.
-    let me = env::current_exe().ok();
+    let me = crate::update::me().ok();
     let path = match (&me, env::var_os("PATH")) {
         (Some(exe), Some(p)) => {
             let mut dirs: Vec<PathBuf> = exe.parent().map(Path::to_path_buf).into_iter().collect();

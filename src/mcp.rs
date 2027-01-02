@@ -640,13 +640,13 @@ impl Ran {
 
 /// Runs this binx with `args`.
 fn binx(args: &[String], stdin: Option<&str>, seconds: f64) -> Ran {
-    let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("binx"));
+    let me = crate::update::me().unwrap_or_else(|_| PathBuf::from("binx"));
     run(Command::new(me).args(args), stdin, seconds)
 }
 
 /// The same, from folder `cwd` when given.
 fn binx_in(cwd: Option<&Path>, args: &[String], seconds: f64) -> Ran {
-    let me = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("binx"));
+    let me = crate::update::me().unwrap_or_else(|_| PathBuf::from("binx"));
     let mut cmd = Command::new(me);
     if let Some(d) = cwd {
         cmd.current_dir(d);

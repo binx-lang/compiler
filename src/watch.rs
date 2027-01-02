@@ -156,8 +156,7 @@ pub fn run(opts: &[String], file: &Path, prog_args: &[String]) {
         .find(|d| d.join(pkg::MANIFEST).is_file())
         .unwrap_or(&dir)
         .to_path_buf();
-    let me =
-        std::env::current_exe().unwrap_or_else(|e| fail(format!("cannot find this binx: {e}")));
+    let me = crate::update::me().unwrap_or_else(|e| fail(format!("cannot find this binx: {e}")));
     let out_dir = crate::temp_dir();
 
     let mut files = snapshot(&root);

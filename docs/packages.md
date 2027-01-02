@@ -211,7 +211,7 @@ A package marked "via a package" stays at the version the package that needs it 
 - **A tag moved upstream changes nothing.** If someone points `v1.2.0` at different code, your builds still get the commit you locked, and `binx update` stops and tells you the tag moved.
 - **The downloads are checked against it**, on every build and by `binx update` too: files that changed on your computer never get into a new lock.
 - **A downloaded package stays in its folder.** One that holds a symbolic link, or that depends on a folder outside itself (`../other`), is refused, since it could reach any file on your computer, and an address is only ever an address: it can't make git run a command.
-- **Changed files stop the build.** Before using a package, BinX checks every file of it against the checksum in the lock: its code, its tests, its README, in all its folders. One letter changed, a file added or a file missing is enough. If the download cache was changed, the build stops and tells you which folder to delete to download it again.
+- **Changed files stop the build.** Before using a package, BinX checks every file of it against the checksum in the lock: its code, its tests, its README, in all its folders. One letter changed, a file added or a file missing is enough. If the download cache was changed, the build stops and tells you which folder to delete to download it again. A lock written by BinX 0.1.0 covered only part of the files: the next build downloads those packages once more and renews it. Packages in `vendor/` wait for your `binx vendor`, with a warning until then.
 
 ## Signed packages
 

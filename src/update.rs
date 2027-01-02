@@ -13,6 +13,12 @@
 //! CI, when stderr isn't a terminal, with BINX_NO_UPDATE_CHECK=1, or for a
 //! binx built from source (it updates with git).
 //!
+//! A small new version (the last number: 0.1.1 after 0.1.0) changes nothing that a
+//! program uses, so that same check installs it by itself, a day after it came out,
+//! and the next command says so. That day is there for a release that's wrong, or that
+//! somebody else made: there's time to take it back. Not with BINX_NO_AUTO_UPDATE=1,
+//! and never where there's no note.
+//!
 //! Only a release build (`ci/release.sh` builds with BINX_RELEASE=1) ever
 //! replaces itself: any other binx is a build from source, wherever it is.
 //! BINX_SELF_UPDATE_ANY=1 lets a source build replace itself, for testing
@@ -30,6 +36,23 @@ use crate::{fail, pkg, waiting, VERSION};
 
 const RELEASES: &str = "https://api.github.com/repos/binx-lang/compiler/releases/latest";
 const DAY: u64 = 24 * 60 * 60;
+
+/// Where what each version changes is written.
+fn whats_new(version: &str) -> String {
+    format!("https://github.com/binx-lang/compiler/releases/tag/v{version}")
+}
+
+/// This binx's own file. On Linux, one that was replaced while it ran is "binx (deleted)":
+/// the one in its place is meant.
+pub fn me() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    if !exe.exists() {
+        if let Some(there) = exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+            return Ok(PathBuf::from(there));
+        }
+    }
+    Ok(exe)
+}
 
 /// This computer's release file name.
 fn asset() -> Option<String> {
@@ -88,8 +111,42 @@ pub fn fetch(url: &str, out: Option<&Path>, timeout: u32) -> Result<Vec<u8>, Str
     Ok(o.stdout)
 }
 
+/// A version after `current` that only the last number tells apart.
+fn small_step(latest: &str, current: &str) -> bool {
+    newer(latest, current)
+        && matches!(
+            (parse_version(latest), parse_version(current)),
+            (Some(l), Some(c)) if l[..2] == c[..2]
+        )
+}
+
+/// "2027-01-01T20:28:00Z" in seconds since 1970.
+fn seconds(text: &str) -> Option<u64> {
+    let t = text.strip_suffix('Z')?;
+    let (day, clock) = t.split_once('T')?;
+    let n = |s: &str| -> Option<i64> {
+        (!s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse().ok())?
+    };
+    let d: Vec<i64> = day.split('-').map(n).collect::<Option<_>>()?;
+    let c: Vec<i64> = clock.split(':').map(n).collect::<Option<_>>()?;
+    let (&[y, m, d], &[h, min, s]) = (d.as_slice(), c.as_slice()) else {
+        return None;
+    };
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) || h > 23 || min > 59 || s > 60 {
+        return None;
+    }
+    // Days since 1970, with the year beginning in March (Howard Hinnant's way).
+    let y = if m <= 2 { y - 1 } else { y };
+    let of_year = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + of_year - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + min * 60 + s).ok()
+}
+
 struct Release {
     version: String,
+    /// When it came out, in seconds since 1970.
+    out: Option<u64>,
     /// This computer's file, and its checksum file.
     urls: Option<(String, String)>,
 }
@@ -117,13 +174,14 @@ fn latest(timeout: u32) -> Result<Release, String> {
             .map(str::to_string)
     };
     let urls = asset().and_then(|a| Some((url_of(&a)?, url_of(&format!("{a}.sha256"))?)));
-    Ok(Release { version, urls })
+    let out = j.get("published_at").and_then(J::str).and_then(seconds);
+    Ok(Release { version, out, urls })
 }
 
 /// Where this binx is, and whether it was built from source (not by
 /// ci/release.sh): that one updates with git, not from releases.
 fn this_exe() -> (PathBuf, bool) {
-    let exe = std::env::current_exe()
+    let exe = me()
         .and_then(|p| p.canonicalize())
         .unwrap_or_else(|e| fail(format!("cannot find this binx's own file: {e}")));
     let any = std::env::var_os("BINX_SELF_UPDATE_ANY").is_some_and(|v| v == "1");
@@ -167,66 +225,117 @@ pub fn self_update(args: &[String]) {
             ))
         ))
     };
-    // Downloaded next to this binx, so the swap is one rename.
-    let new = exe.with_file_name(".binx-update");
-    let _ = fs::remove_file(&new);
-    let cleanup = |msg: String| -> ! {
+    install(&r.version, &bin_url, &sum_url, &exe, true).unwrap_or_else(|e| fail(e));
+    eprintln!("updated binx {VERSION} → {} ({})", r.version, exe.display());
+    eprintln!("what's new: {}", whats_new(&r.version));
+}
+
+/// Puts a release in the place of `exe`, after checking it. When anything isn't right,
+/// nothing was changed.
+fn install(
+    version: &str,
+    bin_url: &str,
+    sum_url: &str,
+    exe: &Path,
+    tell: bool,
+) -> Result<(), String> {
+    // Downloaded next to this binx, so the swap is one rename. Under a name of its own:
+    // two updates at once don't write in each other's file.
+    let new = exe.with_file_name(format!(".binx-update-{}", std::process::id()));
+    forget_old_downloads(exe);
+    let done = download(version, bin_url, sum_url, exe, &new, tell);
+    if done.is_err() {
         let _ = fs::remove_file(&new);
-        fail(msg)
-    };
+    }
+    done
+}
+
+/// Downloads that were cut short (the computer was turned off) and left their file.
+fn forget_old_downloads(exe: &Path) {
+    let inside = exe.parent().and_then(|d| fs::read_dir(d).ok());
+    for e in inside.into_iter().flatten().flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() > DAY));
+        if old && e.file_name().to_string_lossy().starts_with(".binx-update") {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+fn download(
+    version: &str,
+    bin_url: &str,
+    sum_url: &str,
+    exe: &Path,
+    new: &Path,
+    tell: bool,
+) -> Result<(), String> {
     // Asked before the download: curl only says "failure writing output".
-    if let Err(e) = fs::write(&new, "") {
-        fail(format!(
+    if let Err(e) = fs::write(new, "") {
+        return Err(format!(
             "cannot write in {} ({e}): if it's a system folder, run `sudo binx self-update`",
             exe.parent().unwrap_or(Path::new("/")).display()
         ));
     }
-    eprintln!("downloading {bin_url}");
-    fetch(&bin_url, Some(&new), 600).unwrap_or_else(|e| cleanup(e));
-    let sum = fetch(&sum_url, None, 60).unwrap_or_else(|e| cleanup(e));
+    if tell {
+        eprintln!("downloading {bin_url}");
+    }
+    fetch(bin_url, Some(new), 600)?;
+    let sum = fetch(sum_url, None, 60)?;
     let want = String::from_utf8_lossy(&sum)
         .split_whitespace()
         .next()
         .unwrap_or_default()
         .to_lowercase();
-    let bytes = fs::read(&new).unwrap_or_else(|e| cleanup(e.to_string()));
+    let bytes = fs::read(new).map_err(|e| e.to_string())?;
     let mut h = Sha256::new();
     h.update(&bytes);
     let got = h.hex();
     if got != want {
-        cleanup(format!(
+        return Err(format!(
             "the download's checksum doesn't match (expected {want}, got {got}): nothing was changed"
         ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&new, fs::Permissions::from_mode(0o755));
+        let _ = fs::set_permissions(new, fs::Permissions::from_mode(0o755));
     }
     // It must run, and be the version the release says, before it replaces
     // the binx you have.
-    let v = Command::new(&new).arg("--version").output();
+    let v = Command::new(new).arg("--version").output();
     let says = v
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         .unwrap_or_default();
-    if !says.starts_with(&format!("binx {} ", r.version)) {
-        cleanup(format!(
+    if !says.starts_with(&format!("binx {version} ")) {
+        return Err(format!(
             "the downloaded binx doesn't run here (it said {:?}): nothing was changed",
             says.trim()
         ));
     }
-    fs::rename(&new, &exe).unwrap_or_else(|e| {
-        cleanup(format!(
+    fs::rename(new, exe).map_err(|e| {
+        format!(
             "cannot replace {} ({e}): if it's in a system folder, run `sudo binx self-update`",
             exe.display()
-        ))
-    });
-    eprintln!("updated binx {VERSION} → {} ({})", r.version, exe.display());
-    eprintln!("what's new: https://github.com/binx-lang/compiler/blob/main/CHANGELOG.md");
+        )
+    })
 }
 
 fn cache() -> PathBuf {
     pkg::home().join("update-check")
+}
+
+/// What an update that nobody asked for leaves, for the next command to say: the version
+/// it replaced, and the new one.
+fn updated() -> PathBuf {
+    pkg::home().join("updated")
+}
+
+/// Is an environment setting on?
+fn env(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0")
 }
 
 fn now() -> u64 {
@@ -245,6 +354,7 @@ fn remember(latest: &str) {
 pub fn background_check() {
     if let Ok(r) = latest(10) {
         remember(&r.version);
+        by_itself(&r);
     } else {
         // Try again tomorrow, not on every command.
         let known = fs::read_to_string(cache()).unwrap_or_default();
@@ -252,9 +362,33 @@ pub fn background_check() {
     }
 }
 
-/// The note at the start of a command, when a newer binx is out.
+/// Installs a small new version without being asked. What goes wrong is left for
+/// tomorrow: the note goes on saying that there's a newer one.
+fn by_itself(r: &Release) {
+    let waited = r.out.is_some_and(|t| now().saturating_sub(t) >= DAY);
+    if env("BINX_NO_AUTO_UPDATE") || !waited || !small_step(&r.version, VERSION) {
+        return;
+    }
+    let (exe, from_source) = this_exe();
+    let Some((bin_url, sum_url)) = r.urls.as_ref().filter(|_| !from_source) else {
+        return;
+    };
+    if install(&r.version, bin_url, sum_url, &exe, false).is_ok() {
+        let _ = fs::write(updated(), format!("{VERSION}\n{}\n", r.version));
+    }
+}
+
+/// A line about versions, in yellow where there are colors.
+fn say(text: &str) {
+    if crate::in_color(&std::io::stderr()) {
+        eprintln!("\x1b[33m{text}\x1b[0m");
+    } else {
+        eprintln!("{text}");
+    }
+}
+
+/// The note at the start of a command, when a newer binx is out, or was installed.
 pub fn notice() {
-    let env = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0");
     let forced = env("BINX_UPDATE_CHECK");
     if env("BINX_NO_UPDATE_CHECK")
         || env("CI")
@@ -268,16 +402,30 @@ pub fn notice() {
     if from_source && !forced {
         return;
     }
+    if let Ok(text) = fs::read_to_string(updated()) {
+        let _ = fs::remove_file(updated());
+        if let Some(before) = text
+            .strip_suffix(&format!("\n{VERSION}\n"))
+            .filter(|v| parse_version(v).is_some())
+        {
+            say(&format!(
+                "note: binx updated itself, {before} → {VERSION}. What's new: {} (BINX_NO_AUTO_UPDATE=1 turns this off)",
+                whats_new(VERSION)
+            ));
+        }
+    }
     let text = fs::read_to_string(cache()).unwrap_or_default();
     let mut lines = text.lines();
     let checked: u64 = lines.next().and_then(|l| l.parse().ok()).unwrap_or(0);
     if let Some(l) = lines.next().filter(|l| newer(l, VERSION)) {
-        eprintln!("note: binx {l} is out (you have {VERSION}): run `binx self-update`");
+        say(&format!(
+            "note: binx {l} is out (you have {VERSION}): run `binx self-update`"
+        ));
     }
     if now().saturating_sub(checked) > DAY {
         // Marked now, so two commands at once don't both check.
         remember(text.lines().nth(1).unwrap_or(VERSION));
-        if let Ok(exe) = std::env::current_exe() {
+        if let Ok(exe) = me() {
             let _ = Command::new(exe)
                 .arg("__update-check")
                 .stdin(Stdio::null())
@@ -300,5 +448,37 @@ mod tests {
         assert!(!newer("0.1.0", "0.2.0"));
         assert!(!newer("nonsense", "0.1.0"));
         assert!(!newer("1.0", "0.1.0"));
+    }
+
+    #[test]
+    fn only_the_last_number_is_a_small_step() {
+        assert!(small_step("0.1.1", "0.1.0"));
+        assert!(small_step("v1.4.12", "1.4.9"));
+        assert!(!small_step("0.2.0", "0.1.9"));
+        assert!(!small_step("1.1.0", "0.1.0"));
+        assert!(!small_step("0.1.0", "0.1.0"));
+        assert!(!small_step("0.1.0", "0.1.1"));
+        assert!(!small_step("0.1", "0.1.0"));
+    }
+
+    #[test]
+    fn a_releases_day() {
+        assert_eq!(seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(seconds("2000-02-29T12:00:01Z"), Some(951_825_601));
+        assert_eq!(seconds("2027-01-02T01:28:00Z"), Some(1_798_853_280));
+        for odd in [
+            "",
+            "Z",
+            "2027-01-02",
+            "2027-01-02T01:28:00",
+            "2027-13-02T01:28:00Z",
+            "2027-01-02T25:28:00Z",
+            "2027-01T01:28:00Z",
+            "2027--1-02T01:28:00Z",
+            "99999999999-01-01T00:00:00Z",
+            "1969-12-31T23:59:59Z",
+        ] {
+            assert_eq!(seconds(odd), None, "{odd}");
+        }
     }
 }

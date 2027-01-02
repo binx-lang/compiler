@@ -27,7 +27,7 @@ It downloads one file, the newest binx for your computer, from [GitHub](https://
 binx --version
 ```
 
-The runtime and the standard library are inside that file, so nothing else needs installing. Later, [`binx self-update`](cli.md#binx-self-update) brings the newest version.
+The runtime and the standard library are inside that file, so nothing else needs installing. Later, [`binx self-update`](cli.md#binx-self-update) brings the newest version, and small ones (0.1.0 to 0.1.1) [install themselves](cli.md#small-versions-install-themselves).
 
 You can [read the script](https://binx-lang.org/install.sh) before you run it. It takes a few settings, before `sh`, as in `curl ... | BINX_VERSION=0.1.0 sh`:
 
