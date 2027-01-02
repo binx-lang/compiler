@@ -311,7 +311,7 @@ fn a_program_ends_for_command_whatever_c_code_does() {
     .unwrap();
     fs::write(
         d.join("app.bx"),
-        "import command\n\nextern fn ends_ignore() -> Int\n\nextern fn ends_take() -> Int\n\nfn main() -> ! {\n  let _ = ends_ignore()\n  let out = command.new(\"echo\").arg(\"hello\").within(5_000).run()\n  print(out.code, \" \", out.output().trim())\n  let other = command.new(\"true\").within(5_000).start()\n  print(ends_take())\n  print(other.wait().code)\n}\n",
+        "import command\n\nextern fn ends_ignore() -> Int\n\nextern fn ends_take() -> Int\n\nfn main() -> ! {\n  let _ = ends_ignore()\n  let out = command.new(\"echo\").arg(\"hello\").within(5_000).run()\n  print(out.code, \" \", out.output().trim())\n  let other = command.new(\"sleep\").arg(\"0.2\").within(5_000).start()\n  print(ends_take())\n  print(other.wait().code)\n}\n",
     )
     .unwrap();
     let o = binx(&d, &["build", "app.bx", "-o", "app"]);
@@ -328,7 +328,12 @@ fn a_program_ends_for_command_whatever_c_code_does() {
     }
     let _ = run.kill();
     let o = run.wait_with_output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&o.stdout), "0 hello\n1\n255\n");
+    // Who asks first hears how it ended: the C code (1), or BinX (the C code finds no child).
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        said == "0 hello\n1\n255\n" || said == "0 hello\n-10\n0\n",
+        "{said}"
+    );
     let _ = fs::remove_dir_all(&d);
 }
 
