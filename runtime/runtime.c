@@ -2124,10 +2124,7 @@ static int64_t connect_to(const BxStr *host, int64_t port, int only_public) {
     memcpy(h, host->data, n);
     h[n] = 0;
     // Never the beginning of a name: who asked may have looked at its end.
-    if (strlen(h) != (size_t)host->len) {
-        net_err(h, port, "no such host");
-        return -1;
-    }
+    int whole = strlen(h) == (size_t)host->len;
     if (port < 1 || port > 65535) {
         net_err(h, port, "the port must be between 1 and 65535");
         return -1;
@@ -2139,6 +2136,10 @@ static int64_t connect_to(const BxStr *host, int64_t port, int only_public) {
     if (!bx_act_connect(h, port)) {
         net_err(h, port, bx_act_why());
         return -5;
+    }
+    if (!whole) { // (after the lists: what they don't allow is refused as that)
+        net_err(h, port, "no such host");
+        return -1;
     }
     static const char *const private = "it isn't a public address";
     if (only_public && is_localhost(h)) {

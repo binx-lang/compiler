@@ -7,6 +7,7 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 fn dir(name: &str) -> PathBuf {
@@ -20,8 +21,33 @@ fn binx(dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_binx"))
         .current_dir(dir)
         .args(args)
-        .output()
+        .reads()
         .unwrap()
+}
+
+/// On macOS a program that starts at the same moment as another one may get the other's
+/// pipes too: whoever reads those then waits until both have ended. Two tests waited like
+/// that for each other's program, until GitHub stopped them. So one starts at a time.
+static STARTS: Mutex<()> = Mutex::new(());
+
+trait OneAtATime {
+    fn starts(&mut self) -> std::io::Result<Child>;
+    fn reads(&mut self) -> std::io::Result<Output>;
+}
+
+impl OneAtATime for Command {
+    fn starts(&mut self) -> std::io::Result<Child> {
+        let _alone = STARTS.lock().unwrap_or_else(|e| e.into_inner());
+        self.spawn()
+    }
+
+    fn reads(&mut self) -> std::io::Result<Output> {
+        self.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .starts()?
+            .wait_with_output()
+    }
 }
 
 fn text(o: &Output) -> String {
@@ -91,7 +117,7 @@ fn start(exe: &Path) -> Running {
     let mut c = Command::new(exe)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
+        .starts()
         .unwrap();
     // Wait for "started": every process exists by then.
     let mut out = c.stdout.take().unwrap();
@@ -205,7 +231,7 @@ fn a_program_that_ends_removes_its_socket() {
     assert!(o.status.success(), "{}", text(&o));
     let mut c = Command::new(d.join("app"))
         .stdout(Stdio::null())
-        .spawn()
+        .starts()
         .unwrap();
     let pid = c.id();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -286,7 +312,7 @@ fn a_program_opens_its_socket_only_after_a_moment() {
     let folder = socket(0).parent().unwrap().to_path_buf();
     // (A computer that stands still for so long right then: not every time.)
     let early = (0..5).any(|_| {
-        let o = Command::new(d.join("app")).arg(&folder).output().unwrap();
+        let o = Command::new(d.join("app")).arg(&folder).reads().unwrap();
         text(&o).trim() == "false"
     });
     assert!(early);
@@ -331,7 +357,7 @@ fn main() {
     let mut c = Command::new(d.join("app"))
         .arg(left.parent().unwrap())
         .stdout(Stdio::piped())
-        .spawn()
+        .starts()
         .unwrap();
     let mut out = c.stdout.take().unwrap();
     let mut said = [0u8; 5];
@@ -370,7 +396,9 @@ fn binx_run_includes_it_named_after_the_file() {
     let d = dir("run");
     fs::write(
         d.join("watched_by_run.bx"),
-        "import time\n\nfn main() {\n  time.sleep(3000)\n}\n",
+        // Long: other tests' programs are asked too, and one that has every file open is
+        // slow to answer. It ends when the test has seen it.
+        "import fs\nimport time\n\nfn main() {\n  while not fs.exists(\"seen\") {\n    time.sleep(50)\n  }\n}\n",
     )
     .unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_binx"))
@@ -378,11 +406,11 @@ fn binx_run_includes_it_named_after_the_file() {
         .args(["run", "watched_by_run.bx"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
+        .starts()
         .unwrap();
     // Its socket is named after the program's pid, not `binx run`'s: find
     // it by the name it reports.
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut found = String::new();
     while found.is_empty() && Instant::now() < deadline {
         if let Ok(rd) = fs::read_dir(socket(0).parent().unwrap()) {
@@ -399,8 +427,9 @@ fn binx_run_includes_it_named_after_the_file() {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(found.contains("1 process: 1 sleeping"), "{found}");
+    fs::write(d.join("seen"), "").unwrap();
     let _ = c.wait();
+    assert!(found.contains("1 process: 1 sleeping"), "{found}");
     let _ = fs::remove_dir_all(&d);
 }
 
@@ -529,7 +558,7 @@ fn shop(d: &Path) -> Running {
         Command::new(d.join("shop"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     // The visitors who come at the end are there.
@@ -666,7 +695,7 @@ fn main() -> ! {
         Command::new(d.join("app"))
             .args([web.to_string(), other.to_string()])
             .stdout(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     let pid = run.0.id();
@@ -748,7 +777,7 @@ fn main() -> ! {
         Command::new(d.join("app"))
             .args([port.to_string(), bank_port.to_string()])
             .stdout(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -820,7 +849,7 @@ fn main() -> ! {
     let mut child = Command::new("sh")
         .args(["-c", "ulimit -n 100; exec ./t"])
         .current_dir(&d)
-        .spawn()
+        .starts()
         .unwrap();
     let pid = child.id();
     let path = socket(pid);
@@ -884,7 +913,7 @@ fn main() -> ! {
         Command::new(d.join("app"))
             .arg(port.to_string())
             .stdout(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -988,7 +1017,7 @@ fn main() -> ! {
             .args([&port.to_string(), &own.to_string()])
             .arg(&path)
             .stdout(Stdio::null())
-            .spawn()
+            .starts()
             .unwrap(),
     );
     let pid = run.0.id();

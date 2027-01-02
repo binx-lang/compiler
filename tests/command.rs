@@ -402,7 +402,7 @@ fn main() -> ! {
   for _ in 0..100 {
     programs = left()?
     time.sleep(50)  // (what `left` itself started is over too)
-    if programs == 0 and process.stats().processes == processes {
+    if programs == 0 and process.stats().processes == processes and os.usage().open_files <= files {
       break
     }
   }

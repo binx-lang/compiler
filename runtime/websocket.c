@@ -220,6 +220,9 @@ static void copy(unsigned char *to, const unsigned char *from, size_t n, int mas
 
 static void hand(Ws *w, BxStr *s) {
     if (w->ready) bx_release(w->ready);
+    // It's the connection's until somebody takes it: another process that closes it
+    // meanwhile gives it back.
+    bx_own_give(s);
     w->ready = s;
 }
 
@@ -627,6 +630,7 @@ int64_t bx_ws_keep(int64_t id, const BxStr *frame) {
         } else if (now == w) {
             if (atomic_exchange(&k->kept, NULL)) { // else the monitor is about to write it
                 w->going = bx_str_from((const char *)w->kept, (int64_t)w->klen);
+                bx_own_give(w->going); // as in `hand`
                 w->klen = 0;
                 mine(w);
                 r = 2;

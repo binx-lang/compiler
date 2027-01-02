@@ -282,11 +282,13 @@ fn harmless(text: &[u8]) -> String {
 
 /// `fetch`, for a program that may have started just now.
 fn fetch_patiently(pid: i32) -> Option<Snapshot> {
+    let from = std::time::Instant::now();
     for _ in 0..10 {
         if let Some(s) = fetch(pid, Ask::Biggest) {
             return Some(s);
         }
-        if !alive(pid) {
+        // (One that is there and says nothing was given its time by `fetch`.)
+        if !alive(pid) || from.elapsed() > Duration::from_secs(5) {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));

@@ -305,11 +305,12 @@ private fn count_up(port: Int, go: Channel[Int], out: Channel[String]) {
 // slice, or in small ones. What was still on its way was sent twice.
 fn test_write_some_goes_on_in_another_value() -> ! {
   var data: List[Byte] = []
-  for i in 0..500_000 {
+  // More than a system keeps for a connection that nobody reads: Linux took 4 MB at once.
+  for i in 0..2_000_000 {
     data.push_int64_be(i)
   }
   let whole = data.to_bytes()
-  for most in [0, 4_000_000, 1_000] {
+  for most in [0, 16_000_000, 1_000] {
     let l = tls.listen(0, CERT, KEY)
     let go: Channel[Int] = channel(1)
     let out: Channel[String] = channel(1)
@@ -331,9 +332,9 @@ fn test_write_some_goes_on_in_another_value() -> ! {
       }
       assert(done >= was)
     }
+    assert(late > 2, "the system took it all at once")
     c.close()
-    assert_eq(out.receive() ?? "", "4000000 bytes, 0 out of turn")
-    assert(late > 0, "the system took it all at once")
+    assert_eq(out.receive() ?? "", "16000000 bytes, 0 out of turn")
     l.close_listener()
   }
 }
