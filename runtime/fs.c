@@ -2096,25 +2096,40 @@ char *bx_env_copy(const char *name) {
     return copy;
 }
 
+// A text with its zero at the end, in `room` or, when that is too small, in memory of its
+// own: for done_with.
+static char *ended(const BxStr *s, char *room, size_t size) {
+    char *to = (size_t)s->len < size ? room : malloc((size_t)s->len + 1);
+    if (!to) bx_fatal("out of memory");
+    memcpy(to, s->data, (size_t)s->len);
+    to[s->len] = 0;
+    return to;
+}
+
+static void done_with(char *text, const char *room) {
+    if (text != room) free(text);
+}
+
 BxStr *bx_env_get(const BxStr *name) {
-    char n[256];
-    if (name->len == 0 || (size_t)name->len >= sizeof n || memchr(name->data, 0, (size_t)name->len)) return NULL;
-    memcpy(n, name->data, (size_t)name->len);
-    n[name->len] = 0;
-    if (!bx_act(ACT_ENV, n)) return NULL;
-    bx_lock(&bx_env_lock);
-    const char *v = getenv(n);
-    BxStr *value = v ? bx_text_from(v, (int64_t)strlen(v)) : NULL;
-    bx_unlock(&bx_env_lock);
-    bx_trap_env(n);
+    if (name->len == 0 || memchr(name->data, 0, (size_t)name->len)) return NULL;
+    char room[256];
+    char *n = ended(name, room, sizeof room);
+    BxStr *value = NULL;
+    if (bx_act(ACT_ENV, n)) {
+        bx_lock(&bx_env_lock);
+        const char *v = getenv(n);
+        value = v ? bx_text_from(v, (int64_t)strlen(v)) : NULL;
+        bx_unlock(&bx_env_lock);
+        bx_trap_env(n);
+    }
+    done_with(n, room);
     return value;
 }
 
 // Sets a variable; `replace` 0 keeps a value that is already set.
 int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
     clear_err();
-    char n[256];
-    if (name->len == 0 || (size_t)name->len >= sizeof n || memchr(name->data, 0, (size_t)name->len) ||
+    if (name->len == 0 || memchr(name->data, 0, (size_t)name->len) ||
         memchr(name->data, '=', (size_t)name->len)) {
         set_err_text("an environment variable's name can't be empty or contain `=`", 60);
         return 0;
@@ -2127,16 +2142,13 @@ int64_t bx_env_set(const BxStr *name, const BxStr *value, int64_t replace) {
         set_err_text(bx_act_why(), (int64_t)strlen(bx_act_why()));
         return 0;
     }
-    memcpy(n, name->data, (size_t)name->len);
-    n[name->len] = 0;
-    char *v = malloc((size_t)value->len + 1);
-    if (!v) bx_fatal("out of memory");
-    memcpy(v, value->data, (size_t)value->len);
-    v[value->len] = 0;
+    char room[256], room_v[256];
+    char *n = ended(name, room, sizeof room), *v = ended(value, room_v, sizeof room_v);
     bx_lock(&bx_env_lock);
     int r = setenv(n, v, (int)replace);
     bx_unlock(&bx_env_lock);
-    free(v);
+    done_with(n, room);
+    done_with(v, room_v);
     return r == 0;
 }
 

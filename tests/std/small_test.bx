@@ -1,9 +1,11 @@
 // The untested corners of the smaller modules.
 
 import crypto
+import env
 import fs
 import gzip
 import http
+import io
 import json
 import math
 import net
@@ -283,4 +285,78 @@ fn test_permissions_that_are_none() -> ! {
       err(e) -> assert(e.message.contains("aren't permissions"), e.message)
     }
   }
+}
+
+// A name of 256 bytes or more was "none", though it was set.
+fn test_environment_names_of_any_length() -> ! {
+  for n in [1, 255, 256, 5_000] {
+    let name = "N".repeat(n)
+    env.set(name, "v".repeat(n))?
+    assert_eq(env.get(name), "v".repeat(n))
+  }
+}
+
+fn test_pretended_lines_from_windows() -> ! {
+  io.pretend("yes\r\n\r\nno\n")
+  assert_eq(io.read_line()?, "yes")
+  assert_eq(io.read_line()?, "")
+  assert_eq(io.read_line()?, "no")
+}
+
+// macOS reads the first ones as other addresses than most programs do.
+fn test_odd_spellings_are_no_public_address() {
+  for text in ["0177.0.0.1", "012.0.0.1", "08.8.8.8", "8.8.8.08", "8.8.8.00", "02606:4700::1", "2606:04700::1", "::ffff:08.8.8.8", "8.8.8", "8.8.8.8 ", ""] {
+    assert(not net.is_public(text), text)
+  }
+  for text in ["8.8.8.8", "1.0.0.1", "2606:4700::1", "2606:4700:0000:0000::0001"] {
+    assert(net.is_public(text), text)
+  }
+}
+
+private fn signed_in(from: String, to: String) -> Bool! {
+  http.fake_with(fn(s: http.Sent) => s.url == from ? http.text("").status(307).with_header("Location", to) : http.text("end"))
+  let _ = http.with_headers({"Authorization": "Bearer x"}).get(from)?
+  let all = http.sent()
+  all[all.len() - 1].headers.has("Authorization")
+}
+
+// The port that a scheme has anyway, written or not, is the same place.
+fn test_credentials_follow_to_the_same_place_only() -> ! {
+  assert(signed_in("https://api.test/a", "https://api.test:443/b")?)
+  assert(signed_in("https://api.test:443/a", "https://api.test/b")?)
+  assert(signed_in("http://api.test/a", "http://API.test:80/b")?)
+  for to in ["https://api.test:80/b", "https://api.test:4443/b", "http://api.test:443/b", "http://api.test/b", "https://api.test:443.evil.test/b", "https://evil.test/b"] {
+    assert(not signed_in("https://api.test/a", to)?, to)
+  }
+}
+
+private fn answer_twice(c: net.Conn, too_much: Bool) {
+  while (c.read() ?? "") != "" {
+    c.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n" + (too_much ? "HTTP/1.1 200 OK\r\nContent-Le" : ""))
+  }
+}
+
+private fn says_too_much(l: net.Listener, connections: shared.Number) {
+  while true {
+    match l.accept() {
+      some(c) -> {
+        connections.add(1)
+        spawn answer_twice(c, connections.get() == 1)
+      }
+      none -> return
+    }
+  }
+}
+
+// What follows the end of an answer in chunks was dropped, and the connection used again:
+// the rest of it would be the beginning of the next answer.
+fn test_a_connection_with_more_than_the_answer_isnt_used_again() -> ! {
+  let l = net.listen_on("127.0.0.1", 0)?
+  let connections = shared.number(0)
+  spawn says_too_much(l, connections)
+  for _ in 0..3 {
+    assert_eq(http.get("http://127.0.0.1:{l.port}/")?.body, "hi")
+  }
+  assert_eq(connections.get(), 2)
+  l.close_listener()
 }

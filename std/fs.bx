@@ -466,7 +466,7 @@ fn copy(from: String, to: String) -> ! {
     output.close() catch _ {}
     return e
   }
-  input.close()
+  input.close() catch _ {}  // all of it was read
   output.close()
 }
 

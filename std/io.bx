@@ -361,7 +361,10 @@ private fn pretend_line(left: String) -> String? {
   match left.find("\n") {
     some(at) -> {
       process.put(PRETEND, left.slice(at + 1, left.len()))
-      left.slice(0, at)
+
+      // As of the real input: a line from Windows ends with both.
+      let end = if at > 0 and left.byte(at - 1) == 13 { at - 1 } else { at }
+      left.slice(0, end)
     }
     none -> {
       process.put(PRETEND, "")

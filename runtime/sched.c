@@ -6892,7 +6892,7 @@ static void crash_kind(char *out, size_t cap, const char *msg, size_t len) {
         while (len && (*msg == '-' || *msg == ' ' || (*msg >= '0' && *msg <= '9'))) msg++, len--;
         while (n < len && n + 1 < cap && !strchr(":,(\"`'\n0123456789", msg[n])) n++;
         // (An apostrophe inside a word is no quote.)
-        while (n && n + 1 < len && msg[n] == '\'' && msg[n + 1] == 't') {
+        while (n && n + 1 < len && n + 1 < cap && msg[n] == '\'' && msg[n + 1] == 't') {
             n++;
             while (n < len && n + 1 < cap && !strchr(":,(\"`'\n0123456789", msg[n])) n++;
         }

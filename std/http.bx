@@ -3532,7 +3532,7 @@ type Pending {
         q.headers = without_header(q.headers, "Content-Type")
       }
       // Credentials stay with the host they were meant for.
-      if origin_of(next) != origin_of(at) {
+      if without_usual_port(origin_of(next)) != without_usual_port(origin_of(at)) {
         q.headers = without_header(without_header(q.headers, "Authorization"), "Cookie")
       }
       at = next
@@ -4500,6 +4500,15 @@ fn origin_of(url: String) -> String {
   url.slice(0, start + if ask < end { ask } else { end }).lower()
 }
 
+// `https://a.example` and `https://a.example:443` are one place.
+private fn without_usual_port(origin: String) -> String {
+  let port = if origin.starts_with("https://") { ":443" } else if origin.starts_with("http://") { ":80" } else { "" }
+  if port != "" and origin.ends_with(port) {
+    return origin.slice(0, origin.len() - port.len())
+  }
+  origin
+}
+
 // ---------------------------------------------------------------- the wire
 
 // A connection to a server: plain or TLS.
@@ -4850,13 +4859,15 @@ type Link {
         // Trailer lines, if any, then an empty line: read up to its end, so
         // nothing of this answer is left for the next one on the connection.
         buf = buf.slice(at, buf.len())
-        while not trailers_done(buf) {
+        while trailers_end(buf) < 0 {
           if buf.len() > 64 * 1024 {
             return Invalid("the answer's trailer is larger than 64 KB")
           }
           buf = buf + self.must_have(job)?
         }
-        return Got(parts.whole(), true)
+
+        // More than the answer: the next request would take what follows for its own.
+        return Got(parts.whole(), trailers_end(buf) == buf.len())
       }
       if size > job.max - count {
         return Invalid("the answer is more than the {job.max} bytes allowed (max_size)")
@@ -5132,13 +5143,16 @@ type Answer {
   it's malformed or larger than `max`.
 */
 
-// The trailer section is complete: an empty line alone (no trailers), or
-// trailer lines ending with an empty line.
-private fn trailers_done(buf: Bytes) -> Bool {
+// Where the trailer section ends: after an empty line alone (no trailers), or
+// trailer lines and an empty one. -1 when its end isn't there yet.
+private fn trailers_end(buf: Bytes) -> Int {
   if buf.len() >= 2 and buf.byte(0) == 13 and buf.byte(1) == 10 {
-    return true
+    return 2
   }
-  (buf.find("\r\n\r\n".to_bytes()) ?? -1) >= 0
+  match buf.find("\r\n\r\n".to_bytes()) {
+    some(at) -> at + 4
+    none -> -1
+  }
 }
 
 private fn hex_value(text: String) -> Int {

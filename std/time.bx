@@ -241,6 +241,16 @@ type Time {
       if start.offset == self.offset {
         return start
       }
+
+      // The second time of an hour that happens twice, which begins with the change itself
+      // where that isn't at a multiple of `d` (Lord Howe's clocks go back by half an hour).
+      let twice = when_clocks_read(self.local_secs(), 0, self)
+      if d.ns <= 3600000000000 and twice.len() == 2 and twice[1].offset == self.offset {
+        match self.zone {
+          some(z) -> return moment(change_between(z, start.unix(), self.unix()) * 1000000000, self)
+          none -> {}
+        }
+      }
     }
 
     // Whole days, or the clocks changed on the way back.
