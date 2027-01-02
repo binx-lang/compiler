@@ -1461,6 +1461,12 @@ int64_t bx_http_has(int64_t h) {
     return fd >= 0 && fd < nfds ? client_has(fd) : 0;
 }
 
+// What was sent and isn't with the client yet.
+int64_t bx_http_unread(int64_t h) {
+    int64_t fd = bx_fd_of(h);
+    return fd >= 0 && fd < nfds ? unsent(fd) : 0;
+}
+
 // The process `p` is about to wait on `s`. A time limit of its own
 // (read_within) that ends later counts instead.
 static void patience_begin(FdSlot *s, BxProc *p, int64_t dir) {

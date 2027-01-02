@@ -53,6 +53,8 @@ extern fn bx_ws_later(id: Int, frame: Bytes, most: Int) -> Int
 extern fn bx_ws_slow(id: Int, frame: Bytes, most: Int) -> Int
 extern fn bx_ws_late(id: Int, wrote: Int) -> Bytes
 extern fn bx_ws_catches(id: Int) -> Bool
+extern fn bx_http_has(sock: Int) -> Int
+extern fn bx_http_unread(sock: Int) -> Int
 extern fn bx_net_takes(sock: Int, bytes: Int) -> Bool
 extern fn bx_ws_frame(op: Int, data: Bytes, server: Bool, zips: Bool) -> Bytes
 extern fn bx_ws_closing(code: Int, why: String) -> Bytes
@@ -94,7 +96,8 @@ type Options {
   // The largest message taken, in bytes: a longer one ends the connection.
   max_message: Int = 1_048_576
   // A ping goes out after this many milliseconds without hearing anything;
-  // as long again without an answer, and the connection counts as lost.
+  // as long again without an answer, and the connection counts as lost,
+  // unless it goes on taking what was sent before the ping.
   // It also keeps proxies from closing a quiet connection. 0: never.
   ping_every: Int = 30_000
   // How long the other side may take to accept a message, and to answer
@@ -158,6 +161,8 @@ type Socket {
     let id = self.up.sock
     bx_fd_pin(id, true)
     var asked = false
+    var took = 0  // what the other side had when it was asked
+    var may = 0  // how often it may still take nothing
     // Of a big message that isn't whole yet: how much of it counts as kept,
     // how much had come when its present stretch of time began, and when
     // that ends.
@@ -232,11 +237,22 @@ type Socket {
         if self.settings.ping_every <= 0 {
           continue
         }
+        // A slow listener hears the ping after all that was sent before it: while it goes on
+        // taking that (more than the ping itself), it's there. The system tells of it in
+        // bursts of hundreds of kilobytes: so there are quiet moments in between.
+        let has = bx_http_has(id)
+        if asked and self.is_open() and (has > took + 256 or may > 0) {
+          may = has > took + 256 ? 2 : may - 1
+          took = has
+          continue
+        }
         if asked or not self.is_open() {
           self.up.close()
           return Unavailable("the other side stopped answering")
         }
         // (Not asked when it didn't get a turn: the other side is still taking what others send.)
+        took = has
+        may = bx_http_unread(id) > 256 ? 2 : 0
         asked = self.put(PING, "".to_bytes(), false) catch _e {
           false
         }

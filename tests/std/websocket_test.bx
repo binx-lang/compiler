@@ -432,6 +432,23 @@ fn test_who_sends_on_and_on_lets_others_through() -> ! {
   assert(small >= 5 and pings >= 1, "{small} small ones and {pings} pings came")
 }
 
+// The ping waits behind all that was sent before it. A listener that needed longer than
+// `ping_every` to come to it was cut off, in the middle of reading.
+fn test_who_still_reads_isnt_lost() -> ! {
+  let here: Channel[websocket.Socket] = channel(1)
+  let port = room(websocket.Options(write_within: 20_000, ping_every: 250), here)
+  let c = raw(port)
+  let ws = come_in(here)
+  let heard: Channel[String] = channel(10_000)
+  spawn takes_slowly(c, 10_000, heard)
+  spawn sends_on_and_on(ws)
+  for _ in 0..25 {
+    time.sleep(100)
+    assert(ws.is_open(), "it was closed")
+  }
+  c.close()
+}
+
 // What one process sends arrives in its order, whichever way it's sent, and nothing comes
 // after the goodbye (RFC 6455, 5.5.1): a browser throws that away.
 fn test_a_room_s_message_isnt_passed_by_the_next() -> ! {

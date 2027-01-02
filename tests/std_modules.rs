@@ -30,7 +30,7 @@ fn every_module_has_its_tests() {
     files.sort();
     assert!(!files.is_empty());
     for f in files {
-        let o = binx(&["test", &f], &dir);
+        let o = binx(&["test", &f, "--timeout", "60s"], &dir);
         assert!(o.status.success(), "{f}\n{}", said(&o));
     }
 }
